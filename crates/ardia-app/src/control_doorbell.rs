@@ -14,7 +14,7 @@ use crate::platform::doorbell_prompt as prompt;
 mod queue;
 mod refusal;
 mod transport;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod unix;
 
 pub use prompt::{dismiss, present};

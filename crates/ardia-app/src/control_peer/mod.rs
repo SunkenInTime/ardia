@@ -16,6 +16,7 @@ pub const PATH_LIMIT: usize = 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Signer {
     Team(String),
+    Publisher(String),
     Apple,
     Other,
 }
@@ -62,6 +63,9 @@ impl ControlPeer {
         let identifier = self.identifier.as_deref().filter(|id| !id.is_empty());
         match &self.signer {
             Signer::Team(team) => identifier.map(|id| format!("team:{team}:{id}")),
+            Signer::Publisher(publisher) => {
+                identifier.map(|id| format!("publisher:{publisher}:{id}"))
+            }
             Signer::Apple => identifier.map(|id| format!("apple:{id}")),
             Signer::Other => match (&self.path, &self.cdhash) {
                 (Some(path), Some(cdhash)) => Some(format!("code:{cdhash}:{path}")),
@@ -76,7 +80,7 @@ impl ControlPeer {
         }
         if let Some(path) = &self.path {
             let last = path
-                .rsplit('/')
+                .rsplit(['/', '\\'])
                 .find(|part| !part.is_empty())
                 .unwrap_or(path);
             return plain(last, NAME_LIMIT);
@@ -95,6 +99,14 @@ impl ControlPeer {
                 }
                 None => format!("Signed by developer team {team}"),
             },
+            Signer::Publisher(publisher) => {
+                let name = self
+                    .developer
+                    .as_deref()
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or(publisher);
+                format!("Signed by {}", plain(name, DEVELOPER_LIMIT))
+            }
             Signer::Apple => "Part of macOS, signed by Apple".to_owned(),
             Signer::Other => "Not signed by an identified developer".to_owned(),
         }
@@ -186,6 +198,7 @@ pub enum Verdict {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
     pub own_team: Option<String>,
+    pub own_publisher: Option<String>,
     pub own_code: Option<ControlPeer>,
     pub own_executable: Option<String>,
     pub same_user_is_enough: bool,
@@ -203,6 +216,10 @@ impl Policy {
         Self {
             own_team: match &me.signer {
                 Signer::Team(team) => Some(team.clone()),
+                _ => None,
+            },
+            own_publisher: match &me.signer {
+                Signer::Publisher(publisher) => Some(publisher.clone()),
                 _ => None,
             },
             own_code: Some(me),
@@ -239,6 +256,11 @@ impl Policy {
         if let (Some(own), Signer::Team(team)) = (&self.own_team, &peer.signer)
             && team == own
             && peer.hardened
+        {
+            return Verdict::Ardia;
+        }
+        if let (Some(own), Signer::Publisher(publisher)) = (&self.own_publisher, &peer.signer)
+            && publisher == own
         {
             return Verdict::Ardia;
         }
@@ -375,12 +397,28 @@ pub fn started_of(token: &PeerToken) -> u64 {
 }
 
 const SHELLS: &[&str] = &[
-    "sh", "ash", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", "busybox", "toybox",
+    "sh",
+    "ash",
+    "bash",
+    "dash",
+    "zsh",
+    "ksh",
+    "mksh",
+    "fish",
+    "tcsh",
+    "csh",
+    "busybox",
+    "toybox",
     "env",
+    "cmd",
+    "powershell",
+    "wsl",
+    "wslhost",
 ];
 
 const INTERPRETERS: &[&str] = &[
     "python",
+    "py",
     "pypy",
     "node",
     "nodejs",
@@ -413,6 +451,9 @@ const INTERPRETERS: &[&str] = &[
     "osascript",
     "swift",
     "swift-frontend",
+    "cscript",
+    "wscript",
+    "mshta",
 ];
 
 const CODE_HOSTS: &[&str] = &[
@@ -431,6 +472,13 @@ const CODE_HOSTS: &[&str] = &[
     "wine",
     "wine-preloader",
     "wine64-preloader",
+    "windbg",
+    "cdb",
+    "ntsd",
+    "kd",
+    "rundll32",
+    "regsvr32",
+    "conhost",
 ];
 
 const RELAYS: &[&str] = &[
@@ -469,7 +517,11 @@ fn is_version_suffix(rest: &str) -> bool {
 }
 
 pub fn acts_for_others(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
     if LOADER_AND_EMULATOR_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -694,6 +746,10 @@ pub(crate) mod tests {
                     "team:{team}:{}",
                     program.identifier.as_deref().unwrap_or("")
                 ),
+                Signer::Publisher(publisher) => format!(
+                    "publisher:{publisher}:{}",
+                    program.identifier.as_deref().unwrap_or("")
+                ),
                 Signer::Apple => format!("apple:{}", program.identifier.as_deref().unwrap_or("")),
                 Signer::Other => format!("code:c0ffee:{}", program.path.as_deref().unwrap_or("")),
             };
@@ -872,5 +928,71 @@ pub(crate) mod tests {
         assert_eq!(approval.until, Some(1_900.0));
         assert_eq!(approval.name, "agent");
         assert_eq!(approval.path.as_deref(), Some("/usr/local/bin/agent"));
+    }
+
+    #[test]
+    fn windows_publisher_keys_names_and_runners_follow_doorbell_policy() {
+        let now = 1_000.0;
+        let signed_agent = ControlPeer {
+            pid: 99,
+            path: Some(r"C:\Program Files\Example\agent.exe".into()),
+            identifier: Some("agent.exe".into()),
+            signer: Signer::Publisher("CN=Example Corp, O=Example Corp, C=US".into()),
+            developer: Some("Example Corp".into()),
+            cdhash: None,
+            hardened: false,
+            bundle_name: None,
+        };
+        assert_eq!(signed_agent.name(), "agent.exe");
+        assert_eq!(signed_agent.signed_by(), "Signed by Example Corp");
+        let key = signed_agent.approval_key().expect("publisher key");
+        assert_eq!(
+            key,
+            "publisher:CN=Example Corp, O=Example Corp, C=US:agent.exe"
+        );
+
+        let policy = Policy::default();
+        assert_eq!(
+            policy.verdict(&signed_agent, &[], now),
+            Verdict::Ask(Some(key.clone()))
+        );
+        assert_eq!(
+            policy.verdict(&signed_agent, &[stored(&key, None)], now),
+            Verdict::Approved(key.clone())
+        );
+
+        let own = Policy {
+            own_publisher: Some("CN=Example Corp, O=Example Corp, C=US".into()),
+            ..Policy::default()
+        };
+        assert_eq!(own.verdict(&signed_agent, &[], now), Verdict::Ardia);
+
+        for runner in [
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            r"C:\Windows\System32\cscript.exe",
+            r"C:\Windows\System32\wscript.exe",
+            r"C:\Windows\System32\mshta.exe",
+            r"C:\Windows\System32\rundll32.exe",
+            r"C:\Windows\System32\wsl.exe",
+            r"C:\Program Files\nodejs\node.exe",
+            r"C:\Python312\python3.12.exe",
+            r"C:\Windows\py.exe",
+            r"C:\Debuggers\windbg.exe",
+        ] {
+            assert!(acts_for_others(runner), "{runner}");
+            let peer = ControlPeer {
+                path: Some(runner.into()),
+                identifier: Some(runner.rsplit('\\').next().unwrap().to_ascii_lowercase()),
+                signer: Signer::Publisher("CN=Microsoft Windows, O=Microsoft Corporation".into()),
+                developer: Some("Microsoft Windows".into()),
+                ..ControlPeer::unknown(100)
+            };
+            assert_eq!(peer.approval_key(), None, "{runner}");
+            assert_eq!(policy.verdict(&peer, &[], now), Verdict::Ask(None));
+        }
+        assert!(!acts_for_others(r"C:\Program Files\Example\agent.exe"));
+        assert!(!acts_for_others(r"C:\Program Files\Ardia\ardia.exe"));
     }
 }
