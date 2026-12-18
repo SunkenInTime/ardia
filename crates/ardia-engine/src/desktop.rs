@@ -1532,6 +1532,7 @@ impl DesktopShared {
                 }
                 "discarded" => {
                     entry.discarded = true;
+                    entry.reannounce_url = false;
                     entry.info.discarded = true;
                     events.push(EngineEvent::DiscardedChanged {
                         tab,
@@ -3911,6 +3912,19 @@ mod tests {
                 .filter(|e| matches!(e, EngineEvent::UrlChanged { .. }))
                 .collect::<Vec<_>>()
         };
+        assert!(urls().is_empty());
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "discarded", "data": {} }),
+        );
+        navigate(&host, &key, page.clone());
+        assert!(urls().is_empty());
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "ready", "data": {} }),
+        );
         assert!(urls().is_empty());
         navigate(&host, &key, page.clone());
         assert_eq!(
