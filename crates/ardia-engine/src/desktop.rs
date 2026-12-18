@@ -751,7 +751,6 @@ struct DesktopTab {
     key: String,
     window: Option<EngineWindowId>,
     info: TabInfo,
-    discarded: bool,
     reannounce_url: bool,
     phase: Phase,
     frame: Option<Rect>,
@@ -1531,7 +1530,6 @@ impl DesktopShared {
                     }
                 }
                 "discarded" => {
-                    entry.discarded = true;
                     entry.reannounce_url = false;
                     entry.info.discarded = true;
                     events.push(EngineEvent::DiscardedChanged {
@@ -1541,8 +1539,7 @@ impl DesktopShared {
                     });
                 }
                 "ready" => {
-                    if std::mem::take(&mut entry.discarded) {
-                        entry.info.discarded = false;
+                    if std::mem::take(&mut entry.info.discarded) {
                         entry.reannounce_url = true;
                         events.push(EngineEvent::DiscardedChanged {
                             tab,
@@ -3899,12 +3896,14 @@ mod tests {
             "tab",
             json!({ "key": key, "name": "discarded", "data": {} }),
         );
+        assert!(engine.tab_info(tab).unwrap().discarded);
         events.drain();
         send(
             &host,
             "tab",
             json!({ "key": key, "name": "ready", "data": {} }),
         );
+        assert!(!engine.tab_info(tab).unwrap().discarded);
         let urls = || {
             events
                 .drain()
