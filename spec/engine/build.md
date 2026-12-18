@@ -307,7 +307,9 @@ apply.sh also has two hooks for idle wakeups:
   period while more than 5 GiB are free. At or below 5 GiB, or if the check fails, Chrome checks every 5 s.
 
 `ACMainDelegate::BasicStartupComplete` sets the first two (60 s) and turns on
-`PartitionAllocAdaptiveMemoryReclaimInterval`. HangWatcher stays on.
+`PartitionAllocAdaptiveMemoryReclaimInterval`. HangWatcher is off at launch instead: `EnableHangWatcher` and
+`EnableHangWatcherOnGpuProcess` are disabled by `crates/ardia-engine/src/launch.rs` on macOS and by
+`ac_desktop_memory_policy.h` on Linux and Windows, unless a forwarded `--enable-features` names either.
 
 In the browser process, `BasicStartupComplete` disables `TabHoverCardImages` to avoid generating thumbnails
 for unused hover cards. It enables `DeferSpellcheckInitialization` to start the Cocoa spellchecker after startup

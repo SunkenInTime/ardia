@@ -296,11 +296,11 @@ int main(int argc, char** argv) {
   assert(!config.At("testInstance").boolean);
   assert(config.At("test").dict->values.empty());
   assert(!config.At("switches").dict->At("newTabPrewarm").boolean);
-  const std::string allocator_defaults = "," + std::string(ardia::desktop_memory::kDisabledFeatures);
+  const std::string desktop_defaults = "," + std::string(ardia::desktop_memory::kDisabledFeatures);
   if (scenario == "defaults") {
     assert(!ardiacore::TestFlag("mediaRouteProvider"));
     assert(command->GetSwitchValueASCII("disable-features") ==
-           "DevToolsAcceptDebuggingConnections,MemoryMeasurementInFreezingPolicy" + allocator_defaults);
+           "DevToolsAcceptDebuggingConnections,MemoryMeasurementInFreezingPolicy" + desktop_defaults);
     assert(command->SwitchCount("disable-features") == 1);
     assert(command->GetSwitchValueASCII("disk-cache-size") == "536870912");
     assert(command->SwitchCount("disk-cache-size") == 1);
@@ -312,7 +312,7 @@ int main(int argc, char** argv) {
     const char* expected_enabled = std::getenv("FIXTURE_ENABLED_FEATURES");
     assert(expected_disabled != nullptr);
     assert(expected_enabled != nullptr);
-    assert(command->GetSwitchValueASCII("disable-features") == std::string(expected_disabled) + allocator_defaults);
+    assert(command->GetSwitchValueASCII("disable-features") == std::string(expected_disabled) + desktop_defaults);
     assert(command->SwitchCount("disable-features") == 1);
     assert(command->GetSwitchValueASCII("enable-features") == std::string(expected_enabled));
     assert(command->SwitchCount("enable-features") == 1);
@@ -351,7 +351,7 @@ int main(int argc, char** argv) {
   } else if (scenario == "approval") {
     assert(command->GetSwitchValueASCII("disable-features") ==
            "DevToolsAcceptDebuggingConnections:x,DevToolsAcceptDebuggingConnections,"
-           "MemoryMeasurementInFreezingPolicy" + allocator_defaults);
+           "MemoryMeasurementInFreezingPolicy" + desktop_defaults);
     assert(command->SwitchCount("disable-features") == 1);
     assert(command->GetSwitchValueASCII("enable-features") ==
            "V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,"
@@ -368,7 +368,7 @@ int main(int argc, char** argv) {
   } else if (scenario == "user-features") {
     assert(command->GetSwitchValueASCII("disable-features") ==
            "HardwareMediaKeyHandling,DevToolsAcceptDebuggingConnections,"
-           "MemoryMeasurementInFreezingPolicy" + allocator_defaults);
+           "MemoryMeasurementInFreezingPolicy" + desktop_defaults);
     assert(command->SwitchCount("disable-features") == 1);
     ardiacore::MergeLinuxFeatures(command, "enable-features",
                                   "BrowserInitiatedAutomaticPictureInPicture,WebContentsDiscard");
@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
     ardiacore::MergeLinuxFeatures(command, "disable-features", "HardwareMediaKeyHandling");
     assert(command->GetSwitchValueASCII("disable-features") ==
            "HardwareMediaKeyHandling,DevToolsAcceptDebuggingConnections,"
-           "MemoryMeasurementInFreezingPolicy" + allocator_defaults);
+           "MemoryMeasurementInFreezingPolicy" + desktop_defaults);
     assert(command->SwitchCount("disable-features") == 1);
     ardiacore::MergeLinuxFeatures(command, "force-fieldtrials", "");
     assert(!command->HasSwitch("force-fieldtrials") && command->SwitchCount("force-fieldtrials") == 0);
@@ -569,18 +569,23 @@ fn main() {
         caches = ['PartitionAllocLargeEmptySlotSpanRing', 'PartitionAllocLargeThreadCacheSize',
                   'PartitionAllocAdjustSizeWhenInForeground']
         reducer = '--no-memory-reducer-limit-based --gc-memory-reducer-start-delay-ms=4000 --memory-reducer-delay-ms=4000'
-        for args, per_site, disabled, js in [
-            ([], False, caches, reducer),
+        watchers = ['EnableHangWatcher', 'EnableHangWatcherOnGpuProcess']
+        for args, per_site, disabled, js, watchers_off, watchers_on in [
+            ([], False, caches, reducer, watchers, []),
             (['--process-per-tab', '--js-flags=--nomemory_reducer_limit_based'],
-             False, caches, '--nomemory_reducer_limit_based'),
-            (['--js-flags=--trace-gc', '--js-flags=--expose-gc'], False, caches, reducer + ' --trace-gc --expose-gc'),
+             False, caches, '--nomemory_reducer_limit_based', watchers, []),
+            (['--js-flags=--trace-gc', '--js-flags=--expose-gc'], False, caches, reducer + ' --trace-gc --expose-gc',
+             watchers, []),
             (['--renderer-process-limit=12', '--enable-features=' + ','.join(caches),
               '--js-flags=--trace-gc,--memory_reducer_delay_ms=9000', '--js-flags=--expose-gc'],
-             False, [], '--trace-gc,--memory_reducer_delay_ms=9000 --expose-gc'),
+             False, [], '--trace-gc,--memory_reducer_delay_ms=9000 --expose-gc', watchers, []),
             (['--enable-features=DisableProcessReuse<Trial', '--enable-features=' + caches[0] + '.Group',
-              '--js-flags=--no-memory-reducer'], False, caches[1:], '--no-memory-reducer'),
-            (['--disable-features=Other,ProcessPerSiteUpToMainFrameThreshold'], False, caches, reducer),
-            (['--process-per-site'], True, caches, reducer),
+              '--js-flags=--no-memory-reducer'], False, caches[1:], '--no-memory-reducer', watchers, []),
+            (['--disable-features=Other,ProcessPerSiteUpToMainFrameThreshold'], False, caches, reducer, watchers, []),
+            (['--process-per-site'], True, caches, reducer, watchers, []),
+            (['--enable-features=Example', '--enable-features=EnableHangWatcher:p/1',
+              '--disable-features=EnableHangWatcherOnGpuProcess<Trial'],
+             False, caches, reducer, ['EnableHangWatcherOnGpuProcess<Trial'], ['EnableHangWatcher:p/1']),
         ]:
             outputs = {'macOS': subprocess.check_output([rust, *args], text=True),
                        'Linux': self.run_case('memory', *args).stdout}
@@ -606,6 +611,8 @@ fn main() {
                     lists = [s.split('=', 1)[1] for s in switches if s.startswith('--disable-features=')]
                     self.assertEqual(len(lists), 1)
                     self.assertCountEqual([f for f in lists[0].split(',') if f.startswith('PartitionAlloc')], disabled)
+                    self.assertEqual([f for f in lists[0].split(',') if f.startswith('EnableHangWatcher')], watchers_off)
+                    self.assertEqual([f for f in enabled if f.startswith('EnableHangWatcher')], watchers_on)
 
     def test_positional_paths_cannot_supply_v8_flags(self):
         args = self.run_case('memory', '--js-flags=--trace-gc', '/js-flags=--no-memory-reducer',
