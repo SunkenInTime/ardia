@@ -3904,20 +3904,24 @@ mod tests {
             "tab",
             json!({ "key": key, "name": "ready", "data": {} }),
         );
+        let urls = || {
+            events
+                .drain()
+                .into_iter()
+                .filter(|e| matches!(e, EngineEvent::UrlChanged { .. }))
+                .collect::<Vec<_>>()
+        };
+        assert!(urls().is_empty());
         navigate(&host, &key, page.clone());
-        navigate(&host, &key, page);
-        let urls: Vec<_> = events
-            .drain()
-            .into_iter()
-            .filter(|e| matches!(e, EngineEvent::UrlChanged { .. }))
-            .collect();
         assert_eq!(
-            urls,
+            urls(),
             vec![EngineEvent::UrlChanged {
                 tab,
                 url: "https://a.test/".into()
             }]
         );
+        navigate(&host, &key, page);
+        assert!(urls().is_empty());
     }
 
     fn container_tab(
