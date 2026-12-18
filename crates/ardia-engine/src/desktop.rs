@@ -752,6 +752,7 @@ struct DesktopTab {
     window: Option<EngineWindowId>,
     info: TabInfo,
     discarded: bool,
+    reannounce_url: bool,
     phase: Phase,
     frame: Option<Rect>,
     frame_request: u64,
@@ -1413,7 +1414,7 @@ impl DesktopShared {
                     if loading && !entry.info.loading {
                         events.push(EngineEvent::LoadingChanged { tab, loading: true });
                     }
-                    if url != entry.info.url {
+                    if std::mem::take(&mut entry.reannounce_url) || url != entry.info.url {
                         entry.info.url = url.clone();
                         events.push(EngineEvent::UrlChanged { tab, url });
                     }
@@ -1541,6 +1542,7 @@ impl DesktopShared {
                 "ready" => {
                     if std::mem::take(&mut entry.discarded) {
                         entry.info.discarded = false;
+                        entry.reannounce_url = true;
                         events.push(EngineEvent::DiscardedChanged {
                             tab,
                             discarded: false,
@@ -3880,6 +3882,41 @@ mod tests {
         assert_eq!(
             drained.last(),
             Some(&EngineEvent::ZoomChanged { tab, zoom: 1.25 })
+        );
+    }
+
+    #[test]
+    fn a_woken_discarded_tab_reports_its_url_again() {
+        let (engine, host, window, profile) = desktop();
+        let events = engine.subscribe();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let page = json!({ "url": "https://a.test/", "title": "A", "canGoBack": false, "canGoForward": false, "isLoading": false, "committedUrl": "https://a.test/" });
+        navigate(&host, &key, page.clone());
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "discarded", "data": {} }),
+        );
+        events.drain();
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "ready", "data": {} }),
+        );
+        navigate(&host, &key, page.clone());
+        navigate(&host, &key, page);
+        let urls: Vec<_> = events
+            .drain()
+            .into_iter()
+            .filter(|e| matches!(e, EngineEvent::UrlChanged { .. }))
+            .collect();
+        assert_eq!(
+            urls,
+            vec![EngineEvent::UrlChanged {
+                tab,
+                url: "https://a.test/".into()
+            }]
         );
     }
 
