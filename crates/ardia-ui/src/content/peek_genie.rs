@@ -131,6 +131,19 @@ pub fn genie_grid(card: Rect, source: Rect, aways: &RowAways) -> GenieMesh {
     GenieMesh { card, points }
 }
 
+pub fn hold_rows_in_order(mesh: &mut GenieMesh) {
+    let stride = GENIE_COLUMNS + 1;
+    for r in 1..=GENIE_ROWS {
+        let above = (0..stride)
+            .map(|c| mesh.points[(r - 1) * stride + c][1])
+            .fold(f32::MIN, f32::max);
+        for c in 0..stride {
+            let y = &mut mesh.points[r * stride + c][1];
+            *y = y.max(above);
+        }
+    }
+}
+
 pub fn rest_grid(card: Rect) -> GenieMesh {
     let mut points = [[0.0f32; 2]; GENIE_POINTS];
     for r in 0..=GENIE_ROWS {

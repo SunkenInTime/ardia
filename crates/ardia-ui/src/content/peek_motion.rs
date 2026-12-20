@@ -328,6 +328,7 @@ pub struct PeekMotion {
     genie_start: f64,
     close_warp: Option<CloseWarp>,
     chrome_in: Option<f64>,
+    chrome_gone: bool,
     geometry: Option<StageGeometry>,
     m: PeekSpring,
     presence: PeekSpring,
@@ -351,6 +352,7 @@ impl Default for PeekMotion {
             genie_start: 0.0,
             close_warp: None,
             chrome_in: None,
+            chrome_gone: false,
             geometry: None,
             m: PeekSpring::new(0.0, SETTLE_RESPONSE),
             presence: PeekSpring::new(1.0, SCRIM_RESPONSE),
@@ -667,6 +669,7 @@ impl PeekMotion {
             PeekPhase::Closing if self.close_warp.is_some() => {
                 if !self.can_warp {
                     self.close_warp = None;
+                    self.chrome_gone = true;
                     self.presence.jump(1.0);
                     self.presence.aim(0.0, Some(CLOSE_RESPONSE));
                     self.m.aim(self.m.value.min(0.0), Some(CLOSE_RESPONSE));
@@ -777,7 +780,11 @@ impl PeekMotion {
         let pinch_alpha = if mv < 0.0 { unit(1.0 + 1.6 * mv) } else { 1.0 };
         let fv = self.fade_value(now);
         f.card_alpha = unit(presence_alpha * pinch_alpha * fv) as f32;
-        f.chrome_alpha = unit((1.0 - 1.6 * ec) * self.chrome_in_value(now)) as f32;
+        f.chrome_alpha = if self.chrome_gone {
+            0.0
+        } else {
+            unit((1.0 - 1.6 * ec) * self.chrome_in_value(now)) as f32
+        };
         let scrim_pinch = if mv >= 0.0 {
             1.0 - ec
         } else {
@@ -894,6 +901,7 @@ impl PeekMotion {
             p[0] += w.offsets[i][0] * keep;
             p[1] += w.offsets[i][1] * keep;
         }
+        peek_genie::hold_rows_in_order(&mut mesh);
         mesh.card = g.card;
         let nearest = rows.iter().copied().fold(1.0, f64::min);
         f.card = w.card;
@@ -1517,6 +1525,61 @@ mod tests {
                 assert!((0.0..=1.0).contains(&f.scrim_alpha));
             }
             assert_eq!(m.take_outcome(), Some(PeekOutcome::Closed), "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn a_close_from_mid_entrance_keeps_every_row_in_order() {
+        let mut m = PeekMotion {
+            can_warp: true,
+            ..PeekMotion::default()
+        };
+        m.begin(0.0, true);
+        m.set_geometry(
+            stage_geometry(StageInput {
+                width: 1200.0,
+                height: 800.0,
+                page_top: 40.0,
+                inset: 9.0,
+                radius: 10.0,
+                buttons: PeekButtons::Top,
+                from: Some([200.0, 219.0]),
+                at_tab_size: false,
+            }),
+            0.0,
+        );
+        m.mark_ready(0.0);
+        let t = run_until(&mut m, 0.0, 0.05);
+        assert!(m.close(t));
+        for step in 1..=72 {
+            let now = t + f64::from(step) / 240.0;
+            m.advance(now);
+            let Some(mesh) = m.frame(now).mesh else {
+                break;
+            };
+            for r in 1..=peek_genie::GENIE_ROWS {
+                assert!(
+                    mesh.at(r, 0)[1] >= mesh.at(r - 1, 0)[1],
+                    "row {r} passes the one above it at {now}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_genie_close_that_loses_the_mesh_keeps_the_chrome_hidden() {
+        let mut m = warping_motion();
+        let t = run_until(&mut m, 0.0, 1.0);
+        assert!(m.close(t));
+        m.can_warp = false;
+        let mut now = t;
+        for _ in 0..12 {
+            now += 1.0 / 120.0;
+            m.advance(now);
+            if m.phase() == PeekPhase::Finished {
+                break;
+            }
+            assert_eq!(m.frame(now).chrome_alpha, 0.0);
         }
     }
 }

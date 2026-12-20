@@ -24,17 +24,17 @@ impl BrowserWindowView {
             .and_then(|w| w.chrome.peek.as_ref())
             .filter(|_| shown.is_none())
             .map(|peek| &peek.tab_id);
-        let ready = shown
-            .and_then(|peek| state.tab(peek.tab_id.as_str()))
-            .is_some_and(|tab| {
-                let painted = !tab.title.is_empty() || !tab.live.loading;
-                let attached = self
-                    .host
-                    .tab_native_views(tab.id.clone())
-                    .and_then(|views| views.page_view)
-                    .is_some();
-                painted && attached
-            });
+        let peek_tab = shown.and_then(|peek| state.tab(peek.tab_id.as_str()));
+        let attached = peek_tab.is_some_and(|tab| {
+            self.host
+                .tab_native_views(tab.id.clone())
+                .and_then(|views| views.page_view)
+                .is_some()
+        });
+        let ready =
+            attached && peek_tab.is_some_and(|tab| !tab.title.is_empty() || !tab.live.loading);
+        let warps_natively = attached
+            && peek_tab.is_some_and(|tab| crate::pages::InternalPage::of(&tab.url).is_none());
         let stage = shown.map(|peek| {
             stage_input(
                 layout.card,
@@ -51,7 +51,7 @@ impl BrowserWindowView {
                 hidden_peek: hidden,
                 ready,
                 reduce: cx.reduce_motion(),
-                can_warp: window.supports_native_view_warp(),
+                can_warp: warps_natively && window.supports_native_view_warp(),
                 stage,
             },
             motion_clock::now(),

@@ -35,7 +35,7 @@ struct MeshFace {
     w: [f32; 4],
 }
 
-type Make = unsafe extern "C" fn(
+type Make = unsafe extern "C-unwind" fn(
     *const AnyClass,
     Sel,
     usize,
@@ -44,7 +44,7 @@ type Make = unsafe extern "C" fn(
     *const MeshFace,
     *mut AnyObject,
 ) -> *mut AnyObject;
-type Read = unsafe extern "C" fn(*mut AnyObject, Sel, usize) -> MeshVertex;
+type Read = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, usize) -> MeshVertex;
 
 struct Runtime {
     class: &'static AnyClass,

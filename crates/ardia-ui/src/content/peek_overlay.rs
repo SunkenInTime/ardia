@@ -489,7 +489,7 @@ pub fn peek_overlay(
                     }
                     PeekScrim::LeavesPage => this,
                 })
-                .when(scrim_shown, |this| {
+                .when(scrim_shown && f.mesh.is_none(), |this| {
                     this.child(
                         PushButton::on_press("dismiss-peek", "Close Peek", move |window, cx| {
                             emit.send(dismiss.clone(), window, cx);
