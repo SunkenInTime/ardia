@@ -34,7 +34,10 @@ impl BrowserWindowView {
         let ready =
             attached && peek_tab.is_some_and(|tab| !tab.title.is_empty() || !tab.live.loading);
         let warps_natively = attached
-            && peek_tab.is_some_and(|tab| crate::pages::InternalPage::of(&tab.url).is_none());
+            && peek_tab.is_some_and(|tab| {
+                crate::pages::InternalPage::of(&tab.url).is_none()
+                    && self.host.retiring_page(tab.id.clone()).is_none()
+            });
         let stage = shown.map(|peek| {
             stage_input(
                 layout.card,
@@ -64,6 +67,31 @@ impl BrowserWindowView {
         if shown.is_some() && self.peek_motion.motion().animating() {
             window.request_animation_frame();
         }
+    }
+
+    pub(crate) fn place_page_view(
+        &self,
+        view: &gpui::NativeView,
+        tab: &ardia_state::tabs::Tab,
+        layout: &ChromeLayout,
+        window: &Window,
+    ) {
+        view.set_scales_by_layer(tab.live.peek);
+        let warp = (tab.live.peek && !tab.live.fullscreen)
+            .then(|| self.peek_motion.frame())
+            .flatten()
+            .and_then(|frame| {
+                crate::content::peek_warp::peek_warp(
+                    &frame,
+                    layout.card,
+                    self.peek_motion
+                        .motion()
+                        .geometry()
+                        .map_or(0.0, |geometry| geometry.tab.y),
+                    self.look.p.dark,
+                )
+            });
+        view.set_warp(warp, window);
     }
 
     pub(crate) fn peek_shown(&self, cx: &mut Context<Self>) -> Option<PeekShown> {

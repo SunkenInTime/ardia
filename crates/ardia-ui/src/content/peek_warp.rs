@@ -1,0 +1,114 @@
+use crate::content::peek_motion::{PeekFrame, StageGeometry};
+use crate::content::peek_overlay::{SCRIM_DARK, SCRIM_LIGHT};
+use crate::primitives::theme_bridge::hsla;
+use crate::scale::px;
+use crate::window::layout::Rect;
+
+pub fn gpui_scrim_height(frame: &PeekFrame, g: &StageGeometry, area_height: f32) -> f32 {
+    if frame.mesh.is_some() {
+        g.tab.y.clamp(0.0, area_height)
+    } else {
+        area_height
+    }
+}
+
+pub fn page_opacity(frame: &PeekFrame) -> f32 {
+    if frame.mesh.is_some() {
+        1.0
+    } else {
+        frame.card_alpha.clamp(0.0, 1.0)
+    }
+}
+
+pub fn input_shield(frame: &PeekFrame) -> Option<gpui::Stateful<gpui::Div>> {
+    use gpui::{InteractiveElement, Styled};
+    frame.mesh.map(|_| {
+        gpui::div()
+            .id("peek-warp-shield")
+            .absolute()
+            .inset_0()
+            .occlude()
+    })
+}
+
+pub fn warp_stage(area: Rect, page_top: f32) -> Rect {
+    let top = page_top.clamp(0.0, area.h);
+    Rect::new(area.x, area.y + top, area.w, area.h - top)
+}
+
+pub fn peek_warp(
+    frame: &PeekFrame,
+    area: Rect,
+    page_top: f32,
+    dark: bool,
+) -> Option<gpui::NativeViewWarp> {
+    let mesh = frame.mesh?;
+    let stage = warp_stage(area, page_top);
+    let scrim = if dark { SCRIM_DARK } else { SCRIM_LIGHT };
+    let to = mesh
+        .page_mesh(frame.shown_page)
+        .into_iter()
+        .map(|[x, y]| gpui::point(px(area.x + x), px(area.y + y)))
+        .collect();
+    Some(gpui::NativeViewWarp {
+        stage: gpui::Bounds::new(
+            gpui::point(px(stage.x), px(stage.y)),
+            gpui::size(px(stage.w), px(stage.h)),
+        ),
+        backdrop: hsla(ardia_theme::tokens::SHADE)
+            .opacity(scrim * frame.scrim_alpha.clamp(0.0, 1.0)),
+        opacity: frame.card_alpha.clamp(0.0, 1.0),
+        rows: crate::content::peek_genie::PAGE_MESH_ROWS,
+        columns: crate::content::peek_genie::PAGE_MESH_COLUMNS,
+        to,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::content::peek_motion::{stage_geometry, stage_input};
+    use ardia_state::settings::PeekButtons;
+
+    #[test]
+    fn a_warping_frame_hands_the_page_its_mesh_in_window_points() {
+        use crate::content::peek_genie::{PAGE_MESH_COLUMNS, PAGE_MESH_ROWS, rest_grid};
+        let area = Rect::new(240.0, 52.0, 1200.0, 800.0);
+        let card = Rect::new(66.0, 44.0, 1068.0, 712.0);
+        let page = Rect::new(72.0, 82.0, 1056.0, 668.0);
+        let frame = PeekFrame {
+            mesh: Some(rest_grid(card)),
+            shown_page: page,
+            scrim_alpha: 0.5,
+            card_alpha: 0.75,
+            ..PeekFrame::default()
+        };
+        let warp = peek_warp(&frame, area, 40.0, true).expect("a mesh frame warps");
+        assert!(warp.is_valid());
+        assert_eq!(
+            (warp.rows, warp.columns),
+            (PAGE_MESH_ROWS, PAGE_MESH_COLUMNS)
+        );
+        let at = |v: f32| v * crate::scale::current();
+        assert!((f32::from(warp.to[0].x) - at(area.x + page.x)).abs() < 1e-2);
+        assert!((f32::from(warp.to[0].y) - at(area.y + page.y)).abs() < 1e-2);
+        assert!((f32::from(warp.stage.origin.y) - at(area.y + 40.0)).abs() < 1e-2);
+        assert!((f32::from(warp.stage.size.height) - at(area.h - 40.0)).abs() < 1e-2);
+        assert!((warp.backdrop.a - SCRIM_DARK * 0.5).abs() < 1e-4);
+        assert_eq!(warp.opacity, 0.75);
+        assert!(peek_warp(&PeekFrame::default(), area, 40.0, true).is_none());
+        let g = stage_geometry(stage_input(
+            area,
+            Rect::new(area.x, area.y + 40.0, area.w, area.h - 40.0),
+            9.0,
+            10.0,
+            PeekButtons::Top,
+            None,
+        ));
+        assert_eq!(gpui_scrim_height(&frame, &g, area.h), 40.0);
+        assert_eq!(gpui_scrim_height(&PeekFrame::default(), &g, area.h), area.h);
+        assert_eq!(page_opacity(&frame), 1.0);
+        assert!(input_shield(&frame).is_some());
+        assert!(input_shield(&PeekFrame::default()).is_none());
+    }
+}

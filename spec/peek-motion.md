@@ -23,15 +23,16 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   page warps, its container fills the stage (the content area below the toolbar, `warp_stage`) and draws the dim
   behind it, and GPUI dims only the toolbar band above it (`gpui_scrim_height`), so the warped page is never dimmed,
   the dim is never doubled where the funnel leaves the page's rectangle, and the toolbar is dimmed throughout.
-  While the page warps, a press on the dim doesn't close the Peek (the warped page reaches past its resting
-  rectangle, over the dim's button).
+  While the page warps, no press reaches the page or closes the Peek: the page's input stays at its resting
+  rectangle while its pixels are drawn elsewhere, so a press there could land on a control nobody sees under the
+  pointer, and the warped page reaches past that rectangle over the dim's button. Esc and a pinch still close it.
+  An engine switch's retiring page, which the mesh doesn't reach, keeps the zoom.
 - **The card's chrome lands after the page.** GPUI draws the bar, frame and shadow, which a Core Animation mesh can't
   bend, so they are hidden while the page warps and fade in over 150 ms once it lands, and drop at once when a close
   starts. This differs from the React Native card, which bent its bar with the page.
 - **Linux and Windows** report no warp (`Window::supports_native_view_warp`), so they keep the zoom they always had.
 - **Not ported yet.** The `peekGenie` remote kill switch (GPUI has no remote switches), the `ARDIA_TEST` mesh keys,
-  the residual warp that let a pinch during the entrance keep every point where it was, and landing the warp at once
-  when a press reaches the page during the entrance (the press already reaches the page where it will rest).
+  and the residual warp that let a pinch during the entrance keep every point where it was.
 
 ## Design (React Native app, retired)
 

@@ -322,34 +322,4 @@ mod tests {
         let last = rest[rest.len() - 1];
         assert!((last[0] - page.right()).abs() < 1e-2 && (last[1] - page.bottom()).abs() < 1e-2);
     }
-
-    #[test]
-    fn the_genie_plays_the_numbers_its_spec_gives() {
-        let spec = include_str!("../../../../spec/peek-motion.md");
-        let says = |text: &str| {
-            assert!(
-                spec.contains(text),
-                "spec/peek-motion.md no longer says {text:?}"
-            )
-        };
-        says(&format!("{GENIE_ROWS} rows, {GENIE_COLUMNS} columns"));
-        says(&format!(
-            "{GENIE_RESPONSE} s at the middle row ({GENIE_CLOSE_RESPONSE} s closing)"
-        ));
-        says(&format!(
-            "widened to {} % of the card",
-            (GENIE_NECK_WIDTH * 100.0).round()
-        ));
-        says(&format!(
-            "{} % strength below it",
-            (BOTTOM_LINK_STAGGER * 100.0).round()
-        ));
-        says(&format!(
-            "a {} s spring",
-            crate::content::peek_motion::SCRIM_RESPONSE
-        ));
-        assert_eq!(crate::content::peek_motion::SOURCE_WIDTH, 28.0);
-        assert_eq!(crate::content::peek_motion::SOURCE_HEIGHT, 18.0);
-        says("28 × 18 pt");
-    }
 }

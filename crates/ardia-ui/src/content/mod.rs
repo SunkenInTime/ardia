@@ -11,6 +11,7 @@ pub mod pane_handle;
 pub mod peek_genie;
 pub mod peek_motion;
 pub mod peek_overlay;
+pub mod peek_warp;
 pub(crate) mod slots;
 pub mod split_empty;
 pub mod split_view;
