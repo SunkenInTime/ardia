@@ -30,7 +30,8 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   starts. This differs from the React Native card, which bent its bar with the page.
 - **Linux and Windows** report no warp (`Window::supports_native_view_warp`), so they keep the zoom they always had.
 - **Not ported yet.** The `peekGenie` remote kill switch (GPUI has no remote switches), the `ARDIA_TEST` mesh keys,
-  and the residual warp that let a pinch during the entrance keep every point where it was.
+  the residual warp that let a pinch during the entrance keep every point where it was, and landing the warp at once
+  when a press reaches the page during the entrance (the press already reaches the page where it will rest).
 
 ## Design (React Native app, retired)
 
