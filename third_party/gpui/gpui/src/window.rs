@@ -90,7 +90,10 @@ pub use control_click::ControlClick;
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
 pub use native_view::NativeViewInputStep;
 use native_view::NativeViewState;
-pub use native_view::{ForeignWindowShade, NativeView, NativeViewDevicePlacement, NativeViewId};
+pub use native_view::{
+    ForeignWindowShade, MAX_NATIVE_VIEW_WARP_GRID, NativeView, NativeViewDevicePlacement,
+    NativeViewId, NativeViewWarp,
+};
 pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
@@ -4943,6 +4946,11 @@ impl Window {
     #[allow(missing_docs)]
     pub fn shades_foreign_windows(&self) -> bool {
         self.platform_window.shades_foreign_windows()
+    }
+
+    #[allow(missing_docs)]
+    pub fn supports_native_view_warp(&self) -> bool {
+        self.platform_window.supports_native_view_warp()
     }
 
     #[allow(missing_docs)]

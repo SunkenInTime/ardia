@@ -4832,6 +4832,17 @@ impl BrowserWindowView {
                 .attach(&tab.id, false, handle, page_bg, window, cx);
             if let Some(view) = &page {
                 view.set_scales_by_layer(tab.live.peek);
+                let warp = (tab.live.peek && !tab.live.fullscreen)
+                    .then(|| self.peek_motion.frame())
+                    .flatten()
+                    .and_then(|frame| {
+                        crate::content::peek_overlay::peek_warp(
+                            &frame,
+                            layout.card,
+                            self.look.p.dark,
+                        )
+                    });
+                view.set_warp(warp, window);
             }
             if let Some(view) = &page {
                 self.watch_page_focus(&tab.id, view, window, cx);

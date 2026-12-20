@@ -51,6 +51,7 @@ impl BrowserWindowView {
                 hidden_peek: hidden,
                 ready,
                 reduce: cx.reduce_motion(),
+                can_warp: window.supports_native_view_warp(),
                 stage,
             },
             motion_clock::now(),

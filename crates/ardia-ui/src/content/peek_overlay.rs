@@ -438,7 +438,11 @@ pub fn peek_overlay(
         .when((page_scale - 1.0).abs() > 1e-4, |this| {
             this.scale(page_scale)
         })
-        .opacity(f.card_alpha.clamp(0.0, 1.0))
+        .opacity(if f.mesh.is_some() {
+            1.0
+        } else {
+            f.card_alpha.clamp(0.0, 1.0)
+        })
         .rounded_tl(px(f.top_radius / page_scale_safe))
         .rounded_tr(px(f.top_radius / page_scale_safe))
         .rounded_bl(px(f.bottom_radius / page_scale_safe))
@@ -676,6 +680,28 @@ pub fn peek_native_corners(shown: &PeekFrame, gap: f32) -> gpui::Corners<gpui::P
         bottom_right: gpui::px(bottom),
         bottom_left: gpui::px(bottom),
     }
+}
+
+pub fn peek_warp(frame: &PeekFrame, area: Rect, dark: bool) -> Option<gpui::NativeViewWarp> {
+    let mesh = frame.mesh?;
+    let scrim = if dark { SCRIM_DARK } else { SCRIM_LIGHT };
+    let to = mesh
+        .page_mesh(frame.shown_page)
+        .into_iter()
+        .map(|[x, y]| gpui::point(px(area.x + x), px(area.y + y)))
+        .collect();
+    Some(gpui::NativeViewWarp {
+        stage: gpui::Bounds::new(
+            gpui::point(px(area.x), px(area.y)),
+            gpui::size(px(area.w), px(area.h)),
+        ),
+        backdrop: hsla(ardia_theme::tokens::SHADE)
+            .opacity(scrim * frame.scrim_alpha.clamp(0.0, 1.0)),
+        opacity: frame.card_alpha.clamp(0.0, 1.0),
+        rows: crate::content::peek_genie::PAGE_MESH_ROWS,
+        columns: crate::content::peek_genie::PAGE_MESH_COLUMNS,
+        to,
+    })
 }
 
 pub fn peek_click_point(
@@ -932,5 +958,32 @@ mod tests {
             f32::from(wide.bottom_left),
             10.0 * NATIVE_CORNER_INSIDE_FILLET
         );
+    }
+
+    #[test]
+    fn a_warping_frame_hands_the_page_its_mesh_in_window_points() {
+        use crate::content::peek_genie::{PAGE_MESH_COLUMNS, PAGE_MESH_ROWS, rest_grid};
+        let area = Rect::new(240.0, 52.0, 1200.0, 800.0);
+        let card = Rect::new(66.0, 44.0, 1068.0, 712.0);
+        let page = Rect::new(72.0, 82.0, 1056.0, 668.0);
+        let frame = PeekFrame {
+            mesh: Some(rest_grid(card)),
+            shown_page: page,
+            scrim_alpha: 0.5,
+            card_alpha: 0.75,
+            ..PeekFrame::default()
+        };
+        let warp = peek_warp(&frame, area, true).expect("a mesh frame warps");
+        assert!(warp.is_valid());
+        assert_eq!(
+            (warp.rows, warp.columns),
+            (PAGE_MESH_ROWS, PAGE_MESH_COLUMNS)
+        );
+        let first = warp.to[0];
+        assert!((f32::from(first.x) - (area.x + page.x) * crate::scale::current()).abs() < 1e-2);
+        assert!((f32::from(first.y) - (area.y + page.y) * crate::scale::current()).abs() < 1e-2);
+        assert!((warp.backdrop.a - SCRIM_DARK * 0.5).abs() < 1e-4);
+        assert_eq!(warp.opacity, 0.75);
+        assert!(peek_warp(&PeekFrame::default(), area, true).is_none());
     }
 }

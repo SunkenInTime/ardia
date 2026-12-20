@@ -8,6 +8,7 @@ pub mod load_fill;
 pub mod nav_buttons;
 pub mod pane_drag;
 pub mod pane_handle;
+pub mod peek_genie;
 pub mod peek_motion;
 pub mod peek_overlay;
 pub(crate) mod slots;

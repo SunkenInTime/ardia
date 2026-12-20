@@ -3,6 +3,7 @@ use std::time::Instant;
 use ardia_state::TabId;
 use ardia_state::settings::PeekButtons;
 
+use crate::content::peek_genie::{self, GENIE_COLUMNS, GENIE_POINTS, GenieMesh};
 use crate::content::peek_overlay::peek_geometry;
 use crate::sidebar::motion_clock;
 use crate::window::layout::Rect;
@@ -120,6 +121,10 @@ impl Affine {
         }
     }
 
+    pub fn apply_point(&self, p: [f32; 2]) -> [f32; 2] {
+        [self.s * p[0] + self.tx, self.s * p[1] + self.ty]
+    }
+
     pub fn is_identity(&self) -> bool {
         (self.s - 1.0).abs() < 1e-6 && self.tx.abs() < 1e-4 && self.ty.abs() < 1e-4
     }
@@ -224,6 +229,7 @@ pub struct PeekFrame {
     pub top_radius: f32,
     pub bottom_radius: f32,
     pub shown_page: Rect,
+    pub mesh: Option<GenieMesh>,
 }
 
 impl Default for PeekFrame {
@@ -237,6 +243,7 @@ impl Default for PeekFrame {
             top_radius: 0.0,
             bottom_radius: 0.0,
             shown_page: Rect::default(),
+            mesh: None,
         }
     }
 }
@@ -253,6 +260,7 @@ impl PeekFrame {
             top_radius: g.rest_radius,
             bottom_radius: g.rest_bottom_radius,
             shown_page: g.rest,
+            mesh: None,
         }
     }
 
@@ -276,6 +284,7 @@ pub enum PeekPhase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeekEntrance {
+    Genie,
     Affine,
     Fade,
 }
@@ -300,12 +309,25 @@ struct Fade {
     start: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct CloseWarp {
+    start: f64,
+    card: Affine,
+    offsets: [[f32; 2]; GENIE_POINTS],
+    alpha: f64,
+    scrim: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct PeekMotion {
     phase: PeekPhase,
     entrance: PeekEntrance,
     pub reduce: bool,
+    pub can_warp: bool,
     animated_entrance: bool,
+    genie_start: f64,
+    close_warp: Option<CloseWarp>,
+    chrome_in: Option<f64>,
     geometry: Option<StageGeometry>,
     m: PeekSpring,
     presence: PeekSpring,
@@ -324,7 +346,11 @@ impl Default for PeekMotion {
             phase: PeekPhase::Idle,
             entrance: PeekEntrance::Affine,
             reduce: false,
+            can_warp: false,
             animated_entrance: true,
+            genie_start: 0.0,
+            close_warp: None,
+            chrome_in: None,
             geometry: None,
             m: PeekSpring::new(0.0, SETTLE_RESPONSE),
             presence: PeekSpring::new(1.0, SCRIM_RESPONSE),
@@ -383,15 +409,31 @@ impl PeekMotion {
     }
 
     pub fn animating(&self) -> bool {
-        matches!(
-            self.phase,
-            PeekPhase::Waiting
-                | PeekPhase::Entering
-                | PeekPhase::Gesture
-                | PeekPhase::Settling
-                | PeekPhase::Closing
-                | PeekPhase::Promoting
-        )
+        self.chrome_fading()
+            || matches!(
+                self.phase,
+                PeekPhase::Waiting
+                    | PeekPhase::Entering
+                    | PeekPhase::Gesture
+                    | PeekPhase::Settling
+                    | PeekPhase::Closing
+                    | PeekPhase::Promoting
+            )
+    }
+
+    pub fn warping(&self) -> bool {
+        (self.phase == PeekPhase::Entering && self.entrance == PeekEntrance::Genie)
+            || (self.phase == PeekPhase::Closing && self.close_warp.is_some())
+    }
+
+    fn chrome_fading(&self) -> bool {
+        self.chrome_in
+            .is_some_and(|start| self.clock - start < FADE_SECONDS)
+    }
+
+    fn chrome_in_value(&self, now: f64) -> f64 {
+        self.chrome_in
+            .map_or(1.0, |start| unit((now - start) / FADE_SECONDS))
     }
 
     pub fn mid_gesture(&self) -> bool {
@@ -406,15 +448,18 @@ impl PeekMotion {
     }
 
     pub fn begin(&mut self, now: f64, animated: bool) {
-        let reduce = self.reduce;
+        let (reduce, can_warp) = (self.reduce, self.can_warp);
         *self = PeekMotion {
             reduce,
+            can_warp,
             ..PeekMotion::default()
         };
         self.animated_entrance = animated;
         self.phase = PeekPhase::Waiting;
         self.entrance = if reduce {
             PeekEntrance::Fade
+        } else if can_warp {
+            PeekEntrance::Genie
         } else {
             PeekEntrance::Affine
         };
@@ -477,6 +522,7 @@ impl PeekMotion {
             self.finish(PeekOutcome::Closed);
             return true;
         }
+        let shown = self.frame(now);
         self.phase = PeekPhase::Closing;
         if self.reduce {
             self.fade = Fade {
@@ -484,6 +530,8 @@ impl PeekMotion {
                 to: 0.0,
                 start: now,
             };
+        } else if self.can_warp && self.geometry.is_some() {
+            self.start_genie_close(&shown, now);
         } else {
             self.presence.aim(0.0, Some(CLOSE_RESPONSE));
             self.m.aim(self.m.value.min(0.0), Some(CLOSE_RESPONSE));
@@ -500,6 +548,7 @@ impl PeekMotion {
             self.entrance = PeekEntrance::Affine;
             self.presence.jump(if self.reduce { 1.0 } else { 0.0 });
         }
+        self.end_warp(now);
         self.phase = PeekPhase::Promoting;
         if self.reduce {
             self.m.jump(PROMOTED);
@@ -517,6 +566,7 @@ impl PeekMotion {
     }
 
     pub fn gesture_began(&mut self, now: f64) -> bool {
+        self.end_warp(now);
         match self.phase {
             PeekPhase::Entering | PeekPhase::Open | PeekPhase::Settling => self.clock = now,
             PeekPhase::Gesture => {}
@@ -584,6 +634,16 @@ impl PeekMotion {
                 }
             }
             PeekPhase::Entering => match self.entrance {
+                PeekEntrance::Genie => {
+                    if !self.can_warp {
+                        self.fall_back(now);
+                    } else if self.geometry.is_some_and(|g| {
+                        peek_genie::genie_settled(g.card, g.source, now - self.genie_start, true)
+                    }) {
+                        self.snap_open(now);
+                        self.chrome_in = Some(now);
+                    }
+                }
                 PeekEntrance::Affine => {
                     self.presence.step(dt);
                     if self.presence.settled(1e-3) {
@@ -602,6 +662,18 @@ impl PeekMotion {
                 self.m.step(dt);
                 if self.m.settled(5e-4) && self.presence.settled(1e-3) {
                     self.snap_open(now);
+                }
+            }
+            PeekPhase::Closing if self.close_warp.is_some() => {
+                if !self.can_warp {
+                    self.close_warp = None;
+                    self.presence.jump(1.0);
+                    self.presence.aim(0.0, Some(CLOSE_RESPONSE));
+                    self.m.aim(self.m.value.min(0.0), Some(CLOSE_RESPONSE));
+                } else if let (Some(g), Some(w)) = (self.geometry, self.close_warp)
+                    && peek_genie::genie_settled(g.card, g.source, now - w.start, false)
+                {
+                    self.finish(PeekOutcome::Closed);
                 }
             }
             PeekPhase::Closing => {
@@ -661,6 +733,20 @@ impl PeekMotion {
             f.shown_page = g.rest;
             return f;
         }
+        if let Some(w) = self.close_warp.filter(|_| self.phase == PeekPhase::Closing) {
+            return self.close_warp_frame(&g, &w, now, f);
+        }
+        if self.phase == PeekPhase::Entering && self.entrance == PeekEntrance::Genie {
+            let t = now - self.genie_start;
+            let aways = peek_genie::row_aways(g.card, g.source, t, true);
+            f.page = base;
+            f.shown_page = g.rest;
+            f.mesh = Some(peek_genie::genie_grid(g.card, g.source, &aways));
+            f.card_alpha = 1.0;
+            f.chrome_alpha = 0.0;
+            f.scrim_alpha = (1.0 - peek_genie::remaining(t, SCRIM_RESPONSE)) as f32;
+            return f;
+        }
         let mv = self.m.value;
         let e = if mv >= 0.0 {
             rubber(mv / SPREAD_TO_TAB)
@@ -691,7 +777,7 @@ impl PeekMotion {
         let pinch_alpha = if mv < 0.0 { unit(1.0 + 1.6 * mv) } else { 1.0 };
         let fv = self.fade_value(now);
         f.card_alpha = unit(presence_alpha * pinch_alpha * fv) as f32;
-        f.chrome_alpha = unit(1.0 - 1.6 * ec) as f32;
+        f.chrome_alpha = unit((1.0 - 1.6 * ec) * self.chrome_in_value(now)) as f32;
         let scrim_pinch = if mv >= 0.0 {
             1.0 - ec
         } else {
@@ -721,6 +807,8 @@ impl PeekMotion {
         self.phase = PeekPhase::Entering;
         ardia_telemetry::counts::count(if self.reduce {
             "peek_entrances_fade"
+        } else if self.can_warp {
+            "peek_entrances_genie"
         } else {
             "peek_entrances_affine"
         });
@@ -731,6 +819,9 @@ impl PeekMotion {
                 to: 1.0,
                 start: now,
             };
+        } else if self.can_warp {
+            self.entrance = PeekEntrance::Genie;
+            self.genie_start = now;
         } else {
             self.entrance = PeekEntrance::Affine;
             self.presence.jump(0.0);
@@ -747,6 +838,74 @@ impl PeekMotion {
             to: 1.0,
             start: now,
         };
+    }
+
+    fn fall_back(&mut self, now: f64) {
+        ardia_telemetry::counts::count("peek_mesh_fallbacks");
+        self.entrance = PeekEntrance::Affine;
+        self.presence.jump(0.0);
+        self.presence.aim(1.0, Some(SCRIM_RESPONSE));
+        self.genie_start = now;
+    }
+
+    fn end_warp(&mut self, now: f64) {
+        if self.phase == PeekPhase::Entering && self.entrance == PeekEntrance::Genie {
+            ardia_telemetry::counts::count("peek_entrance_interrupts");
+            self.snap_open(now);
+            self.chrome_in = Some(now);
+        }
+    }
+
+    fn start_genie_close(&mut self, shown: &PeekFrame, now: f64) {
+        let Some(g) = self.geometry else {
+            return;
+        };
+        let rest = peek_genie::rest_grid(g.card);
+        let mut offsets = [[0.0f32; 2]; GENIE_POINTS];
+        if let Some(mesh) = shown.mesh {
+            for (i, offset) in offsets.iter_mut().enumerate() {
+                let from = shown.card.apply_point(rest.points[i]);
+                *offset = [mesh.points[i][0] - from[0], mesh.points[i][1] - from[1]];
+            }
+        }
+        self.close_warp = Some(CloseWarp {
+            start: now,
+            card: shown.card,
+            offsets,
+            alpha: f64::from(shown.card_alpha),
+            scrim: f64::from(shown.scrim_alpha),
+        });
+        self.chrome_in = None;
+    }
+
+    fn close_warp_frame(
+        &self,
+        g: &StageGeometry,
+        w: &CloseWarp,
+        now: f64,
+        mut f: PeekFrame,
+    ) -> PeekFrame {
+        let t = now - w.start;
+        let shrink = w.card.apply(g.card);
+        let rows = peek_genie::row_aways(shrink, g.source, t, false);
+        let mut mesh = peek_genie::genie_grid(shrink, g.source, &rows);
+        for (i, p) in mesh.points.iter_mut().enumerate() {
+            let keep = 1.0 - rows[i / (GENIE_COLUMNS + 1)] as f32;
+            p[0] += w.offsets[i][0] * keep;
+            p[1] += w.offsets[i][1] * keep;
+        }
+        mesh.card = g.card;
+        let nearest = rows.iter().copied().fold(1.0, f64::min);
+        f.card = w.card;
+        f.page = Affine::mapping(g.page, g.rest);
+        f.shown_page = g.rest;
+        f.mesh = Some(mesh);
+        f.card_alpha =
+            unit(w.alpha * peek_genie::smooth((1.0 - nearest) / peek_genie::CLOSE_FADE_SPAN))
+                as f32;
+        f.chrome_alpha = 0.0;
+        f.scrim_alpha = unit(w.scrim * peek_genie::remaining(t, SCRIM_RESPONSE)) as f32;
+        f
     }
 
     fn finish(&mut self, outcome: PeekOutcome) {
@@ -791,6 +950,7 @@ pub struct DriveInput<'a> {
     pub hidden_peek: Option<&'a TabId>,
     pub ready: bool,
     pub reduce: bool,
+    pub can_warp: bool,
     pub stage: Option<StageInput>,
 }
 
@@ -826,6 +986,7 @@ impl PeekDriver {
     pub fn drive(&mut self, input: DriveInput<'_>, now: Instant) -> Option<PeekOutcome> {
         let t = self.secs(now);
         self.motion.reduce = input.reduce;
+        self.motion.can_warp = input.can_warp;
         if let Some(hidden) = input.hidden_peek
             && self.tab.as_ref() != Some(hidden)
         {
@@ -840,6 +1001,7 @@ impl PeekDriver {
                 self.pinching = false;
                 self.motion = PeekMotion {
                     reduce: input.reduce,
+                    can_warp: input.can_warp,
                     ..PeekMotion::default()
                 };
             }
@@ -1121,6 +1283,7 @@ mod tests {
                 hidden_peek: hidden,
                 ready: false,
                 reduce: false,
+                can_warp: false,
                 stage: Some(StageInput {
                     width: 1200.0,
                     height: 800.0,
@@ -1153,6 +1316,7 @@ mod tests {
                 hidden_peek: None,
                 ready: false,
                 reduce: false,
+                can_warp: false,
                 stage: None,
             }
         }
@@ -1160,5 +1324,199 @@ mod tests {
         assert_eq!(d.motion().phase(), PeekPhase::Waiting);
         d.drive(input(None), now);
         assert!(!d.motion().animating());
+    }
+
+    fn warping_motion() -> PeekMotion {
+        let mut m = PeekMotion {
+            can_warp: true,
+            ..PeekMotion::default()
+        };
+        m.begin(0.0, true);
+        m.set_geometry(stage(), 0.0);
+        m.mark_ready(0.0);
+        m
+    }
+
+    fn max_gap(a: &GenieMesh, b: &GenieMesh) -> f32 {
+        a.points
+            .iter()
+            .zip(b.points.iter())
+            .map(|(p, q)| (p[0] - q[0]).abs().max((p[1] - q[1]).abs()))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_window_that_can_warp_opens_the_peek_with_a_genie_out_of_the_link() {
+        let g = stage();
+        let mut m = warping_motion();
+        assert_eq!(m.phase(), PeekPhase::Entering);
+        assert_eq!(m.entrance(), PeekEntrance::Genie);
+        assert!(m.warping());
+        let first = m.frame(0.0);
+        let mesh = first.mesh.expect("the entrance is a mesh");
+        let neck = peek_genie::neck(g.card, g.source);
+        assert!(mesh.bounds().w <= neck.w + 1e-3 && mesh.bounds().h <= neck.h + 1e-3);
+        assert_eq!(first.card_alpha, 1.0);
+        assert_eq!(first.chrome_alpha, 0.0);
+        assert!(first.card.is_identity());
+        let t = run_until(&mut m, 0.0, 0.08);
+        let mid = m.frame(t).mesh.expect("still warping");
+        let top = mid.at(0, GENIE_COLUMNS)[0] - mid.at(0, 0)[0];
+        let bottom =
+            mid.at(peek_genie::GENIE_ROWS, GENIE_COLUMNS)[0] - mid.at(peek_genie::GENIE_ROWS, 0)[0];
+        assert!(
+            bottom > top + 1.0,
+            "the rows far from the link lead: {top} {bottom}"
+        );
+        let t = run_until(&mut m, t, 0.55);
+        assert_eq!(m.phase(), PeekPhase::Open);
+        let landed = m.frame(t);
+        assert!(landed.mesh.is_none());
+        assert!(landed.chrome_alpha < 1.0);
+        assert!(m.animating(), "the chrome still fades in");
+        let t = run_until(&mut m, t, t + FADE_SECONDS + 0.02);
+        assert_eq!(m.frame(t).chrome_alpha, 1.0);
+        assert!(!m.animating());
+    }
+
+    #[test]
+    fn a_window_that_cannot_warp_keeps_the_zoom() {
+        let mut m = PeekMotion::default();
+        m.begin(0.0, true);
+        m.set_geometry(stage(), 0.0);
+        m.mark_ready(0.0);
+        assert_eq!(m.entrance(), PeekEntrance::Affine);
+        assert!(m.frame(0.05).mesh.is_none());
+        let mut reduced = PeekMotion {
+            reduce: true,
+            can_warp: true,
+            ..PeekMotion::default()
+        };
+        reduced.begin(0.0, true);
+        reduced.set_geometry(stage(), 0.0);
+        reduced.mark_ready(0.0);
+        assert_eq!(reduced.entrance(), PeekEntrance::Fade);
+        assert!(reduced.frame(0.05).mesh.is_none());
+    }
+
+    #[test]
+    fn closing_folds_the_card_back_into_the_link_without_a_jump() {
+        let g = stage();
+        let mut m = warping_motion();
+        let t = run_until(&mut m, 0.0, 1.0);
+        assert_eq!(m.phase(), PeekPhase::Open);
+        assert!(m.close(t));
+        assert!(m.warping());
+        let first = m.frame(t).mesh.expect("the close is a mesh");
+        assert!(max_gap(&first, &peek_genie::rest_grid(g.card)) < 0.01);
+        let t2 = run_until(&mut m, t, t + 0.1);
+        let mid = m.frame(t2);
+        assert!(mid.mesh.is_some() && mid.scrim_alpha < 1.0);
+        run_until(&mut m, t2, t + 0.6);
+        assert_eq!(m.take_outcome(), Some(PeekOutcome::Closed));
+        assert_eq!(m.take_outcome(), None);
+    }
+
+    #[test]
+    fn closing_during_the_genie_starts_from_what_was_on_screen() {
+        let mut m = warping_motion();
+        let t = run_until(&mut m, 0.0, 0.07);
+        let shown = m.frame(t).mesh.expect("warping");
+        assert!(m.close(t));
+        let first = m.frame(t).mesh.expect("closing warps");
+        assert!(max_gap(&first, &shown) < 0.01);
+        run_until(&mut m, t, t + 0.6);
+        assert_eq!(m.take_outcome(), Some(PeekOutcome::Closed));
+    }
+
+    #[test]
+    fn a_pinch_or_open_as_tab_during_the_genie_ends_the_warp() {
+        let mut m = warping_motion();
+        let t = run_until(&mut m, 0.0, 0.05);
+        assert!(m.gesture_began(t));
+        assert_eq!(m.phase(), PeekPhase::Gesture);
+        assert!(m.frame(t).mesh.is_none());
+        let mut p = warping_motion();
+        let t = run_until(&mut p, 0.0, 0.05);
+        assert!(p.promote(t));
+        assert_eq!(p.phase(), PeekPhase::Promoting);
+        assert!(p.frame(t).mesh.is_none());
+    }
+
+    #[test]
+    fn losing_the_mesh_mid_motion_falls_back_to_the_zoom() {
+        let mut m = warping_motion();
+        let t = run_until(&mut m, 0.0, 0.05);
+        m.can_warp = false;
+        m.advance(t + 0.01);
+        assert_eq!(m.entrance(), PeekEntrance::Affine);
+        assert!(m.frame(t + 0.01).mesh.is_none());
+        let mut c = warping_motion();
+        let t = run_until(&mut c, 0.0, 1.0);
+        assert!(c.close(t));
+        c.can_warp = false;
+        let t = run_until(&mut c, t, t + 0.02);
+        assert!(c.frame(t).mesh.is_none());
+        run_until(&mut c, t, t + 1.0);
+        assert_eq!(c.take_outcome(), Some(PeekOutcome::Closed));
+    }
+
+    #[test]
+    fn every_frame_of_open_and_close_keeps_the_mesh_finite_and_in_order() {
+        for (x, y) in [
+            (20.0, 20.0),
+            (600.0, 400.0),
+            (1180.0, 780.0),
+            (40.0, 760.0),
+            (1100.0, 60.0),
+        ] {
+            let mut m = PeekMotion {
+                can_warp: true,
+                ..PeekMotion::default()
+            };
+            m.begin(0.0, true);
+            m.set_geometry(
+                stage_geometry(StageInput {
+                    width: 1200.0,
+                    height: 800.0,
+                    page_top: 40.0,
+                    inset: 9.0,
+                    radius: 10.0,
+                    buttons: PeekButtons::Top,
+                    from: Some([x, y]),
+                    at_tab_size: false,
+                }),
+                0.0,
+            );
+            m.mark_ready(0.0);
+            let mut previous: Option<GenieMesh> = None;
+            for step in 1..=168 {
+                let t = f64::from(step) / 120.0;
+                if step == 84 {
+                    assert!(m.close(t));
+                }
+                m.advance(t);
+                let f = m.frame(t);
+                if let Some(mesh) = f.mesh {
+                    assert!(
+                        mesh.points
+                            .iter()
+                            .all(|p| p[0].is_finite() && p[1].is_finite())
+                    );
+                    for r in 1..=peek_genie::GENIE_ROWS {
+                        assert!(mesh.at(r, 0)[1] >= mesh.at(r - 1, 0)[1] - 1e-3);
+                    }
+                    if let Some(previous) = previous {
+                        assert!(max_gap(&mesh, &previous) < 300.0, "({x}, {y}) jumps at {t}");
+                    }
+                    previous = Some(mesh);
+                } else {
+                    previous = None;
+                }
+                assert!((0.0..=1.0).contains(&f.card_alpha));
+                assert!((0.0..=1.0).contains(&f.scrim_alpha));
+            }
+            assert_eq!(m.take_outcome(), Some(PeekOutcome::Closed), "({x}, {y})");
+        }
     }
 }

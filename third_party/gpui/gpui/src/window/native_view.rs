@@ -20,6 +20,41 @@ use std::{
 pub struct NativeViewId(u64);
 
 #[allow(missing_docs)]
+pub const MAX_NATIVE_VIEW_WARP_GRID: usize = 64;
+
+#[allow(missing_docs)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeViewWarp {
+    pub stage: Bounds<Pixels>,
+    pub backdrop: Hsla,
+    pub opacity: f32,
+    pub rows: usize,
+    pub columns: usize,
+    pub to: Vec<Point<Pixels>>,
+}
+
+impl NativeViewWarp {
+    #[allow(missing_docs)]
+    pub fn is_valid(&self) -> bool {
+        let finite = |value: Pixels| value.0.is_finite();
+        (1..=MAX_NATIVE_VIEW_WARP_GRID).contains(&self.rows)
+            && (1..=MAX_NATIVE_VIEW_WARP_GRID).contains(&self.columns)
+            && self.to.len() == (self.rows + 1) * (self.columns + 1)
+            && self.opacity.is_finite()
+            && finite(self.stage.origin.x)
+            && finite(self.stage.origin.y)
+            && finite(self.stage.size.width)
+            && finite(self.stage.size.height)
+            && self.stage.size.width.0 > 0.
+            && self.stage.size.height.0 > 0.
+            && self
+                .to
+                .iter()
+                .all(|point| finite(point.x) && finite(point.y))
+    }
+}
+
+#[allow(missing_docs)]
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ForeignWindowShade {
     pub id: u64,
@@ -155,6 +190,7 @@ pub(crate) struct NativeViewState {
     scales_by_layer: Cell<bool>,
     round_visible_clip: Cell<bool>,
     resting_offset: Cell<Point<ScaledPixels>>,
+    warp: RefCell<Option<NativeViewWarp>>,
     /// The hitbox of the occurrence that shows the view, which is the one
     /// painted first in a frame that paints the view more than once.
     shown_hitbox: Cell<Option<(HitboxId, usize)>>,
@@ -222,6 +258,7 @@ impl NativeView {
             scales_by_layer: Cell::new(false),
             round_visible_clip: Cell::new(false),
             resting_offset: Cell::new(Point::default()),
+            warp: RefCell::new(None),
             shown_hitbox: Cell::new(None),
             corner_radii: Cell::new(Corners::default()),
             hole_radii: Cell::new(Corners::default()),
@@ -276,6 +313,23 @@ impl NativeView {
     #[allow(missing_docs)]
     pub fn set_resting_offset(&self, offset: Point<ScaledPixels>) {
         self.0.resting_offset.set(offset);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_warp(&self, warp: Option<NativeViewWarp>, window: &Window) {
+        let warp = warp.filter(NativeViewWarp::is_valid);
+        if *self.0.warp.borrow() == warp {
+            return;
+        }
+        window
+            .platform_window
+            .set_native_view_warp(self.0.id, warp.clone());
+        self.0.warp.replace(warp);
+    }
+
+    #[allow(missing_docs)]
+    pub fn is_warped(&self) -> bool {
+        self.0.warp.borrow().is_some()
     }
 
     /// Makes key bindings for `A` apply before the view sees the key.
@@ -475,6 +529,18 @@ impl Element for NativeViewElement {
             self.0.0.hole_radii.get()
         };
         let hole_corner_radii = radii.map(|radius| ScaledPixels((radius.0 * hole_scale).max(0.)));
+        if let Some(stage) = self.0.0.warp.borrow().as_ref().map(|warp| warp.stage) {
+            let stage = window.cover_bounds(stage);
+            window
+                .next_frame
+                .scene
+                .insert_primitive(PaintNativeView::cutout(
+                    0,
+                    stage,
+                    ContentMask { bounds: stage },
+                    1.,
+                ));
+        }
         window.next_frame.scene.insert_primitive(PaintNativeView {
             order: 0,
             id,
