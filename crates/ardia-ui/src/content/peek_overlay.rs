@@ -478,10 +478,13 @@ pub fn peek_overlay(
                 .id("peek-scrim")
                 .debug_selector(|| "peek-scrim".into())
                 .absolute()
-                .inset_0()
+                .left_0()
+                .top_0()
+                .w_full()
+                .h(px(gpui_scrim_height(&f, &g, area.h)))
                 .rounded(px(radius))
                 .bg(hsla(ardia_theme::tokens::SHADE).opacity(scrim))
-                .opacity(gpui_scrim_alpha(&f))
+                .opacity(f.scrim_alpha.clamp(0.0, 1.0))
                 .when(scrim_shown, |this| match over_pages {
                     PeekScrim::CutsPage => this.child(crate::content::web_slot::page_hole(radius)),
                     PeekScrim::ShadesPage => {
@@ -682,16 +685,27 @@ pub fn peek_native_corners(shown: &PeekFrame, gap: f32) -> gpui::Corners<gpui::P
     }
 }
 
-pub fn gpui_scrim_alpha(frame: &PeekFrame) -> f32 {
+pub fn gpui_scrim_height(frame: &PeekFrame, g: &StageGeometry, area_height: f32) -> f32 {
     if frame.mesh.is_some() {
-        0.0
+        g.tab.y.clamp(0.0, area_height)
     } else {
-        frame.scrim_alpha.clamp(0.0, 1.0)
+        area_height
     }
 }
 
-pub fn peek_warp(frame: &PeekFrame, area: Rect, dark: bool) -> Option<gpui::NativeViewWarp> {
+pub fn warp_stage(area: Rect, page_top: f32) -> Rect {
+    let top = page_top.clamp(0.0, area.h);
+    Rect::new(area.x, area.y + top, area.w, area.h - top)
+}
+
+pub fn peek_warp(
+    frame: &PeekFrame,
+    area: Rect,
+    page_top: f32,
+    dark: bool,
+) -> Option<gpui::NativeViewWarp> {
     let mesh = frame.mesh?;
+    let stage = warp_stage(area, page_top);
     let scrim = if dark { SCRIM_DARK } else { SCRIM_LIGHT };
     let to = mesh
         .page_mesh(frame.shown_page)
@@ -700,8 +714,8 @@ pub fn peek_warp(frame: &PeekFrame, area: Rect, dark: bool) -> Option<gpui::Nati
         .collect();
     Some(gpui::NativeViewWarp {
         stage: gpui::Bounds::new(
-            gpui::point(px(area.x), px(area.y)),
-            gpui::size(px(area.w), px(area.h)),
+            gpui::point(px(stage.x), px(stage.y)),
+            gpui::size(px(stage.w), px(stage.h)),
         ),
         backdrop: hsla(ardia_theme::tokens::SHADE)
             .opacity(scrim * frame.scrim_alpha.clamp(0.0, 1.0)),
@@ -981,25 +995,29 @@ mod tests {
             card_alpha: 0.75,
             ..PeekFrame::default()
         };
-        let warp = peek_warp(&frame, area, true).expect("a mesh frame warps");
+        let warp = peek_warp(&frame, area, 40.0, true).expect("a mesh frame warps");
         assert!(warp.is_valid());
         assert_eq!(
             (warp.rows, warp.columns),
             (PAGE_MESH_ROWS, PAGE_MESH_COLUMNS)
         );
-        let first = warp.to[0];
-        assert!((f32::from(first.x) - (area.x + page.x) * crate::scale::current()).abs() < 1e-2);
-        assert!((f32::from(first.y) - (area.y + page.y) * crate::scale::current()).abs() < 1e-2);
+        let at = |v: f32| v * crate::scale::current();
+        assert!((f32::from(warp.to[0].x) - at(area.x + page.x)).abs() < 1e-2);
+        assert!((f32::from(warp.to[0].y) - at(area.y + page.y)).abs() < 1e-2);
+        assert!((f32::from(warp.stage.origin.y) - at(area.y + 40.0)).abs() < 1e-2);
+        assert!((f32::from(warp.stage.size.height) - at(area.h - 40.0)).abs() < 1e-2);
         assert!((warp.backdrop.a - SCRIM_DARK * 0.5).abs() < 1e-4);
         assert_eq!(warp.opacity, 0.75);
-        assert!(peek_warp(&PeekFrame::default(), area, true).is_none());
-        assert_eq!(gpui_scrim_alpha(&frame), 0.0);
-        assert_eq!(
-            gpui_scrim_alpha(&PeekFrame {
-                scrim_alpha: 0.5,
-                ..PeekFrame::default()
-            }),
-            0.5
-        );
+        assert!(peek_warp(&PeekFrame::default(), area, 40.0, true).is_none());
+        let g = stage_geometry(stage_input(
+            area,
+            Rect::new(area.x, area.y + 40.0, area.w, area.h - 40.0),
+            9.0,
+            10.0,
+            PeekButtons::Top,
+            None,
+        ));
+        assert_eq!(gpui_scrim_height(&frame, &g, area.h), 40.0);
+        assert_eq!(gpui_scrim_height(&PeekFrame::default(), &g, area.h), area.h);
     }
 }

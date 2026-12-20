@@ -4839,6 +4839,10 @@ impl BrowserWindowView {
                         crate::content::peek_overlay::peek_warp(
                             &frame,
                             layout.card,
+                            self.peek_motion
+                                .motion()
+                                .geometry()
+                                .map_or(0.0, |geometry| geometry.tab.y),
                             self.look.p.dark,
                         )
                     });
