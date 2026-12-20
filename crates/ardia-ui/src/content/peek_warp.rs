@@ -129,4 +129,50 @@ mod tests {
         assert!(input_shield(&frame).is_some());
         assert!(input_shield(&PeekFrame::default()).is_none());
     }
+
+    #[test]
+    fn the_page_takes_no_input_on_any_frame_of_a_warp_open_or_close() {
+        use crate::content::peek_motion::{PeekMotion, PeekPhase, StageInput, Warp};
+        let mut m = PeekMotion::default();
+        m.warp = Warp::able(true);
+        m.begin(0.0, true);
+        m.set_geometry(
+            stage_geometry(StageInput {
+                width: 1200.0,
+                height: 800.0,
+                page_top: 40.0,
+                inset: 9.0,
+                radius: 10.0,
+                buttons: PeekButtons::Top,
+                from: Some([150.0, 120.0]),
+                at_tab_size: false,
+            }),
+            0.0,
+        );
+        m.mark_ready(0.0);
+        let (mut warped, mut rested, mut closed) = (0, 0, false);
+        for step in 1..=240 {
+            let t = f64::from(step) / 120.0;
+            if step == 120 {
+                assert!(m.close(t));
+            }
+            m.advance(t);
+            let frame = m.frame(t);
+            if m.warping() {
+                warped += 1;
+                assert!(
+                    input_shield(&frame).is_some(),
+                    "unshielded warp frame at {t}"
+                );
+            } else if m.phase() == PeekPhase::Open {
+                rested += 1;
+                assert!(
+                    input_shield(&frame).is_none(),
+                    "shielded resting frame at {t}"
+                );
+            }
+            closed |= m.phase() == PeekPhase::Finished;
+        }
+        assert!(warped > 40 && rested > 20 && closed);
+    }
 }
