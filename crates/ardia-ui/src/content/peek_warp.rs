@@ -55,14 +55,21 @@ pub fn page_opacity(frame: &PeekFrame) -> f32 {
     }
 }
 
-pub fn input_shield(frame: &PeekFrame) -> Option<gpui::Stateful<gpui::Div>> {
+pub fn input_shield(
+    frame: &PeekFrame,
+    on_pinch: Option<&crate::content::peek_overlay::PeekPinch>,
+) -> Option<gpui::Stateful<gpui::Div>> {
     use gpui::{InteractiveElement, Styled};
     frame.mesh.map(|_| {
-        gpui::div()
+        let shield = gpui::div()
             .id("peek-warp-shield")
             .absolute()
             .inset_0()
-            .occlude()
+            .occlude();
+        match on_pinch.cloned() {
+            Some(listener) => shield.on_pinch(move |event, window, cx| listener(event, window, cx)),
+            None => shield,
+        }
     })
 }
 
@@ -143,8 +150,8 @@ mod tests {
         assert_eq!(gpui_scrim_height(&frame, &g, area.h), 40.0);
         assert_eq!(gpui_scrim_height(&PeekFrame::default(), &g, area.h), area.h);
         assert_eq!(page_opacity(&frame), 1.0);
-        assert!(input_shield(&frame).is_some());
-        assert!(input_shield(&PeekFrame::default()).is_none());
+        assert!(input_shield(&frame, None).is_some());
+        assert!(input_shield(&PeekFrame::default(), None).is_none());
     }
 
     #[test]
@@ -178,13 +185,13 @@ mod tests {
             if m.warping() {
                 warped += 1;
                 assert!(
-                    input_shield(&frame).is_some(),
+                    input_shield(&frame, None).is_some(),
                     "unshielded warp frame at {t}"
                 );
             } else if m.phase() == PeekPhase::Open {
                 rested += 1;
                 assert!(
-                    input_shield(&frame).is_none(),
+                    input_shield(&frame, None).is_none(),
                     "shielded resting frame at {t}"
                 );
             }

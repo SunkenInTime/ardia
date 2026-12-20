@@ -255,6 +255,14 @@ fn layer_is_top_down(view: &NSView) -> bool {
     }
 }
 
+fn clear_view_warp(view: &NSView) {
+    let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
+    with_disabled_actions(|| mesh::clear(layer));
+    if view.alphaValue() != 1. {
+        view.setAlphaValue(1.);
+    }
+}
+
 fn apply_warp_job(
     view: &NSView,
     container: &NSView,
@@ -265,13 +273,7 @@ fn apply_warp_job(
     match job {
         WarpJob::Keep => {}
         WarpJob::Apply(_) if !is_in_container(view, container) => {}
-        WarpJob::Clear => {
-            let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
-            with_disabled_actions(|| mesh::clear(layer));
-            if view.alphaValue() != 1. {
-                view.setAlphaValue(1.);
-            }
-        }
+        WarpJob::Clear => clear_view_warp(view),
         WarpJob::Apply(warp) => {
             let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
             let vertices = warp_vertices(placement, &warp, gpui_frame, layer_is_top_down(view));
@@ -813,6 +815,9 @@ impl Drop for Attachment {
             )
         };
         note_native_view_hiding(&attached.view);
+        if attached.warp.shown {
+            clear_view_warp(&attached.view);
+        }
         if layout_writes::in_layout_or_display_callback() {
             let window = unsafe { Retained::retain(native_window.cast::<NSWindow>()) };
             let gpui_view = unsafe { Retained::retain(gpui_view.cast::<NSView>()) };
@@ -958,6 +963,7 @@ fn register_attachment(
     container: Retained<NSView>,
     warming: bool,
 ) -> Box<dyn Any> {
+    clear_view_warp(&view);
     let attached = AttachedView {
         id,
         view,
@@ -4628,6 +4634,17 @@ mod tests {
             gpui::ContentMask { bounds: mask },
             gpui::Hsla::default(),
         )
+    }
+
+    #[test]
+    fn a_view_left_warped_by_an_earlier_attachment_joins_flat_and_opaque() {
+        unsafe {
+            let page: Retained<NSView> = msg_send![class!(NSView), new];
+            page.setWantsLayer(true);
+            page.setAlphaValue(0.4);
+            clear_view_warp(&page);
+            assert_eq!(page.alphaValue(), 1.);
+        }
     }
 
     #[test]

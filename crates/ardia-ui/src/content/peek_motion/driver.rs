@@ -124,8 +124,9 @@ impl PeekDriver {
 
     pub fn close(&mut self, now: Instant) -> bool {
         let t = self.secs(now);
+        let drawn = self.frame.filter(|_| self.motion.warping());
         self.motion.advance(t);
-        self.motion.close(t)
+        self.motion.close_showing(t, drawn)
     }
 
     pub fn promote(&mut self, now: Instant) -> bool {

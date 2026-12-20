@@ -486,6 +486,10 @@ impl PeekMotion {
     }
 
     pub fn close(&mut self, now: f64) -> bool {
+        self.close_showing(now, None)
+    }
+
+    pub fn close_showing(&mut self, now: f64, drawn: Option<PeekFrame>) -> bool {
         if self.terminal() {
             return false;
         }
@@ -494,7 +498,7 @@ impl PeekMotion {
             self.finish(PeekOutcome::Closed);
             return true;
         }
-        let shown = self.frame(now);
+        let shown = drawn.unwrap_or_else(|| self.frame(now));
         self.phase = PeekPhase::Closing;
         if self.reduce {
             self.fade = Fade {
@@ -1244,5 +1248,40 @@ mod tests {
             }
             assert_eq!(m.frame(now).chrome_alpha, 0.0);
         }
+    }
+
+    #[test]
+    fn a_close_starts_from_the_frame_last_drawn_not_one_never_shown() {
+        let mut d = PeekDriver::default();
+        let start = d.epoch;
+        let peek = TabId::new("p");
+        let input = |peek| DriveInput {
+            peek: Some(peek),
+            hidden_peek: None,
+            ready: true,
+            reduce: false,
+            can_warp: true,
+            stage: Some(StageInput {
+                width: 1200.0,
+                height: 800.0,
+                page_top: 40.0,
+                inset: 9.0,
+                radius: 10.0,
+                buttons: PeekButtons::Top,
+                from: Some([150.0, 120.0]),
+                at_tab_size: false,
+            }),
+        };
+        let ms = std::time::Duration::from_millis;
+        d.drive(input(&peek), start);
+        d.drive(input(&peek), start + ms(50));
+        let drawn = d
+            .frame()
+            .and_then(|f| f.mesh)
+            .expect("the entrance is drawn as a mesh");
+        assert!(d.close(start + ms(80)));
+        let t = d.secs(start + ms(80));
+        let first = d.motion().frame(t).mesh.expect("the close warps");
+        assert!(max_gap(&first, &drawn) < 0.01);
     }
 }

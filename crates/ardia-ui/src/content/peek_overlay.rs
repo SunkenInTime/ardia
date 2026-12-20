@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use crate::content::peek_motion::{Affine, PeekFrame, StageGeometry, stage_geometry, stage_input};
+use crate::content::peek_warp;
 
 use crate::little_ardia::small_chrome::{
     SMALL_BAR_BUTTON, SMALL_BAR_GAP, SMALL_FIELD_GAP, SMALL_FIELD_HEIGHT, SMALL_INSET,
@@ -399,7 +400,7 @@ pub fn peek_overlay(
                 .border(px(0.5))
                 .border_color(color(frame.outer_rim)),
         );
-    let side_alpha = crate::content::peek_warp::side_controls_alpha(&f);
+    let side_alpha = peek_warp::side_controls_alpha(&f);
     let side = (placement != PeekButtons::Top && side_alpha >= LEAST_SHOWN_OPACITY).then(|| {
         let left = if placement == PeekButtons::Left {
             card.x - SIDE_GAP - SMALL_BAR_BUTTON
@@ -439,7 +440,7 @@ pub fn peek_overlay(
         .when((page_scale - 1.0).abs() > 1e-4, |this| {
             this.scale(page_scale)
         })
-        .opacity(crate::content::peek_warp::page_opacity(&f))
+        .opacity(peek_warp::page_opacity(&f))
         .rounded_tl(px(f.top_radius / page_scale_safe))
         .rounded_tr(px(f.top_radius / page_scale_safe))
         .rounded_bl(px(f.bottom_radius / page_scale_safe))
@@ -447,7 +448,7 @@ pub fn peek_overlay(
         .overflow_hidden()
         .bg(p.panel)
         .child(body)
-        .children(crate::content::peek_warp::input_shield(&f))
+        .children(peek_warp::input_shield(&f, shown.on_pinch.as_ref()))
         .child(page_fillets(
             PageFillets {
                 card,
@@ -479,7 +480,7 @@ pub fn peek_overlay(
                 .left_0()
                 .top_0()
                 .w_full()
-                .map(|this| crate::content::peek_warp::scrim_band(this, &f, &g, area.h, radius))
+                .map(|this| peek_warp::scrim_band(this, &f, &g, area.h, radius))
                 .bg(hsla(ardia_theme::tokens::SHADE).opacity(scrim))
                 .opacity(f.scrim_alpha.clamp(0.0, 1.0))
                 .when(scrim_shown, |this| match over_pages {
