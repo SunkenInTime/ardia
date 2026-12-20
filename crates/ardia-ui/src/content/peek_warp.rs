@@ -4,6 +4,19 @@ use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
 use crate::window::layout::Rect;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageSurface {
+    pub native: bool,
+    pub internal: bool,
+    pub retiring: bool,
+}
+
+impl PageSurface {
+    pub fn warps(self, platform_warps: bool) -> bool {
+        platform_warps && self.native && !self.internal && !self.retiring
+    }
+}
+
 pub fn gpui_scrim_height(frame: &PeekFrame, g: &StageGeometry, area_height: f32) -> f32 {
     if frame.mesh.is_some() {
         g.tab.y.clamp(0.0, area_height)
@@ -174,5 +187,53 @@ mod tests {
             closed |= m.phase() == PeekPhase::Finished;
         }
         assert!(warped > 40 && rested > 20 && closed);
+    }
+
+    #[test]
+    fn only_a_native_page_with_no_retiring_swap_warps() {
+        for bits in 0..16u8 {
+            let surface = PageSurface {
+                native: bits & 1 != 0,
+                internal: bits & 2 != 0,
+                retiring: bits & 4 != 0,
+            };
+            let platform = bits & 8 != 0;
+            let expected = bits == 1 | 8;
+            assert_eq!(
+                surface.warps(platform),
+                expected,
+                "{surface:?} platform {platform}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_peek_whose_page_is_mid_engine_switch_keeps_the_zoom() {
+        use crate::content::peek_motion::{PeekEntrance, PeekMotion, Warp};
+        let retiring = PageSurface {
+            native: true,
+            internal: false,
+            retiring: true,
+        };
+        let mut m = PeekMotion::default();
+        m.warp = Warp::able(retiring.warps(true));
+        m.begin(0.0, true);
+        m.set_geometry(
+            stage_geometry(stage_input(
+                Rect::new(0.0, 0.0, 1200.0, 800.0),
+                Rect::new(0.0, 40.0, 1200.0, 760.0),
+                9.0,
+                10.0,
+                PeekButtons::Top,
+                Some([150.0, 120.0]),
+            )),
+            0.0,
+        );
+        m.mark_ready(0.0);
+        assert_eq!(m.entrance(), PeekEntrance::Affine);
+        assert!(m.frame(0.05).mesh.is_none());
+        assert!(m.close(1.0));
+        assert!(!m.warping());
+        assert!(m.frame(1.05).mesh.is_none());
     }
 }

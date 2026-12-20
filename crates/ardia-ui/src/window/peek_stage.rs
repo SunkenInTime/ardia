@@ -33,11 +33,12 @@ impl BrowserWindowView {
         });
         let ready =
             attached && peek_tab.is_some_and(|tab| !tab.title.is_empty() || !tab.live.loading);
-        let warps_natively = attached
-            && peek_tab.is_some_and(|tab| {
-                crate::pages::InternalPage::of(&tab.url).is_none()
-                    && self.host.retiring_page(tab.id.clone()).is_none()
-            });
+        let surface = crate::content::peek_warp::PageSurface {
+            native: attached,
+            internal: peek_tab
+                .is_some_and(|tab| crate::pages::InternalPage::of(&tab.url).is_some()),
+            retiring: peek_tab.is_some_and(|tab| self.host.retiring_page(tab.id.clone()).is_some()),
+        };
         let stage = shown.map(|peek| {
             stage_input(
                 layout.card,
@@ -54,7 +55,7 @@ impl BrowserWindowView {
                 hidden_peek: hidden,
                 ready,
                 reduce: cx.reduce_motion(),
-                can_warp: warps_natively && window.supports_native_view_warp(),
+                can_warp: surface.warps(window.supports_native_view_warp()),
                 stage,
             },
             motion_clock::now(),
