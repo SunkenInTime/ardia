@@ -20,8 +20,9 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   `CAMeshTransform`, checked at runtime exactly as `ArdiaPeekMesh.m` did (factory and reader encodings, the layer
   property, the depth constant, a vertex round-trip) with every call inside an Objective-C exception catch; any
   failure stops warping for the session and the motion falls back to the zoom (`peek_mesh_fallbacks`). While the
-  page warps, its container fills the stage and draws the dim behind it, and GPUI erases the stage, so the warped
-  page is never dimmed and nothing shows through around it.
+  page warps, its container fills the stage and draws the dim behind it, and GPUI draws no dim of its own there
+  (`gpui_scrim_alpha`), so the warped page is never dimmed and the dim is never doubled where the funnel leaves the
+  page's rectangle.
 - **The card's chrome lands after the page.** GPUI draws the bar, frame and shadow, which a Core Animation mesh can't
   bend, so they are hidden while the page warps and fade in over 150 ms once it lands, and drop at once when a close
   starts. This differs from the React Native card, which bent its bar with the page.

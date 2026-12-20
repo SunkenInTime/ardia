@@ -481,7 +481,7 @@ pub fn peek_overlay(
                 .inset_0()
                 .rounded(px(radius))
                 .bg(hsla(ardia_theme::tokens::SHADE).opacity(scrim))
-                .opacity(f.scrim_alpha.clamp(0.0, 1.0))
+                .opacity(gpui_scrim_alpha(&f))
                 .when(scrim_shown, |this| match over_pages {
                     PeekScrim::CutsPage => this.child(crate::content::web_slot::page_hole(radius)),
                     PeekScrim::ShadesPage => {
@@ -679,6 +679,14 @@ pub fn peek_native_corners(shown: &PeekFrame, gap: f32) -> gpui::Corners<gpui::P
         top_right: top,
         bottom_right: gpui::px(bottom),
         bottom_left: gpui::px(bottom),
+    }
+}
+
+pub fn gpui_scrim_alpha(frame: &PeekFrame) -> f32 {
+    if frame.mesh.is_some() {
+        0.0
+    } else {
+        frame.scrim_alpha.clamp(0.0, 1.0)
     }
 }
 
@@ -985,5 +993,13 @@ mod tests {
         assert!((warp.backdrop.a - SCRIM_DARK * 0.5).abs() < 1e-4);
         assert_eq!(warp.opacity, 0.75);
         assert!(peek_warp(&PeekFrame::default(), area, true).is_none());
+        assert_eq!(gpui_scrim_alpha(&frame), 0.0);
+        assert_eq!(
+            gpui_scrim_alpha(&PeekFrame {
+                scrim_alpha: 0.5,
+                ..PeekFrame::default()
+            }),
+            0.5
+        );
     }
 }

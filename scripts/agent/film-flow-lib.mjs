@@ -368,13 +368,13 @@ export const SCENARIOS = Object.freeze({
     actions: [
       { type: "rpc", method: "new_tab", params: { url: PEEK_PAGE }, saveAs: "source", label: "open-source" },
       { type: "wait", ms: 1500, label: "settle-source" },
-      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 120, y: 70, modifiers: 8, force: true }, label: "peek-top-left", motionMs: 450 },
+      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 120, y: 70, modifiers: 8, force: true }, label: "peek-top-left", motionMs: 300 },
       { type: "wait", ms: 1600, label: "settle-top-left" },
-      { type: "rpc", method: "peek.close", params: { tab: "$source.tab" }, label: "close-top-left", motionMs: 450 },
+      { type: "rpc", method: "peek.close", params: { tab: "$source.tab" }, label: "close-top-left", motionMs: 200 },
       { type: "wait", ms: 1000, label: "settle-closed" },
-      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 900, y: 640, modifiers: 8, force: true }, label: "peek-bottom-right", motionMs: 450 },
+      { type: "rpc", method: "tabs.click", params: { tab: "$source.tab", x: 900, y: 640, modifiers: 8, force: true }, label: "peek-bottom-right", motionMs: 300 },
       { type: "wait", ms: 1600, label: "settle-bottom-right" },
-      { type: "rpc", method: "peek.close", params: { tab: "$source.tab" }, label: "close-bottom-right", motionMs: 450 },
+      { type: "rpc", method: "peek.close", params: { tab: "$source.tab" }, label: "close-bottom-right", motionMs: 200 },
       { type: "wait", ms: 1000, label: "settle-final" },
     ],
     keyframes: [
