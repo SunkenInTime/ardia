@@ -78,14 +78,20 @@ async function build(signal) {
     fi
     exec cargo "$@" "\${shader_flags[@]}"
   `;
-  const child = spawn("scripts/agent/run", ["--local", "--", "bash", "-c", command, binary, ...cargo], {
+  const windows = process.platform === "win32";
+  const [program, args] = windows
+    ? ["cargo", cargo]
+    : ["scripts/agent/run", ["--local", "--", "bash", "-c", command, binary, ...cargo]];
+  const child = spawn(program, args, {
     cwd: root,
     env: { ...process.env, CARGO_INCREMENTAL: "1" },
     stdio: ["ignore", "pipe", "inherit"],
-    detached: true,
+    detached: !windows,
   });
   const cancel = () => {
-    if (child.pid && child.exitCode === null && !child.signalCode) process.kill(-child.pid, "SIGTERM");
+    if (!child.pid || child.exitCode !== null || child.signalCode) return;
+    if (windows) spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" });
+    else process.kill(-child.pid, "SIGTERM");
   };
   signal.addEventListener("abort", cancel, { once: true });
   let executable;

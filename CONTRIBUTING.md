@@ -50,9 +50,10 @@ open or claim its issue, and update its row in the same PR.
 
 ### Preview a Rust desktop view
 
-Run `scripts/ui-preview.mjs --watch` from the checkout with Node 24 and the pinned Rust toolchain.
+Run `scripts/ui-preview.mjs --watch` (`node scripts/ui-preview.mjs --watch` on Windows) from the checkout with Node 24
+and the pinned Rust toolchain.
 It opens the real GPUI onboarding view on an in-memory host. It needs the usual native GPUI build
-dependencies (Xcode or Command Line Tools on macOS, X11 and Vulkan on Linux). It skips Chromium,
+dependencies (Xcode or Command Line Tools on macOS, X11 and Vulkan on Linux, Visual Studio Build Tools on Windows). It skips Chromium,
 the app bundle and browser profiles.
 
 ```sh
@@ -174,6 +175,28 @@ engine, change `engine/` in your branch and let Engine CI build it (`.agents/gui
 
 Every test instance gets a throwaway `ARDIA_DATA_DIR`, so it never touches the Ardia you browse with, and
 `ARDIA_BACKGROUND=1` keeps it from popping up over your work.
+
+### Full app on Windows
+
+You need Windows 10 or 11 on x64 or Arm64, Visual Studio Build Tools with the Desktop development with C++
+workload, rustup (it installs the pinned toolchain on the first build), Node 24 and PowerShell 7. You don't build
+Chromium: the first run downloads the engine pinned in `scripts/windows/engine/prebuilt.json`.
+
+```powershell
+pwsh scripts/windows/dev-run.ps1 -Watch
+```
+
+The first run builds `ArdiaApp.dll`, fetches the engine and assembles a test build in `target\dev-app\Ardia` once.
+After that, every save rebuilds only what changed, swaps in the new `ArdiaApp.dll` and restarts Ardia on the scratch
+profile in `target\dev-profile`. A failed build leaves the running app alone. Save design token overrides (colors,
+spacing, radii, glass, motion) to `target\dev-profile\dev-tokens.json` and the running app restyles itself without a
+rebuild. Drop `-Watch` for a single build and launch, add `-Background` to keep it from taking focus, and see `-Help`
+for the rest.
+
+Windows Defender scanning every file the compiler writes is the biggest slowdown. Put the checkout on a
+[Dev Drive](https://learn.microsoft.com/windows/dev-drive/), or exclude it with
+`Add-MpPreference -ExclusionPath <checkout>, $env:USERPROFILE\.cargo, $env:USERPROFILE\.rustup` from an administrator
+PowerShell.
 
 Where things live:
 

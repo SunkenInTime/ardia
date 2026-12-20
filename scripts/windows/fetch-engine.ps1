@@ -18,9 +18,21 @@ if (Test-Path -LiteralPath $Out) {
 $scratch = Join-Path ([System.IO.Path]::GetTempPath()) ("ardia-engine-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $scratch -Force | Out-Null
 try {
-  & gh release download $prebuilt.release --repo $Repository --pattern $entry.asset --dir $scratch
-  if ($LASTEXITCODE -ne 0) { throw "gh could not download $($entry.asset) from the release $($prebuilt.release) of $Repository" }
   $archive = Join-Path $scratch $entry.asset
+  $viaGh = $false
+  if (Get-Command gh -ErrorAction SilentlyContinue) {
+    & gh release download $prebuilt.release --repo $Repository --pattern $entry.asset --dir $scratch
+    $viaGh = $LASTEXITCODE -eq 0
+  }
+  if (-not $viaGh) {
+    $url = "https://github.com/$Repository/releases/download/$($prebuilt.release)/$($entry.asset)"
+    $ProgressPreference = "SilentlyContinue"
+    try {
+      Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $archive
+    } catch {
+      throw "could not download $($entry.asset) from the release $($prebuilt.release) of ${Repository} with gh or from ${url}: $($_.Exception.Message)"
+    }
+  }
   $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
   if ($hash -ne $entry.sha256.ToLowerInvariant()) { throw "$($entry.asset) has SHA-256 $hash, not $($entry.sha256)" }
   $unpacked = Join-Path $scratch "unpacked"
