@@ -43,6 +43,10 @@ pub fn scrim_band(
     }
 }
 
+pub fn side_controls_alpha(frame: &PeekFrame) -> f32 {
+    frame.scrim_alpha.min(frame.chrome_alpha).clamp(0.0, 1.0)
+}
+
 pub fn page_opacity(frame: &PeekFrame) -> f32 {
     if frame.mesh.is_some() {
         1.0
@@ -235,5 +239,49 @@ mod tests {
         assert!(m.close(1.0));
         assert!(!m.warping());
         assert!(m.frame(1.05).mesh.is_none());
+    }
+
+    #[test]
+    fn side_buttons_stay_hidden_and_unpressable_while_the_page_warps() {
+        use crate::content::peek_motion::{PeekMotion, PeekPhase, StageInput, Warp};
+        use crate::content::peek_overlay::LEAST_SHOWN_OPACITY;
+        for buttons in [PeekButtons::Left, PeekButtons::Right] {
+            let mut m = PeekMotion::default();
+            m.warp = Warp::able(true);
+            m.begin(0.0, true);
+            m.set_geometry(
+                stage_geometry(StageInput {
+                    width: 1200.0,
+                    height: 800.0,
+                    page_top: 40.0,
+                    inset: 9.0,
+                    radius: 10.0,
+                    buttons,
+                    from: Some([150.0, 120.0]),
+                    at_tab_size: false,
+                }),
+                0.0,
+            );
+            m.mark_ready(0.0);
+            let (mut warped, mut shown) = (0, 0);
+            for step in 1..=240 {
+                let t = f64::from(step) / 120.0;
+                if step == 120 {
+                    assert!(m.close(t));
+                }
+                m.advance(t);
+                let alpha = side_controls_alpha(&m.frame(t));
+                if m.warping() {
+                    warped += 1;
+                    assert!(
+                        alpha < LEAST_SHOWN_OPACITY,
+                        "{buttons:?} side buttons shown at {t}"
+                    );
+                } else if m.phase() == PeekPhase::Open && alpha >= 1.0 {
+                    shown += 1;
+                }
+            }
+            assert!(warped > 40 && shown > 20, "{buttons:?} {warped} {shown}");
+        }
     }
 }

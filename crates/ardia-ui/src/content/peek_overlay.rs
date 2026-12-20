@@ -399,7 +399,8 @@ pub fn peek_overlay(
                 .border(px(0.5))
                 .border_color(color(frame.outer_rim)),
         );
-    let side = (placement != PeekButtons::Top).then(|| {
+    let side_alpha = crate::content::peek_warp::side_controls_alpha(&f);
+    let side = (placement != PeekButtons::Top && side_alpha >= LEAST_SHOWN_OPACITY).then(|| {
         let left = if placement == PeekButtons::Left {
             card.x - SIDE_GAP - SMALL_BAR_BUTTON
         } else {
@@ -414,7 +415,7 @@ pub fn peek_overlay(
             .flex()
             .flex_col()
             .gap(px(SIDE_GAP))
-            .opacity(f.scrim_alpha.clamp(0.0, 1.0))
+            .opacity(side_alpha)
             .when(scrim_shown, |this| {
                 this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
