@@ -226,6 +226,7 @@ pub(crate) fn decode_thumbnail_bgra(
 }
 
 pub mod dev_hot_tokens {
+    pub use super::token_watcher::Watcher;
     pub use crate::dev_hot_tokens_shared::*;
 }
 
