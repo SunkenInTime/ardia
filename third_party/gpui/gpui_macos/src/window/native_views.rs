@@ -262,11 +262,9 @@ fn apply_warp_job(
     job: WarpJob,
     gpui_frame: [f64; 4],
 ) {
-    if !is_in_container(view, container) {
-        return;
-    }
     match job {
         WarpJob::Keep => {}
+        WarpJob::Apply(_) if !is_in_container(view, container) => {}
         WarpJob::Clear => {
             let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
             with_disabled_actions(|| mesh::clear(layer));
@@ -4630,6 +4628,44 @@ mod tests {
             gpui::ContentMask { bounds: mask },
             gpui::Hsla::default(),
         )
+    }
+
+    #[test]
+    fn a_warp_is_cleared_even_after_the_page_leaves_its_container() {
+        unsafe {
+            let container = new_container();
+            let page: Retained<NSView> = msg_send![class!(NSView), new];
+            page.setWantsLayer(true);
+            page.setAlphaValue(0.3);
+            apply_warp_job(
+                &page,
+                &container,
+                &Placement::HIDDEN,
+                WarpJob::Clear,
+                [0.; 4],
+            );
+            assert_eq!(page.alphaValue(), 1.);
+            page.setAlphaValue(0.3);
+            let warp = gpui::NativeViewWarp {
+                stage: gpui::Bounds::new(
+                    point(gpui::px(0.), gpui::px(0.)),
+                    size(gpui::px(10.), gpui::px(10.)),
+                ),
+                backdrop: gpui::Hsla::default(),
+                opacity: 0.5,
+                rows: 1,
+                columns: 1,
+                to: vec![point(gpui::px(0.), gpui::px(0.)); 4],
+            };
+            apply_warp_job(
+                &page,
+                &container,
+                &Placement::HIDDEN,
+                WarpJob::Apply(warp),
+                [0.; 4],
+            );
+            assert_eq!(page.alphaValue(), 0.3);
+        }
     }
 
     #[test]
