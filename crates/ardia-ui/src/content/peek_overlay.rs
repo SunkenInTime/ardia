@@ -401,7 +401,7 @@ pub fn peek_overlay(
                 .border_color(color(frame.outer_rim)),
         );
     let side_alpha = peek_warp::side_controls_alpha(&f);
-    let side = (placement != PeekButtons::Top && side_alpha >= LEAST_SHOWN_OPACITY).then(|| {
+    let side = (placement != PeekButtons::Top && f.mesh.is_none()).then(|| {
         let left = if placement == PeekButtons::Left {
             card.x - SIDE_GAP - SMALL_BAR_BUTTON
         } else {
