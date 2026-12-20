@@ -478,10 +478,7 @@ pub fn peek_overlay(
                 .left_0()
                 .top_0()
                 .w_full()
-                .h(px(crate::content::peek_warp::gpui_scrim_height(
-                    &f, &g, area.h,
-                )))
-                .rounded(px(radius))
+                .map(|this| crate::content::peek_warp::scrim_band(this, &f, &g, area.h, radius))
                 .bg(hsla(ardia_theme::tokens::SHADE).opacity(scrim))
                 .opacity(f.scrim_alpha.clamp(0.0, 1.0))
                 .when(scrim_shown, |this| match over_pages {

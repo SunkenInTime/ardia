@@ -12,6 +12,24 @@ pub fn gpui_scrim_height(frame: &PeekFrame, g: &StageGeometry, area_height: f32)
     }
 }
 
+pub fn scrim_band(
+    scrim: gpui::Stateful<gpui::Div>,
+    frame: &PeekFrame,
+    g: &StageGeometry,
+    area_height: f32,
+    radius: f32,
+) -> gpui::Stateful<gpui::Div> {
+    use gpui::Styled;
+    let scrim = scrim
+        .h(px(gpui_scrim_height(frame, g, area_height)))
+        .rounded_t(px(radius));
+    if frame.mesh.is_some() {
+        scrim
+    } else {
+        scrim.rounded_b(px(radius))
+    }
+}
+
 pub fn page_opacity(frame: &PeekFrame) -> f32 {
     if frame.mesh.is_some() {
         1.0
