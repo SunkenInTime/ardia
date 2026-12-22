@@ -360,9 +360,10 @@ unsafe extern "system" fn keyboard_loss_proc(
     if message == WM_KILLFOCUS || message == WM_NCDESTROY {
         unsafe { RemoveWindowSubclass(page, Some(keyboard_loss_proc), id) };
         let receiver = wparam as HWND;
-        if message == WM_KILLFOCUS && in_same_page(page, receiver) {
-            watch_keyboard_loss(receiver);
-        } else {
+        let still_watched = message == WM_KILLFOCUS
+            && in_same_page(page, receiver)
+            && watch_keyboard_loss(receiver);
+        if !still_watched {
             ardia_ui::keybindings::page_keyboard::page_lost_keyboard();
         }
     }
@@ -373,12 +374,14 @@ fn in_same_page(page: HWND, receiver: HWND) -> bool {
     !receiver.is_null() && unsafe { GetAncestor(receiver, GA_ROOT) == GetAncestor(page, GA_ROOT) }
 }
 
-fn watch_keyboard_loss(page: HWND) {
-    let watching =
-        unsafe { SetWindowSubclass(page, Some(keyboard_loss_proc), KEYBOARD_LOSS_SUBCLASS, 0) };
-    if watching == 0 {
-        log::warn!("a plugin chord may outlive its page's focus: the page can't be watched");
+fn watch_keyboard_loss(page: HWND) -> bool {
+    let watching = unsafe {
+        SetWindowSubclass(page, Some(keyboard_loss_proc), KEYBOARD_LOSS_SUBCLASS, 0) != 0
+    };
+    if !watching {
+        log::warn!("a plugin chord ends early: its page's focus can't be watched");
     }
+    watching
 }
 
 fn taken_for(
@@ -406,15 +409,17 @@ fn taken_for(
     match cx.update_window(window, |_, window, cx| {
         let plugins_listen = ardia_ui::keybindings::plugins::has_live_bindings(cx);
         if let Some(keystroke) = keystroke {
-            if plugins_listen {
-                watch_keyboard_loss(target);
-            }
+            let watched = !plugins_listen || watch_keyboard_loss(target);
             let event = gpui::KeyDownEvent {
                 keystroke: keystroke.clone(),
                 is_held: lparam & (1 << 30) != 0,
                 prefer_character_input: false,
             };
-            if window.offer_key_before_native_view(&event, cx) {
+            let by_plugin = window.offer_key_before_native_view(&event, cx);
+            if !watched {
+                ardia_ui::keybindings::page_keyboard::page_lost_keyboard();
+            }
+            if by_plugin {
                 return Some((window.focused(cx), true));
             }
             use ardia_ui::keybindings::{COPY_URL_COMMAND, DEVTOOLS_CONTEXT, reserved_command_for};
@@ -898,6 +903,37 @@ mod tests {
             assert_eq!(runs.get(), expected);
         }
         forget(handle);
+    }
+
+    #[gpui::test]
+    fn a_waiting_shortcut_ends_when_its_page_cannot_be_watched(cx: &mut gpui::TestAppContext) {
+        let handle = browser(cx);
+        let (runs, _keys) = plugin_runs(&["ctrl-shift-x", "ctrl-shift-x t"], handle, cx);
+        let (made, windows) = std::sync::mpsc::channel();
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let another_thread = std::thread::spawn(move || {
+            let ardia = hosted();
+            made.send((ardia.owner as isize, ardia.page as isize))
+                .unwrap();
+            let _ = finished.recv();
+        });
+        let (owner, page) = windows.recv().unwrap();
+        watch(owner, handle, cx.to_async());
+        keyboard_moves(true);
+        FAKE_FOCUS.set(page);
+        gpui::VisualTestContext::from_window(handle, cx).deactivate_window();
+
+        {
+            let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+            assert!(sent(page as HWND, WM_KEYDOWN, X, true).is_null());
+        }
+        cx.executor()
+            .advance_clock(ardia_ui::keybindings::plugins::CHORD_TIMEOUT);
+        cx.run_until_parked();
+        assert_eq!(runs.get(), 0);
+        forget(handle);
+        drop(finish);
+        another_thread.join().unwrap();
     }
 
     #[gpui::test]
