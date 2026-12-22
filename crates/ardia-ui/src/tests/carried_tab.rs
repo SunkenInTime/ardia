@@ -101,3 +101,58 @@ fn a_strip_tab_stays_visible_when_it_is_dragged_out_of_its_window(cx: &mut TestA
     let stops = outside(&browser, cx);
     carry(&browser, cx, chip, stops);
 }
+
+#[gpui::test]
+fn a_tab_dragged_over_a_page_that_covers_the_window_is_drawn_above_it(cx: &mut TestAppContext) {
+    for (covers, strip) in [(true, false), (true, true), (false, false)] {
+        let browser = if strip {
+            top_strip(cx)
+        } else {
+            Browser::open(cx)
+        };
+        if covers {
+            browser.host.enable_page_slots();
+        }
+        browser.new_tab(cx, "https://stays.test/");
+        let tab = browser.new_tab(cx, "https://carried.test/");
+        browser.settle_rows(cx);
+        browser.rest_strip(cx);
+        with_room(&browser, cx);
+        let kind = if strip { "strip-tab" } else { "tab-row" };
+        let start = browser.drawn(cx, tab_selector(kind, &tab)).center();
+        let viewport = browser
+            .handle
+            .update(cx, |_, window, _| window.viewport_size())
+            .expect("the window is open");
+        let page = point(viewport.width * 0.6, viewport.height * 0.5);
+        let edge = point(viewport.width - px(24.), viewport.height * 0.5);
+        browser
+            .visual(cx)
+            .simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let mut step = |at: Point<Pixels>| {
+            browser
+                .visual(cx)
+                .simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+            browser.redraw(cx);
+            browser.bounds(cx, CARRIED).is_some_and(|b| b.contains(&at))
+        };
+        step(start + point(px(12.), px(0.)));
+        let frame = point(viewport.width - px(2.), viewport.height * 0.5);
+        for at in [page, edge, frame, edge] {
+            assert_eq!(
+                step(at),
+                covers,
+                "only a page above the window needs the tab drawn above it, here at {at:?}"
+            );
+        }
+        step(edge);
+        let hover = crate::sidebar::drag::with_drag(browser.window.as_str(), |s| s.page_hover);
+        assert!(strip || hover.is_target(), "the edge offers a split");
+        step(page);
+        browser
+            .visual(cx)
+            .simulate_mouse_up(page, MouseButton::Left, Modifiers::none());
+        browser.redraw(cx);
+        assert_eq!(browser.bounds(cx, CARRIED), None);
+    }
+}

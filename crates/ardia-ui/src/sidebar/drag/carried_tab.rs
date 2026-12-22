@@ -2,14 +2,53 @@ use ardia_state::WindowId;
 
 use super::*;
 use crate::sidebar::strip_drag;
+use crate::window::layout::Rect;
 
 pub const STRIP_GHOST_WIDTH: f32 = 200.0;
+
+thread_local! {
+    static BEHIND_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[derive(Clone, Copy)]
+pub struct PageAbove {
+    card: Rect,
+    floating: Option<Rect>,
+}
+
+impl PageAbove {
+    pub fn of(c: &Chrome) -> Option<Self> {
+        let page = c.layout.page();
+        let toolbar = c.layout.toolbar.max(0.0);
+        let frame = ardia_theme::layout::CARD_INSET;
+        c.host.tracks_page_slots().then(|| Self {
+            card: Rect::new(
+                page.x - frame,
+                page.y - toolbar,
+                page.w + 2.0 * frame,
+                page.h + toolbar + frame,
+            ),
+            floating: c.layout.floating_band(),
+        })
+    }
+
+    fn hides(&self, x: f32, y: f32) -> bool {
+        self.card.contains(x, y) && !self.floating.is_some_and(|band| band.contains(x, y))
+    }
+}
+
+pub fn note_pointer(page: Option<PageAbove>, at: Point<Pixels>) {
+    let (x, y) = crate::scale::logical_point(at);
+    BEHIND_PAGE.set(page.is_some_and(|page| page.hides(x, y)));
+}
 
 pub fn carried_out(window: &WindowId) -> Option<TabId> {
     strip_drag::with(|c| {
         let point = c.point.filter(|_| c.from.as_ref() == Some(window))?;
         let source = c.windows.get(window)?;
-        c.tab.clone().filter(|_| !source.contains(point))
+        c.tab
+            .clone()
+            .filter(|_| BEHIND_PAGE.get() || !source.contains(point))
     })
 }
 
