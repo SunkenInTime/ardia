@@ -9,7 +9,6 @@
 namespace ardia::desktop_memory {
 
 inline constexpr std::string_view kDisabledFeatures =
-    "EnableHangWatcher,EnableHangWatcherOnGpuProcess,"
     "PartitionAllocLargeEmptySlotSpanRing,PartitionAllocLargeThreadCacheSize,"
     "PartitionAllocAdjustSizeWhenInForeground";
 inline constexpr std::string_view kReducerFlags =
