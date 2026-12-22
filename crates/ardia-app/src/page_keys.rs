@@ -123,28 +123,18 @@ impl PageKeys {
         }
     }
 
-    fn pressed_again(&mut self, target: isize, key: usize, repeat: bool) -> Option<Route> {
+    fn pressed_again(&mut self, key: usize, repeat: bool) -> Option<Route> {
         let at = self.claims.iter().position(|claim| claim.key == key)?;
         if !repeat {
             self.claims.remove(at);
             return None;
         }
-        let claim = self.claims[at];
-        Some(if target == claim.owner {
-            Route::Leave
-        } else {
-            claim.route
-        })
+        Some(self.claims[at].route)
     }
 
     fn release(&mut self, target: isize, key: usize) -> Route {
         if let Some(at) = self.claims.iter().position(|claim| claim.key == key) {
-            let claim = self.claims.remove(at);
-            return if target == claim.owner {
-                Route::Leave
-            } else {
-                claim.route
-            };
+            return self.claims.remove(at).route;
         }
         if let Some(at) = self.modifiers.iter().position(|held| held.key == key) {
             let held = self.modifiers.remove(at);
@@ -486,9 +476,8 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let repeat = lparam & (1 << 30) != 0;
-            let again = PAGE_KEYS.with_borrow_mut(|keys| {
-                keys.pressed_again(target as isize, wparam & 0xFFFF, repeat)
-            });
+            let again =
+                PAGE_KEYS.with_borrow_mut(|keys| keys.pressed_again(wparam & 0xFFFF, repeat));
             if let Some(route) = again {
                 return route;
             }
@@ -871,7 +860,12 @@ mod tests {
         FAKE_FOCUS.set(ardia.page as isize);
         assert_eq!(sent(ardia.page, WM_KEYDOWN, X, true), nowhere);
         assert_eq!(repeated(ardia.page, X), nowhere);
-        assert_eq!(sent(ardia.page, WM_KEYUP, X, true), nowhere);
+        assert_eq!(
+            repeated(ardia.owner, X),
+            nowhere,
+            "the command moved the keyboard to Ardia's window, which doesn't type the held X"
+        );
+        assert_eq!(sent(ardia.owner, WM_KEYUP, X, true), nowhere);
         assert_eq!(runs.get(), 1);
         assert_eq!(FAKE_FOCUS.get(), ardia.page as isize);
     }
