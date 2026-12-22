@@ -502,6 +502,9 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
             };
             let owner = taken.owner;
             if taken.by_plugin {
+                if escape {
+                    forward_page_escape(target);
+                }
                 PAGE_KEYS.with_borrow_mut(|keys| {
                     keys.claim(
                         owner,
@@ -807,8 +810,6 @@ mod tests {
                     .expect("a free shortcut");
             }
             handle
-                .downcast::<Browser>()
-                .expect("a browser window")
                 .update(cx, |_, window, cx| {
                     let id = window.window_handle().window_id();
                     let keys = cx.take_keys_before_native_views(move |event, _, cx| {
@@ -866,7 +867,7 @@ mod tests {
         assert_eq!(
             repeated(ardia.owner, X),
             nowhere,
-            "the command moved the keyboard to Ardia's window, which doesn't type the held X"
+            "a held X stays with the plugin, even once Ardia's window has the keyboard"
         );
         assert_eq!(sent(ardia.owner, WM_KEYUP, X, true), nowhere);
         assert_eq!(runs.get(), 1);
@@ -1253,6 +1254,19 @@ mod tests {
             PAGE_ESCAPES.get(),
             3,
             "a held or modified Escape never counts"
+        );
+        let (runs, _keys) = plugin_runs(&["ctrl-shift-x escape"], handle, cx);
+        {
+            let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL, VK_SHIFT]);
+            assert!(sent(ardia.page, WM_KEYDOWN, X, true).is_null());
+        }
+        assert!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true).is_null());
+        cx.run_until_parked();
+        assert_eq!(runs.get(), 1);
+        assert_eq!(
+            PAGE_ESCAPES.get(),
+            4,
+            "an Escape that finishes a plugin chord counts too"
         );
         assert!(cx.update(|cx| slot.dispose(cx)));
         ardia_ui::chrome_slots::note_recoverable_window(handle.window_id(), false);
