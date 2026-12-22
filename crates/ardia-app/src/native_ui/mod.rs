@@ -1,13 +1,12 @@
-pub mod shell;
+#[path = "shell.rs"]
+pub(crate) mod shell_shared;
+pub use crate::platform::shell;
 
 pub use shell::{Opening, move_to_trash, open_file_path, reveal_path};
 
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-pub(crate) mod platform;
+pub(crate) use crate::platform::native_ui as platform;
 
 pub use platform::file_icon_png;
-#[cfg(target_os = "macos")]
-pub(crate) use platform::{self as mac, route_little_zoom};
 
 pub const PICKS_AFTER_CLOSE: &str = "menu_picks_after_close";
 

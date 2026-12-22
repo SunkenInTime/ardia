@@ -1,7 +1,7 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::{
+use crate::bundle_icon::{
     FINDER_INFO, HAS_CUSTOM_ICON_BIT, HAS_CUSTOM_ICON_BYTE, finder_info_has_custom_icon,
     has_custom_icon,
 };
@@ -86,3 +86,7 @@ pub fn set_custom_icon_flag(bundle: &Path) {
     };
     assert_eq!(set, 0);
 }
+
+#[cfg(test)]
+#[path = "tests/macos.rs"]
+mod tests;

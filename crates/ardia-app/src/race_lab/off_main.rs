@@ -465,7 +465,7 @@ mod icons {
         let path = "/off-main/report.pdf";
         let ask = |lab: &Lab| {
             lab.app
-                .file_icon_drawn_by(path, 16.0, draw_and_note_the_thread, Instant::now())
+                .file_icon_drawn_by(path, 16.0, draw_and_note_the_thread)
         };
         assert!(
             ask(&lab).is_none(),
@@ -508,10 +508,9 @@ mod icons {
     fn file_icons_draw_one_at_a_time_from_a_bounded_queue() {
         let lab = Lab::new(LabOptions::default());
         let asked = MAX_WAITING_FILE_ICONS + 24;
-        let now = Instant::now();
         assert!(
             lab.app
-                .file_icon_drawn_by("/queue/0.pdf", 16.0, draw_in_line, now)
+                .file_icon_drawn_by("/queue/0.pdf", 16.0, draw_in_line)
                 .is_none()
         );
         let started = Instant::now() + Duration::from_secs(5);
@@ -527,7 +526,7 @@ mod icons {
             let path = format!("/queue/{n}.pdf");
             assert!(
                 lab.app
-                    .file_icon_drawn_by(&path, 16.0, draw_in_line, now)
+                    .file_icon_drawn_by(&path, 16.0, draw_in_line)
                     .is_none()
             );
         }
@@ -572,42 +571,261 @@ mod icons {
     #[test]
     fn a_file_icon_that_failed_to_draw_is_tried_again_later() {
         let lab = Lab::new(LabOptions::default());
+        let time = lab.hold_time();
         let path = "/retry/a.pdf";
-        let now = Instant::now();
-        assert!(
+        let ask = |lab: &Lab| {
             lab.app
-                .file_icon_drawn_by(path, 16.0, draw_after_one_failure, now)
-                .is_none()
-        );
-        lab.settle_until("the first try fails", |lab| {
-            FAIL_TRIES.load(Ordering::Acquire) == 1 && lab.app.file_icons_waiting() == 0
+                .file_icon_drawn_by(path, 16.0, draw_after_one_failure)
+        };
+        assert!(ask(&lab).is_none());
+        lab.settle_until("the first try's failure is recorded", |lab| {
+            lab.app.file_icon_failed(path, 16.0)
         });
-        lab.settle();
-        assert!(
-            lab.app
-                .file_icon_drawn_by(path, 16.0, draw_after_one_failure, now)
-                .is_none()
-        );
-        lab.settle();
+        assert!(ask(&lab).is_none());
+        time.advance(&lab, FILE_ICON_RETRY - Duration::from_millis(1));
+        assert!(ask(&lab).is_none());
         assert_eq!(
-            FAIL_TRIES.load(Ordering::Acquire),
-            1,
-            "a failure isn't retried on every ask"
+            lab.app.file_icons_waiting(),
+            0,
+            "a failure isn't retried before its retry passes"
         );
-        let later = Instant::now() + FILE_ICON_RETRY;
-        assert!(
-            lab.app
-                .file_icon_drawn_by(path, 16.0, draw_after_one_failure, later)
-                .is_none()
-        );
+        assert_eq!(FAIL_TRIES.load(Ordering::Acquire), 1);
+        time.advance(&lab, Duration::from_millis(1));
+        assert!(ask(&lab).is_none());
         lab.settle_until("the icon is drawn on a later try", |lab| {
             lab.app.file_icon_kept(path, 16.0) == Some(true)
         });
-        assert!(
+        assert_eq!(FAIL_TRIES.load(Ordering::Acquire), 2);
+        assert!(ask(&lab).is_some());
+    }
+
+    static APP_ICON_DRAWN_ON: std::sync::Mutex<Option<std::thread::ThreadId>> =
+        std::sync::Mutex::new(None);
+    static APP_ICON_OPEN: AtomicBool = AtomicBool::new(false);
+    static APP_ICON_DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+    fn draw_running_app_icon_when_let_go(_: i32, _: f64) -> Option<Vec<u8>> {
+        *APP_ICON_DRAWN_ON.lock().expect("drawn on") = Some(std::thread::current().id());
+        APP_ICON_DRAWS.fetch_add(1, Ordering::AcqRel);
+        hold(&APP_ICON_OPEN);
+        Some(PNG.to_vec())
+    }
+
+    #[test]
+    fn a_running_app_icon_is_drawn_once_off_the_calling_thread_and_announced() {
+        let lab = Lab::new(LabOptions::default());
+        let (announce, announced) = std::sync::mpsc::channel();
+        let _listening =
             lab.app
-                .file_icon_drawn_by(path, 16.0, draw_after_one_failure, later)
-                .is_some()
+                .signal
+                .subscribe(ardia_ui::host_data::HostTopics::FILE_ICONS, move |_| {
+                    let _ = announce.send(());
+                });
+        let ask = |lab: &Lab| {
+            lab.app
+                .running_app_icon_drawn_by(4242, 32.0, draw_running_app_icon_when_let_go)
+        };
+        assert!(
+            ask(&lab).is_none(),
+            "a cold share card returns at once and draws the icon elsewhere"
         );
+        lab.settle_until("the icon starts drawing", |_| {
+            APP_ICON_DRAWS.load(Ordering::Acquire) == 1
+        });
+        for _ in 0..8 {
+            assert!(ask(&lab).is_none(), "the card keeps its fallback meanwhile");
+        }
+        assert_eq!(lab.app.file_icons_waiting(), 0, "repeat asks don't queue");
+        APP_ICON_OPEN.store(true, Ordering::Release);
+        lab.settle_until("the icon is cached", |lab| {
+            lab.app.running_app_icon_kept(4242, 32.0) == Some(true)
+        });
+        assert!(ask(&lab).is_some());
+        assert!(
+            announced.try_recv().is_ok(),
+            "the window hears the icon landed"
+        );
+        assert_eq!(APP_ICON_DRAWS.load(Ordering::Acquire), 1, "drawn once");
+        let drawn_on = APP_ICON_DRAWN_ON
+            .lock()
+            .expect("drawn on")
+            .expect("the icon was drawn");
+        assert_ne!(drawn_on, std::thread::current().id());
+    }
+
+    static APP_ICON_FAILS_LEFT: AtomicUsize = AtomicUsize::new(1);
+    static APP_ICON_TRIES: AtomicUsize = AtomicUsize::new(0);
+
+    fn draw_running_app_icon_after_one_failure(_: i32, _: f64) -> Option<Vec<u8>> {
+        APP_ICON_TRIES.fetch_add(1, Ordering::AcqRel);
+        if APP_ICON_FAILS_LEFT.swap(0, Ordering::AcqRel) > 0 {
+            return None;
+        }
+        Some(PNG.to_vec())
+    }
+
+    #[test]
+    fn a_running_app_icon_that_failed_falls_back_then_is_tried_again_later() {
+        let lab = Lab::new(LabOptions::default());
+        let time = lab.hold_time();
+        let ask = |lab: &Lab| {
+            lab.app
+                .running_app_icon_drawn_by(5151, 16.0, draw_running_app_icon_after_one_failure)
+        };
+        assert!(ask(&lab).is_none());
+        lab.settle_until("the failure is recorded", |lab| {
+            lab.app.running_app_icon_failed(5151, 16.0)
+        });
+        assert!(ask(&lab).is_none(), "a failed icon shows the fallback");
+        assert_eq!(lab.app.file_icons_waiting(), 0);
+        assert_eq!(APP_ICON_TRIES.load(Ordering::Acquire), 1);
+        time.advance(&lab, FILE_ICON_RETRY);
+        assert!(ask(&lab).is_none());
+        lab.settle_until("the icon is drawn on a later try", |lab| {
+            lab.app.running_app_icon_kept(5151, 16.0) == Some(true)
+        });
+        assert_eq!(APP_ICON_TRIES.load(Ordering::Acquire), 2);
+        assert!(ask(&lab).is_some());
+    }
+
+    static BROWSER_APP_FOUND_ON: std::sync::Mutex<Option<std::thread::ThreadId>> =
+        std::sync::Mutex::new(None);
+    static BROWSER_ICON_DRAWN_ON: std::sync::Mutex<Option<std::thread::ThreadId>> =
+        std::sync::Mutex::new(None);
+    static BROWSER_APP_OPEN: AtomicBool = AtomicBool::new(false);
+    static BROWSER_APP_FINDS: AtomicUsize = AtomicUsize::new(0);
+    static BROWSER_ICON_DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+    fn find_browser_app_when_let_go(browser: &str) -> Option<String> {
+        *BROWSER_APP_FOUND_ON.lock().expect("found on") = Some(std::thread::current().id());
+        BROWSER_APP_FINDS.fetch_add(1, Ordering::AcqRel);
+        hold(&BROWSER_APP_OPEN);
+        Some(format!("/Applications/{browser}.app"))
+    }
+
+    fn draw_browser_app_icon(path: &str, _: f64) -> Option<Vec<u8>> {
+        assert_eq!(path, "/Applications/off-main-browser.app");
+        *BROWSER_ICON_DRAWN_ON.lock().expect("drawn on") = Some(std::thread::current().id());
+        BROWSER_ICON_DRAWS.fetch_add(1, Ordering::AcqRel);
+        Some(PNG.to_vec())
+    }
+
+    #[test]
+    fn a_browser_icon_finds_its_app_and_draws_off_the_calling_thread_once_and_announces() {
+        let lab = Lab::new(LabOptions::default());
+        let (announce, announced) = std::sync::mpsc::channel();
+        let _listening =
+            lab.app
+                .signal
+                .subscribe(ardia_ui::host_data::HostTopics::FILE_ICONS, move |_| {
+                    let _ = announce.send(());
+                });
+        let ask = |lab: &Lab| {
+            lab.app.browser_icon_drawn_by(
+                "off-main-browser",
+                32.0,
+                find_browser_app_when_let_go,
+                draw_browser_app_icon,
+            )
+        };
+        assert!(
+            ask(&lab).is_none(),
+            "a cold import row returns at once and finds the app elsewhere"
+        );
+        lab.settle_until("the app lookup starts", |_| {
+            BROWSER_APP_FINDS.load(Ordering::Acquire) == 1
+        });
+        for _ in 0..8 {
+            assert!(
+                ask(&lab).is_none(),
+                "the row keeps its bundled icon meanwhile"
+            );
+        }
+        assert_eq!(lab.app.file_icons_waiting(), 0, "repeat asks don't queue");
+        BROWSER_APP_OPEN.store(true, Ordering::Release);
+        lab.settle_until("the icon is cached", |lab| {
+            lab.app.browser_icon_kept("off-main-browser", 32.0) == Some(true)
+        });
+        assert!(ask(&lab).is_some());
+        assert!(
+            announced.try_recv().is_ok(),
+            "the import window hears the icon landed"
+        );
+        assert_eq!(
+            BROWSER_APP_FINDS.load(Ordering::Acquire),
+            1,
+            "looked up once"
+        );
+        assert_eq!(BROWSER_ICON_DRAWS.load(Ordering::Acquire), 1, "drawn once");
+        let caller = std::thread::current().id();
+        let found_on = BROWSER_APP_FOUND_ON
+            .lock()
+            .expect("found on")
+            .expect("the app was looked up");
+        let drawn_on = BROWSER_ICON_DRAWN_ON
+            .lock()
+            .expect("drawn on")
+            .expect("the icon was drawn");
+        assert_ne!(
+            found_on, caller,
+            "the app path is never looked up on the render thread"
+        );
+        assert_ne!(drawn_on, caller);
+    }
+
+    static BROWSER_APP_TRIES: AtomicUsize = AtomicUsize::new(0);
+    static BROWSER_ICON_TRIES: AtomicUsize = AtomicUsize::new(0);
+
+    fn find_browser_app_after_one_miss(browser: &str) -> Option<String> {
+        if BROWSER_APP_TRIES.fetch_add(1, Ordering::AcqRel) == 0 {
+            return None;
+        }
+        Some(format!("/Applications/{browser}.app"))
+    }
+
+    fn draw_browser_app_icon_after_one_failure(_: &str, _: f64) -> Option<Vec<u8>> {
+        if BROWSER_ICON_TRIES.fetch_add(1, Ordering::AcqRel) == 0 {
+            return None;
+        }
+        Some(PNG.to_vec())
+    }
+
+    #[test]
+    fn a_missing_browser_app_or_failed_draw_falls_back_then_is_tried_again_later() {
+        let lab = Lab::new(LabOptions::default());
+        let time = lab.hold_time();
+        let ask = |lab: &Lab| {
+            lab.app.browser_icon_drawn_by(
+                "retried-browser",
+                16.0,
+                find_browser_app_after_one_miss,
+                draw_browser_app_icon_after_one_failure,
+            )
+        };
+        assert!(ask(&lab).is_none());
+        lab.settle_until("the missing app is recorded", |lab| {
+            lab.app.browser_icon_failed("retried-browser", 16.0)
+        });
+        assert!(ask(&lab).is_none(), "a missing app shows the bundled icon");
+        assert_eq!(lab.app.file_icons_waiting(), 0);
+        assert_eq!(BROWSER_APP_TRIES.load(Ordering::Acquire), 1);
+        assert_eq!(BROWSER_ICON_TRIES.load(Ordering::Acquire), 0);
+        time.advance(&lab, FILE_ICON_RETRY);
+        assert!(ask(&lab).is_none());
+        lab.settle_until("the failed draw is recorded", |lab| {
+            BROWSER_ICON_TRIES.load(Ordering::Acquire) == 1
+                && lab.app.browser_icon_failed("retried-browser", 16.0)
+        });
+        assert!(ask(&lab).is_none(), "a failed draw shows the bundled icon");
+        assert_eq!(BROWSER_APP_TRIES.load(Ordering::Acquire), 2);
+        time.advance(&lab, FILE_ICON_RETRY);
+        assert!(ask(&lab).is_none());
+        lab.settle_until("the icon is drawn on a later try", |lab| {
+            lab.app.browser_icon_kept("retried-browser", 16.0) == Some(true)
+        });
+        assert_eq!(BROWSER_APP_TRIES.load(Ordering::Acquire), 3);
+        assert_eq!(BROWSER_ICON_TRIES.load(Ordering::Acquire), 2);
+        assert!(ask(&lab).is_some());
     }
 
     static LATE_OPEN: AtomicBool = AtomicBool::new(false);
@@ -624,14 +842,13 @@ mod icons {
     #[test]
     fn a_late_file_icon_does_not_return_after_the_cache_was_cleared() {
         let lab = Lab::new(LabOptions::default());
-        let now = Instant::now();
         let mut filled = 0;
         while filled < MAX_FILE_ICONS - 1 {
             let batch = (filled..(filled + MAX_WAITING_FILE_ICONS).min(MAX_FILE_ICONS - 1))
                 .map(|n| format!("/late/fill-{n}.pdf"))
                 .collect::<Vec<_>>();
             for path in &batch {
-                lab.app.file_icon_drawn_by(path, 16.0, draw_late, now);
+                lab.app.file_icon_drawn_by(path, 16.0, draw_late);
             }
             lab.settle_until("a batch is drawn", |lab| {
                 batch
@@ -641,12 +858,12 @@ mod icons {
             filled += batch.len();
         }
         let slow = "/late/slow.pdf";
-        lab.app.file_icon_drawn_by(slow, 16.0, draw_late, now);
+        lab.app.file_icon_drawn_by(slow, 16.0, draw_late);
         lab.settle_until("the slow icon is drawing", |_| {
             LATE_STARTED.load(Ordering::Acquire)
         });
         lab.app
-            .file_icon_drawn_by("/late/overflow.pdf", 16.0, draw_late, now);
+            .file_icon_drawn_by("/late/overflow.pdf", 16.0, draw_late);
         assert_eq!(
             lab.app.file_icon_kept(slow, 16.0),
             None,
@@ -661,5 +878,234 @@ mod icons {
             None,
             "the icon that finished after the clear isn't put back"
         );
+    }
+
+    mod prompt_icons {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use ardia_state::TabId;
+        use ardia_ui::site::model::ExternalAppAsk;
+
+        use super::{Lab, LabOptions, PNG, hold};
+        use crate::library_actions::{DrawFileIcon, FILE_ICON_RETRY};
+        use crate::site::EXTERNAL_APP_ICON_POINTS;
+
+        fn ask_to_open(lab: &Lab, tab: &TabId, id: &str, app_path: &str) {
+            let request = serde_json::json!({
+                "id": id,
+                "app": "Zoom",
+                "appPath": app_path,
+                "title": "Open Zoom?",
+            });
+            assert!(lab.app.bridge.lock().prompts.external_app(tab, &request));
+        }
+
+        fn external_app_prompt(
+            lab: &Lab,
+            tab: &TabId,
+            draw: DrawFileIcon,
+        ) -> Option<ExternalAppAsk> {
+            lab.app
+                .site_page_drawn_by(tab, draw)
+                .and_then(|page| page.external_app)
+        }
+
+        fn shows_the_app_glyph(ask: Option<ExternalAppAsk>) -> bool {
+            ask.is_some_and(|ask| ask.icon.is_none())
+        }
+
+        static DRAWN_ON: std::sync::Mutex<Option<std::thread::ThreadId>> =
+            std::sync::Mutex::new(None);
+        static DRAWN_PATHS: std::sync::Mutex<Vec<(String, f64)>> =
+            std::sync::Mutex::new(Vec::new());
+        static OPEN: AtomicBool = AtomicBool::new(false);
+        static DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+        fn draw_when_let_go(path: &str, points: f64) -> Option<Vec<u8>> {
+            *DRAWN_ON.lock().expect("drawn on") = Some(std::thread::current().id());
+            DRAWN_PATHS
+                .lock()
+                .expect("drawn paths")
+                .push((path.to_owned(), points));
+            DRAWS.fetch_add(1, Ordering::AcqRel);
+            hold(&OPEN);
+            Some(PNG.to_vec())
+        }
+
+        #[test]
+        fn an_external_app_prompt_shows_at_once_and_draws_its_icon_once_off_the_calling_thread() {
+            let lab = Lab::new(LabOptions::default());
+            let (announce, announced) = std::sync::mpsc::channel();
+            let _listening =
+                lab.app
+                    .signal
+                    .subscribe(ardia_ui::host_data::HostTopics::FILE_ICONS, move |_| {
+                        let _ = announce.send(());
+                    });
+            let app = "/Applications/Zoom.app";
+            let first = lab.open(&lab.origin("prompt-icon-first"));
+            let second = lab.open(&lab.origin("prompt-icon-second"));
+            ask_to_open(&lab, &first, "wk-external-1", app);
+            assert!(
+                shows_the_app_glyph(external_app_prompt(&lab, &first, draw_when_let_go)),
+                "the prompt shows at once with the app glyph"
+            );
+            lab.settle_until("the app icon starts drawing", |_| {
+                DRAWS.load(Ordering::Acquire) == 1
+            });
+            ask_to_open(&lab, &second, "wk-external-2", app);
+            for _ in 0..8 {
+                assert!(shows_the_app_glyph(external_app_prompt(
+                    &lab,
+                    &first,
+                    draw_when_let_go
+                )));
+                assert!(shows_the_app_glyph(external_app_prompt(
+                    &lab,
+                    &second,
+                    draw_when_let_go
+                )));
+            }
+            assert_eq!(
+                lab.app.file_icons_waiting(),
+                0,
+                "repeat and concurrent asks for one app don't queue"
+            );
+            OPEN.store(true, Ordering::Release);
+            lab.settle_until("the app icon is cached", |lab| {
+                lab.app.file_icon_kept(app, EXTERNAL_APP_ICON_POINTS) == Some(true)
+            });
+            let shown = external_app_prompt(&lab, &first, draw_when_let_go)
+                .and_then(|ask| ask.icon)
+                .expect("the prompt shows the drawn icon");
+            let again = external_app_prompt(&lab, &second, draw_when_let_go)
+                .and_then(|ask| ask.icon)
+                .expect("the other prompt shares it");
+            assert!(Arc::ptr_eq(&shown, &again), "one cached image for both");
+            assert!(
+                announced.try_recv().is_ok(),
+                "the window hears the icon landed"
+            );
+            assert_eq!(DRAWS.load(Ordering::Acquire), 1, "drawn once");
+            assert_eq!(
+                *DRAWN_PATHS.lock().expect("drawn paths"),
+                vec![(app.to_owned(), f64::from(EXTERNAL_APP_ICON_POINTS))]
+            );
+            let drawn_on = DRAWN_ON
+                .lock()
+                .expect("drawn on")
+                .expect("the icon was drawn");
+            assert_ne!(drawn_on, std::thread::current().id());
+        }
+
+        static GONE_OPEN: AtomicBool = AtomicBool::new(false);
+        static GONE_STARTED: AtomicBool = AtomicBool::new(false);
+        static GONE_DRAWS: AtomicUsize = AtomicUsize::new(0);
+
+        fn draw_after_the_prompt_is_gone(_: &str, _: f64) -> Option<Vec<u8>> {
+            GONE_DRAWS.fetch_add(1, Ordering::AcqRel);
+            GONE_STARTED.store(true, Ordering::Release);
+            hold(&GONE_OPEN);
+            Some(PNG.to_vec())
+        }
+
+        #[test]
+        fn an_icon_that_lands_after_its_prompt_closed_only_fills_the_cache() {
+            let lab = Lab::new(LabOptions::default());
+            let app = "/Applications/Gone.app";
+            let answered = lab.open(&lab.origin("prompt-icon-answered"));
+            let closed = lab.open(&lab.origin("prompt-icon-closed"));
+            ask_to_open(&lab, &answered, "wk-external-answered", app);
+            ask_to_open(&lab, &closed, "wk-external-closed", app);
+            assert!(shows_the_app_glyph(external_app_prompt(
+                &lab,
+                &answered,
+                draw_after_the_prompt_is_gone
+            )));
+            lab.settle_until("the app icon starts drawing", |_| {
+                GONE_STARTED.load(Ordering::Acquire)
+            });
+            assert_eq!(
+                lab.app
+                    .bridge
+                    .lock()
+                    .prompts
+                    .settle_request("wk-external-answered"),
+                Some(answered.clone())
+            );
+            lab.close(&closed);
+            lab.settle();
+            GONE_OPEN.store(true, Ordering::Release);
+            lab.settle_until("the late icon lands", |lab| {
+                lab.app.file_icon_kept(app, EXTERNAL_APP_ICON_POINTS) == Some(true)
+            });
+            assert!(
+                external_app_prompt(&lab, &answered, draw_after_the_prompt_is_gone).is_none(),
+                "an answered prompt stays gone"
+            );
+            assert!(
+                external_app_prompt(&lab, &closed, draw_after_the_prompt_is_gone).is_none(),
+                "a closed tab's prompt stays gone"
+            );
+            let next = lab.open(&lab.origin("prompt-icon-next"));
+            ask_to_open(&lab, &next, "wk-external-next", app);
+            assert!(
+                external_app_prompt(&lab, &next, draw_after_the_prompt_is_gone)
+                    .and_then(|ask| ask.icon)
+                    .is_some(),
+                "the next prompt for that app shows the cached icon at once"
+            );
+            assert_eq!(GONE_DRAWS.load(Ordering::Acquire), 1);
+        }
+
+        static FAILS_LEFT: AtomicUsize = AtomicUsize::new(1);
+        static TRIES: AtomicUsize = AtomicUsize::new(0);
+
+        fn draw_after_one_failure(_: &str, _: f64) -> Option<Vec<u8>> {
+            TRIES.fetch_add(1, Ordering::AcqRel);
+            if FAILS_LEFT.swap(0, Ordering::AcqRel) > 0 {
+                return None;
+            }
+            Some(PNG.to_vec())
+        }
+
+        #[test]
+        fn a_prompt_icon_that_failed_keeps_the_app_glyph_then_is_tried_again_later() {
+            let lab = Lab::new(LabOptions::default());
+            let time = lab.hold_time();
+            let app = "/Applications/Flaky.app";
+            let tab = lab.open(&lab.origin("prompt-icon-flaky"));
+            ask_to_open(&lab, &tab, "wk-external-flaky", app);
+            assert!(shows_the_app_glyph(external_app_prompt(
+                &lab,
+                &tab,
+                draw_after_one_failure
+            )));
+            lab.settle_until("the failure is recorded", |lab| {
+                lab.app.file_icon_failed(app, EXTERNAL_APP_ICON_POINTS)
+            });
+            assert!(
+                shows_the_app_glyph(external_app_prompt(&lab, &tab, draw_after_one_failure)),
+                "a failed icon keeps the app glyph"
+            );
+            assert_eq!(lab.app.file_icons_waiting(), 0);
+            assert_eq!(TRIES.load(Ordering::Acquire), 1);
+            time.advance(&lab, FILE_ICON_RETRY);
+            assert!(shows_the_app_glyph(external_app_prompt(
+                &lab,
+                &tab,
+                draw_after_one_failure
+            )));
+            lab.settle_until("the icon is drawn on a later try", |lab| {
+                lab.app.file_icon_kept(app, EXTERNAL_APP_ICON_POINTS) == Some(true)
+            });
+            assert_eq!(TRIES.load(Ordering::Acquire), 2);
+            assert!(
+                external_app_prompt(&lab, &tab, draw_after_one_failure)
+                    .and_then(|ask| ask.icon)
+                    .is_some()
+            );
+        }
     }
 }

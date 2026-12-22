@@ -1,5 +1,5 @@
 name: Save Rust cache
-description: When rust-env decided this run saves, records unchanged source timestamps, prunes transient artifacts, and saves the Cargo cache under a PR-scoped key, a daily main key on GitHub-hosted runners or a 6-hour main key on Blacksmith.
+description: Records source timestamps, prunes artifacts and saves Cargo under the key rust-env restores. Same-repo Blacksmith PRs save their own key only if both main's matching lock and the PR key missed. Main uses the Rust source tree for Clippy and default Blacksmith jobs, and a UTC window for other GitHub-hosted jobs or whenever cache_window_hours is set on Blacksmith.
 inputs:
   key_prefix:
     required: true
@@ -9,12 +9,18 @@ inputs:
     required: true
   main_scope:
     required: true
+  windows_cache_zstd:
+    default: "true"
   cache_path:
     default: |
       ~/.cargo/registry/index
       ~/.cargo/registry/cache
       ~/.cargo/git/db
       target
+  metal_stamp:
+    default: ""
+  xcode_build:
+    default: ""
   record_times:
     default: "true"
   times_file:
@@ -27,29 +33,74 @@ runs:
     - name: Prune transient Cargo artifacts
       if: inputs.save == 'true'
       shell: bash
-      run: |
-        for dir in target; do
-          [ -d "$dir" ] || continue
-          find "$dir" -maxdepth 4 -type d \( -name incremental -o -name doc -o -name '*.dSYM' \) -prune -exec rm -rf {} + 2>/dev/null || true
-          find "$dir" -type f \( -name '*.pdb' -o -name '*.ilk' -o -name '*.exp' \) -delete 2>/dev/null || true
-        done
-        if [ "$RUNNER_OS" = macOS ]; then
-          find target/debug/build -type d -path '*/out/*.dSYM' -prune -exec rm -rf {} + 2>/dev/null || true
-          du -sh ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db target/debug/* target/debug/.fingerprint 2>/dev/null || true
-        fi
-        du -sh target 2>/dev/null || true
-    - name: Record cached source timestamps
-      if: inputs.save == 'true' && inputs.record_times == 'true'
-      shell: bash
       env:
+        XCODE: ${{ inputs.xcode_build }}
+        METAL_STAMP: ${{ inputs.metal_stamp }}
+        RECORD_TIMES: ${{ inputs.record_times }}
         TIMES_FILE: ${{ inputs.times_file }}
         SCOPED_CRATES: ${{ inputs.crates }}
       run: |
-        python_cmd=python3
-        if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
-        "$python_cmd" -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$TIMES_FILE" --crates "$SCOPED_CRATES"
+        set -euo pipefail
+        pids=()
+        (
+          if [ -d target ]; then
+            find target -maxdepth 4 -type d \( -name deps -o -name .fingerprint -o -name build \) -prune -o -type d \( -name incremental -o -name doc -o -name '*.dSYM' \) -prune -exec rm -rf {} + 2>/dev/null || true
+          fi
+          if [ "${RUNNER_OS:-}" = macOS ]; then
+            if [ -d target/debug/build ]; then
+              find target/debug/build -maxdepth 4 -type d -path '*/out/*.dSYM' -prune -exec rm -rf {} + 2>/dev/null || true
+            fi
+          elif [ "${RUNNER_OS:-}" = Windows ]; then
+            if [ -d target ]; then
+              find target -type f \( \( -name '*.pdb' ! -name 'ardia_app_host.pdb' \) -o -name '*.ilk' -o -name '*.exp' \) -delete 2>/dev/null || true
+            fi
+            rm -f target/debug/*.d target/debug/*.rcgu.o target/debug/*.rcgu.obj || true
+          fi
+        ) &
+        pids+=($!)
+        if [ "${RUNNER_OS:-}" = macOS ] && [ -n "${METAL_STAMP:-}" ] && [ -d target ]; then
+          python3 -I scripts/ci/metal-inputs.py record "$METAL_STAMP" &
+          pids+=($!)
+        fi
+        if [ "${RECORD_TIMES:-false}" = true ]; then
+          python_cmd=python3
+          if [ "${RUNNER_OS:-}" = Windows ]; then python_cmd=python; fi
+          "$python_cmd" -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$TIMES_FILE" --crates "${SCOPED_CRATES:-}" &
+          pids+=($!)
+        fi
+        failed=0
+        for pid in "${pids[@]}"; do
+          wait "$pid" || failed=1
+        done
+        [ "$failed" -eq 0 ]
+    - name: Pack Windows Cargo cache
+      if: runner.os == 'Windows' && inputs.save == 'true'
+      shell: bash
+      env:
+        CACHE_PATHS: ${{ inputs.cache_path }}
+        WINDOWS_CACHE_ZSTD: ${{ inputs.windows_cache_zstd }}
+      run: bash "$GITHUB_ACTION_PATH/../rust-env/windows-cache.sh" pack
+    - name: Compress macOS Cargo cache with fast zstd
+      if: runner.os == 'macOS' && inputs.save == 'true'
+      shell: bash
+      env:
+        KEY_PREFIX: ${{ inputs.key_prefix }}
+      run: |
+        bin="$RUNNER_TEMP/gpui-macos-zstd"
+        mkdir -p "$bin"
+        if [[ "$KEY_PREFIX" == gpui-macos-v3-* ]]; then
+          printf '%s\n' '#!/bin/bash' 'exec zstd -T0 -1 --long=27 "$@"' > "$bin/zstdmt"
+        else
+          printf '%s\n' '#!/bin/bash' 'exec zstd -T0 -1 "$@"' > "$bin/zstdmt"
+        fi
+        chmod +x "$bin/zstdmt"
+        echo "$bin" >> "$GITHUB_PATH"
     - if: inputs.save == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ inputs.cache_path }}
         key: ${{ inputs.key_prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, inputs.lock) || inputs.main_scope }}
+    - name: Restore default compression for subsequent caches
+      if: always() && runner.os == 'macOS' && inputs.save == 'true'
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/gpui-macos-zstd/zstdmt"

@@ -1,26 +1,8 @@
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "stub.rs")]
-mod platform;
-
-pub use platform::install;
-
-#[cfg(any(target_os = "macos", test))]
-fn burst_field(writer: &str) -> Option<&'static str> {
-    match writer {
-        "traffic" => Some("layout_write_bursts_traffic"),
-        "glass" => Some("layout_write_bursts_glass"),
-        "effect" => Some("layout_write_bursts_effect"),
-        "page" => Some("layout_write_bursts_page"),
-        "appearance" => Some("layout_write_bursts_appearance"),
-        "appearance_changes" => Some("layout_write_bursts_appearance_changes"),
-        "callbacks" => Some("layout_write_bursts_callbacks"),
-        _ => None,
-    }
-}
+pub use crate::platform::layout_write_counts::install;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::platform::layout_write_counts_fields::burst_field;
     use serde_json::Value;
 
     const WRITERS: [&str; 7] = [

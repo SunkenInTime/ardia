@@ -50,6 +50,14 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
   `websiteEngines`, `protectedVideoInWebKit`, `offerWebKitForProtectedVideo`, `engineSwitchKeepsPage`,
   `engineSwitchAsksAboutUnsavedWork`, `engineSwitchCarriesSiteData`, `webKitFraudWarnings`. `searchEngine` must name an engine that already exists (built in, or
   one the user added in Settings).
+- `switchToExistingTab` controls **Settings › Tabs › Links › Switch to existing tabs**. It defaults to `off`.
+  Use `sameWindow` to look for an open tab in the link’s destination window or `everywhere` to include other
+  windows in the same profile and container. Links routed to Peek, Little Ardia or installed apps keep their usual
+  behavior. A window specified by a `link.opening` hook limits the search to that window. A URL rewritten by a
+  `tab.opening` hook requires an exact match.
+  For ordinary links, a page that adds a query within ten seconds of opening without adding a history entry can
+  still match its original address. Changing the path, query or fragment route (such as `#/inbox`) ends that match.
+  Jumping to a section of the same page keeps it.
 - `interfaceScale` (0.8 to 1.5 in steps of 0.05, default 1; this Mac only, not synced) is Settings › Appearance ›
   Interface size: it scales the whole app's UI, not web pages, and applies live.
 - `sidebarTextSize` (`default`, `large`, `larger`, or a whole number of points from 11 to 20; this Mac only, not
@@ -186,20 +194,22 @@ stays off until that's decided.
 
 ### The command bar's start
 
-`settings.commandBarStart` sets what a new tab's command bar (⌘T, with New Tab opening the command bar) lists before
-you type. It has no Settings row: plugins (github.com/ardia-browser/plugins) and people write it here.
+`settings.newTabCommandBar` controls how the new tab command bar opens. Appearance offers `expanded` (the default)
+and `compact`. Compact shows the search field and can also show pinned tab rows. Typing opens the full command bar.
+
+`settings.commandBarShowPinned` controls pinned tab rows before typing in either mode. A boolean takes precedence over
+`commandBarStart.openTabs.hidePinned`. When both are unset, Expanded shows pinned tabs and Compact hides them.
+
+`settings.commandBarStart` configures the list before typing. Plugins and users can set it in the config file.
 
 ```json
 "commandBarStart": { "openTabs": { "hidePinned": true, "hideTopApps": true, "limit": 5 } }
 ```
 
-- `openTabs.hidePinned` leaves out pinned tabs (the sidebar's pinned rows), `openTabs.hideTopApps` leaves out Top Apps
-  (the tiles). Typing still finds every open tab.
+- `openTabs.hidePinned` sets the pinned-tab default when `commandBarShowPinned` is unset. `openTabs.hideTopApps` leaves
+  out Top Apps (the tiles) in Expanded. Compact lists only pinned tab rows when enabled. Typing still finds open tabs.
 - `openTabs.limit` (0–20, default 8) is how many open tabs it lists; 0 lists none.
 - Any other key, or a value of the wrong type, makes the whole setting invalid. `{}` is Ardia's default.
-- Code: `state/omnibox/commandBarStart.ts`, used by `useOpenTabsStart` (`components/omnibox/dropdownStart.ts`).
-  Telemetry: `settings_snapshot` carries `setting_commandBarStart_hidePinned`, `_hideTopApps` and `_limit` with their
-  defaults.
 
 ### Press motion and folder style
 

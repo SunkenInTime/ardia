@@ -8,6 +8,8 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import android.view.Choreographer
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewStartUpConfig
 import com.ardia.android.browse.Browser
 import com.ardia.android.browse.DownloadCenter
 import com.ardia.android.browse.TabPictures
@@ -18,6 +20,7 @@ import com.ardia.android.sync.SyncProcessWatch
 import com.ardia.android.system.AppLinkPreferences
 import com.ardia.android.system.SystemEntryPoints
 import com.ardia.android.telemetry.NativeTelemetry
+import com.ardia.android.ui.FaviconCache
 import com.ardia.android.update.AppUpdates
 import com.ardia.browser.DevelopmentWebViewEngine
 import kotlinx.coroutines.CoroutineScope
@@ -59,7 +62,17 @@ class ArdiaRustApp : Application(), SyncOwner {
     override fun onCreate() {
         super.onCreate()
         com.ardia.logins.NativeLogins.install(this)
+        FaviconCache.install(this)
+        com.ardia.browser.SystemTrust.watch(this)
+        warmUpWebViewEarly()
         open()
+    }
+
+    private fun warmUpWebViewEarly() {
+        runCatching {
+            val config = WebViewStartUpConfig.Builder(java.util.concurrent.Executors.newSingleThreadExecutor()).build()
+            WebViewCompat.startUpWebView(this, config, WebViewCompat.WebViewStartUpCallback {})
+        }
     }
 
     fun open() {
@@ -67,12 +80,17 @@ class ArdiaRustApp : Application(), SyncOwner {
         launchState.value = Launch.Opening
         scope.launch {
             val browser = try {
-                val store = CoreStore.open(this@ArdiaRustApp, scope)
-                store.start()
+                val (store, pictures) = withContext(Dispatchers.IO) {
+                    val opened = CoreStore.open(this@ArdiaRustApp, scope)
+                    opened.start()
+                    opened to TabPictures(this@ArdiaRustApp)
+                }
                 val engine = DevelopmentWebViewEngine(this@ArdiaRustApp, AppLinkPreferences(store))
                 val downloads = DownloadCenter(this@ArdiaRustApp, store, { engine }, scope)
-                val browser = Browser(this@ArdiaRustApp, store, engine, downloads, TabPictures(this@ArdiaRustApp), scope)
+                val browser = Browser(this@ArdiaRustApp, store, engine, downloads, pictures, scope)
+                browser.blocking.startPreparing()
                 engine.warmUp()
+                browser.clearLeftFromLastSession()
                 browser.start()
                 browser
             } catch (error: Throwable) {
@@ -109,6 +127,8 @@ class ArdiaRustApp : Application(), SyncOwner {
     private suspend fun settle(browser: Browser) {
         val store = browser.store
         NativeTelemetry.start(this, store, scope)
+        browser.blocking.startBackgroundWork()
+        browser.reading.warmUp(this)
         if (store.expoUpgrade.expoDataLeftBehind) {
             browser.notice("Ardia couldn’t import your previous browser data. The original files are still on this phone.")
         }
@@ -123,6 +143,8 @@ class ArdiaRustApp : Application(), SyncOwner {
             sync.received.collect { notices -> browser.notice(if (notices.size == 1) "Tab from ${notices[0].device}" else "${notices.size} tabs from your devices") }
         }
         scope.launch { store.maintain() }
+        scope.launch(Dispatchers.IO) { browser.runAutoArchive() }
+        browser.engine.prepareNewWebView()
         AppUpdates.start(this, scope, browser::openSettings)
     }
 
@@ -133,8 +155,20 @@ class ArdiaRustApp : Application(), SyncOwner {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        trimMemory(level)
+    }
+
+    @Deprecated("Deprecated in Android")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
+
+    private fun trimMemory(level: Int) {
+        FaviconCache.trimImages(level)
         val ready = launchState.value as? Launch.Ready ?: return
-        ready.browser.store.core.trimMemory()
+        ready.browser.pictures.trimImages(level)
+        scope.launch(Dispatchers.IO) { ready.browser.store.core.trimMemory() }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) ready.browser.engine.discardBackgroundPages()
     }
 }

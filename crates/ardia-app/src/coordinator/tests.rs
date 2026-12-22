@@ -22,7 +22,7 @@ fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) 
     unstarted_app_with(launch, CoordinatorConfig::default())
 }
 
-fn unstarted_app_with(
+pub(crate) fn unstarted_app_with(
     launch: &str,
     config: CoordinatorConfig,
 ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
@@ -35,47 +35,59 @@ fn unstarted_app_with(
     (app, mock)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn boot_applies_app_icon(saved: Option<&str>) -> bool {
-    let _scope = crate::control_scope::ControlScope::isolated();
-    let dir = tempfile::tempdir().expect("dir");
-    if let Some(icon) = saved {
-        std::fs::write(
-            dir.path().join("app-icon.json"),
-            serde_json::json!({ "icon": icon }).to_string(),
-        )
-        .expect("saved icon");
-    }
-    let (app, _mock) = unstarted_app_with(
-        "app-icon-boot",
-        CoordinatorConfig {
-            data_dir: Some(dir.path().to_path_buf()),
-            ..CoordinatorConfig::default()
-        },
-    );
-    app.start();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    assert!(crate::app_icon_choice::loaded_by(deadline));
-    app.take_effects()
-        .iter()
-        .any(|effect| matches!(effect, ShellEffect::ApplyAppIcon))
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn booting_applies_the_app_icon_only_when_a_saved_pick_changes_it() {
-    assert!(!boot_applies_app_icon(None));
-    assert!(!boot_applies_app_icon(Some("default")));
-    assert!(!boot_applies_app_icon(Some("not-an-icon")));
-    assert!(boot_applies_app_icon(Some("plum-flat")));
-}
-
 fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let (app, mock) = unstarted_app("unit");
     app.start();
     app.pump();
     app.take_effects();
     (app, mock)
+}
+
+#[test]
+fn service_overflow_requeries_loaded_projections_without_another_change() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let profile = ProfileId::default_profile();
+    app.fetch_extensions(&profile);
+    app.pump();
+    mock.set_service_handler("ac_history_query", |_, _| {
+        Ok(serde_json::json!({"entries":[{"u":"https://recovered.test/","t":"Fresh","v":[100]}]}))
+    });
+    mock.take_calls();
+    for i in 0..ardia_engine::DEFAULT_EVENT_CAPACITY {
+        mock.emit(EngineEvent::TabWillClose {
+            tab: EngineTabId::from_raw(100_000 + i as u64).unwrap(),
+        });
+    }
+    for topic in ["bookmarks.changed", "history.changed", "extensions.changed"] {
+        mock.emit(EngineEvent::Service(ardia_engine::ServiceEvent {
+            topic: topic.into(),
+            profile: None,
+            off_the_record: false,
+            payload: serde_json::Value::Null,
+        }));
+    }
+    app.pump();
+    let calls = mock.take_calls();
+    assert!(
+        app.store()
+            .snapshot()
+            .history_of(&profile)
+            .and_then(|history| history.get("https://recovered.test/"))
+            .is_some_and(|entry| entry.title == "Fresh")
+    );
+    for service in [
+        "ac_bookmarks_tree",
+        "ac_history_query",
+        "ac_extensions_list",
+    ] {
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, MockCall::Service { name, .. } if name == service)),
+            "{service}"
+        );
+    }
 }
 
 #[test]
@@ -463,6 +475,108 @@ fn a_window_the_engine_asks_for_after_launch_starts_its_page_in_the_pass_that_op
     app.pump();
     assert_eq!(opened_windows(&app), vec![later]);
     assert_eq!(mock.live_tabs().len(), launched + 1);
+}
+
+#[test]
+fn external_activation_follows_the_routed_window_unless_focus_is_suppressed() {
+    use ardia_engine::LinkActivation;
+
+    for (hidden, background, little) in [
+        (false, false, false),
+        (false, false, true),
+        (true, false, false),
+        (false, true, false),
+        (false, true, true),
+        (true, false, true),
+    ] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, mock) = unstarted_app_with(
+            "external-focus",
+            CoordinatorConfig {
+                background: hidden,
+                ..Default::default()
+            },
+        );
+        app.start();
+        app.pump();
+        app.dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("openLinksInLittleArdia", little),
+            from_sync: false,
+        })
+        .unwrap();
+        let original = app.focused_window().unwrap();
+        app.take_effects();
+        let url = "https://link.example/";
+        mock.emit(EngineEvent::OpenUrls {
+            urls: vec![url.into()],
+            sender: None,
+            activation: if background {
+                LinkActivation::Background
+            } else {
+                LinkActivation::Token("external".into())
+            },
+        });
+        app.pump();
+        let state = app.store.snapshot();
+        let tab = state.tabs.values().find(|t| t.url == url).unwrap();
+        assert_eq!(tab.window_id != original, little);
+        if background {
+            assert_eq!(state.focus_order.first(), Some(&original));
+        }
+        if little {
+            assert_eq!(
+                app.should_focus_browser_window(&tab.window_id),
+                !hidden && !background
+            );
+            assert_eq!(
+                app.window_presentation(&tab.window_id),
+                if hidden || background {
+                    super::Presentation::ShowInactive
+                } else {
+                    super::Presentation::Activate
+                }
+            );
+        }
+        let effects = app.take_effects();
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, ShellEffect::FocusWindow { .. }))
+        );
+        let activated: Vec<_> = effects
+            .into_iter()
+            .filter_map(|e| match e {
+                ShellEffect::FocusWindowWithToken { window, token } => Some((window, token)),
+                _ => None,
+            })
+            .collect();
+        if hidden || background {
+            assert!(activated.is_empty());
+        } else {
+            assert_eq!(activated, [(tab.window_id.clone(), "external".to_owned())]);
+        }
+    }
+}
+
+#[test]
+fn a_background_launch_with_no_windows_shows_the_first_main_window_inactive() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, _) = unstarted_app("background-launch");
+    app.open_launch_urls(
+        &serde_json::json!({"urls": ["https://first.example/", "https://second.example/"]}),
+        ardia_engine::LinkActivation::Background,
+    )
+    .unwrap();
+    let state = app.store.snapshot();
+    assert_eq!(state.windows.len(), 1);
+    let window = state.main_window_for(None).unwrap();
+    assert_eq!(state.windows[window].tab_ids.len(), 2);
+    assert!(state.focus_order.is_empty());
+    assert!(!app.should_focus_browser_window(window));
+    assert_eq!(
+        app.window_presentation(window),
+        super::Presentation::ShowInactive
+    );
 }
 
 #[test]
@@ -1450,6 +1564,55 @@ fn pump_skips_reconcile_and_profile_info_on_scroll_and_progress_events() {
 }
 
 #[test]
+fn a_page_activation_of_a_background_tab_switches_to_it_and_counts_once() {
+    let _started = crate::telemetry::test_client::start_isolated(true);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let world = crate::tab_lifecycle::tests::World::new(2);
+    let app = &world.app;
+    let wanted = world.hidden[1].clone();
+    let period = crate::counted::current_period();
+    ardia_telemetry::counts::take(period.as_ref());
+    assert_eq!(app.active_tab(), Some(world.front.clone()));
+
+    world.engine.emit(EngineEvent::ActivationRequested {
+        tab: world.engine_tab(&wanted),
+        reason: "page".into(),
+        from_other_app: false,
+    });
+    world.pump();
+    assert_eq!(app.active_tab(), Some(wanted.clone()));
+    assert_eq!(
+        world.engine.active_tab(first_engine_window(app)),
+        Some(world.engine_tab(&wanted)),
+        "the engine is told to show the tab the page asked for"
+    );
+
+    world.engine.emit(EngineEvent::ActivationRequested {
+        tab: world.engine_tab(&wanted),
+        reason: "page".into(),
+        from_other_app: false,
+    });
+    world.pump();
+    assert_eq!(app.active_tab(), Some(wanted));
+
+    world.engine.emit(EngineEvent::ActivationRequested {
+        tab: world.engine_tab(&world.hidden[0]),
+        reason: "pictureInPicture".into(),
+        from_other_app: false,
+    });
+    world.pump();
+    assert_eq!(app.active_tab(), Some(world.hidden[0].clone()));
+    let counts = ardia_telemetry::counts::take(period.as_ref());
+    assert_eq!(
+        counts
+            .get("engine_page_activations")
+            .and_then(serde_json::Value::as_u64),
+        Some(1),
+        "only page activations that switch tabs count; an active tab asked again and picture in picture do not"
+    );
+}
+
+#[test]
 fn a_tab_switch_reconciles_once_however_it_is_asked() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(1);
@@ -2259,5 +2422,57 @@ fn a_repeated_favicon_report_redraws_the_row_whose_missing_page_icon_it_cleared(
     assert!(
         app.pump().refresh.contains(&window),
         "the row redraws, so it asks for the page icon right away"
+    );
+}
+
+#[test]
+fn a_pinned_tab_keeps_its_home_over_a_blank_address_only_until_a_document_commits() {
+    use ardia_engine::EngineEvent;
+    use ardia_state::model::TabPin;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let page = app.engine_tab(&tab).expect("bound tab");
+    let home = "https://chat.example/channels/@me";
+    let report = |url: &str| {
+        mock.emit(EngineEvent::UrlChanged {
+            tab: page,
+            url: url.into(),
+        });
+        app.pump();
+        app.store()
+            .snapshot()
+            .tab(tab.as_str())
+            .expect("tab")
+            .url
+            .clone()
+    };
+    assert_eq!(report(home), home);
+    app.dispatch_action(Action::SetPin {
+        tab: tab.clone(),
+        pin: Some(TabPin::TILE),
+    })
+    .unwrap();
+    app.pump();
+
+    mock.set_awaiting_first_document(page, true);
+    for blank in ["about:blank", ""] {
+        assert_eq!(
+            report(blank),
+            home,
+            "a pin still loading its first document keeps its home over {blank:?}"
+        );
+    }
+
+    mock.set_awaiting_first_document(page, false);
+    assert_eq!(
+        report("https://trusted.example/"),
+        "https://trusted.example/"
+    );
+    assert_eq!(
+        report("about:blank"),
+        "about:blank",
+        "a committed about:blank replaces the trusted address it navigated away from"
     );
 }

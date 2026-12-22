@@ -69,12 +69,10 @@ fn contract(host: &dyn super::PopupHostBridge, os: OsKind) {
 
 #[test]
 fn native_host_matches_the_current_desktop() {
-    let expected = if cfg!(target_os = "macos") {
-        OsKind::Mac
-    } else if cfg!(target_os = "windows") {
-        OsKind::Windows
-    } else {
-        OsKind::Linux
+    let expected = match std::env::consts::OS {
+        "macos" => OsKind::Mac,
+        "windows" => OsKind::Windows,
+        _ => OsKind::Linux,
     };
     contract(&NativePopupHostBridge, expected);
     assert_eq!(
@@ -176,7 +174,8 @@ fn stale_escapes_leave_replacement_popovers_and_extension_tabs_open() {
     assert_eq!(shown(), None);
     let replace = |id| {
         let tab = EngineTabId::from_raw(id).unwrap();
-        app.bridge.lock().popups.insert(
+        let mut bridge = app.bridge.lock();
+        bridge.popups.insert(
             window.clone(),
             crate::extensions::PopupEntry {
                 extension_id: "sample".into(),
@@ -184,9 +183,11 @@ fn stale_escapes_leave_replacement_popovers_and_extension_tabs_open() {
                 engine_tab: tab,
                 opened_on: TabId::from("source"),
                 size: (200.0, 300.0),
+                content_scale: None,
                 sized: true,
             },
         );
+        bridge.mirror_escape_facts(&window);
         tab
     };
     replace(101);

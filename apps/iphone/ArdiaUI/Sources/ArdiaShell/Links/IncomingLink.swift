@@ -44,6 +44,14 @@ nonisolated public struct ReceivedLink: Hashable, Sendable {
   public let link: IncomingLink
   public let origin: LinkOrigin
 
+  var needsOpenCore: Bool {
+    switch link {
+    case .open, .tab: true
+    case .search(let query): query != nil && origin.actsForThePerson
+    default: false
+    }
+  }
+
   public init(link: IncomingLink, origin: LinkOrigin) {
     self.link = link
     self.origin = origin
@@ -60,11 +68,11 @@ nonisolated public enum LinkRefusal: Error, Hashable, Sendable {
 }
 
 public nonisolated protocol LinkSigning: Sendable {
-  func isSigned(key: String) -> Bool
+  func isSigned(_ components: URLComponents) -> Bool
 }
 
 public nonisolated struct UnsignedLinks: LinkSigning {
   public init() {}
 
-  public func isSigned(key: String) -> Bool { false }
+  public func isSigned(_ components: URLComponents) -> Bool { false }
 }

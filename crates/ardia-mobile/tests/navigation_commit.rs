@@ -273,6 +273,9 @@ fn patch(cached: &mut TabsSnapshot, change: TabsChange) -> bool {
     cached.selected_id = change.selected_id;
     cached.archived_count = change.archived_count;
     cached.can_reopen = change.can_reopen;
+    if let Some(spaces) = change.spaces {
+        cached.spaces = spaces;
+    }
     true
 }
 
@@ -738,4 +741,22 @@ async fn a_commit_reaches_a_current_client_in_one_tab_of_bytes_and_allocations()
         );
         core.close().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn flight_samples_cross_the_phone_boundary_as_numbers_and_stay_local_to_the_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path())).await.unwrap();
+    assert!(core.recent_flight_events().is_empty());
+    core.trim_memory();
+    let (samples, _) = cross(core.recent_flight_events());
+    assert_eq!(samples.len(), 1);
+    assert_eq!(
+        samples[0].kind,
+        ardia_flight_recorder::EventKind::MemoryPressure as u8
+    );
+    core.close().await.unwrap();
+    let again = Core::open(config(dir.path())).await.unwrap();
+    assert!(again.recent_flight_events().is_empty());
+    again.close().await.unwrap();
 }

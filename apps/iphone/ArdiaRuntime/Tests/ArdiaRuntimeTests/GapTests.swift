@@ -129,6 +129,51 @@ struct PageMenuGapTests {
     await runtime.close()
   }
 
+  @Test("Cold launch rule preparation loads persisted blocking flags and custom lists before settings.start")
+  func coldLaunchPrepareRuleInputs() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(await runtime.openedClient())
+    try client.settings.set(key: .blockingAds, value: .bool(false))
+    try client.settings.set(key: .blockingTrackers, value: .bool(false))
+    try client.settings.set(key: .blockingCookieBanners, value: .bool(false))
+
+    let customDir = scratch.root.appending(path: "custom-lists", directoryHint: .isDirectory)
+    let suiteName = "cold-launch-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let listURL = try #require(URL(string: "https://lists.example.test/custom.txt"))
+    let listId = CustomFilterList.id(for: listURL)
+    let entry = CustomListEntry(id: listId, url: listURL, title: "Custom")
+    defaults.set(try JSONEncoder().encode([entry]), forKey: CustomFilterLists.defaultsKey)
+    #expect(await CustomFilterLists.write("||custom-ad.example^\n", id: listId, directory: customDir))
+    try client.settings.set(key: .filterSelection, value: SettingsBridge.hostsValue([listId]))
+
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "Test")
+    let vault = LiveLoginVault(sync: sync, currentSpace: { nil })
+    let customLists = CustomFilterLists(directory: customDir, defaults: defaults)
+    let settings = LiveSettings(
+      runtime: runtime,
+      sync: sync,
+      vault: vault,
+      bundledLists: [],
+      offers: SettingsOffers(pinchToSummarize: false, defaultBrowser: false, isDefaultBrowser: false),
+      customLists: customLists
+    )
+    let source = LiveContentRuleSource(
+      runtime: runtime,
+      bundledDirectory: nil,
+      lists: { await settings.prepareRuleInputs() },
+      exemptHosts: { settings.trustedHosts }
+    )
+    let specs = await source.ruleLists(isPrivate: false)
+    #expect(!specs.isEmpty)
+    #expect((source.ruleCount(for: listId) ?? 0) > 0)
+    #expect(source.ruleCount(for: BuiltInBlockRules.adsId) == nil)
+    await runtime.close()
+  }
+
   @Test("Recent searches come from history, newest first, and forgetting removes every visit")
   func recentSearches() async throws {
     let scratch = try Scratch()
@@ -186,18 +231,59 @@ struct PageMenuGapTests {
     let sites = SiteStore(defaults: defaults)
     var global = SiteNightShade.automatic
     let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] })
+    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] }, defaults: defaults)
     #expect(controller.isOn(for: "a.example", isPrivate: false, dark: true))
     #expect(!controller.isOn(for: "a.example", isPrivate: false, dark: false))
     controller.setSite(false, host: "a.example", isPrivate: false)
     #expect(!controller.isOn(for: "a.example", isPrivate: false, dark: true))
     global = .always
     #expect(controller.isOn(for: "b.example", isPrivate: false, dark: false))
+    controller.recordTone(host: "www.dark.example", isPrivate: false, dark: true)
+    #expect(controller.knownDark(for: "dark.example", isPrivate: false))
+    controller.recordTone(host: "secret.example", isPrivate: true, dark: true)
+    #expect(controller.knownDark(for: "secret.example", isPrivate: true))
+    #expect(!controller.knownDark(for: "secret.example", isPrivate: false))
+    controller.endPrivateBrowsing()
+    #expect(!controller.knownDark(for: "secret.example", isPrivate: true))
+    let reopened = NightShadeController(sites: sites, globalMode: { global }, webViews: { [] }, defaults: defaults)
+    #expect(reopened.knownDark(for: "dark.example", isPrivate: false))
     controller.installAll()
     controller.installAll()
     let scripts = webView.configuration.userContentController.userScripts.filter { $0.source.contains("__ardiaNightShade") }
     #expect(scripts.count == 1)
+    #expect(NightShadeScript.source(nil).contains("invert(0.87)"))
+    #expect(NightShadeScript.source(nil).contains("if (wanted() && !knownDark)"))
     #expect(NightShadeScript.apply(.always) == "window.__ardiaNightShade && window.__ardiaNightShade(\"always\")")
     defaults.removePersistentDomain(forName: suite)
+  }
+
+  @Test("Blocking category toggles filter bundled lists and fall back to built-in rules")
+  func blockingCategoryToggles() {
+    let bundled = ["easylist", "easyprivacy", "annoyances-cookies"]
+    let allSelected = Set(bundled)
+    let all = BuiltInBlockRules.inputs(
+      bundled: bundled, selected: allSelected, adsEnabled: true, trackersEnabled: true, cookieBannersEnabled: true
+    )
+    #expect(all.map(\.id) == bundled)
+
+    let noCookies = BuiltInBlockRules.inputs(
+      bundled: bundled, selected: allSelected, adsEnabled: true, trackersEnabled: true, cookieBannersEnabled: false
+    )
+    #expect(noCookies.map(\.id) == ["easylist", "easyprivacy"])
+
+    let onlyCookies = BuiltInBlockRules.inputs(
+      bundled: bundled, selected: allSelected, adsEnabled: false, trackersEnabled: false, cookieBannersEnabled: true
+    )
+    #expect(onlyCookies.map(\.id) == ["annoyances-cookies"])
+
+    let fallback = BuiltInBlockRules.inputs(
+      bundled: [], selected: [], adsEnabled: true, trackersEnabled: false, cookieBannersEnabled: true
+    )
+    #expect(fallback.map(\.id) == [BuiltInBlockRules.adsId, BuiltInBlockRules.cookieBannersId])
+
+    let allOff = BuiltInBlockRules.inputs(
+      bundled: [], selected: [], adsEnabled: false, trackersEnabled: false, cookieBannersEnabled: false
+    )
+    #expect(allOff.isEmpty)
   }
 }

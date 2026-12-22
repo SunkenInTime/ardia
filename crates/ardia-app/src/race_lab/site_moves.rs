@@ -12,7 +12,8 @@ use ardia_state::settings::SettingsPatch;
 use serde_json::{Map, Value, json};
 
 use crate::coordinator::AppCoordinator;
-use crate::webkit::tabs::{OPENER_GIVE_UP, OPENER_RETRY};
+use crate::webkit::swap::SWAP_DEADLINE;
+use crate::webkit::tabs::{OPENER_GIVE_UP, OPENER_RETRY, SITE_MOVE_SPACING};
 
 use super::{
     Broken, Invariant, Lab, LabOptions, Scenario, expect_only, explore, set_offers_webkit,
@@ -396,6 +397,7 @@ fn site_moves_a_queued_move_the_tab_navigated_away_from_is_dropped() {
 #[test]
 fn site_moves_a_protected_video_refusal_waits_out_the_spacing_after_a_move() {
     let (_offered, lab) = webkit_lab(json!({}));
+    let time = lab.hold_time();
     let run = moves_on(&lab, "{search}/");
     lab.app.toggle_engine_of(&run.tab);
     lab.settle();
@@ -426,6 +428,10 @@ fn site_moves_a_protected_video_refusal_waits_out_the_spacing_after_a_move() {
         PageEngine::Chromium,
         "the video's move waits for the same spacing"
     );
+    time.advance(&lab, SITE_MOVE_SPACING - Duration::from_millis(1));
+    assert_eq!(engine(&lab, &run), PageEngine::Chromium);
+    time.advance(&lab, Duration::from_millis(2));
+    assert_eq!(engine(&lab, &run), PageEngine::Webkit);
 }
 
 struct HoldRun {
@@ -1480,6 +1486,7 @@ fn site_moves_a_mode_switch_asks_again_for_a_tab_whose_page_changed_while_it_ask
 #[test]
 fn site_moves_a_mode_switch_holds_its_pages_from_after_its_last_prompt() {
     let (_offered, lab, opener, answers) = streaming_lab(json!({ "engineMode": "chromium" }));
+    let time = lab.hold_time();
     let _popup = opened_tab(
         &lab,
         &opener,
@@ -1499,8 +1506,7 @@ fn site_moves_a_mode_switch_holds_its_pages_from_after_its_last_prompt() {
     lab.settle();
     lab.app.answer_confirm(1, true);
     settle_a_while(&lab);
-    let past_the_deadline = crate::webkit::swap::SWAP_DEADLINE + Duration::from_millis(500);
-    wait_for(&lab, past_the_deadline, |_| false);
+    time.advance(&lab, SWAP_DEADLINE + Duration::from_millis(500));
     lab.app.answer_confirm(2, true);
     lab.settle();
     assert_eq!(
@@ -1510,6 +1516,11 @@ fn site_moves_a_mode_switch_holds_its_pages_from_after_its_last_prompt() {
     assert!(
         crate::webkit::swap::swapping(&ruled),
         "the old page still covers the move, because nothing was held while the second prompt was open"
+    );
+    time.advance(&lab, SWAP_DEADLINE);
+    assert!(
+        !crate::webkit::swap::swapping(&ruled),
+        "the held clock passing the deadline ends the swap, as it would have ended one held before the second prompt"
     );
 }
 

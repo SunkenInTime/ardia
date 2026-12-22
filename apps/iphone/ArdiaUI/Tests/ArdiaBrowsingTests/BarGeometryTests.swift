@@ -1,5 +1,6 @@
 import ArdiaDesign
 import CoreGraphics
+import SwiftUI
 import Testing
 @testable import ArdiaBrowsing
 @testable import ArdiaWeb
@@ -9,23 +10,23 @@ import Testing
 
   @Test func `the bar sits at a 15 point bottom margin on a 402 by 874 iPhone`() {
     #expect(geometry.insets.edge == 20)
-    #expect(geometry.gap == 8)
+    #expect(geometry.gap == 12)
     #expect(geometry.row == CGRect(x: 20, y: 874 - 63, width: 402 - 40, height: 48))
-    #expect(geometry.tabsButton == CGRect(x: 20, y: 811, width: 48, height: 48))
-    #expect(geometry.navButton(forward: false) == CGRect(x: 334, y: 811, width: 48, height: 48))
-    #expect(geometry.address == CGRect(x: 76, y: 811, width: 250, height: 48))
+    #expect(geometry.navButton(forward: false) == CGRect(x: 20, y: 811, width: 48, height: 48))
+    #expect(geometry.plusButton == CGRect(x: 334, y: 811, width: 48, height: 48))
+    #expect(geometry.address == CGRect(x: 80, y: 811, width: 242, height: 48))
     #expect(geometry.centerY == 835)
-    #expect(geometry.sideSlide == 56)
+    #expect(geometry.sideSlide == 60)
   }
 
   @Test func `forward history widens the back button into a two slot capsule and narrows the address`() {
     #expect(geometry.navSlot == 44)
-    #expect(geometry.navButton(forward: true) == CGRect(x: 294, y: 811, width: 88, height: 48))
-    #expect(geometry.address(forward: true) == CGRect(x: 76, y: 811, width: 210, height: 48))
+    #expect(geometry.navButton(forward: true) == CGRect(x: 20, y: 811, width: 88, height: 48))
+    #expect(geometry.address(forward: true) == CGRect(x: 120, y: 811, width: 202, height: 48))
     #expect(geometry.address(forward: false) == geometry.address)
     let largest = BarGeometry(screen: CGSize(width: 402, height: 874), fontScale: 3.1)
     #expect(largest.navSlot == 54)
-    #expect(largest.navButton(forward: true).maxX == largest.row.maxX)
+    #expect(largest.navButton(forward: true).minX == largest.row.minX)
   }
 
   @Test func `accessibility text grows the bar by part of the text growth and stops at the chrome cap`() {
@@ -92,6 +93,11 @@ import Testing
     #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: true, painted: true, fullscreen: false) == nil)
     #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: true, fullscreen: true) == nil)
   }
+
+  @Test func `night shade replaces a light page band with dark grey`() {
+    #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: true, fullscreen: false, nightShade: true) == PageStatusColor.nightShadeSurface)
+    #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: false, fullscreen: false, nightShade: true) == nil)
+  }
 }
 
 @Suite struct BarPresentationTests {
@@ -112,12 +118,17 @@ import Testing
 @Suite struct BarGestureTests {
   @Test(arguments: [
     (CGSize(width: 20, height: 3), true, true, BarGestureKind.pager),
+    (CGSize(width: 16, height: -12), true, true, .pager),
+    (CGSize(width: 10, height: -11), true, true, .deckPull),
+    (CGSize(width: 12, height: -10), true, true, .pager),
+    (CGSize(width: 12, height: -10), true, false, .none),
+    (CGSize(width: 8, height: -14), true, true, .deckPull),
     (CGSize(width: 4, height: -30), true, true, .deckPull),
     (CGSize(width: 2, height: 20), true, true, .none),
     (CGSize(width: 4, height: -30), false, true, .none),
     (CGSize(width: 20, height: 3), true, false, .none),
   ])
-  func `a sideways drag pages, an upward drag pulls the deck, and anything else is left to the page`(
+  func `a sideways drag pages, any other upward drag pulls the deck with no dead angle between them, and down is left to the page`(
     translation: CGSize, pullEnabled: Bool, pagerEnabled: Bool, expected: BarGestureKind
   ) {
     #expect(BarGestureRules.intent(translation: translation, pullEnabled: pullEnabled, pagerEnabled: pagerEnabled) == expected)
@@ -149,14 +160,14 @@ import Testing
     #expect(PagerPhysics.landing(offset: pastFirst, velocity: 4000, stride: 414, before: 0, after: 1) == 0)
   }
 
-  @Test func `a committed swipe selects the next tab and settles from where the finger let go`() {
+  @Test func `a committed swipe selects the next tab and settles from where the finger let go, moving in the release frame`() {
     let pager = BarPager(now: { 0 })
     pager.configure(stride: 414, before: 1, after: 3)
     pager.begin()
     pager.drag(-250)
     #expect(pager.nearest == 1 && pager.isArmed)
     #expect(pager.end(velocity: 0) == 1)
-    #expect(pager.value == 164)
+    #expect(pager.value < 164 && pager.value > 140)
     #expect(pager.before == 2 && pager.after == 2)
     #expect(pager.nearest == 0 && pager.isMoving)
     #expect(pager.origin == -1)
@@ -219,7 +230,7 @@ import Testing
     pager.begin()
     pager.drag(-100)
     #expect(pager.end(velocity: 0) == 0)
-    #expect(pager.value == -100)
+    #expect(pager.value > -100 && pager.value < -90)
     #expect(pager.before == 1 && pager.after == 1)
   }
 }
@@ -233,5 +244,17 @@ import Testing
     #expect(test.delay == .milliseconds(1500))
     #expect(BrowsingLaunch(isTestBuild: false, arguments: arguments) == BrowsingLaunch())
     #expect(BrowsingLaunch(isTestBuild: true, arguments: ["-ArdiaBrowseDelay", "1e9"]).delay == .seconds(3))
+  }
+
+  @Test func `a page shrinking into the deck is hidden only where a card in front covers it, not in a full-height strip`() {
+    let screen = CGRect(x: 0, y: 0, width: 402, height: 874)
+    let cover = DeckTransitionCover(frame: CGRect(x: 300, y: 200, width: 260, height: 420), corner: 24)
+    let path = PageUncovered(covers: [cover]).path(in: screen)
+    #expect(!path.contains(CGPoint(x: 380, y: 400)))
+    #expect(path.contains(CGPoint(x: 380, y: 120)))
+    #expect(path.contains(CGPoint(x: 380, y: 760)))
+    #expect(path.contains(CGPoint(x: 301, y: 201)))
+    #expect(path.contains(CGPoint(x: 200, y: 400)))
+    #expect(PageUncovered(covers: []).path(in: screen).contains(CGPoint(x: 401, y: 873)))
   }
 }

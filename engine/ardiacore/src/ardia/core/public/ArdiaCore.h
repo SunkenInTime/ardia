@@ -84,8 +84,6 @@ ARDIACORE_EXPORT
 + (void)cancelDeviceChooser:(int)chooserId;
 + (void)refreshDeviceChooser:(int)chooserId;
 + (void)openDeviceChooserSettings:(int)chooserId;
-- (void)deleteProfile:(ArdiaCoreProfile*)profile
-           completion:(nullable void (^)(BOOL deleted))completion;
 - (void)releaseProfile:(ArdiaCoreProfile*)profile;
 + (void)resolveExternalApp:(NSString*)requestId open:(BOOL)open remember:(BOOL)remember;
 @property(class, readonly) NSArray<NSDictionary*>* testExternalLaunches;
@@ -120,12 +118,6 @@ ARDIACORE_EXPORT
                       until:(NSArray<NSNumber*>*)untilMs
                        live:(NSArray<NSNumber*>*)live
                      marked:(NSMutableIndexSet*)marked;
-@end
-
-@interface ArdiaCoreEngine (Tracing)
-+ (void)beginTracing:(void (^)(BOOL started))completion;
-+ (void)endTracing:(BOOL)keep completion:(void (^)(NSString* _Nullable path))completion;
-@property(class, readonly) BOOL isTracing;
 @end
 
 ARDIACORE_EXPORT

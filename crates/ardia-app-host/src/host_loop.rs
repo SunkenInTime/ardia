@@ -21,8 +21,15 @@ use gpui_platform::{
 };
 use serde_json::{Value, json};
 
+use super::native_notices::{self, notice_watch_ended, parse_notice};
+
 type Task = Box<dyn FnOnce()>;
 type Ready = Box<dyn FnMut()>;
+
+struct TabDrag {
+    window: u64,
+    drop: Box<dyn FnOnce(u64, f32, f32)>,
+}
 
 struct Watch {
     engine_watch: u64,
@@ -34,6 +41,7 @@ struct Registry {
     next: u64,
     tasks: HashMap<u64, Task>,
     watches: HashMap<u64, Watch>,
+    tab_drag: Option<TabDrag>,
 }
 
 impl Registry {
@@ -46,38 +54,8 @@ impl Registry {
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
     static DISPLAY_DISPATCH: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
-    static NATIVE_NOTICES: RefCell<Option<NoticeWatch>> = const { RefCell::new(None) };
-}
-
-struct NoticeWatch {
-    table: Weak<TableLoop>,
-    notice: Box<dyn FnMut(NativeViewNotice)>,
-}
-
-pub(crate) fn parse_notice(json: &str) -> Option<NativeViewNotice> {
-    let value: Value = serde_json::from_str(json).ok()?;
-    let page = value.get("page")?.as_str()?.parse::<u64>().ok()?;
-    if page == 0 {
-        return None;
-    }
-    match value.get("event")?.as_str()? {
-        "focused" => Some(NativeViewNotice::Focused(page)),
-        "gone" => Some(NativeViewNotice::Gone(page)),
-        "committed" => value
-            .get("seq")?
-            .as_str()?
-            .parse::<u64>()
-            .ok()
-            .filter(|seq| *seq != 0)
-            .map(|seq| NativeViewNotice::Committed(page, seq)),
-        _ => None,
-    }
-}
-
-pub(crate) fn notice_watch_ended(json: &str) -> bool {
-    serde_json::from_str::<Value>(json)
-        .ok()
-        .is_none_or(|value| value.get("error").is_some())
+    static NOTICE_WATCH_DUE: Cell<bool> = const { Cell::new(false) };
+    static NOTICE_TABLE: RefCell<Weak<TableLoop>> = const { RefCell::new(Weak::new()) };
 }
 
 unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
@@ -90,33 +68,24 @@ unsafe extern "C" fn native_notice(_context: *mut c_void, json: *const c_char) {
     };
     let ended = notice_watch_ended(&json);
     let notice = parse_notice(&json);
-    let watch = NATIVE_NOTICES.with(|slot| slot.try_borrow_mut().ok()?.take());
-    let Some(mut watch) = watch else {
+    if !native_notices::listening() {
         return;
-    };
-    if let Some(notice) = notice
-        && catch_unwind(AssertUnwindSafe(|| (watch.notice)(notice))).is_err()
-    {
-        log::error!("a GPUI native view notice panicked on the engine's loop");
     }
-    let table = watch.table.upgrade();
-    NATIVE_NOTICES.with(|slot| {
-        if let Ok(mut slot) = slot.try_borrow_mut()
-            && slot.is_none()
-        {
-            *slot = Some(watch);
-        }
-    });
+    if let Some(notice) = notice {
+        native_notices::take(notice);
+    }
     if ended {
         return;
     }
-    if let Some(table) = table {
+    if let Some(table) = NOTICE_TABLE.with_borrow(Weak::upgrade) {
+        NOTICE_WATCH_DUE.set(true);
         let rearm = Rc::downgrade(&table);
         table.post_task(
             Duration::ZERO,
             Box::new(move || {
+                native_notices::deliver_held();
                 if let Some(table) = rearm.upgrade() {
-                    table.ask_for_native_notice();
+                    table.watch_for_due_notices();
                 }
             }),
         );
@@ -189,6 +158,29 @@ pub(crate) fn clipboard_write_refusal(json: &str) -> Option<String> {
         .ok()?
         .get("error")
         .map(Value::to_string)
+}
+
+fn parse_tab_drop(json: &str) -> Option<(u64, f32, f32)> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    if value.get("error").is_some() {
+        return None;
+    }
+    let surface = value.get("surface")?.as_str()?.parse().ok()?;
+    let x = value.get("x")?.as_f64()? as f32;
+    let y = value.get("y")?.as_f64()? as f32;
+    (x.is_finite() && y.is_finite()).then_some((surface, x, y))
+}
+
+unsafe extern "C" fn tab_dropped(_context: *mut c_void, json: *const c_char) {
+    let drag = REGISTRY.with_borrow_mut(|registry| registry.tab_drag.take());
+    let Some(drag) = drag else { return };
+    if !json.is_null()
+        && let Ok(json) = unsafe { CStr::from_ptr(json) }.to_str()
+        && let Some((surface, x, y)) = parse_tab_drop(json)
+        && catch_unwind(AssertUnwindSafe(|| (drag.drop)(surface, x, y))).is_err()
+    {
+        log::error!("a GPUI tab drop panicked on the engine's loop");
+    }
 }
 
 unsafe extern "C" fn clipboard_written(_context: *mut c_void, json: *const c_char) {
@@ -361,13 +353,17 @@ impl TableLoop {
         };
     }
 
+    fn watch_for_due_notices(&self) {
+        while NOTICE_WATCH_DUE.replace(false) {
+            self.ask_for_native_notice();
+        }
+    }
+
     fn ask_for_native_notice(&self) {
         if self.wayland_display.is_none() {
             return;
         }
-        let watching =
-            NATIVE_NOTICES.with(|slot| slot.try_borrow().is_ok_and(|slot| slot.is_some()));
-        if watching {
+        if native_notices::listening() {
             self.call_host("wayland.watchPages", "{}", 0, native_notice);
         }
     }
@@ -384,8 +380,9 @@ impl TableLoop {
         let dispatch = DISPLAY_DISPATCH.with(|slot| slot.try_borrow_mut().ok()?.take());
         drop(dispatch);
         remember_display_dispatch_thread(false);
-        let notices = NATIVE_NOTICES.with(|slot| slot.try_borrow_mut().ok()?.take());
-        drop(notices);
+        native_notices::stop_listening();
+        NOTICE_TABLE.take();
+        REGISTRY.with_borrow_mut(|registry| registry.tab_drag.take());
         let (watches, tasks) = REGISTRY.with_borrow_mut(|registry| {
             (
                 std::mem::take(&mut registry.watches),
@@ -489,6 +486,40 @@ impl HostLoop for TableLoop {
         unsafe { set_display_dispatch(callback, std::ptr::null_mut()) };
     }
 
+    fn start_tab_drag(
+        &self,
+        window: u64,
+        origin: u64,
+        serial: u32,
+        drop: Box<dyn FnOnce(u64, f32, f32)>,
+    ) -> bool {
+        if self.stopped.get()
+            || self.host_call.is_none()
+            || self.wayland_display.is_none()
+            || REGISTRY.with_borrow(|registry| registry.tab_drag.is_some())
+        {
+            return false;
+        }
+        REGISTRY.with_borrow_mut(|registry| registry.tab_drag = Some(TabDrag { window, drop }));
+        self.call_host(
+            "wayland.dragTab",
+            &json!({"origin": origin.to_string(), "serial": serial.to_string()}).to_string(),
+            window,
+            tab_dropped,
+        );
+        REGISTRY.with_borrow(|registry| registry.tab_drag.is_some())
+    }
+
+    fn cancel_tab_drag(&self) -> bool {
+        let Some(window) =
+            REGISTRY.with_borrow(|registry| registry.tab_drag.as_ref().map(|d| d.window))
+        else {
+            return false;
+        };
+        self.call_host("wayland.cancelTabDrag", "{}", window, ignore_reply);
+        true
+    }
+
     fn set_native_keyboard(&self, window: u64, view: Option<u64>) {
         if window == 0 {
             return;
@@ -524,20 +555,15 @@ impl HostLoop for TableLoop {
         if self.stopped.get() || self.wayland_display.is_none() {
             return;
         }
-        let first = NATIVE_NOTICES.with(|slot| {
-            let Ok(mut slot) = slot.try_borrow_mut() else {
-                return false;
-            };
-            let first = slot.is_none();
-            *slot = Some(NoticeWatch {
-                table: self.this.borrow().clone(),
-                notice,
-            });
-            first
-        });
+        NOTICE_TABLE.set(self.this.borrow().clone());
+        let first = native_notices::listen(notice);
         if first {
             self.ask_for_native_notice();
         }
+    }
+
+    fn settle_native_view_notices(&self) {
+        native_notices::settle_for_drawing(|| self.watch_for_due_notices());
     }
 
     fn native_view_attached(&self, window: u64, view: u64, generation: u64, attached: bool) {
@@ -578,6 +604,27 @@ impl HostLoop for TableLoop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_or_invalid_drag_is_never_a_desktop_drop() {
+        for reply in [
+            r#"{"error":"no reply"}"#,
+            r#"{"surface":"0","x":0,"y":0,"error":"cancelled"}"#,
+            r#"{"surface":"0","x":1e100,"y":0}"#,
+            r#"{"surface":"0"}"#,
+            r#"{"x":1,"y":2}"#,
+        ] {
+            assert_eq!(parse_tab_drop(reply), None);
+        }
+        assert_eq!(
+            parse_tab_drop(r#"{"surface":"0","x":0,"y":0}"#),
+            Some((0, 0., 0.))
+        );
+        assert_eq!(
+            parse_tab_drop(r#"{"surface":"9999999999999999","x":-0.25,"y":123.5}"#),
+            Some((9999999999999999, -0.25, 123.5))
+        );
+    }
 
     #[test]
     fn a_copy_on_a_shared_display_asks_the_engine_to_write_its_clipboard() {
@@ -678,5 +725,238 @@ mod tests {
                 .join()
                 .unwrap()
         );
+    }
+
+    #[derive(Default)]
+    struct FakeEngine {
+        notices: std::collections::VecDeque<String>,
+        watch: Option<unsafe extern "C" fn(*mut c_void, *const c_char)>,
+        tasks: std::collections::VecDeque<(unsafe extern "C" fn(*mut c_void), *mut c_void)>,
+    }
+
+    thread_local! {
+        static ENGINE: RefCell<FakeEngine> = RefCell::default();
+    }
+
+    fn deliver_notice() {
+        let ready = ENGINE.with_borrow_mut(|engine| {
+            let watch = engine.watch?;
+            let notice = engine.notices.pop_front()?;
+            engine.watch = None;
+            Some((watch, notice))
+        });
+        if let Some((watch, notice)) = ready {
+            let notice = CString::new(notice).unwrap();
+            unsafe { watch(std::ptr::null_mut(), notice.as_ptr()) };
+        }
+    }
+
+    unsafe extern "C" fn engine_call(
+        verb: *const c_char,
+        _args: *const c_char,
+        _window: u64,
+        reply: unsafe extern "C" fn(*mut c_void, *const c_char),
+        _context: *mut c_void,
+    ) {
+        assert_eq!(unsafe { CStr::from_ptr(verb) }, c"wayland.watchPages");
+        ENGINE.with_borrow_mut(|engine| engine.watch = Some(reply));
+        deliver_notice();
+    }
+
+    unsafe extern "C" fn engine_post(
+        _delay: u64,
+        task: unsafe extern "C" fn(*mut c_void),
+        context: *mut c_void,
+    ) -> i32 {
+        ENGINE.with_borrow_mut(|engine| engine.tasks.push_back((task, context)));
+        ARDIA_ENGINE_OK
+    }
+
+    unsafe extern "C" fn no_watch(
+        _fd: i32,
+        _interest: u32,
+        _ready: unsafe extern "C" fn(*mut c_void, i32, u32),
+        _context: *mut c_void,
+    ) -> u64 {
+        0
+    }
+
+    unsafe extern "C" fn no_unwatch(_watch: u64) {}
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        PageCommits,
+        PageCloses,
+        PageOpensAtTheSameAddress,
+        TaskRuns,
+        FrameDraws,
+    }
+
+    const STEPS: [Step; 5] = [
+        Step::PageCommits,
+        Step::PageCloses,
+        Step::PageOpensAtTheSameAddress,
+        Step::TaskRuns,
+        Step::FrameDraws,
+    ];
+
+    fn fake_table() -> Rc<TableLoop> {
+        ENGINE.take();
+        native_notices::stop_listening();
+        NOTICE_WATCH_DUE.set(false);
+        REGISTRY.with_borrow_mut(|registry| registry.tasks.clear());
+        let table = Rc::new(TableLoop {
+            post_task: engine_post,
+            watch_fd: no_watch,
+            unwatch_fd: no_unwatch,
+            wayland_display: Some(unsafe { HostWaylandDisplay::new(NonNull::dangling()) }),
+            set_display_dispatch: None,
+            host_call: Some(engine_call),
+            detach_window: None,
+            stopped: Cell::new(false),
+            this: RefCell::new(Weak::new()),
+        });
+        *table.this.borrow_mut() = Rc::downgrade(&table);
+        table
+    }
+
+    fn play(steps: &[Step]) {
+        let table = fake_table();
+        let held: Rc<Cell<Option<u32>>> = Rc::default();
+        table.watch_native_views(Box::new({
+            let held = held.clone();
+            move |notice| {
+                if matches!(notice, NativeViewNotice::Gone(_)) {
+                    held.set(None);
+                }
+            }
+        }));
+        let mut page = Some(0);
+        let mut opened = 0;
+        let send = |notice: &str| {
+            ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
+            deliver_notice();
+        };
+        for step in steps {
+            match step {
+                Step::PageCommits if page.is_some() => {
+                    send(r#"{"page":"9","event":"committed","seq":"1"}"#);
+                }
+                Step::PageCloses if page.is_some() => {
+                    page = None;
+                    send(r#"{"page":"9","event":"gone"}"#);
+                }
+                Step::PageOpensAtTheSameAddress if page.is_none() => {
+                    opened += 1;
+                    page = Some(opened);
+                }
+                Step::TaskRuns => {
+                    let task = ENGINE.with_borrow_mut(|engine| engine.tasks.pop_front());
+                    if let Some((task, context)) = task {
+                        unsafe { task(context) };
+                    }
+                }
+                Step::FrameDraws => {
+                    table.settle_native_view_notices();
+                    assert!(
+                        held.get().is_none() || held.get() == page,
+                        "a frame used page {:?} while the engine had {page:?}: {steps:?}",
+                        held.get()
+                    );
+                    held.set(page);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn no_order_of_commits_closes_tasks_and_frames_draws_a_page_the_engine_destroyed() {
+        const LENGTH: u32 = 6;
+        let choices = STEPS.len();
+        for sequence in 0..choices.pow(LENGTH) {
+            let steps: Vec<Step> = (0..LENGTH)
+                .map(|at| STEPS[sequence / choices.pow(at) % choices])
+                .collect();
+            play(&steps);
+        }
+        fake_table();
+    }
+
+    #[test]
+    fn a_focus_that_arrives_while_a_frame_draws_reaches_gpui_after_it_and_in_order() {
+        let table = fake_table();
+        let heard: Rc<RefCell<Vec<NativeViewNotice>>> = Rc::default();
+        table.watch_native_views(Box::new({
+            let heard = heard.clone();
+            move |notice| heard.borrow_mut().push(notice)
+        }));
+        let queue = |notice: &str| {
+            ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
+        };
+        queue(r#"{"page":"9","event":"committed","seq":"1"}"#);
+        deliver_notice();
+        heard.borrow_mut().clear();
+        queue(r#"{"page":"8","event":"focused"}"#);
+        queue(r#"{"page":"7","event":"focused"}"#);
+        queue(r#"{"page":"8","event":"gone"}"#);
+        queue(r#"{"page":"7","event":"committed","seq":"2"}"#);
+        table.settle_native_view_notices();
+        assert_eq!(*heard.borrow(), vec![NativeViewNotice::Gone(8)]);
+        run_tasks();
+        assert_eq!(
+            *heard.borrow(),
+            vec![
+                NativeViewNotice::Gone(8),
+                NativeViewNotice::Focused(7),
+                NativeViewNotice::Committed(7, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_that_closes_inside_a_focus_callback_is_still_let_go_before_the_next_frame() {
+        let table = fake_table();
+        let heard: Rc<RefCell<Vec<NativeViewNotice>>> = Rc::default();
+        table.watch_native_views(Box::new({
+            let heard = heard.clone();
+            move |notice| {
+                heard.borrow_mut().push(notice);
+                if matches!(notice, NativeViewNotice::Focused(7)) {
+                    ENGINE.with_borrow_mut(|engine| {
+                        engine
+                            .notices
+                            .push_back(r#"{"page":"7","event":"gone"}"#.to_owned());
+                    });
+                    deliver_notice();
+                }
+            }
+        }));
+        let queue = |notice: &str| {
+            ENGINE.with_borrow_mut(|engine| engine.notices.push_back(notice.to_owned()));
+        };
+        queue(r#"{"page":"9","event":"committed","seq":"1"}"#);
+        deliver_notice();
+        queue(r#"{"page":"7","event":"focused"}"#);
+        table.settle_native_view_notices();
+        heard.borrow_mut().clear();
+        native_notices::deliver_held();
+        table.settle_native_view_notices();
+        assert_eq!(
+            *heard.borrow(),
+            vec![NativeViewNotice::Focused(7), NativeViewNotice::Gone(7)]
+        );
+        run_tasks();
+        assert!(
+            ENGINE.with_borrow(|engine| engine.watch.is_some()),
+            "the app keeps watching for the next notice"
+        );
+    }
+
+    fn run_tasks() {
+        while let Some((task, context)) = ENGINE.with_borrow_mut(|engine| engine.tasks.pop_front())
+        {
+            unsafe { task(context) };
+        }
     }
 }

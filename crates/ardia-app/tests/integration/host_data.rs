@@ -11,6 +11,7 @@ use ardia_engine::{
     BrowserEngine, CastDialog, CastSink, EngineEvent, EngineTabId, GlobalCommand, HostPolicy,
     KeyEvent, KeyEventKind, MockBrowserEngine, Modifiers, ServiceEvent, TabCommand,
 };
+use ardia_platform::OsKind;
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::tabs::FindState;
@@ -164,6 +165,7 @@ impl Harness {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done(&self.app) {
             assert!(Instant::now() < deadline, "timed out waiting");
+            self.app.poll_parked();
             self.app.pump();
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -187,8 +189,17 @@ impl Harness {
     }
 
     fn loaded_extensions(&self, window: &WindowId) -> ExtensionList {
-        self.app.extensions(window);
-        self.pump_until(|app| app.extensions(window).loaded);
+        let state = self.app.store().snapshot();
+        let profile = &state.window(window.as_str()).unwrap().profile_id;
+        let owner = if profile.is_incognito() {
+            profile.incognito_original()
+        } else {
+            profile.clone()
+        };
+        self.pump_until(|app| {
+            let list = app.extensions(window);
+            list.loaded && list.profile.as_ref() == Some(&owner)
+        });
         self.app.extensions(window)
     }
 
@@ -360,13 +371,20 @@ fn extensions_list_icons_pin_settings_and_snapshot_caching() {
         h.service_calls("ac_extensions_configure").last().unwrap()["id"],
         "bravo"
     );
+    h.pump_until(|app| {
+        app.extensions(&window)
+            .find("bravo")
+            .is_some_and(|item| item.pinned)
+    });
     assert!(h.app.extensions(&window).find("bravo").unwrap().pinned);
     assert_eq!(h.app.extensions(&window).toolbar().len(), 2);
 
     let listings = h.service_calls("ac_extensions_list").len();
+    let pinned = h.app.extensions(&window).items;
     h.emit_service("extensions.changed", json!({}));
     assert!(h.service_calls("ac_extensions_list").len() > listings);
     assert!(h.app.extensions(&window).loaded);
+    h.pump_until(|app| !Arc::ptr_eq(&pinned, &app.extensions(&window).items));
 
     let other = h.new_tab(NewTab {
         url: Some("https://other.example/".into()),
@@ -454,8 +472,7 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
     });
     let window = h.window();
     let tab = h.active();
-    h.app.extensions(&window);
-    h.app.pump();
+    h.loaded_extensions(&window);
     let tabs_before = h
         .app
         .store()
@@ -754,8 +771,7 @@ fn a_toolbar_click_whose_popup_the_engine_cannot_host_leaves_the_clicked_page_ac
     });
     let window = h.window();
     let tab = h.active();
-    h.app.extensions(&window);
-    h.app.pump();
+    h.loaded_extensions(&window);
     let tabs_before = h
         .app
         .store()
@@ -1545,13 +1561,14 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
     );
 
     let home = tempfile::tempdir().unwrap();
-    let local = cfg!(windows).then(|| home.path().join("redirected-local"));
-    let chrome = home.path().join(if cfg!(target_os = "macos") {
-        "Library/Application Support/Google/Chrome"
-    } else if cfg!(windows) {
-        "redirected-local/Google/Chrome/User Data"
-    } else {
-        ".config/google-chrome"
+    let os = OsKind::current();
+    let local = os
+        .is_windows()
+        .then(|| home.path().join("redirected-local"));
+    let chrome = home.path().join(match os {
+        OsKind::Mac => "Library/Application Support/Google/Chrome",
+        OsKind::Windows => "redirected-local/Google/Chrome/User Data",
+        OsKind::Linux => ".config/google-chrome",
     });
     for sub in ["Default", "Profile 1", "Profile 2"] {
         std::fs::create_dir_all(chrome.join(sub)).unwrap();
@@ -1678,12 +1695,10 @@ fn dropped_suggestions_stop_and_devtools_notifies_page_layout() {
     });
     let started = h.attach_queue();
     let profile = h.app.store().snapshot().last_active_profile();
-    let kept = h
-        .app
-        .search_suggestions(profile.clone(), "https://suggest.example/?q=a".into());
-    let dropped = h
-        .app
-        .search_suggestions(profile, "https://suggest.example/?q=ab".into());
+    let engines = ardia_state::omnibox::built_in_engines();
+    let request = |at: usize| engines[at].suggest_request("a").expect("a request");
+    let kept = h.app.search_suggestions(profile.clone(), request(0));
+    let dropped = h.app.search_suggestions(profile, request(1));
     drop(dropped);
     poll_queue(&started, None, 1);
     let stops = h.service_calls("ac_search_suggest_stop");
@@ -1896,7 +1911,8 @@ fn ardia_engine_urls_translate_to_chrome_scheme_for_chromium() {
         );
         assert!(!h.app.take_effects().iter().any(|effect| matches!(
             effect,
-            ShellEffect::OpenSettings(_) | ShellEffect::OpenUtility(UtilityWindowKind::Settings)
+            ShellEffect::OpenSettings { .. }
+                | ShellEffect::OpenUtility(UtilityWindowKind::Settings)
         )));
     }
 

@@ -8,12 +8,12 @@ use ardia_theme::IconTheme;
 use ardia_ui::host_data::{ExtensionItem, ExtensionList, ImportProgress, SyncStatus};
 use gpui::AnyWindowHandle;
 
-use crate::maps::{BiMap, ProfileMap};
+use crate::maps::ProfileMap;
 use crate::prompts::PromptBook;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Applied {
-    pub muted: bool,
+    pub muted: ardia_state::mute::EngineMute,
     pub zoom: f64,
     pub pinned: bool,
     pub asleep: bool,
@@ -23,11 +23,21 @@ pub struct Applied {
 impl Default for Applied {
     fn default() -> Self {
         Self {
-            muted: false,
+            muted: ardia_state::mute::EngineMute::FRESH_PAGE,
             zoom: 1.0,
             pinned: false,
             asleep: false,
             contents_background: None,
+        }
+    }
+}
+
+impl Applied {
+    pub fn for_fresh_page(zoom: f64, kept: Applied) -> Self {
+        Self {
+            zoom,
+            asleep: kept.asleep,
+            ..Self::default()
         }
     }
 }
@@ -95,6 +105,20 @@ pub struct TabIcon {
     pub theme: Option<IconTheme>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FirstPage {
+    #[default]
+    Pending,
+    Committed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PageOrigin {
+    #[default]
+    OwnLoad,
+    EngineCopy,
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct EngineTabState {
     pub applied: Option<Applied>,
@@ -104,21 +128,23 @@ pub(crate) struct EngineTabState {
     pub devtools_tool: Option<ardia_ui::DevToolsTool>,
     pub new_tab: bool,
     pub theme_stale: bool,
-    pub focused_link_frame: Option<String>,
     pub home: super::TabHomeState,
+    pub first_page: FirstPage,
 }
 
 #[derive(Default)]
 pub(crate) struct TabRuntime {
     pub engine: EngineTabState,
+    pub site_visits: Option<Box<crate::webkit::site_sync::SiteVisits>>,
     pub consumed_auto_home: bool,
     pub reload_on_bind: Option<super::ReloadOnBind>,
     pub launch_card: bool,
     pub closing: bool,
     pub scrolled_down: bool,
+    pub page_origin: PageOrigin,
     pub back_to_new_tab: bool,
     pub new_tab_shown: Option<(String, String, Option<String>)>,
-    pub action_states: Option<ardia_engine::ExtensionActionStates>,
+    pub action_states: Option<Arc<crate::extensions::TabActions>>,
     pub media_access: Option<ardia_engine::MediaAccess>,
     pub replace_note: Option<ardia_ui::host::ReplaceNote>,
     link_peek: Option<std::time::Instant>,
@@ -148,6 +174,10 @@ impl Bridge {
         static EMPTY: std::sync::LazyLock<TabRuntime> =
             std::sync::LazyLock::new(TabRuntime::default);
         self.tab_runtime.get(tab).unwrap_or_else(|| &EMPTY)
+    }
+
+    pub(crate) fn note_first_page(&mut self, tab: &TabId, first_page: FirstPage) {
+        self.runtime_mut(tab).engine.first_page = first_page;
     }
 
     pub(crate) fn runtime_mut(&mut self, tab: &TabId) -> &mut TabRuntime {
@@ -188,12 +218,43 @@ impl Bridge {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EscapeFacts {
+    pub popup_tab: Option<EngineTabId>,
+    pub has_gpui: bool,
+    pub chrome_recoverable: bool,
+    pub overlay_generation: Option<u64>,
+}
+
+impl Bridge {
+    pub(crate) fn mark_chrome_recoverable(&mut self, window: WindowId, recoverable: bool) {
+        if recoverable {
+            self.chrome_recoverable.insert(window.clone());
+        } else {
+            self.chrome_recoverable.remove(&window);
+        }
+        self.mirror_escape_facts(&window);
+    }
+
+    pub(crate) fn mirror_escape_facts(&self, window: &WindowId) {
+        let facts = EscapeFacts {
+            popup_tab: self.popups.get(window).map(|popup| popup.engine_tab),
+            has_gpui: self.gpui.contains_key(window),
+            chrome_recoverable: self.chrome_recoverable.contains(window),
+            overlay_generation: self.overlay_holds.current(window),
+        };
+        self.escape_facts.set(
+            window.clone(),
+            (facts != EscapeFacts::default()).then_some(facts),
+        );
+    }
+}
+
 #[derive(Default)]
 pub struct Bridge {
-    pub linux_page_holds: crate::linux_page_keys::PageHolds,
     pub path_pickers: crate::path_picker::PathPickers,
-    pub windows: BiMap<WindowId, EngineWindowId>,
-    pub tabs: BiMap<TabId, EngineTabId>,
+    pub windows: crate::maps::MirroredBiMap<WindowId, EngineWindowId>,
+    pub tabs: crate::maps::MirroredBiMap<TabId, EngineTabId>,
     pub tab_bindings: HashMap<TabId, TabBinding>,
     pub(crate) tab_runtime: HashMap<TabId, TabRuntime>,
     pub(crate) pending_openings:
@@ -203,7 +264,7 @@ pub struct Bridge {
     pub profiles: ProfileMap,
     pub profile_keys: HashMap<ProfileId, String>,
     pub profile_paths: HashMap<ProfileId, String>,
-    pub profile_waits: HashMap<ProfileId, u64>,
+    pub profile_waits: super::profile_waits::ProfileWaits,
     pub(crate) profile_load_waiters: HashMap<ProfileId, Vec<crate::installed_apps::Deferred>>,
     pub next_profile_wait: u64,
     pub profile_generations: HashMap<ProfileId, u64>,
@@ -224,6 +285,7 @@ pub struct Bridge {
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
+    pub(crate) pages_peeking_other_sites: Vec<EngineTabId>,
     pub(crate) search_settings_sent: Option<Arc<ardia_state::settings::Settings>>,
     pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
@@ -242,12 +304,12 @@ pub struct Bridge {
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub(crate) busy_adoption_retry: bool,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
+    pub(crate) relaunch: Option<crate::relaunch::RelaunchTarget>,
     pub(crate) gpu_access: crate::gpu_access::GpuAccess,
     pub(crate) middle_click_autoscroll_kept: Option<bool>,
     pub(crate) windows_installer: Option<(u64, crate::windows_updates::Held)>,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
-    pub control_wait_cap: Option<std::time::Duration>,
     pub engine_active: HashMap<WindowId, EngineTabId>,
     pub deferred_activate: HashMap<WindowId, (EngineWindowId, EngineTabId, TabId, u64)>,
     pub tab_switches: HashMap<WindowId, TabSwitchTicket>,
@@ -271,33 +333,37 @@ pub struct Bridge {
     pub(crate) history_loaded: HashMap<ProfileId, crate::history_sync::HistoryLoadState>,
     pub downloads_watched: HashSet<String>,
     pub(crate) downloads_relist_pending: HashMap<String, crate::counted::Counted<()>>,
+    pub(crate) downloads_shown: HashSet<(String, bool)>,
     pub bookmark_sync: crate::bookmark_engine::BookmarkSync,
     pub sync_engine: Option<Arc<crate::sync_engine::SyncEngine>>,
     pub sync_init: crate::sync_engine::ui_bridge::SyncInit,
     pub shared_folders: Option<Arc<crate::shared_folders::SharedFolders>>,
-    pub(crate) page_icons: HashMap<String, Option<crate::page_icons::PageIcon>>,
+    pub(crate) page_icons: crate::page_icons::PageIcons,
     pub(crate) page_icons_revision: u64,
-    pub page_icon_queue: HashMap<ProfileId, Vec<String>>,
+    pub(crate) page_icon_queue: crate::page_icons::PageIconQueue,
     pub file_icons: crate::library_actions::FileIcons,
     pub page_overlays: crate::page_overlays::PageOverlayBook,
     pub settings_data: crate::settings_data::SettingsData,
     pub settings_services: crate::settings_services::SettingsServices,
     pub program_control: crate::program_control::ProgramControlBook,
+    pub remote_control: crate::remote_control::RemoteControlBook,
     pub handoffs: crate::handoff::HandoffBook,
     pub cli_active_tab: crate::cli_active_tab::SentActive,
-    pub control_gate: Arc<crate::control_doorbell::ControlGate>,
     pub prompts: PromptBook,
+    pub install_icons: HashSet<String>,
     pub site: crate::site::SiteBook,
     pub translate: crate::translate::TranslateBook,
     pub blocker: crate::content_blocker::BlockerBook,
-    pub closing_windows: HashMap<EngineWindowId, crate::counted::Token>,
+    pub closing_windows: crate::maps::SharedMap<EngineWindowId, crate::counted::Token>,
+    pub(crate) escape_facts: crate::maps::SharedMap<WindowId, EscapeFacts>,
+    pub(crate) focused_link_frames: crate::maps::SharedMap<TabId, String>,
+    pub(crate) extension_windows: crate::extension_windows::ExtensionWindows,
     pub closing_tabs: HashSet<EngineTabId>,
     pub reparenting_tabs: HashSet<EngineTabId>,
     pub leave_states: HashMap<EngineTabId, LeaveState>,
     pub strays: HashMap<WindowId, EngineTabId>,
     pub gpui: HashMap<WindowId, AnyWindowHandle>,
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    pub(crate) gpui_geometry: HashMap<WindowId, ardia_platform::WindowGeometry>,
+    pub(crate) gpui_geometry: crate::platform::host_window::GeometryCache,
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,
     pub gpui_requested: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
@@ -328,6 +394,10 @@ pub struct Bridge {
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
     pub import_groups_made: usize,
+    pub import_tabs_lost: usize,
+    pub import_favorites_lost: usize,
+    #[cfg(test)]
+    pub import_batches_refused: usize,
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub import_browser_scans: u64,
@@ -340,6 +410,7 @@ pub struct Bridge {
     pub unattached: HashMap<WindowId, (u64, ardia_engine::Rect)>,
     pub menu_signature: Option<u64>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
+    pub(crate) pin_links: HashMap<u64, (crate::links::LinkTab, Vec<crate::links::Batch>)>,
     pub pin_moves: Vec<futures::channel::oneshot::Sender<()>>,
     pub tab_pictures: crate::tab_pictures::TabPictures,
     pub capture: crate::capture::Captures,

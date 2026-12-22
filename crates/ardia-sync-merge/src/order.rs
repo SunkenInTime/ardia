@@ -1,4 +1,4 @@
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use std::collections::HashSet;
 
 const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -7,6 +7,10 @@ const BASE: usize = 62;
 fn digit(c: Option<u8>) -> usize {
     c.and_then(|c| DIGITS.iter().position(|d| *d == c))
         .unwrap_or(0)
+}
+
+fn middle_digit(low: usize, high: usize) -> Option<u8> {
+    (high > low + 1).then(|| DIGITS[(low + high).div_ceil(2)])
 }
 
 fn position_between(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
@@ -32,9 +36,8 @@ fn position_between(a: &[u8], b: Option<&[u8]>) -> Vec<u8> {
         }
         let da = digit(a.first().copied());
         let db = b.map_or(BASE, |b| digit(b.first().copied()));
-        if db > da + 1 {
-            let mid = ((da + db) as f64 / 2.0).round() as usize;
-            out.push(DIGITS[mid.min(BASE - 1)]);
+        if let Some(mid) = middle_digit(da, db) {
+            out.push(mid);
             return out;
         }
         if let Some(bb) = b
@@ -110,6 +113,31 @@ pub fn assign_positions(existing: &[Option<&str>]) -> Vec<String> {
     out
 }
 
+pub fn group_chain<'a, T>(
+    groups: &'a IndexMap<String, T>,
+    mut at: Option<&'a str>,
+    parent: impl Fn(&T) -> Option<&str>,
+    max_depth: usize,
+) -> Vec<String> {
+    let mut chain = IndexSet::new();
+    while let Some(key) = at
+        && let Some(group) = groups.get(key)
+    {
+        let (index, inserted) = chain.insert_full(key);
+        if !inserted {
+            chain.truncate(index + 1);
+            break;
+        }
+        at = parent(group);
+    }
+    chain
+        .into_iter()
+        .rev()
+        .take(max_depth.saturating_add(1))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn reaches_root(
     parent_of: &IndexMap<String, String>,
     rooted: &HashSet<String>,
@@ -175,6 +203,27 @@ mod tests {
 
     fn assign(list: &[Option<&str>]) -> Vec<String> {
         assign_positions(list)
+    }
+
+    #[test]
+    fn concurrent_group_moves_keep_consistent_roots_and_descendants() {
+        let groups = IndexMap::from([
+            ("a".to_owned(), "b"),
+            ("b".to_owned(), "a"),
+            ("child".to_owned(), "a"),
+            ("leaf".to_owned(), "child"),
+            ("orphan".to_owned(), "gone"),
+            ("self".to_owned(), "self"),
+        ]);
+        let path = |key, limit| group_chain(&groups, Some(key), |parent| Some(*parent), limit);
+        assert_eq!(path("a", 32), ["a"]);
+        assert_eq!(path("b", 32), ["b"]);
+        assert_eq!(path("child", 32), ["a", "child"]);
+        assert_eq!(path("leaf", 32), ["a", "child", "leaf"]);
+        assert_eq!(path("leaf", 1), ["a", "child"]);
+        assert_eq!(path("orphan", 32), ["orphan"]);
+        assert_eq!(path("self", 32), ["self"]);
+        assert!(path("gone", 32).is_empty());
     }
 
     #[test]
@@ -256,6 +305,53 @@ mod tests {
             assert!(!parents.contains_key("other"), "{order:?} left {parents:?}");
             let listed: usize = children.values().map(Vec::len).sum();
             assert_eq!(listed, parents.len());
+        }
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn fractional_positions_separate_neighbors() {
+    let low = kani::any::<usize>();
+    let high = kani::any::<usize>();
+    kani::assume(low < high && high <= BASE);
+    if let Some(mid) = middle_digit(low, high) {
+        assert!(DIGITS[low] < mid && (high == BASE || mid < DIGITS[high]));
+    } else {
+        assert_eq!(high, low + 1);
+    }
+}
+
+#[test]
+fn positions_are_strict_and_stable() {
+    for low in 1..BASE {
+        for high in low + 1..=BASE {
+            let a = &DIGITS[low..=low];
+            let b = DIGITS.get(high).map(std::slice::from_ref);
+            let key = position_between(a, b);
+            assert!(a < key.as_slice() && b.is_none_or(|b| key.as_slice() < b));
+        }
+    }
+    let anchors = [
+        None,
+        Some("0"),
+        Some("1"),
+        Some("01"),
+        Some("2"),
+        Some("z"),
+        Some("文"),
+    ];
+    for a in anchors {
+        for b in anchors {
+            for c in anchors {
+                let assigned = assign_positions(&[a, b, c]);
+                assert!(assigned.windows(2).all(|pair| pair[0] < pair[1]));
+                let again = assigned
+                    .iter()
+                    .map(|s| Some(s.as_str()))
+                    .collect::<Vec<_>>();
+                assert_eq!(assign_positions(&again), assigned);
+            }
         }
     }
 }

@@ -22,7 +22,8 @@ use crate::fast::dependencies::{RenderDependencies, StateVersion};
 use crate::fast::layers::COMPILED;
 use crate::fast::layers::record::LayerRecord;
 use crate::{
-    App, EntityId, GlobalElementId, Interactivity, Pixels, Point, PrepaintStateIndex, Window,
+    App, EntityId, GlobalElementId, Interactivity, PathHash, Pixels, Point, PrepaintStateIndex,
+    Window,
 };
 
 /// Where a scroll container's offset lives, which scrolls and reads of it are
@@ -198,14 +199,16 @@ impl ScrollLog {
     /// for it, as a wheel listener notifies it.
     pub(crate) fn take_offsets_set(&mut self) {
         let sources = OFFSETS_SET.with_borrow_mut(std::mem::take);
-        for source in sources {
+        for (source, credit_notify) in sources {
             for (id, container) in &self.containers {
                 let list = container
                     .version
                     .as_ref()
                     .is_some_and(|(version, _)| ScrollSource::of_state(version) == source);
                 if container.source == source || list {
-                    *self.scroll_notifies.entry(container.view).or_default() += 1;
+                    if credit_notify {
+                        *self.scroll_notifies.entry(container.view).or_default() += 1;
+                    }
                     self.scrolled.insert(id.clone());
                 }
             }
@@ -279,28 +282,41 @@ pub(crate) fn note_scrolled(
     }
 }
 
-/// Notes that a wheel moved the list whose state `version` counts changes
-/// of, as its scroll listener does before it notifies `view`, the view that
-/// painted it. A list has no id; its offset is known by its state, and the
-/// list by the id [`painted_list`] remembered it under, if it was painted.
-pub(crate) fn note_list_scrolled(window: &mut Window, version: &StateVersion, view: EntityId) {
+pub(crate) fn note_list_scrolled(
+    window: &mut Window,
+    version: &StateVersion,
+    placement: Option<PathHash>,
+    view: EntityId,
+) {
     if !COMPILED {
         return;
     }
-    let scrolls = &mut window.fast_layers.scrolls;
-    scrolls
-        .scrolled_sources
-        .insert(ScrollSource::of_state(version));
-    let list = scrolls.containers.iter().find_map(|(id, container)| {
-        container
-            .version
-            .as_ref()
-            .is_some_and(|(painted, _)| painted.id() == version.id())
-            .then(|| id.clone())
-    });
-    if let Some(id) = list {
+    let unique_id = {
+        let scrolls = &mut window.fast_layers.scrolls;
+        scrolls
+            .scrolled_sources
+            .insert(ScrollSource::of_state(version));
+        placement.and_then(|hash| {
+            let mut lists = scrolls.containers.iter().filter_map(|(other, container)| {
+                container
+                    .version
+                    .as_ref()
+                    .is_some_and(|(painted, _)| painted.id() == version.id())
+                    .then_some(other)
+            });
+            let first = lists.next()?;
+            (first.hash == hash && lists.next().is_none()).then(|| first.clone())
+        })
+    };
+    if let Some(id) = unique_id {
+        let scrolls = &mut window.fast_layers.scrolls;
         *scrolls.scroll_notifies.entry(view).or_default() += 1;
         scrolls.scrolled.insert(id);
+    } else {
+        if placement.is_none() {
+            version.bump();
+        }
+        super::wheel::keep_notify_uncredited(window, view);
     }
 }
 
@@ -319,6 +335,10 @@ pub(crate) fn painted_list(window: &mut Window, id: &GlobalElementId, version: &
     };
     let frame = window.fast_layers.frame;
     window.fast_layers.scrolls.remember(&container, frame);
+}
+
+pub(crate) fn forget_list(window: &mut Window, id: &GlobalElementId) {
+    window.fast_layers.scrolls.containers.remove(id);
 }
 
 /// Whether the scroll container `id` is a `list`, which has no id of its
@@ -342,10 +362,11 @@ pub(crate) fn scrolled(window: &Window, id: &GlobalElementId) -> bool {
     let scrolls = &window.fast_layers.scrolls;
     scrolls.scrolled.contains(id)
         || scrolls.containers.get(id).is_some_and(|container| {
-            container
-                .version
-                .as_ref()
-                .is_some_and(|(version, painted_at)| version.get() != *painted_at)
+            matches!(container.source, ScrollSource::Handle(_))
+                && container
+                    .version
+                    .as_ref()
+                    .is_some_and(|(version, painted_at)| version.get() != *painted_at)
         })
 }
 
@@ -386,7 +407,7 @@ thread_local! {
     static OFFSET_READS: RefCell<OffsetReadLog> = RefCell::new(OffsetReadLog::default());
     /// Where offsets that code set live, since [`ScrollLog::take_offsets_set`]
     /// last took them in. Offsets are set without a window to note them in.
-    static OFFSETS_SET: RefCell<Vec<ScrollSource>> = const { RefCell::new(Vec::new()) };
+    static OFFSETS_SET: RefCell<Vec<(ScrollSource, bool)>> = const { RefCell::new(Vec::new()) };
     /// Where the logs of what was read stood when a `list` was last built.
     /// See [`list_built`].
     static LIST_BUILT: std::cell::Cell<Option<ListBuilt>> = const { std::cell::Cell::new(None) };
@@ -450,7 +471,7 @@ pub(crate) fn list_built(start: usize, end: usize) -> Option<ListBuilt> {
 pub(crate) fn offset_set(version: &StateVersion, moved: bool) {
     crate::fast::dependencies::StateVersion::bump_if(version, moved);
     if COMPILED && moved {
-        OFFSETS_SET.with_borrow_mut(|set| set.push(ScrollSource::of_state(version)));
+        OFFSETS_SET.with_borrow_mut(|set| set.push((ScrollSource::of_state(version), true)));
     }
 }
 
@@ -461,9 +482,15 @@ pub(crate) fn offset_set(version: &StateVersion, moved: bool) {
 /// layer. Without layers it is moved, as for any change of the list.
 pub(crate) fn list_offset_set(version: &StateVersion) {
     if COMPILED {
-        OFFSETS_SET.with_borrow_mut(|set| set.push(ScrollSource::of_state(version)));
+        OFFSETS_SET.with_borrow_mut(|set| set.push((ScrollSource::of_state(version), true)));
     } else {
         version.bump();
+    }
+}
+
+pub(crate) fn note_list_continuous_scroll(version: &StateVersion) {
+    if COMPILED {
+        OFFSETS_SET.with_borrow_mut(|set| set.push((ScrollSource::of_state(version), false)));
     }
 }
 
@@ -621,6 +648,21 @@ impl OffsetReads {
         self.0.iter().flat_map(|reads| reads.iter())
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub(crate) fn combine(sets: &[&Self]) -> Self {
+        match sets {
+            [] => Self::default(),
+            [only] => (*only).clone(),
+            _ => {
+                let reads: Vec<_> = sets.iter().flat_map(|set| set.iter().cloned()).collect();
+                Self::of(&reads)
+            }
+        }
+    }
+
     /// Both sets of reads.
     pub(crate) fn union(&self, other: &Self) -> Self {
         match (&self.0, &other.0) {
@@ -633,10 +675,6 @@ impl OffsetReads {
             }
         }
     }
-}
-
-pub(crate) fn read_an_offset(dependencies: &RenderDependencies) -> bool {
-    dependencies.offset_reads.0.is_some()
 }
 
 /// Whether `dependencies` include a read of the offset that lives at
@@ -661,20 +699,27 @@ pub(crate) fn render_read_offset(dependencies: &RenderDependencies, source: &Scr
 /// is not known this frame — the list's layer is not being decided on — it
 /// is taken for a read of the offset.
 pub(crate) fn offset_read_changed(window: &Window, dependencies: &RenderDependencies) -> bool {
-    if !COMPILED {
-        return false;
-    }
-    let scrolls = &window.fast_layers.scrolls;
-    let scrolled = &scrolls.scrolled_sources;
-    dependencies.offset_reads.iter().any(|read| {
-        if let Read::AtEnd(at_end) = read.read
-            && let Some(now) = scrolls.list_ends.get(&read.version.id())
-        {
-            return *now != at_end;
+    dependencies.offset_reads.changed(window)
+}
+
+impl OffsetReads {
+    pub(crate) fn changed(&self, window: &Window) -> bool {
+        if !COMPILED {
+            return false;
         }
-        read.version.get() != read.read_at
-            || (!scrolled.is_empty() && scrolled.contains(&ScrollSource::of_state(&read.version)))
-    })
+        let scrolls = &window.fast_layers.scrolls;
+        let scrolled = &scrolls.scrolled_sources;
+        self.iter().any(|read| {
+            if let Read::AtEnd(at_end) = read.read
+                && let Some(now) = scrolls.list_ends.get(&read.version.id())
+            {
+                return *now != at_end;
+            }
+            read.version.get() != read.read_at
+                || (!scrolled.is_empty()
+                    && scrolled.contains(&ScrollSource::of_state(&read.version)))
+        })
+    }
 }
 
 /// `dependencies` without the version of the scroll state at `source`, if
@@ -722,17 +767,55 @@ pub(crate) fn changed(
     dependencies: &RenderDependencies,
     source: Option<&ScrollSource>,
 ) -> bool {
+    changed_but_for(window, cx, dependencies, source, |_| true)
+}
+
+pub(crate) fn row_changed(
+    window: &Window,
+    cx: &App,
+    dependencies: &RenderDependencies,
+    source: Option<&ScrollSource>,
+) -> bool {
+    let log = &cx.entities.access_log;
+    let read_at = dependencies.updates;
+    changed_but_for(window, cx, dependencies, source, |entity| {
+        !log.changed_by(entity, read_at)
+    })
+}
+
+fn changed_but_for(
+    window: &Window,
+    cx: &App,
+    dependencies: &RenderDependencies,
+    source: Option<&ScrollSource>,
+    counts: impl Fn(EntityId) -> bool,
+) -> bool {
     let trimmed = without_scroll_state(dependencies, source);
     let dependencies = trimmed.as_ref().unwrap_or(dependencies);
     let notified = &window.retained_state.notified_entities;
     let owner = owner(window).and_then(crate::fast::splice::view_entity);
+    let scrolled = &window.fast_layers.scrolls.scrolled_sources;
+    let own_state = match source {
+        Some(ScrollSource::Container(id)) => window
+            .fast_layers
+            .scrolls
+            .containers
+            .get(id)
+            .and_then(|container| container.version.as_ref())
+            .map(|(version, _)| version.id()),
+        _ => None,
+    };
     cx.dependencies_changed(dependencies, window.inside_notified_view())
         || offset_read_changed(window, dependencies)
+        || (!scrolled.is_empty()
+            && dependencies.states.iter().any(|(version, _)| {
+                Some(version.id()) != own_state
+                    && scrolled.contains(&ScrollSource::of_state(version))
+            }))
         || (!notified.is_empty()
-            && dependencies
-                .entities
-                .iter()
-                .any(|entity| Some(*entity) != owner && notified.contains(entity)))
+            && dependencies.entities.iter().any(|entity| {
+                Some(*entity) != owner && notified.contains(entity) && counts(*entity)
+            }))
 }
 
 /// `dependencies` without `entity`, if they name it.
@@ -989,6 +1072,7 @@ pub(crate) fn scroll_only(
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
     !changed(window, cx, &record.dependencies, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
@@ -1172,10 +1256,29 @@ pub(crate) fn owner_rerendered_only(
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
     !changed(window, cx, &record.dependencies, source.as_ref())
+        && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)
         && owner_change(window, cx, id, source.as_ref()) == OwnerChange::Rerendered
+}
+
+pub(crate) fn rows_handed_anew(
+    window: &Window,
+    cx: &App,
+    id: &GlobalElementId,
+    record: &LayerRecord,
+) -> bool {
+    let source = window.fast_layers.scrolls.source(id);
+    !changed(window, cx, &record.dependencies, source.as_ref())
+        && window.hovers_unchanged(&record.hovers)
+        && !nested_container_scrolled(window, id)
+        && !content_view_notified(window, id, record)
+        && match owner_change(window, cx, id, source.as_ref()) {
+            OwnerChange::Rerendered => true,
+            OwnerChange::Scrolled => changed(window, cx, &record.handing, source.as_ref()),
+            OwnerChange::Changed => false,
+        }
 }
 
 /// Whether any view drawn inside the scroll container `id` last frame, as a

@@ -132,16 +132,14 @@ pub(crate) fn publish_period(sharing: bool, epoch: Option<&str>) -> bool {
 }
 
 pub(crate) fn publish_period_in(scope: &Scope, sharing: bool, epoch: Option<&str>) -> bool {
-    let next = if sharing {
-        epoch
-            .filter(|epoch| !epoch.is_empty())
-            .map(|epoch| Consent {
-                epoch: Arc::from(epoch),
-                scope: scope.id(),
-            })
-    } else {
-        None
-    };
+    let epoch = epoch.filter(|epoch| sharing && !epoch.is_empty());
+    if scope.period.read_recursive().as_ref().map(Consent::epoch) == epoch {
+        return false;
+    }
+    let next = epoch.map(|epoch| Consent {
+        epoch: Arc::from(epoch),
+        scope: scope.id(),
+    });
     let mut current = scope.period.write();
     let changed = *current != next;
     *current = next;
@@ -153,22 +151,7 @@ pub(crate) fn publish_period_in(scope: &Scope, sharing: bool, epoch: Option<&str
     changed
 }
 
-pub fn engine_clock_ms() -> i64 {
-    #[cfg(target_os = "macos")]
-    {
-        let mut time = libc::timespec {
-            tv_sec: 0,
-            tv_nsec: 0,
-        };
-        let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
-        if status != 0 {
-            return i64::MAX;
-        }
-        time.tv_sec * 1_000 + time.tv_nsec / 1_000_000
-    }
-    #[cfg(not(target_os = "macos"))]
-    crate::ids::now_ms()
-}
+pub use crate::context::runtime::engine_clock_ms;
 
 pub fn consent_for_engine_count(at: f64) -> Option<Consent> {
     scope::here(|scope| {
@@ -199,6 +182,21 @@ mod tests {
         if publish_period(sharing, epoch) {
             notify_period_change();
         }
+    }
+
+    #[test]
+    fn saving_an_unchanged_choice_keeps_the_active_consent_for_frame_readers() {
+        let _scope = crate::scope::isolated();
+        assert!(publish_period(true, Some("swiping")));
+        let first = try_consent_now().unwrap();
+        assert!(!publish_period(true, Some("swiping")));
+        let second = try_consent_now().unwrap();
+        assert!(Arc::ptr_eq(&first.epoch, &second.epoch));
+        assert!(publish_period(false, Some("swiping")));
+        assert!(try_consent_now().is_none());
+        assert!(!publish_period(true, Some("")));
+        assert!(publish_period(true, Some("later")));
+        assert!(!still_valid(Some(&first)));
     }
 
     #[test]

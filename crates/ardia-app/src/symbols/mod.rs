@@ -8,9 +8,7 @@ use ardia_ui::primitives::symbol_glyphs::{
 use gpui::Image;
 use parking_lot::Mutex;
 
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "stub.rs")]
-mod platform;
+use crate::platform::symbols as platform;
 
 mod warm_seeds;
 
@@ -292,6 +290,7 @@ pub fn warm_from_last_launch(data_dir: &std::path::Path) {
     let _ = std::thread::Builder::new()
         .name("ardia-symbol-warm".into())
         .spawn(move || {
+            ardia_platform::scheduling::ThreadRole::Utility.apply();
             let saved = dir.read(WARM_DOC, WARM_MAX_BYTES).ok().flatten();
             let seeds = saved.as_deref().map(parse_warm_seeds).unwrap_or_default();
             warm_in_launch_order(&seeds, &FIRST_WINDOWS, REST_WAITS_AT_MOST, prerender_masks);
@@ -306,7 +305,7 @@ pub fn warm_from_last_launch(data_dir: &std::path::Path) {
 }
 
 #[cfg(test)]
-fn ink_width(alpha: &[u8], wide: usize, scale: f32) -> Option<f32> {
+pub(crate) fn ink_width(alpha: &[u8], wide: usize, scale: f32) -> Option<f32> {
     if wide == 0 || !alpha.len().is_multiple_of(wide) {
         return None;
     }
@@ -317,11 +316,11 @@ fn ink_width(alpha: &[u8], wide: usize, scale: f32) -> Option<f32> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use ardia_ui::primitives::symbol_glyphs::MaskSeed;
 
-    pub(super) fn request(name: &str) -> SymbolRequest<'_> {
+    pub(crate) fn request(name: &str) -> SymbolRequest<'_> {
         SymbolRequest {
             name,
             point_size: 11.0,

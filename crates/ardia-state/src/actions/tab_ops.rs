@@ -1,4 +1,5 @@
 use super::*;
+use crate::tabs::pins::pin_address;
 
 impl NewTab {
     pub const PROFILE_MOVED: &'static str = "the window shows another profile now";
@@ -67,13 +68,12 @@ impl Tx<'_> {
                 tab.page = TabPage::IDLE;
             }
             None => {
-                tab.url = spec
-                    .url
-                    .as_deref()
-                    .map(|u| self.resolve_url(u))
-                    .unwrap_or_default();
-                if !tab.url.is_empty() {
+                if let Some(url) = spec.url.as_deref().map(|u| self.resolve_url(u))
+                    && !url.is_empty()
+                {
+                    tab.url = url;
                     tab.page = TabPage::loaded_at(&tab.url);
+                    tab.live.opening_started_at = Some(self.now);
                 }
             }
         }
@@ -89,12 +89,11 @@ impl Tx<'_> {
             if let Some(home) = spec
                 .pinned_url
                 .as_deref()
-                .map(|u| self.resolve_url(u))
-                .filter(|u| !u.is_empty())
+                .and_then(|u| pin_address(&self.resolve_url(u)))
             {
                 tab.pinned_url = Some(home);
             } else if tab.pinned_url.is_none() {
-                tab.pinned_url = Some(tab.url.clone()).filter(|u| !u.is_empty());
+                tab.pinned_url = crate::tabs::pins::pin_address(&tab.url);
             }
         }
         tab.opener_id = spec.opener.clone();
@@ -159,7 +158,16 @@ impl Tx<'_> {
         if let Some(opener) = opener {
             self.group_with_opener(&id, &opener, spec.background && !spec.opens_split);
         }
-        if adjacent.is_some() {
+        if let Some(group) = spec.group.filter(|g| self.s.groups.contains_key(g)) {
+            self.drop_into_group(group, vec![id.clone()])?;
+            if spec.index.is_some()
+                && let Some(w) = self.window_mut(window)
+            {
+                w.tab_ids.retain(|t| *t != id);
+                w.tab_ids.insert(index.min(w.tab_ids.len()), id.clone());
+            }
+            self.reorder_window(window);
+        } else if adjacent.is_some() {
             self.batch_tail = Some((id.clone(), index));
         } else {
             self.reorder_window(window);
@@ -383,13 +391,12 @@ impl Tx<'_> {
             self.sidebar_moves.insert(id.clone());
         }
         if from != *window {
-            self.settle_peeks(&HashSet::from([id.clone()]));
-            let gone = HashSet::from([id.clone()]);
-            let (mut carried, dissolved) = self.detach_from_splits(&gone);
-            if let Some(origin) = carried.shift_remove(id) {
-                self.restore_origin_pin(id, &origin);
+            if self.move_lone_pin(id, window, index)? {
+                return Ok(());
             }
-            self.restore_dissolved_origins(dissolved);
+            let gone = HashSet::from([id.clone()]);
+            self.settle_peeks(&gone);
+            self.leave_splits(id, &gone);
             let left = groups::leave_groups(&self.s.groups, &gone);
             self.set_groups(left);
             let source = self.require_window(&from)?;
@@ -440,12 +447,7 @@ impl Tx<'_> {
         if tab.profile_id.is_incognito() && pin.is_some() {
             return Err(ActionError::Invalid("incognito tabs can't be pinned"));
         }
-        let home = pin.as_ref().map(|_| {
-            tab.pinned_url
-                .clone()
-                .filter(|h| !h.is_empty())
-                .unwrap_or_else(|| tab.url.clone())
-        });
+        let home = pin.as_ref().map(|_| tab.pin_home().to_owned());
         if pin.is_some() {
             let gone = HashSet::from([id.clone()]);
             let left = groups::leave_groups(&self.s.groups, &gone);
@@ -457,7 +459,7 @@ impl Tx<'_> {
             && !tab.pin.as_ref().is_some_and(TabPin::is_row);
         if let Some(t) = self.tab_mut(id) {
             t.pin = pin;
-            t.pinned_url = home.filter(|h| !h.is_empty());
+            t.pinned_url = home.filter(|h| !crate::tabs::is_blank_address(h));
         }
         if becomes_row {
             self.place_after_pinned_tabs(&tab.window_id, id);
@@ -656,15 +658,14 @@ impl Tx<'_> {
         if url.is_empty() {
             return Err(ActionError::Invalid("there is nothing to open"));
         }
-        if !tab.url.is_empty() {
+        if !tab.url.is_empty() && !tab.same_link_page(&url) {
             self.forget_openers(&tab.window_id, &tab.profile_id);
         }
         let switching = crate::engines::typed_navigation_engine(self.s, &tab, &url)
             != crate::engines::tab_engine(self.s, id.as_str());
+        let now = self.now;
         if let Some(t) = self.tab_mut(id) {
-            if t.url.is_empty() {
-                t.url = url.clone();
-            }
+            t.start_link_navigation(&url, now);
             let made_by = t.page.adopted_from().filter(|_| !switching);
             if t.page.kind != PageKind::Adopted {
                 t.page = TabPage::LOADED;
@@ -748,8 +749,10 @@ impl Tx<'_> {
             self.settle_peeks(&HashSet::from([id.clone()]));
         }
         let persisted = update.url.as_ref().is_some_and(|u| *u != tab.url);
+        let tile_icon = update.favicon.is_some() && crate::pin_share::is_top_app(&tab);
         let cosmetic = update.title.as_ref().is_some_and(|t| *t != tab.title)
-            || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon);
+            || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon)
+            || tile_icon;
         let restore_taken =
             matches!(update.engine_tab_id, Some(Some(_))) && tab.page.pending_restore().is_some();
         let gains_page = update.url.is_some() && !tab.page.has_page();
@@ -758,7 +761,9 @@ impl Tx<'_> {
         } else {
             Topics::LIVE
         };
+        let now = self.now;
         self.edit_tab(id, topics, !persisted && !restore_taken, |t| {
+            t.note_link_navigation(&update, now);
             t.update_new_tab_home(&update);
             if restore_taken || persisted {
                 t.page.wake = None;
@@ -779,6 +784,8 @@ impl Tx<'_> {
             }
             if let Some(favicon) = update.favicon {
                 t.favicon = favicon;
+                t.live.favicon_navigation = update.favicon_navigation;
+                t.remember_pinned_favicon();
             }
             let live = &mut t.live;
             if let Some(v) = update.loading {
@@ -793,9 +800,8 @@ impl Tx<'_> {
             if let Some(v) = update.can_go_forward {
                 live.can_go_forward = v;
             }
-            if let Some(v) = update.audible {
-                live.audible = v;
-            }
+            live.audible = update.audible.unwrap_or(live.audible);
+            live.in_use = update.in_use.unwrap_or(live.in_use);
             if let Some(v) = update.discarded {
                 live.discarded = v;
             }
@@ -821,6 +827,9 @@ impl Tx<'_> {
                 live.fullscreen = v;
             }
         })?;
+        if tile_icon && tab.pinned_favicon != self.s.tabs[id].pinned_favicon {
+            self.update_shared_tile_icons(id);
+        }
         if filled_blank_little {
             self.edit_window(&window_id, Topics::CHROME, |w| {
                 w.chrome.command_bar.open = false;
@@ -927,7 +936,7 @@ impl Tx<'_> {
         let snapshot = TabSnapshot {
             pin: None,
             engine: page_holder.engine,
-            ..tab.snapshot()
+            ..tab.live_snapshot()
         };
         let new = self.new_tab(
             &window,
@@ -982,11 +991,9 @@ impl Tx<'_> {
 
     pub(super) fn return_to_pinned(&mut self, id: &TabId) -> Result<(), ActionError> {
         let tab = self.require_tab(id)?;
-        let home = tab
-            .pinned_url
-            .clone()
-            .filter(|h| !h.is_empty())
-            .ok_or(ActionError::Invalid("this tab has no pinned address"))?;
+        let Some(home) = tab.pinned_url.as_deref().and_then(pin_address) else {
+            return Err(ActionError::Invalid("this tab has no pinned address"));
+        };
         if let Some(t) = self.tab_mut(id) {
             t.page = TabPage::loaded_at(&home);
             t.url = home;

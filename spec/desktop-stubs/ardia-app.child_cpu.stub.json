@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/child_cpu/stub.rs",
+  "stubs": {
+    "gpu_processes": "tracked:#13550"
+  }
+}

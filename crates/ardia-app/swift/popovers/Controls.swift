@@ -32,10 +32,6 @@ func makeLabel(
   return field
 }
 
-final class FlippedView: NSView {
-  override var isFlipped: Bool { true }
-}
-
 final class FilledView: NSView {
   var fill: NSColor
   init(fill: NSColor, radius: CGFloat) {
@@ -63,8 +59,10 @@ final class FilledView: NSView {
 }
 
 final class FlatButton: NSButton {
+  enum Role { case tile, more, download, footer }
   let fill: NSColor
   let hoverFill: NSColor
+  let pressedFill: NSColor
   let pad: CGFloat
   var onPress: (() -> Void)?
   var onSecondary: (() -> Void)?
@@ -72,11 +70,22 @@ final class FlatButton: NSButton {
 
   init(
     symbolName: String?, image customImage: NSImage? = nil, title: String = "", tip: String,
-    symbolSize: CGFloat = 15, fill: NSColor, hoverFill: NSColor, radius: CGFloat,
+    symbolSize: CGFloat = 15, style: PopoverStyle, role: Role = .tile,
     pad: CGFloat = 20
   ) {
-    self.fill = fill
-    self.hoverFill = hoverFill
+    let radius: CGFloat
+    switch role {
+    case .tile, .more:
+      radius = role == .more ? style.compactHeight / 2 : style.controlRadius
+      fill = style.tileFill.color
+      hoverFill = style.tileHover.color
+      pressedFill = style.tilePressed.color
+    case .download, .footer:
+      radius = role == .footer ? style.footerRadius : style.buttonRadius
+      fill = .clear
+      hoverFill = role == .footer ? style.rowHover.color : style.buttonHover.color
+      pressedFill = style.buttonPressed.color
+    }
     self.pad = pad
     super.init(frame: .zero)
     target = self
@@ -110,6 +119,13 @@ final class FlatButton: NSButton {
     return NSSize(width: size.width + (title.isEmpty ? 0 : pad), height: size.height)
   }
   override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    super.hitTest(point) == nil ? nil : self
+  }
+  override func highlight(_ flag: Bool) {
+    super.highlight(flag)
+    refill()
+  }
   override func rightMouseDown(with event: NSEvent) {
     if let onSecondary { onSecondary() } else { super.rightMouseDown(with: event) }
   }
@@ -132,7 +148,8 @@ final class FlatButton: NSButton {
   }
   func refill() {
     effectiveAppearance.performAsCurrentDrawingAppearance {
-      layer?.backgroundColor = (hovering ? hoverFill : fill).cgColor
+      let color = isHighlighted ? pressedFill : (hovering ? hoverFill : fill)
+      layer?.backgroundColor = color.cgColor
     }
   }
 }
@@ -155,6 +172,7 @@ final class ClosureButton: NSButton {
 class HoverRow: NSView {
   let radius: CGFloat
   let highlights: Bool
+  let hoverFill: NSColor
   var onClick: (() -> Void)?
   var onSecondary: (() -> Void)?
   var onHover: ((Bool) -> Void)?
@@ -166,8 +184,9 @@ class HoverRow: NSView {
     }
   }
 
-  init(content: NSView, insets: NSEdgeInsets, radius: CGFloat, highlights: Bool) {
-    self.radius = radius
+  init(content: NSView, insets: NSEdgeInsets, style: PopoverStyle, highlights: Bool) {
+    radius = style.rowRadius
+    hoverFill = style.rowHover.color
     self.highlights = highlights
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
@@ -201,7 +220,7 @@ class HoverRow: NSView {
   override func draw(_ dirtyRect: NSRect) {
     guard hovering, highlights else { return }
     effectiveAppearance.performAsCurrentDrawingAppearance {
-      Tint.tonalHover.setFill()
+      hoverFill.setFill()
       NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
     }
   }
@@ -290,10 +309,10 @@ func decodedImage(_ base64: String?) -> NSImage? {
 }
 
 func makeActionTile(
-  symbolName: String, tip: String, on: Bool, press: @escaping () -> Void
+  symbolName: String, tip: String, on: Bool, style: PopoverStyle, press: @escaping () -> Void
 ) -> NSView {
   let tile = FlatButton(
-    symbolName: symbolName, tip: tip, fill: Tint.tonal, hoverFill: Tint.tonalHover, radius: 10)
+    symbolName: symbolName, tip: tip, style: style)
   tile.contentTintColor = on ? .controlAccentColor : .labelColor
   tile.setAccessibilityValue(on ? 1 : 0)
   tile.onPress = press
@@ -301,10 +320,6 @@ func makeActionTile(
 }
 
 enum PopoverContent {
-  static let width: CGFloat = 300
-  static let inset: CGFloat = 14
-  static let rowRadius: CGFloat = 10
-
   static func heading(_ title: String) -> NSTextField {
     makeLabel(title, size: 13, weight: .semibold)
   }
@@ -317,18 +332,32 @@ enum PopoverContent {
     return false
   }
 
-  static func controller(body: NSView, glass: Bool) -> NSViewController {
+  static var fillsUnderArrow: Bool {
+    if #available(macOS 14.0, *) { return true }
+    return false
+  }
+
+  static func fill(glass: Bool) -> NSColor {
+    usesGlass(glass) || !fillsUnderArrow ? .clear : .windowBackgroundColor
+  }
+
+  static func controller(body: NSView, glass: Bool, style: PopoverStyle, bottom: CGFloat? = nil) -> NSViewController {
+    let width = style.width
+    let inset = style.inset
     let controller = NSViewController()
-    let host = FilledView(fill: usesGlass(glass) ? .clear : .windowBackgroundColor, radius: 0)
+    let host = FilledView(fill: fill(glass: glass), radius: 0)
     host.translatesAutoresizingMaskIntoConstraints = true
     body.translatesAutoresizingMaskIntoConstraints = false
     host.addSubview(body)
+    let content = host.safeAreaLayoutGuide
+    let fixedWidth = content.widthAnchor.constraint(equalToConstant: width)
+    fixedWidth.priority = .init(999)
     NSLayoutConstraint.activate([
-      host.widthAnchor.constraint(equalToConstant: width),
-      body.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: inset),
-      body.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -inset),
-      body.topAnchor.constraint(equalTo: host.topAnchor, constant: inset),
-      body.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -inset),
+      fixedWidth,
+      body.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: inset),
+      body.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -inset),
+      body.topAnchor.constraint(equalTo: content.topAnchor, constant: inset),
+      body.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -(bottom ?? inset)),
     ])
     controller.view = host
     host.layoutSubtreeIfNeeded()

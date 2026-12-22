@@ -13,6 +13,7 @@
 #include "ardia/linux/ac_linux_cast_core.h"
 #include "ardia/linux/ac_linux_hand_off_launch.h"
 #include "ardia/linux/ac_linux_launch_config.h"
+#include "ardia/linux/ac_linux_open_urls.h"
 #include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/environment.h"
@@ -491,7 +492,10 @@ void InitializeLinuxLaunchConfig() {
     if (linux_app::ShouldLoadAppLibrary(launch_env)) {
       AppLibraryStorage().active = true;
       AppLibraryStorage().path = library_path;
-      command->AppendSwitch(switches::kNoStartupWindow);
+      if (!command->HasSwitch(switches::kNoStartupWindow)) {
+        command->AppendSwitch(switches::kNoStartupWindow);
+        command->AppendSwitch(ardia::linux_open_urls::kAddedNoStartupWindow);
+      }
       command->AppendSwitch(switches::kNoFirstRun);
       command->AppendSwitch(switches::kNoDefaultBrowserCheck);
       command->AppendSwitch(switches::kHideCrashRestoreBubble);
@@ -550,6 +554,9 @@ void InitializeLinuxLaunchConfig() {
   if (!command->HasSwitch(switches::kDiskCacheSize)) {
     command->AppendSwitchASCII(switches::kDiskCacheSize,
                                kProfileDiskCacheBytes);
+  }
+  if (!command->HasSwitch("energy-saver-fps-limit")) {
+    command->AppendSwitchASCII("energy-saver-fps-limit", "9001");
   }
   const bool isolated = command->HasSwitch(switches::kUserDataDir);
   ReadPackage(*environment, isolated);

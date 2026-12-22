@@ -1,12 +1,7 @@
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
-
-#[cfg(target_os = "macos")]
-pub use macos::ICloudFolders;
 
 use super::drive::{Credentials, Drive, MEDIA_LIMIT};
 use std::collections::HashSet;
@@ -554,8 +549,41 @@ fn settle_read_outcomes(
 
 pub use super::vault_parallel::{hide_legacy_passwords, restore_legacy_passwords};
 
-pub use crate::vault_cloud::ubiquity;
+pub use crate::vault_cloud::*;
 
 pub fn clock_now() -> i64 {
     now_ms()
+}
+
+#[test]
+fn every_read_is_opened_damaged_or_pending_exactly_once() {
+    let files = ["a", "b", "c"].map(|id| (id.to_owned(), String::new()));
+    for code in 0..64 {
+        let mut listing = Listing::default();
+        let mut outcomes = Vec::new();
+        let mut expected = Listing::default();
+        for (index, (id, _)) in files.iter().enumerate() {
+            match (code >> (2 * index)) & 3 {
+                0 => {
+                    outcomes.push(FileReadOutcome::Opened(id.clone(), id.clone()));
+                    expected.files.push((id.clone(), id.clone()));
+                }
+                1 => {
+                    outcomes.push(FileReadOutcome::Damaged(id.clone(), 1));
+                    expected.damaged.push((id.clone(), 1));
+                }
+                other => {
+                    if other == 2 {
+                        outcomes.push(FileReadOutcome::TimedOut);
+                    }
+                    expected.pending.push(id.clone());
+                }
+            }
+        }
+        outcomes.reverse();
+        settle_read_outcomes(&mut listing, &files, outcomes);
+        listing.files.sort();
+        listing.damaged.sort();
+        assert_eq!(listing, expected);
+    }
 }

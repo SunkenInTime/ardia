@@ -12,11 +12,14 @@
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_memory_policy.h"
+#include "ardia/desktop/ac_desktop_quit_stall.h"
+#include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
+#include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "ardia/win/api.h"
-#include "ardia/win/external_apps.h"
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/host.h"
@@ -24,6 +27,7 @@
 #include "ardia/win/launch_features.h"
 #include "ardia/win/launch_guard.h"
 #include "ardia/win/page_links.h"
+#include "ardia/win/profiles.h"
 #include "ardia/win/renderer_efficiency.h"
 #include "ardia/win/test_gate.h"
 #include "ardia/win/webui/webui_mode.h"
@@ -49,11 +53,13 @@
 #include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_network_ring.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/chrome_elf/chrome_elf_main.h"
 #include "chrome/install_static/user_data_dir.h"
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
+#include "chrome/browser/lifetime/application_lifetime.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -337,6 +343,9 @@ void AddLaunchSwitches(base::CommandLine* command_line) {
                              ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddFeatures(command_line, switches::kEnableFeatures, "WebContentsDiscard");
   AddDiskCacheSizeSwitch(command_line);
+  if (!command_line->HasSwitch("energy-saver-fps-limit")) {
+    command_line->AppendSwitchASCII("energy-saver-fps-limit", "9001");
+  }
   AddFeatures(command_line, switches::kEnableFeatures,
               ardia_win::launch_features::kV8HighPriorityThreads);
   AddDefaultEnabledFeatures(command_line,
@@ -655,6 +664,7 @@ class MainParts : public ChromeBrowserMainExtraParts {
     NoteLaunchGuard();
     ClaimGuardUntilOwned(kClaimAttempts);
     Host::Get()->Start();
+    ardia::InstallCliConsoleRing();
     ardia::InstallCliNetworkRing();
     WatchEngineEvents();
     if (!StartApp()) {
@@ -677,7 +687,24 @@ class MainParts : public ChromeBrowserMainExtraParts {
   }
 };
 
+class WindowsProfileDeletionHost : public ardia::ProfileDeletionHost {
+ public:
+  std::optional<std::string> FolderOnDisk(
+      std::string_view app_folder) override {
+    return DirectoryOfAppFolder(app_folder);
+  }
+  void ReleaseProfile(Profile* profile) override {
+    Host::Get()->ForgetProfile(profile);
+  }
+};
+
+void AddProfileDeletionParts(ChromeBrowserMainParts* main_parts) {
+  main_parts->AddParts(std::make_unique<ardia::ProfileDeletionParts>(
+      std::make_unique<WindowsProfileDeletionHost>()));
+}
+
 void AddMainParts(ChromeBrowserMainParts* main_parts) {
+  AddProfileDeletionParts(main_parts);
   main_parts->AddParts(std::make_unique<MainParts>());
 }
 
@@ -705,6 +732,7 @@ class WebUIMainParts : public ChromeBrowserMainExtraParts {
                    "not loaded");
     ClaimGuardUntilOwned(kClaimAttempts);
     StartRendererEfficiency();
+    ardia::InstallCliConsoleRing();
     ardia::InstallCliNetworkRing();
     base::g_ardia_pre_translate_message = &WebUIShellPreTranslate;
     OpenWebUIShell();
@@ -719,6 +747,7 @@ class WebUIMainParts : public ChromeBrowserMainExtraParts {
 };
 
 void AddWebUIMainParts(ChromeBrowserMainParts* main_parts) {
+  AddProfileDeletionParts(main_parts);
   main_parts->AddParts(std::make_unique<WebUIMainParts>());
 }
 
@@ -823,6 +852,7 @@ void RelaunchIntoWebUIProfile() {
 
 void InstallWinAgentHooks() {
   ardia::InstallCliTabInterceptors();
+  ardia::InstallCliVisibleTabs();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;
   static auto* previous_prompt = g_ardia_create_permission_prompt;
@@ -869,6 +899,9 @@ void BeforeWebUIChromeMain(base::CommandLine* command_line) {
   AddDefaultDisabledFeatures(command_line,
                              ardia_win::launch_features::kFrozenTabMemoryPoll);
   AddDiskCacheSizeSwitch(command_line);
+  if (!command_line->HasSwitch("energy-saver-fps-limit")) {
+    command_line->AppendSwitchASCII("energy-saver-fps-limit", "9001");
+  }
   AddFeatures(command_line, switches::kEnableFeatures,
               ardia_win::launch_features::kV8HighPriorityThreads);
   AddDefaultEnabledFeatures(command_line,
@@ -905,6 +938,8 @@ bool Relaunched(const base::CommandLine& command_line,
   }
   base::DictValue payload;
   payload.Set("urls", std::move(urls));
+  payload.Set("private", command_line.HasSwitch("incognito"));
+  payload.Set("newWindow", command_line.HasSwitch("new-window"));
   Emit("relaunch", std::move(payload));
   return true;
 }
@@ -959,7 +994,6 @@ void BeforeChromeMain() {
   g_ardia_win_add_main_parts = &AddMainParts;
   g_ardia_win_relaunched = &Relaunched;
   g_ardia_linux_page_host_binder = &PageLinks::RegisterHostBinder;
-  InstallExternalAppAsks();
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   InstallWinAgentHooks();
 }
@@ -982,7 +1016,8 @@ bool KeepAliveActive() {
 
 namespace {
 
-constexpr base::TimeDelta kQuitCheckEvery = base::Milliseconds(250);
+constexpr base::TimeDelta kQuitCheckEvery =
+    base::Milliseconds(ardia::desktop::kCommittedQuitStallCheckMs);
 
 base::CallbackListSubscription& ClosingAllBrowsersWatch() {
   static base::NoDestructor<base::CallbackListSubscription> watch;
@@ -999,12 +1034,32 @@ bool& QuitPending() {
   return pending;
 }
 
+ardia::desktop::CommittedQuitStall& QuitStall() {
+  static ardia::desktop::CommittedQuitStall stall;
+  return stall;
+}
+
+std::unique_ptr<ardia::desktop::CommittedQuitWatch>& QuitWatch() {
+  static base::NoDestructor<std::unique_ptr<ardia::desktop::CommittedQuitWatch>>
+      watch;
+  return *watch;
+}
+
+constexpr bool kWindowsAsksAboutDownloadsItself = false;
+
+base::TimeTicks& QuitStallChecked() {
+  static base::TimeTicks checked;
+  return checked;
+}
+
 void QuitWasCancelled() {
   if (!QuitPending()) {
     return;
   }
   QuitPending() = false;
   QuitStillGoingWatch().Stop();
+  QuitStall().Stop();
+  QuitWatch().reset();
   if (!KeepAlive()) {
     KeepAlive() = std::make_unique<ScopedKeepAlive>(
         KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
@@ -1023,7 +1078,21 @@ void OnClosingAllBrowsersChanged(bool closing) {
 void CheckQuitStillGoing() {
   if (!browser_shutdown::IsTryingToQuit()) {
     QuitWasCancelled();
+    return;
   }
+  const base::TimeTicks now = base::TimeTicks::Now();
+  const int64_t elapsed_ms =
+      (now - std::exchange(QuitStallChecked(), now)).InMilliseconds();
+  if (!QuitWatch() ||
+      !QuitStall().Advance(elapsed_ms,
+                           QuitWatch()->Read(kWindowsAsksAboutDownloadsItself))) {
+    return;
+  }
+  QuitWatch().reset();
+  LOG(ERROR) << "Ardia: the committed quit made no progress for "
+             << ardia::desktop::kCommittedQuitStallLimitMs
+             << " ms with no dialog waiting; closing without unload handlers";
+  chrome::ExitIgnoreUnloadHandlers();
 }
 
 void WatchQuitCancelled() {
@@ -1034,6 +1103,9 @@ void WatchQuitCancelled() {
         base::BindRepeating(&OnClosingAllBrowsersChanged));
   }
   QuitPending() = true;
+  QuitStallChecked() = base::TimeTicks::Now();
+  QuitWatch() = std::make_unique<ardia::desktop::CommittedQuitWatch>();
+  QuitStall().Commit(QuitWatch()->Read(kWindowsAsksAboutDownloadsItself));
   QuitStillGoingWatch().Start(FROM_HERE, kQuitCheckEvery,
                               base::BindRepeating(&CheckQuitStillGoing));
 }

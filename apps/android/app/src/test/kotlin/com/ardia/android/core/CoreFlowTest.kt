@@ -92,7 +92,9 @@ class CoreFlowTest {
         assertTrue(omnibox.engines().any { it.id == "duckduckgo" })
         omnibox.configure(SearchConfig(engineId = "duckduckgo", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true))
         assertTrue(omnibox.resolve("sky blue").contains("duckduckgo"))
-        assertNotNull(omnibox.remoteRequest("sky"))
+        val asked = checkNotNull(omnibox.remoteRequest("sky"))
+        omnibox.remoteAnswered(asked, 429u)
+        assertNull(omnibox.remoteRequest("skye"))
     }
 
     @Test
@@ -111,7 +113,7 @@ class CoreFlowTest {
 
         val second = Core.open(config(folder.root))
         val snapshot = second.tabs().snapshot()
-        assertEquals(listOf(b.id, a.id), second.tabs().deckOrder().map { it.id })
+        assertEquals(listOf(a.id, b.id), second.tabs().deckOrder().map { it.id })
         assertEquals(listOf(a.id, b.id), snapshot.open.sortedBy { it.position }.map { it.id })
         assertEquals(a.id, snapshot.selectedId)
         val restoredB = snapshot.open.first { it.id == b.id }

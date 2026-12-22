@@ -34,7 +34,9 @@ use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
-use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
+use crate::linux::{
+    Globals, Output, PendingActivation, WaylandClientStatePtr, WindowMoveStart, get_window,
+};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
     FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
@@ -1200,6 +1202,17 @@ impl WaylandWindow {
 }
 
 impl WaylandWindowStatePtr {
+    pub(crate) fn begin_window_move(&self, press: Option<u32>) {
+        let state = self.state.borrow();
+        let serial =
+            press.unwrap_or_else(|| state.client.get_serial(SerialKind::MousePress).as_raw());
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
+            toplevel._move(&seat, serial);
+        }
+    }
+
     pub(crate) fn is_floating(&self) -> bool {
         self.state.borrow().role.parented
     }
@@ -1230,6 +1243,13 @@ impl WaylandWindowStatePtr {
             toplevel.set_parent(Some(&parent_toplevel));
         }
         state.parent = Some(parent);
+    }
+
+    pub(crate) fn pointer_target(&self, position: Point<Pixels>) -> Option<gpui::PointerTarget> {
+        let state = self.state.borrow();
+        Bounds::new(Point::default(), state.bounds.size)
+            .contains(&position)
+            .then_some((state.handle, position))
     }
 
     pub fn handle(&self) -> AnyWindowHandle {
@@ -1634,6 +1654,7 @@ impl WaylandWindowStatePtr {
             .map(|v| f32::from(v) as i32)
             .map_size(|v| if v <= 0 { 1 } else { v });
 
+            self.native_views.stage_parent_geometry();
             state.surface_state.set_geometry(
                 window_geometry.origin.x,
                 window_geometry.origin.y,
@@ -1992,6 +2013,7 @@ impl WaylandWindowStatePtr {
             {
                 return;
             }
+            self.native_views.stage_parent_geometry();
             if let Some(size) = size {
                 state.bounds.size = size;
             }
@@ -2289,6 +2311,9 @@ impl PlatformWindow for WaylandWindow {
         .map(|v| f32::from(v) as i32)
         .map_size(|v| if v <= 0 { 1 } else { v });
 
+        if size != state.bounds.size || state.redraw_requested {
+            self.0.native_views.stage_parent_geometry();
+        }
         state.surface_state.set_geometry(
             window_geometry.origin.x,
             window_geometry.origin.y,
@@ -2376,7 +2401,9 @@ impl PlatformWindow for WaylandWindow {
             // token: KWin and Mutter mark the window as demanding attention and end their
             // launch feedback once the token is passed to `activate`.
             if let Some(context) = state.client.activation_context() {
-                token.set_serial(context.serial.as_raw(), &state.globals.seat);
+                if let Some(seat) = state.globals.seat.get() {
+                    token.set_serial(context.serial.as_raw(), &seat);
+                }
                 token.set_surface(&context.requesting_surface);
             } else {
                 token.set_surface(&state.surface);
@@ -2387,9 +2414,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn activate_with_token(&self, token: &str) {
         let state = self.borrow();
-        if let Some(activation) = &state.globals.activation {
-            activation.activate(token.to_owned(), &state.surface);
-        }
+        super::client::activate_surface(
+            state.globals.activation.as_ref(),
+            token.to_owned(),
+            &state.surface,
+        );
     }
 
     fn request_attention(&self) {}
@@ -2642,11 +2671,11 @@ impl PlatformWindow for WaylandWindow {
                 renderer.render_acquired(frame, scene)
             },
             |_| {
+                native_views.place(scene);
                 if let Some(steps) = staged_input.take() {
                     apply_input_region(surface, &globals.compositor, &globals.qh, steps.as_deref());
                     *applied_input = steps;
                 }
-                native_views.place(scene);
             },
             |renderer, frame| renderer.present_rendered(frame),
             || native_views.after_commit(),
@@ -2704,9 +2733,11 @@ impl PlatformWindow for WaylandWindow {
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
-        if let Some(toplevel) = state.surface_state.toplevel() {
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
             toplevel.show_window_menu(
-                &state.globals.seat,
+                &seat,
                 serial.as_raw(),
                 f32::from(position.x) as i32,
                 f32::from(position.y) as i32,
@@ -2715,15 +2746,20 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn start_window_move(&self) {
-        let state = self.borrow();
-        let serial = state.client.get_serial(SerialKind::MousePress);
-        if let Some(toplevel) = state.surface_state.toplevel() {
-            toplevel._move(&state.globals.seat, serial.as_raw());
+        let client = self.borrow().client.clone();
+        if let WindowMoveStart::Now(press) = client.window_move_start() {
+            self.0.begin_window_move(press);
         }
     }
 
-    fn pointer_after_release(&self) -> Option<Receiver<Option<gpui::PointerTarget>>> {
-        self.borrow().client.pointer_after_release()
+    fn start_held_window_move(&self) {
+        let client = self.borrow().client.clone();
+        self.0.begin_window_move(client.held_window_move_press());
+    }
+
+    fn start_tab_drag(&self) -> Option<Receiver<Option<gpui::PointerTarget>>> {
+        let state = self.borrow();
+        state.client.start_tab_drag(&state.surface)
     }
 
     fn can_start_external_drag(&self) -> bool {
@@ -2737,9 +2773,11 @@ impl PlatformWindow for WaylandWindow {
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
-        if let Some(toplevel) = state.surface_state.toplevel() {
+        if let (Some(toplevel), Some(seat)) =
+            (state.surface_state.toplevel(), state.globals.seat.get())
+        {
             toplevel.resize(
-                &state.globals.seat,
+                &seat,
                 state.client.get_serial(SerialKind::MousePress).as_raw(),
                 edge.to_xdg(),
             )

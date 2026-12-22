@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { guardPushes } from "./worktree-push.mjs";
+import { mainCheckoutOf, seedTarget } from "../agent/warm-main-lib.mjs";
 
 export const MARKER = ".ardia-linked-deps.json";
 export const GUARD_FILE = ".pnpmfile.cjs";
@@ -13,7 +14,7 @@ export const CACHE_STAMP = "deps.json";
 export const USERS_DIR = ".users";
 const LINKED_DOT_ENTRIES = new Set([".bin"]);
 const WORKSPACE_SCOPE = "@ardia";
-export const OWN_INSTALLS = ["apps/phone"];
+export const OWN_INSTALLS = [];
 const MARKER_VERSION = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -24,6 +25,7 @@ export const HELP = `worktree-setup: give a worktree or scratch export working n
 read-only dependency tree instead of an APFS clone (a clone writes 100k+ inodes and keeps fseventsd busy).
 
   scripts/agent/worktree-setup <worktree> [--cache <dir>] [--replace]
+  scripts/agent/worktree-setup --if-missing [--install] <worktree>
   scripts/agent/worktree-setup --status <worktree>
   scripts/agent/worktree-setup --undo <worktree>
   scripts/agent/worktree-setup --prune [--older-than <days>] [--cache <dir>]
@@ -58,6 +60,16 @@ What it does to <worktree>:
     same-named branch, never main. Its current branch, if not main and tracking main, loses that upstream.
     The main checkout and its branches are left alone.
 
+  - In a Cargo workspace, an empty or missing target/ (or $CARGO_TARGET_DIR inside the worktree) is seeded from the
+    warm origin/main snapshot with an APFS clone (scripts/agent/warm-main --seed; ARDIA_WARM_SEED=0 skips it).
+
+--if-missing  links node_modules only when the worktree has none or an earlier link was cut short, never installing anything: from the cached tree
+           for its install inputs when one exists, else per entry from the main checkout's own install when its inputs
+           match (@ardia/* still point into the worktree). A project's own node_modules is refused unless --replace,
+           as in setup. scripts/agent/locked cargo and scripts/agent/run call it, and so does a root Node check whose
+           package is missing (scripts/lib/packages.cjs); callers in one worktree take turns.
+           --install (which those checks pass) also builds the cached tree when none matches, once per set of install
+           inputs and only for a linked git worktree, never the main checkout. Run plain setup later to move such a worktree onto a read-only cached tree.
 --status   says which tree the worktree uses and whether it still matches its install inputs.
 --undo     removes the links, the guard, the marker and the worktree's record; the dependency tree is left alone.
 --prune    deletes a cached tree unused for --older-than days (default 7) only when every claim on it is provably
@@ -375,6 +387,10 @@ until (parent_gone(undef)) {}
 unlink $ready;
 `;
 
+export class LockUnavailableError extends Error {}
+
+export class LockHeldError extends LockUnavailableError {}
+
 export function withKernelLock(lockFile, action, { waitSeconds = 300 } = {}) {
   fs.mkdirSync(path.dirname(lockFile), { recursive: true });
   const ready = path.join(os.tmpdir(), `worktree-setup-lock-${process.pid}-${createHash("sha256").update(`${lockFile}${Date.now()}${Math.random()}`).digest("hex").slice(0, 12)}`);
@@ -383,8 +399,8 @@ export function withKernelLock(lockFile, action, { waitSeconds = 300 } = {}) {
   const deadline = Date.now() + (waitSeconds + 5) * 1000;
   try {
     while (!fs.existsSync(ready)) {
-      if (fs.existsSync(`${ready}.failed`)) throw new Error(`can't take ${lockFile}: ${readIfExists(`${ready}.failed`)}`);
-      if (fs.existsSync(`${ready}.timeout`) || Date.now() > deadline) throw new Error(`${lockFile} is still held after ${waitSeconds} s`);
+      if (fs.existsSync(`${ready}.failed`)) throw new LockUnavailableError(`can't take ${lockFile}: ${readIfExists(`${ready}.failed`)}`);
+      if (fs.existsSync(`${ready}.timeout`) || Date.now() > deadline) throw new LockHeldError(`${lockFile} is still held after ${waitSeconds} s`);
       Atomics.wait(sleeper, 0, 0, 10);
     }
     return action();
@@ -564,13 +580,13 @@ function planAll(worktree, sourceRoot, projects) {
   return plans;
 }
 
-function linkInto(worktree, sourceRoot, key, projects, plans, previous) {
+function linkInto(worktree, sourceRoot, key, projects, plans, previous, extra = {}) {
   prepareTarget(worktree, projects, previous);
   const rootModules = path.join(worktree, "node_modules");
   fs.mkdirSync(rootModules, { recursive: true });
   const markerFile = path.join(rootModules, MARKER);
   const managed = [...new Set([...plans.map((p) => p.project), ...(previous?.projects ?? [])])].sort();
-  const marker = { version: MARKER_VERSION, key, root: sourceRoot, nodeModules: plans.map((p) => p.sourceDir), projects: managed, state: "linking", created: new Date().toISOString() };
+  const marker = { version: MARKER_VERSION, key, root: sourceRoot, ...extra, nodeModules: plans.map((p) => p.sourceDir), projects: managed, state: "linking", created: new Date().toISOString() };
   writeJsonAtomic(markerFile, marker);
 
   let links = 0;
@@ -654,8 +670,91 @@ export function setupWorktree(worktreeArg, options = {}) {
   if (neverIndexed.length) log(`  added ${NEVER_INDEX} to ${neverIndexed.join(", ")}`);
   if (exclude) log(`  ${GUARD_FILE} and ${NEVER_INDEX} are listed in ${exclude}`);
   for (const warning of warnings) log(`  warning: ${warning}`);
+  const seeded = options.seed === false ? null : seedWorktreeTarget(worktree, { env: options.env, home });
+  if (seeded?.seeded) log(`  seeded ${seeded.target} from the warm ${seeded.profile} snapshot at ${seeded.sha.slice(0, 12)} in ${seeded.ms} ms`);
   log(`  undo: scripts/agent/worktree-setup --undo ${worktree}`);
-  return { worktree, key, sourceRoot, links, projects: marker.projects, ownInstalls: own, warnings, ms, createdCache };
+  return { worktree, key, sourceRoot, links, projects: marker.projects, ownInstalls: own, warnings, ms, createdCache, seeded };
+}
+
+export function seedWorktreeTarget(worktree, { env = process.env, home = os.homedir(), seed = seedTarget } = {}) {
+  if (env.ARDIA_WARM_SEED === "0" || !lstatOrNull(path.join(worktree, "Cargo.toml"))) return null;
+  const configured = env.CARGO_TARGET_DIR ? path.resolve(worktree, env.CARGO_TARGET_DIR) : null;
+  const ownTarget = configured && !path.relative(worktree, configured).startsWith("..") ? configured : path.join(worktree, "target");
+  return seed({ dest: ownTarget, profile: env.ARDIA_WARM_PROFILE || "test", worktree, env, home });
+}
+
+function mainInstallFor(worktree, key, runtime) {
+  const main = mainCheckoutOf(worktree);
+  if (!main || !fs.existsSync(main) || fs.realpathSync(main) === worktree) return null;
+  if (!lstatOrNull(path.join(main, "node_modules"))?.isDirectory() || !markerState(main).absent) return null;
+  try {
+    if (dependencyKey(installInputs(main, runtime)) !== key) return null;
+  } catch {
+    return null;
+  }
+  return installedLockfileMatches(main) ? fs.realpathSync(main) : null;
+}
+
+function isLinkedWorktree(worktree) {
+  const main = mainCheckoutOf(worktree);
+  return Boolean(main && fs.existsSync(main) && fs.realpathSync(main) !== worktree);
+}
+
+export function linkIfMissing(worktreeArg, options = {}) {
+  const worktree = fs.realpathSync(worktreeArg);
+  return withKernelLock(linkLock(worktree), () => linkMissing(worktree, options));
+}
+
+export function linkLock(worktree) {
+  const { gitDir } = identityOf(worktree);
+  if (gitDir) return path.join(gitDir, "ardia-link-deps.lock");
+  const user = process.getuid?.() ?? os.userInfo().username;
+  return path.join(os.tmpdir(), `ardia-link-deps-${user}-${createHash("sha256").update(worktree).digest("hex").slice(0, 16)}.lock`);
+}
+
+function clearedUnfinishedLink(worktree) {
+  const modules = path.join(worktree, "node_modules");
+  if (!lstatOrNull(modules)?.isDirectory()) return false;
+  if (!markerState(worktree).absent) return !markerState(worktree).unknown && markerOf(worktree).state === "linking";
+  if (!fs.readdirSync(modules).every((name) => name.startsWith(`${MARKER}.`) && name.endsWith(".partial"))) return false;
+  fs.rmSync(modules, { recursive: true, force: true });
+  return true;
+}
+
+function linkMissing(worktree, options) {
+  const log = options.log ?? console.log;
+  if (lstatOrNull(path.join(worktree, "node_modules")) && !clearedUnfinishedLink(worktree)) return { linked: false, worktree, reason: "node_modules is already there" };
+  if (!lstatOrNull(path.join(worktree, "pnpm-lock.yaml"))) return { linked: false, worktree, reason: "no pnpm-lock.yaml" };
+  const cacheRoot = path.resolve(options.cacheRoot ?? defaultCacheRoot());
+  const runtime = options.runtime ?? runtimeOf();
+  const inputs = installInputs(worktree, runtime);
+  const key = dependencyKey(inputs);
+  if (fs.existsSync(path.join(cacheRoot, key, CACHE_STAMP))) {
+    const build = () => {
+      throw new Error(`${path.join(cacheRoot, key)} vanished; run scripts/agent/worktree-setup ${worktree}`);
+    };
+    const result = setupWorktree(worktree, { ...options, cacheRoot, runtime, build, ownInstalls: [], seed: false, log });
+    return { linked: true, source: "cache", ...result };
+  }
+  const main = (options.mainInstall ?? mainInstallFor)(worktree, key, runtime);
+  if (!main && options.install && isLinkedWorktree(worktree)) {
+    return { linked: true, source: "install", ...setupWorktree(worktree, { ...options, cacheRoot, runtime, seed: false, log }) };
+  }
+  if (!main) return { linked: false, worktree, reason: `no cached install for key ${key} and no main checkout install with the same inputs; run scripts/agent/worktree-setup ${worktree}` };
+  checkGuardSlot(worktree);
+  const plans = planAll(worktree, main, inputs.projects);
+  const previous = markerOf(worktree);
+  const managed = (previous?.projects ?? []).map((project) => checkedProject(worktree, project));
+  const ownDirs = ownInstallDirs(worktree, plans.map((plan) => plan.project).filter((project) => !managed.includes(project)), options.replace ?? false);
+  const guardPartial = path.join(worktree, `${GUARD_FILE}.${process.pid}.partial`);
+  fs.writeFileSync(guardPartial, GUARD_SOURCE, { flag: "wx" });
+  fs.renameSync(guardPartial, path.join(worktree, GUARD_FILE));
+  for (const dir of ownDirs) fs.rmSync(dir, { recursive: true, force: true });
+  const { marker, links, warnings } = linkInto(worktree, main, key, inputs.projects, plans, previous, { source: "main" });
+  excludeFromGit(worktree, [GUARD_FILE]);
+  log(`worktree-setup: linked ${links} entries in ${marker.projects.length} node_modules folders of ${worktree} from the main checkout's install ${main} (key ${key})`);
+  for (const warning of warnings) log(`  warning: ${warning}`);
+  return { linked: true, source: "main", worktree, root: main, key, links, projects: marker.projects, warnings };
 }
 
 export function undoWorktree(worktreeArg, { log = console.log } = {}) {
@@ -663,7 +762,7 @@ export function undoWorktree(worktreeArg, { log = console.log } = {}) {
   const marker = markerOf(worktree);
   if (!marker) throw new Error(`${worktree} isn't linked by worktree-setup (no node_modules/${MARKER})`);
   const projects = new Set(["", ...(Array.isArray(marker.projects) ? marker.projects : [])].map((project) => checkedProject(worktree, project)));
-  if (marker.root) {
+  if (marker.root && marker.source !== "main") {
     const cacheRoot = path.dirname(marker.root);
     withKernelLock(registryLock(cacheRoot), () => fs.rmSync(recordFile(cacheRoot, identityOf(worktree)), { force: true }));
   }
@@ -681,7 +780,14 @@ export function worktreeStatus(worktreeArg, { runtime = runtimeOf(), ownInstalls
   const problems = [];
   const key = dependencyKey(installInputs(worktree, runtime));
   if (key !== marker.key) problems.push(`the worktree's install inputs changed (key ${key}, linked ${marker.key}); run worktree-setup again`);
-  if (!marker.root || !fs.existsSync(path.join(marker.root, CACHE_STAMP))) problems.push(`the cached install ${marker.root} is gone; run worktree-setup again`);
+  if (marker.source === "main") {
+    let mainKey = null;
+    try {
+      mainKey = dependencyKey(installInputs(marker.root, runtime));
+    } catch {}
+    if (mainKey !== marker.key) problems.push(`the main checkout's install inputs ${marker.root} changed (key ${mainKey ?? "unreadable"}, linked ${marker.key}); run worktree-setup again`);
+    else if (!installedLockfileMatches(marker.root)) problems.push(`the main checkout's install ${marker.root} no longer matches its lockfile; run worktree-setup again`);
+  } else if (!marker.root || !fs.existsSync(path.join(marker.root, CACHE_STAMP))) problems.push(`the cached install ${marker.root} is gone; run worktree-setup again`);
   if (marker.state !== "linked") problems.push("setup didn't finish; run worktree-setup again");
   for (const base of ownInstallBases(worktree, ownInstalls)) {
     if (!installedLockfileMatches(path.join(worktree, base))) problems.push(`${base} has no install matching its own pnpm-lock.yaml; run worktree-setup again`);
@@ -725,6 +831,17 @@ export function markerState(dir) {
   } catch {
     return { unknown: true };
   }
+  const fromMain =
+    marker !== null &&
+    typeof marker === "object" &&
+    marker.version === MARKER_VERSION &&
+    marker.source === "main" &&
+    (marker.state === "linking" || marker.state === "linked") &&
+    typeof marker.root === "string" &&
+    path.isAbsolute(marker.root) &&
+    Array.isArray(marker.projects) &&
+    Array.isArray(marker.nodeModules);
+  if (fromMain) return { main: true };
   const valid =
     marker !== null &&
     typeof marker === "object" &&
@@ -821,6 +938,9 @@ export function parseArgs(argv) {
       case "--status":
         options.command = "status";
         break;
+      case "--if-missing":
+        options.command = "if-missing";
+        break;
       case "--undo":
         options.command = "undo";
         break;
@@ -835,6 +955,9 @@ export function parseArgs(argv) {
         break;
       case "--older-than":
         options.olderThanDays = checkedAge(Number(value()));
+        break;
+      case "--install":
+        options.install = true;
         break;
       case "--replace":
         options.replace = true;
@@ -872,6 +995,11 @@ export function main(argv) {
     undoWorktree(worktree);
     return 0;
   }
+  if (options.command === "if-missing") {
+    const result = linkIfMissing(worktree, { cacheRoot, replace: options.replace, install: options.install });
+    if (!result.linked) process.stderr.write(`worktree-setup: left ${result.worktree} alone: ${result.reason}\n`);
+    return 0;
+  }
   if (options.command === "status") {
     const status = worktreeStatus(worktree);
     if (!status.linked) console.log(`worktree-setup: ${status.worktree} isn't linked`);
@@ -880,7 +1008,7 @@ export function main(argv) {
     return status.linked && status.problems.length === 0 ? 0 : 1;
   }
   guardPushes(worktree);
-  setupWorktree(worktree, { ...options, cacheRoot });
+  withKernelLock(linkLock(fs.realpathSync(worktree)), () => setupWorktree(worktree, { ...options, cacheRoot }));
   return 0;
 }
 

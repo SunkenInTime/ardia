@@ -52,26 +52,53 @@ bool ShellTakesLaunch(const Launch& launch) {
   return std::ranges::all_of(launch.urls, [](const std::string& url) { return ShellTakesUrl(url); });
 }
 
-bool ShellOpensWindowFor(const Launch& launch) {
-  if (launch.background || launch.process_startup || !launch.has_window || !launch.urls.empty()) return false;
-  return std::ranges::none_of(launch.switches, SwitchKeepsChromiumOpening);
+std::optional<WindowAsk> ShellWindowFor(const Launch& launch) {
+  if (launch.background || launch.process_startup || !launch.has_window) return std::nullopt;
+  WindowAsk ask;
+  bool switched = false;
+  for (const std::string& name : launch.switches) {
+    if (!SwitchKeepsChromiumOpening(name)) continue;
+    if (name != "incognito" && name != "new-window") return std::nullopt;
+    switched = true;
+    ask.private_window |= name == "incognito";
+  }
+  if (!switched && !launch.urls.empty()) return std::nullopt;
+  if (launch.urls.size() > kLaunchUrls) return std::nullopt;
+  if (!std::ranges::all_of(launch.urls, [](const std::string& url) { return ShellTakesUrl(url); })) return std::nullopt;
+  ask.urls = launch.urls;
+  return ask;
+}
+
+bool ChromiumOpensWebApp(bool background, std::string_view app_id, bool has_app_url) {
+  return !background && (!app_id.empty() || has_app_url);
 }
 
 Inbox::Inbox() = default;
 Inbox::~Inbox() = default;
 
-size_t Inbox::Add(const std::vector<std::string>& urls) {
-  size_t added = 0;
-  for (const std::string& url : urls) {
-    if (urls_.size() >= kPendingUrls) break;
-    urls_.push_back(url);
-    ++added;
+Activation LinkActivation(std::string_view xdg, std::string_view desktop, bool background) {
+  if (background) return {{}, true};
+  for (std::string_view token : {xdg, desktop}) {
+    if (!token.empty() && token.size() <= 1024 &&
+        std::ranges::all_of(token, [](unsigned char c) { return c >= 0x21 && c <= 0x7e; })) {
+      return {std::string(token), false};
+    }
+  }
+  return {};
+}
+
+size_t Inbox::Add(const std::vector<std::string>& urls, Activation activation) {
+  const size_t added = std::min(urls.size(), kPendingUrls - pending_);
+  if (added != 0) {
+    batches_.push_back({{urls.begin(), urls.begin() + added}, std::move(activation)});
+    pending_ += added;
   }
   return added;
 }
 
-std::vector<std::string> Inbox::Take() {
-  return std::exchange(urls_, {});
+std::vector<LinkBatch> Inbox::Take() {
+  pending_ = 0;
+  return std::exchange(batches_, {});
 }
 
 }

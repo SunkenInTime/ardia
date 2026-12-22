@@ -9,7 +9,7 @@ use super::{
 };
 use crate::record::now_ns;
 
-pub(in crate::freeze) trait Timer: WatchBackend {
+pub(in crate::platform::freeze) trait Timer: WatchBackend {
     fn wait(&self) -> Option<bool>;
 }
 
@@ -88,7 +88,7 @@ fn watch(main: &mut impl Sampler, timer: Option<&impl Timer>) {
     }
 }
 
-pub(in crate::freeze) fn spawn(
+pub(in crate::platform::freeze) fn spawn(
     mut main: impl Sampler + Send + 'static,
     timer: Option<impl Timer + 'static>,
 ) -> bool {
@@ -96,7 +96,9 @@ pub(in crate::freeze) fn spawn(
     let thread_timer = timer.clone();
     let spawned = std::thread::Builder::new()
         .name("ardia-freeze-watch".into())
-        .spawn(move || watch(&mut main, thread_timer.as_deref()));
+        .spawn(ardia_platform::scheduling::background(move || {
+            watch(&mut main, thread_timer.as_deref())
+        }));
     match spawned {
         Ok(handle) => {
             attach_watchdog(

@@ -9,6 +9,8 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+ardia-platform.workspace = true
+ardia-fs.workspace = true
 log.workspace = true
 futures.workspace = true
 serde.workspace = true

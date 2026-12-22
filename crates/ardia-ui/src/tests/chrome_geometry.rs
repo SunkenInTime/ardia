@@ -1,5 +1,5 @@
 use ardia_state::model::EffectiveLayout;
-use ardia_theme::layout::{concentric_radius, lights, tab_strip};
+use ardia_theme::layout::{PAGE_FRAME_MAX, PAGE_FRAME_MIN, concentric_radius, lights, tab_strip};
 
 use crate::window::layout::{
     ChromeLayout, LayoutInput, PEEK_OVERRUN, Rect, STRIP_PEEK_HEIGHT, WINDOW_CORNER_RADIUS,
@@ -18,7 +18,6 @@ const SIZES: [(f32, f32); 4] = [
     (1512.0, 949.0),
     (2560.0, 1440.0),
 ];
-const INSETS: [f32; 6] = [0.0, 1.0, 2.0, 4.0, 9.0, 12.0];
 const WINDOW_RADII: [f32; 3] = [10.0, WINDOW_CORNER_RADIUS, 26.0];
 const STEPS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 const EXACT: f32 = 0.01;
@@ -38,7 +37,7 @@ fn base(layout: EffectiveLayout, (width, height): (f32, f32), inset: f32) -> Lay
         titled_by_desktop: false,
         page_full_screen: false,
         has_sidebar: true,
-        field_hidden: false,
+        address: crate::window::layout::AddressChrome::Field,
         window_radius: WINDOW_CORNER_RADIUS,
         window_edge_radius: WINDOW_CORNER_RADIUS,
     }
@@ -47,7 +46,7 @@ fn base(layout: EffectiveLayout, (width, height): (f32, f32), inset: f32) -> Lay
 fn every_input() -> impl Iterator<Item = LayoutInput> {
     LAYOUTS.into_iter().flat_map(|layout| {
         SIZES.into_iter().flat_map(move |size| {
-            INSETS.into_iter().flat_map(move |inset| {
+            (PAGE_FRAME_MIN..=PAGE_FRAME_MAX).flat_map(move |inset| {
                 WINDOW_RADII.into_iter().flat_map(move |radius| {
                     [false, true].into_iter().flat_map(move |compact| {
                         [false, true].into_iter().map(move |trailing| LayoutInput {
@@ -55,7 +54,7 @@ fn every_input() -> impl Iterator<Item = LayoutInput> {
                             trailing,
                             window_radius: radius,
                             window_edge_radius: radius,
-                            ..base(layout, size, inset)
+                            ..base(layout, size, f32::from(inset))
                         })
                     })
                 })
@@ -116,7 +115,11 @@ fn hidden_chrome_leaves_one_even_concentric_bezel_on_all_four_sides() {
     }
     assert_eq!(
         checked,
-        LAYOUTS.len() * SIZES.len() * INSETS.len() * WINDOW_RADII.len() * 4
+        LAYOUTS.len()
+            * SIZES.len()
+            * usize::from(PAGE_FRAME_MAX - PAGE_FRAME_MIN + 1)
+            * WINDOW_RADII.len()
+            * 4
     );
 }
 
@@ -136,7 +139,6 @@ fn every_floating_card_rests_one_even_inset_from_the_window_with_a_concentric_co
             "{case}: the floating corner {} is not concentric (want {want_radius})",
             gap.radius
         );
-        assert_eq!(laid.sidebar_peek_radius(), want_radius.max(8.0), "{case}");
         let strip = laid.resting_strip_peek();
         assert_eq!(
             strip,
@@ -161,9 +163,9 @@ fn every_floating_card_rests_one_even_inset_from_the_window_with_a_concentric_co
         let side = if input.trailing { right } else { left };
         for (name, edge) in [("side", side), ("top", top), ("bottom", bottom)] {
             assert!(
-                near(edge, gap.left),
+                near(edge, laid.frame.inset),
                 "{case}: the sidebar peek's {name} gap is {edge}, not {}",
-                gap.left
+                laid.frame.inset
             );
         }
     }

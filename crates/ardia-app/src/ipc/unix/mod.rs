@@ -15,12 +15,7 @@ use crate::plugins::os_fs::FileLock;
 
 mod connection;
 mod folder;
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
-mod platform;
-#[cfg(not(target_os = "macos"))]
-#[path = "linux.rs"]
-mod platform;
+use crate::platform::socket_access as platform;
 
 pub use connection::{ExpiringWriter, expired, read_timeout};
 pub use folder::{ancestor_problem, folder_problem, lock_path};
@@ -279,4 +274,4 @@ fn admit(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

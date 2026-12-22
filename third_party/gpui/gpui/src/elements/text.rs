@@ -1396,7 +1396,7 @@ struct ResolvedAsciiFont {
 
 #[derive(Default)]
 struct AsciiShaper {
-    fonts: SmallVec<[((u64, usize, FontId, u32), AsciiFontMetrics); 8]>,
+    fonts: std::collections::VecDeque<((u64, usize, FontId, u32), AsciiFontMetrics)>,
     resolved_fonts: SmallVec<[ResolvedAsciiFont; 8]>,
 }
 
@@ -1409,9 +1409,9 @@ impl AsciiShaper {
             return &mut self.fonts[0].1;
         }
         if self.fonts.len() >= 16 {
-            self.fonts.pop();
+            self.fonts.pop_back();
         }
-        self.fonts.insert(0, (key, AsciiFontMetrics::new()));
+        self.fonts.push_front((key, AsciiFontMetrics::new()));
         &mut self.fonts[0].1
     }
 
@@ -4009,13 +4009,10 @@ impl Element for InteractiveText {
         window: &mut Window,
         cx: &mut App,
     ) -> Hitbox {
-        window.with_optional_element_state::<InteractiveTextState, _>(
+        window.with_optional_state_mut::<InteractiveTextState, _>(
             global_id,
             |interactive_state, window| {
-                let mut interactive_state = interactive_state
-                    .map(|interactive_state| interactive_state.unwrap_or_default());
-
-                if let Some(interactive_state) = interactive_state.as_mut() {
+                if let Some(interactive_state) = interactive_state {
                     if self.tooltip_builder.is_some() {
                         self.tooltip_id =
                             set_tooltip_on_window(&interactive_state.active_tooltip, window);
@@ -4035,7 +4032,7 @@ impl Element for InteractiveText {
                     &self.clickable_ranges,
                     window,
                 );
-                (hitbox, interactive_state)
+                hitbox
             },
         )
     }
@@ -4052,10 +4049,10 @@ impl Element for InteractiveText {
     ) {
         let current_view = window.current_view();
         let text_layout = self.text.layout().clone();
-        window.with_element_state::<InteractiveTextState, _>(
+        window.with_element_state_mut::<InteractiveTextState, _>(
             global_id.unwrap(),
             |interactive_state, window| {
-                let interactive_state = interactive_state.unwrap_or_default();
+                let interactive_state = interactive_state.get_or_insert_default();
                 if let Some(click_listener) = self.click_listener.take() {
                     crate::fast::interactive_text::set_clickable_cursor(
                         &self.fast_clickable_hitboxes,
@@ -4181,8 +4178,6 @@ impl Element for InteractiveText {
 
                 self.text
                     .paint(None, inspector_id, bounds, &mut (), &mut (), window, cx);
-
-                ((), interactive_state)
             },
         );
     }

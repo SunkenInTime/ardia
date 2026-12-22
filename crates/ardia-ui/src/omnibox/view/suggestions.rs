@@ -1,9 +1,10 @@
 use super::{
-    Chrome, CommandPanel, DROPDOWN_LIST_X, LIST_X, ROW_PITCH, Variant, list_below, list_height,
-    list_room, suggestion_row,
+    Chrome, CommandPanel, DROPDOWN_LIST_X, LIST_X, Variant, list_below, list_height, list_room,
+    suggestion_row,
 };
 use crate::chrome_slots::{self, SlotId};
 use crate::primitives::a11y::Role;
+use crate::primitives::suggestion::row_slot;
 use crate::scale::px;
 use gpui::{AnyElement, div, prelude::*};
 
@@ -26,13 +27,18 @@ pub(super) fn suggestion_list(
         || chrome_slots::inspection::inspecting(SlotId::OmniboxResultRow);
     let rows_in = look.as_ref().and_then(|l| l.rows_in);
     let height = look.as_ref().map_or_else(
-        || list_height(c, variant, shown).min(list_room(c, variant)),
+        || {
+            let room = list_room(c, variant, panel.compact_at_start(&c.state.settings));
+            list_height(c, variant, shown).min(room)
+        },
         |look| look.height,
     );
+    if super::snap(c, height) <= 0.0 {
+        return None;
+    }
     if live && (panel.scroll.bounds().size.height - px(height)).abs() > gpui::px(0.01) {
         panel.scroll.scroll_to_item(selected);
     }
-    let slot = |row: AnyElement| div().flex_none().h(px(ROW_PITCH)).child(row);
     let list = div()
         .id("command-suggestions")
         .debug_selector(|| "command-suggestions-viewport".into())
@@ -45,7 +51,11 @@ pub(super) fn suggestion_list(
         .when(live, |this| this.overflow_y_scroll())
         .track_scroll(&panel.scroll)
         .px(px(if dropdown { DROPDOWN_LIST_X } else { LIST_X }))
-        .pb(px(list_below(variant)))
+        .pb(px(ardia_theme::fit::fit_inset(
+            height,
+            list_below(variant),
+            1,
+        )))
         .children(panel.result.items.iter().enumerate().map(|(index, s)| {
             let row = suggestion_row(
                 c,
@@ -66,13 +76,14 @@ pub(super) fn suggestion_list(
                 row
             };
             match rows_in {
-                Some((from, alpha)) if index >= from => slot(row).opacity(alpha),
-                _ => slot(row),
+                Some((from, alpha)) if index >= from => row_slot(row).opacity(alpha),
+                _ => row_slot(row),
             }
         }))
         .when_some(look.as_ref(), |this, look| {
             this.children(look.rows_out.iter().enumerate().map(|(at, s)| {
-                slot(suggestion_row(c, shown + at, s, false, None, false)).opacity(look.out_alpha)
+                row_slot(suggestion_row(c, shown + at, s, false, None, false))
+                    .opacity(look.out_alpha)
             }))
         });
     Some(list.into_any_element())

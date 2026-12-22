@@ -416,6 +416,11 @@ impl BackdropDriver {
         self.gradients
     }
 
+    #[cfg(test)]
+    pub fn gradients_shown(&self) -> Option<BackdropGradients> {
+        self.gradients_shown
+    }
+
     pub fn fit(&mut self, look: &crate::look::Look, window: &Window) {
         let viewport = window.viewport_size();
         let size = [f32::from(viewport.width), f32::from(viewport.height)];
@@ -492,6 +497,11 @@ impl BackdropDriver {
             window.set_traffic_light_origin(origin);
             self.lights = Some(origin);
         }
+    }
+
+    pub fn place_frame_lights(&mut self, origin: Point<Pixels>, alpha: f32, window: &mut Window) {
+        window.set_frame_traffic_lights(origin, alpha);
+        self.lights = Some(origin);
     }
 
     pub fn lights(&self) -> Option<Point<Pixels>> {

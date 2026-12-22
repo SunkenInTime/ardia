@@ -69,10 +69,8 @@ struct DuoBrowsing: View {
       arrive()
     }
     .onChange(of: model.tabs, initial: true) { _, tabs in session.sync(with: tabs) }
-    .onChange(of: model.selectedTab?.id) { previous, _ in
-      if let previous { session.existingTab(previous)?.finishElementZap() }
-    }
     .onChange(of: model.selectedTab?.id, initial: true) { _, _ in
+      session.attach(model)
       if let selected = model.selectedTab, selected.hasPage { _ = session.show(selected, owner: liveOwner) }
     }
     .onChange(of: shownTab?.id) { _, id in
@@ -82,16 +80,14 @@ struct DuoBrowsing: View {
       if searching { show(false) }
     }
     .onChange(of: layout.fold == nil) { _, _ in show(false) }
+    .onChange(of: model.pageReveals) { _, _ in show(false) }
     .onChange(of: scenePhase) { _, phase in
       if phase == .background { session.sceneDidEnterBackground() }
     }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
       session.didReceiveMemoryWarning()
     }
-    .onDisappear {
-      shownPage?.finishElementZap()
-      session.parkLive(owner: liveOwner)
-    }
+    .onDisappear { session.parkLive(owner: liveOwner) }
   }
 
   private var incognito: Bool { model.selectedTab?.isPrivate ?? model.isIncognito }
@@ -134,6 +130,7 @@ struct DuoBrowsing: View {
       let page = tab.state
       SummaryStage(
         phase: summary, title: page.title, host: page.barHost, isPrivate: page.isPrivate,
+        snapshot: page.summarySnapshot, look: model.spaceLook,
         share: { text in TextShare.present(text) },
         close: { withAnimation(.smooth(duration: 0.45)) { tab.closeSummary() } }
       )
@@ -228,7 +225,7 @@ struct DuoPageCard: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: edge.radius, style: .continuous)
     ZStack {
-      Color(uiColor: .systemBackground)
+      ColorRoles.canvasSurface.color
       if let core {
         page(core)
       }
@@ -236,7 +233,7 @@ struct DuoPageCard: View {
     .clipShape(shape)
     .background {
       if edge.bordered {
-        shape.fill(Color(uiColor: .systemBackground))
+        shape.fill(ColorRoles.canvasSurface.color)
           .shadow(color: DuoInk.cardShadow(dark: scheme == .dark), radius: DuoInk.cardShadowRadius, y: DuoInk.cardShadowDrop)
       }
     }
@@ -250,7 +247,7 @@ struct DuoPageCard: View {
         WebPageView(tab: tab, topInset: DuoMetrics.toolbarClearance, bottomInset: 0)
           .id(page.isLoaded ? "loaded" : "unloaded")
       }
-      if !page.hasPainted, let image = session.snapshots.snapshot(for: core.id) {
+      if !page.hasPainted || page.isFloatingVideo || !page.isOnScreen, let image = session.snapshots.snapshot(for: core.id) {
         image.resizable().aspectRatio(contentMode: .fill).frame(maxHeight: .infinity, alignment: .top)
           .transition(.opacity.animation(Motion.fade))
       }
@@ -258,7 +255,7 @@ struct DuoPageCard: View {
         PageFailureView(failure: failure, isRetrying: page.isRetrying, retry: { tab.reload() }, visitAnyway: { tab.visitDespiteCertificate() })
           .padding(.top, DuoMetrics.toolbarClearance)
           .padding(.bottom, bottomInset)
-          .background(Color(uiColor: .systemBackground))
+          .background(ColorRoles.canvasSurface.color)
       }
       if let offer = page.saveOffer {
         PasswordSaveBanner(offer: offer) { choice in

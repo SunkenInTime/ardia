@@ -1,10 +1,15 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
+use ardia_engine::{EngineError, EngineResult};
 use oo7::zbus;
 use oo7::zbus::zvariant::{Signature, Type, Value};
 use serde::Deserialize;
+
+use crate::coordinator::AppCoordinator;
+use crate::sync_engine::actions::ActionContext;
 
 const POLKIT_SERVICE: &str = "org.freedesktop.PolicyKit1";
 const POLKIT_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
@@ -122,12 +127,81 @@ async fn check_polkit() -> bool {
     }
 }
 
-pub(in crate::sync_engine::actions) fn confirm_disclosure(reason: &str) -> bool {
-    crate::sync_engine::owner_check::confirm_with_evaluator(reason, confirm_owner)
+#[derive(Debug, PartialEq, Eq)]
+enum EngineAnswer {
+    Granted,
+    Denied,
+    Unanswered,
 }
 
-pub fn confirm_owner(_reason: &str) -> bool {
-    async_io::block_on(check_polkit())
+fn engine_answer(reply: EngineResult<serde_json::Value>) -> EngineAnswer {
+    match reply {
+        Ok(reply) if reply.get("granted").and_then(serde_json::Value::as_bool) == Some(true) => {
+            EngineAnswer::Granted
+        }
+        Ok(_) => EngineAnswer::Denied,
+        Err(EngineError::MissingService(_)) => EngineAnswer::Unanswered,
+        Err(problem) => {
+            log::warn!("[sync] device owner check refused by the engine on Linux: {problem}");
+            EngineAnswer::Denied
+        }
+    }
+}
+
+type EngineReply = Option<EngineResult<serde_json::Value>>;
+
+fn ask_last_active_profile(app: &AppCoordinator, reply: mpsc::SyncSender<EngineReply>) {
+    let profile = app.store().snapshot().last_active_profile();
+    app.with_service_profile(&profile, move |app, dir| {
+        let (Some(dir), Some(engine)) = (dir, app.engine()) else {
+            let _ = reply.send(None);
+            return;
+        };
+        let asked = ardia_engine::Services::new(engine.as_ref(), &dir)
+            .engine()
+            .confirm_sync_owner();
+        app.spawn(async move {
+            let _ = reply.send(Some(asked.await));
+        });
+    });
+}
+
+fn ask_engine(context: &ActionContext) -> EngineAnswer {
+    let host = context.host();
+    let (tx, reply) = mpsc::sync_channel(1);
+    if context
+        .on_main(move |app| ask_last_active_profile(app, tx))
+        .is_none()
+    {
+        return EngineAnswer::Unanswered;
+    }
+    loop {
+        match reply.recv_timeout(Duration::from_millis(100)) {
+            Ok(Some(answer)) => return engine_answer(answer),
+            Ok(None) => return EngineAnswer::Unanswered,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return EngineAnswer::Denied,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if host.quitting() || host.app_shutting_down() {
+            return EngineAnswer::Denied;
+        }
+    }
+}
+
+fn decide(answer: EngineAnswer, polkit: impl FnOnce() -> bool) -> bool {
+    match answer {
+        EngineAnswer::Granted => true,
+        EngineAnswer::Denied => false,
+        EngineAnswer::Unanswered => polkit(),
+    }
+}
+
+pub(crate) fn confirm_disclosure(context: &ActionContext, reason: &str) -> bool {
+    crate::sync_engine::owner_check::confirm_with_evaluator(reason, |_| {
+        let answer = ask_engine(context);
+        log::info!("[sync] device owner check on Linux: the engine answered {answer:?}");
+        decide(answer, || async_io::block_on(check_polkit()))
+    })
 }
 
 #[cfg(test)]
@@ -164,5 +238,80 @@ mod tests {
             }));
         }
         assert_ne!(next_cancellation_id(), next_cancellation_id());
+    }
+
+    fn engine_says(reply: serde_json::Value) -> EngineAnswer {
+        let engine = ardia_engine::MockBrowserEngine::started();
+        engine.set_service_handler("ac_sync_owner_confirm", move |_, args| {
+            assert_eq!(args, &serde_json::json!({}));
+            Ok(reply.clone())
+        });
+        engine_answer(futures::executor::block_on(
+            ardia_engine::Services::new(&engine, "/profile")
+                .engine()
+                .confirm_sync_owner(),
+        ))
+    }
+
+    #[test]
+    fn an_unloaded_profile_is_loaded_again_before_the_engine_is_asked() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_ui::mock::fresh_state(),
+            ardia_state::ids::IdGen::with_launch("linux-reauth-unloaded"),
+        ));
+        let mock = std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        mock.set_service_handler("ac_sync_owner_confirm", |_, _| {
+            Ok(serde_json::json!({ "granted": true }))
+        });
+        let app = AppCoordinator::new(
+            store,
+            mock.clone(),
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        app.start();
+        let settle = || {
+            for _ in 0..24 {
+                if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                    break;
+                }
+            }
+        };
+        settle();
+        let profile = app.store().snapshot().last_active_profile();
+        let loaded = app.engine_profile(&profile).expect("a loaded profile");
+        ardia_engine::BrowserEngine::release_profile(mock.as_ref(), loaded).unwrap();
+        let (tx, reply) = mpsc::sync_channel(1);
+        ask_last_active_profile(&app, tx);
+        settle();
+        let answer = reply
+            .try_recv()
+            .expect("one answer")
+            .expect("the engine was asked");
+        assert_eq!(engine_answer(answer), EngineAnswer::Granted);
+    }
+
+    #[test]
+    fn the_engine_answers_for_the_owner_and_polkit_runs_only_when_it_cannot() {
+        let granted = engine_says(serde_json::json!({ "granted": true }));
+        let denied = engine_says(serde_json::json!({ "granted": false }));
+        let unavailable = engine_says(serde_json::json!({
+            "error": "OS authentication is unavailable on this platform"
+        }));
+        let older_engine = engine_says(serde_json::json!({ "error": "unknown engine service" }));
+        assert_eq!(granted, EngineAnswer::Granted);
+        assert_eq!(denied, EngineAnswer::Denied);
+        assert_eq!(unavailable, EngineAnswer::Denied);
+        assert_eq!(older_engine, EngineAnswer::Unanswered);
+        assert_eq!(
+            engine_answer(Ok(serde_json::json!({ "granted": "true" }))),
+            EngineAnswer::Denied
+        );
+        let polkit_never = || panic!("the engine answered, so polkit must not be asked");
+        assert!(decide(granted, polkit_never));
+        assert!(!decide(denied, polkit_never));
+        assert!(!decide(unavailable, polkit_never));
+        assert!(decide(EngineAnswer::Unanswered, || true));
+        assert!(!decide(older_engine, || false));
     }
 }

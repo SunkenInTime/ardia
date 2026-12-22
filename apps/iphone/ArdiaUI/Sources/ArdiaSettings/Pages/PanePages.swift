@@ -19,41 +19,69 @@ struct GeneralPage: View {
 
   var body: some View {
     Form {
-      if SettingsPage.defaultBrowser.isOffered(services.offers) {
-        Section {
-          NavigationLink(SettingsPage.defaultBrowser.title, value: SettingsPage.defaultBrowser)
-        }
-      }
       Section {
-        Picker(String(localized: "Open App Links In"), selection: services.choiceBinding(.appLinks, as: AppLinks.self)) {
+        if SettingsPage.defaultBrowser.isOffered(services.offers) {
+          SettingsPageLink(page: .defaultBrowser)
+        }
+        SettingPicker(.appLinks, selection: services.choiceBinding(.appLinks, as: AppLinks.self)) {
           ForEach(AppLinks.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.menu)
-        .tint(.secondary)
+        SettingsPageLink(page: .airTraffic)
+      } header: {
+        Text("Links")
       } footer: {
         Text(SettingsCopy.linksFooter)
+          .textRole(.tiny)
       }
-      Section {
-        NavigationLink(SettingsPage.notifications.title, value: SettingsPage.notifications)
+      Section(String(localized: "Browsing")) {
+        SettingPicker(.swipeNavigation, selection: services.choiceBinding(.swipeNavigation, as: SwipeNavigation.self)) {
+          ForEach(SwipeNavigation.allCases) { Text($0.title).tag($0) }
+        }
+        SettingToggle(.collapseBottomBar, isOn: services.binding(.collapseBottomBar))
+        SettingPicker(.nightShade, selection: services.choiceBinding(.nightShade, as: NightShadeMode.self)) {
+          ForEach(NightShadeMode.allCases) { Text($0.title).tag($0) }
+        }
+        SettingsPageLink(page: .notifications)
+        if SettingsItem.pinchToSummarize.isShown(in: services) {
+          SettingToggle(.pinchToSummarize, isOn: services.binding(.pageSummaries))
+        }
       }
-      Section {
-        NavigationLink(SettingsPage.clearData.title, value: SettingsPage.clearData)
-        Toggle(String(localized: "Clear Data on Exit"), isOn: services.binding(.clearDataOnExit))
-      } header: {
-        Text("Privacy")
-      } footer: {
-        Text(SettingsCopy.clearOnExitDetail)
-      }
-      Section {
-        Toggle(String(localized: "Share Anonymous Usage Stats"), isOn: services.binding(.telemetrySharing))
-        NavigationLink(SettingsPage.whatsSent.title, value: SettingsPage.whatsSent)
-      }
-      Section {
-        Button(String(localized: "Set Up Ardia Again")) { actions.run(.setUpAgain) }
-        NavigationLink(SettingsPage.about.title, value: SettingsPage.about)
+      Section(String(localized: "About")) {
+        SettingsActionRow(.setUpAgain) { actions.run(.setUpAgain) }
+        SettingsPageLink(page: .about)
       }
     }
     .settingsChrome(SettingsPage.general.title)
+  }
+}
+
+struct PrivacyPage: View {
+  let services: any SettingsServices
+
+  var body: some View {
+    Form {
+      Section(String(localized: "Content Blocking")) {
+        SettingToggle(.blockAds, isOn: services.binding(.blockingAds))
+        SettingToggle(.blockTrackers, isOn: services.binding(.blockingTrackers))
+        SettingToggle(.blockCookieBanners, isOn: services.binding(.blockingCookieBanners))
+        SettingsPageLink(page: .filterLists, value: services.filterLists.filter(\.isOn).count.formatted())
+        SettingsPageLink(page: .trustedSites, value: SettingsCopy.trustedValue(services.trustedHosts))
+      }
+      Section {
+        SettingsPageLink(page: .clearData)
+        SettingToggle(.clearDataOnExit, isOn: services.binding(.clearDataOnExit))
+      } header: {
+        Text("Browsing Data")
+      } footer: {
+        Text(SettingsCopy.clearOnExitDetail)
+          .textRole(.tiny)
+      }
+      Section(String(localized: "Usage Stats")) {
+        SettingToggle(.anonymousStats, isOn: services.binding(.telemetrySharing))
+        SettingsPageLink(page: .whatsSent)
+      }
+    }
+    .settingsChrome(SettingsPage.privacy.title)
   }
 }
 
@@ -64,42 +92,36 @@ struct TabsPage: View {
   var body: some View {
     Form {
       Section {
-        Picker(String(localized: "Tab View"), selection: Binding(
+        SettingPicker(.tabView, systemImage: services.bool(.deckGrid) ? "square.grid.2x2.fill" : nil, selection: Binding(
           get: { services.bool(.deckGrid) ? TabViewStyle.grid : .stack },
           set: { services.setBool(.deckGrid, $0 == .grid) }
         )) {
           ForEach(TabViewStyle.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.inline)
-        .labelsHidden()
-      } header: {
-        Text("Tab View")
-      }
-      Section {
-        Picker(String(localized: "Archive Inactive Tabs"), selection: services.choiceBinding(.autoArchiveInterval, as: TabArchiveInterval.self)) {
+        SettingPicker(.archiveInactiveTabs, selection: services.choiceBinding(.autoArchiveInterval, as: TabArchiveInterval.self)) {
           ForEach(TabArchiveInterval.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.menu)
-        .tint(.secondary)
         Button {
           actions.open(.archive)
         } label: {
           HStack {
-            Text("Archived Tabs")
-              .foregroundStyle(.primary)
+            TileLabel(.archivedTabs)
+              .foregroundStyle(SemanticColor.text.scheme.style)
             Spacer()
             Image(systemName: "chevron.forward")
-              .font(.footnote.weight(.semibold))
-              .foregroundStyle(.tertiary)
+              .textRole(.caption)
+              .fontWeight(.semibold)
+              .foregroundStyle(SemanticColor.icon.scheme.style)
               .accessibilityHidden(true)
           }
           .contentShape(.rect)
         }
-        .tint(.primary)
+        .buttonStyle(.ardiaRow)
         .accessibilityHint(Text("Opens your archived tabs"))
+        .setting(.archivedTabs)
       }
       Section {
-        Button(String(localized: "Export Open Tabs")) { actions.run(.exportTabs) }
+        SettingsActionRow(.exportTabs) { actions.run(.exportTabs) }
       }
     }
     .settingsChrome(SettingsPage.tabs.title)
@@ -107,26 +129,29 @@ struct TabsPage: View {
 }
 
 struct PictureInPicturePage: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let services: any SettingsServices
 
   var body: some View {
     Form {
       Section {
-        Toggle(String(localized: "Keep Playing in the Background"), isOn: services.binding(.keepsPlaying))
-        Toggle(String(localized: "Mini Player"), isOn: services.binding(.miniPlayer))
-        if services.offers.spacesSplit, services.bool(.miniPlayer) {
-          Toggle(String(localized: "Show in Every Space"), isOn: services.binding(.miniPlayerEverySpace))
+        SettingToggle(.keepPlaying, isOn: services.binding(.keepsPlaying))
+        SettingToggle(.miniPlayer, isOn: services.binding(.miniPlayer))
+        if SettingsItem.popOutVideo.isShown(in: services) {
+          SettingToggle(.popOutVideo, isOn: services.binding(.autoPictureInPicture))
         }
-        Picker(String(localized: "Skip Length"), selection: Binding(
+        if SettingsItem.miniPlayerEverySpace.isShown(in: services) {
+          SettingToggle(.miniPlayerEverySpace, isOn: services.binding(.miniPlayerEverySpace))
+        }
+        SettingPicker(.skipLength, selection: Binding(
           get: { SkipLength(rawValue: Int(services.number(.mediaSkipSeconds))) ?? .fifteen },
           set: { services.set(.mediaSkipSeconds, to: .number(Double($0.rawValue))) }
         )) {
           ForEach(SkipLength.allCases) { Text($0.title).tag($0) }
         }
-        .pickerStyle(.menu)
-        .tint(.secondary)
       }
     }
+    .animation(reduceMotion ? nil : Motion.layout.animation, value: services.bool(.miniPlayer))
     .settingsChrome(SettingsPage.pictureInPicture.title)
   }
 }
@@ -139,17 +164,12 @@ struct SearchPage: View {
   var body: some View {
     Form {
       Section {
-        NavigationLink(value: SettingsPage.searchEngine) {
-          LabeledContent(SettingsPage.searchEngine.title, value: services.syncedEngine ?? SettingsCopy.searchEngineName(services.text(.searchEngine) ?? "google", engines: services.engines))
-        }
-        Toggle(String(localized: "Search Engine Suggestions"), isOn: services.binding(.searchSuggestions))
-      }
-      Section {
-        NavigationLink(value: SettingsPage.siteSearches) {
-          LabeledContent(SiteSearchCopy.title, value: SiteSearchCopy.summary(siteSearchCount))
-        }
+        SettingsPageLink(page: .searchEngine, value: services.syncedEngine ?? SettingsCopy.searchEngineName(services.text(.searchEngine) ?? "google", engines: services.engines))
+        SettingToggle(.searchSuggestions, isOn: services.binding(.searchSuggestions))
+        SettingsPageLink(page: .siteSearches, value: SiteSearchCopy.summary(siteSearchCount))
       } footer: {
         Text(SiteSearchCopy.footer)
+          .textRole(.tiny)
       }
     }
     .onAppear(perform: countSiteSearches)
@@ -171,7 +191,11 @@ struct SearchEnginePage: View {
     Form {
       if let synced = services.syncedEngine {
         Section {
-          LabeledContent(String(localized: "From Your Mac"), value: synced)
+          LabeledContent {
+            Text(synced)
+          } label: {
+            TileLabel(title: String(localized: "From Your Mac"), systemImage: "macbook", tint: SettingsTint.blue)
+          }
         }
       } else {
         Section {
@@ -179,7 +203,9 @@ struct SearchEnginePage: View {
             get: { services.text(.searchEngine) ?? "google" },
             set: { services.set(.searchEngine, to: .text($0)) }
           )) {
-            ForEach(services.engines) { Text($0.name).tag($0.id) }
+            ForEach(services.engines) { engine in
+              SearchEngineLabel(engine: engine).tag(engine.id)
+            }
           }
           .pickerStyle(.inline)
           .labelsHidden()
@@ -197,9 +223,10 @@ struct ExperimentalPage: View {
     Form {
       if services.offers.pinchToSummarize {
         Section {
-          Toggle(String(localized: "Pinch to Summarize"), isOn: services.binding(.pageSummaries))
+          SettingToggle(.pinchToSummarize, isOn: services.binding(.pageSummaries))
         } footer: {
-          Text("Pinch in on a page for a short summary, written on this iPhone.")
+          Text("Pinch in to summarize a page on this iPhone.")
+            .textRole(.tiny)
         }
       }
     }

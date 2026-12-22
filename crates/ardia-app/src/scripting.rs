@@ -10,9 +10,6 @@ use serde_json::Value;
 
 use crate::coordinator::AppCoordinator;
 
-#[cfg(target_os = "macos")]
-pub mod mac;
-
 pub const JAVASCRIPT_OFF: &str = "Executing JavaScript through AppleScript is turned off. To turn it on, from the menu bar, go to View > Developer > Allow JavaScript from Apple Events.";
 pub const JAVASCRIPT_OFF_NUMBER: isize = 12;
 pub const FAILED_NUMBER: isize = -10000;
@@ -448,17 +445,7 @@ pub fn new_tab_index(
 }
 
 fn has_page(coordinator: &AppCoordinator, tab: &TabId) -> bool {
-    coordinator.engine_tab(tab).is_some() || webkit_page(tab)
-}
-
-#[cfg(target_os = "macos")]
-fn webkit_page(tab: &TabId) -> bool {
-    crate::webkit::page::has(tab)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn webkit_page(_tab: &TabId) -> bool {
-    false
+    coordinator.engine_tab(tab).is_some() || crate::webkit::page::has(tab)
 }
 
 fn ready(result: ScriptResult) -> LocalBoxFuture<'static, ScriptResult> {

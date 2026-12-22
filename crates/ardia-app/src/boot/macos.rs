@@ -6,33 +6,43 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ardia_engine::EngineResult;
 use ardia_engine::macos::menu::MenuContext;
 use ardia_engine::macos::{MacEngine, install_hosted_window_hooks, platform};
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
-use super::{HostedBoot, Owned};
 use crate::adopt::holds_engine_lock;
+use crate::boot::{HostedBoot, Owned};
 use crate::cli::{self, EngineChoice, LaunchConfig};
 use crate::coordinator::AppCoordinator;
 use crate::hosted_input::GpuiInputRoutes;
 use crate::menu_bridge::native;
 use crate::policy::reserved_chords;
 use crate::shell::{self, ShellMode};
+pub use crate::spawn::pty::enter_if_requested as enter_pty_if_requested;
 
-pub(super) fn configure_prewarm() {
+#[path = "../held_keys/macos.rs"]
+pub mod held_keys;
+
+#[path = "../hosted_input.rs"]
+pub mod hosted_input;
+
+#[path = "../note_center.rs"]
+pub mod note_center;
+
+pub(crate) fn configure_prewarm() {
     crate::update_prewarm::configure(cli::prewarm_env_at_launch());
 }
 
-pub(super) fn start_gpu_access(coordinator: &Arc<AppCoordinator>, config: &LaunchConfig) {
-    crate::gpu_access::start(coordinator, config);
+pub(crate) fn start_gpu_access(coordinator: &Arc<AppCoordinator>) {
+    crate::gpu_access::start(coordinator);
 }
 
-pub(super) fn install_background_guard(config: &LaunchConfig) -> anyhow::Result<()> {
+pub(crate) fn install_background_guard(config: &LaunchConfig) -> anyhow::Result<()> {
     if config.background {
         platform::install_background_guard()?;
     }
     Ok(())
 }
 
-pub(super) fn launch(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
+pub(crate) fn launch(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
+    crate::telemetry_events::note_this_run(&config.data_dir);
     if config.engine == EngineChoice::Auto {
         match load() {
             Ok(engine) => return run(config, engine, adopts),
@@ -47,7 +57,7 @@ pub(super) fn launch(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> 
             }
         }
     }
-    super::launch_standalone(config, adopts)
+    crate::boot::launch_standalone(config, adopts)
 }
 
 mod main_queue {
@@ -83,7 +93,7 @@ mod main_queue {
 
 struct Boot {
     coordinator: Arc<AppCoordinator>,
-    wakes: Option<UnboundedReceiver<()>>,
+    wakes: Option<shell::WakeReceiver>,
     app: Option<gpui::ApplicationHandle>,
     booted: Arc<AtomicBool>,
     once_owned: Option<Owned>,
@@ -152,7 +162,7 @@ enum Acquired {
 }
 
 fn drain_hosted(coordinator: &Arc<AppCoordinator>, session_ending: bool) {
-    super::shut_down_or_exit(coordinator, super::drain_budget(session_ending));
+    crate::boot::shut_down_or_exit(coordinator, crate::boot::drain_budget(session_ending));
     BOOT.with(|slot| {
         if let Ok(mut slot) = slot.try_borrow_mut()
             && let Some(boot) = slot.as_mut()
@@ -180,8 +190,8 @@ fn own_profile(
     let HostedBoot {
         coordinator,
         once_owned,
-    } = super::hosted_coordinator(config, engine.clone(), true, reserved)?;
-    let (sender, wakes) = unbounded();
+    } = crate::boot::hosted_coordinator(config, engine.clone(), true, reserved)?;
+    let (sender, wakes) = shell::wake_channel();
     let booted = Arc::new(AtomicBool::new(false));
     BOOT.with_borrow_mut(|slot| {
         *slot = Some(Boot {
@@ -196,7 +206,7 @@ fn own_profile(
     {
         let booted = booted.clone();
         coordinator.set_waker(move || {
-            let _ = sender.unbounded_send(());
+            let _ = sender.try_send(());
             if !booted.load(Ordering::Acquire) {
                 main_queue::schedule(boot_tick);
             }
@@ -213,6 +223,7 @@ fn run(config: LaunchConfig, engine: Arc<MacEngine>, adopts: bool) -> anyhow::Re
             config.background,
         ));
     }
+    crate::platform::symbols::make_shared_clear_color();
     crate::symbols::register_icon_symbols();
     ardia_ui::primitives::haptics::install_performer(crate::profile_sync::haptic_alignment);
     crate::window_frames::use_defaults_dir(config.scratch.then_some(config.data_dir.as_path()));
@@ -232,7 +243,7 @@ fn run(config: LaunchConfig, engine: Arc<MacEngine>, adopts: bool) -> anyhow::Re
             log::info!("the engine holds the profile");
             if let crate::adopt::Prepared::Needed(adoption) =
                 crate::adopt::decide(&config.data_dir, adopts)
-                && let Err(refusal) = super::take_adoption(adoption, &config)
+                && let Err(refusal) = crate::boot::take_adoption(adoption, &config)
             {
                 *acquired.borrow_mut() = Acquired::Refused(refusal);
                 return PROFILE_REFUSED_EXIT;
@@ -244,7 +255,9 @@ fn run(config: LaunchConfig, engine: Arc<MacEngine>, adopts: bool) -> anyhow::Re
                     crate::content_blocker::migrate_legacy_storage(user_data_dir);
                     let drained = coordinator.clone();
                     engine_for_profile.on_shutdown_will_begin(|session_ending| {
-                        super::arm_shutdown_watchdog(super::drain_budget(session_ending));
+                        crate::boot::arm_shutdown_watchdog(crate::boot::drain_budget(
+                            session_ending,
+                        ));
                     });
                     engine_for_profile.on_will_shut_down(move |session_ending| {
                         drain_hosted(&drained, session_ending);
@@ -299,4 +312,44 @@ fn run(config: LaunchConfig, engine: Arc<MacEngine>, adopts: bool) -> anyhow::Re
     drop(boot);
     drop(hooks);
     Ok(exit?)
+}
+
+pub(crate) fn watch_appkit() {
+    use crate::launch_journey::{mark_appkit_did_finish, mark_appkit_will_finish};
+    use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_foundation::NSString;
+
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+    if WATCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let center: Option<Retained<AnyObject>> =
+        unsafe { msg_send![class!(NSNotificationCenter), defaultCenter] };
+    let Some(center) = center else {
+        return;
+    };
+    let observe = |name: &str, mark: fn()| {
+        let name = NSString::from_str(name);
+        let carried = crate::counted::carried();
+        let block = RcBlock::new(move |_: *mut AnyObject| {
+            let _counting = carried.enter();
+            mark();
+        });
+        let observer: Option<Retained<AnyObject>> = unsafe {
+            msg_send![&*center, addObserverForName: &*name, object: std::ptr::null::<AnyObject>(), queue: std::ptr::null::<AnyObject>(), usingBlock: &*block]
+        };
+        std::mem::forget(observer);
+        std::mem::forget(block);
+    };
+    observe(
+        "NSApplicationWillFinishLaunchingNotification",
+        mark_appkit_will_finish,
+    );
+    observe(
+        "NSApplicationDidFinishLaunchingNotification",
+        mark_appkit_did_finish,
+    );
 }

@@ -14,13 +14,14 @@ use crate::cli::LaunchConfig;
 
 use super::{
     LinkDelivery, MAX_QUEUE_FILE, MAX_QUEUE_FILES, MAX_QUEUED_LINKS, QUEUE_LINKS_REFUSED,
-    QUEUED_LINK_LIFETIME, forward_lines_before, is_record_name, queueable,
+    QUEUED_LINK_LIFETIME, QueuedRecord, forward_lines_before, is_record_name, queueable,
 };
 
 mod forward;
-pub(super) use forward::window;
+pub(crate) use forward::window;
 
 const QUEUE_VERSION: u64 = 1;
+const OPENING: &str = "opening-";
 pub const SYSTEM_ALIASES: &[&str] = &["var", "tmp", "etc"];
 
 fn now_ms() -> u128 {
@@ -30,7 +31,7 @@ fn now_ms() -> u128 {
         .unwrap_or_default()
 }
 
-struct QueueDir {
+pub(crate) struct QueueDir {
     fd: OwnedFd,
 }
 
@@ -59,7 +60,7 @@ fn is_system_alias(name: &str) -> bool {
     target.as_os_str().as_bytes() == format!("private/{name}").as_bytes()
 }
 
-fn without_system_alias(path: &Path) -> PathBuf {
+pub(crate) fn without_system_alias(path: &Path) -> PathBuf {
     let mut parts = path.components();
     let (Some(Component::RootDir), Some(Component::Normal(first))) = (parts.next(), parts.next())
     else {
@@ -77,7 +78,7 @@ fn without_system_alias(path: &Path) -> PathBuf {
 }
 
 impl QueueDir {
-    fn open(queue: &Path, create: bool) -> io::Result<QueueDir> {
+    pub(crate) fn open(queue: &Path, create: bool) -> io::Result<QueueDir> {
         if !queue.is_absolute() {
             return Err(not_private("the queue folder isn't an absolute path"));
         }
@@ -152,7 +153,8 @@ impl QueueDir {
 
     fn names(&self) -> Vec<String> {
         let Ok(entries) = atomic::read_dir_names_matching(&self.fd, MAX_QUEUE_FILES * 4, |name| {
-            name.to_str().is_some_and(is_record_name)
+            name.to_str()
+                .is_some_and(|name| is_record_name(queued_as(name)))
         }) else {
             return Vec::new();
         };
@@ -160,7 +162,7 @@ impl QueueDir {
             .into_iter()
             .filter_map(|entry| entry.into_string().ok())
             .collect();
-        names.sort();
+        names.sort_by(|a, b| queued_as(a).cmp(queued_as(b)));
         names
     }
 
@@ -257,9 +259,28 @@ pub fn enqueue(queue: &Path, urls: &[String]) -> io::Result<PathBuf> {
     Ok(queue.join(name))
 }
 
-fn claim_in(dir: &QueueDir, name: &str) -> Option<Vec<String>> {
+fn queued_as(name: &str) -> &str {
+    name.strip_prefix(OPENING).unwrap_or(name)
+}
+
+fn claim_in(dir: &QueueDir, queue: &Path, name: &str) -> Option<QueuedRecord> {
     let record = parse_record(&dir.read(name)?)?;
-    dir.remove(name).then(|| openable_links(record))
+    let opening = format!("{OPENING}{}", queued_as(name));
+    if opening != name {
+        atomic::rename_at(&dir.fd, name, &dir.fd, &opening).ok()?;
+    }
+    Some(QueuedRecord {
+        file: queue.join(opening),
+        urls: openable_links(record),
+    })
+}
+
+pub(crate) fn finish_queued(file: &Path) -> bool {
+    let (Some(queue), Some(name)) = (file.parent(), file.file_name().and_then(|n| n.to_str()))
+    else {
+        return false;
+    };
+    QueueDir::open(queue, false).is_ok_and(|dir| dir.remove(name))
 }
 
 pub fn claim_queued(file: &Path) -> Option<Vec<String>> {
@@ -268,41 +289,50 @@ pub fn claim_queued(file: &Path) -> Option<Vec<String>> {
         return None;
     }
     let dir = QueueDir::open(file.parent()?, false).ok()?;
-    claim_in(&dir, name)
+    let record = parse_record(&dir.read(name)?)?;
+    dir.remove(name).then(|| openable_links(record))
 }
 
 pub(super) fn take_queued_each(
     queue: &Path,
     first: Option<&str>,
     stop: impl Fn() -> bool,
-    mut take: impl FnMut(Vec<String>),
+    is_opening: impl Fn(&Path) -> bool,
+    mut take: impl FnMut(QueuedRecord),
 ) {
     let Ok(dir) = QueueDir::open(queue, false) else {
         return;
     };
     let named = first.filter(|name| is_record_name(name));
     let mut claimed = 0;
-    if let Some(urls) = named
+    if let Some(record) = named
         .filter(|_| !stop())
-        .and_then(|name| claim_in(&dir, name))
+        .and_then(|name| claim_in(&dir, queue, name))
     {
         claimed += 1;
-        take(urls);
+        take(record);
     }
     for name in dir.names() {
         if claimed == MAX_QUEUE_FILES || stop() {
             return;
         }
-        if let Some(urls) = claim_in(&dir, &name) {
+        if is_opening(&queue.join(&name)) {
+            continue;
+        }
+        if let Some(record) = claim_in(&dir, queue, &name) {
             claimed += 1;
-            take(urls);
+            take(record);
         }
     }
 }
 
 pub fn take_queued(queue: &Path) -> Vec<String> {
     let mut taken = Vec::new();
-    take_queued_each(queue, None, || false, |urls| taken.extend(urls));
+    let take = |record: QueuedRecord| {
+        finish_queued(&record.file);
+        taken.extend(record.urls);
+    };
+    take_queued_each(queue, None, || false, |_| false, take);
     taken
 }
 
@@ -568,13 +598,21 @@ pub(super) fn forward_recording(
     urls: &[String],
     deliveries: &mut [LinkDelivery],
     wait: Duration,
+    activation: ardia_engine::LinkActivation,
 ) -> io::Result<()> {
     let stream = connect_patiently(socket, wait)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = io::BufReader::new(stream.try_clone()?);
     let mut writer = stream;
-    forward_lines_before(&mut reader, &mut writer, urls, deliveries, || true);
+    forward_lines_before(
+        &mut reader,
+        &mut writer,
+        urls,
+        deliveries,
+        activation,
+        || true,
+    );
     Ok(())
 }
 
@@ -734,7 +772,11 @@ mod tests {
                     assert_eq!(asked["method"], crate::control_protocol::OPEN_QUEUED);
                     let record = asked["params"]["record"].as_str().unwrap();
                     assert!(is_record_name(record), "{record} names a queue record");
-                    take_queued_each(&queue, Some(record), || false, |urls| taken.push(urls));
+                    let take = |record: QueuedRecord| {
+                        finish_queued(&record.file);
+                        taken.push(record.urls);
+                    };
+                    take_queued_each(&queue, Some(record), || false, |_| false, take);
                     writeln!(stream, "{}", json!({ "id": 0, "result": {} })).unwrap();
                 }
                 taken
@@ -853,7 +895,9 @@ mod tests {
             open_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
             switches: Vec::new(),
             framework: None,
+            named_engine_dir: None,
             kept_engine_dir: None,
+            crash_profile: None,
         };
         assert_eq!(
             leave_for_later(&config(&["https://example.com/a"]), Some(&queue), "Ardia"),
@@ -957,45 +1001,6 @@ mod tests {
         assert_eq!(
             std::fs::metadata(&queue).unwrap().permissions().mode() & 0o777,
             0o700
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_system_link_that_isnt_a_root_alias_is_never_followed() {
-        let link = Path::new("/usr/share/zoneinfo");
-        if !std::fs::symlink_metadata(link).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return;
-        }
-        let opened = QueueDir::open(&link.join("America"), false);
-        let Err(problem) = opened else {
-            panic!("a queue folder was opened through a link");
-        };
-        assert!(
-            problem.to_string().contains("zoneinfo") && problem.to_string().contains("link"),
-            "refused at the link itself: {problem}"
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_the_root_system_aliases_are_resolved_and_nothing_after_them() {
-        assert_eq!(
-            without_system_alias(Path::new("/var/folders/x/T")),
-            Path::new("/private/var/folders/x/T")
-        );
-        assert_eq!(
-            without_system_alias(Path::new("/tmp/a")),
-            Path::new("/private/tmp/a")
-        );
-        assert_eq!(
-            without_system_alias(Path::new("/usr/share/zoneinfo")),
-            Path::new("/usr/share/zoneinfo"),
-            "only a root alias, never a link deeper down"
-        );
-        assert_eq!(
-            without_system_alias(Path::new("/Users/me/var/x")),
-            Path::new("/Users/me/var/x")
         );
     }
 }

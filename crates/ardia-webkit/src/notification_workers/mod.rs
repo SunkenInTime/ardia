@@ -1,10 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "stub.rs")]
-mod platform;
-
-pub use platform::*;
+pub use crate::platform::notification_workers::*;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkerNote {

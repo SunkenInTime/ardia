@@ -1,15 +1,30 @@
-no-raw-alpha-const crates/ardia-ui/src/sidebar/row_look.rs 3 S3a moves these onto the opacity scale and wash roles added by S0
-no-raw-duration crates/ardia-ui/src/content/drag_card.rs 1 CARD_MORPH is the Dia-measured 60 ms pill-to-card morph (spec/dia-spec.md, pinned by the_pill_holds_thirty_ms_then_grows_into_the_card_in_sixty), off the duration scale
-no-raw-duration crates/ardia-ui/src/media/marquee.rs 1 S7 moves these onto the ardia_theme::motion::duration scale added by S0
-no-raw-duration crates/ardia-ui/src/settings/extras.rs 1 S5 moves these onto the ardia_theme::motion::duration scale added by S0
-no-raw-duration crates/ardia-ui/src/settings/mod.rs 1 S5 moves these onto the ardia_theme::motion::duration scale added by S0
-no-raw-duration crates/ardia-ui/src/sidebar/strip_counts.rs 1 S3b moves these onto the ardia_theme::motion::duration scale added by S0
-no-raw-duration crates/ardia-ui/src/sidebar/tab_switcher.rs 1 S1 moves these onto the ardia_theme::motion::duration scale added by S0
-no-raw-duration crates/ardia-ui/src/window/switch_hold.rs 2 SWITCH_HOLD_MAX and SWITCH_ACTIVATE_AFTER are tab-switch timeouts, not motion; ardia-app (webkit/page.rs, reconcile.rs) imports them, so the *_TIMEOUT rename waits for a change that may edit ardia-app
-no-raw-duration crates/ardia-ui/src/window/motion.rs 1 S6 moves these onto the ardia_theme::motion::duration scale added by S0
-no-restyle-shell crates/ardia-ui/src/sidebar/tab_switcher/deck.rs 1 the switcher deck card is a PushButton::on_press carrying its rounded plate; it waits for a switcher card component built from tokens
-no-restyle-shell crates/ardia-ui/src/sidebar/tab_switcher.rs 1 the switcher list row is a PushButton::on_press with its own corner, inset and focus fill; it moves onto ListRow
-no-restyle-shell crates/ardia-ui/src/pages/components/glass.rs 2 the glass gallery builds control-glass samples on PushButton::surface to show the merge; they move onto a glass control variant
-no-local-control crates/ardia-ui/src/onboarding/parts.rs 2 option_radio and role_tile build radio and tile choices from option_panel; they move onto ChoiceCard::ink(ChoiceInk) (file under active edit elsewhere)
-no-local-control crates/ardia-ui/src/sidebar/pinned_grid.rs 1 folder_face is a drag-surface face helper the pinned grid paints itself; the rule stays clean only with this hold (file under active edit elsewhere)
-no-local-control crates/ardia-ui/src/pages/components/sidebar.rs 1 the gallery shows pinned_grid::tile_face, a drag-surface face helper; the rule stays clean only with this hold
+clone-to-compare crates/ardia-state/src/actions/tab_ops.rs 1 only_progress_changed clones a Tab per progress tick; compare fields in place under #12505
+clone-to-compare crates/ardia-ui/src/window/active_switch.rs 2 active_tab_only and same_apart_from_active clone state to skip a field; compare fields in place under #12505
+hand-rolled-file-url crates/ardia-omnibox/src/url.rs 1 the omnibox's typed /path input keeps a typed # or ? as the URL's fragment or query, so only its spaces are encoded
+os-split-outside-adapter crates/ardia-theme/src/theme_look.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/preview.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/lib.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/little_search.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/mock.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/mock/menus.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/pages/components/forms.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/primitives/controls/forms.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/primitives/controls/navigation.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/primitives/web_image.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/settings/panes.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/sidebar/update_button.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/window/browser_window/store_draw.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-ui/src/window/page_overlays.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+unix-only-test-module crates/ardia-app/src/download_mover.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/plugins/folders.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/plugins/legacy_install.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/plugins/mod.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/plugins/official.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/plugins/v3/mod.rs 4 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/private_folder.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/relaunch/mod.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/shared_folders.rs 2 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/shared_folders/bindings.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/sync_engine/actions.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-app/src/webui_import.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
+unix-only-test-module crates/ardia-fs/src/opened_file.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476

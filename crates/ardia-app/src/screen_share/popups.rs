@@ -29,15 +29,20 @@ impl AppCoordinator {
                 return;
             }
             share.popup_shares.remove(&popup);
-            share.popup_capturing.remove(&popup);
+            let was_capturing = share.popup_capturing.remove(&popup);
             share.native_picks.remove(&popup);
             let before = share.requests.len();
             share.requests.retain(|_, held| held.popup != Some(popup));
-            share.requests.len() != before && share.clear_previews_if_idle()
+            let idle = share.requests.len() != before && share.clear_previews_if_idle();
+            if was_capturing {
+                self.note_capture_activity(&bridge, false);
+            }
+            idle
         };
         if idle {
             crate::screen_capture::clear_thumbs();
         }
+        self.publish_tab_uses();
         self.signal.emit(HostTopics::PAGE);
     }
 
@@ -176,7 +181,7 @@ impl AppCoordinator {
             if !share.popups.contains_key(&popup) {
                 return;
             }
-            if screen {
+            let ended = if screen {
                 share.popup_capturing.insert(popup);
                 None
             } else {
@@ -185,7 +190,9 @@ impl AppCoordinator {
                     .remove(&popup)
                     .then(|| share.popup_shares.get(&popup).map(|held| ids_of(held)))
                     .flatten()
-            }
+            };
+            self.note_capture_activity(&bridge, screen);
+            ended
         };
         if screen {
             self.stop_unshown_popup_captures();
@@ -195,6 +202,7 @@ impl AppCoordinator {
                 me.end_idle_popup_share(popup, &ids)
             });
         }
+        self.publish_tab_uses();
         self.signal.emit(HostTopics::PAGE);
     }
 

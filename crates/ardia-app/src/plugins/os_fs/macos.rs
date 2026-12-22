@@ -1,5 +1,9 @@
-pub use super::unix::is_reparse;
-pub(super) use super::unix::pointer;
+pub(crate) mod process {
+    pub use super::{live_since as process_live_since, start_token as process_start_token};
+}
+
+pub use crate::plugins::os_fs::unix::is_reparse;
+pub(crate) use crate::plugins::os_fs::unix::pointer;
 
 fn running(pid: u32) -> Option<libc::proc_bsdinfo> {
     let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
@@ -12,7 +16,7 @@ fn running(pid: u32) -> Option<libc::proc_bsdinfo> {
 
 pub fn live_since(pid: u32, written_secs: u64) -> bool {
     running(pid).is_some_and(|info| {
-        info.pbi_start_tvsec <= written_secs.saturating_add(super::START_SLACK_SECS)
+        info.pbi_start_tvsec <= written_secs.saturating_add(crate::plugins::os_fs::START_SLACK_SECS)
     })
 }
 
@@ -20,9 +24,21 @@ pub fn start_token(pid: u32) -> Option<String> {
     running(pid).map(|info| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
 }
 
-pub(super) fn exchange(dir: std::os::fd::RawFd, staged: &std::ffi::CStr, name: &str) -> bool {
+pub(crate) fn discard_staged(dir: std::os::fd::BorrowedFd<'_>, staged: &str) {
+    let _ = ardia_fs::atomic::unlink_at(dir, staged);
+}
+
+pub(crate) fn publish_staged(
+    dir: std::os::fd::RawFd,
+    staged: &std::ffi::CStr,
+    name: &str,
+) -> crate::plugins::os_fs::Published {
     let Ok(name) = std::ffi::CString::new(name) else {
-        return false;
+        return crate::plugins::os_fs::Published::Failed;
     };
-    unsafe { libc::renameatx_np(dir, staged.as_ptr(), dir, name.as_ptr(), libc::RENAME_SWAP) == 0 }
+    if unsafe { libc::renameat(dir, staged.as_ptr(), dir, name.as_ptr()) } == 0 {
+        crate::plugins::os_fs::Published::Replaced
+    } else {
+        crate::plugins::os_fs::Published::Failed
+    }
 }

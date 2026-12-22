@@ -16,3 +16,9 @@ pub fn open_full_disk_access_settings() {
         log::warn!(target: "ardia_import_readers", "Full Disk Access settings didn't open: {problem}");
     }
 }
+
+#[link(name = "sqlite3")]
+unsafe extern "C" {}
+
+#[cfg(test)]
+mod tests;

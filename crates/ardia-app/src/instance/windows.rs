@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use crate::cli::LaunchConfig;
 
-use super::{LOCK_FILE, LinkAttempt, LinkDelivery, forward_lines_before};
+use super::{LOCK_FILE, LinkAttempt, LinkDelivery, QueuedRecord, forward_lines_before};
 
 pub fn enqueue(_: &Path, _: &[String]) -> io::Result<PathBuf> {
     Err(io::Error::other("launch links aren't queued here"))
@@ -19,8 +19,13 @@ pub(super) fn take_queued_each(
     _: &Path,
     _: Option<&str>,
     _: impl Fn() -> bool,
-    _: impl FnMut(Vec<String>),
+    _: impl Fn(&Path) -> bool,
+    _: impl FnMut(QueuedRecord),
 ) {
+}
+
+pub(crate) fn finish_queued(_: &Path) -> bool {
+    true
 }
 
 pub fn take_queued(_: &Path) -> Vec<String> {
@@ -143,6 +148,7 @@ pub(super) fn forward_recording(
     urls: &[String],
     deliveries: &mut [LinkDelivery],
     wait: Duration,
+    _: ardia_engine::LinkActivation,
 ) -> io::Result<()> {
     use crate::ipc::socket::identity;
 
@@ -175,11 +181,18 @@ pub(crate) fn forward_pipe_links(
     loop {
         let mut reader = io::BufReader::new(pipe.clone());
         let mut writer = pipe.clone();
-        let attempt = forward_lines_before(&mut reader, &mut writer, urls, deliveries, || {
-            let now = Instant::now();
-            pipe.set_deadline((now + LINK_WAIT).min(deadline));
-            now < deadline
-        });
+        let attempt = forward_lines_before(
+            &mut reader,
+            &mut writer,
+            urls,
+            deliveries,
+            Default::default(),
+            || {
+                let now = Instant::now();
+                pipe.set_deadline((now + LINK_WAIT).min(deadline));
+                now < deadline
+            },
+        );
         match attempt {
             LinkAttempt::Done => return Ok(()),
             LinkAttempt::Unsent if deliveries.contains(&LinkDelivery::Opened) => {

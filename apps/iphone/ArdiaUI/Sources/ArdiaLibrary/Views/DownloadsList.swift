@@ -1,13 +1,17 @@
 #if os(iOS)
 import ArdiaDesign
 import ArdiaShell
+import Foundation
 import QuickLook
 import SwiftUI
+import UIKit
 
 struct DownloadsList: View {
   let version: Int
 
+  @Environment(AppModel.self) private var app
   @Environment(LibraryStore.self) private var store
+  @Environment(\.scenePhase) private var scenePhase
   @State private var items: [DownloadItem]?
   @State private var previewing: URL?
 
@@ -21,7 +25,16 @@ struct DownloadsList: View {
             ForEach(DownloadSection.group(items)) { section in
               Section {
                 ForEach(section.items) { item in
-                  DownloadRow(item: item, onOpen: { previewing = item.fileURL }, onCancel: { cancel(item) }, onRetry: { retry(item) }, onDelete: { delete([item.id]) })
+                  DownloadRow(
+                    item: item,
+                    onOpen: {
+                      guard !app.hidesPrivateContent(in: scenePhase) else { return }
+                      previewing = item.fileURL
+                    },
+                    onCancel: { cancel(item) },
+                    onRetry: { retry(item) },
+                    onDelete: { delete([item.id]) }
+                  )
                 }
                 .onDelete { offsets in delete(offsets.map { section.items[$0].id }) }
               } header: {
@@ -38,12 +51,58 @@ struct DownloadsList: View {
     }
     .preference(key: LibraryHasFilesKey.self, value: items?.contains { $0.state == .finished } ?? false)
     .quickLookPreview($previewing)
-    .task(id: version) { await load() }
+    .onChange(of: scenePhase) { _, phase in
+      if app.hidesPrivateContent(in: phase) { dismissPrivatePreview() }
+    }
+    .onChange(of: app.isShowingPrivate) { wasPrivate, isPrivate in
+      if wasPrivate && !isPrivate {
+        dismissPrivatePreview()
+        items = nil
+      }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+      if app.isShowingPrivate { dismissPrivatePreview() }
+    }
+    .task(id: DownloadsLoadKey(version: version, isPrivate: app.isShowingPrivate)) { await load() }
+  }
+
+  private func dismissPrivatePreview() {
+    if previewing != nil {
+      var transaction = Transaction()
+      transaction.disablesAnimations = true
+      withTransaction(transaction) { previewing = nil }
+    }
+    Self.dismissPresentedPrivateControllers()
+  }
+
+  private static func dismissPresentedPrivateControllers() {
+    for scene in UIApplication.shared.connectedScenes {
+      guard let windowScene = scene as? UIWindowScene else { continue }
+      for window in windowScene.windows {
+        var top = window.rootViewController
+        while let next = top?.presentedViewController {
+          if isPrivatePresentation(next) {
+            next.dismiss(animated: false)
+            break
+          }
+          top = next
+        }
+      }
+    }
+  }
+
+  private static func isPrivatePresentation(_ controller: UIViewController) -> Bool {
+    if controller is QLPreviewController || controller is UIActivityViewController { return true }
+    if let navigation = controller as? UINavigationController {
+      return navigation.viewControllers.contains { isPrivatePresentation($0) }
+    }
+    return controller.children.contains { isPrivatePresentation($0) }
   }
 
   private func load() async {
+    let showingPrivate = app.isShowingPrivate
     let result = (try? await store.source.downloads()) ?? []
-    guard !Task.isCancelled else { return }
+    guard !Task.isCancelled, app.isShowingPrivate == showingPrivate else { return }
     items = result
   }
 
@@ -70,6 +129,11 @@ struct DownloadsList: View {
   }
 }
 
+private struct DownloadsLoadKey: Equatable {
+  let version: Int
+  let isPrivate: Bool
+}
+
 struct DownloadRow: View {
   let item: DownloadItem
   let onOpen: () -> Void
@@ -85,7 +149,7 @@ struct DownloadRow: View {
     Group {
       if finishedFile != nil {
         Button(action: onOpen) { content }
-          .tint(.primary)
+          .buttonStyle(.ardiaRow)
           .accessibilityHint("Opens a preview.")
       } else {
         content
@@ -107,36 +171,38 @@ struct DownloadRow: View {
       summary
       switch item.state {
       case .running, .waiting:
-        Button("Cancel Download", systemImage: "xmark.circle.fill", action: onCancel)
-          .labelStyle(.iconOnly)
-          .font(.title2)
-          .foregroundStyle(.secondary)
-          .frame(minWidth: HitTarget.minimum, minHeight: HitTarget.minimum)
-          .buttonStyle(.borderless)
+        Button(action: onCancel) {
+          Label("Cancel Download", systemImage: "xmark.circle.fill")
+            .foregroundStyle(SemanticColor.icon.scheme.style)
+            .frame(minWidth: HitTarget.minimum, minHeight: HitTarget.minimum)
+        }
       case .failed:
-        Button("Retry Download", systemImage: "arrow.clockwise.circle.fill", action: onRetry)
-          .labelStyle(.iconOnly)
-          .font(.title2)
-          .frame(minWidth: HitTarget.minimum, minHeight: HitTarget.minimum)
-          .buttonStyle(.borderless)
+        Button(action: onRetry) {
+          Label("Retry Download", systemImage: "arrow.clockwise.circle.fill")
+            .foregroundStyle(SemanticColor.accent.scheme.style)
+            .frame(minWidth: HitTarget.minimum, minHeight: HitTarget.minimum)
+        }
       case .finished:
         EmptyView()
       }
     }
+    .labelStyle(.iconOnly)
+    .buttonStyle(.ardiaGlyphOnGlass)
+    .textRole(.heading)
     .padding(.vertical, Spacing.hairline)
+    .frame(minHeight: HitTarget.minimum)
   }
 
   private var summary: some View {
     HStack(spacing: Spacing.small) {
       Image(systemName: DownloadText.symbol(item))
-        .font(.title2)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(SemanticColor.icon.scheme.style)
         .frame(width: glyph)
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: Spacing.hairline) {
         Text(item.fileName)
-          .font(.body)
-          .foregroundStyle(.primary)
+          .textRole(.body)
+          .foregroundStyle(SemanticColor.text.scheme.style)
           .lineLimit(2)
           .truncationMode(.middle)
         if let progress = DownloadText.progress(item) {
@@ -144,8 +210,8 @@ struct DownloadRow: View {
             .accessibilityHidden(true)
         }
         Text(DownloadText.detail(item))
-          .font(.footnote)
-          .foregroundStyle(item.state == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+          .textRole(.caption)
+          .foregroundStyle((item.state == .failed ? SemanticColor.destructive : .supporting).scheme.style)
           .monospacedDigit()
       }
       .frame(maxWidth: .infinity, alignment: .leading)

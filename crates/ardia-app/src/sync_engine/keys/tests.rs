@@ -1,6 +1,6 @@
-use super::adopting::{AdoptingKeyStore, SecureKeyStore};
 use super::*;
 use crate::os_secrets::sealed_folder::{MixingSealer, Sealer};
+use crate::platform::sync_key_adoption::{AdoptingKeyStore, SecureKeyStore};
 use parking_lot::Mutex;
 use zeroize::Zeroizing;
 
@@ -28,17 +28,6 @@ fn test_instances_keep_the_key_in_a_private_file() {
     assert!(!store.save(&[1], "../escape"));
     store.delete("DEVICE1");
     assert!(store.load("DEVICE1").is_none());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "@mantrakp04 until 2027-02-28: opt-in, it touches the login keychain under a test service name, #4901"]
-fn the_keychain_store_round_trips_under_a_test_service() {
-    let store = KeychainKeyStore::new("Ardia Sync Key Test w9");
-    assert!(store.save(&[3u8; 32], "TESTACCOUNT"));
-    assert_eq!(store.load("TESTACCOUNT").unwrap().as_slice(), &[3u8; 32]);
-    store.delete("TESTACCOUNT");
-    assert!(store.load("TESTACCOUNT").is_none());
 }
 
 #[test]
@@ -350,23 +339,6 @@ fn earlier_windows_key_opens_with_the_real_dpapi() {
     );
     store.delete("DEVICE6");
     assert!(!dir.path().join("Sync/sync-key-DEVICE6.dpapi").exists());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn the_linux_key_store_keeps_the_web_ui_item_in_the_secret_service() {
-    use crate::os_secrets::secret_service::{SYNC_KEY, lookup};
-    let account = format!("TEST{}", uuid::Uuid::new_v4().simple());
-    let store = SecretServiceKeyStore;
-    assert!(store.load(&account).is_none());
-    assert!(store.save(&[0xa5u8; 32], &account));
-    assert_eq!(store.load(&account).unwrap().as_slice(), &[0xa5u8; 32]);
-    assert_eq!(
-        lookup(&SYNC_KEY, &account).unwrap().unwrap().as_slice(),
-        "a5".repeat(32).as_bytes()
-    );
-    store.delete(&account);
-    assert!(store.load(&account).is_none());
 }
 
 #[test]

@@ -1126,6 +1126,7 @@ impl AppCoordinator {
                 consent.as_ref(),
             );
         }
+        let held = token.as_ref().is_some_and(|t| self.translate_holds(tab, t));
         match outcome {
             Ok(true) => {
                 let mine = token.unwrap_or_default();
@@ -1147,20 +1148,18 @@ impl AppCoordinator {
                 self.spawn(async move { me.follow(&tab, &mine).await });
             }
             Ok(false) => {
-                if let Some(mine) = &token
-                    && self.translate_holds(tab, mine)
-                {
-                    self.set_translate_state(tab, TranslateState::default());
-                    self.detect_page_language(tab.clone());
-                }
-                if self.translate_state(tab).is_idle() {
+                if held || self.translate_state(tab).is_idle() {
                     self.hide_progress_toast(tab);
+                }
+                if held {
+                    self.revert_page(tab, true).await;
+                    if self.translate_state(tab).is_idle() {
+                        self.detect_page_language(tab.clone());
+                    }
                 }
             }
             Err(error) => {
-                let replaced = token
-                    .as_deref()
-                    .is_some_and(|mine| !self.translate_holds(tab, mine));
+                let replaced = token.is_some() && !held;
                 if !replaced || self.translate_state(tab).is_idle() {
                     self.hide_progress_toast(tab);
                 }
@@ -1313,11 +1312,9 @@ impl AppCoordinator {
         } else {
             self.translate_to_idle(tab);
         }
-        let _ = self.page_call(tab, PageOp::Revert, &[]).await;
-        if !quiet
-            && !before.is_idle()
-            && let Some(source) = before.source()
-        {
+        let token = before.token();
+        let _ = self.page_call(tab, PageOp::Revert, &[json!(token)]).await;
+        if !quiet && let Some(source) = token.and(before.source()) {
             let name = self.language_name(source);
             self.translate_toast(tab, &format!("Translated back to {name}"), None, false);
         }

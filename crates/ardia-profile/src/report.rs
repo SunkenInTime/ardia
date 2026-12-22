@@ -397,15 +397,6 @@ pub fn omnibox_event(previous: &Totals, now: &Totals) -> Option<Map<String, Valu
     Some(fields)
 }
 
-const FREEZE_DURATIONS: [(u64, &str); 6] = [
-    (1_000, "400ms_1s"),
-    (2_000, "1_2s"),
-    (5_000, "2_5s"),
-    (10_000, "5_10s"),
-    (30_000, "10_30s"),
-    (u64::MAX, "over_30s"),
-];
-
 const UPTIMES: [(u64, &str); 5] = [
     (5, "under_5m"),
     (60, "5_60m"),
@@ -425,14 +416,11 @@ fn bucket(table: &[(u64, &'static str)], value: u64) -> &'static str {
 pub fn freeze_event(hang: &Hang, uptime: Duration) -> Map<String, Value> {
     let freeze_ms = hang.us / 1_000;
     let mut fields = Map::new();
-    fields.insert("freeze_thread".into(), "main".into());
-    fields.insert(
-        "freeze_duration".into(),
-        bucket(&FREEZE_DURATIONS, freeze_ms).into(),
-    );
     fields.insert("freeze_ms".into(), freeze_ms.into());
     fields.insert("freeze_ongoing".into(), hang.ongoing.into());
-    fields.insert("input_wait_ms".into(), (hang.input_wait_us / 1_000).into());
+    if hang.input_wait_us >= 1_000 {
+        fields.insert("input_wait_ms".into(), (hang.input_wait_us / 1_000).into());
+    }
     fields.insert("action_in_flight".into(), hang.action_in_flight.into());
     fields.insert(
         "activity".into(),
@@ -442,8 +430,48 @@ pub fn freeze_event(hang: &Hang, uptime: Duration) -> Map<String, Value> {
         "uptime".into(),
         bucket(&UPTIMES, uptime.as_secs() / 60).into(),
     );
-    crate::freeze::describe(hang.app_active, hang.samples, &hang.stack, &mut fields);
+    fields.insert(
+        "last_activity".into(),
+        crate::names::field_name(hang.last_activity).into(),
+    );
+    fields.insert("unmeasured_ms".into(), hang.unmeasured_ms.into());
+    fields.insert(
+        "last_action".into(),
+        crate::names::field_name(hang.last_action).into(),
+    );
+    fields.insert("last_action_ago_ms".into(), hang.last_action_ago_ms.into());
+    fields.insert("input_ago_ms".into(), hang.input_ago_ms.into());
+    crate::freeze::describe(hang, &mut fields);
     fields
+}
+
+fn no_recent_freeze(longest_us: u64) -> Option<String> {
+    let longest = longest_us / 1_000;
+    if longest_us >= record::HANG_EVENT_FLOOR_US {
+        return Some(format!(
+            "No freeze in the recent record. The longest pause since Ardia started was {longest} ms."
+        ));
+    }
+    (longest_us > 0)
+        .then(|| format!("No freeze since Ardia started. The longest pause was {longest} ms."))
+}
+
+pub fn last_freeze_text() -> Option<String> {
+    let hangs = record::recent_hangs();
+    let Some(freeze) = hangs
+        .iter()
+        .find(|hang| hang.us >= record::HANG_EVENT_FLOOR_US)
+    else {
+        return no_recent_freeze(record::LONGEST_PAUSE_US.load(Relaxed));
+    };
+    let ago = Duration::from_nanos(now_ns().saturating_sub(freeze.at_ns));
+    let fields = freeze_event(freeze, Duration::from_nanos(freeze.at_ns));
+    Some(format!(
+        "The main thread froze for {} ms, {} s ago\n{:#}",
+        freeze.us / 1_000,
+        ago.as_secs(),
+        Value::Object(fields)
+    ))
 }
 
 pub const PERF_EVENT: &str = "perf_gpui";
@@ -475,6 +503,10 @@ impl Telemetry {
         }
     }
 
+    pub(crate) fn uptime(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.started)
+    }
+
     pub fn next_due_in(&self, now: Instant, interval: Duration) -> Option<Duration> {
         let (_, since) = self.baseline.as_ref()?;
         Some(interval.saturating_sub(now.saturating_duration_since(*since)))
@@ -503,7 +535,7 @@ impl Telemetry {
         }
         let mut events = Vec::new();
         events.extend(record::take_fps_events(self.consent_since_ns));
-        let uptime = now.saturating_duration_since(self.started);
+        let uptime = self.uptime(now);
         for hang in hangs
             .iter()
             .filter(|hang| hang.at_ns >= self.consent_since_ns)

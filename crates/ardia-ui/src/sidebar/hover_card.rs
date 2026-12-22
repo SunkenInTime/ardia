@@ -293,6 +293,7 @@ pub(crate) fn interrupt_deferred(window_key: &str) -> bool {
     let (had, hook) = interrupt_state(window_key);
     if let Some(hook) = hook {
         PENDING_LEAVES.with(|hooks| hooks.borrow_mut().insert(window_key.to_owned(), hook));
+        crate::window::root_wake::touch(window_key);
     }
     had
 }
@@ -777,7 +778,6 @@ fn card_container(
         .id(id)
         .debug_selector(move || selector.into())
         .occlude()
-        .child(crate::content::web_slot::page_hole(radius::card()))
         .on_hover(card_hover(key.to_owned(), generation))
         .when(independent, |this| {
             this.hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
@@ -1042,7 +1042,9 @@ fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
         false,
     );
     let panel = match own_surface {
-        Some(body) => panel.child(body),
+        Some(body) => panel
+            .child(crate::content::web_slot::page_hole(radius::card()))
+            .child(body),
         None => {
             let measured = with_state(key, |s| s.card);
             let origin = [x / scale, y / scale];
@@ -1135,6 +1137,7 @@ fn card_shell(
         state.generation,
         true,
     )
+    .child(crate::content::web_slot::page_hole(radius::card()))
     .child(body());
     Some(present_card(window_key, x, y, panel))
 }
@@ -1299,7 +1302,7 @@ fn actions(c: &Chrome, tab: &Tab) -> Vec<AnyElement> {
             ],
         ));
     }
-    let pip = c.host.media_pip_open(&tab.id);
+    let pip = c.media_pip_open(&tab.id);
     let video = pip
         || c.host
             .media_session(&tab.id)

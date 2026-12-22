@@ -216,7 +216,104 @@ pub enum WindowCommand {
     SetAutomation {
         on: bool,
     },
+    ExtensionWindow {
+        tabs: Vec<EngineTabId>,
+        focused: bool,
+        state: ExtensionWindowState,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        done: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active: Option<EngineTabId>,
+        #[serde(default)]
+        pinned: usize,
+    },
+    ExtensionWindowClosing,
+    ExtensionRequestFailed {
+        request: String,
+        error: String,
+    },
     Close,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionWindowState {
+    #[default]
+    Normal,
+    Maximized,
+    Minimized,
+    Fullscreen,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExtensionWindowRequest {
+    MoveTabs {
+        request: String,
+        tabs: Vec<EngineTabId>,
+        window: EngineWindowId,
+        before: Option<EngineTabId>,
+    },
+    CreateWindow {
+        request: String,
+        tabs: Vec<EngineTabId>,
+        urls: Vec<String>,
+        focused: bool,
+        state: ExtensionWindowState,
+        popup: bool,
+        profile: Option<EngineProfileId>,
+        incognito: bool,
+    },
+    UpdateWindow {
+        request: String,
+        window: EngineWindowId,
+        focused: Option<bool>,
+        state: Option<ExtensionWindowState>,
+    },
+    RemoveWindow {
+        request: String,
+        window: EngineWindowId,
+        profile: Option<EngineProfileId>,
+    },
+    Unresolvable {
+        request: String,
+        error: String,
+    },
+}
+
+impl ExtensionWindowRequest {
+    pub fn request(&self) -> &str {
+        match self {
+            Self::MoveTabs { request, .. }
+            | Self::CreateWindow { request, .. }
+            | Self::UpdateWindow { request, .. }
+            | Self::RemoveWindow { request, .. }
+            | Self::Unresolvable { request, .. } => request,
+        }
+    }
+
+    pub fn weight(&self) -> usize {
+        let tab = std::mem::size_of::<EngineTabId>();
+        match self {
+            Self::MoveTabs { request, tabs, .. } => request.len() + tabs.len() * tab,
+            Self::CreateWindow {
+                request,
+                tabs,
+                urls,
+                ..
+            } => {
+                request.len()
+                    + tabs.len() * tab
+                    + urls
+                        .iter()
+                        .map(|url| std::mem::size_of::<String>() + url.len())
+                        .sum::<usize>()
+            }
+            Self::UpdateWindow { request, .. } | Self::RemoveWindow { request, .. } => {
+                request.len()
+            }
+            Self::Unresolvable { request, error } => request.len() + error.len(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -298,6 +395,13 @@ pub enum GlobalCommand {
     SetPictureInPictureGlass {
         glass: bool,
     },
+    SetPipCaptionStyle {
+        size: u8,
+        opacity: u8,
+        weight: String,
+        position: String,
+        lines: u8,
+    },
     SetVideoUpscaling {
         enabled: bool,
     },
@@ -377,7 +481,6 @@ pub enum EngineQuery {
     DesktopCaptureAudio,
     PagesPickDisplayMedia,
     NativeDisplayPicker,
-    IsTracing,
     TestExternalLaunches,
     TestChooserEvents,
 }
@@ -413,6 +516,42 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&place).unwrap(),
             json!({"op": "placeTab", "tab": 4, "index": 2, "pinned": true})
+        );
+        let extension_window = WindowCommand::ExtensionWindow {
+            tabs: vec![tab(4), tab(2)],
+            focused: true,
+            state: ExtensionWindowState::Fullscreen,
+            done: Vec::new(),
+            active: None,
+            pinned: 0,
+        };
+        assert_eq!(
+            serde_json::to_value(&extension_window).unwrap(),
+            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": true, "state": "fullscreen", "pinned": 0})
+        );
+        let with_active = WindowCommand::ExtensionWindow {
+            tabs: vec![tab(4), tab(2)],
+            focused: false,
+            state: ExtensionWindowState::Normal,
+            done: Vec::new(),
+            active: Some(tab(2)),
+            pinned: 1,
+        };
+        assert_eq!(
+            serde_json::to_value(&with_active).unwrap(),
+            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": false, "state": "normal", "active": 2, "pinned": 1})
+        );
+        let failed = WindowCommand::ExtensionRequestFailed {
+            request: "r7".into(),
+            error: "no such tab".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&failed).unwrap(),
+            json!({"op": "extensionRequestFailed", "request": "r7", "error": "no such tab"})
+        );
+        assert_eq!(
+            serde_json::to_value(WindowCommand::ExtensionWindowClosing).unwrap(),
+            json!({"op": "extensionWindowClosing"})
         );
         let permission = GlobalCommand::ResolvePermission {
             request_id: "r1".into(),

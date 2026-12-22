@@ -49,12 +49,20 @@ fn toolbarless_split(
     key: &str,
     value: impl Into<serde_json::Value>,
 ) -> (Browser, TabId, TabId) {
+    toolbarless_split_with(cx, SettingsPatch::new().set(key, value.into()))
+}
+
+fn toolbarless_split_with(
+    cx: &mut TestAppContext,
+    patch: SettingsPatch,
+) -> (Browser, TabId, TabId) {
     let browser = Browser::open_with(cx, |host| host.enable_page_slots());
-    setting(&browser, cx, key, value);
-    assert_eq!(
-        browser.state().effective_layout(browser.window.as_str()),
-        EffectiveLayout::ArcSidebar
-    );
+    browser.patch(cx, patch);
+    let layout = browser
+        .view(cx, |view| view.chrome_layout())
+        .expect("laid out");
+    assert!(layout.toolbarless(), "{:?} draws a toolbar", layout.layout);
+    assert_eq!(layout.toolbar_row, 0.0);
     let (first, second) = split_pair(&browser, cx);
     (browser, first, second)
 }
@@ -93,13 +101,9 @@ fn press_label(nodes: &[super::a11y_scenes::Node], label: &str) -> usize {
         .count()
 }
 
-fn the_hovered_pane_alone_shows_its_handle(
-    cx: &mut TestAppContext,
-    key: &str,
-    value: impl Into<serde_json::Value>,
-) {
+fn the_hovered_pane_alone_shows_its_handle(cx: &mut TestAppContext, patch: SettingsPatch) {
     let _clock = SteppedClock::start();
-    let (browser, first, second) = toolbarless_split(cx, key, value);
+    let (browser, first, second) = toolbarless_split_with(cx, patch);
     assert!(!on_screen(&browser, cx, "toolbar-pane-split", &first));
     assert!(!on_screen(&browser, cx, "pane-handle", &first));
     let before = tree(cx, browser.handle.into());
@@ -134,12 +138,22 @@ fn the_hovered_pane_alone_shows_its_handle(
 fn with_the_address_bar_in_the_sidebar_a_hovered_split_pane_shows_its_handle(
     cx: &mut TestAppContext,
 ) {
-    the_hovered_pane_alone_shows_its_handle(cx, "addressBar", "sidebar");
+    the_hovered_pane_alone_shows_its_handle(cx, SettingsPatch::new().set("addressBar", "sidebar"));
 }
 
 #[gpui::test]
 fn with_minimalism_on_a_hovered_split_pane_shows_its_handle(cx: &mut TestAppContext) {
-    the_hovered_pane_alone_shows_its_handle(cx, "minimalismMode", true);
+    the_hovered_pane_alone_shows_its_handle(cx, SettingsPatch::new().set("minimalismMode", true));
+}
+
+#[gpui::test]
+fn with_minimalism_on_in_top_tabs_a_hovered_split_pane_shows_its_handle(cx: &mut TestAppContext) {
+    the_hovered_pane_alone_shows_its_handle(
+        cx,
+        SettingsPatch::new()
+            .set("tabLayout", "top")
+            .set("minimalismMode", true),
+    );
 }
 
 #[gpui::test]
@@ -858,14 +872,15 @@ fn site_controls_stay_reachable_as_a_translated_pane_expands_and_folds(cx: &mut 
     focus_first_page(&b, cx, &tabs);
     for (compact, tab, folded, full, middle, wide) in [
         (false, &tabs[1], 961., 964., 985., 1036.),
-        (true, &tabs[0], 943., 946., 970., 1000.),
+        (true, &tabs[0], 835., 838., 862., 892.),
     ] {
         setting(&b, cx, "compactToolbar", compact);
         b.host.set_site_panel(tab.clone(), translation(true));
         let menu = selector("toolbar-pane-split", tab);
         let widths = [folded, full, middle, wide - 3.];
         let sweep = widths.into_iter();
-        for width in sweep.clone().chain([wide]).chain(sweep.rev()) {
+        let expanded = [Some(wide), compact.then_some(943.)].into_iter().flatten();
+        for width in sweep.clone().chain(expanded).chain(sweep.rev()) {
             select_pane(&b, cx, &tabs[0]);
             move_to(&b, cx, point(px(400.), px(300.)), None);
             resize(&b, cx, width, 500.);
@@ -873,12 +888,16 @@ fn site_controls_stay_reachable_as_a_translated_pane_expands_and_folds(cx: &mut 
             move_to(&b, cx, original.center(), None);
             assert!(b.view(cx, |view| view.ui().url_hover));
             assert_eq!(pane_button(&b, cx, tab, "Show Original"), Some(original));
-            assert_eq!(on_screen(&b, cx, "toolbar-pane-close", tab), width >= full);
+            assert_eq!(
+                on_screen(&b, cx, "toolbar-pane-close", tab),
+                width >= full,
+                "compact={compact} width={width}"
+            );
             check_toolbar(&b, cx);
             let site = pane_button(&b, cx, tab, "Site Controls");
-            assert_eq!(site.is_some(), width == folded || width == wide, "{width}");
+            assert_eq!(site.is_some(), width == folded || width >= wide, "{width}");
             b.host.take_calls();
-            if width == wide {
+            if width >= wide {
                 b.click_at(cx, site.unwrap().center());
             } else {
                 b.click(cx, menu);

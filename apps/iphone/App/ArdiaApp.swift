@@ -23,7 +23,6 @@ struct ArdiaApp: App {
   @State private var deck: DeckController
   @State private var library: LibraryStore
   @State private var spaces: DeckSpaceDirectory
-  @State private var startPreferences = StartPreferencesStore()
   @Environment(\.scenePhase) private var scenePhase
   private let launch: LaunchOptions
   private let systemScreen: AnyView?
@@ -36,6 +35,14 @@ struct ArdiaApp: App {
     let launch = BuildFlags.isTestBuild ? LaunchOptions(arguments: arguments) : LaunchOptions()
     let tracing = BuildFlags.isTestBuild && arguments.contains("-ArdiaLaunchTrace")
     let withoutCore = BuildFlags.isTestBuild && arguments.contains("-ArdiaNoCore")
+    #if DEBUG
+    if BuildFlags.isTestBuild {
+      WebSession.shared.tracePageFrames = arguments.contains("-ArdiaTracePageFrames")
+      WebSession.shared.skipDataDetection = arguments.contains("-ArdiaSkipDataDetection")
+    }
+    #endif
+    let icons = PageImageFetcher()
+    FaviconLoader.shared.fetch = { await icons.icon(at: $0) }
     let signer = AppLinkSigner()
     let opened = launch.demo || withoutCore ? nil : CoreBootstrap.runtime(tracing: tracing)
     let core: any CoreServices = opened?.0 ?? (launch.demo ? PreviewCoreServices.demo() : PreviewCoreServices())
@@ -61,16 +68,12 @@ struct ArdiaApp: App {
       demo.setBool(.deckGrid, deck.deck.layout == .grid)
       settings = demo
     }
+    model.makeSettingsSearch = { [weak settings] in
+      settings.map { SettingsSearchIndex(services: $0) }
+    }
     model.canSearchByVoice = { VoiceAvailability.isAvailable }
     model.airTraffic = AirTrafficStore(matcher: LiveAirTrafficMatcher())
-    model.moveTabToSpace = { tabID, spaceID in
-      deck.deck.refresh()
-      guard let space = deck.deck.snapshot.spaces.first(where: { $0.id == spaceID }) else { return false }
-      let moved = deck.source.perform(.moveToSpace(id: tabID, spaceId: spaceID))
-      deck.deck.selectSpace(space)
-      deck.deck.refresh()
-      return moved
-    }
+    deck.installSpaceRouting()
     live?.start()
     model.apply(launch)
     let integration = SystemIntegration.install(model: model, signer: signer, indexesSpotlight: !launch.demo) { ArdiaShortcuts.refresh() }
@@ -82,6 +85,7 @@ struct ArdiaApp: App {
     integration.summarizePage = { id in await WebSession.shared.existingTab(id)?.summaryForIntent() ?? .notLoaded }
     integration.findOnPage = { id, phrase in await WebSession.shared.find(phrase, inTab: id) }
     if let live {
+      live.forgetIndexedTabs = { await integration.forgetTabs() }
       integration.saveBookmark = { url, title in await live.pageMenu.addBookmark(url: url, title: title) }
       integration.clearHistory = { timeFrame in await live.settings.run(.clearData(ClearChoice(), ClearRange(timeFrame))) }
     }
@@ -118,6 +122,7 @@ struct ArdiaApp: App {
     guard let settings = live?.settings else { return MediaPreferences() }
     return MediaPreferences(
       keepsPlaying: settings.bool(.keepsPlaying),
+      autoPictureInPicture: settings.bool(.autoPictureInPicture),
       miniPlayer: settings.bool(.miniPlayer),
       skipSeconds: settings.number(.mediaSkipSeconds)
     )
@@ -146,21 +151,25 @@ struct ArdiaApp: App {
             .environment(\.pageMenuSource, live?.pageMenu)
             .environment(\.designSystemGallery, BuildFlags.isTestBuild ? .designSystemGallery : nil)
             .environment(\.spaceDirectory, spaces)
-            .environment(\.startShelf, LibraryStartShelf(source: library.source))
-            .environment(\.startPreferences, startPreferences)
             .environment(\.tabCleanup, deck.deck)
             .environment(\.tabGrouping, deck.deck)
             .environment(\.duoPageEdge, duoPageEdge)
             .readsScreenLayout(forced: BuildFlags.isTestBuild ? DuoCanvas.mode(defaults: .standard) : nil)
             .modifier(VisibleTabEntity(model: model))
+            .modifier(DeckWarmup(controller: deck, selectedId: model.tabs.selectedId))
         }
       }
-      .preferredColorScheme(launch.scheme.map { $0 == .dark ? .dark : .light })
+      .preferredColorScheme(
+        launch.scheme.map { $0 == .dark ? .dark : .light }
+          ?? model.preferredDark.map { $0 ? .dark : .light }
+      )
       .onChange(of: model.preferredDark, initial: true) { _, dark in
         guard launch.scheme == nil else { return }
         let style: UIUserInterfaceStyle = dark.map { $0 ? .dark : .light } ?? .unspecified
-        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
-          scene.windows.forEach { $0.overrideUserInterfaceStyle = style }
+        UIView.performWithoutAnimation {
+          for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            scene.windows.forEach { $0.overrideUserInterfaceStyle = style }
+          }
         }
       }
       .onAppear {
@@ -194,7 +203,10 @@ extension ShellFeatures {
     search: { AnyView(SearchRoot()) },
     sheet: { route in
       switch route {
-      case .pageMenu, .share: AnyView(PageMenuRoot(route: route))
+      case .pageMenu, .share:
+        AnyView(PageMenuRoot(route: route) { source, site in
+          CurrentSiteSettings(source: source, site: site)
+        })
       case .settings, .passwordsPicker: AnyView(SettingsRoot(route: route))
       case .library, .archive, .spaces: AnyView(LibraryRoot(route: route))
       }

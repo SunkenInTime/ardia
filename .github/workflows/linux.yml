@@ -26,22 +26,27 @@ on:
       - "packages/core/src/bangList.json"
       - "engine/chromium/src/chrome/browser/ardia/**"
       - "engine/ardiacore/src/ardia/core/**"
+      - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
       - "apps/cli/install.sh"
       - "scripts/linux/**"
       - "scripts/verify-packaged-features.mjs"
       - "scripts/verify-packaged-features.test.mjs"
       - "scripts/verify-packaged-features-client.c"
       - "scripts/lib/instance.mjs"
+      - "scripts/lib/cargo-path.sh"
       - "scripts/ci/gpui-linux-*"
-      - "scripts/ci/linux-*"
+      - "scripts/ci/linux-node24.sh"
       - "scripts/release/official-plugins.py"
       - ".github/workflows/linux.yml"
       - "scripts/ci/rustup.sh"
       - "scripts/ci/gpui-plan.py"
+      - "scripts/ci/gpui-tests.py"
       - ".github/actions/rust-env/**"
       - ".github/actions/rust-cache-save/**"
       - ".github/actions/tune-runner/**"
       - ".github/actions/ubo/**"
+      - ".github/actions/ubo-seed/**"
+      - "scripts/ubo/**"
       - "scripts/ci/free-disk.sh"
       - "scripts/ci/tune-runner.sh"
   push:
@@ -85,15 +90,22 @@ on:
 permissions:
   contents: read
 
+env:
+  GIT_CONFIG_COUNT: "2"
+  GIT_CONFIG_KEY_0: http.lowSpeedLimit
+  GIT_CONFIG_VALUE_0: "1000"
+  GIT_CONFIG_KEY_1: http.lowSpeedTime
+  GIT_CONFIG_VALUE_1: "30"
+
 concurrency:
-  group: linux-gpui-${{ inputs.cpu || 'x64' }}-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  group: linux-gpui-${{ inputs.cpu || 'x64' }}-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || github.run_id }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -101,6 +113,7 @@ jobs:
       run: ${{ steps.vouch.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
@@ -115,10 +128,11 @@ jobs:
             await vouch.gate({ github, context, core });
 
   identity:
+    name: identity${{ github.event.pull_request.draft && ' (draft)' || '' }}
     needs: gate
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -128,8 +142,10 @@ jobs:
       full: ${{ steps.depth.outputs.full }}
       package_build: ${{ steps.depth.outputs.package_build }}
       arm64_build: ${{ steps.depth.outputs.arm64_build }}
+      engine_history: ${{ steps.engine-history.outputs.keys }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -217,11 +233,31 @@ jobs:
               : build ? "Fast run: build libardia_app.so with ci-package profile, package tarball/.AppImage and smoke test."
               : "No Linux packaging, platform, engine or dependency file changed, so Linux GPUI skips the build, packaging and smoke test.");
 
+      - id: engine-history
+        if: steps.depth.outputs.full == 'true' && inputs.version == '' && inputs.cpu != 'arm64'
+        run: |
+          paths=(
+            /engine/ /apps/browser/assets/offline-game/ /apps/browser/assets/offline-game-pipeline/
+            /packages/core-rs/ /packages/ardiacore/ios/page_script.js
+            /packages/ardiacore/prebuilt-engines-linux.tsv /scripts/linux/fetch-engine.sh
+          )
+          for attempt in 1 2 3; do
+            if timeout -k 5 60 git sparse-checkout add "${paths[@]}"; then
+              if keys=$(timeout -k 5 20 scripts/linux/fetch-engine.sh --print-history); then
+                echo "keys=$keys" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              break
+            fi
+            echo "Linux sparse checkout attempt $attempt failed"
+          done
+          echo "::warning::Engine history unavailable, using per-job lookup"
+
   gpui-x64:
     name: Linux GPUI (x64)
     needs: [gate, identity]
     if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
-    runs-on: ${{ needs.identity.outputs.package_build == 'true' && needs.identity.outputs.full == 'true' && 'blacksmith-16vcpu-ubuntu-2404' || needs.identity.outputs.package_build == 'true' && inputs.version != '' && 'blacksmith-16vcpu-ubuntu-2404' || needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.identity.outputs.package_build == 'true' && inputs.version != '' && 'blacksmith-16vcpu-ubuntu-2404' || needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -242,20 +278,82 @@ jobs:
           echo "::notice::Linux GPUI skips the build, packaging and smoke test: this change touches no Linux packaging, platform, engine or dependency file."
       - name: Parallel checkout
         if: env.PACKAGE_BUILD == 'true'
-        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+        run: &parallel_checkout |
+          sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+          sudo git config --system http.lowSpeedLimit 1000 2>/dev/null || git config --global http.lowSpeedLimit 1000
+          sudo git config --system http.lowSpeedTime 30 2>/dev/null || git config --global http.lowSpeedTime 30
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         if: env.PACKAGE_BUILD == 'true'
         with:
           persist-credentials: false
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /Cargo.toml
+            /Cargo.lock
+            /rust-toolchain.toml
+            /packages/core-rs/rust-toolchain.toml
+            /.github/actions/tune-runner/
+            /scripts/ci/free-disk.sh
+            /scripts/ci/gpui-cache-times.py
+            /scripts/ci/gpui-linux-sticky.sh
+            /scripts/ci/gpui-tests.py
+            /scripts/ci/rustup.sh
+            /scripts/ci/tune-runner.sh
+            /scripts/linux/apt-install.sh
+      - name: Check out Linux sources during sticky disk and Rust setup
+        if: env.PACKAGE_BUILD == 'true'
+        env:
+          GPUI_SOURCES: |
+            .github/actions/tune-runner
+            apps/browser
+            crates
+            engine/ardiacore
+            engine/ardiacore-desktop/src/ardia/desktop/renderer
+            engine/chromium/src/chrome/browser/ardia
+            packages/core
+            packages/core-rs
+            scripts/ci
+            scripts/lib
+            scripts/linux
+            third_party
+        run: |
+          rm -f "$RUNNER_TEMP/sources.status" "$RUNNER_TEMP/sticky-ready"
+          cat > "$RUNNER_TEMP/sources.sh" <<'BASH'
+          export GIT_TERMINAL_PROMPT=0
+          if [[ $(git config --get remote.origin.promisor) == true ]]; then
+            until [[ -f "$RUNNER_TEMP/sticky-ready" || $SECONDS -ge 12 ]]; do sleep 0.05; done
+            pack="$STICKY_ROOT/sources.pack"
+            if [[ -f "$RUNNER_TEMP/sticky-ready" && -s "$pack" ]]; then
+              timeout 10 git index-pack --stdin <"$pack" || echo "Source pack unavailable, fetching from origin"
+            fi
+          fi
+          for attempt in 1 2 3; do
+            rc=0
+            timeout -k 5 55 git sparse-checkout set --cone --stdin <<< "$GPUI_SOURCES" || rc=$?
+            [[ $rc == 0 ]] && break
+            echo "Linux sparse checkout attempt $attempt failed ($rc)"
+            rm -f .git/index.lock .git/info/sparse-checkout.lock
+          done
+          echo "$rc" > "$RUNNER_TEMP/sources.part" && mv "$RUNNER_TEMP/sources.part" "$RUNNER_TEMP/sources.status"
+          BASH
+          nohup bash "$RUNNER_TEMP/sources.sh" > "$RUNNER_TEMP/sources.log" 2>&1 </dev/null &
       - uses: ./.github/actions/tune-runner
         if: env.PACKAGE_BUILD == 'true'
         with:
           eatmydata: ${{ env.RELEASE_MODE != 'true' && 'true' || 'false' }}
-      - name: Free disk
+      - name: Free disk and ensure zstd is available
         if: env.PACKAGE_BUILD == 'true'
-        run: scripts/ci/free-disk.sh
+        run: &prepare_binary_tools |
+          scripts/ci/free-disk.sh
+          if ! command -v zstd >/dev/null; then
+            sudo apt-get update -qq --allow-releaseinfo-change
+            sudo apt-get install -y --no-install-recommends zstd
+          fi
       - name: Mount build sticky disk (read-only)
+        id: sticky_reader
         if: env.PACKAGE_BUILD == 'true' && (github.event_name == 'pull_request' || github.ref != 'refs/heads/main')
         uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
         with:
@@ -263,17 +361,28 @@ jobs:
           path: /home/runner/.ardia-linux-sticky
           commit: "false"
       - name: Mount build sticky disk (main)
+        id: sticky_writer
         if: env.PACKAGE_BUILD == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
         with:
           key: gpui-linux-build-v1-${{ env.CPU }}
           path: /home/runner/.ardia-linux-sticky
           commit: "true"
-      - name: Prepare sticky disk, dev packages and Rust toolchains
+      - name: Prepare sticky disk writes
         if: env.PACKAGE_BUILD == 'true'
         run: |
+          scripts/ci/gpui-linux-sticky.sh prepare "$STICKY_ROOT" "${{ steps.sticky_reader.outcome }}"
+          touch "$RUNNER_TEMP/sticky-ready"
+      - name: Prepare sticky disk, dev packages and Rust toolchains
+        if: env.PACKAGE_BUILD == 'true'
+        env:
+          ARDIA_APT_OFFLINE: "1"
+          ARDIA_APT_EATMYDATA: "1"
+          ARDIA_APT_REPLACE_OSS: "1"
+          ARDIA_APT_CACHE: ${{ env.STICKY_ROOT }}/build-apt
+        run: |
           set -euo pipefail
-          mkdir -p "$STICKY_ROOT"/{target,core-rs-target,cargo-registry,cargo-git,rustup,ardia-zigbuild,gpui-apt}
+          mkdir -p "$STICKY_ROOT"/{target,target-zigbuild,core-rs-target,cargo-registry,cargo-git,rustup,ardia-zigbuild,build-apt}
           mkdir -p "$HOME/.cargo" "$HOME/.cache"
           rm -rf "$HOME/.cargo/registry" "$HOME/.cargo/git" "$HOME/.cache/ardia-zigbuild"
           ln -sfn "$STICKY_ROOT/cargo-registry" "$HOME/.cargo/registry"
@@ -288,7 +397,8 @@ jobs:
           ln -sfn "$STICKY_ROOT/rustup" "$HOME/.rustup"
           logs="$RUNNER_TEMP/setup-logs"
           mkdir -p "$logs"
-          scripts/ci/gpui-linux-dev-packages.sh "$STICKY_ROOT/gpui-apt" >"$logs/apt.log" 2>&1 &
+          scripts/linux/apt-install.sh libxcb1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libfontconfig-dev libfreetype-dev libasound2t64 libasound2-dev libssl-dev pkg-config lld mold >"$logs/apt.log" 2>&1 &
           apt_pid=$!
           (
             scripts/ci/rustup.sh toolchain install --profile minimal
@@ -308,22 +418,42 @@ jobs:
           done
           [ "$failed" = 0 ] || exit 1
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" "$STICKY_ROOT/target/gpui-source-times.json"
+      - name: Finish Linux checkout and restore source timestamps
+        if: env.PACKAGE_BUILD == 'true'
+        run: |
+          set -euo pipefail
+          status="$RUNNER_TEMP/sources.status"
+          until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
+          cat "$RUNNER_TEMP/sources.log"
+          [[ -f "$status" ]] || { echo "::error::Linux source checkout timed out"; exit 1; }
+          [[ $(<"$status") == 0 ]] || { echo "::error::Linux source checkout failed"; exit 1; }
+          app_target="$STICKY_ROOT/target"
+          if [[ "${FULL:-false}" == true || "${RELEASE_MODE:-false}" == true ]]; then app_target="$STICKY_ROOT/target-zigbuild"; fi
+          times_file="$app_target/gpui-source-times.json"
+          if [[ "${RELEASE_MODE:-false}" == true ]]; then times_file="$app_target/gpui-source-times-release.json"; fi
+          python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" "$times_file"
       - name: Build binaries
         id: build
         if: env.PACKAGE_BUILD == 'true'
         env:
+          STICKY_WRITER: ${{ steps.sticky_writer.outcome }}
           ARDIA_RELEASE_VERSION: ${{ env.VERSION }}
           FAST_CI: ${{ (env.FULL != 'true' && env.RELEASE_MODE != 'true') && '1' || '0' }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/linux-build"
           mkdir -p "$work"
+          if [[ $STICKY_WRITER == success ]]; then
+            export ARDIA_CARGO_MESSAGES="$work/app.jsonl"
+            export ARDIA_VERIFY_MESSAGES="$work/verify.jsonl"
+          fi
           (
+            app_target="$STICKY_ROOT/target"
+            if [ "$FAST_CI" != 1 ]; then app_target="$STICKY_ROOT/target-zigbuild"; fi
             if [ "$RELEASE_MODE" != true ]; then
-              app_lib=$(CARGO_INCREMENTAL=1 scripts/linux/build-gpui.sh app-lib --cpu "$CPU" --profile ci-package --target-dir "$STICKY_ROOT/target")
+              app_lib=$(CARGO_INCREMENTAL=${APP_INCREMENTAL:-1} scripts/linux/build-gpui.sh app-lib --cpu "$CPU" --profile ci-package --target-dir "$app_target")
             else
-              app_lib=$(scripts/linux/build-gpui.sh app-lib --cpu "$CPU" --target-dir "$STICKY_ROOT/target")
+              app_lib=$(scripts/linux/build-gpui.sh app-lib --cpu "$CPU" --target-dir "$app_target")
             fi
             printf '%s\n' "$app_lib" >"$work/app-lib.path"
           ) >"$work/app.log" 2>&1 &
@@ -349,26 +479,60 @@ jobs:
           app_lib=$(cat "$work/app-lib.path")
           update_verify=$(cat "$work/update-verify.path")
           bins="$RUNNER_TEMP/linux-bins"
-          mkdir -p "$bins"
+          mkdir -p "$bins" "$RUNNER_TEMP/linux-bins-archive"
           cp "$app_lib" "$bins/libardia_app_host.so"
+          cp "$app_lib.debug" "$bins/libardia_app_host.so.debug"
           cp "$update_verify" "$bins/ardia-update-verify"
-          chmod +x "$bins/ardia-update-verify"
+          if [[ "$STICKY_WRITER" == success ]]; then
+            rm -f "$work/sticky.status"
+            nohup bash -s >"$work/sticky.log" 2>&1 <<'EOF' &
+          status="$RUNNER_TEMP/linux-build/sticky.status"
+          set -o pipefail
+          rc=0
+          pack="$STICKY_ROOT/sources.pack"
+          if git ls-files -ts | awk '$1 == "H" && $2 != "160000" {print $3}' | git pack-objects --window=0 --stdout >"$pack.part"; then
+            mv "$pack.part" "$pack" || rc=$?
+          else
+            rm -f "$pack.part"
+            echo "::warning::Could not cache Linux source blobs"
+          fi
+          app_target="$STICKY_ROOT/target"
+          if [[ "${FAST_CI:-1}" != 1 ]]; then app_target="$STICKY_ROOT/target-zigbuild"; fi
+          times_file="$app_target/gpui-source-times.json"
+          if [[ "${RELEASE_MODE:-false}" == true ]]; then times_file="$app_target/gpui-source-times-release.json"; fi
+          python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$times_file" || rc=$?
+          if [[ $rc == 0 ]]; then
+            python3 -I scripts/ci/gpui-tests.py prune-sticky "$STICKY_ROOT" --package-messages "$ARDIA_CARGO_MESSAGES" "$ARDIA_VERIFY_MESSAGES" || rc=$?
+          fi
+          echo "$rc" > "$status.part" && mv "$status.part" "$status"
+          EOF
+            echo "maintenance=started" >> "$GITHUB_OUTPUT"
+          fi
+          tar -C "$bins" -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/linux-bins-archive/linux-bins.tar.zst" libardia_app_host.so libardia_app_host.so.debug ardia-update-verify
+      - name: Start discarding local sticky disk writes during upload
+        if: steps.sticky_reader.outcome == 'success'
+        run: scripts/ci/gpui-linux-sticky.sh start-discard "$STICKY_ROOT"
       - name: Upload binaries for free packaging and verification
         if: ${{ success() && env.PACKAGE_BUILD == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux-ci-bins-${{ env.CPU }}
           overwrite: true
-          path: ${{ runner.temp }}/linux-bins
+          path: ${{ runner.temp }}/linux-bins-archive/linux-bins.tar.zst
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-      - name: Record sticky disk state on main
-        if: ${{ success() && env.PACKAGE_BUILD == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      - name: Wait for sticky disk maintenance
+        if: always() && steps.sticky_writer.outcome == 'success' && steps.build.outputs.maintenance == 'started'
         run: |
-          find "$STICKY_ROOT/target" -maxdepth 4 -path '*/incremental/*' -mtime +7 -exec rm -rf {} + 2>/dev/null || true
-          find "$STICKY_ROOT/target" -maxdepth 4 -type d \( -name doc -o -name '*.dSYM' \) -prune -exec rm -rf {} + 2>/dev/null || true
-          python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$STICKY_ROOT/target/gpui-source-times.json"
+          work="$RUNNER_TEMP/linux-build"
+          until [[ -f "$work/sticky.status" || $SECONDS -ge 300 ]]; do sleep 0.1; done
+          cat "$work/sticky.log"
+          [[ -f "$work/sticky.status" ]] || { echo "::error::Sticky disk maintenance timed out"; exit 1; }
+          exit "$(<"$work/sticky.status")"
+      - name: Discard local sticky disk writes
+        if: always() && steps.sticky_reader.outcome == 'success'
+        run: scripts/ci/gpui-linux-sticky.sh discard "$STICKY_ROOT"
 
   gpui-arm64:
     name: Linux GPUI (arm64)
@@ -391,7 +555,11 @@ jobs:
     steps: *gpui_build_steps
 
   release-packages-x64:
-    name: Linux GPUI release packages (x64)
+    name: Linux GPUI release packages (x64 ${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [tar, deb, appimage]
     needs: [identity, gpui-x64]
     if: ${{ !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.gpui-x64.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -406,22 +574,82 @@ jobs:
       XZ_OPT: -T0
       ZSTD_NBTHREADS: "0"
     steps: &release_packages_steps
+      - &parallel_checkout_step
+        name: Parallel checkout
+        run: *parallel_checkout
       - &release_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
+      - &prepare_binary_runner
+        name: Free disk and ensure zstd is available
+        run: *prepare_binary_tools
+      - id: apt-meta
+        run: |
+          epoch=$(( $(date +%s) / (6 * 86400) ))
+          echo "key=apt-v2-ubuntu-24.04-${{ env.MACHINE }}-linux-release-${{ matrix.lane == 'appimage' && 'deb' || matrix.lane }}-$epoch" >> "$GITHUB_OUTPUT"
+          echo "verify_key=apt-v3-ubuntu-24.04-${{ env.MACHINE }}-linux-verify-debs-$epoch" >> "$GITHUB_OUTPUT"
+          echo "prev_prefix=apt-v2-ubuntu-24.04-${{ env.MACHINE }}-linux-release-${{ matrix.lane == 'appimage' && 'deb' || matrix.lane }}-" >> "$GITHUB_OUTPUT"
+          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+      - id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: ${{ steps.apt-meta.outputs.key }}
+          restore-keys: |
+            ${{ steps.apt-meta.outputs.verify_key }}
+            ${{ steps.apt-meta.outputs.prev_prefix }}
       - &release_tune
         uses: ./.github/actions/tune-runner
-      - &release_free_disk
-        name: Free disk
-        run: scripts/ci/free-disk.sh
-      - &release_download_bins
+        with:
+          eatmydata: "true"
+      - name: Runtime and packaging tools (release)
+        env:
+          LANE: ${{ matrix.lane }}
+          ARDIA_APT_OFFLINE: "1"
+          ARDIA_APT_CACHE_READ_ONLY: ${{ steps.apt-cache.outputs.cache-hit == 'true' || github.event_name == 'pull_request' }}
+          ARDIA_APT_REFRESH_CACHE: ${{ steps.apt-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
+        run: |
+          echo "LD_PRELOAD=" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/apt-release.status"
+          nohup env -u LD_PRELOAD ARDIA_APT_EATMYDATA=1 bash -s >"$RUNNER_TEMP/apt-release.log" 2>&1 <<'EOF' &
+          required=(binutils dpkg xz-utils zstd curl openssl)
+          runtime=(
+            xvfb xauth libvulkan1 mesa-vulkan-drivers bubblewrap gnome-keyring
+            libx11-xcb1 libxcb-xinput0 libxcb-xkb1 libxcursor1 libxi6 libxinerama1 libxkbcommon-x11-0
+            libwayland-client0 libwayland-cursor0 libwayland-egl1 libfontconfig1 libfreetype6
+            libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdbus-1-3
+            libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxtst6 libxkbcommon0
+            libgbm1 libdrm2 libexpat1 libcairo2 libpango-1.0-0 libudev1 libasound2t64 libglib2.0-0t64
+            libgtk-3-0t64 libsecret-1-0 dbus-x11 desktop-file-utils gdb
+          )
+          rc=0
+          case "$LANE" in
+            tar)
+              required+=("${runtime[@]}" sway grim wtype wf-recorder) ;;
+            deb|appimage)
+              if [ "$CPU" = x64 ]; then required+=("${runtime[@]}"); fi ;;
+            rpm)
+              required+=(rpm cpio)
+              if [ "$CPU" = x64 ]; then required+=("${runtime[@]}"); fi ;;
+            *) rc=2 ;;
+          esac
+          if [ "$rc" = 0 ]; then scripts/linux/apt-install.sh "${required[@]}" || rc=$?; fi
+          echo "$rc" >"$RUNNER_TEMP/apt-release.status.part"
+          mv "$RUNNER_TEMP/apt-release.status.part" "$RUNNER_TEMP/apt-release.status"
+          EOF
+      - &download_bins
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: linux-ci-bins-${{ env.CPU }}
-          path: ${{ runner.temp }}/linux-bins
-      - &release_chmod_verifier
-        run: chmod +x "$RUNNER_TEMP/linux-bins/ardia-update-verify"
+          path: ${{ runner.temp }}/linux-bins-archive
+      - &extract_bins
+        name: Extract Linux binaries
+        run: |
+          mkdir -p "$RUNNER_TEMP/linux-bins"
+          tar -I 'zstd -d -T0' -xf "$RUNNER_TEMP/linux-bins-archive/linux-bins.tar.zst" -C "$RUNNER_TEMP/linux-bins"
+          chmod +x "$RUNNER_TEMP/linux-bins/ardia-update-verify"
       - &release_node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -434,13 +662,30 @@ jobs:
           out_dir: ${{ runner.temp }}/gpui-ubo
       - &release_engine_key
         id: engine-key
-        run: echo "tree=$(engine/engine-key.sh --platform linux)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          tree=$(engine/engine-key.sh --platform linux)
+          table="packages/ardiacore/prebuilt-engines-linux${SUFFIX:-}.tsv"
+          row=""
+          if [ -f "$table" ]; then
+            row=$(awk -F'\t' -v t="$tree" '$1 == t { print; exit }' "$table")
+          fi
+          row_digest=none
+          if [ -n "$row" ]; then
+            row_digest=$(printf '%s' "$row" | sha256sum | cut -c1-16)
+          elif [ -f "$table" ]; then
+            row_digest="table-$(sha256sum "$table" | cut -c1-16)"
+          fi
+          {
+            echo "tree=$tree"
+            echo "row_digest=$row_digest"
+          } >> "$GITHUB_OUTPUT"
       - &release_engine_cache
         id: engine-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: apps/browser/build-ardiacore/prebuilt-${{ env.ENGINE_ARCH }}
-          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ hashFiles(format('packages/ardiacore/prebuilt-engines-linux{0}.tsv', env.SUFFIX)) }}
+          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ steps.engine-key.outputs.row_digest }}
           restore-keys: engine-linux-${{ env.CPU }}-v3-
       - &release_engine
         name: Fetch the exact release engine
@@ -451,44 +696,65 @@ jobs:
           engine=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH")
           python3 -I scripts/linux/runtime_files.py serves --cpu "$CPU" --engine "$engine" --key "${{ steps.engine-key.outputs.tree }}"
           echo "ENGINE_DIR=$engine" >> "$GITHUB_ENV"
-      - id: apt-meta
-        run: |
-          echo "key=apt-v1-ubuntu-24.04-${{ env.MACHINE }}-linux-gpui-$(date -u +%G-%V)-true-true-rpmsign1" >> "$GITHUB_OUTPUT"
-          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
-      - id: apt-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/.cache/ardia-apt
-          key: ${{ steps.apt-meta.outputs.key }}
-          restore-keys: apt-v1-ubuntu-24.04-${{ env.MACHINE }}-linux-gpui-
-      - name: Runtime and packaging tools (release)
-        run: |
-          scripts/linux/apt-install.sh \
-            xvfb xauth libvulkan1 mesa-vulkan-drivers bubblewrap gnome-keyring \
-            libx11-xcb1 libxcb-xinput0 libxcb-xkb1 libxcursor1 libxi6 libxinerama1 libxkbcommon-x11-0 \
-            libwayland-client0 libwayland-cursor0 libwayland-egl1 libfontconfig1 libfreetype6 \
-            libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libatspi2.0-0t64 libcups2t64 libdbus-1-3 \
-            libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxtst6 libxkbcommon0 \
-            libgbm1 libdrm2 libexpat1 libcairo2 libpango-1.0-0 libudev1 libasound2t64 libglib2.0-0t64 \
-            libgtk-3-0t64 libsecret-1-0 binutils dpkg fakeroot xz-utils zstd curl openssl dbus-x11 \
-            desktop-file-utils rpm cpio gdb xcompmgr ffmpeg sway grim wtype wf-recorder
-          scripts/linux/apt-install.sh createrepo-c gnupg || true
-          if [ "$CPU" = x64 ]; then
-            scripts/linux/apt-install.sh flatpak || true
-          fi
-          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
       - id: appimage-cache
+        if: matrix.lane == 'appimage'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-appimage
           key: linux-appimage-v1-${{ env.CPU }}-${{ hashFiles('scripts/linux/linux_formats.py') }}
           restore-keys: linux-appimage-v1-${{ env.CPU }}-
+      - name: Start tar, deb and AppImage compression during runtime installation
+        if: matrix.lane != 'rpm'
+        env:
+          LANE: ${{ matrix.lane }}
+          UBO_DIR: ${{ steps.ubo.outputs.ext_dir }}
+        run: |
+          for tool in xz dpkg-deb readelf; do
+            command -v "$tool" >/dev/null || exit 0
+          done
+          rm -f "$RUNNER_TEMP/package.status"
+          nohup bash -s >"$RUNNER_TEMP/package.log" 2>&1 <<'EOF' &
+          rc=0
+          DPKG_DEB_THREADS_MAX=$(nproc) scripts/linux/release.sh --cpu "$CPU" "$VERSION" \
+            --engine "$ENGINE_DIR" --app-lib "$RUNNER_TEMP/linux-bins/libardia_app_host.so" \
+            --ubo-dir "$UBO_DIR" --update-verify "$RUNNER_TEMP/linux-bins/ardia-update-verify" \
+            --out "$RUNNER_TEMP/linux" --skip-smoke --external-flatpak --ci-lane "$LANE" || rc=$?
+          echo "$rc" >"$RUNNER_TEMP/package.status.part"
+          mv "$RUNNER_TEMP/package.status.part" "$RUNNER_TEMP/package.status"
+          EOF
+          echo "PACKAGING_STARTED=true" >> "$GITHUB_ENV"
+      - name: Wait for release tools
+        id: apt-wait
+        run: &release_apt_wait |
+          status="$RUNNER_TEMP/apt-release.status"
+          deadline=$((SECONDS + 600))
+          until [ -f "$status" ] || (( SECONDS >= deadline )); do sleep 0.5; done
+          if [ -f "$RUNNER_TEMP/apt-release.log" ]; then cat "$RUNNER_TEMP/apt-release.log"; fi
+          if [ ! -f "$status" ]; then
+            if [ "${FLATPAK_ONLY:-}" = true ]; then
+              echo "::warning::Flatpak tools did not finish in 10 minutes, skipping export" | tee "$RUNNER_TEMP/flatpak-build.log"
+              exit 0
+            fi
+            echo "::error::Release tools did not finish in 10 minutes"
+            exit 1
+          fi
+          rc=$(cat "$status")
+          if [ "$rc" = optional ]; then
+            echo "::warning::Flatpak tools install failed, trying export with available tools"
+          elif [ "$rc" != 0 ]; then
+            exit "$rc"
+          else
+            echo "installed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "finished=true" >> "$GITHUB_OUTPUT"
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Package and verify Linux GPUI release
         id: release-build
         timeout-minutes: 45
         env:
+          LANE: ${{ matrix.lane }}
           FLATHUB_LINT: ghcr.io/flathub/flatpak-builder-lint@sha256:3b30c3271880f14c9ba2a057795861c9dcfcc3322ab6e45d4d491311b232d9e7
         run: |
           set -euo pipefail
@@ -503,26 +769,56 @@ jobs:
           out="$RUNNER_TEMP/linux"
           logs="$RUNNER_TEMP/release-verify-logs"
           mkdir -p "$logs"
+          trap 'touch "$logs/finished"' EXIT
+          wait_format() {
+            until [ -f "$out/.ready-$1" ]; do
+              if [ -f "$logs/finished" ]; then
+                test -f "$out/.ready-$1"
+                return
+              fi
+              sleep 0.25
+            done
+          }
           timed() {
-            local kind=$1 started=$SECONDS rc=0
-            shift
+            local kind=$1 format=$2 rc=0
+            shift 2
+            wait_format "$format" || { [ "$format" = rpm ] && [ ! -f "$rpm_pkg" ]; return; }
+            if [ "$kind" = deb ]; then
+              local pull_deadline=$((SECONDS + 260))
+              while [ ! -f "$logs/pulls.done" ] && [ "$SECONDS" -lt "$pull_deadline" ]; do
+                sleep 0.25
+              done
+              export ARDIA_PREFETCHED_IMAGES
+              ARDIA_PREFETCHED_IMAGES="$(tr '\n' ' ' <"$logs/pulled")"
+            fi
+            local started=$SECONDS
             "$@" >"$logs/$kind.log" 2>&1 || rc=$?
             echo "$((SECONDS - started)) $rc" >"$logs/$kind.time"
             return "$rc"
           }
+          browser_slot=(python3 -I scripts/linux/browser_slot.py --dir "$RUNNER_TEMP/browser-slots" --)
+          echo "release checks share $(python3 -I scripts/linux/browser_slot.py --print-slots) browser slots"
           tests_pid=""
-          pull_pids=()
-          if [ "$CPU" != arm64 ]; then
+          if [ "$CPU" = x64 ] && [ "$LANE" = tar ]; then
             (
-              node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/release-assets.test.mjs scripts/verify-packaged-features.test.mjs
-              ARDIA_REQUIRE_HOST_TOOLS=1 python3 -m unittest discover -s scripts/linux -p 'test_*.py' -v
-              python3 -m unittest discover -s engine/patches/build/tests -p 'test_linux_distro_packages.py' -v
+              node --test scripts/linux/browser-slot.test.mjs
             ) >"$logs/tests.log" 2>&1 &
             tests_pid=$!
-            for img in debian:13 ubuntu:24.04 fedora:43 almalinux:9 opensuse/tumbleweed python:3.13-alpine "$FLATHUB_LINT"; do
-              docker pull -q "$img" >/dev/null 2>&1 &
-              pull_pids+=("$!:$img")
-            done
+            timeout 240 docker pull -q "$FLATHUB_LINT" >/dev/null 2>&1 || true &
+          elif [[ $CPU == x64 && $LANE == deb ]]; then
+            install_images=(ubuntu:24.04 debian:13)
+            : >"$logs/pulled"
+            (
+              pids=()
+              for img in "${install_images[@]}"; do
+                (timeout 240 docker pull -q "$img" >/dev/null 2>&1 && echo "$img" >>"$logs/pulled") &
+                pids+=($!)
+              done
+              for pid in "${pids[@]}"; do
+                wait "$pid" || true
+              done
+              touch "$logs/pulls.done"
+            ) &
           fi
           args=(
             "$VERSION"
@@ -533,40 +829,40 @@ jobs:
             --out "$out"
             --skip-smoke
             --external-flatpak
+            --ci-lane "$LANE"
           )
-          scripts/linux/release.sh --cpu "$CPU" "${args[@]}"
           tar_pkg="$out/Ardia-$VERSION-linux-$CPU.tar.xz"
           deb_pkg="$out/Ardia-$VERSION-linux-$CPU.deb"
           rpm_pkg="$out/Ardia-$VERSION-linux-$CPU.rpm"
           appimage_pkg="$out/Ardia-$VERSION-linux-$CPU.AppImage"
-          timed smoke-tar timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$tar_pkg" --out "$out/smoke" --expected-version "$VERSION" --require-ubo &
-          smoke_tar_pid=$!
-          timed smoke-wayland timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --wayland --record --package "$tar_pkg" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo &
-          wayland_pid=$!
+          smoke_tar_pid=""
+          wayland_pid=""
           smoke_deb_pid=""
           smoke_rpm_pid=""
           smoke_app_pid=""
           drm_pid=""
           flathub_pid=""
           deb_pid=""
-          rpm_install_pid=""
-          if [ "$CPU" != arm64 ]; then
-            timed smoke-deb timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
+          if [[ $LANE == tar || ( $CPU == x64 && $LANE == deb ) ]]; then
+            ARDIA_SMOKE_EXTRACT_CACHE=$(mktemp -d "$RUNNER_TEMP/smoke-extract.XXXXXX")
+            export ARDIA_SMOKE_EXTRACT_CACHE
+          fi
+          if [ "$LANE" = tar ]; then
+            timed smoke-tar tar.xz "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$tar_pkg" --out "$out/smoke" --expected-version "$VERSION" --require-ubo &
+            smoke_tar_pid=$!
+            timed smoke-wayland tar.xz "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --wayland --record --package "$tar_pkg" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo &
+            wayland_pid=$!
+          fi
+          if [ "$CPU" = x64 ] && [ "$LANE" = deb ]; then
+            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
             smoke_deb_pid=$!
-            if [ -f "$rpm_pkg" ]; then
-              timed smoke-rpm timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$rpm_pkg" --out "$out/smoke-rpm" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
-              smoke_rpm_pid=$!
-            fi
-            timed smoke-appimage timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$appimage_pkg" --out "$out/smoke-appimage" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
-            smoke_app_pid=$!
-            timed drm timeout -k 30s 20m node scripts/linux/drm-check.mjs --package "$tar_pkg" --out "$RUNNER_TEMP/drm" &
+            timed deb deb timeout -k 1m 15m scripts/linux/deb-install-test.sh "$deb_pkg" &
+            deb_pid=$!
+            timed drm deb "${browser_slot[@]}" timeout -k 30s 20m node scripts/linux/drm-check.mjs --package "$deb_pkg" --out "$RUNNER_TEMP/drm" &
             drm_pid=$!
-            prefetched=()
-            for entry in "${pull_pids[@]}"; do
-              if wait "${entry%%:*}"; then prefetched+=("${entry#*:}"); fi
-            done
-            export ARDIA_PREFETCHED_IMAGES="${prefetched[*]}"
+          elif [ "$CPU" = x64 ] && [ "$LANE" = tar ]; then
             (
+              wait_format tar.xz
               started=$SECONDS rc=0
               (
                 sha=$(sha256sum "$tar_pkg" | cut -d" " -f1) || exit 1
@@ -586,30 +882,45 @@ jobs:
               exit "$rc"
             ) &
             flathub_pid=$!
-            timed deb timeout -k 1m 15m scripts/linux/deb-install-test.sh "$deb_pkg" &
-            deb_pid=$!
-            if [ -f "$rpm_pkg" ]; then
-              timed rpm timeout -k 1m 25m scripts/linux/rpm-install-test.sh "$rpm_pkg" &
-              rpm_install_pid=$!
-            fi
+          elif [ "$CPU" = x64 ] && [ "$LANE" = rpm ]; then
+            timed smoke-rpm rpm "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$rpm_pkg" --out "$out/smoke-rpm" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
+            smoke_rpm_pid=$!
+          elif [ "$CPU" = x64 ] && [ "$LANE" = appimage ]; then
+            timed smoke-appimage AppImage "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$appimage_pkg" --out "$out/smoke-appimage" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
+            smoke_app_pid=$!
           fi
+          if [[ ${PACKAGING_STARTED:-} == true ]]; then
+            status="$RUNNER_TEMP/package.status"
+            until [[ -f "$status" || $SECONDS -ge 1500 ]]; do sleep 0.25; done
+            cat "$RUNNER_TEMP/package.log"
+            [[ -f "$status" ]] || { echo "::error::Linux packaging timed out"; exit 1; }
+            [[ $(<"$status") == 0 ]] || { echo "::error::Linux packaging failed"; exit 1; }
+          else
+            DPKG_DEB_THREADS_MAX=$(nproc) scripts/linux/release.sh --cpu "$CPU" "${args[@]}"
+          fi
+          touch "$logs/finished"
+          trap - EXIT
+          for format in tar.xz deb rpm AppImage; do
+            if [ -f "$out/Ardia-$VERSION-linux-$CPU.$format" ]; then
+              test -f "$out/.ready-$format"
+            fi
+          done
           tests_rc=0; [ -z "$tests_pid" ] || wait "$tests_pid" || tests_rc=$?
-          smoke_tar_rc=0; wait "$smoke_tar_pid" || smoke_tar_rc=$?
+          smoke_tar_rc=0; [ -z "$smoke_tar_pid" ] || wait "$smoke_tar_pid" || smoke_tar_rc=$?
           smoke_deb_rc=0; [ -z "$smoke_deb_pid" ] || wait "$smoke_deb_pid" || smoke_deb_rc=$?
           smoke_rpm_rc=0; [ -z "$smoke_rpm_pid" ] || wait "$smoke_rpm_pid" || smoke_rpm_rc=$?
           smoke_app_rc=0; [ -z "$smoke_app_pid" ] || wait "$smoke_app_pid" || smoke_app_rc=$?
-          wayland_rc=0; wait "$wayland_pid" || wayland_rc=$?
+          wayland_rc=0; [ -z "$wayland_pid" ] || wait "$wayland_pid" || wayland_rc=$?
           drm_rc=0; [ -z "$drm_pid" ] || wait "$drm_pid" || drm_rc=$?
           flathub_rc=0; [ -z "$flathub_pid" ] || wait "$flathub_pid" || flathub_rc=$?
           deb_rc=0; [ -z "$deb_pid" ] || wait "$deb_pid" || deb_rc=$?
-          rpm_install_rc=0; [ -z "$rpm_install_pid" ] || wait "$rpm_install_pid" || rpm_install_rc=$?
           if [ -f "$logs/tests.log" ]; then
             echo "::group::tests"
             cat "$logs/tests.log"
             echo "::endgroup::"
           fi
           printf '\n| Release check | Seconds | Exit |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for kind in smoke-tar smoke-deb smoke-rpm smoke-appimage smoke-wayland drm flathub-lint deb rpm; do
+          for kind in smoke-tar smoke-deb smoke-rpm smoke-appimage smoke-wayland drm flathub-lint deb; do
             if [ -f "$logs/$kind.log" ]; then
               echo "::group::$kind"
               cat "$logs/$kind.log"
@@ -633,7 +944,7 @@ jobs:
           if [ "$flathub_rc" != 0 ]; then
             echo "::warning::Flathub manifest lint exited $flathub_rc (non-blocking for release)"
           fi
-          if [ -n "$smoke_rpm_pid" ] && [ "$smoke_rpm_rc" != 0 ]; then
+          if [ -f "$rpm_pkg" ] && [ "$smoke_rpm_rc" != 0 ]; then
             rm -f "$rpm_pkg" "$rpm_pkg.sha256"
             echo "rpm dropped: it failed the GPUI smoke gate (smoke-rpm/results.json)" >> "$out/provenance.txt"
             echo "::error::Ardia-$VERSION-linux-$CPU.rpm failed the GPUI smoke gate (above), so the release ships without it"
@@ -644,13 +955,9 @@ jobs:
             echo "::error::Ardia-$VERSION-linux-$CPU.deb failed its install test (above), so the release ships without it"
             echo "- Linux: the .deb failed its install test and is left out" >> "$GITHUB_STEP_SUMMARY"
           fi
-          if [ -n "$rpm_install_pid" ] && [ "$rpm_install_rc" != 0 ] && [ -f "$rpm_pkg" ]; then
-            rm -f "$rpm_pkg" "$rpm_pkg.sha256"
-            echo "rpm dropped: it failed scripts/linux/rpm-install-test.sh in run $GITHUB_RUN_ID" >> "$out/provenance.txt"
-            echo "::error::Ardia-$VERSION-linux-$CPU.rpm failed its install test (above), so the release ships without it"
-            echo "- Linux: the .rpm failed its install test and is left out" >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ "$wayland_rc" = 0 ]; then
+          if [ "$LANE" != tar ]; then
+            mv "$out/provenance.txt" "$out/$LANE-provenance.txt"
+          elif [ "$wayland_rc" = 0 ]; then
             echo "wayland=success" >> "$GITHUB_OUTPUT"
           else
             echo "wayland=failure" >> "$GITHUB_OUTPUT"
@@ -662,70 +969,84 @@ jobs:
           [ "$smoke_app_rc" = 0 ] || failed=1
           [ "$wayland_rc" = 0 ] || failed=1
           if [ -n "$drm_pid" ] && [ "$drm_rc" != 0 ]; then
-            echo "::error::Widevine video doesn't play in Ardia-$VERSION-linux-$CPU.tar.xz (drm-check.md above), and every Linux package shares its engine"
+            echo "::error::Widevine video doesn't play in Ardia-$VERSION-linux-$CPU.deb (drm-check.md above), and every Linux package shares its engine"
             failed=1
           fi
           exit "$failed"
-      - if: ${{ success() && steps.apt-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - &release_apt_save
+        if: ${{ success() && steps.apt-wait.outputs.installed == 'true' && steps.apt-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: ${{ steps.apt-meta.outputs.key }}
-      - if: ${{ success() && steps.engine-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - if: ${{ success() && matrix.lane == 'tar' && steps.engine-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: apps/browser/build-ardiacore/prebuilt-${{ env.ENGINE_ARCH }}
-          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ hashFiles(format('packages/ardiacore/prebuilt-engines-linux{0}.tsv', env.SUFFIX)) }}
-      - if: steps.appimage-cache.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')
+          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ steps.engine-key.outputs.row_digest }}
+      - if: matrix.lane == 'appimage' && steps.appimage-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-appimage
           key: linux-appimage-v1-${{ env.CPU }}-${{ hashFiles('scripts/linux/linux_formats.py') }}
-      - if: ${{ env.CPU == 'x64' && steps.release-build.outcome == 'success' && steps.release-build.outputs.wayland == 'success' }}
+      - if: ${{ matrix.lane == 'tar' && steps.release-build.outcome == 'success' && steps.release-build.outputs.wayland == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: linux-release-x64
+          name: linux-native-${{ env.CPU }}-tar
           overwrite: true
-          path: &native_release_files |
+          path: |
             ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.tar.xz
             ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.tar.xz.sha256
-            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.deb
-            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.deb.sha256
-            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.rpm
-            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.rpm.sha256
-            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.AppImage
-            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.AppImage.sha256
             ${{ runner.temp }}/linux/ardia-bin-${{ inputs.version }}${{ env.SUFFIX }}.src.tar.gz
             ${{ runner.temp }}/linux/ardia-bin-${{ inputs.version }}${{ env.SUFFIX }}.src.tar.gz.sha256
             ${{ runner.temp }}/linux/ardia-cli-${{ inputs.version }}-linux-${{ env.CPU }}.tar.gz
             ${{ runner.temp }}/linux/ardia-cli-${{ inputs.version }}-linux-${{ env.CPU }}.tar.gz.sha256
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}-symbols.tar.xz
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}-symbols.tar.xz.sha256
             ${{ runner.temp }}/linux/provenance.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-      - if: ${{ env.CPU == 'arm64' && steps.release-build.outcome == 'success' && steps.release-build.outputs.wayland == 'success' }}
+      - if: ${{ matrix.lane == 'deb' && steps.release-build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: linux-arm64
-          overwrite: true
-          path: *native_release_files
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - if: ${{ env.CPU == 'arm64' && steps.release-build.outcome == 'success' && steps.release-build.outputs.wayland == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: linux-release-arm64
+          name: linux-native-${{ env.CPU }}-deb
           overwrite: true
           path: |
-            ${{ runner.temp }}/linux/*.sha256
-            ${{ runner.temp }}/linux/provenance.txt
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.deb
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.deb.sha256
+            ${{ runner.temp }}/linux/deb-provenance.txt
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: ${{ matrix.lane == 'rpm' && steps.release-build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-native-${{ env.CPU }}-rpm
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.rpm
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.rpm.sha256
+            ${{ runner.temp }}/linux/rpm-provenance.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - if: ${{ matrix.lane == 'appimage' && steps.release-build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-native-${{ env.CPU }}-appimage
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.AppImage
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.AppImage.sha256
+            ${{ runner.temp }}/linux/appimage-provenance.txt
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 1
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: smoke-gpui-linux-${{ env.CPU }}
+          name: smoke-gpui-linux-${{ env.CPU }}${{ matrix.lane != 'tar' && format('-{0}', matrix.lane) || '' }}${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
           overwrite: true
           path: |
             ${{ runner.temp }}/smoke-gpui-wayland
@@ -738,8 +1059,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  release-rpm-x64:
+    name: Linux GPUI release packages (x64 rpm)
+    strategy:
+      matrix:
+        lane: [rpm]
+    needs: [identity, gpui-x64]
+    if: ${{ !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.gpui-x64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *release_x64
+    steps: *release_packages_steps
+
   release-packages-arm64:
-    name: Linux GPUI release packages (arm64)
+    name: Linux GPUI release packages (arm64 ${{ matrix.lane }})
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [tar, deb, rpm, appimage]
     needs: [identity, gpui-arm64]
     if: ${{ !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.gpui-arm64.result == 'success' }}
     runs-on: ubuntu-24.04-arm
@@ -758,43 +1095,108 @@ jobs:
   gpui-scripts:
     name: Linux GPUI scripts
     needs: [gate, identity]
-    if: ${{ !cancelled() && needs.identity.result == 'success' && needs.identity.outputs.package_build == 'true' && inputs.version == '' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && needs.identity.result == 'success' && (needs.identity.outputs.package_build == 'true' && inputs.version == '' || inputs.version != '' && inputs.cpu != 'arm64') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Parallel checkout
-        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
+      - *parallel_checkout_step
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
           fetch-depth: 1
-      - uses: ./.github/actions/tune-runner
-        with:
-          eatmydata: "true"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          package-manager-cache: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/
+            /Cargo.toml
+            /apps/cli/install.sh
+            /apps/site/public/rpm/
+            /apps/site/src/content/release-notes/
+            /apps/**/*.sh
+            /crates/*/Cargo.toml
+            /crates/*/src/lib.rs
+            /crates/*/src/main.rs
+            /crates/*/src/bin/
+            /crates/*/tests/*/main.rs
+            /crates/ardia-app/src/linux_update_kind.rs
+            /crates/ardia-app/src/sync_engine/actions/platform/linux_reauth.rs
+            /crates/ardia-app/tests/refusal_dialog_attached.rs
+            /crates/ardia-app/resources/ubo.sh
+            /crates/ardia-ui/preview.rs
+            /engine/ardiacore-linux/content-blocker/
+            /engine/ardiacore-linux/src/ardia/linux/ac_linux_import_readers.cc
+            /engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png
+            /engine/patches/
+            /infra/site/nginx.conf
+            /packages/core-rs/Cargo.toml
+            /packages/core-rs/crates/*/Cargo.toml
+            /packages/core-rs/crates/*/src/lib.rs
+            /packages/core-rs/crates/*/src/main.rs
+            /packages/**/*.sh
+            /scripts/
+            /third_party/gpui/*/Cargo.toml
+            /third_party/gpui/*/src/gpui*.rs
+            /third_party/gpui/*/src/lib.rs
+            /third_party/gpui/*/tests/*.rs
+            /third_party/gpui/*/benches/*.rs
       - id: apt-meta
         run: |
-          echo "key=apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-$(( $(date +%s) / (6 * 86400) ))" >> "$GITHUB_OUTPUT"
+          echo "key=apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-${{ inputs.version != '' && 'flatpak' || 'ostree' }}-$(( $(date +%s) / (6 * 86400) ))" >> "$GITHUB_OUTPUT"
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
       - id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: ${{ steps.apt-meta.outputs.key }}
-      - name: Script test tools
+      - uses: ./.github/actions/tune-runner
+        with:
+          eatmydata: "true"
+      - name: Start script test tools
+        id: apt-start
         env:
+          RELEASE: ${{ inputs.version != '' }}
           ARDIA_APT_OFFLINE: "1"
           ARDIA_APT_EATMYDATA: "1"
+          ARDIA_APT_NO_DOCS: "1"
           ARDIA_APT_CACHE_READ_ONLY: ${{ steps.apt-cache.outputs.cache-hit == 'true' || github.event_name == 'pull_request' }}
         run: |
+          set -euo pipefail
+          echo "LD_PRELOAD=" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/apt-scripts.status"
+          nohup bash -s >"$RUNNER_TEMP/apt-scripts.log" 2>&1 <<'EOF' &
+          rc=0
+          extra=()
+          if [ "$RELEASE" = true ]; then extra+=(flatpak); fi
           scripts/linux/apt-install.sh \
             xvfb xauth xcompmgr ffmpeg sway wf-recorder \
-            binutils dpkg fakeroot xz-utils zstd rpm cpio gnupg openssl libwayland-client0
+            binutils dpkg fakeroot xz-utils zstd rpm cpio gnupg openssl libwayland-client0 ostree "${extra[@]}" || rc=$?
+          echo "$rc" >"$RUNNER_TEMP/apt-scripts.status.part"
+          mv "$RUNNER_TEMP/apt-scripts.status.part" "$RUNNER_TEMP/apt-scripts.status"
+          EOF
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Wait for script test tools
+        if: ${{ !cancelled() && steps.apt-start.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          status="$RUNNER_TEMP/apt-scripts.status"
+          deadline=$((SECONDS + 600))
+          until [ -f "$status" ] || (( SECONDS >= deadline )); do sleep 0.25; done
+          cat "$RUNNER_TEMP/apt-scripts.log"
+          if [ ! -f "$status" ]; then
+            echo "::error::Linux script test packages did not finish in 10 minutes"
+            exit 1
+          fi
+          rc=$(cat "$status")
+          if [ "$rc" != 0 ]; then
+            echo "::error::Linux script test packages failed with exit code $rc"
+            exit "$rc"
+          fi
       - name: Run Linux script tests
         run: |
           set -euo pipefail
@@ -802,7 +1204,7 @@ jobs:
           logs="$RUNNER_TEMP/script-test-logs"
           mkdir -p "$logs"
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/release-assets.test.mjs scripts/verify-packaged-features.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke-gpui-wayland.test.mjs scripts/linux/smoke-gpui-wayland-input.test.mjs scripts/linux/smoke-gpui-record.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/reauth-check.test.mjs scripts/linux/keyring-session.test.mjs scripts/linux/release-assets.test.mjs scripts/linux/browser-slot.test.mjs scripts/verify-packaged-features.test.mjs
           ) >"$logs/node.log" 2>&1 &
           node_pid=$!
           (
@@ -825,14 +1227,22 @@ jobs:
             [ "$rc" = 0 ] || failed=1
           done
           exit "$failed"
-      - if: ${{ success() && steps.apt-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - if: ${{ success() && steps.apt-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: ${{ steps.apt-meta.outputs.key }}
 
   gpui-verify:
-    name: Linux GPUI verify (x64)
+    name: Linux GPUI verify (x64)${{ matrix.suffix }}
+    strategy: &verify_displays
+      fail-fast: false
+      matrix:
+        include:
+          - display: X11
+            suffix: ""
+          - display: Wayland
+            suffix: -wayland
     needs: [gate, identity, gpui-x64]
     if: ${{ !cancelled() && needs.identity.result == 'success' && needs.gpui-x64.result == 'success' && needs.identity.outputs.package_build == 'true' && inputs.version == '' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
@@ -853,14 +1263,42 @@ jobs:
       XZ_OPT: -T0
       ZSTD_NBTHREADS: "0"
     steps: &gpui_verify_steps
-      - name: Parallel checkout
-        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - *parallel_checkout_step
+      - &binary_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Free disk
-        run: scripts/ci/free-disk.sh
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/tune-runner/
+            /.github/actions/ubo/
+            /.github/actions/ubo-seed/
+            /apps/browser/assets/offline-game/
+            /apps/browser/assets/offline-game-pipeline/
+            /apps/cli/install.sh
+            /apps/site/src/content/release-notes/
+            /crates/ardia-app/resources/ubo.sh
+            /engine/
+            /packages/ardiacore/ios/page_script.js
+            /packages/ardiacore/prebuilt-engines-linux.tsv
+            /packages/ardiacore/prebuilt-engines-linux-arm64.tsv
+            /packages/ardiacore/scripts/fetch-engine.sh
+            /packages/core-rs/
+            /scripts/ci/free-disk.sh
+            /scripts/ci/tune-runner.sh
+            /scripts/linux/
+            /scripts/ubo/
+            /scripts/lib/instance.mjs
+            /scripts/lib/launchEnv.mjs
+            /scripts/lib/pid.mjs
+            /scripts/verify-packaged-features.mjs
+            /scripts/verify-packaged-features-client.c
+            /version.env
+            /scripts/lib/cargo-path.sh
+      - *prepare_binary_runner
       - id: apt-meta
         run: |
           echo "key=apt-v3-ubuntu-24.04-${{ env.MACHINE }}-linux-verify-debs-$(( $(date +%s) / (6 * 86400) ))" >> "$GITHUB_OUTPUT"
@@ -870,6 +1308,7 @@ jobs:
         with:
           path: ~/.cache/ardia-apt
           key: ${{ steps.apt-meta.outputs.key }}
+          restore-keys: apt-v3-ubuntu-24.04-${{ env.MACHINE }}-linux-verify-debs-
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -877,17 +1316,15 @@ jobs:
         env:
           ARDIA_APT_OFFLINE: "1"
           ARDIA_APT_EATMYDATA: "1"
+          ARDIA_APT_NO_DOCS: "1"
           ARDIA_APT_CACHE_READ_ONLY: ${{ steps.apt-cache.outputs.cache-hit == 'true' || github.event_name == 'pull_request' }}
+          ARDIA_APT_REFRESH_CACHE: ${{ steps.apt-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request' }}
         id: runtime-start
         run: |
           set -euo pipefail
           echo "LD_PRELOAD=" >> "$GITHUB_ENV"
           rm -f "$RUNNER_TEMP/apt-runtime.status"
           nohup bash -s >"$RUNNER_TEMP/apt-runtime.log" 2>&1 <<'EOF' &
-          if [[ ${LD_PRELOAD:-} == *libeatmydata* ]]; then
-            sudo() { command sudo LD_PRELOAD="${LD_PRELOAD%%:*}" "$@"; }
-            export -f sudo
-          fi
           rc=0
           scripts/linux/apt-install.sh \
             xvfb xauth libvulkan1 mesa-vulkan-drivers bubblewrap \
@@ -895,7 +1332,7 @@ jobs:
             libx11-6 libx11-xcb1 libxcb1 libxcb-xinput0 libxcb-xkb1 libxcomposite1 libxcursor1 libxdamage1 libxext6 libxfixes3 libxi6 libxinerama1 libxrandr2 libxtst6 libxkbcommon0 libxkbcommon-x11-0 \
             libwayland-client0 libwayland-cursor0 libwayland-egl1 libfontconfig1 libfreetype6 gnome-keyring \
             libgbm1 libdrm2 libexpat1 libcairo2 libpango-1.0-0 libudev1 libasound2t64 libglib2.0-0t64 \
-            libgtk-3-0t64 libsecret-1-0 xz-utils zstd curl openssl dbus-x11 \
+            libgtk-3-0t64 libsecret-1-0 xz-utils zstd curl openssl dbus-x11 x11-utils \
             gdb xcompmgr ffmpeg sway grim wtype wf-recorder || rc=$?
           echo "$rc" >"$RUNNER_TEMP/apt-runtime.status.part"
           mv "$RUNNER_TEMP/apt-runtime.status.part" "$RUNNER_TEMP/apt-runtime.status"
@@ -904,48 +1341,36 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: linux-ci-bins-${{ env.CPU }}
-          path: ${{ runner.temp }}/linux-bins
+      - *download_bins
+      - *extract_bins
       - id: ubo
         uses: ./.github/actions/ubo
         with:
           out_dir: ${{ runner.temp }}/gpui-ubo
       - id: appimage-cache
+        if: matrix.display == 'X11'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-appimage
           key: linux-appimage-v1-${{ env.CPU }}-${{ hashFiles('scripts/linux/linux_formats.py') }}
           restore-keys: linux-appimage-v1-${{ env.CPU }}-
-      - id: engine-key
-        run: echo "tree=$(engine/engine-key.sh --platform linux)" >> "$GITHUB_OUTPUT"
-      - id: engine-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: apps/browser/build-ardiacore/prebuilt-${{ env.ENGINE_ARCH }}
-          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ hashFiles(format('packages/ardiacore/prebuilt-engines-linux{0}.tsv', env.SUFFIX)) }}
-          restore-keys: engine-linux-${{ env.CPU }}-v3-
+      - *release_engine_key
+      - *release_engine_cache
       - name: Fetch engine
         id: prep
         env:
+          ARDIA_ENGINE_HISTORY: ${{ needs.identity.outputs.engine_history }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          chmod +x "$RUNNER_TEMP/linux-bins/ardia-update-verify"
-          if ! engine_dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest); then
-            git fetch --deepen=200 --filter=blob:none origin 2>/dev/null || true
-            if ! engine_dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest); then
-              git fetch --unshallow --filter=blob:none origin 2>/dev/null || true
-              engine_dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest)
-            fi
-          fi
+          engine_dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest --deepen)
+          markers=$(LC_ALL=C grep -aFo -e ArdiaAppStart -e ardia-shared-wayland-display "$engine_dir/chrome" || test "$?" = 1)
           has_loader=false
-          if grep -aqs 'ArdiaAppStart' "$engine_dir/chrome"; then has_loader=true; fi
+          if [[ "$markers" == *ArdiaAppStart* ]]; then has_loader=true; fi
           has_wayland_lib=false
           if [ -f "$engine_dir/libwayland-client.so.0" ]; then has_wayland_lib=true; fi
           has_wayland_switch=false
-          if grep -aqs 'ardia-shared-wayland-display' "$engine_dir/chrome"; then has_wayland_switch=true; fi
+          if [[ "$markers" == *ardia-shared-wayland-display* ]]; then has_wayland_switch=true; fi
           engine_exact=false
           if python3 -I scripts/linux/runtime_files.py serves --cpu "$CPU" --engine "$engine_dir" --key "${{ steps.engine-key.outputs.tree }}"; then
             engine_exact=true
@@ -983,6 +1408,12 @@ jobs:
           if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+      - name: Precompile uBlock Origin
+        uses: ./.github/actions/ubo-seed
+        with:
+          out_dir: ${{ runner.temp }}/gpui-ubo
+          chrome: ${{ steps.prep.outputs.engine_dir }}/chrome
+          save: ${{ steps.ubo.outputs.cache_hit != 'true' && matrix.display == 'X11' }}
       - name: Package Linux GPUI (CI)
         id: ci-package
         run: |
@@ -996,18 +1427,21 @@ jobs:
             --version "$VERSION"
             --update-verify "$RUNNER_TEMP/linux-bins/ardia-update-verify"
             --destination "$out/Ardia-$VERSION-linux-$CPU.tar.xz"
-            --appimage "$out/Ardia-$VERSION-linux-$CPU.AppImage"
             --fast
           )
+          if [ "${{ matrix.display }}" = X11 ]; then
+            args+=(--appimage "$out/Ardia-$VERSION-linux-$CPU.AppImage")
+          fi
           if [ "$FULL" != true ] && [ "$RELEASE_MODE" != true ]; then
             args+=(--allow-host-glibc)
           fi
           timeout -k 1m 25m python3 scripts/linux/package.py --cpu "$CPU" "${args[@]}"
-      - name: Smoke X11 and Wayland
+      - name: Smoke ${{ matrix.display }}
         id: smoke
         if: ${{ !cancelled() && steps.ci-package.outcome == 'success' }}
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
+          SMOKE_DISPLAY: ${{ matrix.display }}
           HAS_LOADER: ${{ steps.prep.outputs.has_loader }}
           ENGINE_EXACT: ${{ steps.prep.outputs.engine_exact }}
           HAS_WAYLAND: ${{ steps.prep.outputs.has_wayland }}
@@ -1026,70 +1460,85 @@ jobs:
             echo "$((SECONDS - started)) $rc" >"$logs/$kind.time"
             return "$rc"
           }
-          run_smoke() {
-            local root="$RUNNER_TEMP/smoke-env/$1"
-            shift
-            export HOME="$root-home" XDG_RUNTIME_DIR="$root-runtime"
-            unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
-            mkdir -p "$RUNNER_TEMP/smoke-env" || return
-            mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" || return
-            timeout -k 30s 10m dbus-run-session -- node scripts/linux/smoke-gpui.mjs "$@"
-          }
-          x11_rc=0
-          wayland_rc=""
+          smoke_rc=0
           drm_rc=""
-          (
-            started=$SECONDS rc=0
-            smoke_args=(--package "$package" --out "$RUNNER_TEMP/smoke-gpui" --expected-version "$VERSION" --require-ubo)
+          smoke_args=(--package "$package" --expected-version "$VERSION" --require-ubo)
+          if [ "$SMOKE_DISPLAY" = X11 ]; then
+            kind=x11
+            smoke_args+=(--out "$RUNNER_TEMP/smoke-gpui")
             if [ "$HAS_LOADER" != true ]; then
-              echo "::notice::the nearest published Linux engine lacks ArdiaAppStart (#6205); running layout-only smoke verification until the #6205 engine is published"
+              echo "::notice::Engine lacks ArdiaAppStart (#6205), running layout-only verification"
               smoke_args+=(--layout-only)
             else
               smoke_args+=(--record)
             fi
             if [ "$ENGINE_EXACT" != true ]; then
-              echo "::notice::the Linux engine is the nearest published one, not this commit's own, so a page that loads but never paints is a warning here"
               smoke_args+=(--allow-unpainted)
             fi
-            run_smoke x11 "${smoke_args[@]}" || rc=$?
-            echo "$((SECONDS - started)) $rc" >"$logs/x11.time"
-            exit "$rc"
-          ) >"$logs/x11.log" 2>&1 &
-          x11_pid=$!
-          if [ "$HAS_LOADER" = true ]; then
-            wayland_rc=0
+          else
+            kind=wayland
+            if [ "$HAS_LOADER" != true ] || [ "$HAS_WAYLAND" != true ]; then
+              echo "::notice::Skipping native Wayland (#6716). Loader=$HAS_LOADER library=$HAS_WAYLAND_LIB switch=$HAS_WAYLAND_SWITCH"
+              touch "$logs/wayland.skipped"
+              exit 0
+            fi
+            smoke_args+=(--wayland --record --out "$RUNNER_TEMP/smoke-gpui-wayland")
+            if [ "$ENGINE_EXACT" != true ]; then
+              smoke_args+=(--allow-chrome-input-gap --no-leave-page)
+            fi
+          fi
+          (
+            export HOME="$RUNNER_TEMP/$kind-home" XDG_RUNTIME_DIR="$RUNNER_TEMP/$kind-runtime"
+            unset XDG_DATA_HOME XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME
+            mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR" || exit 1
+            run_timed "$kind" timeout -k 30s 10m scripts/linux/keyring-session node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
+          ) &
+          smoke_pid=$!
+          reauth_rc=""
+          reauth_pids=()
+          if [ "$kind" = x11 ] && [ "$HAS_LOADER" = true ]; then
+            reauth_rc=0
+            login_password="$(openssl rand -hex 16)"
+            echo "::add-mask::$login_password"
+            if ! printf '%s:%s\n' "$(id -un)" "$login_password" | sudo chpasswd; then
+              echo "::error::chpasswd couldn't give the runner user a login password for reauth-check.mjs"
+              reauth_rc=1
+              login_password=""
+            fi
             (
-              started=$SECONDS rc=0
-              if [ "$HAS_WAYLAND" != true ]; then
-                missing=()
-                if [ "$HAS_WAYLAND_LIB" != true ]; then missing+=("the shared libwayland-client.so.0"); fi
-                if [ "$HAS_WAYLAND_SWITCH" != true ]; then missing+=("the ardia-shared-wayland-display switch in chrome"); fi
-                missing_text=$(printf '%s and ' "${missing[@]}")
-                missing_text=${missing_text% and }
-                echo "::notice::the nearest published Linux engine lacks $missing_text (#6716); skipping the native Wayland smoke"
-                touch "$logs/wayland.skipped" || rc=1
-              else
-                wayland_args=(--wayland --record --package "$package" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo)
-                if [ "$ENGINE_EXACT" != true ]; then
-                  wayland_args+=(--allow-chrome-input-gap)
+              export ARDIA_LOGIN_PASSWORD="$login_password"
+              failed=0
+              for format in tar appimage; do
+                reauth_package="$package"
+                if [ "$format" = appimage ]; then
+                  reauth_package="$out/Ardia-$VERSION-linux-$CPU.AppImage"
                 fi
-                run_smoke wayland "${wayland_args[@]}" || rc=$?
-              fi
-              echo "$((SECONDS - started)) $rc" >"$logs/wayland.time"
-              exit "$rc"
-            ) >"$logs/wayland.log" 2>&1 &
-            wayland_pid=$!
+                [ -f "$reauth_package" ] || continue
+                export TMPDIR="$RUNNER_TEMP/reauth-tmp-$format"
+                mkdir -p "$TMPDIR" && chmod 700 "$TMPDIR"
+                reauth_args=(--package "$reauth_package" --out "$RUNNER_TEMP/reauth/$format" --record)
+                reauth_source=engine/ardiacore-linux/src/ardia/linux
+                if [ "$ENGINE_EXACT" != true ] || { [ -f "$reauth_source/ac_linux_password_check.h" ] && [ ! -f "$reauth_source/ac_linux_password_turn.h" ]; }; then
+                  reauth_args+=(--allow-lost-answer)
+                fi
+                run_timed "reauth-$format" timeout -k 30s 4m node scripts/linux/reauth-check.mjs "${reauth_args[@]}" || failed=1
+              done
+              exit "$failed"
+            ) &
+            reauth_pids+=("$!")
           fi
-          wait "$x11_pid" || x11_rc=$?
-          if [ "$HAS_LOADER" = true ]; then
-            wait "$wayland_pid" || wayland_rc=$?
+          wait "$smoke_pid" || smoke_rc=$?
+          if [ "${#reauth_pids[@]}" -gt 0 ]; then
+            for pid in "${reauth_pids[@]}"; do
+              wait "$pid" || reauth_rc=1
+            done
           fi
-          if [ "$DRM_CHECK" = true ]; then
+          if [ "$DRM_CHECK" = true ] && [ "$kind" = x11 ]; then
             drm_rc=0
             run_timed drm timeout -k 30s 20m node scripts/linux/drm-check.mjs --package "$package" --out "$RUNNER_TEMP/drm" || drm_rc=$?
           fi
           printf '\n| Linux check | Seconds | Exit |\n| --- | --- | --- |\n' >> "$GITHUB_STEP_SUMMARY"
-          for kind in x11 wayland drm; do
+          for kind in x11 wayland drm reauth-tar reauth-appimage; do
             if [ -f "$logs/$kind.log" ]; then
               echo "::group::$kind"
               cat "$logs/$kind.log"
@@ -1110,33 +1559,41 @@ jobs:
           if [ -f "$RUNNER_TEMP/drm/drm-check.md" ]; then
             cat "$RUNNER_TEMP/drm/drm-check.md" >> "$GITHUB_STEP_SUMMARY"
           fi
+          for format in tar appimage; do
+            if [ -f "$RUNNER_TEMP/reauth/$format/reauth-check.md" ]; then
+              sed "s/^### Linux reauth check (no polkit)$/### Linux reauth check (no polkit, $format)/" "$RUNNER_TEMP/reauth/$format/reauth-check.md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
           failed=0
-          [ "$x11_rc" = 0 ] || failed=1
-          [ -z "$wayland_rc" ] || [ "$wayland_rc" = 0 ] || failed=1
+          [ "$smoke_rc" = 0 ] || failed=1
+          if [ -n "$reauth_rc" ] && [ "$reauth_rc" != 0 ]; then
+            echo "::error::Ardia didn't ask for the login password before showing the sync recovery phrase without polkit (reauth-check.md above)"
+            failed=1
+          fi
           if [ -n "$drm_rc" ] && [ "$drm_rc" != 0 ]; then
             echo "::error::Widevine video doesn't play in Ardia-$VERSION-linux-$CPU.tar.xz (drm-check.md above)"
             failed=1
           fi
           exit "$failed"
-      - if: ${{ success() && steps.apt-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - if: ${{ success() && matrix.display == 'X11' && steps.apt-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: ${{ steps.apt-meta.outputs.key }}
-      - if: ${{ success() && steps.appimage-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - if: ${{ success() && matrix.display == 'X11' && steps.appimage-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-appimage
           key: linux-appimage-v1-${{ env.CPU }}-${{ hashFiles('scripts/linux/linux_formats.py') }}
-      - if: ${{ success() && steps.engine-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - if: ${{ success() && matrix.display == 'X11' && steps.engine-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: apps/browser/build-ardiacore/prebuilt-${{ env.ENGINE_ARCH }}
-          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ hashFiles(format('packages/ardiacore/prebuilt-engines-linux{0}.tsv', env.SUFFIX)) }}
+          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ steps.engine-key.outputs.row_digest }}
       - if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: smoke-gpui-linux-${{ env.CPU }}
+          name: smoke-gpui-linux-${{ env.CPU }}${{ matrix.suffix }}${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
           overwrite: true
           path: |
             ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
@@ -1152,11 +1609,13 @@ jobs:
             ${{ runner.temp }}/smoke-logs
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/drm
+            ${{ runner.temp }}/reauth
           if-no-files-found: ignore
           retention-days: 14
 
   gpui-verify-arm64:
-    name: Linux GPUI verify (arm64)
+    name: Linux GPUI verify (arm64)${{ matrix.suffix }}
+    strategy: *verify_displays
     needs: [gate, identity, gpui-arm64]
     if: ${{ !cancelled() && needs.identity.result == 'success' && needs.gpui-arm64.result == 'success' && needs.identity.outputs.package_build == 'true' && inputs.version == '' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04-arm
@@ -1204,40 +1663,19 @@ jobs:
       XZ_OPT: -T0
       ZSTD_NBTHREADS: "0"
     steps:
-      - name: Parallel checkout
-        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.github/actions/tune-runner/
-            /.github/actions/ubo/
-            /apps/browser/assets/offline-game/
-            /apps/browser/assets/offline-game-pipeline/
-            /apps/cli/install.sh
-            /apps/site/src/content/release-notes/
-            /crates/ardia-app/resources/ubo.sh
-            /engine/
-            /packages/ardiacore/ios/page_script.js
-            /packages/ardiacore/prebuilt-engines-linux.tsv
-            /packages/ardiacore/scripts/fetch-engine.sh
-            /packages/core-rs/
-            /scripts/ci/free-disk.sh
-            /scripts/ci/tune-runner.sh
-            /scripts/linux/
-      - name: Free disk
-        run: scripts/ci/free-disk.sh
-      - id: apt-meta
+      - *parallel_checkout_step
+      - *binary_checkout
+      - *prepare_binary_runner
+      - &install_apt_meta
+        id: apt-meta
         run: |
           week=$(date -u +%G-%V)
           echo "week=$week" >> "$GITHUB_OUTPUT"
           echo "key=apt-v1-ubuntu-24.04-${{ env.MACHINE }}-linux-install-${{ env.FAMILY }}-$week${{ env.FAMILY == 'rpm' && '-offline' || '' }}" >> "$GITHUB_OUTPUT"
           echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
           echo "ARDIA_FLATPAK_STATE_DIR=$HOME/.cache/ardia-flatpak-state" >> "$GITHUB_ENV"
-      - id: apt-cache
+      - &install_apt_cache
+        id: apt-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
@@ -1249,6 +1687,7 @@ jobs:
       - name: Start host install tools
         id: apt-start
         env:
+          ARDIA_APT_EATMYDATA: "1"
           ARDIA_APT_OFFLINE: ${{ env.FAMILY == 'rpm' && '1' || '0' }}
           ARDIA_APT_CACHE_READ_ONLY: ${{ env.FAMILY == 'rpm' && (steps.apt-cache.outputs.cache-hit == 'true' || github.event_name == 'pull_request') }}
         run: |
@@ -1262,24 +1701,19 @@ jobs:
           esac
           rm -f "$RUNNER_TEMP/apt-install.status"
           nohup bash -s -- "${packages[@]}" xz-utils zstd curl >"$RUNNER_TEMP/apt-install.log" 2>&1 <<'EOF' &
-          if [[ ${LD_PRELOAD:-} == *libeatmydata* ]]; then
-            sudo() { command sudo LD_PRELOAD="${LD_PRELOAD%%:*}" "$@"; }
-            export -f sudo
-          fi
           rc=0
           scripts/linux/apt-install.sh "$@" || rc=$?
           echo "$rc" >"$RUNNER_TEMP/apt-install.status.part"
           mv "$RUNNER_TEMP/apt-install.status.part" "$RUNNER_TEMP/apt-install.status"
           EOF
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: linux-ci-bins-${{ env.CPU }}
-          path: ${{ runner.temp }}/linux-bins
+      - *download_bins
+      - *extract_bins
       - id: ubo
         uses: ./.github/actions/ubo
         with:
           out_dir: ${{ runner.temp }}/gpui-ubo
-      - id: distro-cache
+      - &install_distro_cache
+        id: distro-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-distro-${{ matrix.suite }}
@@ -1288,33 +1722,23 @@ jobs:
       - id: tools-cache
         if: startsWith(matrix.suite, 'flatpak-')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
+        with: &flatpak_cache_restore
+          path: &flatpak_cache_paths |
             ~/.local/share/flatpak
             ~/.cache/ardia-flatpak-state
             !~/.cache/ardia-flatpak-state/build
-          key: linux-tools-v2${{ env.SUFFIX }}-main-full-${{ hashFiles('scripts/linux/linux_formats.py', 'scripts/linux/build-gpui.sh') }}
-          restore-keys: |
-            linux-tools-v2${{ env.SUFFIX }}-main-full-
-            linux-tools-v2${{ env.SUFFIX }}-main-
-            linux-tools-v1${{ env.SUFFIX }}-main-full-
-            linux-tools-v1${{ env.SUFFIX }}-main-
-      - id: engine-key
-        run: echo "tree=$(engine/engine-key.sh --platform linux)" >> "$GITHUB_OUTPUT"
-      - id: engine-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: apps/browser/build-ardiacore/prebuilt-${{ env.ENGINE_ARCH }}
-          key: engine-linux-${{ env.CPU }}-v3-${{ steps.engine-key.outputs.tree }}-${{ hashFiles(format('packages/ardiacore/prebuilt-engines-linux{0}.tsv', env.SUFFIX)) }}
-          restore-keys: engine-linux-${{ env.CPU }}-v3-
+          key: linux-tools-v2${{ env.SUFFIX }}-main-full-${{ hashFiles('scripts/linux/linux_formats.py', 'scripts/linux/flathub/zypak-bus-wait.patch', 'scripts/linux/prune-flatpak-cache.sh') }}
+          restore-keys: linux-tools-v2${{ env.SUFFIX }}-main-full-
+      - *release_engine_key
+      - *release_engine_cache
       - name: Package and run install test suite
         id: install
         env:
+          ARDIA_ENGINE_HISTORY: ${{ needs.identity.outputs.engine_history }}
           GH_TOKEN: ${{ github.token }}
           ARDIA_DNF_CACHE_HIT: ${{ env.FAMILY == 'rpm' && steps.distro-cache.outputs.cache-hit == 'true' }}
         run: |
           set -euo pipefail
-          chmod +x "$RUNNER_TEMP/linux-bins/ardia-update-verify"
           logs="$RUNNER_TEMP/install-logs"
           mkdir -p "$logs"
           pull_images=()
@@ -1332,15 +1756,23 @@ jobs:
             mkdir -p "$distro"
             mount="$distro:/var/cache/$cache"
             prepared="ardia-install-$SUITE"
+            rm -f "$logs/distro.status" "$logs/distro.status.part"
             (
-              for attempt in 1 2 3; do
-                docker pull -q "$image" && break
-                [ "$attempt" != 3 ] || exit 1
-                sleep $((attempt * 10))
-              done
-              trap 'docker rm -f "$prepared" >/dev/null 2>&1 || true' EXIT
-              docker run --name "$prepared" -e ARDIA_DNF_CACHE_HIT -v "$mount" -v "$PWD/scripts/linux/install-test-deps.sh:/deps.sh:ro" "$image" bash /deps.sh "$FAMILY"
-              docker commit --change 'ENV ARDIA_TOOLS_READY=1' "$prepared" "$prepared"
+              rc=0
+              bash -euo pipefail -s -- "$image" "$prepared" "$mount" "$FAMILY" <<'DISTRO' || rc=$?
+                image=$1 prepared=$2 mount=$3 family=$4
+                for attempt in 1 2 3; do
+                  docker pull -q "$image" && break
+                  [ "$attempt" != 3 ] || exit 1
+                  sleep $((attempt * 10))
+                done
+                trap 'docker rm -f "$prepared" >/dev/null 2>&1 || true' EXIT
+                docker run --name "$prepared" -e ARDIA_DNF_CACHE_HIT -v "$mount" -v "$PWD/scripts/linux/install-test-deps.sh:/deps.sh:ro" "$image" bash /deps.sh "$family"
+                docker commit --change 'ENV ARDIA_TOOLS_READY=1' "$prepared" "$prepared"
+          DISTRO
+              echo "$rc" >"$logs/distro.status.part"
+              mv "$logs/distro.status.part" "$logs/distro.status"
+              exit "$rc"
             ) >"$logs/distro.log" 2>&1 &
             distro_pid=$!
           fi
@@ -1368,13 +1800,7 @@ jobs:
             flathub_pid=$!
           fi
           (
-            if ! dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest); then
-              git fetch --deepen=200 --filter=blob:none origin 2>/dev/null || true
-              if ! dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest); then
-                git fetch --unshallow --filter=blob:none origin 2>/dev/null || true
-                dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest)
-              fi
-            fi
+            dir=$(packages/ardiacore/scripts/fetch-engine.sh --arch "$ENGINE_ARCH" --nearest --deepen)
             printf '%s\n' "$dir" >"$logs/engine.dir"
           ) >"$logs/engine.log" 2>&1 &
           engine_pid=$!
@@ -1428,16 +1854,21 @@ jobs:
           for entry in "${pull_pids[@]}"; do
             if wait "${entry%%:*}"; then prefetched+=("${entry#*:}"); fi
           done
-          if [ "$SUITE" != deb ]; then
+          if [ "$SUITE" != deb ] && [ "$FAMILY" != rpm ]; then
             rc=0
             wait "$distro_pid" || rc=$?
             cat "$logs/distro.log"
-            if [ "$FAMILY" = rpm ] || [ "$has_loader" = true ]; then
+            if [ "$has_loader" = true ]; then
               [ "$rc" = 0 ] || exit "$rc"
               prefetched+=("$prepared")
               export ARDIA_RPM_CACHE_MOUNT="$mount"
               echo "tested=true" >> "$GITHUB_OUTPUT"
             fi
+          elif [ "$FAMILY" = rpm ]; then
+            prefetched+=("$prepared")
+            export ARDIA_RPM_CACHE_MOUNT="$mount"
+            export ARDIA_RPM_PREPARED_WAIT_FILE="$logs/distro.status"
+            export ARDIA_RPM_PREPARED_LOG="$logs/distro.log"
           fi
           export ARDIA_PREFETCHED_IMAGES="${prefetched[*]}"
           case "$SUITE" in
@@ -1448,6 +1879,8 @@ jobs:
               ;;
             rpm-*)
               timeout -k 1m 25m scripts/linux/rpm-install-test.sh "$out/Ardia-$VERSION-linux-$CPU.rpm" "$prepared"
+              wait "$distro_pid" || true
+              echo "tested=true" >> "$GITHUB_OUTPUT"
               ;;
             flatpak-ubuntu)
               flatpak_rc=0
@@ -1497,19 +1930,21 @@ jobs:
         with:
           path: ~/.cache/ardia-distro-${{ matrix.suite }}
           key: ${{ steps.distro-cache.outputs.cache-primary-key }}
-      - if: ${{ success() && (matrix.suite == 'deb' || matrix.suite == 'rpm-fedora' || matrix.suite == 'flatpak-ubuntu') && steps.apt-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - if: ${{ success() && (matrix.suite == 'deb' || matrix.suite == 'rpm-fedora' || matrix.suite == 'flatpak-ubuntu') && steps.apt-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: ${{ steps.apt-meta.outputs.key }}
-      - if: ${{ success() && matrix.suite == 'flatpak-ubuntu' && steps.tools-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+      - id: prune-tools
+        if: ${{ success() && matrix.suite == 'flatpak-ubuntu' && steps.tools-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+        continue-on-error: true
+        run: scripts/linux/prune-flatpak-cache.sh
+      - &flatpak_cache_save
+        if: ${{ success() && steps.prune-tools.outcome == 'success' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.local/share/flatpak
-            ~/.cache/ardia-flatpak-state
-            !~/.cache/ardia-flatpak-state/build
-          key: linux-tools-v2${{ env.SUFFIX }}-main-full-${{ hashFiles('scripts/linux/linux_formats.py', 'scripts/linux/build-gpui.sh') }}
+          path: *flatpak_cache_paths
+          key: ${{ steps.tools-cache.outputs.cache-primary-key }}
 
   release-flatpak-x64:
     name: Linux GPUI release Flatpak export (x64)
@@ -1519,11 +1954,34 @@ jobs:
     timeout-minutes: 60
     env: *release_x64
     steps: &release_flatpak_steps
+      - *parallel_checkout_step
       - *release_checkout
+      - *prepare_binary_runner
+      - id: apt-meta
+        run: |
+          echo "key=apt-v2-ubuntu-24.04-${{ env.MACHINE }}-linux-release-flatpak-$(( $(date +%s) / (6 * 86400) ))" >> "$GITHUB_OUTPUT"
+          echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"
+      - id: apt-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.cache/ardia-apt
+          key: ${{ steps.apt-meta.outputs.key }}
       - *release_tune
-      - *release_free_disk
-      - *release_download_bins
-      - *release_chmod_verifier
+      - name: Start Flatpak release tools
+        env:
+          ARDIA_APT_OFFLINE: "1"
+          ARDIA_APT_CACHE_READ_ONLY: ${{ steps.apt-cache.outputs.cache-hit == 'true' || github.event_name == 'pull_request' }}
+        run: |
+          echo "LD_PRELOAD=" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/apt-release.status"
+          nohup env -u LD_PRELOAD ARDIA_APT_EATMYDATA=1 bash -s >"$RUNNER_TEMP/apt-release.log" 2>&1 <<'EOF' &
+          rc=0
+          scripts/linux/apt-install.sh flatpak flatpak-builder ostree elfutils shared-mime-info hicolor-icon-theme gtk-update-icon-cache dbus-x11 || rc=optional
+          echo "$rc" >"$RUNNER_TEMP/apt-release.status.part"
+          mv "$RUNNER_TEMP/apt-release.status.part" "$RUNNER_TEMP/apt-release.status"
+          EOF
+      - *download_bins
+      - *extract_bins
       - *release_node
       - *release_ubo
       - *release_engine_key
@@ -1531,26 +1989,18 @@ jobs:
       - *release_engine
       - id: tools-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.local/share/flatpak
-            ~/.cache/ardia-flatpak-state
-            !~/.cache/ardia-flatpak-state/build
-          key: linux-tools-v2${{ env.SUFFIX }}-main-full-${{ hashFiles('scripts/linux/linux_formats.py', 'scripts/linux/build-gpui.sh') }}
-          restore-keys: |
-            linux-tools-v2${{ env.SUFFIX }}-main-full-
-            linux-tools-v2${{ env.SUFFIX }}-main-
-            linux-tools-v1${{ env.SUFFIX }}-main-full-
-            linux-tools-v1${{ env.SUFFIX }}-main-
+        with: *flatpak_cache_restore
+      - name: Wait for Flatpak tools
+        id: apt-wait
+        env:
+          FLATPAK_ONLY: "true"
+        run: *release_apt_wait
       - name: Export the native Flatpak repository
+        if: steps.apt-wait.outputs.finished == 'true'
         run: |
           set -euo pipefail
           repo="$RUNNER_TEMP/linux-flatpak-repo"
           export ARDIA_FLATPAK_STATE_DIR="$HOME/.cache/ardia-flatpak-state"
-          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          scripts/linux/apt-install.sh flatpak flatpak-builder ostree elfutils shared-mime-info hicolor-icon-theme gtk-update-icon-cache dbus-x11 || true
           if ! timeout -k 1m 20m scripts/linux/release.sh "$VERSION" --cpu "$CPU" --engine "$ENGINE_DIR" \
             --app-lib "$RUNNER_TEMP/linux-bins/libardia_app_host.so" --update-verify "$RUNNER_TEMP/linux-bins/ardia-update-verify" \
             --ubo-dir "${{ steps.ubo.outputs.ext_dir }}" --out "$RUNNER_TEMP/flatpak-stage" --flatpak-only "$repo" \
@@ -1566,13 +2016,12 @@ jobs:
           print(f"chromium={data.get('chromium_version') or 'unknown'}")
           PY
           cat "$RUNNER_TEMP/flatpak-build.log"
-          if [ "$CPU" = arm64 ] && [ -d "$repo" ]; then
+          if [ -d "$repo" ]; then
             tar -cf "$RUNNER_TEMP/flatpak-repo.tar" -C "$repo" .
           fi
-      - if: env.CPU == 'arm64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: linux-flatpak-export-arm64
+          name: linux-flatpak-export-${{ env.CPU }}
           overwrite: true
           path: |
             ${{ runner.temp }}/flatpak-build.log
@@ -1581,30 +2030,19 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-      - name: Bundle and install-test x64 Flatpak
-        if: env.CPU == 'x64'
-        run: &bundle_flatpak |
-          scripts/linux/bundle-release.sh "$RUNNER_TEMP/linux-flatpak-repo" "$RUNNER_TEMP/flatpak"
-          if [ -f "$RUNNER_TEMP/flatpak-engine.txt" ]; then
-            cp "$RUNNER_TEMP/flatpak-engine.txt" "$RUNNER_TEMP/flatpak/flatpak-engine.txt"
-          fi
-      - if: env.CPU == 'x64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: &flatpak_result
-          name: linux-flatpak-result-${{ env.CPU }}
-          overwrite: true
-          path: ${{ runner.temp }}/flatpak
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-      - if: ${{ success() && steps.tools-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      - *release_apt_save
+      - id: tools-recheck
+        if: steps.tools-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: |
-            ~/.local/share/flatpak
-            ~/.cache/ardia-flatpak-state
-            !~/.cache/ardia-flatpak-state/build
-          key: linux-tools-v2${{ env.SUFFIX }}-main-full-${{ hashFiles('scripts/linux/linux_formats.py', 'scripts/linux/build-gpui.sh') }}
+          path: *flatpak_cache_paths
+          key: ${{ steps.tools-cache.outputs.cache-primary-key }}
+          lookup-only: true
+      - id: prune-tools
+        if: ${{ success() && steps.tools-cache.outputs.cache-hit != 'true' && steps.tools-recheck.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
+        continue-on-error: true
+        run: scripts/linux/prune-flatpak-cache.sh
+      - *flatpak_cache_save
 
   release-flatpak-arm64:
     name: Linux GPUI release Flatpak export (arm64)
@@ -1615,6 +2053,76 @@ jobs:
     env: *release_arm64
     steps: *release_flatpak_steps
 
+  release-bundle-x64:
+    name: Linux GPUI release bundle (x64)
+    needs: [identity, release-flatpak-x64]
+    if: ${{ !cancelled() && inputs.version != '' && needs.release-flatpak-x64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: *release_x64
+    steps: &release_bundle_steps
+      - &flatpak_checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
+        with:
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            scripts/lib
+            scripts/linux
+      - &flatpak_consumer_tools
+        name: Install Flatpak tools during the repository download
+        run: |
+          nohup bash -s >"$RUNNER_TEMP/apt-release.log" 2>&1 <<'EOF' &
+          rc=0
+          if [ -n "${IMAGE:-}" ]; then
+            scripts/linux/apt-install.sh ostree || rc=optional
+          else
+            scripts/linux/apt-install.sh flatpak ostree liblzma-dev || scripts/linux/apt-install.sh flatpak || rc=optional
+          fi
+          echo "$rc" >"$RUNNER_TEMP/apt-release.status.part"
+          mv "$RUNNER_TEMP/apt-release.status.part" "$RUNNER_TEMP/apt-release.status"
+          EOF
+      - &flatpak_download
+        id: repository
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        continue-on-error: true
+        with:
+          name: linux-flatpak-export-${{ env.CPU }}
+          path: ${{ runner.temp }}/export
+      - &flatpak_consumer_wait
+        name: Wait for Flatpak tools
+        id: tools
+        if: steps.repository.outcome == 'success'
+        env:
+          FLATPAK_ONLY: "true"
+        run: *release_apt_wait
+      - name: Restore the repository on x64
+        if: steps.tools.outputs.installed == 'true'
+        run: |
+          if [ -f "$RUNNER_TEMP/export/flatpak-repo.tar" ]; then
+            mkdir -p "$RUNNER_TEMP/linux-flatpak-repo"
+            if ! tar -xf "$RUNNER_TEMP/export/flatpak-repo.tar" -C "$RUNNER_TEMP/linux-flatpak-repo"; then
+              rm -rf "$RUNNER_TEMP/linux-flatpak-repo"
+            fi
+          fi
+      - name: Bundle the exported Flatpak
+        env:
+          ARDIA_FLATPAK_PARALLEL_XZ: "1"
+        run: |
+          scripts/linux/bundle-release.sh "$RUNNER_TEMP/linux-flatpak-repo" "$RUNNER_TEMP/flatpak"
+          if [ -f "$RUNNER_TEMP/export/flatpak-engine.txt" ]; then
+            cp "$RUNNER_TEMP/export/flatpak-engine.txt" "$RUNNER_TEMP/flatpak/flatpak-engine.txt"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-flatpak-result-${{ env.CPU }}
+          overwrite: true
+          path: ${{ runner.temp }}/flatpak
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
   release-bundle-arm64:
     name: Linux GPUI release bundle (arm64)
     needs: [identity, release-flatpak-arm64]
@@ -1622,36 +2130,264 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env: *release_arm64
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: scripts/linux
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        continue-on-error: true
-        with:
-          name: linux-flatpak-export-arm64
-          path: ${{ runner.temp }}/export
-      - name: Restore the arm64 repository on x64
+    steps: *release_bundle_steps
+
+  release-flatpak-ubuntu:
+    name: Linux GPUI release Flatpak install (x64 Ubuntu DRM)
+    needs: release-flatpak-x64
+    if: &flatpak_install_if ${{ !cancelled() && inputs.version != '' && needs.release-flatpak-x64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CPU: x64
+      IMAGE: ubuntu:24.04
+    outputs: &flatpak_install_outputs
+      passed: ${{ steps.install.outcome == 'success' }}
+    steps: &flatpak_install_steps
+      - name: Pull the test image during checkout and repository download
         run: |
-          if [ -f "$RUNNER_TEMP/export/flatpak-repo.tar" ] && scripts/linux/apt-install.sh flatpak; then
-            mkdir -p "$RUNNER_TEMP/linux-flatpak-repo"
-            if ! tar -xf "$RUNNER_TEMP/export/flatpak-repo.tar" -C "$RUNNER_TEMP/linux-flatpak-repo"; then
-              rm -rf "$RUNNER_TEMP/linux-flatpak-repo"
-            fi
+          nohup bash -s >"$RUNNER_TEMP/pull.log" 2>&1 <<'EOF' &
+          timeout -k 10s 3m docker pull -q "$IMAGE" && touch "$RUNNER_TEMP/pulled"
+          EOF
+      - *flatpak_checkout
+      - *flatpak_consumer_tools
+      - *flatpak_download
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: steps.repository.outcome == 'success'
+        continue-on-error: true
+        with: *flatpak_cache_restore
+      - *flatpak_consumer_wait
+      - id: install
+        if: steps.tools.outputs.finished == 'true'
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          repo="$RUNNER_TEMP/linux-flatpak-repo"
+          mkdir -p "$repo"
+          tar -xf "$RUNNER_TEMP/export/flatpak-repo.tar" -C "$repo"
+          if [ -f "$RUNNER_TEMP/pulled" ]; then export ARDIA_PREFETCHED_IMAGES="$IMAGE"; fi
+          args=(--cpu "$CPU" "$repo" "$IMAGE")
+          if [ "$IMAGE" = ubuntu:24.04 ]; then args=(--drm "${args[@]}"); fi
+          timeout -k 1m 30m scripts/linux/flatpak-install-test.sh "${args[@]}"
+      - name: Flag the Flatpak this release leaves out
+        if: steps.install.outcome == 'failure'
+        run: |
+          reason="the $CPU Flatpak failed scripts/linux/flatpak-install-test.sh on $IMAGE, so the release leaves it out (the install step log names why)"
+          echo "::error title=Flatpak left out of the release::$reason"
+          echo "- Linux: $reason" >> "$GITHUB_STEP_SUMMARY"
+
+  release-flatpak-fedora:
+    name: Linux GPUI release Flatpak install (x64 Fedora)
+    needs: release-flatpak-x64
+    if: *flatpak_install_if
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CPU: x64
+      IMAGE: fedora:43
+    outputs: *flatpak_install_outputs
+    steps: *flatpak_install_steps
+
+  release-rpm-install:
+    name: Linux GPUI release RPM install (${{ matrix.image }})
+    needs: [identity, release-rpm-x64]
+    if: ${{ !cancelled() && inputs.version != '' && needs.release-rpm-x64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: rpm-fedora, image: 'fedora:43', cache: libdnf5 }
+          - { suite: rpm-alma, image: 'almalinux:9', cache: dnf }
+          - { suite: rpm-opensuse, image: opensuse/tumbleweed, cache: zypp/packages }
+    env:
+      MACHINE: x86_64
+      FAMILY: rpm
+      VERSION: ${{ needs.identity.outputs.version }}
+      SUITE: ${{ matrix.suite }}
+      IMAGE: ${{ matrix.image }}
+      CACHE: ${{ matrix.cache }}
+    steps:
+      - *parallel_checkout_step
+      - *binary_checkout
+      - *install_apt_meta
+      - *install_apt_cache
+      - *release_tune
+      - name: Start host install tools
+        id: apt-start
+        env:
+          ARDIA_APT_OFFLINE: "1"
+          ARDIA_APT_CACHE_READ_ONLY: ${{ steps.apt-cache.outputs.cache-hit == 'true' || github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/apt-install.status"
+          nohup bash -s -- binutils rpm cpio createrepo-c gnupg openssl xz-utils zstd curl >"$RUNNER_TEMP/apt-install.log" 2>&1 <<'EOF' &
+          rc=0
+          scripts/linux/apt-install.sh "$@" || rc=$?
+          echo "$rc" >"$RUNNER_TEMP/apt-install.status.part"
+          mv "$RUNNER_TEMP/apt-install.status.part" "$RUNNER_TEMP/apt-install.status"
+          EOF
+      - *install_distro_cache
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: linux-native-x64-rpm
+          path: ${{ runner.temp }}/rpm
+      - name: Install the smoke-tested RPM
+        env:
+          ARDIA_DNF_CACHE_HIT: ${{ steps.distro-cache.outputs.cache-hit == 'true' }}
+        run: |
+          set -euo pipefail
+          pkg="Ardia-$VERSION-linux-x64.rpm"
+          result="$RUNNER_TEMP/$SUITE.result"
+          if grep -q '^rpm dropped:' "$RUNNER_TEMP/rpm/rpm-provenance.txt"; then
+            echo dropped >"$result"
+            exit 0
           fi
-          if [ -f "$RUNNER_TEMP/export/flatpak-engine.txt" ]; then
-            cp "$RUNNER_TEMP/export/flatpak-engine.txt" "$RUNNER_TEMP/flatpak-engine.txt"
+          (cd "$RUNNER_TEMP/rpm" && sha256sum -c "$pkg.sha256")
+          export ARDIA_RPM_PREPARE_TOOLS=1
+          mkdir -p "$HOME/.cache/ardia-distro-$SUITE"
+          export ARDIA_RPM_CACHE_MOUNT="$HOME/.cache/ardia-distro-$SUITE:/var/cache/$CACHE"
+          status="$RUNNER_TEMP/apt-install.status"
+          until [[ -f "$status" || $SECONDS -ge 600 ]]; do sleep 0.25; done
+          cat "$RUNNER_TEMP/apt-install.log"
+          if [[ ! -f "$status" || $(<"$status") != 0 ]]; then
+            echo "::warning::Host RPM tools unavailable, using container fallbacks"
           fi
-      - run: *bundle_flatpak
+          if timeout -k 1m 25m scripts/linux/rpm-install-test.sh "$RUNNER_TEMP/rpm/$pkg" "$IMAGE"; then
+            cp "$RUNNER_TEMP/rpm/$pkg.sha256" "$result"
+          else
+            echo "::error::RPM installation failed on $IMAGE"
+            echo failed >"$result"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: *flatpak_result
+        with:
+          name: linux-native-x64-${{ matrix.suite }}
+          path: ${{ runner.temp }}/${{ matrix.suite }}.result
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 1
+
+  release-native-x64:
+    name: Linux GPUI native artifacts (x64)
+    needs: [identity, release-packages-x64, release-rpm-install]
+    if: ${{ !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.release-packages-x64.result == 'success' && needs.release-rpm-install.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: *release_x64
+    steps: &native_assemble_steps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: linux-native-${{ env.CPU }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/linux
+      - name: Merge native release provenance
+        working-directory: ${{ runner.temp }}/linux
+        run: |
+          set -euo pipefail
+          identity() {
+            grep -E '^(version |commit |engine |chromium |app lib |cli )' "$1" | sed 's/), from .*/)/'
+          }
+          test -s provenance.txt
+          for lane in deb rpm appimage; do
+            test -s "$lane-provenance.txt"
+            diff -u <(identity provenance.txt) <(identity "$lane-provenance.txt")
+          done
+          verify_asset() {
+            local file=$1
+            test -s "$file"
+            test -s "$file.sha256"
+            [ "$(wc -l <"$file.sha256")" -eq 1 ]
+            awk -v name="$file" 'NF == 2 && $1 ~ /^[0-9a-f]{64}$/ && $2 == name { ok = 1 } END { exit !ok }' "$file.sha256"
+            sha256sum -c "$file.sha256"
+          }
+          verify_asset "Ardia-$VERSION-linux-$CPU.tar.xz"
+          verify_asset "Ardia-$VERSION-linux-$CPU.AppImage"
+          if [ "$CPU" = x64 ] && ! grep -q '^rpm dropped:' rpm-provenance.txt; then
+            rpm="Ardia-$VERSION-linux-x64.rpm"
+            for distro in fedora alma opensuse; do
+              result="rpm-$distro.result"
+              if grep -qx failed "$result"; then
+                rm -f "$rpm" "$rpm.sha256"
+                echo "rpm dropped: failed the $distro install test in run $GITHUB_RUN_ID" >>rpm-provenance.txt
+                echo "- Linux: RPM omitted after $distro install failure" >> "$GITHUB_STEP_SUMMARY"
+                break
+              fi
+              cmp "$rpm.sha256" "$result"
+            done
+          fi
+          for format in deb rpm; do
+            file="Ardia-$VERSION-linux-$CPU.$format"
+            if grep -q "^$format dropped:" "$format-provenance.txt"; then
+              test ! -e "$file" && test ! -e "$file.sha256" || exit 1
+            else
+              verify_asset "$file"
+            fi
+          done
+          verify_asset "ardia-bin-$VERSION$SUFFIX.src.tar.gz"
+          cli_file="ardia-cli-$VERSION-linux-$CPU.tar.gz"
+          if [ "$CPU" = arm64 ] && grep -q '^cli dropped: no pinned Linux arm64 command$' provenance.txt; then
+            test ! -e "$cli_file" && test ! -e "$cli_file.sha256" || exit 1
+          else
+            verify_asset "$cli_file"
+          fi
+          grep -q '^package ' provenance.txt
+          grep '^deb [0-9a-f]*  ' deb-provenance.txt >formats.txt
+          grep -m1 '^rpm ' rpm-provenance.txt >>formats.txt
+          grep '^appimage ' appimage-provenance.txt >>formats.txt
+          sed '/^package /r formats.txt' provenance.txt >provenance.tmp
+          sed -n '/^deb dropped:/p' deb-provenance.txt >>provenance.tmp
+          if ! grep -q '^rpm dropped:' formats.txt; then
+            sed -n '/^rpm dropped:/p' rpm-provenance.txt >>provenance.tmp
+          fi
+          mv provenance.tmp provenance.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ env.CPU == 'arm64' && 'linux-arm64' || 'linux-release-x64' }}
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.tar.xz
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.tar.xz.sha256
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.deb
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.deb.sha256
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.rpm
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.rpm.sha256
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.AppImage
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}.AppImage.sha256
+            ${{ runner.temp }}/linux/ardia-bin-${{ inputs.version }}${{ env.SUFFIX }}.src.tar.gz
+            ${{ runner.temp }}/linux/ardia-bin-${{ inputs.version }}${{ env.SUFFIX }}.src.tar.gz.sha256
+            ${{ runner.temp }}/linux/ardia-cli-${{ inputs.version }}-linux-${{ env.CPU }}.tar.gz
+            ${{ runner.temp }}/linux/ardia-cli-${{ inputs.version }}-linux-${{ env.CPU }}.tar.gz.sha256
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}-symbols.tar.xz
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}-symbols.tar.xz.sha256
+            ${{ runner.temp }}/linux/provenance.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ env.CPU == 'arm64' && 14 || 1 }}
+      - if: env.CPU == 'arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-release-arm64
+          overwrite: true
+          path: |
+            ${{ runner.temp }}/linux/*.sha256
+            ${{ runner.temp }}/linux/provenance.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  release-native-arm64:
+    name: Linux GPUI native artifacts (arm64)
+    needs: [identity, release-packages-arm64]
+    if: ${{ !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.release-packages-arm64.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env: *release_arm64
+    steps: *native_assemble_steps
 
   release-assemble-x64:
     name: Linux GPUI release artifacts (x64)
-    needs: [identity, release-packages-x64, release-flatpak-x64]
-    if: ${{ always() && !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.release-packages-x64.result == 'success' }}
+    needs: [identity, gpui-scripts, release-native-x64, release-bundle-x64, release-flatpak-ubuntu, release-flatpak-fedora]
+    if: ${{ always() && !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.gpui-scripts.result == 'success' && needs.release-native-x64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -1659,7 +2395,8 @@ jobs:
       SUFFIX: ""
       VERSION: ${{ needs.identity.outputs.version }}
       FLATPAK_EXPORT_OK: "false"
-      FLATPAK_RESULT_OK: ${{ needs.release-flatpak-x64.result == 'success' }}
+      FLATPAK_RESULT_OK: ${{ needs.release-bundle-x64.result == 'success' }}
+      FLATPAK_INSTALL_OK: ${{ needs.release-flatpak-ubuntu.outputs.passed == 'true' && needs.release-flatpak-fedora.outputs.passed == 'true' }}
     steps: &release_assemble_steps
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -1700,7 +2437,13 @@ jobs:
               "$(awk '/^engine key / { print $3; exit }' provenance.txt)" \
               "$(awk '/^engine source commit / { print $4; exit }' provenance.txt)" \
               "$(awk '/^chromium / { print $2; exit }' provenance.txt)")
-            if [ ! -f flatpak-engine.txt ] || [ "$(cat flatpak-engine.txt)" != "$native_engine" ]; then
+            if [ "$CPU" = x64 ] && [ "${FLATPAK_INSTALL_OK:-}" != true ]; then
+              rm -f Ardia-*-linux-*.flatpak Ardia-*-linux-*.flatpak.sha256
+              reason="it failed scripts/linux/flatpak-install-test.sh in run $GITHUB_RUN_ID"
+              echo "flatpak dropped: $reason" >flatpak-provenance.txt
+              echo "::error::$reason, so the release ships without the Flatpak"
+              echo "- Linux: the Flatpak is left out ($reason)" >>"$GITHUB_STEP_SUMMARY"
+            elif [ ! -f flatpak-engine.txt ] || [ "$(cat flatpak-engine.txt)" != "$native_engine" ]; then
               rm -f Ardia-*-linux-*.flatpak Ardia-*-linux-*.flatpak.sha256
               echo "flatpak dropped: engine identity did not match the native release in run ${GITHUB_RUN_ID:-unknown}" >flatpak-provenance.txt
             fi
@@ -1728,6 +2471,8 @@ jobs:
             ${{ runner.temp }}/linux/ardia-bin-${{ inputs.version }}${{ env.SUFFIX }}.src.tar.gz.sha256
             ${{ runner.temp }}/linux/ardia-cli-${{ inputs.version }}-linux-${{ env.CPU }}.tar.gz
             ${{ runner.temp }}/linux/ardia-cli-${{ inputs.version }}-linux-${{ env.CPU }}.tar.gz.sha256
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}-symbols.tar.xz
+            ${{ runner.temp }}/linux/Ardia-${{ inputs.version }}-linux-${{ env.CPU }}-symbols.tar.xz.sha256
             ${{ runner.temp }}/linux/provenance.txt
           if-no-files-found: error
           compression-level: 0
@@ -1770,8 +2515,8 @@ jobs:
 
   release-assemble-arm64:
     name: Linux GPUI release artifacts (arm64)
-    needs: [identity, release-packages-arm64, release-flatpak-arm64, release-bundle-arm64]
-    if: ${{ always() && !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.release-packages-arm64.result == 'success' }}
+    needs: [identity, release-native-arm64, release-flatpak-arm64, release-bundle-arm64]
+    if: ${{ always() && !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.release-native-arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

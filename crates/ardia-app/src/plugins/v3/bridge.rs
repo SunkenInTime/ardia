@@ -3,13 +3,11 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Sender, TryRecvError};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
-use tungstenite::Message;
-use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use super::bridge_shim::BridgeConfig;
 
@@ -18,7 +16,6 @@ pub const MAX_WAITING: usize = 32;
 pub use ardia_webkit::plugin_bridge::{MAX_MESSAGE_BYTES, MAX_TOPIC_BYTES};
 pub const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 pub const AUTH_WINDOW: Duration = Duration::from_secs(3);
-pub const READ_WAIT: Duration = Duration::from_millis(40);
 pub const ACCEPT_WAIT: Duration = Duration::from_millis(100);
 pub const EVICT_WAIT: Duration = Duration::from_millis(400);
 pub const CLOSE_BUDGET: Duration = Duration::from_secs(2);
@@ -67,6 +64,9 @@ impl BridgeEvent {
 
 pub type Events = Arc<dyn Fn(BridgeEvent) + Send + Sync>;
 
+#[path = "bridge_connection.rs"]
+mod connection;
+
 #[path = "bridge_handshake.rs"]
 mod handshake_io;
 
@@ -80,6 +80,7 @@ pub type LocalSink = Arc<dyn Fn(Value) + Send + Sync>;
 enum Outlet {
     Socket {
         outgoing: Sender<String>,
+        wake: Arc<mio::Waker>,
         queued: Arc<AtomicUsize>,
         stream: TcpStream,
     },
@@ -88,8 +89,9 @@ enum Outlet {
 
 impl Outlet {
     fn shut(&self) {
-        if let Outlet::Socket { stream, .. } = self {
+        if let Outlet::Socket { stream, wake, .. } = self {
             let _ = stream.shutdown(Shutdown::Both);
+            let _ = wake.wake();
         }
     }
 }
@@ -109,23 +111,94 @@ struct Shared {
     handshakes: Mutex<usize>,
     handshake_freed: Condvar,
     clients: Mutex<BTreeMap<u64, Client>>,
-    waiting: Mutex<BTreeMap<u64, (Instant, TcpStream)>>,
+    waiting: Mutex<BTreeMap<u64, Waiting>>,
     events: Events,
 }
 
-struct HandshakeSlot(Arc<Shared>);
+impl Shared {
+    fn new(plugin_id: &str, port: u16, events: Events) -> Shared {
+        Shared {
+            plugin_id: plugin_id.to_owned(),
+            token: fresh_token(),
+            port,
+            closed: AtomicBool::new(false),
+            next: AtomicU64::new(1),
+            handshakes: Mutex::new(0),
+            handshake_freed: Condvar::new(),
+            clients: Mutex::new(BTreeMap::new()),
+            waiting: Mutex::new(BTreeMap::new()),
+            events,
+        }
+    }
+
+    fn release_handshake(&self, held: &AtomicBool) {
+        if held.swap(false, Ordering::AcqRel) {
+            let mut count = self.handshakes.lock();
+            *count = count.saturating_sub(1);
+            self.handshake_freed.notify_one();
+        }
+    }
+}
+
+#[derive(Default)]
+struct ShutWake {
+    shut: bool,
+    wake: Option<Arc<mio::Waker>>,
+}
+
+type WakeCell = Arc<Mutex<ShutWake>>;
+
+struct Waiting {
+    deadline: Instant,
+    stream: TcpStream,
+    slot: Arc<AtomicBool>,
+    wake: WakeCell,
+}
+
+impl Waiting {
+    fn shut(self, shared: &Shared) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+        let mut cell = self.wake.lock();
+        cell.shut = true;
+        if let Some(wake) = &cell.wake {
+            let _ = wake.wake();
+        }
+        drop(cell);
+        shared.release_handshake(&self.slot);
+    }
+}
+
+struct HandshakeSlot {
+    shared: Arc<Shared>,
+    held: Arc<AtomicBool>,
+    wake: WakeCell,
+}
 
 impl HandshakeSlot {
+    fn held_by(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: Arc::clone(shared),
+            held: Arc::new(AtomicBool::new(true)),
+            wake: Arc::default(),
+        }
+    }
+
+    fn wake_on_shut(&self, wake: &Arc<mio::Waker>) -> bool {
+        let mut cell = self.wake.lock();
+        cell.wake = Some(Arc::clone(wake));
+        !cell.shut
+    }
+
     fn acquire(shared: &Arc<Shared>) -> Option<Self> {
         let mut count = shared.handshakes.lock();
         if *count < MAX_WAITING {
             *count += 1;
-            return Some(Self(Arc::clone(shared)));
+            return Some(Self::held_by(shared));
         }
         drop(count);
         {
             let mut waiting = shared.waiting.lock();
-            evict_oldest(&mut waiting);
+            evict_oldest(shared, &mut waiting);
         }
         let deadline = Instant::now() + EVICT_WAIT;
         let mut count = shared.handshakes.lock();
@@ -142,15 +215,13 @@ impl HandshakeSlot {
             }
         }
         *count += 1;
-        Some(Self(Arc::clone(shared)))
+        Some(Self::held_by(shared))
     }
 }
 
 impl Drop for HandshakeSlot {
     fn drop(&mut self) {
-        let mut count = self.0.handshakes.lock();
-        *count = count.saturating_sub(1);
-        self.0.handshake_freed.notify_one();
+        self.shared.release_handshake(&self.held);
     }
 }
 
@@ -168,18 +239,7 @@ impl Bridge {
             .local_addr()
             .map_err(|error| error.to_string())?
             .port();
-        let shared = Arc::new(Shared {
-            plugin_id: plugin_id.to_owned(),
-            token: fresh_token(),
-            port,
-            closed: AtomicBool::new(false),
-            next: AtomicU64::new(1),
-            handshakes: Mutex::new(0),
-            handshake_freed: Condvar::new(),
-            clients: Mutex::new(BTreeMap::new()),
-            waiting: Mutex::new(BTreeMap::new()),
-            events,
-        });
+        let shared = Arc::new(Shared::new(plugin_id, port, events));
         listener
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
@@ -235,10 +295,13 @@ impl Bridge {
             .get(&client)
             .filter(|client| client.authed)
             .ok_or_else(|| format!("there's no bridge client {client}"))?;
-        let (outgoing, queued) = match &target.outlet {
+        let (outgoing, queued, wake, stream) = match &target.outlet {
             Outlet::Socket {
-                outgoing, queued, ..
-            } => (outgoing, queued),
+                outgoing,
+                queued,
+                wake,
+                stream,
+            } => (outgoing, queued, wake, stream),
             Outlet::Local(sink) => {
                 if text.len() > MAX_MESSAGE_BYTES {
                     return Err("the message is too large for the page".into());
@@ -257,6 +320,10 @@ impl Bridge {
         let length = text.len();
         outgoing.send(text).map_err(|_| {
             queued.fetch_sub(length, Ordering::AcqRel);
+            "the extension disconnected".to_owned()
+        })?;
+        wake.wake().map_err(|_| {
+            let _ = stream.shutdown(Shutdown::Both);
             "the extension disconnected".to_owned()
         })
     }
@@ -315,8 +382,8 @@ impl Bridge {
             client.outlet.shut();
         }
         let waiting = std::mem::take(&mut *self.shared.waiting.lock());
-        for (_, stream) in waiting.values() {
-            let _ = stream.shutdown(Shutdown::Both);
+        for entry in waiting.into_values() {
+            entry.shut(&self.shared);
         }
         self.shared.handshake_freed.notify_all();
         self.wait_idle()
@@ -354,19 +421,22 @@ fn workers(shared: &Arc<Shared>) -> usize {
 fn expire(shared: &Shared) -> Option<Instant> {
     let now = Instant::now();
     let mut waiting = shared.waiting.lock();
-    waiting.retain(|_, (deadline, stream)| {
-        let open = *deadline > now;
-        if !open {
-            let _ = stream.shutdown(Shutdown::Both);
+    let expired: Vec<u64> = waiting
+        .iter()
+        .filter(|(_, entry)| entry.deadline <= now)
+        .map(|(id, _)| *id)
+        .collect();
+    for id in expired {
+        if let Some(entry) = waiting.remove(&id) {
+            entry.shut(shared);
         }
-        open
-    });
-    waiting.values().map(|(deadline, _)| *deadline).min()
+    }
+    waiting.values().map(|entry| entry.deadline).min()
 }
 
-fn evict_oldest(waiting: &mut BTreeMap<u64, (Instant, TcpStream)>) {
-    if let Some((_, (_, oldest))) = waiting.pop_first() {
-        let _ = oldest.shutdown(Shutdown::Both);
+fn evict_oldest(shared: &Shared, waiting: &mut BTreeMap<u64, Waiting>) {
+    if let Some((_, oldest)) = waiting.pop_first() {
+        oldest.shut(shared);
         ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
     }
 }
@@ -380,6 +450,10 @@ pub(super) fn accept_blocking(listener: &TcpListener) -> std::io::Result<(TcpStr
 #[cfg(unix)]
 #[path = "bridge_poll.rs"]
 mod readiness;
+
+#[cfg(test)]
+#[path = "bridge_slot_tests.rs"]
+mod slot_tests;
 
 fn accept_all(
     listener: &TcpListener,
@@ -436,16 +510,24 @@ fn accept_all(
                 return;
             }
             if waiting.len() >= MAX_WAITING {
-                evict_oldest(&mut waiting);
+                evict_oldest(shared, &mut waiting);
             }
-            waiting.insert(id, (Instant::now() + AUTH_WINDOW, control));
+            waiting.insert(
+                id,
+                Waiting {
+                    deadline: Instant::now() + AUTH_WINDOW,
+                    stream: control,
+                    slot: Arc::clone(&slot.held),
+                    wake: Arc::clone(&slot.wake),
+                },
+            );
         }
         let serving = Arc::clone(shared);
         let started = crate::counted::thread_under(
             &format!("ardia-plugin-bridge-client-{}", shared.plugin_id),
             crate::counted::token(),
             move || {
-                serve(stream, id, &serving, slot);
+                connection::serve(stream, id, &serving, slot);
                 serving.waiting.lock().remove(&id);
                 let was = serving.clients.lock().remove(&id);
                 if was.is_some_and(|client| client.authed) {
@@ -478,134 +560,6 @@ fn refuse(stream: &TcpStream, why: &str) {
     let _ = stream.shutdown(Shutdown::Both);
 }
 
-#[allow(clippy::result_large_err)]
-fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>, slot: HandshakeSlot) {
-    let control = match stream.try_clone() {
-        Ok(control) => control,
-        Err(_) => return,
-    };
-    let _ = stream.set_write_timeout(Some(AUTH_WINDOW));
-    let deadline = Instant::now() + AUTH_WINDOW;
-    let open = || Instant::now() < deadline && !shared.closed.load(Ordering::Acquire);
-    let port = shared.port;
-    let callback = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
-        match handshake_refusal(request, port) {
-            None => Ok(response),
-            Some(why) => {
-                let mut refused = ErrorResponse::new(Some(why.to_owned()));
-                *refused.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
-                Err(refused)
-            }
-        }
-    };
-    let mut origin = String::new();
-    let watched = |request: &Request, response: Response| {
-        origin = extension_origin(
-            request
-                .headers()
-                .get("origin")
-                .and_then(|value| value.to_str().ok()),
-        )
-        .unwrap_or_default();
-        callback(request, response)
-    };
-    let Some(mut socket) = handshake(stream, watched, open) else {
-        return refuse(&control, "the handshake failed");
-    };
-    let _ = socket.get_ref().set_read_timeout(Some(READ_WAIT));
-    let authed = loop {
-        if !open() {
-            break false;
-        }
-        match socket.read() {
-            Ok(Message::Text(text)) => {
-                let frame: Value = serde_json::from_str(text.as_str()).unwrap_or(Value::Null);
-                let token = frame
-                    .get("token")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let plugin = frame
-                    .get("pluginId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                break frame.get("type").and_then(Value::as_str) == Some("auth")
-                    && same_secret(&shared.token, token)
-                    && plugin == shared.plugin_id;
-            }
-            Ok(Message::Ping(_) | Message::Pong(_)) => continue,
-            Err(tungstenite::Error::Io(error))
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            _ => break false,
-        }
-    };
-    if !authed {
-        let _ = socket.close(None);
-        return refuse(&control, "the first frame didn't carry the bridge secret");
-    }
-    let (outgoing, waiting) = std::sync::mpsc::channel::<String>();
-    let queued = Arc::new(AtomicUsize::new(0));
-    let Ok(outlet_stream) = control.try_clone() else {
-        return;
-    };
-    let client = Client {
-        extension: origin.clone(),
-        outlet: Outlet::Socket {
-            outgoing,
-            queued: Arc::clone(&queued),
-            stream: outlet_stream,
-        },
-        authed: true,
-    };
-    if let Err(why) = register(shared, id, client) {
-        let _ = socket.close(None);
-        return refuse(&control, why);
-    }
-    drop(slot);
-    let _ = socket.get_ref().set_write_timeout(Some(AUTH_WINDOW));
-    if socket
-        .send(Message::text(
-            json!({ "type": "ready", "client": id }).to_string(),
-        ))
-        .is_err()
-    {
-        return;
-    }
-    (shared.events)(BridgeEvent::Connected {
-        client: id,
-        extension: origin,
-    });
-    loop {
-        if shared.closed.load(Ordering::Acquire) {
-            let _ = socket.close(None);
-            return;
-        }
-        loop {
-            match waiting.try_recv() {
-                Ok(text) => {
-                    queued.fetch_sub(text.len(), Ordering::AcqRel);
-                    if socket.send(Message::text(text)).is_err() {
-                        return;
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
-            }
-        }
-        match socket.read() {
-            Ok(Message::Text(text)) => {
-                if let Some(event) = incoming(id, text.as_str()) {
-                    (shared.events)(event);
-                }
-            }
-            Ok(Message::Close(_)) => return,
-            Ok(_) => {}
-            Err(tungstenite::Error::Io(error))
-                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(_) => return,
-        }
-    }
-}
-
 pub fn incoming(client: u64, text: &str) -> Option<BridgeEvent> {
     let frame: Value = serde_json::from_str(text).ok()?;
     let kind = frame.get("type").and_then(Value::as_str)?;
@@ -627,4 +581,32 @@ pub fn incoming(client: u64, text: &str) -> Option<BridgeEvent> {
         source: source.to_owned(),
         request,
     })
+}
+
+#[test]
+fn idle_client_has_no_read_timer_and_outbound_frames_wake_partial_reads() {
+    use super::bridge_tests::{auth, dial, origin};
+    use std::io::Write;
+
+    let bridge = Bridge::start("idle", Arc::new(|_| {})).unwrap();
+    let config = bridge.config();
+    let mut client = dial(config.port, Some(&origin()), None).unwrap();
+    let id = auth(&mut client, &config.token, "idle").unwrap()["client"]
+        .as_u64()
+        .unwrap();
+    {
+        let clients = bridge.shared.clients.lock();
+        let Outlet::Socket { stream, .. } = &clients[&id].outlet else {
+            panic!("expected a socket");
+        };
+        assert_eq!(stream.read_timeout().unwrap(), None);
+    }
+    client.get_mut().write_all(&[0x81]).unwrap();
+    bridge.send(id, "outbound", Value::Null).unwrap();
+    let frame = client.read().unwrap().into_text().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&frame).unwrap()["topic"],
+        "outbound"
+    );
+    assert!(bridge.close());
 }

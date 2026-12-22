@@ -1,6 +1,14 @@
+pub mod dump_folder;
+mod dump_scan;
 mod layout;
+pub mod minidump;
+mod runs;
+mod sending;
 
+pub use dump_scan::{report_new_dumps, trust_dumps_from_now_on};
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
+pub use runs::{note_run, note_still_running};
+pub use sending::report_new;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -43,7 +51,10 @@ pub const THIRD_PARTY_IMAGE: &str = "third party";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
+    pub file_name: String,
     pub pid: Option<u64>,
+    pub parent: Option<u64>,
+    pub launched: Option<f64>,
     pub time: f64,
     pub file_time: f64,
     pub process: String,
@@ -68,6 +79,7 @@ pub struct Report {
     pub fatal_at: Option<String>,
     pub posted_from: Option<String>,
     pub posted_frames: Vec<NativeFrame>,
+    pub stalled_frames: Option<Vec<NativeFrame>>,
     pub layout_writes: LayoutWrites,
 }
 
@@ -88,11 +100,15 @@ macro_rules! pattern {
 
 pattern!(
     our_images,
-    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
+    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|chrome(?:[_ ]elf)?\.dll$|libardia[_ ]app\.so$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
 );
 pattern!(
     system_path,
     r"^/(?:System/(?:Library|iOSSupport|DriverKit|Cryptexes)/|System/Volumes/Preboot/Cryptexes/|usr/lib/|usr/lib64/|usr/libexec/|Library/Apple/|lib/|lib64/)"
+);
+pattern!(
+    linux_system_library,
+    r"^(?:linux-(?:vdso|gate)|ld-linux[a-z0-9_-]*|lib(?:c|m|dl|rt|pthread|util|resolv|gcc_s|stdc\+\+|glib-2|gobject-2|gio-2|gmodule-2|gtk-[34]|gdk-3|gdk_pixbuf-2|cairo|pango[a-z0-9-]*|harfbuzz|fontconfig|freetype|dbus-1|atk[a-z0-9-]*|atspi|nss3|nssutil3|nspr4|smime3|softokn3|freebl3|X[A-Za-z0-9-]*|xcb[a-z0-9-]*|xkbcommon[a-z0-9-]*|wayland-[a-z]+|drm[a-z_]*|gbm|GL[A-Za-z0-9]*|EGL[A-Za-z0-9_]*|vulkan[a-z0-9_]*|gallium[a-z0-9.-]*|nvidia-[a-z0-9-]+|asound|pulse[a-z-]*|pipewire-[0-9.]+|udev|systemd|cups|expat|z|ffi))[.-][a-zA-Z0-9.+-]*$"
 );
 pattern!(
     stripped_export,
@@ -329,6 +345,18 @@ pub fn exceptions(report: &Report) -> Exceptions {
     };
     let crash = (mach_type, value, native_frames(&report.frames));
     let images = native_images(&report.images);
+    let stalled = report
+        .stalled_frames
+        .as_ref()
+        .filter(|frames| !frames.is_empty())
+        .map(|frames| {
+            (
+                "StalledCompositor".to_owned(),
+                "Compositor thread when the GPU process crashed because it stopped running tasks"
+                    .to_owned(),
+                native_frames(frames),
+            )
+        });
     let posted = (!report.posted_frames.is_empty()).then(|| {
         (
             "PostedTask".to_owned(),
@@ -342,7 +370,10 @@ pub fn exceptions(report: &Report) -> Exceptions {
             signal,
             subtype,
             images,
-            entries: std::iter::once(crash).chain(posted).collect(),
+            entries: std::iter::once(crash)
+                .chain(posted)
+                .chain(stalled)
+                .collect(),
         };
     }
     let kind = name.clone().unwrap_or_else(|| "NSException".into());
@@ -356,7 +387,11 @@ pub fn exceptions(report: &Report) -> Exceptions {
         signal,
         subtype,
         images,
-        entries: [thrown, crash].into_iter().chain(posted).collect(),
+        entries: [thrown, crash]
+            .into_iter()
+            .chain(posted)
+            .chain(stalled)
+            .collect(),
     }
 }
 
@@ -508,6 +543,10 @@ pub fn crash_details(report: &Report) -> Map<String, Value> {
             json!(source_place(report.posted_from.as_deref())),
         ),
         (
+            "crash_gpu_compositor_hang".to_owned(),
+            json!(report.stalled_frames.is_some()),
+        ),
+        (
             "crash_layout_writes_traffic".to_owned(),
             json!(report.layout_writes.traffic),
         ),
@@ -637,6 +676,14 @@ fn faulting_index(body: &Value) -> Option<usize> {
         .as_array()?
         .iter()
         .position(|t| t["triggered"].as_bool() == Some(true))
+}
+
+fn named_thread_frames(body: &Value, name: &str, images: &[(String, bool)]) -> Vec<NativeFrame> {
+    body["threads"]
+        .as_array()
+        .and_then(|threads| threads.iter().find(|t| t["name"].as_str() == Some(name)))
+        .map(|t| simplified(t.get("frames"), images))
+        .unwrap_or_default()
 }
 
 fn crashed_thread(body: &Value) -> (Option<String>, Option<String>) {
@@ -874,10 +921,15 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     } else {
         LayoutWrites::default()
     };
+    let stalled_frames = (process == "gpu" && thread.as_deref() == Some("VizCompositorWatchdog"))
+        .then(|| named_thread_frames(&body, "VizCompositorThread", &images));
     let launched = report_time(body.get("procLaunch"));
     let captured = report_time(body.get("captureTime"));
     Some(Report {
+        file_name: String::new(),
         pid: body["pid"].as_u64(),
+        parent: body["parentPid"].as_u64(),
+        launched: report_time_exact(body.get("procLaunch")),
         time: report_time_exact(body.get("captureTime")).unwrap_or(modified_ms),
         file_time: modified_ms,
         process: process.to_owned(),
@@ -910,6 +962,7 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
         fatal_at: note.fatal_at,
         posted_from: note.posted_from,
         posted_frames: note.posted_frames,
+        stalled_frames,
         layout_writes,
     })
 }
@@ -918,7 +971,7 @@ pub fn reports_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/DiagnosticReports"))
 }
 
-pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
+fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<Report> {
     let executable_name = owner.executable.rsplit('/').next().unwrap_or("").to_owned();
     let prefixes: Vec<String> = std::iter::once(executable_name)
         .chain(owner.helpers.iter().map(|(n, _)| n.clone()))
@@ -947,7 +1000,9 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
             if modified <= since {
                 return None;
             }
-            parse(&std::fs::read(entry.path()).ok()?, owner, modified)
+            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)?;
+            report.file_name = name;
+            runs.own(&report).then_some(report)
         })
         .collect();
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
@@ -1058,47 +1113,6 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     );
     raw.insert("crash_images".into(), json!(found.images));
     (props, raw)
-}
-
-pub fn report_new(
-    client: &Client,
-    owner: &Owner,
-    dir: &Path,
-    consent: Option<&Consent>,
-    context: &dyn Fn(&Report) -> Map<String, Value>,
-) -> usize {
-    let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    let mut reports = read_since(dir, since, owner);
-    layout::restore(client, &mut reports, consent);
-    let now = now_ms();
-    let mut latest = since;
-    let mut sent = 0;
-    for report in &reports {
-        latest = latest.max(report.file_time);
-        let (mut props, raw) = properties(report, now);
-        props.extend(context(report));
-        if client.capture(
-            "$exception",
-            &props,
-            consent,
-            CaptureOptions {
-                urgent: true,
-                persist: true,
-                raw: Some(raw),
-                ..CaptureOptions::default()
-            },
-        ) {
-            sent += 1;
-        }
-    }
-    let floor = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    if latest > floor {
-        client.save_fields(Map::from_iter([(
-            "crashCursor".to_owned(),
-            json!(latest as i64),
-        )]));
-    }
-    sent
 }
 
 #[cfg(test)]
@@ -1571,6 +1585,37 @@ mod tests {
             Some(whole),
             "uptime keeps reading whole seconds, as the old app did"
         );
+    }
+
+    #[test]
+    fn a_gpu_compositor_hang_report_sends_the_compositor_threads_frames() {
+        let gpu = |crashed: &str| {
+            let header = json!({"bundleID": "dev.ardia.helper.renderer"});
+            let body = json!({
+                "procPath": "/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework/Helpers/Ardia Helper (GPU).app/Contents/MacOS/Ardia Helper (GPU)",
+                "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
+                "faultingThread": 2,
+                "threads": [
+                    {"queue": "com.apple.main-thread", "name": "CrGpuMain", "frames": [{"imageIndex": 0, "imageOffset": 16}]},
+                    {"name": "VizCompositorThread", "frames": [{"imageIndex": 0, "imageOffset": 4096}]},
+                    {"name": crashed, "frames": [{"imageIndex": 0, "imageOffset": 32}]}
+                ],
+                "usedImages": [{"name": "Chromium Framework", "path": "/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework", "uuid": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"}]
+            });
+            parse(format!("{header}\n{body}").as_bytes(), &owner(), 1.0).expect("parsed")
+        };
+        let hung = gpu("VizCompositorWatchdog");
+        assert_eq!(crash_details(&hung)["crash_gpu_compositor_hang"], true);
+        let found = exceptions(&hung);
+        let stalled = found.entries.last().expect("an entry");
+        assert_eq!(stalled.0, "StalledCompositor");
+        assert_eq!(stalled.2[0]["image_offset"], "0x1000");
+        let elsewhere = gpu("GpuWatchdog");
+        assert_eq!(
+            crash_details(&elsewhere)["crash_gpu_compositor_hang"],
+            false
+        );
+        assert_eq!(exceptions(&elsewhere).entries.len(), 1);
     }
 
     #[test]

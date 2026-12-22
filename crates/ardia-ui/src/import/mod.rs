@@ -12,8 +12,8 @@ use crate::sidebar::motion_clock;
 use ardia_state::{BrowserState, Interest, ProfileId, Topics};
 use ardia_theme::layout::lights;
 use gpui::{
-    App, Context, FocusHandle, Focusable, FontWeight, IntoElement, ParentElement,
-    PathPromptOptions, Render, SharedString, Styled, Window, div, prelude::*,
+    App, Context, FocusHandle, Focusable, IntoElement, ParentElement, PathPromptOptions, Render,
+    SharedString, Styled, Window, div, prelude::*,
 };
 
 use crate::host::UiHost;
@@ -26,8 +26,8 @@ use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{
-    ButtonKind, Checkbox, MenuRow, Notice, NoticeTone, PopUp, PushButton, RadioLook, popover,
-    radio, spinner,
+    ButtonKind, Checkbox, MenuRow, Notice, NoticeTone, PopUp, PushButton, RadioLook,
+    pop_up_metrics, popover, radio, spinner,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::pop_up_menu::{self, PopUpChoice};
@@ -35,7 +35,7 @@ use crate::primitives::shapes::Avatar;
 use crate::primitives::theme_bridge::traffic_light_origin;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
-use ardia_theme::tokens::{TypeSize, space};
+use ardia_theme::tokens::{TypeSize, popover_width, space};
 
 pub const IMPORT_SIZE: [f32; 2] = [640.0, 600.0];
 pub const BROWSER_ROW: f32 = 52.0;
@@ -523,15 +523,14 @@ impl ImportWindowView {
         let Some(browser) = self.chosen() else {
             return false;
         };
-        if !browser.by_spaces() {
+        if !browser.picks_spaces() {
             return !self.source_profiles.is_empty();
         }
         !self.spaces.is_empty()
-            || (browser.sidebar == ImportSidebar::Zen
-                && browser
-                    .profiles
-                    .iter()
-                    .any(|p| p.spaces.is_empty() && self.source_profiles.contains(&p.id)))
+            || browser
+                .profiles
+                .iter()
+                .any(|p| p.spaces.is_empty() && self.source_profiles.contains(&p.id))
     }
 
     fn skip_encrypted(&mut self) {
@@ -942,11 +941,10 @@ fn browser_row(view: &ImportWindowView, browser: &ImportBrowser) -> gpui::AnyEle
             .child(steps::app_icon(view, &browser.id, 32.)),
     )
     .child(
-        div()
+        TextRole::TitleEmphasis
+            .apply(div())
             .flex_1()
             .min_w_0()
-            .text_size(px(TypeSize::Title.points()))
-            .font_weight(FontWeight::MEDIUM)
             .child(SharedString::from(browser.name.clone())),
     )
     .when(!detail.is_empty(), |this| {
@@ -1201,7 +1199,7 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
     let Some(browser) = view.chosen() else {
         return div().into_any_element();
     };
-    if browser.by_spaces() {
+    if browser.picks_spaces() {
         let zen = browser.sidebar == ImportSidebar::Zen;
         let mut rows: Vec<gpui::AnyElement> = browser
             .spaces()
@@ -1222,25 +1220,23 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
                 )
             })
             .collect();
-        if zen {
-            rows.extend(
-                browser
-                    .profiles
-                    .iter()
-                    .filter(|profile| profile.spaces.is_empty())
-                    .map(|profile| {
-                        select_row(
-                            view,
-                            format!("import-profile:{}", profile.id),
-                            view.source_profiles.contains(&profile.id),
-                            monogram(&profile.name, &p),
-                            profile.name.clone(),
-                            profile.is_default.then(|| "Default profile".to_owned()),
-                            command(format!("import:profile:{}", profile.id)),
-                        )
-                    }),
-            );
-        }
+        rows.extend(
+            browser
+                .profiles
+                .iter()
+                .filter(|profile| profile.spaces.is_empty())
+                .map(|profile| {
+                    select_row(
+                        view,
+                        format!("import-profile:{}", profile.id),
+                        view.source_profiles.contains(&profile.id),
+                        monogram(&profile.name, &p),
+                        profile.name.clone(),
+                        profile.is_default.then(|| "Default profile".to_owned()),
+                        command(format!("import:profile:{}", profile.id)),
+                    )
+                }),
+        );
         return div()
             .child(title_block(
                 SPACES_TITLE.to_owned(),
@@ -1332,7 +1328,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
         .child(
             div().debug_selector(|| "import-target".into()).child(
                 PopUp::raw("import-target", current, &p)
-                    .min_width(130.)
+                    .min_width(popover_width::COMPACT_TRIGGER)
                     .on_click(pop_up_menu::opener(
                         &view.host,
                         &view.emit,
@@ -1344,9 +1340,9 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
         .when_some(fallback, |this, choices| {
             this.child(
                 gpui::deferred(
-                    popover("import-target-menu", p.glass, 180., &p)
+                    popover("import-target-menu", p.glass, popover_width::COMPACT, &p)
                         .absolute()
-                        .bottom(px(26.))
+                        .bottom(px(pop_up_metrics::HEIGHT))
                         .right_0()
                         .children(choices.into_iter().map(|choice| {
                             let id = choice.value.expect("profile choice has an id");
@@ -1371,7 +1367,6 @@ pub const DONE_DELAY: Duration = ardia_theme::motion::duration::SCENE;
 pub const PAD_X: f32 = 32.0;
 pub const CATEGORY_ROW: f32 = 44.0;
 pub const FOOTER_HEIGHT: f32 = 56.0;
-pub const DISPLAY_TITLE: f32 = 22.0;
 pub const DONE_TOP: f32 = 40.0;
 
 pub fn kind_look(key: &str) -> (&'static str, Icon) {
@@ -1461,10 +1456,9 @@ pub(crate) fn title_block(
     div()
         .mb(px(space::XXL))
         .child(
-            div()
+            TextRole::Display
+                .apply(div())
                 .debug_selector(|| "import-title".into())
-                .text_size(px(DISPLAY_TITLE))
-                .font_weight(FontWeight::BOLD)
                 .child(SharedString::from(title)),
         )
         .when_some(subtitle, |this, subtitle| {

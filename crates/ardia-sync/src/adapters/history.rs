@@ -12,7 +12,8 @@ pub use ardia_sync_protocol::history::{
     HISTORY_WINDOW_MS as HISTORY_KEPT_MS, MAX_VISIT_TIMES as RECORD_VISIT_TIMES, SAME_VISIT_MS,
 };
 use ardia_sync_protocol::history::{
-    is_expired_ms, kept_visits_ms as kept_visits, near_ms as near, same_visits_ms as same_visits,
+    history_since_ms, is_expired_ms, kept_visits_ms as kept_visits, near_ms as near,
+    same_visits_ms as same_visits,
 };
 pub use ardia_sync_protocol::tabs::is_web_page_url;
 
@@ -115,7 +116,7 @@ fn extract_entries(
     now: i64,
     mut value: impl FnMut(&str, &HistoryEntry) -> Value,
 ) -> (IndexMap<String, Value>, HashSet<String>) {
-    let since = now - HISTORY_KEPT_MS;
+    let since = history_since_ms(now);
     let mut values = IndexMap::with_capacity(history.len());
     let mut older = HashSet::new();
     for entry in history.entries() {
@@ -132,6 +133,8 @@ fn extract_entries(
     }
     (values, older)
 }
+
+const ENGINE_BATCH: usize = 128;
 
 impl Adapter for HistoryAdapter {
     fn prefix(&self) -> &str {
@@ -161,7 +164,7 @@ impl Adapter for HistoryAdapter {
         let state = self.cx.view.profile_view(&self.profile)?;
         let history = state.history_of(&self.profile)?.clone();
         let now = ardia_state::store::now_ms();
-        let since = now - HISTORY_KEPT_MS;
+        let since = history_since_ms(now);
         let floor = floor_of(&history);
         let outside = |last| last < since || floor.is_some_and(|f| last <= f);
         let mut ignored = HashSet::new();
@@ -224,9 +227,8 @@ impl Adapter for HistoryAdapter {
         if plan.updates.is_empty() {
             return true;
         }
-        if !plan.add.is_empty() {
-            let pages: Vec<Value> = plan
-                .add
+        for batch in plan.add.chunks(ENGINE_BATCH) {
+            let pages: Vec<Value> = batch
                 .iter()
                 .map(|(u, t, v)| json!({ "u": u, "t": t, "v": v }))
                 .collect();
@@ -241,24 +243,22 @@ impl Adapter for HistoryAdapter {
                 return false;
             }
         }
-        if !plan.remove.is_empty() {
+        for batch in plan.remove.chunks(ENGINE_BATCH) {
             let removed = data_engine::call(
                 &self.cx,
                 &self.profile,
                 "ac_history_delete_urls",
-                json!({ "urls": plan.remove }),
+                json!({ "urls": batch }),
             );
             if removed.is_none() {
                 log::warn!("[sync] the engine didn't remove synced history pages");
                 return false;
             }
         }
-        let profile = self.profile.clone();
-        let updates = plan.updates;
-        data_engine::edit_state(&self.cx, move |state| {
-            merged_state(state, &profile, &updates)
-        });
-        true
+        self.cx
+            .host
+            .update_state(|state| (merged_state(state, &self.profile, &plan.updates), ()))
+            .is_some()
     }
 }
 
@@ -274,7 +274,7 @@ pub fn plan_apply(
     changed: &IndexSet<String>,
     now: i64,
 ) -> Option<ApplyPlan> {
-    let since = now - HISTORY_KEPT_MS;
+    let since = history_since_ms(now);
     let mut plan = ApplyPlan {
         add: Vec::new(),
         remove: Vec::new(),
@@ -345,13 +345,12 @@ pub fn merged_state(
     let current = state.history.get(&engine).cloned().unwrap_or_default();
     let mut by_url: IndexMap<String, HistoryEntry> = current
         .entries()
+        .filter(|entry| !matches!(updates.get(&entry.url), Some(None)))
         .map(|e| (e.url.clone(), e.clone()))
         .collect();
     for (url, update) in updates {
         match update {
-            None => {
-                by_url.shift_remove(url);
-            }
+            None => continue,
             Some(update) => match by_url.get(url) {
                 None => {
                     by_url.insert(url.clone(), update.clone());
@@ -434,6 +433,42 @@ mod tests {
             device,
             vec![adapter(cx, &ProfileId::default_profile())],
         );
+    }
+
+    #[test]
+    fn history_writes_bound_both_engine_calls_without_dropping_the_tail() {
+        let now = ardia_state::store::now_ms();
+        let (cx, engine) = fake::context(state_with(vec![]), "AAAA");
+        let mut history = HistoryAdapter {
+            cx,
+            profile: ProfileId::default_profile(),
+        };
+        let visible: IndexMap<_, _> = (0..257)
+            .map(|i| {
+                (
+                    format!("h:https://example.org/{i}"),
+                    json!({"t":"Page","n":1,"vt":[now]}),
+                )
+            })
+            .collect();
+        let changed = visible.keys().cloned().collect();
+        let scope = ScopeState::default();
+        let records = ApplyRecords::new(&scope, now, 0, false, &|| false);
+        assert!(history.apply(&visible, &changed, &records));
+        assert!(history.apply(&IndexMap::new(), &changed, &records));
+        for (service, key) in [
+            ("ac_history_add", "pages"),
+            ("ac_history_delete_urls", "urls"),
+        ] {
+            let sizes: Vec<_> = engine
+                .calls
+                .lock()
+                .iter()
+                .filter(|(name, _)| name == service)
+                .map(|(_, args)| args[key].as_array().unwrap().len())
+                .collect();
+            assert_eq!(sizes, [128, 128, 1]);
+        }
     }
 
     #[test]

@@ -75,6 +75,143 @@ impl<A: Clone + Eq + Hash, B: Clone + Eq + Hash> BiMap<A, B> {
     }
 }
 
+pub struct MirroredBiMap<A, B> {
+    map: BiMap<A, B>,
+    rights: RightIndex<A, B>,
+}
+
+pub struct RightIndex<A, B>(std::sync::Arc<parking_lot::RwLock<BiMap<A, B>>>);
+
+impl<A, B> Clone for RightIndex<A, B> {
+    fn clone(&self) -> Self {
+        Self(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl<A: Clone + Eq + Hash, B: Clone + Eq + Hash> RightIndex<A, B> {
+    pub fn get(&self, b: &B) -> Option<A> {
+        self.0.read().by_right(b).cloned()
+    }
+
+    pub fn left(&self, a: &A) -> Option<B> {
+        self.0.read().by_left(a).cloned()
+    }
+}
+
+impl<A, B> Default for MirroredBiMap<A, B> {
+    fn default() -> Self {
+        Self {
+            map: BiMap::default(),
+            rights: RightIndex(std::sync::Arc::default()),
+        }
+    }
+}
+
+impl<A: Clone + Eq + Hash, B: Clone + Eq + Hash> MirroredBiMap<A, B> {
+    pub fn right_index(&self) -> RightIndex<A, B> {
+        self.rights.clone()
+    }
+
+    pub fn insert(&mut self, a: A, b: B) {
+        self.map.insert(a.clone(), b.clone());
+        self.rights.0.write().insert(a, b);
+    }
+
+    pub fn by_left(&self, a: &A) -> Option<&B> {
+        self.map.by_left(a)
+    }
+
+    pub fn by_right(&self, b: &B) -> Option<&A> {
+        self.map.by_right(b)
+    }
+
+    pub fn remove_left(&mut self, a: &A) -> Option<B> {
+        let removed = self.map.remove_left(a);
+        self.rights.0.write().remove_left(a);
+        removed
+    }
+
+    pub fn remove_right(&mut self, b: &B) -> Option<A> {
+        let removed = self.map.remove_right(b);
+        self.rights.0.write().remove_right(b);
+        removed
+    }
+
+    pub fn clear(&mut self) {
+        self.map.clear();
+        self.rights.0.write().clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&A, &B)> {
+        self.map.iter()
+    }
+
+    pub fn lefts(&self) -> Vec<A> {
+        self.map.lefts()
+    }
+}
+
+pub struct SharedMap<K, V>(std::sync::Arc<parking_lot::Mutex<HashMap<K, V>>>);
+
+impl<K, V> Clone for SharedMap<K, V> {
+    fn clone(&self) -> Self {
+        Self(std::sync::Arc::clone(&self.0))
+    }
+}
+
+impl<K, V> Default for SharedMap<K, V> {
+    fn default() -> Self {
+        Self(std::sync::Arc::default())
+    }
+}
+
+impl<K: Eq + Hash, V: Clone> SharedMap<K, V> {
+    pub fn insert(&self, key: K, value: V) -> Option<V> {
+        self.0.lock().insert(key, value)
+    }
+
+    pub fn set(&self, key: K, value: Option<V>) {
+        let mut map = self.0.lock();
+        match value {
+            Some(value) => map.insert(key, value),
+            None => map.remove(&key),
+        };
+    }
+
+    pub fn remove(&self, key: &K) -> Option<V> {
+        self.0.lock().remove(key)
+    }
+
+    pub fn get(&self, key: &K) -> Option<V> {
+        self.0.lock().get(key).cloned()
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.0.lock().contains_key(key)
+    }
+
+    pub fn remove_if(&self, key: &K, matches: impl FnOnce(&V) -> bool) -> bool {
+        let mut map = self.0.lock();
+        let found = map.get(key).is_some_and(matches);
+        if found {
+            map.remove(key);
+        }
+        found
+    }
+
+    pub fn retain(&self, keep: impl FnMut(&K, &mut V) -> bool) {
+        self.0.lock().retain(keep);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileOwner {
     Regular(ProfileId),
@@ -101,15 +238,60 @@ impl ProfileOwner {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct ProfileMap {
     engine: HashMap<ProfileId, EngineProfileId>,
     owners: HashMap<EngineProfileId, ProfileOwner>,
     epochs: HashMap<EngineProfileId, u64>,
     next_epoch: u64,
+    published: ProfileReader,
+}
+
+#[derive(Debug, Default)]
+struct ProfileView {
+    engine: HashMap<ProfileId, EngineProfileId>,
+    owners: HashMap<EngineProfileId, ProfileOwner>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProfileReader(std::sync::Arc<parking_lot::RwLock<ProfileView>>);
+
+impl ProfileReader {
+    pub fn engine_of(&self, profile: &ProfileId) -> Option<EngineProfileId> {
+        self.0.read().engine.get(profile).copied()
+    }
+
+    pub fn owner(&self, engine_profile: EngineProfileId) -> Option<ProfileOwner> {
+        self.0.read().owners.get(&engine_profile).cloned()
+    }
+}
+
+impl Clone for ProfileMap {
+    fn clone(&self) -> Self {
+        let copy = ProfileMap {
+            engine: self.engine.clone(),
+            owners: self.owners.clone(),
+            epochs: self.epochs.clone(),
+            next_epoch: self.next_epoch,
+            published: ProfileReader::default(),
+        };
+        copy.publish();
+        copy
+    }
 }
 
 impl ProfileMap {
+    pub fn reader(&self) -> ProfileReader {
+        self.published.clone()
+    }
+
+    fn publish(&self) {
+        *self.published.0.write() = ProfileView {
+            engine: self.engine.clone(),
+            owners: self.owners.clone(),
+        };
+    }
+
     fn ensure_epoch(&mut self, engine_profile: EngineProfileId) -> u64 {
         *self.epochs.entry(engine_profile).or_insert_with(|| {
             self.next_epoch += 1;
@@ -159,6 +341,7 @@ impl ProfileMap {
         if !keep {
             self.owners.insert(engine_profile, owner);
         }
+        self.publish();
     }
 
     pub fn alias(&mut self, profile: ProfileId, engine_profile: EngineProfileId) {
@@ -169,10 +352,12 @@ impl ProfileMap {
             self.retire_owner(&profile, previous);
         }
         self.ensure_epoch(engine_profile);
+        self.publish();
     }
 
     pub fn note_owner(&mut self, engine_profile: EngineProfileId, owner: ProfileOwner) {
         self.owners.entry(engine_profile).or_insert(owner);
+        self.publish();
     }
 
     pub fn forget(&mut self, profile: &ProfileId) {
@@ -180,6 +365,7 @@ impl ProfileMap {
             return;
         };
         self.retire_owner(profile, engine_profile);
+        self.publish();
     }
 
     pub fn forget_engine(&mut self, engine_profile: EngineProfileId) -> Vec<ProfileId> {
@@ -195,6 +381,7 @@ impl ProfileMap {
         }
         self.owners.remove(&engine_profile);
         self.epochs.remove(&engine_profile);
+        self.publish();
         forgotten
     }
 

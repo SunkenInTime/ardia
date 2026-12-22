@@ -5,6 +5,7 @@ use std::sync::Arc;
 use ardia_state::groups::GroupColor;
 use ardia_state::live::{LiveCommand, LiveFolderKind};
 use ardia_state::model::{PageKind, TabLayout, TabPin};
+use ardia_state::omnibox::copied_link::copied_links;
 use ardia_state::omnibox::url::clean_url;
 use ardia_state::settings::{AddressBar, BookmarksBar, SettingsPatch};
 use ardia_state::splits::SplitSide;
@@ -50,29 +51,16 @@ pub fn copied_link_message(url: &str) -> &'static str {
 }
 
 pub fn link_text(tabs: &[&Tab], markdown: bool) -> Option<String> {
-    let lines: Vec<String> = tabs
+    let links: Vec<(String, &str)> = tabs
         .iter()
         .filter(|t| !t.url.is_empty())
-        .map(|t| {
-            let url = clean_url(&t.url);
-            if markdown {
-                format!("[{}]({url})", t.display_title().replace(['[', ']'], ""))
-            } else {
-                url
-            }
-        })
+        .map(|t| (t.display_title(), t.url.as_str()))
         .collect();
-    if lines.is_empty() {
-        return None;
-    }
-    Some(if markdown && lines.len() > 1 {
-        lines
-            .iter()
-            .map(|line| format!("- {line}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        lines.join("\n")
+    (!links.is_empty()).then(|| {
+        copied_links(
+            links.iter().map(|(title, url)| (title.as_str(), *url)),
+            markdown,
+        )
     })
 }
 
@@ -957,7 +945,8 @@ fn close_items(state: &BrowserState, tab: &Tab, f: &Facts) -> Vec<MenuEntry> {
             .shortcut(hint_when(f.active, state, "closeTab"))
             .msg(store(Action::CloseTabs {
                 tabs: vec![tab.id.clone()],
-                last_closes_window: false,
+                last_closes_window: state
+                    .pointer_close_closes_window(std::slice::from_ref(&tab.id)),
             }))
             .entry(),
         MenuEntry::submenu(
@@ -1267,7 +1256,7 @@ pub fn multi_tab_menu(
                 MenuItem::new("close", format!("Close {n} Tabs")).icon(Icon::XMark),
                 vec![store(Action::CloseTabs {
                     tabs: ids.clone(),
-                    last_closes_window: false,
+                    last_closes_window: state.pointer_close_closes_window(&ids),
                 })],
             ),
             with_msgs(

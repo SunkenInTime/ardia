@@ -4,6 +4,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$UpdateVerify = "",
   [string]$UboDir = "",
+  [switch]$NoUboSeed,
   [switch]$TestBuild,
   [switch]$Shippable,
   [string]$LauncherName = "",
@@ -32,6 +33,25 @@ function Resolve-Folder([string]$path, [string]$what, [string]$marker) {
   return $resolved
 }
 
+function Copy-TreeFast([string]$source, [string]$dest) {
+  if (-not (Test-Path -LiteralPath $dest -PathType Container)) {
+    New-Item -ItemType Directory -Path $dest -Force | Out-Null
+  }
+  $robocopy = Get-Command robocopy -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($robocopy) {
+    $srcArg = if ($source -match '^[A-Za-z]:\\$') { $source } else { $source.TrimEnd('\') }
+    $dstArg = if ($dest -match '^[A-Za-z]:\\$') { $dest } else { $dest.TrimEnd('\') }
+    & $robocopy.Source $srcArg $dstArg /E /MT:16 /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP | Out-Null
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($code -ge 8) { throw "robocopy failed ($code) copying '$source' to '$dest'" }
+    return
+  }
+  Get-ChildItem -LiteralPath $source -Force | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination $dest -Recurse
+  }
+}
+
 function Write-UboFingerprint([string]$extRoot, [string]$dest) {
   $sha = [System.Security.Cryptography.SHA256]::Create()
   try {
@@ -42,7 +62,12 @@ function Write-UboFingerprint([string]$extRoot, [string]$dest) {
     $lines = [System.Collections.Generic.List[string]]::new()
     foreach ($file in $files) {
       $rel = "./" + $file.FullName.Substring($extRoot.Length + 1).Replace('\', '/')
-      $h = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+      $stream = [System.IO.File]::OpenRead($file.FullName)
+      try {
+        $h = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+      } finally {
+        $stream.Dispose()
+      }
       $lines.Add("$h  $rel")
     }
     $text = ($lines -join "`n") + "`n"
@@ -93,8 +118,10 @@ if (Test-Path -LiteralPath $Out) {
 }
 $outRoot = (Resolve-Path -LiteralPath $Out).Path
 
-Get-ChildItem -LiteralPath $engineRoot -Force | Where-Object { $_.Name -ine $engineNotes -and $_.Name -ine $testMarker } | ForEach-Object {
-  Copy-Item -LiteralPath $_.FullName -Destination $outRoot -Recurse
+Copy-TreeFast $engineRoot $outRoot
+foreach ($skip in @($engineNotes, $testMarker)) {
+  $skipPath = Join-Path $outRoot $skip
+  if (Test-Path -LiteralPath $skipPath) { Remove-Item -LiteralPath $skipPath -Recurse -Force }
 }
 if (-not $TestBuild) {
   foreach ($marker in (Find-TestMarkers $outRoot)) { Remove-Item -LiteralPath $marker -Force }
@@ -110,11 +137,17 @@ if ($uboSource) {
   $extensionsDir = Join-Path $outRoot "Resources\Extensions"
   $ublockDest = Join-Path $extensionsDir "ublock"
   New-Item -ItemType Directory -Path $extensionsDir -Force | Out-Null
-  Copy-Item -LiteralPath $uboSource -Destination $ublockDest -Recurse
+  Copy-TreeFast $uboSource $ublockDest
+  if (-not $NoUboSeed) {
+    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $node) { throw "precompiling uBlock Origin needs node on PATH (or pass -NoUboSeed)" }
+    & $node.Source (Join-Path $repository "scripts\ubo\seed.mjs") --if-unseeded --chrome (Join-Path $outRoot $engineLauncher) --blocker $ublockDest
+    if ($LASTEXITCODE -ne 0) { throw "precompiling uBlock Origin failed ($LASTEXITCODE); see scripts/ubo/seed.mjs above" }
+  }
   Write-UboFingerprint $ublockDest (Join-Path $extensionsDir "ublock.fingerprint")
   $uboSettings = Join-Path $repository "crates\ardia-app\resources\extensions\ublock-lite-settings"
   if (Test-Path -LiteralPath $uboSettings -PathType Container) {
-    Copy-Item -LiteralPath $uboSettings -Destination (Join-Path $extensionsDir "ublock-lite-settings") -Recurse
+    Copy-TreeFast $uboSettings (Join-Path $extensionsDir "ublock-lite-settings")
   }
 }
 
@@ -129,12 +162,12 @@ if ($branded) {
 }
 
 . (Join-Path $PSScriptRoot "vc-runtime.ps1")
-$launcherImage = Read-PeImage ([System.IO.File]::ReadAllBytes($launcherPath))
+$launcherImage = Read-PeFile $launcherPath
 if (-not $launcherImage -or @("x64", "arm64") -notcontains $launcherImage.Cpu) { throw "$LauncherName is not an x64 or ARM64 program" }
-$appImage = Read-PeImage ([System.IO.File]::ReadAllBytes((Join-Path $outRoot $appLibrary)))
+$appImage = Read-PeFile (Join-Path $outRoot $appLibrary)
 if (-not $appImage -or $appImage.Cpu -ne $launcherImage.Cpu) { throw "$appLibrary is not a $($launcherImage.Cpu) DLL like $LauncherName" }
 if ($verifierSource) {
-  $verifierImage = Read-PeImage ([System.IO.File]::ReadAllBytes((Join-Path $outRoot $verifierName)))
+  $verifierImage = Read-PeFile (Join-Path $outRoot $verifierName)
   if (-not $verifierImage -or $verifierImage.Cpu -ne $launcherImage.Cpu) { throw "$verifierName is not a $($launcherImage.Cpu) program like $LauncherName" }
 }
 if ($Shippable -or $VcRedist) {
@@ -158,6 +191,6 @@ if ($Shippable) {
 
 $notes = @("bundled $appLibrary ($($launcherImage.Cpu))")
 if ($verifierSource) { $notes += "bundled $verifierName and $keyName" }
-if ($uboSource) { $notes += "bundled uBlock Origin" }
+if ($uboSource) { $notes += $(if ($NoUboSeed) { "bundled uBlock Origin" } else { "bundled, precompiled uBlock Origin" }) }
 $kind = if ($Shippable) { "shippable " } else { "" }
 Write-Output "GPUI app assembled ${kind}in $outRoot ($($notes -join ', '))"

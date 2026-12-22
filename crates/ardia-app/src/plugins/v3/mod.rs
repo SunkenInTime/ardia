@@ -40,6 +40,8 @@ pub use ardia_webkit::url_match;
 pub mod webkit_bridge;
 
 #[cfg(test)]
+mod bridge_pending;
+#[cfg(test)]
 mod bridge_tests;
 #[cfg(test)]
 mod bridge_wire_tests;
@@ -170,61 +172,117 @@ pub fn ring_on_theme_changes(store: &BrowserStore, bell: &Arc<ThemeBell>) -> Sub
     store.subscribe(Interest::Topics(topics), move |_| bell.ring())
 }
 
+#[cfg(test)]
 pub fn create(coordinator: &Arc<AppCoordinator>, data_dir: &Path, scratch: bool) -> Arc<Manager> {
-    let config_dir = super::folders::config_dir_for(data_dir, scratch);
-    Manager::new(
-        ManagerConfig {
-            data_dir: data_dir.to_path_buf(),
-            config_dir,
-            isolated: scratch || coordinator.config().background,
-            persist_grants: true,
-        },
-        Arc::new(env::CoordinatorV3Env::new(Arc::downgrade(coordinator))),
-        coordinator.plugin_ui.clone(),
-    )
+    let launch = Launch::loader(coordinator, data_dir, scratch)();
+    launch.manager.start_journal_watch();
+    launch.manager
+}
+
+pub(crate) struct Launch {
+    pub manager: Arc<Manager>,
+    pub active: bool,
+}
+
+impl Launch {
+    pub(crate) fn loader(
+        coordinator: &Arc<AppCoordinator>,
+        data_dir: &Path,
+        scratch: bool,
+    ) -> impl FnOnce() -> Self + Send + 'static {
+        let data_dir = data_dir.to_owned();
+        let isolated = scratch || coordinator.config().background;
+        let env = Arc::new(env::CoordinatorV3Env::new(Arc::downgrade(coordinator)));
+        let ui = coordinator.plugin_ui.clone();
+        move || {
+            let config_dir = super::folders::config_dir_for(&data_dir, scratch);
+            let manager = Manager::prepare(
+                ManagerConfig {
+                    data_dir,
+                    config_dir,
+                    isolated,
+                    persist_grants: true,
+                },
+                env,
+                ui,
+            );
+            let active = manager.plugins_would_run();
+            Self { manager, active }
+        }
+    }
+
+    pub(crate) fn preload(
+        coordinator: &Arc<AppCoordinator>,
+        data_dir: &Path,
+        scratch: bool,
+    ) -> Option<std::thread::JoinHandle<Self>> {
+        let load = Self::loader(coordinator, data_dir, scratch);
+        let carried = crate::counted::carried();
+        std::thread::Builder::new()
+            .name("ardia-plugin-restore".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                load()
+            })
+            .map_err(|problem| log::warn!("couldn't preload plugins: {problem}"))
+            .ok()
+    }
 }
 
 pub fn launch_safe_mode(
     coordinator: &Arc<AppCoordinator>,
-    manager: &Arc<Manager>,
+    active: bool,
     data_dir: &Path,
-) -> Option<safe_mode::SafeModeReason> {
+) -> safe_mode::LaunchDecision {
     let config = coordinator.config();
-    let started_ms = ardia_shell::diagnostics::now_ms();
-    let reason = safe_mode::decide_at_launch(
+    safe_mode::decide_at_launch(
         data_dir,
         config.safe_mode,
         config.background,
-        manager.plugins_would_run(),
-        started_ms,
-    );
-    let marker = crash_guard::path(data_dir);
+        active,
+        ardia_shell::diagnostics::now_ms(),
+    )
+}
+
+fn begin_launch(manager: &Arc<Manager>, decision: safe_mode::LaunchDecision) -> bool {
+    let safe_mode::LaunchDecision { reason, launch } = decision;
+    if let Some(reason) = reason {
+        manager.enter_safe_mode(reason);
+    }
+    if !manager.save_launch(&launch) {
+        return false;
+    }
+    let running = Arc::downgrade(manager);
     let healthy = crate::counted::schedule_under(
         "ardia-plugins-v3-crash-guard",
         crash_guard::HEALTHY_AFTER,
         move || {
-            crash_guard::mark_healthy(&marker, started_ms);
+            if let Some(manager) = running.upgrade() {
+                manager.mark_launch_healthy(&launch);
+            }
         },
     );
     if !healthy {
         log::warn!(target: "ardia_app::plugins::v3", "couldn't arm the crash guard's healthy mark");
     }
-    reason
+    true
 }
 
-pub fn start_in_background(manager: &Arc<Manager>, safe_mode: Option<safe_mode::SafeModeReason>) {
+pub fn start_in_background(manager: &Arc<Manager>, decision: safe_mode::LaunchDecision) {
+    let waiting = manager;
     let manager = Arc::clone(manager);
     let spawned = crate::counted::thread_under(
         "ardia-plugins-v3-start",
         crate::counted::token(),
         move || {
-            if let Some(reason) = safe_mode {
-                manager.enter_safe_mode(reason);
+            if !begin_launch(&manager, decision) {
+                return;
             }
             manager.start()
         },
     );
     if spawned.is_err() {
+        waiting.release_launch();
         log::warn!(target: "ardia_app::plugins::v3", "couldn't start programmable plugins");
     }
 }

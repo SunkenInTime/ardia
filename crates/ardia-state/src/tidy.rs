@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use ardia_browsing_core::tab_groups::TIDY_GROUP_AT;
 use indexmap::IndexMap;
 
 use crate::group_names::{Member, site_key, site_name};
@@ -288,7 +289,7 @@ pub fn tidy_plan_in(
     }
     let new_groups: Vec<(Vec<TabId>, String)> = loose
         .into_values()
-        .filter(|same| same.len() >= 2)
+        .filter(|same| same.len() >= TIDY_GROUP_AT)
         .map(|same| {
             let tabs: Vec<&Tab> = same
                 .iter()
@@ -513,6 +514,9 @@ fn restore_tidy_block<T: PartialEq>(order: &mut Vec<T>, block: &[T], before: Opt
         .unwrap_or(order.len());
     order.splice(index..index, moving);
 }
+
+#[cfg(test)]
+mod state_space;
 
 #[cfg(test)]
 mod tests {

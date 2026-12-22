@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 #include "ardia/core/ac_host_visibility.h"
+#include "ardia/desktop/ac_desktop_crash.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
 #include "base/functional/bind.h"
@@ -16,6 +18,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/ardia/ac_tab_info_shared.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/find_in_page/find_notification_details.h"
@@ -122,6 +125,7 @@ DesktopTabObserver::DesktopTabObserver(
       key_(std::move(key)),
       delegate_(std::move(delegate)),
       discarded_(contents->WasDiscarded()),
+      document_count_(contents->GetController().GetLastCommittedEntry() ? 1 : 0),
       last_visible_url_(contents->GetVisibleURL().spec()) {}
 
 DesktopTabObserver::~DesktopTabObserver() {
@@ -151,14 +155,21 @@ DesktopTabObserver* DesktopTabObserver::Attach(
     CreateForWebContents(contents, std::move(key), std::move(delegate));
     observer = FromWebContents(contents);
   } else {
-    const bool key_changed = observer->key_ != key;
-    observer->key_ = std::move(key);
-    observer->delegate_ = std::move(delegate);
-    if (key_changed) {
+    if (observer->key_ != key) {
+      observer->ReleaseKey();
       observer->last_now_playing_.reset();
     }
+    observer->key_ = std::move(key);
+    observer->delegate_ = std::move(delegate);
   }
   if (observer) {
+    DevToolsWindow::ardia_devtools_changed = [](content::WebContents* tab) {
+      if (auto* bound = DesktopTabObserver::FromWebContents(tab)) {
+        bound->SetDevToolsOpen(
+            DevToolsWindow::GetInstanceForInspectedWebContents(tab) != nullptr);
+      }
+    };
+    DevToolsWindow::ardia_devtools_changed(contents);
     observer->ObserveHelpers();
     if (observer->media_session_sample_.active) {
       observer->UpdateNowPlaying();
@@ -250,6 +261,26 @@ void DesktopTabObserver::Send(std::string_view name, base::DictValue data) {
   delegate_.send.Run("tab", std::move(payload));
 }
 
+void DesktopTabObserver::SetDevToolsOpen(bool open) {
+  if (key_.empty() || !delegate_.send || open == devtools_open_) {
+    return;
+  }
+  devtools_open_ = open;
+  base::DictValue event;
+  event.Set("event", "devToolsChanged");
+  event.Set("key", key_);
+  event.Set("open", open);
+  delegate_.send.Run("bridge", std::move(event));
+}
+
+void DesktopTabObserver::ReleaseKey(bool notify_close) {
+  SetDevToolsOpen(false);
+  if (notify_close) {
+    Send("windowClose", base::DictValue());
+  }
+  key_.clear();
+}
+
 void DesktopTabObserver::NoteNavigation() {
   if (navigation_pending_) {
     return;
@@ -311,6 +342,7 @@ void DesktopTabObserver::SendNavigation() {
   data.Set("canGoForward", controller.CanGoForward());
   data.Set("isLoading", shows_loading_ui);
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
+  data.Set("documentCount", document_count_);
   if (http_status_) {
     data.Set("httpStatus", http_status_);
   }
@@ -649,6 +681,11 @@ void DesktopTabObserver::DidFinishNavigation(content::NavigationHandle* handle) 
     }
   }
   if (handle->HasCommitted() && !handle->IsSameDocument()) {
+    if (!handle->IsErrorPage()) {
+      document_count_ = document_count_ == std::numeric_limits<int>::max()
+                            ? 1
+                            : document_count_ + 1;
+    }
     const net::HttpResponseHeaders* headers = handle->GetResponseHeaders();
     http_status_ = headers ? headers->response_code() : 0;
   }
@@ -782,9 +819,7 @@ void DesktopTabObserver::PrimaryMainFrameRenderProcessGone(
     return;
   }
   ClearMediaSession();
-  base::DictValue data;
-  data.Set("status", static_cast<int>(status));
-  Send("crashed", std::move(data));
+  Send("crashed", RendererCrash(status, web_contents()->GetCrashedErrorCode()));
 }
 
 void DesktopTabObserver::WasDiscarded() {
@@ -812,6 +847,7 @@ void DesktopTabObserver::DidToggleFullscreenModeForTab(bool entered_fullscreen,
 }
 
 void DesktopTabObserver::WebContentsDestroyed() {
+  SetDevToolsOpen(false);
   media_session_receiver_.reset();
   media_session_sample_ = {};
   media_position_.reset();
@@ -957,13 +993,14 @@ void DesktopTabObserver::OnFaviconUpdated(favicon::FaviconDriver*,
                                       const GURL& icon_url,
                                       bool,
                                       const gfx::Image&) {
-  if (!icon_url.is_valid()) {
-    return;
-  }
   base::DictValue data;
-  data.Set("url", icon_url.spec());
   base::ListValue urls;
-  urls.Append(icon_url.spec());
+  if (icon_url.is_valid()) {
+    data.Set("url", icon_url.spec());
+    urls.Append(icon_url.spec());
+  } else {
+    data.Set("url", "");
+  }
   data.Set("urls", std::move(urls));
   Send("favicon", std::move(data));
 }

@@ -77,21 +77,30 @@ struct PageSlot: View {
 
   var body: some View {
     let painted = tab?.state.hasPainted ?? false
+    let snapshot = painted && tab?.state.isOnScreen == true ? nil : snapshots.snapshot(for: core.id)
     ZStack {
       if let tab, tab.webView != nil {
         WebPageView(tab: tab, topInset: topInset, bottomInset: bottomInset)
           .id(tab.state.isLoaded ? "loaded" : "unloaded")
+          .allowsHitTesting(snapshot == nil)
+          .accessibilityHidden(snapshot != nil)
       }
-      if !painted {
+      if tab?.state.isFloatingVideo == true {
+        SnapshotFace(core: core, image: snapshots.snapshot(for: core.id))
+      } else if !painted {
         if isCurrent, let tab {
-          PagePlaceholder(page: tab.state, snapshot: snapshots.snapshot(for: core.id))
-            .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.fade)))
+          PagePlaceholder(page: tab.state, snapshot: snapshot)
+            .transition(snapshot == nil
+              ? AnyTransition.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.fade))
+              : .identity)
         } else {
-          SnapshotFace(core: core, image: snapshots.snapshot(for: core.id))
+          SnapshotFace(core: core, image: snapshot)
         }
-      } else if tab?.state.isOnScreen == false, let image = snapshots.snapshot(for: core.id) {
-        SnapshotFace(core: core, image: image)
-          .transition(.asymmetric(insertion: .identity, removal: .opacity.animation(Motion.fade)))
+      } else if tab?.state.isOnScreen == false {
+        if !isCurrent || snapshot != nil {
+          SnapshotFace(core: core, image: snapshot)
+            .transition(.identity)
+        }
       }
     }
   }
@@ -103,11 +112,9 @@ private struct SnapshotFace: View {
 
   var body: some View {
     ZStack {
-      Color(uiColor: .systemBackground)
+      ColorRoles.canvasSurface.color
       if let image {
         image.resizable().aspectRatio(contentMode: .fill).frame(maxHeight: .infinity, alignment: .top)
-      } else {
-        Favicon(image: nil, pageURL: core.url, size: FaviconSize.placeholder)
       }
     }
     .allowsHitTesting(false)

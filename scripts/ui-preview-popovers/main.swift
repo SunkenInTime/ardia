@@ -107,7 +107,7 @@ final class Preview: NSObject, NSApplicationDelegate {
         id: String(i), name: name,
         status: i == 0
           ? (paused ? "Paused" : "18 MB of 30 MB") : ["", "2.4 MB", "5.1 MB", "12 KB"][i],
-        path: "", progress: i == 0 ? 0.6 : nil, paused: i == 0 && paused, blocked: false,
+        path: "", identity: nil, progress: i == 0 ? 0.6 : nil, paused: i == 0 && paused, blocked: false,
         done: i != 0, exists: true, downloading: i == 0)
     }
     let panel = DownloadsPanel(
@@ -133,13 +133,14 @@ final class Preview: NSObject, NSApplicationDelegate {
   }
 
   func show(_ popover: NSPopover, _ controller: NSViewController) {
-    popover.behavior = .applicationDefined
-    popover.animates = false
+    PopoverHost.prepare(popover)
+    PopoverHost.extend(controller, by: popover.contentViewController?.view.safeAreaInsets ?? NSEdgeInsets())
     popover.contentViewController = controller
     popover.contentSize = controller.preferredContentSize
     let button = popover === site ? left : right
     if !popover.isShown && !CommandLine.arguments.contains("--check") {
       popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+      PopoverHost.extend(controller, by: controller.view.safeAreaInsets)
     }
   }
 }
@@ -152,8 +153,8 @@ if CommandLine.arguments.contains("--check") {
     preview.refresh()
     for panel in [preview.site, preview.downloads] {
       let host = panel.contentViewController!.view as! FilledView
-      precondition(host.bounds.width == PopoverContent.width && host.bounds.height > 0)
-      let transparent = PopoverContent.usesGlass(state == .on)
+      precondition(host.bounds.width == PopoverStyle.fallback(site: panel === preview.site).width && host.bounds.height > 0)
+      let transparent = PopoverContent.usesGlass(state == .on) || !PopoverContent.fillsUnderArrow
       precondition(host.fill.alphaComponent == (transparent ? 0 : 1))
     }
     let height = preview.downloads.contentSize.height

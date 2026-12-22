@@ -222,10 +222,10 @@ pub const DARK: ColorRoles = ColorRoles {
     field_border: DARK_BASE.border,
     switch_off: DARK_BASE.hover,
     knob_border: black(0.12),
-    form_accent: hex(0x0A84FF),
+    form_accent: shared::FORM_ACCENT_DARK,
     form_accent_pressed: hex(0x0060D0),
     on_accent: DARK_BASE.text,
-    destructive: hex(0xFF453A),
+    destructive: shared::DESTRUCTIVE_DARK,
     warning: hex(0xFF9F0A),
     success: hex(0x30D158),
     done: hex(0xA371F7),
@@ -314,10 +314,10 @@ pub const LIGHT: ColorRoles = ColorRoles {
     field_border: LIGHT_BASE.border,
     switch_off: black(0.1),
     knob_border: black(0.12),
-    form_accent: hex(0x007AFF),
+    form_accent: shared::FORM_ACCENT_LIGHT,
     form_accent_pressed: hex(0x0060D0),
     on_accent: RgbaColor::WHITE,
-    destructive: hex(0xFF3B30),
+    destructive: shared::DESTRUCTIVE_LIGHT,
     warning: hex(0xFF9500),
     success: hex(0x34C759),
     done: hex(0x8250DF),
@@ -849,6 +849,7 @@ mod glyphs;
 mod groups;
 pub mod media;
 pub mod radius;
+mod shared;
 pub mod space;
 mod type_scale;
 pub use type_scale::{DISPLAY_POINTS, HERO_POINTS, display_points, hero_points};
@@ -991,7 +992,13 @@ pub mod sheet_width {
     pub const XL: f32 = 560.0;
 }
 
+pub const fn caption_glyph() -> RgbaColor {
+    RgbaColor::BLACK.with_alpha(opacity::CAPTION_GLYPH)
+}
+
 pub mod popover_width {
+    pub const COMPACT: f32 = 180.;
+    pub const COMPACT_TRIGGER: f32 = 130.;
     pub const S: f32 = 300.0;
     pub const M: f32 = 340.0;
     pub const L: f32 = 360.0;
@@ -1006,6 +1013,14 @@ pub mod toast_layout {
     pub const STACK_GAP: f32 = super::space::S;
     pub const MAX_WIDTH: f32 = 420.0;
     pub const TWO_ACTION_MAX_WIDTH: f32 = 600.0;
+}
+
+pub const fn centered_inset(outer: f32, inner: f32) -> f32 {
+    if outer > inner {
+        (outer - inner) / 2.0
+    } else {
+        0.0
+    }
 }
 
 pub const fn concentric(outer: f32, inset: f32) -> f32 {

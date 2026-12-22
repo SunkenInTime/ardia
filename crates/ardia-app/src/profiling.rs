@@ -5,7 +5,10 @@ use std::time::Duration;
 use gpui::App;
 use serde_json::{Map, Value};
 
+use crate::platform::profiling as platform;
+
 pub fn start(data_dir: &Path) {
+    attach_main_loop();
     let mode = ardia_profile::Mode::from_env(std::env::var(ardia_profile::ENV).ok().as_deref());
     if !ardia_profile::start(mode, Some(data_dir)) {
         return;
@@ -15,6 +18,15 @@ pub fn start(data_dir: &Path) {
         Arc::new(submit),
     );
     ardia_profile::set_action_in_flight(action_in_flight);
+}
+
+fn attach_main_loop() {
+    if let Some(hooks) = ardia_profile::host_main_loop_hooks() {
+        gpui::main_loop::observe_main_loop(gpui::main_loop::MainLoopObserver {
+            woke: hooks.woke,
+            waiting: hooks.waiting,
+        });
+    }
 }
 
 pub fn action_in_flight() -> &'static str {
@@ -32,76 +44,6 @@ pub fn input_wait(event_uptime: f64, now_uptime: f64) -> Option<Duration> {
         .then(|| Duration::try_from_secs_f64(now_uptime - event_uptime).ok())
         .flatten()
 }
-
-#[cfg(target_os = "macos")]
-fn watch_input_waits() {
-    use std::ptr::NonNull;
-    use std::sync::Once;
-
-    use block2::RcBlock;
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    use objc2_app_kit::{NSEvent, NSEventType};
-
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let carried = crate::counted::carried();
-        let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
-            let _counting = carried.enter();
-            let at = unsafe { event.as_ref() }.timestamp();
-            let info: Retained<AnyObject> =
-                unsafe { msg_send![class!(NSProcessInfo), processInfo] };
-            let now: f64 = unsafe { msg_send![&*info, systemUptime] };
-            if let Some(waited) = input_wait(at, now) {
-                ardia_profile::input_waited(waited);
-            }
-            event.as_ptr()
-        });
-        let mask: u64 = (1 << NSEventType::KeyDown.0)
-            | (1 << NSEventType::LeftMouseDown.0)
-            | (1 << NSEventType::LeftMouseUp.0);
-        let monitor: Option<Retained<AnyObject>> = unsafe {
-            msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: mask, handler: &*handler]
-        };
-        std::mem::forget(monitor);
-        std::mem::forget(handler);
-    });
-}
-
-#[cfg(not(target_os = "macos"))]
-fn watch_input_waits() {}
-
-#[cfg(target_os = "macos")]
-fn watch_app_active() {
-    use std::ptr::NonNull;
-    use std::sync::Once;
-
-    use block2::RcBlock;
-    use objc2::runtime::AnyObject;
-
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        ardia_profile::set_app_active(crate::main_thread::mac::app_active());
-        for (name, active) in [
-            ("NSApplicationDidBecomeActiveNotification", true),
-            ("NSApplicationDidResignActiveNotification", false),
-        ] {
-            let handler = RcBlock::new(move |_: NonNull<AnyObject>| {
-                ardia_profile::set_app_active(active);
-            });
-            crate::note_center::observe_forever(
-                crate::note_center::Center::App,
-                name,
-                crate::note_center::Queue::Posting,
-                &handler,
-            );
-        }
-    });
-}
-
-#[cfg(not(target_os = "macos"))]
-fn watch_app_active() {}
 
 pub fn take_freeze_raw(fields: &mut Map<String, Value>) -> Map<String, Value> {
     let mut raw = Map::new();
@@ -125,7 +67,11 @@ fn submit(event: &'static str, mut fields: Map<String, Value>, epoch: &str) {
         return;
     }
     match event {
-        ardia_profile::report::FPS_EVENT | ardia_profile::report::SLOW_FRAME_EVENT => {
+        ardia_profile::report::FPS_EVENT
+        | ardia_profile::report::SLOW_FRAME_EVENT
+        | ardia_profile::expect::STUCK_EVENT
+        | ardia_profile::expect::GATE_EVENT
+        | ardia_profile::expect::FRUSTRATION_EVENT => {
             ardia_telemetry::capture_urgent_for(event, fields, &gathered);
             return;
         }
@@ -149,11 +95,11 @@ fn submit(event: &'static str, mut fields: Map<String, Value>, epoch: &str) {
 }
 
 pub fn observe_keys(cx: &mut App) {
+    platform::watch_app_active(cx.background_executor());
     if !ardia_profile::ENABLED {
         return;
     }
-    watch_input_waits();
-    watch_app_active();
+    platform::watch_input_waits();
     cx.intercept_keystrokes(|_, window, _| {
         ardia_profile::keystroke_began();
         ardia_profile::note_window_input(window.window_handle().window_id().as_u64());
@@ -202,10 +148,7 @@ mod tests {
     fn a_freeze_sends_its_frames_beside_its_properties_not_among_them() {
         let mut fields = Map::new();
         fields.insert("freeze_ms".into(), 500.into());
-        fields.insert(
-            "freeze_frames".into(),
-            serde_json::json!([{"module": "Ardia"}]),
-        );
+        fields.insert("freeze_frames".into(), "A100 s300".into());
         fields.insert("freeze_images".into(), serde_json::json!([]));
         fields.insert("freeze_system_cache".into(), Value::Null);
         let raw = take_freeze_raw(&mut fields);
@@ -214,7 +157,7 @@ mod tests {
             raw.keys().collect::<Vec<_>>(),
             ["freeze_frames", "freeze_images", "freeze_system_cache"]
         );
-        assert_eq!(raw["freeze_frames"][0]["module"], "Ardia");
+        assert_eq!(raw["freeze_frames"], "A100 s300");
     }
 
     #[test]

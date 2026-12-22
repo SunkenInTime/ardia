@@ -172,10 +172,10 @@ pub struct WebKitBook {
     reported_urls: HashMap<TabId, String>,
     mode_generation: u64,
     probing_video: HashSet<TabId>,
-    confirms: HashMap<u64, oneshot::Sender<bool>>,
-    next_confirm: u64,
+    pub(crate) confirms: HashMap<u64, oneshot::Sender<bool>>,
+    pub(crate) next_confirm: u64,
     pub(crate) applied_zoom: HashMap<TabId, f64>,
-    applied_muted: HashMap<TabId, bool>,
+    pub(crate) applied_muted: HashMap<TabId, bool>,
     stores: HashMap<TabId, (String, bool)>,
     finding: HashMap<TabId, String>,
     pub engine_back: HashMap<TabId, (PageEngine, String)>,
@@ -285,7 +285,7 @@ impl AppCoordinator {
         if crate::race_lab::offers_webkit_here() {
             return true;
         }
-        cfg!(target_os = "macos") && self.backend() == ardia_engine::EngineBackend::Mac
+        Self::SUPPORTS_WEBKIT && self.backend() == ardia_engine::EngineBackend::Mac
     }
 
     pub fn page_engine_of(&self, state: &BrowserState, tab: &TabId) -> PageEngine {
@@ -407,6 +407,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_webkit_page(&self, tab: &TabId) {
+        crate::scroll_zoom::forget_tab(tab);
         self.drop_page_requests(tab, true);
         page::forget_external_asks(tab);
         self.end_upload_arms_for_unbound_tab(tab);
@@ -1400,6 +1401,7 @@ impl AppCoordinator {
         if held_by_cli(tab) {
             return self.keep_for_cli(tab, &mv);
         }
+        let now = self.clock_now();
         let wait = {
             let mut bridge = self.bridge.lock();
             if bridge.webkit.moving.contains(tab) || bridge.webkit.cooling.contains(tab) {
@@ -1411,7 +1413,7 @@ impl AppCoordinator {
                 .last_moved
                 .get(tab)
                 .filter(|_| !mv.for_video)
-                .map(|at| SITE_MOVE_SPACING.saturating_sub(at.elapsed()))
+                .map(|at| SITE_MOVE_SPACING.saturating_sub(now.saturating_duration_since(*at)))
                 .filter(|left| !left.is_zero());
             if wait.is_none() {
                 bridge.webkit.pending_moves.remove(tab);
@@ -1424,21 +1426,23 @@ impl AppCoordinator {
                 bridge.webkit.cooling.insert(tab.clone());
                 queue_move(&mut bridge.webkit, tab, mv);
             }
-            let timed = tab.clone();
-            let started = self.after_webkit(wait, move |c| {
-                c.bridge.lock().webkit.cooling.remove(&timed);
-                c.settle_pending_move(&timed);
-            });
-            if !started {
-                let pending = {
-                    let mut bridge = self.bridge.lock();
-                    bridge.webkit.cooling.remove(tab);
-                    bridge.webkit.pending_moves.remove(tab)
+            let wait = self.clock().sleep("ardia-engine-move", wait);
+            let me = self.weak();
+            let tab = tab.clone();
+            self.spawn_under(crate::counted::token(), async move {
+                let elapsed = wait.await.is_ok();
+                let Some(me) = me.upgrade() else {
+                    return;
                 };
-                if let Some(pending) = pending {
-                    self.run_site_move(tab, pending);
+                me.bridge.lock().webkit.cooling.remove(&tab);
+                if elapsed {
+                    return me.settle_pending_move(&tab);
                 }
-            }
+                let pending = me.bridge.lock().webkit.pending_moves.remove(&tab);
+                if let Some(pending) = pending {
+                    me.run_site_move(&tab, pending);
+                }
+            });
             return;
         }
         self.run_site_move(tab, mv);
@@ -1559,14 +1563,6 @@ impl AppCoordinator {
             return;
         }
         self.start_site_move(tab, pending);
-    }
-
-    fn after_webkit(
-        &self,
-        delay: Duration,
-        job: impl FnOnce(&AppCoordinator) + Send + 'static,
-    ) -> bool {
-        self.later_under("ardia-engine-move", crate::counted::token(), delay, job)
     }
 
     pub(crate) fn offer_webkit(&self, tab: &TabId, key_system: &str) {
@@ -1976,11 +1972,12 @@ impl AppCoordinator {
             engine,
         });
         self.drop_live_page(tab);
+        let now = self.clock_now();
         self.bridge
             .lock()
             .webkit
             .last_moved
-            .insert(tab.clone(), Instant::now());
+            .insert(tab.clone(), now);
         let state = self.store().snapshot();
         if let Some(listed) = state.tab(tab.as_str())
             && listed.url.is_empty()

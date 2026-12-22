@@ -2,17 +2,22 @@
 resolver = "2"
 members = [
   "crates/ardia-theme",
+  "crates/ardia-motion",
   "crates/ardia-state",
   "crates/ardia-engine",
+  "crates/ardia-engine-ipc",
   "crates/ardia-import-readers",
   "crates/ardia-fs",
   "crates/ardia-platform",
+  "crates/ardia-units",
+  "crates/ardia-doctor",
   "crates/ardia-sync",
   "crates/ardia-webkit",
   "crates/ardia-ui",
   "crates/ardia-app",
   "crates/ardia-app-host",
   "crates/ardia-telemetry",
+  "crates/ardia-flight-recorder",
   "crates/ardia-profile",
   "crates/ardia-shell",
   "crates/ardia-sync-merge",
@@ -22,10 +27,12 @@ members = [
   "crates/ardia-content-rules",
   "crates/ardia-mobile-sync",
   "crates/ardia-mobile-store",
+  "crates/ardia-storage",
   "crates/ardia-mobile-ux",
   "crates/ardia-mobile",
   "crates/ardia-uniffi-bindgen",
   "crates/ardia-hotpatch",
+  "crates/ardia-test-features",
   "crates/ardia-dev-dylib",
   "third_party/gpui/gpui",
   "third_party/gpui/gpui_macos",
@@ -43,7 +50,7 @@ license = "Apache-2.0"
 publish = false
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("boringssl"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(feature, values("boringssl"))', 'cfg(verus_only)', 'cfg(verus_keep_ghost)', 'cfg(pdd_refute, values(any()))'] }
 clashing_extern_declarations = "deny"
 
 [workspace.lints.clippy]
@@ -79,6 +86,7 @@ ardia-state = { path = "crates/ardia-state" }
 ardia-engine = { path = "crates/ardia-engine" }
 ardia-ui = { path = "crates/ardia-ui" }
 ardia-telemetry = { path = "crates/ardia-telemetry" }
+ardia-flight-recorder = { path = "crates/ardia-flight-recorder" }
 ardia-profile = { path = "crates/ardia-profile" }
 ardia-shell = { path = "crates/ardia-shell" }
 ardia-sync-merge = { path = "crates/ardia-sync-merge" }
@@ -92,6 +100,7 @@ ardia-sync-core = { path = "packages/core-rs/crates/ardia-sync-core", default-fe
 ardia-import-readers = { path = "crates/ardia-import-readers" }
 ardia-fs = { path = "crates/ardia-fs" }
 ardia-platform = { path = "crates/ardia-platform" }
+ardia-units = { path = "crates/ardia-units" }
 ardia-sync = { path = "crates/ardia-sync" }
 ardia-webkit = { path = "crates/ardia-webkit" }
 ardia-dev-dylib = { path = "crates/ardia-dev-dylib" }
@@ -154,6 +163,18 @@ opt-level = 1
 opt-level = 2
 debug = 0
 
+[profile.test.package.ardia-state]
+opt-level = 2
+
+[profile.test.package.ardia-sync]
+opt-level = 2
+
+[profile.test.package.ardia-sync-merge]
+opt-level = 2
+
+[profile.test.package.ardia-storage]
+opt-level = 2
+
 [profile.dev-hot]
 inherits = "dev"
 opt-level = 0
@@ -211,7 +232,12 @@ debug = 0
 opt-level = 2
 
 [profile.mobile-ci]
-inherits = "mobile"
-opt-level = 1
+inherits = "release"
+opt-level = 0
 lto = false
-codegen-units = 16
+codegen-units = 64
+debug = 0
+panic = "unwind"
+
+[profile.mobile-ci.package."*"]
+opt-level = 1

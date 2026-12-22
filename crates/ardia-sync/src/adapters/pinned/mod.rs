@@ -1,6 +1,8 @@
 pub mod apply;
 pub mod area;
+pub mod claims;
 pub mod extract;
+mod homes;
 pub mod open_tabs;
 pub mod small;
 
@@ -17,7 +19,7 @@ use ardia_state::windows::{BrowserWindow, WindowKind};
 use ardia_state::{BrowserState, ProfileId, WindowId};
 use serde_json::{Map, Value};
 
-use super::{CycleContext, InTodaysNames};
+use super::{CycleContext, InTodaysNames, UntilJoined};
 
 pub(super) fn local_group_depths(
     s: &BrowserState,
@@ -243,7 +245,7 @@ pub fn anchor_in(value: Option<&Value>) -> Option<Option<String>> {
 pub fn synced_home(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
+        .filter(|s| !ardia_state::tabs::is_blank_address(s))
         .map(|s| ardia_state::tabs::app_new_tab_address(s.to_owned()))
 }
 
@@ -393,6 +395,13 @@ pub fn pinned_members(s: &BrowserState) -> HashSet<ardia_state::TabId> {
     ardia_state::groups::pinned_group_members(&s.groups)
 }
 
+pub(super) fn tab_mut<'a>(
+    s: &'a mut BrowserState,
+    id: &str,
+) -> Option<&'a mut ardia_state::tabs::Tab> {
+    Arc::make_mut(&mut s.tabs).get_mut(id).map(Arc::make_mut)
+}
+
 pub fn new_tab_id() -> ardia_state::TabId {
     ardia_state::TabId::new(format!("tab-{}", uuid::Uuid::new_v4().simple()))
 }
@@ -450,11 +459,27 @@ pub fn adapters(
         ];
         list.extend(
             area.into_iter()
-                .map(|adapter| Box::new(super::FromSession(adapter)) as Box<dyn Adapter>),
+                .map(|adapter| until_joined(cx, profile, Box::new(super::FromSession(adapter)))),
         );
     }
-    list.extend(open_tabs::adapters(cx, profile));
+    list.extend(
+        open_tabs::adapters(cx, profile)
+            .into_iter()
+            .map(|adapter| until_joined(cx, profile, adapter)),
+    );
     list
+}
+
+fn until_joined(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    adapter: Box<dyn Adapter>,
+) -> Box<dyn Adapter> {
+    Box::new(UntilJoined {
+        adapter,
+        cx: cx.clone(),
+        profile: profile.clone(),
+    })
 }
 
 pub fn prepare_scope(cx: &CycleContext, profile: &ProfileId, state: &mut ScopeState) {

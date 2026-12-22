@@ -4,6 +4,7 @@ mod macros;
 
 pub mod actions;
 pub mod adaptive_dark;
+pub mod agent_forks;
 pub mod air_traffic;
 pub mod arrangement;
 pub mod auto_clean_up;
@@ -19,6 +20,7 @@ pub mod downloads;
 pub mod duplicate_tabs;
 pub mod engines;
 pub mod extension_rules;
+pub mod group_carry;
 pub mod group_names;
 pub mod group_panel;
 pub mod group_unload;
@@ -64,13 +66,16 @@ pub use ardia_sync_merge as sync_engine;
 pub mod sync_writes;
 pub mod tab_map;
 pub mod tab_share;
+pub mod tab_use;
 pub mod tabs;
 pub mod telemetry_hooks;
 pub mod text_fragment;
 pub mod tidy;
 pub mod tile_letters;
 pub mod unread;
+pub mod window_fit;
 pub mod windows;
+pub mod zoom;
 
 pub use actions::{
     Action, ActionError, ChangeSet, GroupPatch, NewTab, Outcome, PageUpdate, ProfilePatch, Topics,
@@ -83,3 +88,6 @@ pub use model::Millis;
 pub use persistence::{DataDir, PersistError};
 pub use state::BrowserState;
 pub use store::{BrowserStore, Interest, Subscription, Update, UpdateStamp};
+
+#[cfg(kani)]
+mod proofs;

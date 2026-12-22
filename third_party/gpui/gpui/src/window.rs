@@ -16,16 +16,17 @@ use crate::{
     KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
     MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
-    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, ScaledPixels,
-    Scene, Shadow, SharedString, Size, SpriteAnimation, SpriteAnimationId, StrikethroughStyle,
-    Style, SubpixelSprite, Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap,
-    Task, TextInputConfiguration, TextInputStateChange, TextRenderingMode, TextStyle,
-    TextStyleRefinement, ThermalState, TransformationMatrix, Underline, UnderlineStyle,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations,
-    WindowFrameTiming, WindowInsets, WindowOptions, WindowParams, WindowTextSystem,
-    WindowVisibility, point, prelude::*, px, rems, size, transparent_black,
+    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    PresentationHealth, Priority, PromptButton, PromptLevel, Quad, Radians, Render,
+    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
+    SMOOTH_SVG_SCALE_FACTOR, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
+    SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
+    SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
+    TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
+    Underline, UnderlineStyle, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControls, WindowDecorations, WindowFrameTiming, WindowInsets, WindowOptions,
+    WindowParams, WindowTextSystem, WindowVisibility, point, prelude::*, px, rems, size,
+    transparent_black,
 };
 
 use crate::gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer};
@@ -72,6 +73,8 @@ pub(crate) mod a11y;
 mod catch_panic_tests;
 mod control_click;
 #[cfg(test)]
+mod drag_frame_tests;
+#[cfg(test)]
 mod input_frame_tests;
 mod liquid_glass;
 mod native_view;
@@ -87,7 +90,10 @@ pub use control_click::ControlClick;
 pub use liquid_glass::{PaintGlassSurface, PaintLiquidGlass};
 pub use native_view::NativeViewInputStep;
 use native_view::NativeViewState;
-pub use native_view::{ForeignWindowShade, NativeView, NativeViewDevicePlacement, NativeViewId};
+pub use native_view::{
+    ForeignWindowShade, MAX_NATIVE_VIEW_WARP_GRID, NativeView, NativeViewDevicePlacement,
+    NativeViewId, NativeViewUnderlay, NativeViewWarp,
+};
 pub use visual_effect::PaintVisualEffect;
 
 use self::a11y::A11y;
@@ -2048,17 +2054,32 @@ impl Frame {
     }
 
     fn trim_idle_memory(&mut self) {
-        self.element_states.shrink_to_fit();
-        self.accessed_element_states.shrink_to_fit();
-        self.mouse_listeners.shrink_to_fit();
-        self.hitboxes.shrink_to_fit();
-        self.window_control_hitboxes.shrink_to_fit();
-        self.deferred_draws.shrink_to_fit();
-        self.input_handlers.shrink_to_fit();
-        self.tooltip_requests.shrink_to_fit();
-        self.cursor_styles.shrink_to_fit();
-        self.direct_ascii_layouts.shrink_to_fit();
-        self.caught_prepaints.shrink_to_fit();
+        fn trim_vec<T>(vec: &mut Vec<T>) {
+            let keep = vec.len().max(128) * 2;
+            if vec.capacity() > keep * 2 {
+                vec.shrink_to(keep);
+            }
+        }
+        fn trim_map<K, V>(map: &mut collections::FxHashMap<K, V>)
+        where
+            K: Eq + std::hash::Hash,
+        {
+            let keep = map.len().max(128) * 2;
+            if map.capacity() > keep * 2 {
+                map.shrink_to(keep);
+            }
+        }
+        trim_map(&mut self.element_states);
+        trim_vec(&mut self.accessed_element_states);
+        trim_vec(&mut self.mouse_listeners);
+        trim_vec(&mut self.hitboxes);
+        trim_vec(&mut self.window_control_hitboxes);
+        trim_vec(&mut self.deferred_draws);
+        trim_vec(&mut self.input_handlers);
+        trim_vec(&mut self.tooltip_requests);
+        trim_vec(&mut self.cursor_styles);
+        trim_vec(&mut self.direct_ascii_layouts);
+        trim_vec(&mut self.caught_prepaints);
         self.scene.trim_idle_memory();
     }
 
@@ -2586,6 +2607,7 @@ pub struct Window {
     pub(crate) rem_size_override_stack: SmallVec<[Pixels; 8]>,
     pub(crate) viewport_size: Size<Pixels>,
     pub(crate) layout_engine: Option<TaffyLayoutEngine>,
+    prepaint_layout_id: Option<LayoutId>,
     pub(crate) fast_layout: crate::fast::layout_key::WindowLayout,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
@@ -3982,6 +4004,7 @@ impl Window {
             rem_size_override_stack: SmallVec::new(),
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
+            prepaint_layout_id: None,
             fast_layout: crate::fast::layout_key::WindowLayout::default(),
             root: None,
             element_id_stack: ElementIdStack::default(),
@@ -4241,6 +4264,11 @@ impl Window {
     /// visible here.
     pub fn is_visible(&self) -> bool {
         self.visibility.is_visible()
+    }
+
+    #[allow(missing_docs)]
+    pub fn presentation_health(&self) -> PresentationHealth {
+        self.platform_window.presentation_health()
     }
 
     /// Registers a callback to be invoked when the window's visibility changes.
@@ -4923,6 +4951,26 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn supports_native_view_warp(&self) -> bool {
+        self.platform_window.supports_native_view_warp()
+    }
+
+    #[allow(missing_docs)]
+    pub fn render_scene_snapshot_to_image(
+        &self,
+        snapshot: &crate::SceneSnapshot,
+        crop: Bounds<Pixels>,
+    ) -> anyhow::Result<image::RgbaImage> {
+        let scale = self.scale_factor();
+        let window = Bounds::new(Point::default(), self.viewport_size()).scale(scale);
+        let mut scene = Scene::default();
+        scene.replay_snapshot_translated(snapshot, Point::default(), window);
+        scene.finish();
+        let full = self.platform_window.render_to_image(&scene, 1.)?;
+        native_view::padded_crop(&full, crop.scale(scale))
+    }
+
+    #[allow(missing_docs)]
     pub fn set_foreign_window_shades(&mut self, shades: Vec<ForeignWindowShade>) {
         if self.foreign_window_shades == shades {
             return;
@@ -5217,7 +5265,6 @@ impl Window {
         self.rendered_frame.hit_test_count(position)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     #[allow(missing_docs)]
     pub fn holds_interactive_motion(&self) -> bool {
         self.input_rate_tracker.borrow().is_interactive()
@@ -5378,6 +5425,11 @@ impl Window {
         self.platform_window.start_window_move()
     }
 
+    #[allow(missing_docs)]
+    pub fn start_held_window_move(&self) {
+        self.platform_window.start_held_window_move()
+    }
+
     /// When using client side decorations, set this to the width of the invisible decorations (Wayland and X11)
     pub fn set_client_inset(&mut self, inset: Pixels) {
         self.client_inset = Some(inset);
@@ -5479,6 +5531,11 @@ impl Window {
     /// Only macOS honors this.
     pub fn set_keeps_key_appearance(&self, keeps: bool) {
         self.platform_window.set_keeps_key_appearance(keeps);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_frame_traffic_lights(&mut self, origin: Point<Pixels>, alpha: f32) {
+        self.next_frame.scene.traffic_lights = Some((origin, alpha.clamp(0., 1.)));
     }
 
     #[allow(missing_docs)]
@@ -5838,11 +5895,12 @@ impl Window {
     }
 
     #[allow(missing_docs)]
-    pub fn pointer_after_release(&self) -> Option<oneshot::Receiver<Option<crate::PointerTarget>>> {
-        self.platform_window.pointer_after_release()
+    pub fn start_tab_drag(&self) -> Option<oneshot::Receiver<Option<crate::PointerTarget>>> {
+        self.platform_window.start_tab_drag()
     }
 
-    pub(crate) fn pointer_exited(&self) -> bool {
+    #[allow(missing_docs)]
+    pub fn pointer_exited(&self) -> bool {
         self.pointer_exited
     }
 
@@ -6640,7 +6698,13 @@ impl Window {
 
         self.a11y.sync_active_flag();
         if self.a11y.is_active() {
-            self.a11y.begin_frame();
+            let scale = self.scale_factor();
+            self.a11y.begin_frame(accesskit::Rect {
+                x0: 0.0,
+                y0: 0.0,
+                x1: (self.viewport_size.width.0 * scale) as f64,
+                y1: (self.viewport_size.height.0 * scale) as f64,
+            });
         }
 
         let _inspector_width: Pixels = rems(30.0).to_pixels(self.current_rem_size());
@@ -8552,14 +8616,14 @@ impl Window {
     ) -> Entity<S> {
         let current_view = self.current_view();
         self.with_global_id(key.into(), |global_id, window| {
-            window.with_element_state(global_id, |state: Option<Entity<S>>, window| {
-                if let Some(state) = state {
-                    (state.clone(), state)
-                } else {
-                    let new_state = cx.new(|cx| init(window, cx));
-                    Self::observe_keyed_state(&new_state, current_view, cx);
-                    (new_state.clone(), new_state)
-                }
+            window.with_element_state_mut(global_id, |state, window| {
+                state
+                    .get_or_insert_with(|| {
+                        let state = cx.new(|cx| init(window, cx));
+                        Self::observe_keyed_state(&state, current_view, cx);
+                        state
+                    })
+                    .clone()
             })
         })
     }
@@ -8595,67 +8659,70 @@ impl Window {
     where
         S: 'static,
     {
+        self.with_element_state_mut(global_id, |slot, window| {
+            let (result, state) = f(slot.take(), window);
+            *slot = Some(state);
+            result
+        })
+    }
+
+    /// Borrows an element's state during drawing without moving it out of storage.
+    /// The slot is `None` on first use. Initialize it with [`Option::get_or_insert_with`]
+    /// or [`Option::get_or_insert_default`] to reuse the value across frames.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the callback leaves the slot empty.
+    #[inline(always)]
+    pub fn with_element_state_mut<S: 'static, R>(
+        &mut self,
+        global_id: &GlobalElementId,
+        f: impl FnOnce(&mut Option<S>, &mut Self) -> R,
+    ) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
 
         let (key, state) = self.take_element_state(global_id, TypeId::of::<S>());
-
-        if let Some(any) = state {
-            let ElementStateBox {
-                kept: _,
-                inner,
-                #[cfg(debug_assertions)]
-                type_name,
-            } = any;
-            // Using the extra inner option to avoid needing to reallocate a new box.
-            let mut state_box = inner
-                .downcast::<Option<S>>()
-                .map_err(|_| {
-                    #[cfg(debug_assertions)]
-                    {
-                        anyhow::anyhow!(
-                            "invalid element state type for id, requested {:?}, actual: {:?}",
-                            std::any::type_name::<S>(),
-                            type_name
-                        )
-                    }
-
-                    #[cfg(not(debug_assertions))]
-                    {
-                        anyhow::anyhow!(
-                            "invalid element state type for id, requested {:?}",
-                            std::any::type_name::<S>(),
-                        )
-                    }
-                })
-                .unwrap();
-
-            let state = state_box.take().expect(
-                "reentrant call to with_element_state for the same state type and element id",
+        let mut state = state.unwrap_or_else(|| ElementStateBox {
+            kept: false,
+            inner: Box::new(None::<S>),
+            #[cfg(debug_assertions)]
+            type_name: std::any::type_name::<S>(),
+        });
+        state.kept = false;
+        let Some(slot) = state.inner.downcast_mut::<Option<S>>() else {
+            #[cfg(debug_assertions)]
+            panic!(
+                "invalid element state type for id, requested {:?}, actual: {:?}",
+                std::any::type_name::<S>(),
+                state.type_name
             );
-            let (result, state) = f(Some(state), self);
-            state_box.replace(state);
-            self.insert_element_state(
-                key,
-                ElementStateBox {
-                    kept: false,
-                    inner: state_box,
-                    #[cfg(debug_assertions)]
-                    type_name,
-                },
+            #[cfg(not(debug_assertions))]
+            panic!(
+                "invalid element state type for id, requested {:?}",
+                std::any::type_name::<S>()
             );
-            result
-        } else {
-            let (result, state) = f(None, self);
-            self.insert_element_state(
-                key,
-                ElementStateBox {
-                    kept: false,
-                    inner: Box::new(Some(state)),
-                    #[cfg(debug_assertions)]
-                    type_name: std::any::type_name::<S>(),
-                },
-            );
-            result
+        };
+        let result = f(slot, self);
+        assert!(
+            slot.is_some(),
+            "element state must be initialized before returning"
+        );
+        self.insert_element_state(key, state);
+        result
+    }
+
+    #[inline(always)]
+    pub(crate) fn with_optional_state_mut<S: Default + 'static, R>(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        f: impl FnOnce(Option<&mut S>, &mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        match global_id {
+            Some(id) => self.with_element_state_mut(id, |state, window| {
+                f(Some(state.get_or_insert_default()), window)
+            }),
+            None => f(None, self),
         }
     }
 
@@ -8676,11 +8743,11 @@ impl Window {
         self.invalidator.debug_assert_paint_or_prepaint();
 
         if let Some(global_id) = global_id {
-            self.with_element_state(global_id, |state, cx| {
-                let (result, state) = f(Some(state), cx);
-                let state =
-                    state.expect("you must return some state when you pass some element id");
-                (result, state)
+            self.with_element_state_mut(global_id, |slot, window| {
+                let (result, state) = f(Some(slot.take()), window);
+                *slot =
+                    Some(state.expect("you must return some state when you pass some element id"));
+                result
             })
         } else {
             let (result, state) = f(None, self);
@@ -9928,6 +9995,24 @@ impl Window {
         self.layout_engine = Some(layout_engine);
     }
 
+    pub(crate) fn element_padding(&mut self) -> Edges<Pixels> {
+        let layout_id = self
+            .prepaint_layout_id
+            .expect("element padding requires prepaint");
+        let scale_factor = self.scale_factor();
+        self.layout_engine
+            .as_mut()
+            .unwrap()
+            .snapped_padding(layout_id, scale_factor)
+    }
+
+    pub(crate) fn replace_prepaint_layout_id(
+        &mut self,
+        layout_id: Option<LayoutId>,
+    ) -> Option<LayoutId> {
+        mem::replace(&mut self.prepaint_layout_id, layout_id)
+    }
+
     /// Obtain the bounds computed for the given LayoutId relative to the window. This method will usually be invoked by
     /// GPUI itself automatically in order to pass your element its `Bounds` automatically.
     ///
@@ -10824,6 +10909,9 @@ impl Window {
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
         crate::fast::dependencies::read_pointer(self);
         self.mouse_hit_test = self.pointer_hit_test(&self.rendered_frame);
+        let drag_frame_owed = cx.active_drag.is_some()
+            && (event.is::<MouseMoveEvent>() || event.is::<MouseUpEvent>())
+            && self.invalidator.is_dirty();
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -10873,6 +10961,9 @@ impl Window {
                 cx.ambient_changed::<crate::fast::dependencies::ambient::ActiveDrag>();
                 self.request_redraw();
             }
+        }
+        if drag_frame_owed {
+            self.invalidator.wake_platform();
         }
 
         // Auto-release pointer capture on mouse up
@@ -15613,6 +15704,35 @@ mod tests {
         assert!(cx.test_window(window).external_drag_files().is_empty());
     }
 
+    #[gpui::test]
+    fn a11y_root_node_covers_the_window(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| crate::EmptyView);
+        cx.update(|window, _| window.activate_a11y_for_tests());
+
+        for window_size in [size(px(400.), px(300.)), size(px(250.), px(500.))] {
+            cx.simulate_resize(window_size);
+            cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                let update = window.a11y_tree_for_tests().unwrap();
+                let (_, root) = update
+                    .nodes
+                    .iter()
+                    .find(|(id, _)| *id == super::a11y::ROOT_NODE_ID)
+                    .unwrap();
+                let scale_factor = window.scale_factor();
+                assert_eq!(
+                    root.bounds(),
+                    Some(accesskit::Rect {
+                        x0: 0.,
+                        y0: 0.,
+                        x1: f64::from(window_size.width.0 * scale_factor),
+                        y1: f64::from(window_size.height.0 * scale_factor),
+                    })
+                );
+            });
+        }
+    }
+
     struct FileDragView {
         path: PathBuf,
         observed_drag_moves: Rc<RefCell<Vec<Point<Pixels>>>>,
@@ -17100,6 +17220,114 @@ mod tests {
         // the hover.
         let widen = |root: &mut Root, _: &mut Window, _: &mut Context<Root>| root.width = px(300.);
         assert_eq!(update_and_draw(window, &child, cx, widen).0, 1.);
+    }
+
+    #[gpui::test]
+    fn notifying_a_shared_view_refreshes_every_cached_copy(cx: &mut TestAppContext) {
+        struct SharedChild {
+            renders: usize,
+        }
+
+        impl Render for SharedChild {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div().size_full().bg(crate::rgb(0x00ff00))
+            }
+        }
+
+        struct SharedParent {
+            child: crate::Entity<SharedChild>,
+        }
+
+        impl Render for SharedParent {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.child.clone())
+            }
+        }
+
+        struct IdleSibling {
+            renders: usize,
+        }
+
+        impl Render for IdleSibling {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.renders += 1;
+                div().size_full().bg(crate::rgb(0x0000ff))
+            }
+        }
+
+        struct SharedViewRoot {
+            first: crate::Entity<SharedParent>,
+            second: crate::Entity<SharedParent>,
+            sibling: crate::Entity<IdleSibling>,
+        }
+
+        impl Render for SharedViewRoot {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        self.first
+                            .clone()
+                            .cached(crate::StyleRefinement::default().size(px(100.))),
+                    )
+                    .child(
+                        self.second
+                            .clone()
+                            .cached(crate::StyleRefinement::default().size(px(100.))),
+                    )
+                    .child(
+                        self.sibling
+                            .clone()
+                            .cached(crate::StyleRefinement::default().size(px(100.))),
+                    )
+            }
+        }
+
+        let child = cx.new(|_| SharedChild { renders: 0 });
+        let sibling = cx.new(|_| IdleSibling { renders: 0 });
+        let window = cx.add_window(|_, cx| SharedViewRoot {
+            first: cx.new(|_| SharedParent {
+                child: child.clone(),
+            }),
+            second: cx.new(|_| SharedParent {
+                child: child.clone(),
+            }),
+            sibling: sibling.clone(),
+        });
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(child.read(cx).renders, 2, "both copies render once");
+            assert_eq!(sibling.read(cx).renders, 1);
+        })
+        .unwrap();
+
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(child.read(cx).renders, 2, "root notify replays both caches");
+            assert_eq!(sibling.read(cx).renders, 1);
+        })
+        .unwrap();
+
+        cx.update(|cx| child.update(cx, |_, cx| cx.notify()));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                child.read(cx).renders,
+                4,
+                "notifying the shared view must refresh every copy"
+            );
+            assert_eq!(
+                sibling.read(cx).renders,
+                1,
+                "the unrelated sibling must stay cached"
+            );
+        })
+        .unwrap();
     }
 
     #[gpui::test]

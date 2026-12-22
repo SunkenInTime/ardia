@@ -8,7 +8,9 @@ builds libardia_app.so from crates/ardia-app-host with ARDIA_RELEASE_VERSION,
 fetches the pinned ardia CLI,
 builds lib/ardia/ardia-update-verify (scripts/linux/update-verify.sh), prepares
 uBlock Origin via crates/ardia-app/resources/ubo.sh, packages
-Ardia-<version>-linux-<cpu>.tar.xz with lib/ardia/VERSION and the CLI, and the
+Ardia-<version>-linux-<cpu>.tar.xz with lib/ardia/VERSION and the CLI, with
+Ardia-<version>-linux-<cpu>-symbols.tar.xz (the app library'"'"'s symbols by build ID,
+scripts/linux/app_symbols.py, from the .debug file beside --app-lib), and the
 same build as Ardia-<version>-linux-<cpu>.deb and .AppImage and, from the
 tarball, Ardia-<version>-linux-<cpu>.rpm (unsigned: scripts/linux/rpm/sign-release.sh
 signs it and writes its dnf and zypper repository) and the Flatpak bundle
@@ -33,6 +35,8 @@ manifest Ardia-<version>-linux-update.txt (scripts/linux/sign-update.mjs).
                        running flatpak build-bundle synchronously
   --flatpak-only DIR   stage the same release inputs and export only the Flatpak repository
   --external-flatpak   package the other formats while a separate job builds the Flatpak
+  --ci-lane tar|deb|rpm|appimage
+                       build one native lane for external verification and assembly
   --allow-dirty        build with uncommitted changes (a test build, never a release)
   --skip-smoke         skip scripts/linux/smoke-gpui.mjs
   -h, --help           show this help'
@@ -92,6 +96,7 @@ update_verify=""
 out=""
 defer_flatpak_repo=""
 flatpak_mode=all
+lane=all
 allow_dirty=0
 skip_smoke=0
 update_key=${LINUX_UPDATE_KEY_FILE:-}
@@ -115,6 +120,9 @@ while [ $# -gt 0 ]; do
         shift
       fi
       ;;
+    --ci-lane)
+      case ${2:-} in tar|deb|rpm|appimage) lane=$2 ;; *) die "invalid --ci-lane" ;; esac
+      shift 2 ;;
     --allow-dirty) allow_dirty=1; shift ;;
     --skip-smoke) skip_smoke=1; shift ;;
     -*) echo "$usage" >&2; exit 64 ;;
@@ -122,6 +130,10 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$version" ] || { echo "$usage" >&2; exit 64; }
+if [ "$lane" != all ]; then
+  [ "$skip_smoke" = 1 ] && [ "$flatpak_mode" = --external-flatpak ] && [ -z "$update_key" ] || die "--ci-lane requires external smoke, Flatpak and signing"
+  [ -n "$out" ] && [ ! -e "$out" ] || die "--ci-lane requires a fresh --out directory"
+fi
 case $cpu in
   x64) suffix=""; engine_arch=linux-x86_64; arch_flag=--package ;;
   arm64) suffix=-arm64; engine_arch=linux-arm64; arch_flag=--arm64-package ;;
@@ -156,7 +168,7 @@ notes="apps/site/src/content/release-notes/$version.md"
 [ -f "$notes" ] || die "no release notes: write $notes first"
 
 release_inputs=(version.env crates third_party/gpui Cargo.toml Cargo.lock packages/core-rs engine scripts/linux
-  apps/cli/install.sh apps/browser/official-plugins.json scripts/release/official-plugins.py)
+  scripts/lib/cargo-path.sh apps/cli/install.sh apps/browser/official-plugins.json scripts/release/official-plugins.py)
 dirty=$(git status --porcelain -- "${release_inputs[@]}") || die "git status failed, so the release inputs can't be shown to be committed"
 if [ -n "$dirty" ]; then
   echo "$dirty" >&2
@@ -178,6 +190,7 @@ release_output_entry() {
     Ardia-*-linux-${cpu}.rpm|Ardia-*-linux-${cpu}.rpm.sha256|Ardia-*-linux-${cpu}.flatpak|Ardia-*-linux-${cpu}.flatpak.sha256) return 0 ;;
     ardia-bin-*.src.tar.gz|ardia-bin-*.src.tar.gz.sha256) return 0 ;;
     ardia-cli-*-linux-${cpu}.tar.gz|ardia-cli-*-linux-${cpu}.tar.gz.sha256) return 0 ;;
+    Ardia-*-linux-${cpu}-symbols.tar.xz|Ardia-*-linux-${cpu}-symbols.tar.xz.sha256|.Ardia-*-linux-${cpu}-symbols.tar.xz.partial) return 0 ;;
     Ardia-*-linux${suffix}-update.txt|Ardia-*-linux${suffix}-update.txt.sig) return 0 ;;
     ardia-rpm${suffix}-repodata-*) return 0 ;;
   esac
@@ -207,6 +220,7 @@ rpm_name="Ardia-$version-linux-${cpu}.rpm"
 flatpak_name="Ardia-$version-linux-${cpu}.flatpak"
 appimage_name="Ardia-$version-linux-${cpu}.AppImage"
 cli_name="ardia-cli-$version-linux-${cpu}.tar.gz"
+symbols_name="Ardia-$version-linux-${cpu}-symbols.tar.xz"
 srcpkg_name="ardia-bin-$version$suffix.src.tar.gz"
 update_name="Ardia-$version-linux${suffix}-update.txt"
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
@@ -290,14 +304,32 @@ if [ "$flatpak_mode" = --flatpak-only ]; then
   python3 scripts/linux/linux_formats.py from-dir --cpu "$cpu" --dir "$stage_root" --version "$version" --flatpak-repo "$defer_flatpak_repo"
   exit 0
 fi
-start_bg "$out/package-build.log" python3 scripts/linux/package.py \
-  --from-stage "$stage_root" \
-  --version "$version" \
-  --cpu "$cpu" \
-  --destination "$out/$package_name" \
-  --deb "$out/$deb_name" \
-  --appimage "$out/$appimage_name"
-pkg_pid="$bg_pid"
+pack=(python3 scripts/linux/package.py --from-stage "$stage_root" --version "$version" --cpu "$cpu")
+if [ "$lane" != all ]; then
+  pack+=(--ready-dir "$out")
+fi
+builds_lane() {
+  [ "$lane" = all ] || [ "$lane" = "$1" ]
+}
+formats=()
+built_names=()
+if builds_lane tar; then
+  formats+=(--destination "$out/$package_name")
+  built_names+=("$package_name")
+fi
+if builds_lane deb; then
+  formats+=(--deb "$out/$deb_name")
+  built_names+=("$deb_name")
+fi
+if builds_lane appimage; then
+  formats+=(--appimage "$out/$appimage_name")
+  built_names+=("$appimage_name")
+fi
+pkg_pid=""
+if [ "${#formats[@]}" -gt 0 ]; then
+  start_bg "$out/package-build.log" "${pack[@]}" "${formats[@]}"
+  pkg_pid="$bg_pid"
+fi
 rpm_dropped=""
 drop_rpm() {
   rpm_dropped=$1
@@ -309,10 +341,10 @@ for tool in rpmbuild rpm rpm2cpio cpio; do
   command -v "$tool" >/dev/null || missing_rpm_tools+=" $tool"
 done
 rpm_pid=""
-if [ -n "$missing_rpm_tools" ]; then
+if [ -n "$missing_rpm_tools" ] && builds_lane rpm; then
   drop_rpm "building it needs${missing_rpm_tools}"
-else
-  start_bg "$out/rpm-build.log" timeout -k 1m 10m python3 scripts/linux/linux_formats.py from-dir --cpu "$cpu" --dir "$stage_root" --version "$version" --rpm "$out/$rpm_name"
+elif builds_lane rpm; then
+  start_bg "$out/rpm-build.log" timeout -k 1m 10m "${pack[@]}" --rpm "$out/$rpm_name"
   rpm_pid="$bg_pid"
 fi
 flatpak_built=1
@@ -339,19 +371,24 @@ else
   warn "flatpak or flatpak-builder is not installed: the release goes without the Flatpak"
 fi
 pkg_rc=0
-wait "$pkg_pid" || pkg_rc=$?
-clear_bg "$pkg_pid"
+if [ -n "$pkg_pid" ]; then
+  wait "$pkg_pid" || pkg_rc=$?
+  clear_bg "$pkg_pid"
+fi
 if [ "$pkg_rc" != 0 ]; then
   cat "$out/package-build.log" >&2
-  die "packaging $package_name, $deb_name and $appimage_name failed ($out/package-build.log)"
+  die "packaging ${built_names[*]} failed ($out/package-build.log)"
 fi
-srcpkg=$(mktemp -d)
-scripts/linux/arch/update-pkgbuild.sh "$version" "$arch_flag" "$out/$package_name" --out "$srcpkg/ardia-bin" >/dev/null \
-  || die "writing the Arch PKGBUILD for $package_name failed (above)"
-tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -C "$srcpkg" -cf - ardia-bin \
-  | gzip -n -9 > "$out/$srcpkg_name"
-rm -rf "$srcpkg"
-srcpkg=""
+if builds_lane tar; then
+  srcpkg=$(mktemp -d)
+  scripts/linux/arch/update-pkgbuild.sh "$version" "$arch_flag" "$out/$package_name" --out "$srcpkg/ardia-bin" >/dev/null \
+    || die "writing the Arch PKGBUILD for $package_name failed (above)"
+  tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -C "$srcpkg" -cf - ardia-bin \
+    | gzip -n -9 > "$out/$srcpkg_name"
+  rm -rf "$srcpkg"
+  srcpkg=""
+  built_names+=("$srcpkg_name")
+fi
 if [ -n "$rpm_pid" ]; then
   rpm_rc=0
   wait "$rpm_pid" || rpm_rc=$?
@@ -380,9 +417,19 @@ if [ -n "$flatpak_pid" ]; then
 fi
 rm -rf "$stage_dir"
 stage_dir=""
-built_names=("$package_name" "$deb_name" "$appimage_name" "$srcpkg_name")
 [ ${#cli_args[@]} -eq 0 ] || built_names+=("$cli_name")
-[ -n "$rpm_dropped" ] || built_names+=("$rpm_name")
+symbols_dropped=""
+if builds_lane tar; then
+  if [ -f "$app_lib.debug" ]; then
+    python3 -I scripts/linux/app_symbols.py pack "$out/$symbols_name" "$app_lib" >/dev/null \
+      || die "packing the app library's symbols into $symbols_name failed (above)"
+    built_names+=("$symbols_name")
+  else
+    symbols_dropped="no $app_lib.debug beside the app library (scripts/linux/build-gpui.sh writes it)"
+    warn "$symbols_name is left out: $symbols_dropped"
+  fi
+fi
+if builds_lane rpm && [ -z "$rpm_dropped" ]; then built_names+=("$rpm_name"); fi
 [ "$flatpak_built" = 0 ] || [ -n "$defer_flatpak_repo" ] || built_names+=("$flatpak_name")
 for built in "${built_names[@]}"; do
   (cd "$out" && sha256sum "$built" > "$built.sha256")
@@ -396,22 +443,37 @@ write_provenance() {
     echo "engine source commit ${engine_commit:-unknown}"
     echo "chromium ${chromium_version:-unknown}"
     echo "app lib $(sha256sum "$app_lib" | cut -d' ' -f1)  libardia_app.so"
-    echo "package $(cut -d' ' -f1 "$out/$package_name.sha256")  $package_name"
-    echo "deb $(cut -d' ' -f1 "$out/$deb_name.sha256")  $deb_name"
-    if [ -z "$rpm_dropped" ]; then
-      echo "rpm $(cut -d' ' -f1 "$out/$rpm_name.sha256")  $rpm_name"
-    else
-      echo "rpm dropped: $rpm_dropped"
+    if builds_lane tar; then
+      echo "package $(cut -d' ' -f1 "$out/$package_name.sha256")  $package_name"
     fi
-    echo "appimage $(cut -d' ' -f1 "$out/$appimage_name.sha256")  $appimage_name"
-    if [ "$flatpak_built" = 1 ] && [ -z "$defer_flatpak_repo" ]; then
-      echo "flatpak $(cut -d' ' -f1 "$out/$flatpak_name.sha256")  $flatpak_name"
-    elif [ "$flatpak_built" = 1 ]; then
-      echo "flatpak deferred: $defer_flatpak_repo"
-    else
-      echo "flatpak dropped: building it failed or tools unavailable (flatpak-build.log)"
+    if builds_lane deb; then
+      echo "deb $(cut -d' ' -f1 "$out/$deb_name.sha256")  $deb_name"
     fi
-    echo "arch $(cut -d' ' -f1 "$out/$srcpkg_name.sha256")  $srcpkg_name"
+    if builds_lane rpm; then
+      if [ -z "$rpm_dropped" ]; then
+        echo "rpm $(cut -d' ' -f1 "$out/$rpm_name.sha256")  $rpm_name"
+      else
+        echo "rpm dropped: $rpm_dropped"
+      fi
+    fi
+    if builds_lane appimage; then
+      echo "appimage $(cut -d' ' -f1 "$out/$appimage_name.sha256")  $appimage_name"
+    fi
+    if builds_lane tar; then
+      if [ "$flatpak_built" = 1 ] && [ -z "$defer_flatpak_repo" ]; then
+        echo "flatpak $(cut -d' ' -f1 "$out/$flatpak_name.sha256")  $flatpak_name"
+      elif [ "$flatpak_built" = 1 ]; then
+        echo "flatpak deferred: $defer_flatpak_repo"
+      else
+        echo "flatpak dropped: building it failed or tools unavailable (flatpak-build.log)"
+      fi
+      echo "arch $(cut -d' ' -f1 "$out/$srcpkg_name.sha256")  $srcpkg_name"
+      if [ -z "$symbols_dropped" ]; then
+        echo "symbols $(cut -d' ' -f1 "$out/$symbols_name.sha256")  $symbols_name"
+      else
+        echo "symbols dropped: $symbols_dropped"
+      fi
+    fi
     if [ ${#cli_args[@]} -eq 0 ]; then
       echo "cli dropped: no pinned Linux arm64 command"
     else
@@ -455,6 +517,7 @@ fi
 
 release_build=1
 [ "$exact" = 1 ] && [ -z "$dirty" ] || release_build=0
+if [ "$lane" = rpm ]; then exit 0; fi
 echo "==> Update manifest"
 if [ -n "$update_key" ] && [ "$release_build" = 0 ]; then
   echo "    not signing $update_name: a test build (inexact engine or uncommitted changes) never gets a release signature"
@@ -466,6 +529,10 @@ if [ -n "$update_key" ]; then
 else
   node scripts/linux/sign-update.mjs --cpu "$cpu" --unsigned --dir "$out" --version "$version" >/dev/null \
     || die "writing $update_name failed (above)"
+fi
+
+if [ "$lane" != all ]; then
+  exit 0
 fi
 
 echo

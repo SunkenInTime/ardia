@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::{BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,6 @@ const MAX_NAV_URL_BYTES: usize = 32 * 1024;
 const PURGE_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_SINCE_LIMIT: usize = 500;
 pub const MAX_SINCE_LIMIT: usize = 2_000;
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn clip_utf8(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {
@@ -141,7 +140,7 @@ enum DiskOp {
     },
     Rewrite {
         path: PathBuf,
-        lines: Vec<String>,
+        lines: std::vec::IntoIter<String>,
         for_purge: bool,
     },
     WipeProfile {
@@ -738,12 +737,12 @@ fn serialize_lines<'a>(events: impl Iterator<Item = &'a JournalEvent>) -> (Vec<S
 fn prepare_rewrite_journal(inner: &mut Inner, for_purge: bool) -> Option<DiskOp> {
     let path = inner.path.clone()?;
     let target_bytes = MAX_JOURNAL_FILE_BYTES / 2;
-    let (mut lines, mut total) = serialize_lines(inner.events.iter());
+    let (lines, mut total) = serialize_lines(inner.events.iter());
+    let mut lines = lines.into_iter();
     while total > target_bytes && inner.events.len() > 1 {
         inner.events.pop_front();
-        if let Some(removed) = lines.first() {
+        if let Some(removed) = lines.next() {
             total = total.saturating_sub(removed.len() as u64 + 1);
-            lines.remove(0);
         }
     }
     inner.earliest_seq = inner.events.front().map_or(inner.next_seq, |e| e.seq);
@@ -819,24 +818,17 @@ fn run_disk_op(
                 && std::fs::create_dir_all(parent).is_ok()
             {
                 set_private_dir(parent);
-                let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-                let pid = std::process::id();
-                let staged = parent.join(format!(".event-journal.tmp-{pid}-{seq}"));
-                if let Ok(mut file) = std::fs::File::create(&staged) {
-                    set_private_file(&staged);
-                    let mut ok = true;
-                    for line in lines {
-                        if writeln!(file, "{line}").is_err() {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if ok && std::fs::rename(&staged, &path).is_ok() {
-                        succeeded = true;
-                    } else {
-                        let _ = std::fs::remove_file(&staged);
-                    }
+                let mut text = String::new();
+                for line in lines {
+                    text.push_str(&line);
+                    text.push('\n');
                 }
+                succeeded = ardia_fs::durable::replace(
+                    &path,
+                    text.as_bytes(),
+                    ardia_fs::durable::Options::PLAIN.private(),
+                )
+                .is_ok();
             }
             if succeeded {
                 rewrite_dirty.store(false, Ordering::Release);
@@ -1118,6 +1110,7 @@ mod tests {
         assert_eq!(next, 2201);
         reopened.flush();
         assert!(std::fs::metadata(&path).unwrap().len() <= MAX_JOURNAL_FILE_BYTES);
+        drop(file);
     }
 
     #[test]

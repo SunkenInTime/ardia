@@ -37,42 +37,7 @@ pub(crate) trait RefreshTokenStore: Send + Sync {
     fn delete(&self, service: &str, account: &str) -> bool;
 }
 
-struct PlatformRefreshTokenStore;
-
-#[cfg(target_os = "macos")]
-impl RefreshTokenStore for PlatformRefreshTokenStore {
-    fn load(&self, service: &str, account: &str) -> Option<Zeroizing<Vec<u8>>> {
-        security_framework::passwords::get_generic_password(service, account)
-            .ok()
-            .map(Zeroizing::new)
-    }
-
-    fn save(&self, service: &str, account: &str, value: &[u8]) -> bool {
-        security_framework::passwords::set_generic_password(service, account, value).is_ok()
-    }
-
-    fn delete(&self, service: &str, account: &str) -> bool {
-        match security_framework::passwords::delete_generic_password(service, account) {
-            Ok(()) => true,
-            Err(error) => error.code() == -25300,
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-impl RefreshTokenStore for PlatformRefreshTokenStore {
-    fn load(&self, _: &str, _: &str) -> Option<Zeroizing<Vec<u8>>> {
-        None
-    }
-
-    fn save(&self, _: &str, _: &str, _: &[u8]) -> bool {
-        false
-    }
-
-    fn delete(&self, _: &str, _: &str) -> bool {
-        false
-    }
-}
+pub(crate) struct PlatformRefreshTokenStore;
 
 pub(super) fn service_for_directory(directory: &Path) -> String {
     let hash = Sha256::digest(directory.as_os_str().as_encoded_bytes());

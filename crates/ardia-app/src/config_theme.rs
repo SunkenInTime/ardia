@@ -495,6 +495,7 @@ pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
         .name("config-theme".into())
         .spawn(move || {
             let _counting = carried.enter();
+            ardia_platform::scheduling::ThreadRole::Utility.apply();
             read_at_launch(&theme, &reader);
             theme.watch();
             theme.reconcile();
@@ -520,7 +521,7 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
             c.signal.emit(HostTopics::PLUGINS);
         }
     });
-    if cfg!(target_os = "linux") && !coordinator.config.scratch {
+    if ardia_platform::OsKind::current().is_linux() && !coordinator.config.scratch {
         theme = theme.with_linux_cli(std::env::var_os("ARDIA_CONFIG_HOME").map(PathBuf::from));
     }
     let theme = Arc::new(theme);

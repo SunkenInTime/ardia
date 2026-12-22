@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ardia_omnibox::safety::{LONGEST_TITLE, clamp_text, is_clean_id, is_clean_url};
+use ardia_omnibox::safety::{clean_title, is_clean_id, is_clean_url};
 
 use crate::{
     Delta, IncomingTab, LONGEST_TAB_STATE, OpenRequest, SharedTab, Store, StoreError, StoreEvent,
@@ -28,7 +28,7 @@ fn clean_request(request: OpenRequest) -> StoreResult<OpenRequest> {
         }
     }
     Ok(OpenRequest {
-        title: request.title.map(|title| clamp_text(&title, LONGEST_TITLE)),
+        title: request.title.map(|title| clean_title(&title)),
         ..request
     })
 }
@@ -61,7 +61,7 @@ fn clean_patch(patch: TabPatch) -> StoreResult<TabPatch> {
         None => None,
     };
     Ok(TabPatch {
-        title: patch.title.map(|title| clamp_text(&title, LONGEST_TITLE)),
+        title: patch.title.map(|title| clean_title(&title)),
         favicon_url,
         theme_color,
         snapshot_file,
@@ -128,8 +128,9 @@ impl Store {
         opened: Option<Tab>,
         reopened: Vec<String>,
         force_changed: bool,
+        spaces: Option<TabSpaces>,
     ) -> StoreResult<(TabsOutcome, bool)> {
-        let changed = force_changed || !delta.is_empty() || opened.is_some();
+        let changed = force_changed || !delta.is_empty() || opened.is_some() || spaces.is_some();
         self.persist(&delta)?;
         let revision = if changed {
             self.revision
@@ -148,6 +149,7 @@ impl Store {
                 selected_id: meta.selected_id,
                 archived_count: meta.archived_count,
                 can_reopen: meta.can_reopen,
+                spaces,
             },
             changed,
         ))
@@ -189,6 +191,7 @@ impl Store {
         };
         let (outcome, changed) = {
             let mut data = self.tabs.write();
+            let space_before = data.spaces.current.clone();
             let mut delta = Delta::default();
             let mut opened = None;
             let mut reopened = Vec::new();
@@ -256,7 +259,8 @@ impl Store {
                     data.run_auto_archive(interval, now, &mut delta);
                 }
             }
-            self.commit_delta(&data, delta, opened, reopened, false)?
+            let spaces = (data.spaces.current != space_before).then(|| data.spaces.clone());
+            self.commit_delta(&data, delta, opened, reopened, false, spaces)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -268,7 +272,7 @@ impl Store {
         check_id(&commit.tab_id)?;
         check_url(&commit.url)?;
         let commit = navigation::NavigationCommit {
-            title: clamp_text(commit.title.trim(), LONGEST_TITLE),
+            title: clean_title(&commit.title),
             favicon_url: commit
                 .favicon_url
                 .filter(|url| tabs::is_syncable_url(url) && is_clean_url(url)),
@@ -287,7 +291,7 @@ impl Store {
                 return Err(StoreError::Invalid("tab"));
             };
             let (is_private, space_id) = (tab.is_private, tab.space_id.clone());
-            let (outcome, _) = self.commit_delta(&data, delta, None, Vec::new(), changed)?;
+            let (outcome, _) = self.commit_delta(&data, delta, None, Vec::new(), changed, None)?;
             (outcome, changed, is_private, space_id)
         };
         let revision = outcome.revision;
@@ -439,7 +443,7 @@ impl Store {
                     && t.space_id.as_deref().is_none_or(is_clean_id)
             })
             .map(|t| IncomingTab {
-                title: clamp_text(&t.title, LONGEST_TITLE),
+                title: clean_title(&t.title),
                 from_device: t.from_device.clone().filter(|d| is_clean_id(d)),
                 ..t.clone()
             })
@@ -455,7 +459,7 @@ impl Store {
             let mut make_id = ids::new_tab_id;
             let opened = data.receive_tabs(&incoming, &known, now, &mut make_id, &mut delta);
             let reopened = opened.into_iter().map(|t| t.id).collect();
-            self.commit_delta(&data, delta, None, reopened, false)?
+            self.commit_delta(&data, delta, None, reopened, false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -467,7 +471,7 @@ impl Store {
             check_id(space)?;
         }
         let shared = SharedTab {
-            title: clamp_text(&shared.title, LONGEST_TITLE),
+            title: clean_title(&shared.title),
             ..shared.clone()
         };
         self.db.writer().flush()?;
@@ -477,7 +481,7 @@ impl Store {
             let mut data = self.tabs.write();
             let mut delta = Delta::default();
             let opened = data.add_shared_tab(&shared, &known, now, ids::new_tab_id(), &mut delta);
-            self.commit_delta(&data, delta, opened, Vec::new(), false)?
+            self.commit_delta(&data, delta, opened, Vec::new(), false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -517,9 +521,11 @@ impl Store {
         check_id(id)?;
         let (outcome, changed) = {
             let mut data = self.tabs.write();
+            let space_before = data.spaces.current.clone();
             let mut delta = Delta::default();
             let reopened = data.reopen_closed(id, now, &mut delta);
-            self.commit_delta(&data, delta, None, reopened, false)?
+            let spaces = (data.spaces.current != space_before).then(|| data.spaces.clone());
+            self.commit_delta(&data, delta, None, reopened, false, spaces)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
@@ -529,7 +535,7 @@ impl Store {
             let mut data = self.tabs.write();
             let mut delta = Delta::default();
             data.close_duplicates(now, &mut delta);
-            self.commit_delta(&data, delta, None, Vec::new(), false)?
+            self.commit_delta(&data, delta, None, Vec::new(), false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }

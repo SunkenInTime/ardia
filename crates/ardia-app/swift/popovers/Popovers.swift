@@ -13,6 +13,7 @@ private struct Header: Decodable {
 }
 
 private struct Envelope<Body: Decodable>: Decodable {
+  let style: PopoverStyle?
   let body: Body
 }
 
@@ -27,7 +28,7 @@ private func onMain(_ work: @escaping () -> Void) {
 final class PopoverHost: NSObject {
   static let shared = PopoverHost()
 
-  private var popover: NSPopover?
+  private(set) var popover: NSPopover?
   private var context: UnsafeMutableRawPointer?
   private var event: ArdiaPopoverEvent?
   private var kind = ""
@@ -47,10 +48,17 @@ final class PopoverHost: NSObject {
     guard let data = json.data(using: .utf8),
       let header = try? JSONDecoder().decode(Header.self, from: data),
       let anchorWindow = NSApp.keyWindow ?? NSApp.mainWindow,
+      anchorWindow.isVisible,
       let view = anchorWindow.contentView,
-      let controller = makeController(header, data: data),
-      header.anchor.count == 4
+      view.window != nil,
+      !view.bounds.isEmpty,
+      Self.isValidAnchor(header.anchor)
     else {
+      Self.send("closed", context: context, event: event)
+      return
+    }
+    let rect = Self.rect(header.anchor, in: view)
+    guard Self.isFiniteRect(rect), let controller = makeController(header, data: data) else {
       Self.send("closed", context: context, event: event)
       return
     }
@@ -59,19 +67,19 @@ final class PopoverHost: NSObject {
     kind = header.kind
     glass = PopoverContent.usesGlass(header.glass)
     let popover = NSPopover()
-    popover.behavior = .applicationDefined
-    popover.animates = true
+    Self.prepare(popover)
     popover.appearance = NSAppearance(named: header.dark ? .darkAqua : .aqua)
     popover.contentViewController = controller
     popover.delegate = self
     self.popover = popover
     popover.show(
-      relativeTo: Self.rect(header.anchor, in: view), of: view,
+      relativeTo: rect, of: view,
       preferredEdge: Self.edge(header.edge, in: view))
     guard popover.isShown, let window = controller.view.window else {
       finish()
       return
     }
+    Self.extend(controller, by: controller.view.safeAreaInsets)
     self.anchorWindow = anchorWindow
     anchor = header.anchor
     window.makeKey()
@@ -87,17 +95,21 @@ final class PopoverHost: NSObject {
       return
     }
     popover.appearance = NSAppearance(named: header.dark ? .darkAqua : .aqua)
-    if header.anchor.count == 4 {
+    if Self.isValidAnchor(header.anchor) {
       anchor = header.anchor
       reposition()
+      guard self.popover === popover else { return }
     }
-    if kind == "downloads", glass == PopoverContent.usesGlass(header.glass), let next = try? JSONDecoder().decode(Envelope<DownloadsBody>.self, from: data),
+    if kind == "downloads", glass == PopoverContent.usesGlass(header.glass),
+      let next = try? JSONDecoder().decode(Envelope<DownloadsBody>.self, from: data),
+      downloads?.style == (next.style ?? .fallback(site: false)),
       downloads?.refresh(with: next.body) == true
     {
       return
     }
     if let controller = makeController(header, data: data) {
       glass = PopoverContent.usesGlass(header.glass)
+      Self.extend(controller, by: popover.contentViewController?.view.safeAreaInsets ?? NSEdgeInsets())
       popover.contentViewController = controller
       popover.contentSize = controller.preferredContentSize
     }
@@ -133,13 +145,14 @@ final class PopoverHost: NSObject {
       }
       downloads = nil
       return SitePanel(
-        body: envelope.body, press: press, secondary: secondary
+        body: envelope.body, press: press, secondary: secondary, style: envelope.style ?? .fallback(site: true)
       ).makeController(glass: header.glass)
     case "downloads":
       guard let envelope = try? JSONDecoder().decode(Envelope<DownloadsBody>.self, from: data) else {
         return nil
       }
-      let panel = DownloadsPanel(body: envelope.body, press: press, secondary: secondary)
+      let panel = DownloadsPanel(
+        body: envelope.body, press: press, secondary: secondary, style: envelope.style ?? .fallback(site: false))
       if let verifyDownload {
         panel.verify = { item, reply in
           guard !item.path.utf8.contains(0) else { return reply(false) }
@@ -192,13 +205,58 @@ final class PopoverHost: NSObject {
     ]
   }
 
+  static func prepare(_ popover: NSPopover) {
+    popover.behavior = .applicationDefined
+    popover.animates = false
+    if #available(macOS 14.0, *) { popover.hasFullSizeContent = PopoverContent.fillsUnderArrow }
+  }
+
+  static func extend(_ controller: NSViewController, by insets: NSEdgeInsets) {
+    let body = controller.preferredContentSize
+    controller.preferredContentSize = NSSize(
+      width: body.width + insets.left + insets.right, height: body.height + insets.top + insets.bottom)
+  }
+
+  static func isValidAnchor(_ anchor: [Double]) -> Bool {
+    anchor.count == 4 && anchor.allSatisfy(\.isFinite)
+  }
+
+  static func isFiniteRect(_ rect: NSRect) -> Bool {
+    rect.origin.x.isFinite && rect.origin.y.isFinite && rect.size.width.isFinite
+      && rect.size.height.isFinite && rect.size.width > 0 && rect.size.height > 0
+  }
+
+  static func canReposition(
+    isShown: Bool, hasPopoverWindow: Bool, anchorWindowVisible: Bool, hasViewWindow: Bool,
+    viewBounds: NSRect, anchor: [Double]
+  ) -> Bool {
+    isShown && hasPopoverWindow && anchorWindowVisible && hasViewWindow && !viewBounds.isEmpty
+      && isFiniteRect(viewBounds) && isValidAnchor(anchor)
+  }
+
   private func reposition() {
-    guard let popover, let view = anchorWindow?.contentView else { return }
+    guard let popover else { return }
+    guard let anchorWindow, let view = anchorWindow.contentView,
+      Self.canReposition(
+        isShown: popover.isShown,
+        hasPopoverWindow: popover.contentViewController?.view.window != nil,
+        anchorWindowVisible: anchorWindow.isVisible,
+        hasViewWindow: view.window != nil,
+        viewBounds: view.bounds,
+        anchor: anchor)
+    else {
+      finish()
+      return
+    }
     let rect = Self.rect(anchor, in: view)
+    guard Self.isFiniteRect(rect) else { return }
     if popover.positioningRect != rect { popover.positioningRect = rect }
   }
 
   static func adjustedAnchor(_ rect: NSRect, visibleFrame: NSRect) -> NSRect {
+    guard visibleFrame.size.width > 0, visibleFrame.minX.isFinite, visibleFrame.maxX.isFinite,
+      visibleFrame.size.width.isFinite, rect.midX.isFinite
+    else { return rect }
     let screenMargin: CGFloat = 14
     let cornerRadius: CGFloat = 20
     let pointerHalfWidth: CGFloat = 14
@@ -266,7 +324,8 @@ public func ardiaPopoverDownloadsSize(
   guard let data = text.data(using: .utf8),
     let envelope = try? JSONDecoder().decode(Envelope<DownloadsBody>.self, from: data)
   else { return }
-  let size = DownloadsPanel(body: envelope.body, press: { _ in }, secondary: { _ in })
+  let size = DownloadsPanel(
+    body: envelope.body, press: { _ in }, secondary: { _ in }, style: envelope.style ?? .fallback(site: false))
     .makeController(glass: false).preferredContentSize
   width?.pointee = Double(size.width)
   height?.pointee = Double(size.height)

@@ -219,38 +219,41 @@ fn switch_profile(
 fn merge(c: &AppCoordinator, _connection: u64, params: &Value) -> Result<Value, ControlError> {
     let state = c.store().snapshot();
     let target = window_of(&state, params.get("window"), NORMAL)?;
-    let others: Vec<WindowId> = state
-        .window_order
-        .iter()
-        .filter(|id| **id != target)
-        .filter(|id| {
-            state
-                .window(id.as_str())
-                .is_some_and(|w| w.kind == WindowKind::Main && !w.profile_id.is_incognito())
-        })
-        .cloned()
-        .collect();
-    let mut index = state.window(target.as_str()).map_or(0, |w| w.tab_ids.len());
-    for other in others {
-        let moving: Vec<TabId> = c
-            .store()
-            .snapshot()
-            .window(other.as_str())
-            .map(|w| w.tab_ids.clone())
-            .unwrap_or_default();
-        for tab in moving {
-            if c.dispatch_action(Action::MoveTab {
-                tab,
-                window: target.clone(),
-                index,
+    c.merge_windows_into(&target);
+    Ok(window_row(&c.store().snapshot(), target.as_str()))
+}
+
+impl crate::coordinator::AppCoordinator {
+    pub(crate) fn merge_windows_into(&self, target: &WindowId) {
+        let state = self.store().snapshot();
+        let others: Vec<WindowId> = state
+            .window_order
+            .iter()
+            .filter(|id| *id != target)
+            .filter(|id| {
+                state
+                    .window(id.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::Main && !w.profile_id.is_incognito())
             })
-            .is_ok()
-            {
-                index += 1;
+            .cloned()
+            .collect();
+        for other in others {
+            let moving: Vec<TabId> = self
+                .store()
+                .snapshot()
+                .window(other.as_str())
+                .map(|w| w.tab_ids.clone())
+                .unwrap_or_default();
+            if moving.is_empty() {
+                continue;
             }
+            self.dispatch_quietly(Action::MoveTabs {
+                tabs: moving,
+                window: target.clone(),
+                before: None,
+            });
         }
     }
-    Ok(window_row(&c.store().snapshot(), target.as_str()))
 }
 
 fn open_little(
@@ -367,7 +370,7 @@ fn close_in(
     c.spawn(async move {
         let mut taken_away = false;
         let answer = loop {
-            match futures::future::select(&mut reply, question_poll()).await {
+            match futures::future::select(&mut reply, crate::platform::question_poll(POLL)).await {
                 futures::future::Either::Left((answer, _)) => break answer.unwrap_or_default(),
                 futures::future::Either::Right((Err(_), _)) => {
                     if !taken_away && !serving.serving() {
@@ -417,20 +420,6 @@ fn close_in(
         });
         watch_close(&coordinator, w, serving, Box::new(finish));
     });
-}
-
-#[cfg(target_os = "macos")]
-fn question_poll() -> futures::channel::oneshot::Receiver<()> {
-    let (done, wait) = futures::channel::oneshot::channel();
-    crate::counted::main_queue::later_under(crate::counted::token(), POLL, move || {
-        let _ = done.send(());
-    });
-    wait
-}
-
-#[cfg(not(target_os = "macos"))]
-fn question_poll() -> futures::channel::oneshot::Receiver<()> {
-    timer(POLL)
 }
 
 fn closing_tabs(c: &AppCoordinator, window: &WindowId) -> bool {

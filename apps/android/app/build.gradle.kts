@@ -1,3 +1,4 @@
+import com.android.build.api.variant.HostTestBuilder
 import groovy.json.JsonSlurper
 
 plugins {
@@ -6,15 +7,21 @@ plugins {
 }
 
 val upgradeTarget = providers.gradleProperty("ardiaUpgradeTarget").orNull
-require(upgradeTarget in listOf(null, "dev", "store")) { "Expected ardiaUpgradeTarget=dev or store" }
+require(upgradeTarget in listOf(null, "dev", "store", "play")) { "Expected ardiaUpgradeTarget=dev, store or play" }
 val storeUpgrade = upgradeTarget == "store"
+val playStore = upgradeTarget == "play"
+val releaseTarget = storeUpgrade || playStore
 val nativePackage = when (upgradeTarget) {
-    "store" -> "com.ardia.browser.android"
+    "store", "play" -> "com.ardia.browser.android"
     "dev" -> "com.ardia.browser.android.dev"
     else -> "com.shivamhwp.ardiarust"
 }
 val phoneShared = projectDir.resolve("../../../packages/phone")
-val phoneApp = projectDir.resolve("../../phone")
+
+@Suppress("UNCHECKED_CAST")
+val phoneTests = JsonSlurper().parse(phoneShared.resolve("android/test-modules.json")) as Map<String, List<String>>
+
+apply(from = "../gradle/phone-tests.gradle.kts")
 
 abstract class GenerateSeededSchemes : DefaultTask() {
     @get:InputFile
@@ -189,6 +196,12 @@ val sharePhoneSources = tasks.register<SharePhoneSources>("sharePhoneSources") {
     destination.set(layout.buildDirectory.dir("generated/phone"))
 }
 
+val sharePhoneTests = tasks.register<SharePhoneSources>("sharePhoneTests") {
+    source.set(phoneShared.resolve("android/src/test/java/com/ardia"))
+    shared.set(phoneTests.getValue("app").map { it.removePrefix("com/ardia/") })
+    destination.set(layout.buildDirectory.dir("generated/phone-tests"))
+}
+
 val generateSeededSchemes = tasks.register<GenerateSeededSchemes>("generateSeededSchemes") {
     schemes.set(phoneShared.resolve("src/materialSchemes.ts"))
     destination.set(layout.buildDirectory.dir("generated/schemes"))
@@ -227,24 +240,53 @@ abstract class GenerateMaterialSymbols : DefaultTask() {
             }
         }
         val extraAliases = mapOf(
-            "archivebox.fill" to "archive",
+            "airplane" to "flight",
+            "apps.iphone.badge.plus" to "add_to_home_screen",
+            "archivebox.fill" to "archive_fill1",
+            "arrow.down.right.and.arrow.up.left" to "close_fullscreen",
+            "arrow.triangle.2.circlepath" to "sync",
+            "arrow.up.forward.square" to "open_in_new",
+            "arrow.up.left.and.arrow.down.right" to "open_in_full",
             "backward.fill" to "skip_previous_fill1",
-            "checkmark.circle.fill" to "check_circle",
-            "checkmark.shield.fill" to "verified_user",
+            "camera" to "photo_camera",
+            "checkmark.circle.fill" to "check_circle_fill1",
+            "checkmark.icloud.fill" to "cloud_done_fill1",
+            "checkmark.shield.fill" to "verified_user_fill1",
+            "circle.lefthalf.filled" to "contrast",
+            "desktopcomputer" to "desktop_mac",
+            "ear" to "hearing",
+            "ear.fill" to "hearing",
+            "eye" to "visibility",
             "forward.fill" to "skip_next_fill1",
-            "gear" to "settings",
-            "hand.raised.fill" to "front_hand",
-            "hand.wave.fill" to "waving_hand",
+            "gear" to "settings_fill1",
+            "gearshape.fill" to "settings_fill1",
+            "hand.raised.fill" to "front_hand_fill1",
+            "hand.wave.fill" to "waving_hand_fill1",
+            "key.fill" to "key_fill1",
+            "laptopcomputer.and.arrow.down" to "laptop_mac_fill1",
             "list.bullet.rectangle" to "list_alt_fill1",
             "macbook" to "laptop_mac",
             "macbook.and.iphone" to "devices",
-            "paperplane.fill" to "send",
+            "paperplane.fill" to "send_fill1",
             "pause.fill" to "pause_fill1",
+            "pip.enter" to "picture_in_picture_alt_fill1",
             "play.fill" to "play_arrow_fill1",
+            "printer" to "print",
+            "rotate.right" to "rotate_right",
+            "sparkles" to "auto_awesome_fill1",
+            "speaker.slash.fill" to "volume_off_fill1",
+            "speaker.wave.2.fill" to "volume_up_fill1",
             "square.and.arrow.up.fill" to "share",
+            "square.fill.on.square.fill" to "tab_group",
+            "square.on.square.dashed" to "tab_group",
+            "stop.circle.fill" to "stop_circle_fill1",
+            "sun.max.fill" to "wb_sunny_fill1",
+            "textformat.size.larger" to "add",
+            "textformat.size.smaller" to "remove",
+            "translate" to "translate",
         )
         for ((sf, mat) in extraAliases) {
-            if (mat in icons && sf !in sfToMat) {
+            if (mat in icons) {
                 sfToMat[sf] = mat
             }
         }
@@ -317,8 +359,8 @@ abstract class GenerateMaterialSymbols : DefaultTask() {
 }
 
 val generateMaterialSymbols = tasks.register<GenerateMaterialSymbols>("generateMaterialSymbols") {
-    symbolsJson.set(phoneApp.resolve("assets/material-symbols.json"))
-    sfSymbolNames.set(phoneApp.resolve("src/components/ui/sfSymbolNames.ts"))
+    symbolsJson.set(projectDir.resolve("symbols/material-symbols.json"))
+    sfSymbolNames.set(projectDir.resolve("symbols/sfSymbolNames.ts"))
     destination.set(layout.buildDirectory.dir("generated/material-symbols"))
 }
 
@@ -328,7 +370,7 @@ android {
     ndkVersion = "29.0.14206865"
     val architectures = providers.gradleProperty("ardia.core.abis").orElse("arm64-v8a,x86_64").get().split(",")
     val phonon = providers.gradleProperty("ardiaPhononDir").orNull?.let { file(it) }
-    if (storeUpgrade) requireNotNull(phonon) { "Build Talk to Me with scripts/phonon/build-phonon-android first" }
+    if (releaseTarget) requireNotNull(phonon) { "Build Talk to Me with scripts/phonon/build-phonon-android first" }
     if (phonon != null) {
         require(phonon.resolve("assets/phonon/THIRD_PARTY_NOTICES.txt").isFile())
         architectures.forEach { abi -> require(phonon.resolve("jniLibs/$abi/libptts_ffi.so").isFile()) }
@@ -340,20 +382,21 @@ android {
     }
     defaultConfig {
         applicationId = nativePackage
-        val clientVariable = if (storeUpgrade) "ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID" else "ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID"
+        val clientVariable = if (releaseTarget) "ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID" else "ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID"
         val client = providers.environmentVariable(clientVariable).orElse("").get()
         require(client.isEmpty() || client.matches(Regex("[0-9]+-[A-Za-z0-9_-]+[.]apps[.]googleusercontent[.]com"))) {
             "$clientVariable must be a Google OAuth client ID"
         }
         buildConfigField("String", "ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID", "\"$client\"")
-        manifestPlaceholders["ardiaLabel"] = if (storeUpgrade) "Ardia" else "@string/app_name"
+        buildConfigField("boolean", "ARDIA_SELF_UPDATE_ENABLED", "$storeUpgrade")
+        manifestPlaceholders["ardiaLabel"] = if (releaseTarget) "Ardia" else "@string/app_name"
         minSdk = 29
         targetSdk = 36
-        versionCode = if (storeUpgrade) providers.gradleProperty("ardiaVersionCode").get().toInt() else if (upgradeTarget == "dev") 2 else 1
-        versionName = if (storeUpgrade) providers.gradleProperty("ardiaVersionName").get() else "0.1.0"
-        if (storeUpgrade) {
+        versionCode = if (releaseTarget) providers.gradleProperty("ardiaVersionCode").get().toInt() else if (upgradeTarget == "dev") 2 else 1
+        versionName = if (releaseTarget) providers.gradleProperty("ardiaVersionName").get() else "0.1.0"
+        if (releaseTarget) {
             val commit = providers.gradleProperty("ardiaCommit").orNull
-            require(commit != null && commit.matches(Regex("[0-9a-f]{40}"))) { "A store build needs -PardiaCommit=<the full commit it builds>" }
+            require(commit != null && commit.matches(Regex("[0-9a-f]{40}"))) { "A release build needs -PardiaCommit=<the full commit it builds>" }
             resValue("string", "ardia_build_commit", commit)
             resValue("string", "ardia_release_version", versionName!!)
         }
@@ -381,7 +424,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (!storeUpgrade) signingConfig = signingConfigs.getByName("debug")
+            if (!releaseTarget) signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -404,7 +447,12 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
     }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(layout.projectDirectory.file("compose-stability.conf"))
 }
 
 val mobileCore = project(":ardia-mobile")
@@ -416,17 +464,19 @@ tasks.withType<Test>().configureEach {
 
 androidComponents {
     beforeVariants(selector().withBuildType("debug")) { variant ->
-        if (storeUpgrade) variant.enable = false
+        if (releaseTarget) variant.enable = false
     }
     onVariants { variant ->
         variant.sources.java?.addGeneratedSourceDirectory(generateSeededSchemes, GenerateSeededSchemes::destination)
         variant.sources.java?.addGeneratedSourceDirectory(generateMaterialSymbols, GenerateMaterialSymbols::destination)
         variant.sources.res?.addGeneratedSourceDirectory(shareLauncherIcon, ShareLauncherIcon::destination)
         variant.sources.java?.addGeneratedSourceDirectory(sharePhoneSources, SharePhoneSources::destination)
+        variant.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.sources?.java?.addGeneratedSourceDirectory(sharePhoneTests, SharePhoneSources::destination)
     }
 }
 
 dependencies {
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.google.android.gms:play-services-auth:21.5.1")
     implementation("androidx.glance:glance-appwidget:1.2.0")
     implementation("androidx.camera:camera-core:1.6.0")
@@ -452,8 +502,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
     testImplementation("net.java.dev.jna:jna:5.19.1")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

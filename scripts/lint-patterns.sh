@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: scripts/lint-patterns.sh [--test] [--update-ratchet] [paths...]
-# Runs the ast-grep rules in tools/lint-rules over crates/ (third_party is ignored) and exits 1 on any error-level finding.
+# Runs the ast-grep rules in tools/lint-rules over crates/ and the desktop engine hosts, plus the gpui_rules ones over third_party/gpui, and exits 1 on any error.
 # Warnings are printed and counted but do not fail. Findings listed in tools/lint-rules/pending.txt ("<rule> <path> <reason>")
 # are reported as pending, for code another change is replacing. Statics and consts listed in tools/lint-rules/allow.txt
 # ("<rule> <path>::<NAME> <reason>") are accepted; NAME is the static or const a finding sits on, else its enclosing fn.
@@ -32,20 +32,37 @@ for arg in "$@"; do
   esac
 done
 scope=partial
-[ ${#paths[@]} -eq 0 ] && { paths=(crates); scope=full; }
+[ ${#paths[@]} -eq 0 ] && { paths=(crates packages/core-rs/crates/ardia-crypto/src packages/core-rs/crates/ardia-import-core/src); scope=full; }
+gpui_rules='^(active-window-from-main-window-alone|clipboard-outside-private-sink|gesture-present-anchored-to-delivery|glass-view-outside-constructor|low-qos-gpui-timer|metal-layer-presentation-outside-renderer|no-per-frame-channel-alloc|no-placeholder-macro|no-sync-gpu-wait-on-high-refresh|phase-match-drops-cancel)$'
 
 if [ "$run_tests" -eq 1 ]; then
   ast-grep test --skip-snapshot-tests >/tmp/lint-patterns-test.$$ 2>&1 || { cat /tmp/lint-patterns-test.$$; rm -f /tmp/lint-patterns-test.$$; exit 1; }
   rm -f /tmp/lint-patterns-test.$$
 fi
 
+[ "$scope" = full ] && paths+=(engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc scripts/windows/engine/src/ardia/win)
+
 scan_out="$(mktemp "${TMPDIR:-/tmp}/lint-patterns-scan.XXXXXX")"
 trap 'rm -f "$scan_out"' EXIT
+if [ "$scope" = full ]; then
+  paths+=(engine/ardiacore-desktop/src engine/ardiacore-linux/src scripts/windows/engine/src)
+fi
 scan_status=0
 ast-grep scan --json=stream "${paths[@]}" >"$scan_out" 2>/dev/null || scan_status=$?
 if [ "$scan_status" -gt 1 ] || { [ "$scan_status" -eq 1 ] && [ ! -s "$scan_out" ]; }; then
   echo "lint-patterns: ast-grep scan failed (exit $scan_status)" >&2
   exit 2
+fi
+if [ "$scope" = full ]; then
+  gpui_out="$(mktemp "${TMPDIR:-/tmp}/lint-patterns-gpui.XXXXXX")"
+  trap 'rm -f "$scan_out" "$gpui_out"' EXIT
+  gpui_status=0
+  ast-grep scan --json=stream --filter "$gpui_rules" third_party/gpui >"$gpui_out" 2>/dev/null || gpui_status=$?
+  if [ "$gpui_status" -gt 1 ] || { [ "$gpui_status" -eq 1 ] && [ ! -s "$gpui_out" ]; }; then
+    echo "lint-patterns: ast-grep scan of third_party/gpui failed (exit $gpui_status)" >&2
+    exit 2
+  fi
+  cat "$gpui_out" >>"$scan_out"
 fi
 node -e '
 const fs = require("fs");

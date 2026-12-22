@@ -60,6 +60,7 @@ fn write_service_registry(repo: &Path) {
         if !dir.is_dir() {
             panic!("engine service sources not found at {}", dir.display());
         }
+        println!("cargo:rerun-if-changed=../../{source}");
         let mut files = Vec::new();
         source_files(&dir, &mut files);
         files.sort();
@@ -131,7 +132,13 @@ fn build_bridge(manifest: &Path, repo: &Path) {
         );
     }
     let bridge_dir = manifest.join("src/macos");
-    for file in ["answers.h", "bridge.h", "bridge.mm", "code_range.h"] {
+    for file in [
+        "answers.h",
+        "bridge.h",
+        "bridge.mm",
+        "code_range.h",
+        "tab_adopt.h",
+    ] {
         println!("cargo:rerun-if-changed=src/macos/{file}");
     }
     let pip_dir = bridge_dir.join("pip");
@@ -146,6 +153,12 @@ fn build_bridge(manifest: &Path, repo: &Path) {
             .into_iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "mm"))
             .collect();
+    let sheets_dir = bridge_dir.join("sheets");
+    let sheets_sources: Vec<PathBuf> =
+        emit_relative_dir_files(&sheets_dir, "src/macos/sheets", &["h", "mm"])
+            .into_iter()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "mm"))
+            .collect();
     if custom_header_dir.is_some() {
         println!("cargo:rerun-if-changed={}", header.display());
     } else {
@@ -157,6 +170,7 @@ fn build_bridge(manifest: &Path, repo: &Path) {
         .file(bridge_dir.join("bridge.mm"))
         .files(&pip_sources)
         .files(&capture_sources)
+        .files(&sheets_sources)
         .include(&bridge_dir)
         .include(&pip_dir)
         .link_lib_modifier("+whole-archive")

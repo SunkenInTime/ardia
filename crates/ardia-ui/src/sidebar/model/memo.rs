@@ -162,12 +162,7 @@ impl SectionsMemo {
 }
 
 fn only_restamped(old: &Tab, new: &Tab) -> bool {
-    if old.last_active_at == new.last_active_at {
-        return false;
-    }
-    let mut probe = new.clone();
-    probe.last_active_at = old.last_active_at;
-    probe == *old
+    old.last_active_at != new.last_active_at && new.eq_ignoring_last_active(old)
 }
 
 fn refresh_tab(state: &BrowserState, tab: &mut Arc<Tab>) {

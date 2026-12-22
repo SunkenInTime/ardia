@@ -88,10 +88,10 @@ pub(crate) fn answer_wire_parsed_with(
 ) -> String {
     let _counting = crate::counted::carried().enter();
     let (answer, mutating) = match parsed {
-        Ok(crate::control_protocol::Request { id, method, params }) => {
-            let mutating = crate::control_protocol::mutates(&method);
+        Ok(parsed) => {
+            let mutating = crate::control_protocol::mutates(&parsed.method);
             (
-                answer_parsed(connection, request, id, method, params, coordinator, peer),
+                answer_parsed(connection, request, parsed, coordinator, peer),
                 mutating,
             )
         }
@@ -108,14 +108,13 @@ fn answer_request(
     peer: Option<&dyn Fn() -> Peer>,
 ) -> (Value, bool) {
     let _counting = crate::counted::carried().enter();
-    let crate::control_protocol::Request { id, method, params } =
-        match crate::control_protocol::parse_request(line) {
-            Ok(request) => request,
-            Err((id, problem)) => return (reply(id, Err(problem)), false),
-        };
-    let mutating = crate::control_protocol::mutates(&method);
+    let parsed = match crate::control_protocol::parse_request(line) {
+        Ok(request) => request,
+        Err((id, problem)) => return (reply(id, Err(problem)), false),
+    };
+    let mutating = crate::control_protocol::mutates(&parsed.method);
     (
-        answer_parsed(connection, request, id, method, params, coordinator, peer),
+        answer_parsed(connection, request, parsed, coordinator, peer),
         mutating,
     )
 }
@@ -133,12 +132,16 @@ fn post_under(
 fn answer_parsed(
     connection: u64,
     request: u64,
-    id: Value,
-    method: String,
-    params: Value,
+    parsed: crate::control_protocol::Request,
     coordinator: &Weak<AppCoordinator>,
     peer: Option<&dyn Fn() -> Peer>,
 ) -> Value {
+    let crate::control_protocol::Request {
+        id,
+        method,
+        params,
+        activation,
+    } = parsed;
     if method == "profile"
         && (params.is_null() || params.is_object())
         && (connection == 0
@@ -146,7 +149,7 @@ fn answer_parsed(
                 .upgrade()
                 .is_some_and(|c| c.control_admits(connection, &method).is_ok()))
     {
-        return reply(id, Ok(ardia_profile::snapshot_json()));
+        return reply(id, Ok(ardia_profile::trace::flight::profile()));
     }
     let Some(coordinator) = coordinator.upgrade() else {
         return reply(
@@ -181,15 +184,13 @@ fn answer_parsed(
     let usage = method == "workspace" && params.get("usage") == Some(&Value::Bool(true));
     let answers_later = crate::control_ops::table::find(&method)
         .filter(|entry| matches!(entry.run, crate::control_ops::table::Run::Later(_)));
-    let waits = coordinator.control_wait(
-        if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
-            wait
-        } else if socket_family == "cli_socket_calls_workspace" {
-            APPLY_TIMEOUT
-        } else {
-            ANSWER_TIMEOUT
-        },
-    );
+    let waits = if let Some(wait) = answers_later.and_then(|entry| entry.wait) {
+        wait
+    } else if socket_family == "cli_socket_calls_workspace" {
+        APPLY_TIMEOUT
+    } else {
+        ANSWER_TIMEOUT
+    };
     let ticket =
         crate::request_ticket::Ticket::admitted(coordinator.clock(), waits, abandoned.clone());
     if let Some(entry) = answers_later {
@@ -269,7 +270,7 @@ fn answer_parsed(
         let serving = abandoned.clone();
         post_under(&coordinator, ticket, move |coordinator| {
             let answer = crate::control_events::serving(request, serving, || {
-                coordinator.answer_control_from(connection, &method, &params)
+                coordinator.answer_control_with_activation(connection, &method, &params, activation)
             });
             let _ = sender.send(answer);
         });
@@ -372,6 +373,7 @@ pub(crate) fn connection_ended(connection: u64, coordinator: &Weak<AppCoordinato
         coordinator.post(move |coordinator| {
             crate::control_ops::devtools::close_for(coordinator, connection, &owner);
             crate::control_ops::windows::close_private_windows_of(coordinator, connection);
+            crate::control_ops::tab_fork::close_clones_of(coordinator, connection);
             coordinator.with_program_control(|book| book.closed(connection));
             coordinator.end_handoffs_for(connection);
             coordinator.forget_agent_inputs(connection);

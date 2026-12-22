@@ -1,13 +1,19 @@
-use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+#[cfg(kani)]
+use crate::{HistoryDirection, PageSwipe, ScrollPhase, SwipePhase, TabId, WindowId};
+#[cfg(not(kani))]
+use {
+    crate::window::{
+        page_overlays::HistoryDirection,
+        swipe_overlay::{PageSwipe, SwipePhase},
+    },
+    ardia_state::{TabId, WindowId},
+    gpui::ScrollPhase,
+};
 
-use ardia_state::{TabId, WindowId};
-use gpui::{AnyElement, ScrollDelta, ScrollEvent, ScrollPhase, div, prelude::*};
-
-use crate::host::UiHost;
-use crate::window::layout::Rect;
-use crate::window::page_overlays::HistoryDirection;
-use crate::window::swipe_overlay::{PageSwipe, SwipePhase};
+#[cfg(not(kani))]
+mod input;
+#[cfg(not(kani))]
+pub use input::{input_seconds, pane_at, swipe_area};
 
 pub const START_DISTANCE: f32 = 4.0;
 pub const START_DOMINANCE: f32 = 1.5;
@@ -26,56 +32,6 @@ pub struct ScrollInput {
     pub dy: f32,
     pub precise: bool,
     pub time: f64,
-}
-
-impl ScrollInput {
-    pub fn of(event: &ScrollEvent, time: f64) -> Self {
-        let (dx, dy, precise) = match event.delta {
-            ScrollDelta::Pixels(delta) => (f32::from(delta.x), f32::from(delta.y), true),
-            ScrollDelta::Lines(delta) => (delta.x, delta.y, false),
-        };
-        ScrollInput {
-            phase: event.gesture_phase,
-            momentum: event.momentum_phase,
-            dx,
-            dy,
-            precise,
-            time,
-        }
-    }
-}
-
-pub fn input_seconds() -> f64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
-}
-
-pub fn pane_at(panes: &[(TabId, Rect)], x: f32, y: f32) -> Option<&TabId> {
-    panes
-        .iter()
-        .find(|(_, rect)| rect.contains(x, y))
-        .map(|(tab, _)| tab)
-}
-
-pub fn swipe_area(
-    host: Arc<dyn UiHost>,
-    window: WindowId,
-    panes: Vec<(TabId, Rect)>,
-    content: AnyElement,
-) -> AnyElement {
-    div()
-        .id("page-swipes")
-        .absolute()
-        .inset_0()
-        .child(content)
-        .on_scroll(move |event, _, cx| {
-            let (x, y) = crate::scale::logical_point(event.position);
-            let input = ScrollInput::of(event, input_seconds());
-            if host.page_scroll(&window, pane_at(&panes, x, y), input) {
-                cx.stop_propagation();
-            }
-        })
-        .into_any_element()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,6 +102,15 @@ enum State {
     Pending,
     Tracking,
     Ignored,
+    Releasing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Tracked,
+    Rejected,
+    ReleasedUntracked,
+    TrackedAfterRelease,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -193,11 +158,86 @@ pub struct SwipeTracker {
     deltas: [f32; SAMPLES],
     samples: usize,
     momentum: Option<OwnedMomentum>,
+    released: f32,
+    outcome: Option<Outcome>,
+    dropped: Option<(WindowId, PageSwipe)>,
 }
 
 impl SwipeTracker {
     pub fn tracking(&self) -> bool {
         self.state == State::Tracking
+    }
+
+    pub fn take_outcome(&mut self) -> Option<Outcome> {
+        self.outcome.take()
+    }
+
+    pub fn take_dropped(&mut self) -> Option<(WindowId, PageSwipe)> {
+        self.dropped.take()
+    }
+
+    pub fn forget(&mut self, window: &WindowId) -> bool {
+        let live = matches!(
+            self.state,
+            State::Pending | State::Tracking | State::Releasing
+        );
+        if !live || self.begin.as_ref().is_none_or(|b| &b.window != window) {
+            return false;
+        }
+        self.state = State::Ignored;
+        self.momentum = None;
+        true
+    }
+
+    fn outlives_gesture(input: ScrollInput) -> bool {
+        !matches!(
+            input.phase,
+            ScrollPhase::Changed
+                | ScrollPhase::Stationary
+                | ScrollPhase::Ended
+                | ScrollPhase::Cancelled
+        )
+    }
+
+    pub fn settle(&mut self, lookup: &mut impl SwipeLookup) -> Vec<(WindowId, PageSwipe)> {
+        if self.state != State::Releasing {
+            return Vec::new();
+        }
+        match self.should_track(lookup) {
+            Verdict::Wait => Vec::new(),
+            Verdict::Reject => {
+                self.state = State::Idle;
+                self.outcome = Some(Outcome::Rejected);
+                Vec::new()
+            }
+            Verdict::Track => {
+                self.state = State::Idle;
+                self.outcome = Some(Outcome::TrackedAfterRelease);
+                match (
+                    self.emit(SwipePhase::Began, 0.0, lookup),
+                    self.emit(SwipePhase::Ended, self.released, lookup),
+                ) {
+                    (Some(begin), Some(end)) => vec![begin, end],
+                    _ => Vec::new(),
+                }
+            }
+        }
+    }
+
+    fn tracks_once_the_page_answers(&self, lookup: &impl SwipeLookup) -> bool {
+        let Some(begin) = self.begin.as_ref() else {
+            return false;
+        };
+        if self.renderer.is_none() {
+            return false;
+        }
+        let ready = RendererState {
+            scroll: RendererScroll::FirstUpdateUnconsumed,
+            overscrolled: true,
+            overscroll_allowed: true,
+        };
+        let availability = lookup.availability(&begin.window, &begin.tab);
+        Self::verdict(self.dx, self.dy, Some(ready), availability).0 == Verdict::Track
     }
 
     pub fn renderer_acked(&mut self, view: u64, begin: bool, consumed: bool) {
@@ -217,6 +257,18 @@ impl SwipeTracker {
     }
 
     pub fn scroll(&mut self, input: ScrollInput, lookup: &mut impl SwipeLookup) -> Handled {
+        if self.state == State::Tracking && Self::outlives_gesture(input) {
+            self.dropped = self.emit(SwipePhase::Cancelled, 0.0, lookup);
+            self.state = State::Idle;
+            #[cfg(not(kani))]
+            ardia_telemetry::counts::count("page_swipe_ends_dropped");
+        }
+        let same_flick_momentum = input.phase == ScrollPhase::None
+            && input.momentum != ScrollPhase::None
+            && input.precise;
+        if self.state == State::Releasing && !same_flick_momentum {
+            self.state = State::Idle;
+        }
         if input.phase == ScrollPhase::None && input.momentum == ScrollPhase::None {
             return Handled::pass();
         }
@@ -246,7 +298,16 @@ impl SwipeTracker {
         self.sample(input);
         if matches!(input.phase, ScrollPhase::Ended | ScrollPhase::Cancelled) {
             if self.state != State::Tracking {
-                self.state = State::Idle;
+                let releasing = input.phase == ScrollPhase::Ended
+                    && self.state == State::Pending
+                    && self.tracks_once_the_page_answers(lookup);
+                self.state = if releasing {
+                    self.released = self.release_velocity(input.time);
+                    self.outcome = Some(Outcome::ReleasedUntracked);
+                    State::Releasing
+                } else {
+                    State::Idle
+                };
                 return Handled::pass();
             }
             let phase = if input.phase == ScrollPhase::Ended {
@@ -273,10 +334,14 @@ impl SwipeTracker {
                 Verdict::Wait => return Handled::pass(),
                 Verdict::Reject => {
                     self.state = State::Ignored;
+                    if self.direction != 0 {
+                        self.outcome = Some(Outcome::Rejected);
+                    }
                     return Handled::pass();
                 }
             }
             self.state = State::Tracking;
+            self.outcome = Some(Outcome::Tracked);
             return Handled {
                 swallow: true,
                 emitted: self.emit(SwipePhase::Began, 0.0, lookup),
@@ -306,6 +371,9 @@ impl SwipeTracker {
         dx: f32,
         lookup: &mut impl SwipeLookup,
     ) -> Option<(WindowId, PageSwipe)> {
+        if self.state == State::Releasing {
+            self.state = State::Idle;
+        }
         if dx.abs() < DISCRETE_MIN {
             return None;
         }
@@ -319,6 +387,10 @@ impl SwipeTracker {
         }) {
             return None;
         }
+        if self.tracking() {
+            self.dropped = self.emit(SwipePhase::Cancelled, 0.0, lookup);
+        }
+        self.state = State::Idle;
         Some((
             begin.window,
             PageSwipe {
@@ -337,7 +409,11 @@ impl SwipeTracker {
     }
 
     fn start(&mut self, lookup: &mut impl SwipeLookup) {
-        *self = SwipeTracker::default();
+        let dropped = self.dropped.take();
+        *self = SwipeTracker {
+            dropped,
+            ..SwipeTracker::default()
+        };
         let Some(begin) = lookup.begin() else {
             self.state = State::Ignored;
             return;
@@ -404,7 +480,7 @@ impl SwipeTracker {
             self.renderer.map(|(_, state)| state),
             availability,
         );
-        if verdict == Verdict::Track {
+        if verdict != Verdict::Wait {
             self.direction = direction;
         }
         verdict
@@ -486,6 +562,7 @@ impl SwipeTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{ScrollDelta, ScrollEvent};
 
     struct Lookup {
         begin: Option<SwipeBegin>,
@@ -588,6 +665,165 @@ mod tests {
         let ended = tracker.scroll(step(ScrollPhase::Ended, 0.0, 0.0, 0.03), &mut lookup);
         assert!(!ended.swallow);
         assert_eq!(ended.emitted.unwrap().1.phase, SwipePhase::Ended);
+    }
+
+    fn tracked(lookup: &mut Lookup) -> SwipeTracker {
+        let mut tracker = SwipeTracker::default();
+        tracker.scroll(step(ScrollPhase::Began, 2.0, 0.0, 0.0), lookup);
+        tracker.scroll(step(ScrollPhase::Changed, 3.0, 0.0, 0.01), lookup);
+        tracker.scroll(step(ScrollPhase::Changed, 90.0, 0.0, 0.02), lookup);
+        assert!(tracker.tracking());
+        tracker
+    }
+
+    #[test]
+    fn input_after_a_dropped_end_cancels_the_stale_swipe_first() {
+        let wheel = ScrollInput {
+            precise: false,
+            ..step(ScrollPhase::None, 0.0, 3.0, 0.5)
+        };
+        let fresh = [
+            step(ScrollPhase::Began, 0.0, 4.0, 0.5),
+            step(ScrollPhase::MayBegin, 0.0, 0.0, 0.5),
+            wheel,
+            momentum(ScrollPhase::Began, 0.5),
+        ];
+        for input in fresh {
+            let mut lookup = Lookup::page(None);
+            let mut tracker = tracked(&mut lookup);
+            tracker.scroll(input, &mut lookup);
+            let (window, swipe) = tracker
+                .take_dropped()
+                .unwrap_or_else(|| panic!("{input:?} ends the stale swipe"));
+            assert_eq!(window, WindowId::new("w"));
+            assert_eq!(swipe.phase, SwipePhase::Cancelled);
+            assert!(!tracker.tracking());
+            assert!(tracker.take_dropped().is_none());
+        }
+        let mut lookup = Lookup::page(None);
+        let mut tracker = tracked(&mut lookup);
+        tracker.scroll(step(ScrollPhase::Changed, 4.0, 0.0, 0.03), &mut lookup);
+        tracker.scroll(step(ScrollPhase::Ended, 0.0, 0.0, 0.04), &mut lookup);
+        assert!(
+            tracker.take_dropped().is_none(),
+            "a gesture that ends normally drops nothing"
+        );
+    }
+
+    #[test]
+    fn discrete_swipe_replaces_a_drag_with_one_cancellation() {
+        let mut lookup = Lookup::page(None);
+        let mut tracker = tracked(&mut lookup);
+        let mut next = Lookup::page(None);
+        assert!(tracker.discrete(100.0, &mut next).is_some());
+        assert_eq!(
+            tracker.take_dropped().unwrap().1.phase,
+            SwipePhase::Cancelled
+        );
+        assert!(tracker.take_dropped().is_none());
+        assert!(!tracker.tracking());
+    }
+
+    #[test]
+    fn a_new_swipe_after_a_dropped_end_still_tracks() {
+        let mut lookup = Lookup::page(None);
+        let mut tracker = tracked(&mut lookup);
+        tracker.scroll(step(ScrollPhase::Began, 2.0, 0.0, 1.0), &mut lookup);
+        let again = tracker.scroll(step(ScrollPhase::Changed, 3.0, 0.0, 1.01), &mut lookup);
+        assert_eq!(
+            tracker.take_dropped().map(|(_, swipe)| swipe.phase),
+            Some(SwipePhase::Cancelled)
+        );
+        assert_eq!(
+            again.emitted.map(|(_, swipe)| swipe.phase),
+            Some(SwipePhase::Began)
+        );
+    }
+
+    #[test]
+    fn pausing_with_fingers_down_keeps_the_history_list_and_the_release_commits() {
+        use crate::window::swipe_overlay::{LIST_IDLE, SwipeCommit, SwipeItem, SwipeOverlay};
+        fn history(_: HistoryDirection) -> Vec<SwipeItem> {
+            (1..=4)
+                .map(|i| SwipeItem {
+                    title: format!("Page {i}"),
+                    url: format!("https://e.com/{i}"),
+                    offset: Some(-i),
+                })
+                .collect()
+        }
+        let now = std::time::Instant::now();
+        let mut lookup = Lookup::page(None);
+        let mut tracker = SwipeTracker::default();
+        let mut overlay = SwipeOverlay::default();
+        let mut feed = |tracker: &mut SwipeTracker,
+                        overlay: &mut SwipeOverlay,
+                        input: ScrollInput,
+                        at: std::time::Instant| {
+            let handled = tracker.scroll(input, &mut lookup);
+            assert!(tracker.take_dropped().is_none(), "{input:?} ends nothing");
+            handled
+                .emitted
+                .map(|(_, swipe)| overlay.on_swipe(&swipe, 600.0, history, at))
+        };
+        feed(
+            &mut tracker,
+            &mut overlay,
+            step(ScrollPhase::Began, 2.0, 0.0, 0.0),
+            now,
+        );
+        feed(
+            &mut tracker,
+            &mut overlay,
+            step(ScrollPhase::Changed, 3.0, 0.0, 0.01),
+            now,
+        );
+        feed(
+            &mut tracker,
+            &mut overlay,
+            step(ScrollPhase::Changed, 90.0, 0.0, 0.02),
+            now,
+        );
+        let held = now + LIST_IDLE;
+        assert_eq!(overlay.tick(held).list_open, Some(true));
+        for time in [0.5, 0.6, 0.7] {
+            let paused = step(ScrollPhase::Stationary, 0.0, 0.0, time);
+            feed(&mut tracker, &mut overlay, paused, held);
+            assert!(tracker.tracking(), "a pause keeps the gesture");
+            assert!(overlay.list_open(), "a pause keeps the history list");
+        }
+        feed(
+            &mut tracker,
+            &mut overlay,
+            step(ScrollPhase::Changed, 0.0, 80.0, 0.8),
+            held,
+        );
+        assert_eq!(overlay.shown().map(|s| s.selected), Some(1));
+        let released = feed(
+            &mut tracker,
+            &mut overlay,
+            step(ScrollPhase::Ended, 0.0, 0.0, 0.9),
+            held,
+        )
+        .expect("the release reaches the overlay");
+        assert_eq!(
+            released.commit,
+            Some((TabId::new("t"), SwipeCommit::Offset(-2)))
+        );
+    }
+
+    #[test]
+    fn forgetting_a_window_hands_the_rest_of_its_gesture_to_the_page() {
+        let mut lookup = Lookup::page(None);
+        let mut tracker = tracked(&mut lookup);
+        assert!(!tracker.forget(&WindowId::new("other")));
+        assert!(tracker.tracking());
+        assert!(tracker.forget(&WindowId::new("w")));
+        let rest = tracker.scroll(step(ScrollPhase::Changed, 20.0, 0.0, 0.03), &mut lookup);
+        assert_eq!(rest, Handled::pass());
+        let end = tracker.scroll(step(ScrollPhase::Ended, 0.0, 0.0, 0.04), &mut lookup);
+        assert_eq!(end, Handled::pass());
+        assert!(!tracker.forget(&WindowId::new("w")));
     }
 
     #[test]
@@ -846,4 +1082,124 @@ mod tests {
         };
         assert!(!ScrollInput::of(&lines, 0.0).precise);
     }
+
+    fn coalesced_flick(tracker: &mut SwipeTracker, lookup: &mut Lookup, dx: f32, dy: f32) {
+        let out: Vec<Handled> = [
+            step(ScrollPhase::MayBegin, 0.0, 0.0, 0.0),
+            step(ScrollPhase::Began, 0.0, 0.0, 0.001),
+            step(ScrollPhase::Changed, dx, dy, 0.002),
+            step(ScrollPhase::Ended, 0.0, 0.0, 0.003),
+        ]
+        .into_iter()
+        .map(|input| tracker.scroll(input, lookup))
+        .collect();
+        assert!(phases(&out).is_empty());
+        assert!(out.iter().all(|handled| !handled.swallow));
+    }
+
+    fn answer(tracker: &mut SwipeTracker, consumed: bool, allowed: bool) {
+        tracker.renderer_acked(7, true, false);
+        tracker.renderer_overscrolled(7, allowed);
+        tracker.renderer_acked(7, false, consumed);
+    }
+
+    #[test]
+    fn a_page_flick_that_lifts_before_the_page_answers_still_goes_back() {
+        let mut lookup = Lookup::page(Some(7));
+        let mut tracker = SwipeTracker::default();
+        coalesced_flick(&mut tracker, &mut lookup, 184.0, 1.0);
+        assert_eq!(tracker.take_outcome(), Some(Outcome::ReleasedUntracked));
+        assert!(tracker.settle(&mut lookup).is_empty());
+        answer(&mut tracker, false, true);
+        let settled = tracker.settle(&mut lookup);
+        let phases: Vec<SwipePhase> = settled.iter().map(|(_, swipe)| swipe.phase).collect();
+        assert_eq!(phases, vec![SwipePhase::Began, SwipePhase::Ended]);
+        assert!(settled.iter().all(|(window, swipe)| {
+            *window == WindowId::new("w")
+                && swipe.direction == HistoryDirection::Back
+                && swipe.distance == 184.0
+        }));
+        assert_eq!(tracker.take_outcome(), Some(Outcome::TrackedAfterRelease));
+        assert!(tracker.settle(&mut lookup).is_empty());
+    }
+
+    #[test]
+    fn a_flick_whose_page_answered_just_before_the_lift_goes_back_at_the_lift() {
+        let mut lookup = Lookup::page(Some(7));
+        let mut tracker = SwipeTracker::default();
+        tracker.scroll(step(ScrollPhase::MayBegin, 0.0, 0.0, 0.0), &mut lookup);
+        tracker.scroll(step(ScrollPhase::Began, 0.0, 0.0, 0.001), &mut lookup);
+        let coalesced = tracker.scroll(step(ScrollPhase::Changed, 184.0, 0.0, 0.002), &mut lookup);
+        assert_eq!(coalesced, Handled::pass());
+        answer(&mut tracker, false, true);
+        let lifted = tracker.scroll(step(ScrollPhase::Ended, 0.0, 0.0, 0.003), &mut lookup);
+        assert_eq!(lifted, Handled::pass());
+        let settled = tracker.settle(&mut lookup);
+        let phases: Vec<SwipePhase> = settled.iter().map(|(_, swipe)| swipe.phase).collect();
+        assert_eq!(phases, vec![SwipePhase::Began, SwipePhase::Ended]);
+        assert_eq!(settled[1].1.distance, 184.0);
+    }
+
+    #[test]
+    fn a_late_answer_that_keeps_the_flick_for_the_page_stays_with_the_page() {
+        for (consumed, allowed) in [(true, true), (false, false)] {
+            let mut lookup = Lookup::page(Some(7));
+            let mut tracker = SwipeTracker::default();
+            coalesced_flick(&mut tracker, &mut lookup, 184.0, 0.0);
+            answer(&mut tracker, consumed, allowed);
+            assert!(tracker.settle(&mut lookup).is_empty());
+            assert_eq!(tracker.take_outcome(), Some(Outcome::Rejected));
+        }
+    }
+
+    #[test]
+    fn only_a_sideways_page_flick_with_history_waits_past_the_lift() {
+        let mut vertical = Lookup::page(Some(7));
+        let mut tracker = SwipeTracker::default();
+        coalesced_flick(&mut tracker, &mut vertical, 2.0, -90.0);
+        answer(&mut tracker, false, true);
+        assert!(tracker.settle(&mut vertical).is_empty());
+
+        let mut no_history = Lookup::page(Some(7));
+        no_history.availability.back = false;
+        let mut tracker = SwipeTracker::default();
+        coalesced_flick(&mut tracker, &mut no_history, 184.0, 0.0);
+        answer(&mut tracker, false, true);
+        assert!(tracker.settle(&mut no_history).is_empty());
+
+        let mut gpui = Lookup::page(None);
+        let mut tracker = SwipeTracker::default();
+        tracker.scroll(step(ScrollPhase::Began, 0.0, 0.0, 0.0), &mut gpui);
+        tracker.scroll(step(ScrollPhase::Changed, 2.0, 0.0, 0.01), &mut gpui);
+        tracker.scroll(step(ScrollPhase::Ended, 0.0, 0.0, 0.02), &mut gpui);
+        assert!(tracker.settle(&mut gpui).is_empty());
+    }
+
+    #[test]
+    fn the_next_touch_or_wheel_tick_forgets_an_unanswered_flick() {
+        for next in [
+            step(ScrollPhase::MayBegin, 0.0, 0.0, 1.0),
+            ScrollInput {
+                precise: false,
+                ..step(ScrollPhase::None, 0.0, 3.0, 1.0)
+            },
+        ] {
+            let mut lookup = Lookup::page(Some(7));
+            let mut tracker = SwipeTracker::default();
+            coalesced_flick(&mut tracker, &mut lookup, 184.0, 0.0);
+            tracker.scroll(next, &mut lookup);
+            answer(&mut tracker, false, true);
+            assert!(tracker.settle(&mut lookup).is_empty());
+        }
+        let mut lookup = Lookup::page(Some(7));
+        let mut tracker = SwipeTracker::default();
+        coalesced_flick(&mut tracker, &mut lookup, 184.0, 0.0);
+        tracker.scroll(momentum(ScrollPhase::Began, 0.01), &mut lookup);
+        answer(&mut tracker, false, true);
+        assert_eq!(tracker.settle(&mut lookup).len(), 2);
+    }
 }
+
+#[cfg(any(test, kani))]
+#[cfg_attr(kani, path = "swipe_tracker/proofs.rs")]
+mod proofs;

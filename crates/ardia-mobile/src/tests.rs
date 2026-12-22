@@ -149,6 +149,11 @@ async fn the_omnibox_finds_open_tabs_and_history() {
         omnibox.parse_remote(vec![b'['; 300 * 1024]).queries.len(),
         0
     );
+    let asked = omnibox.remote_request("sky".into()).unwrap();
+    omnibox.remote_answered(asked.clone(), 200);
+    assert_eq!(omnibox.remote_request("sky".into()), Some(asked.clone()));
+    omnibox.remote_answered(asked, 429);
+    assert_eq!(omnibox.remote_request("skye".into()), None);
     assert!(matches!(
         omnibox.load_bangs(vec![0xff, 0xfe]),
         Err(CoreError::InvalidInput {
@@ -394,13 +399,19 @@ async fn a_phone_session_joins_the_mac_folder_and_announces_the_view() {
         sync_check_folder(entropy.clone(), sync_folder_at(path_text(&empty)).unwrap()),
         ardia_mobile_sync::engine::FolderCheck::NoSyncData
     );
+    let material = sync_material_of(entropy.clone()).unwrap();
+    assert_eq!(material.len(), 64);
+    assert_eq!(
+        sync_check_folder(material.clone(), Arc::clone(&folder)),
+        ardia_mobile_sync::engine::FolderCheck::Matches
+    );
     sync_prepare_fresh(Arc::clone(&store), PHONE.to_owned(), Vec::new()).unwrap();
 
     let core = Core::open(config(dir.path(), None)).await.unwrap();
     let events = core.events();
     let start = SyncStart {
         device_id: PHONE.to_owned(),
-        entropy: entropy.clone(),
+        secret: entropy.clone(),
         folder_identity: "file:///shared/".to_owned(),
         chain_seen: false,
     };
@@ -455,13 +466,21 @@ async fn a_phone_session_joins_the_mac_folder_and_announces_the_view() {
         inner: store,
         snapshot_reads: std::sync::atomic::AtomicUsize::new(0),
     });
+    let from_material = SyncStart {
+        secret: material.clone(),
+        ..start
+    };
     let again = core
-        .start_sync(start, folder, Arc::clone(&reads) as Arc<dyn LocalStore>)
+        .start_sync(
+            from_material,
+            folder,
+            Arc::clone(&reads) as Arc<dyn LocalStore>,
+        )
         .await
         .unwrap();
     assert!(
         matches!(again.cached, CachedSyncView::Read { .. }),
-        "a restart hands back the view the last cycle saved"
+        "a restart from key material reads the state the full keys saved"
     );
     assert_eq!(
         reads
@@ -470,6 +489,38 @@ async fn a_phone_session_joins_the_mac_folder_and_announces_the_view() {
         1
     );
     let again = again.session;
+    let origin = "https://vault.example".to_owned();
+    let sealed = again
+        .seal_password(
+            "hunter2".to_owned(),
+            origin.clone(),
+            "luke".to_owned(),
+            entropy.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        again
+            .open_password(
+                sealed.clone(),
+                origin.clone(),
+                "luke".to_owned(),
+                entropy.clone()
+            )
+            .await
+            .unwrap(),
+        "hunter2"
+    );
+    for wrong in [sync_entropy(8), material.clone()] {
+        assert!(matches!(
+            again
+                .open_password(sealed.clone(), origin.clone(), "luke".to_owned(), wrong)
+                .await,
+            Err(CoreError::Sync {
+                code: SyncCode::BadKeys
+            })
+        ));
+    }
     let resumed = again.cycle(phone_browsing(), false, None).await.unwrap();
     assert_eq!(resumed.status, ardia_mobile_sync::ChainStatus::Ok);
     again.retire().await.unwrap();
@@ -720,7 +771,7 @@ async fn a_cancel_that_lands_while_a_cycle_waits_its_turn_stops_that_cycle() {
     let core = Core::open(config(dir.path(), None)).await.unwrap();
     let start = SyncStart {
         device_id: "cancelphoneaaaaaaaaaaaaaa".to_owned(),
-        entropy,
+        secret: entropy,
         folder_identity: "file:///shared/".to_owned(),
         chain_seen: false,
     };
@@ -776,7 +827,7 @@ async fn sync_calls_waiting_on_a_long_cycle_never_starve_the_rest_of_the_core() 
     let core = Core::open(config(dir.path(), None)).await.unwrap();
     let start = SyncStart {
         device_id: device,
-        entropy,
+        secret: entropy,
         folder_identity: "file:///shared/".to_owned(),
         chain_seen: false,
     };
@@ -815,14 +866,14 @@ async fn sync_calls_waiting_on_a_long_cycle_never_starve_the_rest_of_the_core() 
 fn a_sync_start_never_prints_its_key() {
     let start = SyncStart {
         device_id: PHONE.to_owned(),
-        entropy: vec![0xab; 32],
+        secret: vec![0xab; 32],
         folder_identity: "file:///shared/".to_owned(),
         chain_seen: true,
     };
     let printed = format!("{start:?}");
     assert!(!printed.contains("171"), "{printed}");
     assert!(printed.contains(PHONE));
-    assert!(printed.contains("entropy: \"<redacted>\""), "{printed}");
+    assert!(printed.contains("secret: \"<redacted>\""), "{printed}");
 }
 
 fn database_in(dir: &Path) -> std::path::PathBuf {
@@ -947,6 +998,24 @@ async fn deck_snapshot_matches_snapshot_and_deck_order_in_one_read() {
     assert_eq!(deck.spaces, snapshot.spaces);
     assert_eq!(deck.archived_count, snapshot.archived_count);
     assert_eq!(deck.archived_count, 1);
+    core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_refresh_shares_the_warm_index_with_readers() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    crate::omnibox::refresh_index(&core.inner).unwrap();
+    let reader = core.inner.omnibox.read_index();
+    let inner = Arc::clone(&core.inner);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let refresh = std::thread::spawn(move || {
+        tx.send(crate::omnibox::refresh_index(&inner)).unwrap();
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_secs(2));
+    drop(reader);
+    refresh.join().unwrap();
+    assert_eq!(result, Ok(Ok(())));
     core.close().await.unwrap();
 }
 

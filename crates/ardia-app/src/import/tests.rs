@@ -1,7 +1,7 @@
 use super::*;
 
-#[cfg(target_os = "macos")]
-mod macos;
+mod arc_gone;
+
 #[cfg(unix)]
 mod unix;
 

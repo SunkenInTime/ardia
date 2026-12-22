@@ -13,13 +13,18 @@ use crate::premain::Premain;
 pub use crate::premain::process_start_ms;
 
 mod crashes;
-mod engine;
+pub(crate) mod engine;
 mod launch;
 mod memory;
-mod platform;
+pub(crate) mod platform;
 mod process_cpu;
+mod process_work;
+mod suggest;
 
-pub use crashes::{crash_context, crash_owner, plist_string, report_native_crashes};
+pub use crashes::{
+    crash_context, crash_database, crash_owner, note_still_running, note_this_run,
+    note_when_dumps_can_be_trusted, plist_string, report_native_crashes,
+};
 pub(crate) use engine::note_engine_counts;
 pub use engine::{gone_reason, hang_bucket, page_process_gone_props};
 pub use launch::{
@@ -29,6 +34,12 @@ pub use launch::{
 pub use memory::{Task, memory_fields, sample_memory, tasks_of};
 pub use platform::{load_average, resource_usage, running_image_uuid};
 pub use process_cpu::process_cpu_fields;
+pub use process_work::{
+    MIN_WORK_WINDOW_MS, ProcessWork, WorkSample, WorkShare, work_fields, work_share,
+};
+pub use suggest::{
+    SuggestFailure, SuggestOutcome, note_search_suggest, suggest_outcome, take_search_suggests,
+};
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -51,12 +62,12 @@ static HANGS: Mutex<Hangs> = Mutex::new(Hangs {
     open: None,
     taken: ardia_telemetry::PeriodTally::new(BTreeMap::new()),
 });
-static MAIN_WORK: Mutex<Option<(i64, f64, f64)>> = Mutex::new(None);
+static MAIN_WORK: Mutex<Option<WorkSample>> = Mutex::new(None);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
-    pub page_ins: i64,
-    pub block_reads: i64,
+    pub page_ins: Option<i64>,
+    pub block_reads: Option<i64>,
     pub cpu_ms: i64,
 }
 
@@ -176,42 +187,6 @@ pub fn chip_name(chip: &str) -> String {
         .join(" ")
 }
 
-static SUGGESTS: Mutex<ardia_telemetry::PeriodTally<[u64; 4]>> =
-    Mutex::new(ardia_telemetry::PeriodTally::new([0; 4]));
-const SUGGEST_FIELDS: [&str; 4] = [
-    "search_suggest_ok",
-    "search_suggest_blocked",
-    "search_suggest_failed",
-    "search_suggest_throttled",
-];
-
-pub fn suggest_outcome(status: u64, blocked: bool) -> usize {
-    if status == 200 {
-        0
-    } else if blocked {
-        1
-    } else {
-        2
-    }
-}
-
-pub fn note_search_suggest(outcome: usize, consent: Option<&Consent>) {
-    SUGGESTS.lock().count(consent, |tally| {
-        if let Some(slot) = tally.get_mut(outcome) {
-            *slot += 1;
-        }
-    });
-}
-
-pub fn take_search_suggests(consent: Option<&Consent>) -> Map<String, Value> {
-    let taken = SUGGESTS.lock().take(consent).unwrap_or_default();
-    SUGGEST_FIELDS
-        .iter()
-        .zip(taken)
-        .map(|(field, n)| ((*field).to_owned(), json!(n)))
-        .collect()
-}
-
 const TAB_FLOORS: [usize; 8] = [0, 10, 25, 50, 100, 250, 500, 1000];
 
 pub fn tabs_floor(tabs: usize) -> usize {
@@ -259,6 +234,9 @@ fn coordinator_context(coordinator: &AppCoordinator, fields: &mut Map<String, Va
 }
 
 pub fn freeze_context(fields: &mut Map<String, Value>) {
+    if fields.contains_key("$app_version") {
+        return;
+    }
     if let Some(coordinator) = coordinator() {
         coordinator_context(&coordinator, fields);
     }
@@ -268,14 +246,9 @@ pub fn freeze_context(fields: &mut Map<String, Value>) {
         "on_battery".into(),
         json!(crate::system_state::read().on_battery),
     );
-    let thread = fields
-        .get("freeze_thread")
-        .and_then(Value::as_str)
-        .unwrap_or("main")
-        .to_owned();
     fields
         .entry("signature")
-        .or_insert_with(|| json!(format!("none_{thread}")));
+        .or_insert_with(|| json!("none_main"));
 }
 
 pub fn note_sync_status(was: (bool, bool), now: (bool, bool)) {
@@ -514,6 +487,7 @@ fn send_top_apps_at_launch(coordinator: &AppCoordinator) {
 }
 
 pub fn session_ending() {
+    note_still_running();
     if MARKS.lock().first_window.is_some() {
         try_send_launch(crate::counted::token().as_ref(), false);
     }
@@ -539,6 +513,7 @@ pub fn start(coordinator: &Arc<AppCoordinator>, unclean: bool) {
     let Some(client) = ardia_telemetry::client() else {
         return;
     };
+    note_when_dumps_can_be_trusted();
     let first_crash_read = Duration::from_millis(if unclean { 1_000 } else { 5_000 });
     client.every(first_crash_read, None, report_native_crashes);
     client.every(

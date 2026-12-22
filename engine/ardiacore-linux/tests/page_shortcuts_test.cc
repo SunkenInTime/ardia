@@ -29,7 +29,8 @@ void TypingStaysWithThePage() {
   assert(!AsksAppForPageShortcut({.key_code = 'T'}));
   assert(!AsksAppForPageShortcut({.key_code = 'T', .shift = true}));
   assert(!AsksAppForPageShortcut({.key_code = 0x1B}));
-  assert(!AsksAppForPageShortcut({.key_code = 0x74}));
+  assert(!AsksAppForPageShortcut({.key_code = 0x6F}));
+  assert(!AsksAppForPageShortcut({.key_code = 0x88}));
 }
 
 void ModifiersAloneAndImeKeysStayWithThePage() {
@@ -67,6 +68,13 @@ void ModifierReleasesAreReportedButNeverOffered() {
 }
 
 void FocusedDevToolsKeepsOnlyCtrlShiftC() {
+  assert(AsksAppForPageShortcut({.key_code = 0x7B}));
+  assert(AsksAppForPageShortcut({.key_code = 0x7B, .in_devtools = true}));
+  for (int key = 0x70; key <= 0x87; ++key) {
+    assert(AsksAppForPageShortcut({.key_code = key}));
+    assert(AsksAppForPageShortcut({.key_code = key, .shift = true}));
+  }
+  assert(!AsksAppForPageShortcut({.key_code = 0x7B, .released = true}));
   PageShortcutPress inspect = Ctrl('C');
   inspect.shift = true;
   assert(AsksAppForPageShortcut(inspect));

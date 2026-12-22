@@ -1,64 +1,31 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{OnceLock, Weak};
 
 use ardia_engine::{EngineEvent, PageScrollAck, PageViewQuery};
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
-use ardia_ui::window::swipe_overlay::PageSwipe;
+use ardia_ui::window::swipe_overlay::{PageSwipe, SwipeList};
 use ardia_ui::window::swipe_tracker::{
-    Availability, Handled, ScrollInput, SwipeBegin, SwipeLookup, SwipeTracker,
+    Availability, Handled, Outcome, ScrollInput, SwipeBegin, SwipeLookup, SwipeTracker,
 };
 use gpui::ScrollPhase;
 use parking_lot::Mutex;
 
 use crate::coordinator::AppCoordinator;
 
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "stub.rs")]
-mod platform;
+use crate::platform::page_swipe as platform;
 
 pub use platform::*;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Owner {
-    #[default]
-    Gpui,
-    Page,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Gpui,
-    Page { hit_page: bool },
-}
-
-impl Owner {
-    pub fn takes(&mut self, source: Source, phase: ScrollPhase) -> bool {
-        if phase == ScrollPhase::Began
-            && let Source::Page { hit_page } = source
-        {
-            *self = if hit_page { Owner::Page } else { Owner::Gpui };
-        }
-        let takes = match source {
-            Source::Gpui => *self == Owner::Gpui,
-            Source::Page { .. } => *self == Owner::Page,
-        };
-        if takes
-            && matches!(source, Source::Page { .. })
-            && matches!(phase, ScrollPhase::Ended | ScrollPhase::Cancelled)
-        {
-            *self = Owner::Gpui;
-        }
-        takes
-    }
-}
+mod owner;
+pub use owner::{Owner, Source};
 
 #[derive(Default)]
 pub struct PageSwipes {
     tracker: SwipeTracker,
     owner: Owner,
-    queued: HashMap<WindowId, Vec<PageSwipe>>,
+    queued: HashMap<WindowId, VecDeque<PageSwipe>>,
     lists: HashSet<WindowId>,
 }
 
@@ -89,12 +56,27 @@ pub fn swipe_availability(
 
 pub const MAX_QUEUED: usize = 64;
 
-fn enqueue(queued: &mut HashMap<WindowId, Vec<PageSwipe>>, window: WindowId, swipe: PageSwipe) {
-    let list = queued.entry(window).or_default();
-    if list.len() >= MAX_QUEUED {
-        list.remove(0);
+pub fn outcome_count(outcome: Outcome) -> &'static str {
+    match outcome {
+        Outcome::Tracked => "page_swipe_tracks",
+        Outcome::Rejected => "page_swipe_rejects",
+        Outcome::ReleasedUntracked => "page_swipe_releases_untracked",
+        Outcome::TrackedAfterRelease => "page_swipe_tracks_after_release",
     }
-    list.push(swipe);
+}
+
+fn count_outcome(tracker: &mut SwipeTracker) {
+    if let Some(outcome) = tracker.take_outcome() {
+        ardia_telemetry::counts::count(outcome_count(outcome));
+    }
+}
+
+fn enqueue(
+    queued: &mut HashMap<WindowId, VecDeque<PageSwipe>>,
+    window: WindowId,
+    swipe: PageSwipe,
+) {
+    ardia_engine::recent::push_capped::<_, MAX_QUEUED>(queued.entry(window).or_default(), swipe);
 }
 
 struct Lookup<'a> {
@@ -145,16 +127,17 @@ impl AppCoordinator {
         let (Some(side), Some(engine)) = (self.side(), self.engine()) else {
             return false;
         };
-        let side = side.borrow();
         let Some(view) = side
+            .borrow()
             .views
             .values()
             .find(|view| view.handle().as_ptr() as usize as u64 == page)
+            .cloned()
         else {
             return false;
         };
         let taken = engine
-            .page_view(view, PageViewQuery::TakeSwipes)
+            .page_view(&view, PageViewQuery::TakeSwipes)
             .unwrap_or(false);
         ardia_telemetry::counts::count(if taken {
             "page_swipe_takes"
@@ -199,6 +182,10 @@ impl AppCoordinator {
             begin,
         };
         let Handled { swallow, emitted } = tracker.scroll(input, &mut lookup);
+        let dropped = tracker.take_dropped();
+        count_outcome(tracker);
+        let settled = tracker.settle(&mut lookup);
+        count_outcome(tracker);
         log::debug!(
             "page swipe {source:?} {:?}/{:?} dx {} tracking {} swallow {swallow} emitted {:?}",
             input.phase,
@@ -209,9 +196,14 @@ impl AppCoordinator {
                 .as_ref()
                 .map(|(_, swipe)| (swipe.phase, swipe.distance))
         );
+        let dropped = dropped.map(|(window, swipe)| enqueue(queued, window, swipe));
         let emitted = emitted.map(|(window, swipe)| enqueue(queued, window, swipe));
+        let settled = settled.into_iter().fold(false, |_, (window, swipe)| {
+            enqueue(queued, window, swipe);
+            true
+        });
         drop(guard);
-        if emitted.is_some() {
+        if dropped.is_some() || emitted.is_some() || settled {
             self.signal.emit(HostTopics::PAGE);
         }
         swallow
@@ -282,7 +274,12 @@ impl AppCoordinator {
         let Some((window, swipe)) = tracker.discrete(dx, &mut lookup) else {
             return false;
         };
+        if let Some((old, cancelled)) = tracker.take_dropped() {
+            lists.remove(&old);
+            enqueue(queued, old, cancelled);
+        }
         enqueue(queued, window, swipe);
+        guard.owner = Owner::default();
         drop(guard);
         self.signal.emit(HostTopics::PAGE);
         true
@@ -291,34 +288,70 @@ impl AppCoordinator {
     pub(crate) fn note_page_scroll_ack(&self, event: &EngineEvent) {
         log::debug!("page swipe renderer {event:?}");
         let mut guard = swipes().lock();
+        let PageSwipes {
+            tracker,
+            queued,
+            lists,
+            ..
+        } = &mut *guard;
         match event {
             EngineEvent::PageScroll {
                 view,
                 ack,
                 consumed,
-            } => guard
-                .tracker
-                .renderer_acked(view.get(), *ack == PageScrollAck::Begin, *consumed),
+            } => tracker.renderer_acked(view.get(), *ack == PageScrollAck::Begin, *consumed),
             EngineEvent::PageOverscroll {
                 view,
                 allows_horizontal,
-            } => guard
-                .tracker
-                .renderer_overscrolled(view.get(), *allows_horizontal),
+            } => tracker.renderer_overscrolled(view.get(), *allows_horizontal),
             _ => {}
+        }
+        let mut lookup = Lookup {
+            me: self,
+            lists,
+            begin: None,
+        };
+        let settled = tracker.settle(&mut lookup);
+        count_outcome(tracker);
+        let any = !settled.is_empty();
+        if any {
+            log::debug!("page swipe settled after release {settled:?}");
+        }
+        for (window, swipe) in settled {
+            enqueue(queued, window, swipe);
+        }
+        drop(guard);
+        if any {
+            self.signal.emit(HostTopics::PAGE);
         }
     }
 
     pub(crate) fn take_page_swipes_of(&self, window: &WindowId) -> Vec<PageSwipe> {
-        swipes().lock().queued.remove(window).unwrap_or_default()
+        swipes()
+            .lock()
+            .queued
+            .remove(window)
+            .unwrap_or_default()
+            .into()
     }
 
-    pub(crate) fn note_swipe_list_of(&self, window: &WindowId, open: bool) {
+    pub(crate) fn note_swipe_list_of(&self, window: &WindowId, list: SwipeList) {
         let mut guard = swipes().lock();
-        if open {
-            guard.lists.insert(window.clone());
-        } else {
-            guard.lists.remove(window);
+        match list {
+            SwipeList::Open => {
+                guard.lists.insert(window.clone());
+            }
+            SwipeList::Folded => {
+                guard.lists.remove(window);
+            }
+            SwipeList::Abandoned => {
+                if guard.tracker.forget(window) {
+                    guard.owner = Owner::default();
+                    ardia_telemetry::counts::count("page_swipes_forgotten");
+                }
+                guard.queued.remove(window);
+                guard.lists.remove(window);
+            }
         }
     }
 
@@ -369,6 +402,27 @@ mod tests {
     }
 
     #[test]
+    fn a_page_gesture_that_lost_its_end_gives_way_at_the_next_touch() {
+        let mut owner = Owner::default();
+        assert!(owner.takes(Source::Page { hit_page: true }, ScrollPhase::Began));
+        assert!(owner.takes(Source::Page { hit_page: false }, ScrollPhase::Changed));
+        assert_eq!(owner, Owner::Page, "the page's Ended never arrives");
+        assert!(
+            owner.takes(Source::Page { hit_page: false }, ScrollPhase::MayBegin),
+            "the next touch still reaches the tracker, which cancels the stale swipe"
+        );
+        assert!(!owner.takes(Source::Gpui, ScrollPhase::MayBegin));
+        assert!(!owner.takes(Source::Page { hit_page: false }, ScrollPhase::Began));
+        assert_eq!(
+            owner,
+            Owner::Gpui,
+            "a touch off the page takes ownership back"
+        );
+        assert!(owner.takes(Source::Gpui, ScrollPhase::Began));
+        assert!(owner.takes(Source::Gpui, ScrollPhase::Changed));
+    }
+
+    #[test]
     fn little_ardia_can_always_swipe_back_to_close_outside_full_screen() {
         let little = swipe_availability(Some(WindowKind::LittleArdia), false, false, false, false);
         assert!(little.back && !little.forward);
@@ -376,6 +430,44 @@ mod tests {
         assert!(!full.back);
         let main = swipe_availability(Some(WindowKind::Main), false, false, true, true);
         assert!(!main.back && main.forward && main.allows_vertical);
+    }
+
+    #[test]
+    fn every_outcome_has_its_own_documented_count() {
+        let outcomes = [
+            Outcome::Tracked,
+            Outcome::Rejected,
+            Outcome::ReleasedUntracked,
+            Outcome::TrackedAfterRelease,
+        ];
+        let names: HashSet<&str> = outcomes.into_iter().map(outcome_count).collect();
+        assert_eq!(names.len(), outcomes.len());
+        let fields = include_str!("../../../ardia-telemetry/port-fields.json");
+        for name in names {
+            assert!(
+                fields.contains(&format!("\"usage_counts.{name}\"")),
+                "{name} needs a port-fields.json description"
+            );
+        }
+    }
+
+    #[test]
+    fn closing_a_window_forgets_its_swipe_list_and_pending_frames() {
+        let app = AppCoordinator::new(
+            std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+                ardia_ui::mock::fresh_state(),
+                ardia_state::ids::IdGen::with_launch("swipe-close"),
+            )),
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        let window = WindowId::new("swipe-close");
+        app.note_swipe_list_of(&window, SwipeList::Open);
+        swipes().lock().queued.entry(window.clone()).or_default();
+        app.forget_closed_window(&window);
+        let guard = swipes().lock();
+        assert!(!guard.lists.contains(&window));
+        assert!(!guard.queued.contains_key(&window));
     }
 
     #[test]

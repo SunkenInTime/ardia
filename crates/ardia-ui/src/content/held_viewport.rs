@@ -2,6 +2,7 @@ use ardia_engine::Rect as EngineRect;
 use ardia_state::TabId;
 use ardia_state::model::{EffectiveLayout, Orientation};
 use ardia_state::splits::{SplitSlot, SplitView as Split};
+use ardia_state::tabs::Tab;
 use gpui::{AnyElement as El, Corners, IntoElement, ParentElement, Pixels, Styled, Window, div};
 
 use crate::content::split_view::{Divider, build_split_geometry, cut, pane_rects, split_geometry};
@@ -46,38 +47,26 @@ pub struct PlacedSpan {
     pub vis_right: f32,
     pub vp_left: f32,
     pub vp_width: f32,
-    pub placed_left: f32,
     pub clipped: bool,
 }
 
 impl PlacedSpan {
     pub fn resting_offset(self) -> gpui::Point<gpui::ScaledPixels> {
-        let (dx, z) = (self.vp_left - self.placed_left, gpui::ScaledPixels(0.0));
+        let (dx, z) = (self.vp_left - self.vis_left, gpui::ScaledPixels(0.0));
         gpui::point(gpui::ScaledPixels(dx), z)
     }
 }
-
-pub(crate) const HELD_PAGES_FOLLOW_THE_CARD: bool =
-    ardia_state::platform::PlatformProfile::current()
-        .capabilities
-        .held_pages_follow_the_card();
 
 pub fn place_held_pane(px: f32, vis: Rect, hx: f32, vp: Rect, r: Raster) -> PlacedSpan {
     let (vis_left, vis_right) = r.snap_pane(px, vis.x, vis.w);
     let (vp_left, vp_right) = r.snap_pane(hx, vp.x, vp.w);
     let vp_width = vp_right - vp_left;
     let clipped = vp_width > vis_right - vis_left;
-    let placed_left = if clipped && !HELD_PAGES_FOLLOW_THE_CARD {
-        vp_left.clamp(vis_right - vp_width, vis_left)
-    } else {
-        vis_left
-    };
     PlacedSpan {
         vis_left,
         vis_right,
         vp_left,
         vp_width,
-        placed_left,
         clipped,
     }
 }
@@ -194,15 +183,13 @@ pub fn visible_devtools_rect(d: [f32; 2], p: PlacedSpan, c: Option<f32>, r: Rast
     let dim = |v: f32| f64::from(v.max(0.0).trunc());
     let (dw, dh) = (dim(d[0]), dim(d[1]));
     let (ui, ds) = r.sane();
-    let (vx, vw) = if p.clipped {
-        let l = f64::from((p.vis_left - p.placed_left) / ds).clamp(0.0, dw);
-        let ri = f64::from((p.vis_right - p.placed_left) / ds).clamp(l, dw);
-        (l, ri - l)
+    let vw = if p.clipped {
+        f64::from((p.vis_right - p.vis_left) / ds).clamp(0.0, dw)
     } else {
-        (0.0, dw)
+        dw
     };
     let vh = c.map_or(dh, |h| f64::from((h.max(0.0) * ui).trunc()).min(dh));
-    EngineRect::new(vx, 0.0, vw, vh)
+    EngineRect::new(0.0, 0.0, vw, vh)
 }
 
 pub fn wrap_clipped_slot(el: El, x: f32, r: Rect, hx: f32, v: Rect, window: &Window) -> El {
@@ -212,6 +199,7 @@ pub fn wrap_clipped_slot(el: El, x: f32, r: Rect, hx: f32, v: Rect, window: &Win
         return el;
     }
     let sc = s.sane().1;
+    let mut outer = div().relative().size_full().overflow_hidden();
     let (placed, width) = if let Some(area) = window.native_view_area() {
         let screen = Raster {
             interface: 1.0,
@@ -220,9 +208,10 @@ pub fn wrap_clipped_slot(el: El, x: f32, r: Rect, hx: f32, v: Rect, window: &Win
         let left = screen.device_dots(area.left().into());
         let right = screen.device_dots(area.right().into());
         let width = p.vp_width.min((right - left).max(0.0));
-        (p.placed_left.clamp(left, (right - width).max(left)), width)
+        outer = outer.max_w(gpui::px((right - p.vis_left).max(0.0) / sc));
+        (p.vis_left.max(left), width)
     } else {
-        (p.placed_left, p.vp_width)
+        (p.vis_left, p.vp_width)
     };
     let dx = gpui::px((placed - p.vis_left) / sc);
     let w = gpui::px(width / sc);
@@ -232,7 +221,6 @@ pub fn wrap_clipped_slot(el: El, x: f32, r: Rect, hx: f32, v: Rect, window: &Win
     } else {
         inner.h_full()
     };
-    let outer = div().relative().size_full().overflow_hidden();
     outer.child(inner).into_any_element()
 }
 
@@ -322,11 +310,11 @@ impl BrowserWindowView {
         &mut self,
         layout: &mut ChromeLayout,
         active: Option<&TabId>,
-        dock: bool,
+        now: std::time::Instant,
         panel: bool,
         window: &Window,
     ) -> Option<Rect> {
-        let nat = layout.native_page(dock, panel);
+        let nat = layout.native_page(self.dock_holds_page(now), panel);
         let held = (nat.w > layout.page().w).then_some(nat);
         if let Some(tab) = active.filter(|t| self.state.split_of(t.as_str()).is_none()) {
             crate::content::split_view::note_whole(&self.window_id, tab);
@@ -337,6 +325,13 @@ impl BrowserWindowView {
             let sp = active.and_then(|t| self.state.split_of(t.as_str()));
             let (g, r) = (layout.frame.split_gap, Raster::new(sc));
             layout.card = quantize_held_card(layout.card, h, sp.map(std::sync::Arc::as_ref), g, r);
+        } else if self.dock.running(now) && layout.layout != EffectiveLayout::TopStrip {
+            let r = Raster::new(sc);
+            let card = &mut layout.card;
+            let left = r.device_dots(card.x);
+            let right = r.device_dots(card.right());
+            card.x = r.points(left);
+            card.w = r.points(right - left);
         }
         self.layout = Some(*layout);
         held
@@ -365,6 +360,25 @@ impl BrowserWindowView {
             }
         }
         page
+    }
+    pub(crate) fn prompt_target<'a>(
+        &'a self,
+        c: &Chrome,
+        page: Rect,
+        active: Option<&'a Tab>,
+        shown: bool,
+    ) -> Option<(&'a Tab, Rect)> {
+        let active = active.filter(|_| shown)?;
+        Some(match self.state.fullscreen_tab(self.window_id.as_str()) {
+            Some(full) => (full, page),
+            None => (active, self.prompt_page(c, page, active)),
+        })
+    }
+    pub(crate) fn prompt_page(&self, c: &Chrome, page: Rect, tab: &Tab) -> Rect {
+        let pane = self.active_pane(page, &tab.id);
+        let local = Rect::new(pane.x - page.x, pane.y - page.y, pane.w, pane.h);
+        let bar = crate::content::toolbar::lower_pane_bar(c, tab, local);
+        Rect::new(pane.x, pane.y + bar, pane.w, (pane.h - bar).max(0.0))
     }
 }
 

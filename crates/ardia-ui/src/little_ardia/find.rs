@@ -207,7 +207,12 @@ impl LittleArdiaWindowView {
                     input.set_style(style, cx);
                     input.set_text(query, true, cx);
                 });
-                crate::primitives::text_input::focus_input(&self.find.input, window, cx);
+                crate::window::keyboard_claim::focus_field(
+                    &self.find.input,
+                    &self.host,
+                    window,
+                    cx,
+                );
                 return;
             }
             FindMsg::Close => {

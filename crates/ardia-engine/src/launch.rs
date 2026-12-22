@@ -1,8 +1,10 @@
+mod allow_origins;
 mod js_flags;
-mod renderer;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+
+use crate::platform::launch as platform;
 
 pub const BACKGROUND_ENV: &str = "ARDIA_BACKGROUND";
 pub const DATA_DIR_ENV: &str = "ARDIA_DATA_DIR";
@@ -119,12 +121,7 @@ impl LaunchOptions {
             ENERGY_SAVER_KEEPS_FULL_FRAME_RATE.into(),
             disk_cache_size_switch(),
         ];
-        if cfg!(target_os = "macos") {
-            args.push("--enable-features=AlignWakeUps,TimerSlackMac,Canvas2dDeferredFlush".into());
-            args.push(format!("--disable-features={PWA_NAVIGATION_CAPTURING}"));
-        } else if cfg!(target_os = "windows") {
-            args.push("--enable-features=Canvas2dDeferredFlush".into());
-        }
+        platform::append_features(&mut args);
         if self.native_share_picker {
             args.push(format!("--enable-features={NATIVE_SHARE_PICKER}"));
         }
@@ -156,12 +153,7 @@ impl LaunchOptions {
                 .map(|arg| as_chromium_reads(arg))
                 .filter(|switch| !self.refuses(switch)),
         );
-        if self.mock_keychain
-            && let Some(port) = self.remote_debugging_port
-        {
-            args.push(format!("--remote-debugging-port={port}"));
-            args.push("--remote-allow-origins=*".into());
-        }
+        args.extend(allow_origins::debugging_switches(self));
         if self.mock_keychain {
             if let Some(tail) = forwarded_tail {
                 terminated = true;
@@ -183,7 +175,6 @@ impl LaunchOptions {
             args = keep_feature_enabled(args, UNFOCUSED_FULL_SCREEN_REFUSAL);
         }
         args = drop_malformed_enables(args);
-        renderer::apply_default(&mut args);
         js_flags::merge(&mut args);
         let mut full = vec![self.program.clone()];
         full.extend(merge_feature_lists(&args));
@@ -446,6 +437,11 @@ pub fn merge_feature_lists(args: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MACOS: bool = matches!(
+        crate::loader::Platform::current(),
+        crate::loader::Platform::Mac
+    );
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
@@ -741,7 +737,7 @@ mod tests {
     #[test]
     fn macos_and_windows_defer_canvas_flush_unless_disabled() {
         let (mut options, f) = (hidden_test_launch(), "Canvas2dDeferredFlush".to_owned());
-        let defer = cfg!(any(target_os = "macos", target_os = "windows"));
+        let defer = MACOS || cfg!(windows);
         assert_eq!(enabled_features(&options.to_args()).contains(&f), defer);
         options.passthrough = strings(&["--disable-features=Canvas2dDeferredFlush"]);
         let args = options.to_args();
@@ -1060,7 +1056,7 @@ mod tests {
         assert!(!args.contains(&"--ardia-background".to_string()));
         assert_eq!(
             disabled_features(&args).contains(&PWA_NAVIGATION_CAPTURING.to_owned()),
-            cfg!(target_os = "macos"),
+            MACOS,
             "{args:?}"
         );
     }

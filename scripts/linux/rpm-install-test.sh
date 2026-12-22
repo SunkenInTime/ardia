@@ -113,6 +113,10 @@ cleanup() {
     "$engine" rm -f "$tag-server-$index" "$tag-check-$index" >/dev/null 2>&1 || true
     "$engine" network rm "$tag-$index" >/dev/null 2>&1 || true
   done
+  if [ -n "${prepare_pid:-}" ]; then
+    "$engine" rm -f "$tag-tools" >/dev/null 2>&1 || true
+    "$engine" image rm "$tag-tools" >/dev/null 2>&1 || true
+  fi
   [ "$signed_in_container" = 0 ] || "$engine" run --rm -v "$work:/work" "$signer" rm -rf /work/served >/dev/null 2>&1 || true
   rm -rf "$work"
 }
@@ -120,28 +124,82 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 chmod 0755 "$work"
 
+if [[ ${ARDIA_RPM_PREPARE_TOOLS:-} == 1 && ${#images[@]} == 1 ]]; then
+  (
+    pull "${images[0]}"
+    "$engine" run --name "$tag-tools" -e ARDIA_DNF_CACHE_HIT -v "$ARDIA_RPM_CACHE_MOUNT" \
+      -v "$here/install-test-deps.sh:/deps.sh:ro" "${images[0]}" bash /deps.sh rpm
+    "$engine" commit --change 'ENV ARDIA_TOOLS_READY=1' "$tag-tools" "$tag-tools"
+  ) &
+  prepare_pid=$!
+  pids+=("$prepare_pid")
+fi
+
+host_can_build_older=0
+if command -v rpmbuild >/dev/null && command -v rpm >/dev/null && command -v rpm2cpio >/dev/null && command -v cpio >/dev/null && command -v python3 >/dev/null; then
+  host_can_build_older=1
+fi
+host_can_sign=0
+if command -v gpg >/dev/null && command -v gpgconf >/dev/null && command -v rpm >/dev/null && command -v rpmsign >/dev/null && command -v createrepo_c >/dev/null && command -v python3 >/dev/null && command -v sha256sum >/dev/null; then
+  host_can_sign=1
+fi
+
+(
+  mkdir -m 0755 "$work/tls"
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/tls/ca.key" -out "$work/tls/ca.pem" -days 2 -subj '/CN=Ardia rpm test CA' \
+    -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' >/dev/null 2>&1
+  openssl req -newkey rsa:2048 -nodes -keyout "$work/tls/server.key" -out "$work/tls/server.csr" -subj '/CN=ardia.dev' >/dev/null 2>&1
+  printf '%s\n' 'subjectAltName=DNS:ardia.dev,DNS:github.com,DNS:release-assets.githubusercontent.com,DNS:control.test' \
+    'basicConstraints=CA:FALSE' 'extendedKeyUsage=serverAuth' > "$work/tls/server.ext"
+  openssl x509 -req -in "$work/tls/server.csr" -CA "$work/tls/ca.pem" -CAkey "$work/tls/ca.key" -CAcreateserial \
+    -out "$work/tls/server.pem" -days 2 -extfile "$work/tls/server.ext" >/dev/null 2>&1 || { echo "FAIL openssl could not make the test certificate"; exit 1; }
+  chmod 0644 "$work/tls/"*
+  pull "$server_image" || { echo "FAIL could not pull $server_image for the test repository"; exit 1; }
+) >"$work/tls.log" 2>&1 &
+tls_pid=$!
+pids+=("$tls_pid")
+
 generated_older=0
+older_pid=""
 if [ -z "$older" ]; then
   generated_older=1
-  if command -v rpmbuild >/dev/null && command -v rpm >/dev/null && command -v rpm2cpio >/dev/null && command -v cpio >/dev/null && command -v python3 >/dev/null; then
-    echo "== making the older build on host"
-    version=$(rpm -qp --qf "%{VERSION}" "$rpm_file" 2>/dev/null)
-    version=${version/\~/-}
-    if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-nightly\.([0-9]+)$ ]]; then
-      if ((BASH_REMATCH[2] > 0)); then older_version="${BASH_REMATCH[1]}-nightly.$((BASH_REMATCH[2] - 1))"; else echo "no version sorts before $version"; exit 1; fi
+  if [ "$host_can_build_older" = 1 ]; then
+    build_older_on_host() {
+      bash -euo pipefail -s -- "$rpm_file" "$work" "$here" "$cpu" <<'OLDER'
+      rpm_file=$1 work=$2 here=$3 cpu=$4
+      echo "== making the older build on host"
+      version=$(rpm -qp --qf "%{VERSION}" "$rpm_file" 2>/dev/null)
+      version=${version/\~/-}
+      if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-nightly\.([0-9]+)$ ]]; then
+        if ((BASH_REMATCH[2] > 0)); then older_version="${BASH_REMATCH[1]}-nightly.$((BASH_REMATCH[2] - 1))"; else echo "no version sorts before $version"; exit 1; fi
+      else
+        older_version="$version-nightly.1"
+      fi
+      mkdir -p "$work/tree"
+      (cd "$work/tree" && rpm2cpio "$rpm_file" | cpio -idm --quiet)
+      echo "$older_version" > "$work/tree/usr/lib/ardia/VERSION"
+      echo older > "$work/tree/usr/lib/ardia/older-build-only"
+      cp -p "$work/tree/usr/lib/ardia/ardia" "$work/tree/usr/lib/ardia/chrome"
+      sed -i "s|^profile ardia /usr/lib/ardia/ardia |profile ardia /usr/lib/ardia/chrome |" "$work/tree/usr/share/ardia/apparmor/ardia"
+      grep -q "^profile ardia /usr/lib/ardia/chrome " "$work/tree/usr/share/ardia/apparmor/ardia" || { echo "FAIL could not attach the older build's AppArmor profile to chrome"; exit 1; }
+      python3 -I "$here/linux_formats.py" rpm --cpu "$cpu" --fast --tree "$work/tree" --version "$older_version" --destination "$work/older.rpm" >/dev/null
+      chmod 0644 "$work/older.rpm"
+      echo "older build $older_version"
+OLDER
+    }
+    if [ "$host_can_sign" = 1 ]; then
+      (
+        rc=0
+        build_older_on_host || rc=$?
+        echo "$rc" >"$work/older.status.part"
+        mv "$work/older.status.part" "$work/older.status"
+        exit "$rc"
+      ) >"$work/older.log" 2>&1 &
+      older_pid=$!
+      pids+=("$older_pid")
     else
-      older_version="$version-nightly.1"
+      build_older_on_host || exit 1
     fi
-    mkdir -p "$work/tree"
-    (cd "$work/tree" && rpm2cpio "$rpm_file" | cpio -idm --quiet)
-    echo "$older_version" > "$work/tree/usr/lib/ardia/VERSION"
-    echo older > "$work/tree/usr/lib/ardia/older-build-only"
-    cp -p "$work/tree/usr/lib/ardia/ardia" "$work/tree/usr/lib/ardia/chrome"
-    sed -i "s|^profile ardia /usr/lib/ardia/ardia |profile ardia /usr/lib/ardia/chrome |" "$work/tree/usr/share/ardia/apparmor/ardia"
-    grep -q "^profile ardia /usr/lib/ardia/chrome " "$work/tree/usr/share/ardia/apparmor/ardia" || { echo "FAIL could not attach the older build's AppArmor profile to chrome"; exit 1; }
-    python3 -I "$here/linux_formats.py" rpm --cpu "$cpu" --fast --tree "$work/tree" --version "$older_version" --destination "$work/older.rpm" >/dev/null
-    chmod 0644 "$work/older.rpm"
-    echo "older build $older_version"
   else
     builder=fedora:43
     pull "$builder" || { echo "FAIL could not pull $builder to make the older build"; exit 1; }
@@ -174,10 +232,22 @@ if [ -z "$older" ]; then
   older="$work/older.rpm"
 fi
 
-if command -v gpg >/dev/null && command -v gpgconf >/dev/null && command -v rpm >/dev/null && command -v rpmsign >/dev/null && command -v createrepo_c >/dev/null && command -v python3 >/dev/null && command -v sha256sum >/dev/null; then
+if [ "$host_can_sign" = 1 ]; then
   echo "== signing both builds and building the test repositories on host"
-  { "$here/rpm/test-repo-build.sh" "$rpm_file" "$older" "$work/served" && chmod -R a+rX "$work/served"; } \
-    || { echo "FAIL could not sign the builds or build the test repositories"; exit 1; }
+  sign_rc=0
+  if [ -n "$older_pid" ]; then
+    ARDIA_RPM_OLDER_STATUS="$work/older.status" "$here/rpm/test-repo-build.sh" "$rpm_file" "$older" "$work/served" || sign_rc=$?
+    older_rc=0
+    wait "$older_pid" || older_rc=$?
+    cat "$work/older.log"
+    [ "$older_rc" = 0 ] || { echo "FAIL could not make the older build"; exit 1; }
+  else
+    "$here/rpm/test-repo-build.sh" "$rpm_file" "$older" "$work/served" || sign_rc=$?
+  fi
+  if [ "$sign_rc" != 0 ] || ! chmod -R a+rX "$work/served"; then
+    echo "FAIL could not sign the builds or build the test repositories"
+    exit 1
+  fi
 else
   pull "$signer" || { echo "FAIL could not pull $signer to sign the builds"; exit 1; }
   echo "== signing both builds and building the test repositories in $signer"
@@ -198,16 +268,27 @@ new_version=$(cat "$served/good/latest")
 signed_new="$served/good/v$new_version/Ardia-$new_version-linux-$cpu.rpm"
 signed_older=$(find "$served/older" -name "Ardia-*-linux-$cpu.rpm" | awk 'NR == 1')
 
-mkdir -m 0755 "$work/tls"
-openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/tls/ca.key" -out "$work/tls/ca.pem" -days 2 -subj '/CN=Ardia rpm test CA' \
-  -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign' >/dev/null 2>&1
-openssl req -newkey rsa:2048 -nodes -keyout "$work/tls/server.key" -out "$work/tls/server.csr" -subj '/CN=ardia.dev' >/dev/null 2>&1
-printf '%s\n' 'subjectAltName=DNS:ardia.dev,DNS:github.com,DNS:release-assets.githubusercontent.com,DNS:control.test' \
-  'basicConstraints=CA:FALSE' 'extendedKeyUsage=serverAuth' > "$work/tls/server.ext"
-openssl x509 -req -in "$work/tls/server.csr" -CA "$work/tls/ca.pem" -CAkey "$work/tls/ca.key" -CAcreateserial \
-  -out "$work/tls/server.pem" -days 2 -extfile "$work/tls/server.ext" >/dev/null 2>&1 || { echo "FAIL openssl could not make the test certificate"; exit 1; }
-chmod 0644 "$work/tls/"*
-pull "$server_image" || { echo "FAIL could not pull $server_image for the test repository"; exit 1; }
+tls_rc=0
+wait "$tls_pid" || tls_rc=$?
+if [ "$tls_rc" != 0 ]; then
+  cat "$work/tls.log"
+  exit "$tls_rc"
+fi
+if [ -n "${ARDIA_RPM_PREPARED_WAIT_FILE:-}" ]; then
+  deadline=$((SECONDS + 600))
+  until [ -f "$ARDIA_RPM_PREPARED_WAIT_FILE" ] || (( SECONDS >= deadline )); do sleep 0.2; done
+  if [ -n "${ARDIA_RPM_PREPARED_LOG:-}" ] && [ -f "$ARDIA_RPM_PREPARED_LOG" ]; then
+    cat "$ARDIA_RPM_PREPARED_LOG"
+  fi
+  if [ ! -f "$ARDIA_RPM_PREPARED_WAIT_FILE" ]; then
+    echo "FAIL prepared container timed out"
+    exit 1
+  fi
+  prep_rc=$(cat "$ARDIA_RPM_PREPARED_WAIT_FILE")
+  [ "$prep_rc" = 0 ] || { echo "FAIL prepared container exited with status $prep_rc"; exit "$prep_rc"; }
+fi
+pids=()
+if [ -n "${prepare_pid:-}" ]; then pids+=("$prepare_pid"); fi
 
 check() {
   local index=$1 image=$2 network="$tag-$1"
@@ -242,6 +323,15 @@ check() {
 
 if [ "${#images[@]}" = 1 ]; then
   echo "== ${images[0]}"
+  if [ -n "${prepare_pid:-}" ]; then
+    if wait "$prepare_pid"; then
+      images[0]="$tag-tools"
+      ARDIA_PREFETCHED_IMAGES="${ARDIA_PREFETCHED_IMAGES:-} $tag-tools"
+    else
+      echo "Preparing tools failed, installing in the test container"
+    fi
+    pids=()
+  fi
   check 0 "${images[0]}"
   exit $?
 fi

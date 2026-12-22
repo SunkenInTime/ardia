@@ -91,7 +91,7 @@ every copy on Stable sees only stable items. A copy on Nightly allows `nightly` 
   it to the new latest release with `gh release upload v<version> -R ardia-browser/ardia --clobber appcast-x86_64.xml`.
   When the only usable copy predates later Intel publishes, restoring it leaves their updates out of the feed: the
   next Intel publish merges onto it, but builds that only those missing items listed are gone from it. Never use
-  the `intel-release` artifact: `intel-sign-package` makes it before `publish` merges the live feed, so it lacks the
+  the `intel-release` artifact: `intel-appcast-deltas` makes it before `publish` merges the live feed, so it lacks the
   updates published since. An
   Intel publish never falls back to an older stable's feed on its own: when the latest release has no
   `appcast-x86_64.xml` but an older stable does, it stops until the feed is restored there, or until
@@ -135,7 +135,7 @@ phones a build that isn't a release says Dev.
   to Internal after the desktop release publishes. The Public Testers submission is a separate `public-link` run.
   If the iPhone job fails after the desktop release publishes, rerun the failed job or dispatch iOS Release on the
   same commit. For a direct install on the owner's iPhone, use a local Xcode development build or the `device` IPA
-  over USB or Xcode's paired wireless connection. See [iPhone release and direct installs](../../apps/phone/ARCHITECTURE.md#testflight-the-workflow-its-certificate-and-its-testers).
+  over USB or Xcode's paired wireless connection (see `apps/iphone/AGENTS.md`).
   The App Store is separate runs on the owner's word, once a TestFlight build has processed: `mode=listing` pushes
   the listing from `apps/iphone/store/` (the version's copyright, which Apple requires, is `copyright` in its
   `listing.json`, the holder in `NOTICE`), App Privacy is answered by hand in App Store Connect, then
@@ -143,12 +143,12 @@ phones a build that isn't a release says Dev.
   Manager key (`ASC_APP_MANAGER_*`; the notary key stays Developer). It finds or
   makes the App Store version for the build's version, attaches the build, sets What's New, checks the listing and
   the App Review contact and notes, and submits for App Review. The release stays manual: the owner presses Release
-  in App Store Connect once Apple approves it ([The App Store](../../apps/phone/ARCHITECTURE.md#the-app-store)).
+  in App Store Connect once Apple approves it.
 - **Android.** The Expo app's release version is its versionName, and its versionCode is major × 100,000,000 + minor ×
   1,000,000 + patch × 1,000 plus the nightly number, or 999 for a stable (0.2.47-nightly.2 is 2047002, 0.2.47 is
   2047999; `apps/android/scripts/android-version.ts`). A build without one is Dev. It ships as an APK on GitHub Releases
   through `android-release.yml`, as a draft prerelease `android-v<version>` that only the owner publishes
-  (`apps/phone/ARCHITECTURE.md` › Android release). No Play listing.
+  (see `apps/android/README.md`). No Play listing.
 - **CLI.** It has its own version and releases in ardia-browser/plugins (`cli-v<version>`). Each Ardia release, nightly
   or stable, bundles the version pinned in `apps/browser/official-plugins.json` and signs it with the app
   (`spec/cli.md`); a new command reaches users when the pin moves and the next Ardia release ships.
@@ -390,24 +390,39 @@ Engine CI has published the engine and merged its `engine-tables/*` PR if `engin
   whatever would stop the real run on it.
 - **checks** reuses the Ubuntu checks only when a successful main push of the exact dispatched commit ran
   typecheck and all four repository shards successfully. Missing coverage or an API error runs the full suite.
-  **checks-macos** still runs sync and root tests in parallel. The GPUI workflow alone doesn't prove those ran.
-- **build** and **intel-build** compile in parallel on Blacksmith without signing credentials. They upload
-  `Ardia.xcarchive` with its dSYMs and `provenance.txt` in uncompressed tar files to keep symlinks and executable
-  bits intact. The `unsigned-arm64` and `unsigned-x86_64` artifacts expire after three days.
+  **checks-macos** runs on Ubuntu and requires the **macos-tests** matrix to pass unless preflight reuses main
+  coverage. The matrix runs native sync and four root test shards on separate Macs. Preflight recognizes a
+  successful native sync step in either the matrix or the previous combined job. A reuse verdict alone never
+  proves native sync ran.
+- **build** and **intel-build** compile in parallel on Blacksmith without signing credentials. Each hashes the
+  active GPUI checkout's lockfile and toolchain. Only releases dispatched on `main` write the shared cache.
+  Other refs can restore it and save under their own scope. While saving the cache, both jobs pack
+  `Ardia.xcarchive` with its dSYMs and `provenance.txt` into `build.tar.zst`. The signing runner
+  accepts legacy plain tar and caps zstd output at 4 GiB before validating members. The `unsigned-arm64` and `unsigned-x86_64` artifacts expire after three days.
 - **sign-package** and **intel-sign-package** run on fresh GitHub `macos-26` machines. Each reads the port commit
   as data, validates the archive with `.github/release/unpack-build.py`, checks the port, engine key and target
   architecture, then finishes the archive with the pinned Sparkle SDK. `ARDIA_ARCH` selects the target, including
-  the Intel feed and symbol filenames on Apple Silicon. Neither job restores build caches or runs Cargo.
-  Only these jobs receive Developer ID, Sparkle and notary credentials. After signing and verifying the app they
-  pack symbols and prefetch earlier ZIPs in parallel with DMG creation and notarization. They submit the signed
-  DMG once, staple the DMG and exported app, then make the ZIP and appcast. Only dry runs may omit notary credentials.
+  the Intel feed and symbol filenames on Apple Silicon. The depth-one sparse checkout includes the engine key's
+  inputs and both engine tables. A different port needs an unfiltered depth-one refetch so Git has its blobs
+  even when the release checkout omitted them. Neither job restores build caches or runs Cargo.
+  The CI archive stays unsigned until export. Only the pinned Sparkle framework supplies existing signing
+  metadata. Export signs Chromium and the Swift libraries before sealing the app. Local archives keep their ad-hoc signatures.
+  Only these two jobs receive Developer ID and notary credentials. They pack symbols in
+  parallel with DMG creation and notarization, submit the signed DMG once, staple the DMG and exported app, then remove
+  credentials and check the DMG while creating and checking the ZIP. `sign-package` uploads `release-zip`, `release-dmg`, `release-symbols` and `release-meta` immediately so
+  `gpui-invariants`, `gpui-smoke` and `appcast-deltas` start in parallel. Only dry runs may omit notary credentials.
+- **appcast-deltas** and **intel-appcast-deltas** use each target's signed ZIP, base feed and notes on
+  `macos-26`. Only these jobs receive `SPARKLE_ED_PRIVATE_KEY`. The Intel job runs alongside `intel-launch`
+  and carries the checked DMG from `intel-release-meta` into `intel-release` with the verified feed,
+  deltas, release notes and provenance. The Apple Silicon job uploads the feed, deltas, notes and provenance as `release`.
   `signing.sh cleanup` runs even on failure, before uploads. Package checks verify the layout, signatures and
   tickets on the DMG and ZIP app for notarized builds. Sparkle checks verify the ZIP and every delta against
   the public key in the app. Signed release artifacts stay available for 14 days.
-- **gpui-invariants**, **gpui-smoke** and **gpui-update-smoke** run in parallel on the signed Apple Silicon
-  candidate. **intel-launch** checks the Intel build under Rosetta or verifies its slice when unavailable.
-- **publish** requires the Apple Silicon packages, all three smoke and invariant jobs and both checks, or a verified
-  promotion. It publishes Intel assets after Apple Silicon when **intel-sign-package** and **intel-launch** passed
+- **gpui-invariants** and **gpui-smoke** start right after **sign-package** on the signed Apple Silicon ZIP, while
+  **gpui-update-smoke** runs once **appcast-deltas** finishes `appcast.xml` and deltas. **intel-launch** checks the
+  Intel build under Rosetta or verifies its slice when unavailable.
+- **publish** requires the Apple Silicon packages, **appcast-deltas**, all three smoke and invariant jobs and both checks, or a verified
+  promotion. It publishes Intel assets after Apple Silicon when **intel-sign-package**, **intel-appcast-deltas** and **intel-launch** passed
   or the promoted run includes Intel. An invalid Intel artifact fails dry-run validation. A failed Intel upload leaves the
   Apple Silicon release live. Before creating anything, `publish.sh` refuses a build that isn't
   above every other build in the merged feed, and a stable whose version isn't above the
@@ -502,7 +517,7 @@ Secrets (repository secrets, these names):
 | `MACOS_PROVISIONING_PROFILE` | base64 of the Developer ID provisioning profile for `com.ardia.browser` (the keychain groups need it) |
 | `NOTARY_KEY_P8` | base64 of the App Store Connect API key `AuthKey_<id>.p8` |
 | `NOTARY_KEY_ID`, `NOTARY_ISSUER` | that key's id and issuer id |
-| `ASC_APP_MANAGER_KEY_P8`, `ASC_APP_MANAGER_KEY_ID`, `ASC_APP_MANAGER_ISSUER` | iOS Release's `app-store` mode only: base64 of a second App Store Connect API key with the App Manager role, its id and issuer id (`apps/phone/ARCHITECTURE.md` › The App Store) |
+| `ASC_APP_MANAGER_KEY_P8`, `ASC_APP_MANAGER_KEY_ID`, `ASC_APP_MANAGER_ISSUER` | iOS Release's `app-store` mode only: base64 of a second App Store Connect API key with the App Manager role, its id and issuer id |
 | `SPARKLE_ED_PRIVATE_KEY` | the file `generate_keys -x` writes (as is) |
 | `HOMEBREW_TAP_TOKEN` (optional) | a token that can push to `ardia-browser/homebrew-tap` |
 
@@ -551,7 +566,7 @@ releases (`v<version>`, nightlies included) as well as the `engine-*` ones, newe
 straight to one. `release.sh` packs `Ardia.app.dSYM` from the archive's `dSYMs` through `scripts/lib/pack-symbols.sh
 --app` after `verify.sh`, and refuses an app whose executable's UUID no dSYM in the archive carries. `publish.sh`
 uploads the two files and refuses a `dist` that lacks either one, dry runs included. A local release always has them. In
-CI the build job's `build.tar` carries the whole `Ardia.xcarchive`, dSYMs included, `unpack-build.py` keeps them, the
+CI the build job's `build.tar.zst` carries the whole `Ardia.xcarchive`, dSYMs included, `unpack-build.py` keeps them, the
 signing job packs the pair, checks both exist and uploads them in `release-symbols` or `intel-release-symbols`, and the publish job checks them again
 after the download, before it tags; `scripts/symbolicate-crash.test.mjs` fails if that chain loses them. Releases from
 before the app's symbols were uploaded have none: the build artifact that held their archive has expired. Their

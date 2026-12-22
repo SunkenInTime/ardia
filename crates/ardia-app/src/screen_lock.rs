@@ -9,7 +9,7 @@ use crate::coordinator::{AppCoordinator, ShellEffect};
 
 pub fn install(coordinator: &Arc<AppCoordinator>) {
     let weak = Arc::downgrade(coordinator);
-    observe(move || {
+    crate::platform::observe_screen_lock(move || {
         if let Some(coordinator) = weak.upgrade() {
             coordinator.effect(ShellEffect::ScreenLocked);
         }
@@ -26,19 +26,3 @@ pub fn locked(coordinator: &AppCoordinator, cx: &mut App) {
         });
     }
 }
-
-#[cfg(target_os = "macos")]
-fn observe(locked: impl Fn() + 'static) {
-    use crate::note_center::{Center, Queue, observe_forever};
-    let block =
-        block2::RcBlock::new(move |_: std::ptr::NonNull<objc2::runtime::AnyObject>| locked());
-    observe_forever(
-        Center::Distributed,
-        "com.apple.screenIsLocked",
-        Queue::Main,
-        &block,
-    );
-}
-
-#[cfg(not(target_os = "macos"))]
-fn observe(_locked: impl Fn() + 'static) {}

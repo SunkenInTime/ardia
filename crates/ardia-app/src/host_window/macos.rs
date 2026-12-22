@@ -1,3 +1,7 @@
+#[path = "native_geometry.rs"]
+mod native_geometry;
+pub(crate) use native_geometry::GeometryCache;
+
 use std::sync::Arc;
 
 use ardia_platform::{
@@ -12,8 +16,8 @@ use objc2::{class, msg_send, sel};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{CornerSample, KeyWindowOcclusion, MAX_FRAME_COORDINATE};
 use crate::coordinator::AppCoordinator;
+use crate::host_window::{CornerSample, KeyWindowOcclusion, MAX_FRAME_COORDINATE};
 use crate::window_roles::{FLOATING_LEVEL, NORMAL_LEVEL, utility_level};
 
 pub const FULL_SCREEN_MASK: usize = 1 << 14;
@@ -33,22 +37,22 @@ pub fn ns_window_ptr(window: &gpui::Window) -> Option<*mut AnyObject> {
     (!ns_window.is_null()).then_some(ns_window)
 }
 
+pub(crate) fn sheet_parent(window: &gpui::Window) -> Option<ardia_engine::NativeWindow> {
+    let ns_window = ns_window_ptr(window)?;
+    unsafe { ardia_engine::macos::retain_window(ns_window.cast()) }
+}
+
 pub fn ns_window_of(window: &gpui::Window) -> Option<Retained<AnyObject>> {
     let ns_window = ns_window_ptr(window)?;
     unsafe { Retained::retain(ns_window) }
 }
 
-fn with_native_try_lock<T>(
+fn with_native_unlocked<T>(
     coordinator: &AppCoordinator,
     window: &WindowId,
     act: impl FnOnce(*mut AnyObject) -> T,
 ) -> Option<T> {
-    let engine_window = coordinator
-        .bridge
-        .try_lock()?
-        .windows
-        .by_left(window)
-        .copied()?;
+    let engine_window = coordinator.engine_windows.left(window)?;
     let native = coordinator.hosted_native_window(engine_window)?;
     let pointer = native.handle().as_ptr().cast::<AnyObject>();
     let result = (!pointer.is_null()).then(|| act(pointer));
@@ -57,7 +61,7 @@ fn with_native_try_lock<T>(
 }
 
 pub fn native_handle(coordinator: &AppCoordinator, window: &WindowId) -> Option<HostWindowHandle> {
-    with_native_try_lock(coordinator, window, |ns| HostWindowHandle::from_ptr(ns))?
+    with_native_unlocked(coordinator, window, |ns| HostWindowHandle::from_ptr(ns))?
 }
 
 fn with_native<T>(
@@ -255,7 +259,7 @@ pub fn set_zoomed(
 }
 
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
-    with_native_try_lock(coordinator, window, |ns| {
+    with_native_unlocked(coordinator, window, |ns| {
         if MainThreadMarker::new().is_none() {
             return false;
         }
@@ -401,33 +405,33 @@ pub fn accessibility_subrole(handle: HostWindowHandle) -> Option<String> {
 }
 
 pub fn caller_app_for_link(sent_by: Option<&str>) -> Option<CallerApp> {
-    crate::little_handoff::mac::app_for_link(sent_by).map(|(id, pid)| CallerApp::new(id, pid))
+    crate::platform::little_handoff::app_for_link(sent_by).map(|(id, pid)| CallerApp::new(id, pid))
 }
 
 pub fn handoff_install(coordinator: &Arc<AppCoordinator>) {
-    crate::little_handoff::mac::install(coordinator);
+    crate::platform::little_handoff::install(coordinator);
 }
 
 pub fn handoff_opened(window: &WindowId, link_from: Option<&crate::little_handoff::LinkReturn>) {
-    crate::little_handoff::mac::opened(window, link_from);
+    crate::platform::little_handoff::opened(window, link_from);
 }
 
 pub fn handoff_close_asked(coordinator: &AppCoordinator, window: &WindowId) {
-    crate::little_handoff::mac::close_asked(coordinator, window);
+    crate::platform::little_handoff::close_asked(coordinator, window);
 }
 
 pub fn handoff_close_cancelled(window: &WindowId) {
-    crate::little_handoff::mac::close_cancelled(window);
+    crate::platform::little_handoff::close_cancelled(window);
 }
 
 pub fn handoff_closed(window: &WindowId) {
-    crate::little_handoff::mac::closed(window);
+    crate::platform::little_handoff::closed(window);
 }
 
 pub fn handoff_disarm(window: &WindowId) {
-    crate::little_handoff::mac::disarm(window);
+    crate::platform::little_handoff::disarm(window);
 }
 
 pub fn handoff_app_link_opened_from(tab: Option<ardia_state::TabId>) {
-    crate::little_handoff::mac::app_link_opened_from(tab);
+    crate::platform::little_handoff::app_link_opened_from(tab);
 }

@@ -48,9 +48,7 @@ impl RestMark {
 }
 
 pub(super) struct CachedPageSnapshot {
-    pub(super) key: PageSnapKey,
-    pub(super) scale: u32,
-    pub(super) epoch: (u64, u64),
+    pub(super) key: super::SnapshotKey<PageSnapKey, crate::host::PipTabs>,
     pub(super) snapshot: Rc<gpui::SceneSnapshot>,
     pub(super) scroll_bounds: Bounds<Pixels>,
     pub(super) scroll_child_bounds: Rc<Vec<Bounds<Pixels>>>,
@@ -116,6 +114,14 @@ pub(super) fn drop_slot(slot: &str) {
 
 pub(super) fn rest(window: &str, current: &ProfileId, order: &[ProfileId]) {
     PAGE_SNAPSHOTS.with_borrow_mut(|map| keep_at_rest(map, window, current, order));
+}
+
+pub(crate) fn trim_inactive(active_profiles: &std::collections::HashSet<ProfileId>) -> usize {
+    PAGE_SNAPSHOTS.with_borrow_mut(|map| {
+        let before = map.len();
+        map.retain(|_, kept| active_profiles.contains(&kept.profile));
+        before.saturating_sub(map.len())
+    })
 }
 
 fn insert<T>(
@@ -251,6 +257,140 @@ mod tests {
         browser.settle_rows(cx);
         assert_eq!(
             cached(&slot, |entry| Some(Rc::ptr_eq(&entry.snapshot, &warm))),
+            Some(true)
+        );
+    }
+
+    #[gpui::test]
+    fn the_sliding_rows_stay_cached_beside_live_per_profile_media(cx: &mut gpui::TestAppContext) {
+        swipe_with_media(cx, false);
+    }
+
+    #[gpui::test]
+    fn the_sliding_rows_stay_cached_beside_the_shared_player(cx: &mut gpui::TestAppContext) {
+        swipe_with_media(cx, true);
+    }
+
+    fn swipe_with_media(cx: &mut gpui::TestAppContext, shared: bool) {
+        use crate::media::mini_player::now_ms;
+        use crate::media::session::NowPlaying;
+        use crate::tests::support::{Browser, MacGlass, SteppedClock, swipe_event};
+        use gpui::ScrollPhase;
+
+        let _clock = SteppedClock::start();
+        let browser = Browser::open(cx);
+        let mut visual = browser.visual(cx);
+        visual.composite_mac_glass(true);
+        browser.patch(
+            cx,
+            ardia_state::settings::SettingsPatch::new()
+                .set("playingNowAcrossProfiles", shared)
+                .set("showTopAppBadges", true),
+        );
+        let first = browser.active();
+        let slot = format!("{}:{}", browser.window, browser.profile());
+        let music = browser.new_tab(cx, "https://music.example.com/play");
+        let song = NowPlaying::sanitized(&serde_json::json!({
+            "title": "Song",
+            "playbackState": "playing",
+            "actions": ["pause"],
+            "controllable": true
+        }))
+        .expect("a report");
+        browser
+            .host
+            .set_now_playing(&music, Some(song.clone()), now_ms());
+        let pip = if shared {
+            let video = browser.new_tab(cx, "https://video.example.com/watch");
+            browser.set_pin(cx, &video, Some(ardia_state::model::TabPin::TILE));
+            video
+        } else {
+            music.clone()
+        };
+        browser.activate_tab(cx, &first);
+        browser.create_profile(cx, "Work", None);
+        browser.settle_rows(cx);
+        let resting = browser.drawn(cx, "sidebar-player");
+        let sidebar = browser.drawn(cx, "sidebar");
+        let at = sidebar.center();
+        visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        visual.simulate_event(swipe_event(at, 0.0, ScrollPhase::Began));
+        visual.simulate_event(swipe_event(
+            at,
+            -f32::from(sidebar.size.width) * 0.32,
+            ScrollPhase::Changed,
+        ));
+        cx.run_until_parked();
+        browser.redraw(cx);
+        browser.redraw(cx);
+        let expected_height = cached(&slot, |entry| {
+            assert!(!entry.key.content.docked);
+            Some(entry.key.content.player_height)
+        })
+        .expect("undocked player");
+        super::super::DOCKED.with_borrow_mut(|slots| slots.insert(slot.clone(), true));
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let rows = cached(&slot, |entry| {
+            assert!(!entry.key.content.docked);
+            assert_eq!(entry.key.content.player_height, expected_height);
+            (entry.key.content.player_height != 0).then(|| Rc::clone(&entry.snapshot))
+        })
+        .expect("cached rows beside live media");
+        browser.host.set_now_playing(&music, Some(song), now_ms());
+        visual.simulate_event(swipe_event(at, -5.0, ScrollPhase::Changed));
+        browser.redraw(cx);
+        let moving = browser.drawn(cx, "sidebar-player");
+        assert!((f32::from(moving.top() - resting.top())).abs() < 0.5);
+        assert_eq!(
+            f32::from(moving.left() - resting.left()).abs() < 0.5,
+            shared
+        );
+        assert_eq!(
+            cached(&slot, |entry| Some(Rc::ptr_eq(&entry.snapshot, &rows))),
+            Some(true)
+        );
+        let badge =
+            std::time::Duration::from_millis(crate::sidebar::tab_badge_motion::BADGE_MS + 1);
+        browser.host.set_media_pip_open(&pip, true);
+        browser.redraw(cx);
+        assert!(cached(&slot, |_| Some(())).is_none());
+        crate::sidebar::motion_clock::advance(badge);
+        browser.redraw(cx);
+        let settled = cached(&slot, |entry| Some(Rc::clone(&entry.snapshot)))
+            .expect("settled PiP badge should allow row reuse");
+        assert!(!Rc::ptr_eq(&settled, &rows));
+        let built = crate::sidebar::tab_row::rows_built();
+        visual.simulate_event(swipe_event(at, -5.0, ScrollPhase::Changed));
+        browser.redraw(cx);
+        assert_eq!(crate::sidebar::tab_row::rows_built(), built);
+        assert_eq!(
+            cached(&slot, |entry| Some(Rc::ptr_eq(&entry.snapshot, &settled))),
+            Some(true)
+        );
+        browser.host.set_media_pip_open(&first, true);
+        browser.host.set_media_pip_open(&pip, false);
+        browser.redraw(cx);
+        assert!(cached(&slot, |_| Some(())).is_none());
+        crate::sidebar::motion_clock::advance(badge);
+        browser.redraw(cx);
+        let moved = cached(&slot, |entry| Some(Rc::clone(&entry.snapshot)))
+            .expect("the badge moved to a different tab");
+        assert!(!Rc::ptr_eq(&moved, &settled));
+        browser.host.set_media_pip_open(&first, false);
+        browser.redraw(cx);
+        crate::sidebar::motion_clock::advance(badge);
+        browser.redraw(cx);
+        let resumed = cached(&slot, |entry| Some(Rc::clone(&entry.snapshot)))
+            .expect("rows recached after PiP closes");
+        assert!(!Rc::ptr_eq(&resumed, &rows));
+        browser.host.set_now_playing(&music, None, now_ms());
+        browser.redraw(cx);
+        assert!(browser.bounds(cx, "sidebar-player").is_none());
+        assert_ne!(
+            cached(&slot, |entry| Some(Rc::ptr_eq(&entry.snapshot, &resumed))),
             Some(true)
         );
     }

@@ -22,6 +22,7 @@ extern crate self as gpui;
 
 pub mod colors;
 pub mod frame_tap;
+pub mod main_loop;
 pub mod prelude;
 pub mod profiler;
 
@@ -151,6 +152,8 @@ pub use fast::layers::tile_cache::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use fast::stats::LayoutStats;
+#[expect(deprecated)]
+pub use geometry::legacy_angles::{Percentage, percentage};
 pub use geometry::*;
 pub use gestures::*;
 pub use global::*;

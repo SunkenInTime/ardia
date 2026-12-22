@@ -13,8 +13,6 @@ mod files;
 mod files;
 
 pub use browsing_data::browsing_data_kinds;
-#[cfg(target_os = "macos")]
-pub(crate) use dialogs::sheet_parent;
 pub use file_icons::*;
 pub(crate) use files::exclusive_rename_path;
 use files::{identity_without_following, open_without_following, regular_file_identity};
@@ -325,16 +323,22 @@ impl FollowUp {
     }
 }
 
-static FOLLOW_UPS: crate::control_scope::PerScope<Vec<FollowUp>> =
-    crate::control_scope::PerScope::new();
+static FOLLOW_UPS: crate::control_scope::PerScope<
+    ardia_engine::recent::Ring<FollowUp, MAX_FOLLOW_UPS>,
+> = crate::control_scope::PerScope::new();
 static FOLLOW_UPS_SETTLE_ON_TAKE: std::sync::Once = std::sync::Once::new();
 
 fn due_follow_ups(now: f64) -> Vec<FollowUp> {
     FOLLOW_UPS.with(|follow_ups| {
-        let (due, waiting) = std::mem::take(follow_ups)
-            .into_iter()
-            .partition(|follow_up| now >= follow_up.until);
-        *follow_ups = waiting;
+        let mut due = Vec::new();
+        for _ in 0..follow_ups.len() {
+            let item = follow_ups.pop_front().unwrap();
+            if now >= item.until {
+                due.push(item);
+            } else {
+                follow_ups.push(item);
+            }
+        }
         due
     })
 }
@@ -381,9 +385,6 @@ pub(crate) fn note_multiple_downloads_allowed() {
         });
     });
     FOLLOW_UPS.with(|follow_ups| {
-        while follow_ups.len() >= MAX_FOLLOW_UPS {
-            follow_ups.remove(0);
-        }
         follow_ups.push(FollowUp {
             until: now + FOLLOW_UP_MS,
             started: 0,
@@ -394,7 +395,7 @@ pub(crate) fn note_multiple_downloads_allowed() {
 
 fn note_follow_up_start() {
     FOLLOW_UPS.with(|follow_ups| {
-        if let Some(newest) = follow_ups.last_mut()
+        if let Some(newest) = follow_ups.back_mut()
             && ardia_telemetry::still_valid(newest.consent.as_ref())
         {
             newest.started += 1;

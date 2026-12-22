@@ -52,7 +52,15 @@ pub struct ExtensionSearchEngine {
     pub is_default: bool,
 }
 
-const BUILT_IN: [(&str, &str, &str, &str, Option<&str>); 13] = [
+type EngineSpec = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+const BUILT_IN: [EngineSpec; 13] = [
     (
         "google",
         "Google",
@@ -147,31 +155,26 @@ const BUILT_IN: [(&str, &str, &str, &str, Option<&str>); 13] = [
 ];
 
 pub const MAX_SUGGEST_QUERY: usize = 200;
-const MAX_SUGGEST_URL: usize = 2048;
 
 pub fn built_in_engines() -> Vec<SearchEngine> {
-    BUILT_IN
-        .iter()
-        .map(|(id, name, keyword, url, suggest)| SearchEngine {
-            id: (*id).into(),
-            name: (*name).into(),
-            keyword: (*keyword).into(),
-            url: (*url).into(),
-            suggest_url: suggest.map(str::to_owned),
-            custom: false,
-            extension: None,
-            brand_color: None,
-        })
-        .collect()
+    BUILT_IN.into_iter().map(built_in_engine).collect()
+}
+
+fn built_in_engine((id, name, keyword, url, suggest): EngineSpec) -> SearchEngine {
+    SearchEngine {
+        id: id.into(),
+        name: name.into(),
+        keyword: keyword.into(),
+        url: url.into(),
+        suggest_url: suggest.map(str::to_owned),
+        custom: false,
+        extension: None,
+        brand_color: None,
+    }
 }
 
 fn web_prefix(url: &str) -> bool {
-    let head = url.get(..8).unwrap_or(url).to_ascii_lowercase();
-    let rest = if head.starts_with("https://") {
-        &url[8..]
-    } else if head.starts_with("http://") {
-        &url[7..]
-    } else {
+    let Some(rest) = crate::url::web_tail(url) else {
         return false;
     };
     rest.chars()
@@ -214,10 +217,11 @@ pub fn search_template_error(url: &str) -> Option<&'static str> {
         return Some("The URL must contain %s where the search terms go.");
     }
     let after_scheme = url.split_once("://").map_or("", |(_, rest)| rest);
-    let authority_end = after_scheme
-        .find(['/', '\\', '?', '#'])
-        .unwrap_or(after_scheme.len());
-    if after_scheme[..authority_end].contains("%s") {
+    if after_scheme
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .is_some_and(|authority| authority.contains("%s"))
+    {
         return Some(QUERY_IN_ADDRESS);
     }
     let [one, two] = TEMPLATE_QUERY_PROBES.map(|probe| template_site(url, probe));
@@ -353,7 +357,10 @@ pub fn engine_by_id(engines: &[SearchEngine], id: &str) -> SearchEngine {
         .find(|e| e.id == id)
         .or_else(|| engines.first())
         .cloned()
-        .unwrap_or_else(|| built_in_engines().remove(0))
+        .unwrap_or_else(|| {
+            let [first, ..] = BUILT_IN;
+            built_in_engine(first)
+        })
 }
 
 impl SearchEngine {
@@ -363,14 +370,6 @@ impl SearchEngine {
 
     pub fn host(&self) -> String {
         template_host(&self.url)
-    }
-
-    pub fn suggest_request(&self, query: &str) -> Option<String> {
-        let trimmed = query.trim();
-        let template = self.suggest_url.as_deref().filter(|_| {
-            !self.custom && !trimmed.is_empty() && trimmed.chars().count() <= MAX_SUGGEST_QUERY
-        })?;
-        Some(search_url_for(template, trimmed)).filter(|u| u.len() <= MAX_SUGGEST_URL)
     }
 }
 
@@ -510,16 +509,6 @@ mod tests {
         );
         let legacy = all_engines(&[], &[], "https://s.example/?q=%s");
         assert_eq!(legacy.last().unwrap().id, "custom");
-    }
-
-    #[test]
-    fn suggest_requests_skip_custom_and_huge_queries() {
-        let engines = built_in_engines();
-        let google = &engines[0];
-        assert!(google.suggest_request("rust").unwrap().contains("q=rust"));
-        assert_eq!(google.suggest_request("   "), None);
-        assert_eq!(google.suggest_request(&"x".repeat(201)), None);
-        assert_eq!(engines[3].suggest_request("x"), None);
     }
 
     #[test]

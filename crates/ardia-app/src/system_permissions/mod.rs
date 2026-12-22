@@ -3,9 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ardia_state::WindowId;
 
 use crate::coordinator::AppCoordinator;
-
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-mod platform;
+use crate::platform::system_permissions as platform;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemAccess {
@@ -68,7 +66,7 @@ const LOCATION_SETTINGS: &str =
     "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices";
 
 static TOLD_ABOUT_LOCATION: AtomicBool = AtomicBool::new(false);
-static LOCATION_ASKED: parking_lot::Mutex<Option<crate::counted::Token>> =
+pub(crate) static LOCATION_ASKED: parking_lot::Mutex<Option<crate::counted::Token>> =
     parking_lot::Mutex::new(None);
 
 pub const LOCATION_ACCESS_EVENT: &str = "location_access";
@@ -82,22 +80,12 @@ pub fn location_outcome(access: SystemAccess, asked: bool) -> Option<&'static st
     }
 }
 
-fn note_location_access(outcome: &'static str, consent: crate::counted::Token) {
+pub(crate) fn note_location_access(outcome: &'static str, consent: crate::counted::Token) {
     ardia_telemetry::capture_for(
         LOCATION_ACCESS_EVENT,
         serde_json::Map::from_iter([("outcome".to_owned(), serde_json::json!(outcome))]),
         consent.as_ref(),
     );
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn location_answered(access: SystemAccess) {
-    let Some(outcome) = location_outcome(access, true) else {
-        return;
-    };
-    if let Some(consent) = LOCATION_ASKED.lock().take() {
-        note_location_access(outcome, consent);
-    }
 }
 
 static TOLD_ABOUT_NOTIFICATIONS: AtomicBool = AtomicBool::new(false);

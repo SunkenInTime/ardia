@@ -192,6 +192,14 @@ impl ShellView {
         div()
             .size_full()
             .track_focus(&self.focus)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.focus.contains_focused(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| this.dispatch_key(event)))
             .child(element)
             .into_any_element()
@@ -355,10 +363,13 @@ impl Drop for ShellView {
 impl Render for ShellView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.metrics.gpui_renders += 1;
-        match self.state.clone() {
+        match &self.state {
             ViewState::Loading => div().size_full().into_any_element(),
-            ViewState::Live(snapshot) => self.render_live(&snapshot, window, cx),
-            ViewState::Failed(failure) => self.render_failure(&failure, cx),
+            ViewState::Live(snapshot) => {
+                let snapshot = Arc::clone(snapshot);
+                self.render_live(&snapshot, window, cx)
+            }
+            ViewState::Failed(failure) => self.render_failure(failure, cx),
         }
     }
 }

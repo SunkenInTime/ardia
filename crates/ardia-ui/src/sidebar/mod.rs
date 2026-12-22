@@ -38,6 +38,7 @@ pub mod scroll_hold;
 pub mod search_tabs;
 pub mod selected_pill;
 mod slots;
+mod snapshot_key;
 pub mod sort_tabs;
 pub mod split_rules;
 pub mod strip_counts;
@@ -66,9 +67,9 @@ use ardia_state::ProfileId;
 use ardia_state::windows::WindowKind;
 use ardia_theme::layout::sidebar;
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, MouseButton, ParentElement, Pixels, Point, ScrollDelta, SharedString, Styled, Window,
-    div, prelude::*,
+    AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, IntoElement, LayoutId,
+    MouseButton, ParentElement, Pixels, Point, ScrollDelta, SharedString, Styled, Window, div,
+    prelude::*,
 };
 
 use crate::msg::{MenuTarget, Msg};
@@ -84,6 +85,7 @@ pub use empty_field::{EmptyFieldButtons, empty_field_buttons};
 use page_snapshots::CachedPageSnapshot;
 pub use slots::sidebar_body;
 use slots::{rows, tile_grid};
+use snapshot_key::SnapshotKey;
 
 pub use crate::sidebar::footer::{
     FOOTER_BOTTOM_GAP, SWITCHER_ICON, SWITCHER_ICON_CELL, SwitcherLevels, switcher_band_top,
@@ -193,6 +195,10 @@ pub fn dock_during(docked: bool, viewport: f32, rows: f32, folding: Option<f32>)
     viewport - rows <= DOCKED_ROW_PAD
 }
 
+pub(crate) fn trim_page_snapshots(active_profiles: &std::collections::HashSet<ProfileId>) -> usize {
+    page_snapshots::trim_inactive(active_profiles)
+}
+
 pub fn visible_slots(position: f32, pages: usize) -> Vec<usize> {
     (0..pages)
         .filter(|slot| (*slot as f32 - position).abs() < 1.0)
@@ -219,6 +225,7 @@ struct PageSnapKey {
     edge_lift: u32,
     folding: Option<u32>,
     docked: bool,
+    player_height: u32,
     top_apps_anchored: bool,
     recording_log: bool,
     text_bits: [u32; 4],
@@ -642,16 +649,22 @@ fn field_load(c: &Chrome, tab: &ardia_state::tabs::Tab) -> AnyElement {
         .left(px(-border))
         .w(px(width))
         .h(px(ARC_FIELD_ROW))
-        .child(crate::content::load_fill::FieldLoadFill {
-            id: ElementId::Name(SharedString::from(format!("sidebar-field-load:{}", tab.id))),
-            loading: tab.live.loading,
-            progress: tab.live.progress,
+        .child(crate::window::browser_window::field_load::fill(
+            tab,
             width,
-            height: ARC_FIELD_ROW,
-            color: crate::content::toolbar::field_load_color_on(c, c.p.card),
-            radius: row_look::chrome_radius(),
-        })
+            ARC_FIELD_ROW,
+            crate::content::toolbar::field_load_color_on(c, c.p.card),
+            row_look::chrome_radius(),
+        ))
         .into_any_element()
+}
+
+pub fn field_control_radius() -> f32 {
+    ardia_theme::tokens::icon_button::nested_radius(
+        row_look::chrome_radius(),
+        FIELD_CONTROL_INSET,
+        FIELD_CONTROL_BOX,
+    )
 }
 
 fn field_control_button(
@@ -664,10 +677,7 @@ fn field_control_button(
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
         .selector(id)
-        .square(
-            FIELD_CONTROL_BOX,
-            row_look::concentric(row_look::chrome_radius(), FIELD_CONTROL_INSET),
-        )
+        .square(FIELD_CONTROL_BOX, field_control_radius())
         .toggled(active.then_some(p.toolbar_pressed))
         .tooltip(tip, p)
 }
@@ -1159,7 +1169,13 @@ fn docked_for(key: &str) -> bool {
     DOCKED.with(|d| d.borrow().get(key).copied().unwrap_or(false))
 }
 
-fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bool) -> AnyElement {
+fn page(
+    c: &Chrome,
+    profile: &ProfileId,
+    page_height: f32,
+    top_apps_anchored: bool,
+    snapshot: Option<&mut PageSnapKey>,
+) -> AnyElement {
     let sections = c.sections;
     let key = format!("{}:{profile}", c.window.id);
     let handle = scroll_edge::handle(&key);
@@ -1167,7 +1183,34 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     let inner = sidebar_inner_width(c);
     let top_gap = sidebar_top_gap(c);
     let was_docked = docked_for(&key);
-    let player_height = crate::media::sidebar_player::player_height(c, profile, was_docked);
+    let folding = crate::sidebar::group_list::fold_deficit(c.state, c.window.id.as_str(), profile);
+    let resting_viewport = resting_list_viewport(
+        span.viewport,
+        crate::media::sidebar_player::slot_expansion(c.window.id.as_str(), profile),
+    );
+    let docked = !new_tab_at_top(c)
+        && new_tab_shown()
+        && match handle.bounds_for_item(0) {
+            Some(rows) if resting_viewport > 0.0 => dock_during(
+                was_docked,
+                resting_viewport - crate::scale::points(rows.top() - handle.bounds().top()),
+                crate::scale::points(rows.size.height),
+                folding,
+            ),
+            _ => was_docked,
+        };
+    if docked != was_docked {
+        DOCKED.with(|d| d.borrow_mut().insert(key.clone(), docked));
+        if *profile == c.window.profile_id {
+            note_dock_change(docked, folding.is_some());
+        }
+    }
+    let player_height = crate::media::sidebar_player::player_height(c, profile, docked);
+    let live_player = snapshot.is_some() && player_height > 0.0;
+    if let Some(snapshot) = snapshot {
+        snapshot.docked = docked;
+        snapshot.player_height = player_height.to_bits();
+    }
     let has_tiles = pinned_shown() && slots::tiles_shown(c, profile, sections.tiles.is_empty());
     let cells = folders::cell_count(&sections.tiles);
     let fixed = has_tiles && top_apps_fit(c, cells, page_height - player_height);
@@ -1193,38 +1236,6 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
     if scrolling {
         crate::window::parts::note_building_activity();
     }
-    let first_rows = handle.bounds_for_item(0);
-    let rows_height = first_rows.map(|b| crate::scale::points(b.size.height));
-    let measured_room = first_rows.map_or(glow_room, |b| {
-        crate::scale::points(b.top() - handle.bounds().top())
-    });
-    let folding = crate::sidebar::group_list::fold_deficit(c.state, c.window.id.as_str(), profile);
-    let resting_viewport = resting_list_viewport(
-        span.viewport,
-        crate::media::sidebar_player::slot_expansion(c.window.id.as_str(), profile),
-    );
-    let docked = !new_tab_at_top(c)
-        && new_tab_shown()
-        && match rows_height {
-            Some(height) if resting_viewport > 0.0 => dock_during(
-                was_docked,
-                resting_viewport - measured_room,
-                height,
-                folding,
-            ),
-            _ => was_docked,
-        };
-    if docked != was_docked {
-        DOCKED.with(|d| d.borrow_mut().insert(key.clone(), docked));
-        if *profile == c.window.profile_id {
-            note_dock_change(docked, folding.is_some());
-        }
-    }
-    let player_height = if docked == was_docked {
-        player_height
-    } else {
-        crate::media::sidebar_player::player_height(c, profile, docked)
-    };
     let floor = (folding.is_some() && !docked).then(|| {
         let bottom = handle.bounds().bottom()
             + if was_docked {
@@ -1241,7 +1252,7 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
         format!("edge-bottom:{key}"),
         hidden_below(span.offset, span.viewport, span.content),
     );
-    div()
+    let rows = div()
         .size_full()
         .flex()
         .flex_col()
@@ -1324,19 +1335,27 @@ fn page(c: &Chrome, profile: &ProfileId, page_height: f32, top_apps_anchored: bo
                 )
                 .children(selected_pill::selected_row_pill(c, inner)),
         )
-        .child(edge_slot(bottom_line, -sidebar::SCROLL_EDGE_LINE))
-        .children(crate::media::sidebar_player::sidebar_player(
-            c, profile, docked,
-        ))
-        .when(docked, |this| {
-            this.child(
-                div()
-                    .flex_none()
-                    .py(px(DOCKED_ROW_PAD))
-                    .child(tab_row::new_tab_row(c, true)),
-            )
-        })
-        .into_any_element()
+        .child(edge_slot(bottom_line, -sidebar::SCROLL_EDGE_LINE));
+    if live_player {
+        rows.into_any_element()
+    } else {
+        with_page_footer(rows, c, profile, docked)
+    }
+}
+
+fn with_page_footer(rows: gpui::Div, c: &Chrome, profile: &ProfileId, docked: bool) -> AnyElement {
+    rows.children(crate::media::sidebar_player::sidebar_player(
+        c, profile, docked,
+    ))
+    .when(docked, |this| {
+        this.child(
+            div()
+                .flex_none()
+                .py(px(DOCKED_ROW_PAD))
+                .child(tab_row::new_tab_row(c, true)),
+        )
+    })
+    .into_any_element()
 }
 
 pub(crate) fn vertical_indicator_element(
@@ -1473,8 +1492,6 @@ fn slide_capture_mask(page: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 type CachedPageHandle = (
-    u32,
-    (u64, u64),
     std::rc::Rc<gpui::SceneSnapshot>,
     Bounds<Pixels>,
     std::rc::Rc<Vec<Bounds<Pixels>>>,
@@ -1498,7 +1515,7 @@ enum SlidingPrepaint {
 struct CachedSlidingPage {
     slot_key: String,
     profile: ProfileId,
-    snap_key: PageSnapKey,
+    snap_key: SnapshotKey<PageSnapKey, crate::host::PipTabs>,
     cached: Option<CachedPageHandle>,
     element: Option<AnyElement>,
 }
@@ -1532,18 +1549,10 @@ impl Element for CachedSlidingPage {
         let scale = window.scale_factor().to_bits();
         let epoch = window.scene_snapshot_epoch();
         let a11y_active = window.is_a11y_active();
-        if let Some((
-            cached_scale,
-            cached_epoch,
-            _,
-            scroll_bounds,
-            scroll_child_bounds,
-            debug_bounds,
-            _,
-            captured_at,
-        )) = &self.cached
+        if let Some((_, scroll_bounds, scroll_child_bounds, debug_bounds, _, captured_at)) =
+            &self.cached
         {
-            if !a11y_active && *cached_scale == scale && *cached_epoch == epoch {
+            if self.snap_key.can_replay(scale, epoch, a11y_active) {
                 let moved = bounds.origin - *captured_at;
                 scroll_edge::handle(&self.slot_key).set_bounds_translated(
                     *scroll_bounds,
@@ -1647,9 +1656,11 @@ impl Element for CachedSlidingPage {
                         self.slot_key.clone(),
                         self.profile.clone(),
                         CachedPageSnapshot {
-                            key: self.snap_key.clone(),
-                            scale,
-                            epoch,
+                            key: SnapshotKey {
+                                scale,
+                                epoch,
+                                ..self.snap_key.clone()
+                            },
                             snapshot: std::rc::Rc::clone(&snapshot),
                             scroll_bounds,
                             scroll_child_bounds: std::rc::Rc::clone(&scroll_child_bounds),
@@ -1665,7 +1676,7 @@ impl Element for CachedSlidingPage {
                 window.replay_scene_snapshot_translated(&snapshot, Point::default(), clip);
             }
             Some(SlidingPrepaint::Cached) => {
-                if let Some((_, _, snapshot, _, _, _, painted_log, captured_at)) = &self.cached {
+                if let Some((snapshot, _, _, _, painted_log, captured_at)) = &self.cached {
                     let moved = bounds.origin - *captured_at;
                     paint_log::replay_translated(painted_log, moved, clip);
                     window.replay_scene_snapshot_translated(snapshot, moved, clip);
@@ -1728,6 +1739,13 @@ fn pages(
         None => vec![None],
     };
     let sliding = slots.len() > 1 || pager::paging(c.window.id.as_str());
+    let pip_tabs = if sliding {
+        let mut tabs = c.host.media_pip_tabs();
+        tabs.sort_unstable();
+        tabs
+    } else {
+        Default::default()
+    };
     let anchored_profile = anchored_top_apps(c, &slots, page_height);
     let top_apps_anchored = anchored_profile.is_some();
     if !sliding {
@@ -1745,11 +1763,25 @@ fn pages(
         let folding =
             crate::sidebar::group_list::fold_deficit(c.state, c.window.id.as_str(), &profile)
                 .map(f32::to_bits);
-        let page_active_tab = if profile == current {
-            c.active
-        } else {
-            page_active(c, &profile)
-        };
+        let other_page = (profile != current).then(|| {
+            (
+                model::shared_sections_for(c.state, c.window.id.as_str(), Some(&profile)),
+                c.look.of_profile(c.state, &profile),
+            )
+        });
+        let other_chrome = other_page.as_ref().map(|(sections, look)| {
+            let look = look.ink();
+            Chrome {
+                drag_source: Default::default(),
+                memo: Default::default(),
+                sections,
+                active: page_active(c, &profile),
+                look,
+                p: &look.p,
+                ..*c
+            }
+        });
+        let chrome = other_chrome.as_ref().unwrap_or(c);
         let can_snapshot = sliding
             && !slots::page_requires_live_render(c.window.id.as_str())
             && !c.ui.a11y_active
@@ -1759,54 +1791,30 @@ fn pages(
             && !motion_busy(c.window.id.as_str())
             && !crate::sidebar::drag::active(c)
             && !crate::sidebar::hover_card::has_overlay(c.window.id.as_str())
-            && !crate::sidebar::live_folders::has_folders(c, &profile)
-            && c.host.sidebar_player_tab(&c.window.id, &profile).is_none();
-        if can_snapshot
-            && let Some(selected_pill) = selected_pill::snapshot(
-                c,
-                &slot_key,
-                handle.bounds(),
-                page_active_tab.map(|t| &t.id),
-            )
+            && !crate::sidebar::live_folders::has_folders(c, &profile);
+        let docked = docked_for(&slot_key);
+        let player_height = if can_snapshot {
+            crate::media::sidebar_player::player_height(chrome, &profile, docked)
+        } else {
+            0.0
+        };
+        let live_player = player_height > 0.0;
+        let body = if can_snapshot
+            && (!live_player || crate::media::sidebar_player::compact_slot(chrome, &profile))
+            && let Some(selected_pill) =
+                selected_pill::snapshot(c, &slot_key, handle.bounds(), chrome.active.map(|t| &t.id))
         {
             let scroll_y = crate::scale::points(handle.offset().y).to_bits();
-            let (sections_gen, active, dark, glass, text_bits, accent_bits, other_holder) =
-                if profile == current {
-                    (
-                        c.sections.generation,
-                        page_active_tab.map(|t| t.id.clone()),
-                        c.look.dark,
-                        c.look.glass,
-                        color_bits(c.p.text),
-                        color_bits(c.p.accent),
-                        None,
-                    )
-                } else {
-                    let other =
-                        model::shared_sections_for(c.state, c.window.id.as_str(), Some(&profile));
-                    let look = c.look.of_profile(c.state, &profile);
-                    let ink = look.ink();
-                    (
-                        other.generation,
-                        page_active_tab.map(|t| t.id.clone()),
-                        ink.dark,
-                        ink.glass,
-                        color_bits(ink.p.text),
-                        color_bits(ink.p.accent),
-                        Some((other, look)),
-                    )
-                };
-            let docked = docked_for(&slot_key);
-            let snap_key = PageSnapKey {
-                sections_gen,
-                active,
+            let content = PageSnapKey {
+                sections_gen: chrome.sections.generation,
+                active: chrome.active.map(|t| t.id.clone()),
                 selected_pill,
                 scroll_y,
                 width: width.to_bits(),
                 height: page_height.to_bits(),
                 sidebar_field: c.layout.sidebar_field,
-                dark,
-                glass,
+                dark: chrome.look.dark,
+                glass: chrome.look.glass,
                 balanced_top_apps: c.state.settings.balanced_top_apps,
                 new_tab_at_top: new_tab_at_top(c),
                 pinned_shown: pinned_shown(),
@@ -1816,24 +1824,26 @@ fn pages(
                 edge_lift: edge_lift(c).to_bits(),
                 folding,
                 docked,
+                player_height: player_height.to_bits(),
                 top_apps_anchored,
                 recording_log: paint_log::recording(),
-                text_bits,
-                accent_bits,
+                text_bits: color_bits(chrome.p.text),
+                accent_bits: color_bits(chrome.p.accent),
                 rest: page_snapshots::RestMark::now(
                     &c.state.settings,
                     c.host.favicon_revision(),
                     &c.window.chrome.selection,
                 ),
             };
+            let mut snap_key = SnapshotKey {
+                content,
+                pip_tabs: pip_tabs.clone(),
+                scale: c.ui.scale_bits,
+                epoch: window.scene_snapshot_epoch(),
+            };
             let cached = page_snapshots::cached(&slot_key, |entry| {
-                let valid = entry.key == snap_key
-                    && entry.scale == c.ui.scale_bits
-                    && entry.epoch == window.scene_snapshot_epoch();
-                valid.then(|| {
+                (entry.key == snap_key).then(|| {
                     (
-                        entry.scale,
-                        entry.epoch,
                         std::rc::Rc::clone(&entry.snapshot),
                         entry.scroll_bounds,
                         std::rc::Rc::clone(&entry.scroll_child_bounds),
@@ -1843,68 +1853,38 @@ fn pages(
                     )
                 })
             });
-            let element = if cached.is_some() {
-                None
-            } else {
-                let body = match other_holder {
-                    None => page(c, &profile, page_height, top_apps_anchored),
-                    Some((other, look)) => {
-                        let look = look.ink();
-                        let chrome = Chrome {
-                            drag_source: Default::default(),
-                            sections: &other,
-                            active: page_active(c, &profile),
-                            look,
-                            p: &look.p,
-                            ..*c
-                        };
-                        page(&chrome, &profile, page_height, top_apps_anchored)
-                    }
-                };
-                Some(
-                    div()
-                        .size_full()
-                        .px(px(sidebar::INSET))
-                        .child(body)
-                        .into_any_element(),
+            let element = cached.is_none().then(|| {
+                page(
+                    chrome,
+                    &profile,
+                    page_height,
+                    top_apps_anchored,
+                    Some(&mut snap_key.content),
                 )
+            });
+            let docked = snap_key.content.docked;
+            let slide = CachedSlidingPage {
+                slot_key,
+                profile: profile.clone(),
+                snap_key,
+                cached,
+                element,
             };
-            return Some(
-                div()
-                    .id(SharedString::from(format!("sidebar-page:{profile}")))
-                    .absolute()
-                    .top(px(GLOW_ROOM))
-                    .bottom_0()
-                    .left(px(offset))
-                    .w(px(width))
-                    .child(CachedSlidingPage {
-                        slot_key,
-                        profile: profile.clone(),
-                        snap_key,
-                        cached,
-                        element,
-                    })
-                    .into_any_element(),
-            );
-        }
-        if sliding {
-            page_snapshots::drop_slot(&slot_key);
-        }
-        let body = if profile == current {
-            page(c, &profile, page_height, top_apps_anchored)
+            if slide.snap_key.content.player_height != 0 {
+                let rows = div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().child(slide));
+                with_page_footer(rows, chrome, &profile, docked)
+            } else {
+                slide.into_any_element()
+            }
         } else {
-            let other = model::shared_sections_for(c.state, c.window.id.as_str(), Some(&profile));
-            let look = c.look.of_profile(c.state, &profile);
-            let look = look.ink();
-            let chrome = Chrome {
-                drag_source: Default::default(),
-                sections: &other,
-                active: page_active(c, &profile),
-                look,
-                p: &look.p,
-                ..*c
-            };
-            page(&chrome, &profile, page_height, top_apps_anchored)
+            if sliding {
+                page_snapshots::drop_slot(&slot_key);
+            }
+            page(chrome, &profile, page_height, top_apps_anchored, None)
         };
         Some(
             div()
@@ -1946,6 +1926,7 @@ fn pages(
                 let ink = look.ink();
                 let chrome = Chrome {
                     drag_source: Default::default(),
+                    memo: Default::default(),
                     sections: &sections,
                     active: page_active(c, &profile),
                     look: ink,
@@ -2024,6 +2005,7 @@ pub(crate) fn swipe_handler(
                 }
                 if (moving && shifted) || matches!(phase, Phase::Ended | Phase::Cancelled) {
                     redraw.run(window, cx);
+                    crate::window::root_wake::wake(window_id.as_str(), cx);
                 }
                 outcome.target
             }
@@ -2095,6 +2077,7 @@ pub(crate) fn stray_gestures(window_key: String, swipe: SwipeHandler) -> AnyElem
                         let now = crate::sidebar::motion_clock::now();
                         if phase.capture() && with_pager(&press_key, |pager| pager.release(now)) {
                             redraw.run(window, cx);
+                            crate::window::root_wake::wake(&press_key, cx);
                         }
                     });
                     let window_key = window_key.clone();
@@ -2145,6 +2128,7 @@ pub fn docked_sidebar(c: &Chrome, window: &Window, rect: Rect) -> AnyElement {
         .debug_selector(|| "sidebar".into())
         .place_at(rect)
         .on_drop(drag::sidebar_link_drop(c))
+        .on_drop(drag::sidebar_file_drop(c))
         .child(sidebar_body(c, window))
         .into_any_element()
 }
@@ -2159,7 +2143,7 @@ pub fn floating_sidebar(
     painted_backdrop: Option<crate::window::backdrop_fallback::PanelFallback>,
 ) -> AnyElement {
     drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
-    let radius = c.layout.sidebar_peek_radius();
+    let radius = c.layout.frame.radius;
     let emit = c.emit.clone();
     let fades = !c.layout.sidebar_shows_address();
     let shown = c.layout.peek_shown();
@@ -2187,6 +2171,7 @@ pub fn floating_sidebar(
     .on_hover(move |hovered, window, cx| emit.send(Msg::PeekHover(*hovered), window, cx))
     .on_drop::<crate::bookmarks_bar::BarDrag>(crate::bookmarks_bar::drop_on_floating_sidebar(c))
     .on_drop(drag::sidebar_link_drop(c))
+    .on_drop(drag::sidebar_file_drop(c))
     .children(window_controls)
     .into_any_element()
 }

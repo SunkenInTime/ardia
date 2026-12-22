@@ -3,9 +3,6 @@ use serde_json::{Value, json};
 
 use crate::{EngineError, EngineProfileId, EngineResult, EngineTabId, EngineWindowId, Reply, Size};
 
-#[cfg(target_os = "macos")]
-pub(crate) mod macos;
-
 #[derive(Clone, Copy)]
 pub(crate) enum WireTarget {
     Engine,
@@ -41,19 +38,6 @@ pub(crate) trait WireTransport {
         request: Value,
     ) -> EngineResult<R> {
         typed(self.wire_sync(target, request)?, op, Self::DESKTOP_WIRE)
-    }
-
-    fn wire_async_field<R: DeserializeOwned + Send + 'static>(
-        &self,
-        target: WireTarget,
-        op: &'static str,
-        key: &'static str,
-        request: Value,
-    ) -> Reply<R> {
-        let desktop = Self::DESKTOP_WIRE;
-        self.wire_async(target, request, move |answer| {
-            field(&answer, key, op, desktop)
-        })
     }
 }
 
@@ -209,23 +193,12 @@ macro_rules! delegate_wire_engine_methods {
         }
 
         fn begin_tracing(&self) -> Reply<bool> {
-            use crate::wire_engine::{WireTarget::Engine, WireTransport};
-            self.wire_async_field(Engine, "beginTracing", "started", serde_json::json!({ "op": "beginTracing" }))
+            self.call_service("ac_tracing_begin", "", "{}").field("started")
         }
 
         fn end_tracing(&self, keep: bool) -> Reply<Option<String>> {
-            use crate::wire_engine::{WireTarget::Engine, WireTransport};
-            self.wire_async_field(
-                Engine,
-                "endTracing",
-                "path",
-                serde_json::json!({ "op": "endTracing", "keep": keep }),
-            )
-        }
-
-        fn delete_profile(&self, profile: EngineProfileId) -> Reply<bool> {
-            use crate::wire_engine::{WireTarget::Profile, WireTransport};
-            self.wire_async_field(Profile(profile), "delete", "deleted", serde_json::json!({ "op": "delete" }))
+            self.call_service("ac_tracing_end", "", &serde_json::json!({ "keep": keep }).to_string())
+                .field("path")
         }
 
         fn clear_browsing_data(

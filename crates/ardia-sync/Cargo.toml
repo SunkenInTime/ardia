@@ -9,6 +9,7 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+ardia-platform.workspace = true
 ardia-fs.workspace = true
 ardia-sync-protocol.workspace = true
 ardia-theme.workspace = true
@@ -53,6 +54,8 @@ ardia-mobile-sync = { path = "../ardia-mobile-sync" }
 ardia-fs = { workspace = true, features = ["test-hooks"] }
 ardia-state = { workspace = true, features = ["test-hooks"] }
 ardia-telemetry = { workspace = true, features = ["test-hooks"] }
+rayon = "1.12"
+stateright = "0.31"
 tempfile = "3"
 
 [lints]

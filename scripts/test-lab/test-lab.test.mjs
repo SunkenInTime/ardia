@@ -208,6 +208,8 @@ test("the release download lock serializes runs, bounds waits, and frees itself 
     process.kill(-holder.child.pid, "SIGKILL");
     await exited(holder, null, "SIGKILL");
     assert.match(await exited(waiter, 0), /^after-kill$/m);
+
+    assert.match(await exited(locked('yes | head -1 >/dev/null; echo "yes-status ${PIPESTATUS[0]}"'), 0), /^yes-status 141$/m);
   } finally {
     const errors = [];
     for (const { child } of runs) {
@@ -346,6 +348,28 @@ test("win11-vm.sh renders a complete autounattend.xml with escaped values", () =
   assert.equal((xml.match(/NetKVM\\w11\\ARM64/g) ?? []).length, 8);
   assert.match(xml, /lab-firstlogon\.ps1/);
   assert.equal((xml.match(/<settings /g) ?? []).length, 3);
+});
+
+test("win11-vm.sh run puts the current lab key on the unattend disc, and only when it changed", () => {
+  const root = mkdtempSync(join(scratch, "win-key-"));
+  const [bin, vm, key] = [join(root, "bin"), join(root, "vm"), join(root, "lab_key")];
+  mkdirSync(bin);
+  mkdirSync(join(vm, "unattend"), { recursive: true });
+  writeFileSync(join(vm, "disk.qcow2"), "");
+  writeFileSync(join(vm, "unattend/authorized_keys"), "ssh-ed25519 OLD vm-tests\n");
+  writeFileSync(`${key}.pub`, "ssh-ed25519 NEW ardia-test-lab-vm\n");
+  writeFileSync(join(bin, "hdiutil"), `#!/bin/sh\necho made >>"${root}/discs"\ntouch "${vm}/unattend.iso"\n`);
+  chmodSync(join(bin, "hdiutil"), 0o755);
+  const boot = () => run("win11-vm.sh", ["run"], { ARDIA_LAB_WIN_ROOT: root, ARDIA_LAB_WIN_DIR: vm, ARDIA_LAB_WIN_KEY: key, PATH: `${bin}:${process.env.PATH}` });
+  assert.match(boot().stderr, /if ssh is refused, run lab-ssh-key\.ps1/);
+  assert.equal(readFileSync(join(vm, "unattend/authorized_keys"), "utf8"), "ssh-ed25519 NEW ardia-test-lab-vm\n");
+  assert.equal(readFileSync(join(vm, "unattend/lab-ssh-key.ps1"), "utf8"), readFileSync(join(here, "win11/lab-ssh-key.ps1"), "utf8"));
+  assert.doesNotMatch(boot().stderr, /unattend disc now holds/);
+  assert.equal(readFileSync(join(root, "discs"), "utf8"), "made\n");
+  rmSync(join(vm, "unattend.iso"));
+  assert.match(boot().stderr, /unattend disc now holds/);
+  assert.equal(existsSync(join(vm, "unattend.iso")), true);
+  assert.match(readFileSync(join(here, "win11/lab-firstlogon.ps1"), "utf8"), /lab-ssh-key\.ps1/);
 });
 
 test("win11-vm.sh create refuses a missing or non-ARM64 ISO", () => {

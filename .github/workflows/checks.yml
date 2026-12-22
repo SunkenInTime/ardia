@@ -6,30 +6,44 @@ on:
       - ".gitattributes"
       - "apps/browser/**"
       - "crates/**"
-      - "third_party/gpui/**/*.rs"
-      - "third_party/gpui/**/Cargo.toml"
+      - "third_party/gpui/**"
+      - "tools/lint-rules/**"
+      - "assets/brand/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "clippy.toml"
+      - "rust-toolchain.toml"
+      - "version.env"
       - "apps/site/**"
-      - "apps/phone/**"
-      - "apps/android/scripts/android-version.ts"
       - "apps/cli/**"
       - "apps/docs/**"
       - "apps/vault/**"
+      - "apps/iphone/**"
+      - "apps/android/**"
+      - "apps/bot/**"
+      - "apps/dashboard/**"
+      - "apps/relay/**"
+      - "apps/videos/**"
       - "packages/**"
       - "engine/**"
       - "scripts/**"
       - "extras/**"
       - "spec/privacy.md"
       - "spec/engine/build.md"
+      - "spec/engine/build-windows.md"
+      - "spec/engine/desktop-tab-ops.json"
+      - "spec/feature-matrix.json"
       - "scripts/benchmarks/perf/vs-browsers.md"
       - "apps/site/src/content/release-notes/**"
       - "infra/site/**"
+      - "telemetry/schema.toml"
+      - "infra/telemetry/collector/config.yaml"
       - "infra/docs/**"
       - "infra/vault/**"
       - "infra/hexclave-cli/**"
       - ".agents/**"
       - ".claude/**"
+      - ".config/**"
       - ".github/**"
       - "package.json"
       - "pnpm-lock.yaml"
@@ -39,6 +53,7 @@ on:
       - ".nvmrc"
       - "patches/**"
       - "spec/dia-parity.md"
+      - "spec/peek-motion.md"
       - "**/*.test.*"
       - "**/*-test.mjs"
       - "**/*Tests.swift"
@@ -55,11 +70,18 @@ concurrency:
   group: checks-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
+env:
+  GIT_CONFIG_COUNT: "2"
+  GIT_CONFIG_KEY_0: http.lowSpeedLimit
+  GIT_CONFIG_VALUE_0: "1000"
+  GIT_CONFIG_KEY_1: http.lowSpeedTime
+  GIT_CONFIG_VALUE_1: "30"
+
 jobs:
   gate:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -67,6 +89,7 @@ jobs:
       run: ${{ steps.vouch.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
@@ -85,14 +108,10 @@ jobs:
     needs: gate
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
+    timeout-minutes: 10
     outputs:
       code: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.code == 'true' }}
       repo: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true' }}
-      phone: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.phone == 'true' }}
       docs: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.docs == 'true' }}
       pin: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.pin == 'true' }}
       vault: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.vault == 'true' }}
@@ -100,116 +119,136 @@ jobs:
       repo_shards: ${{ steps.shard-plan.outcome == 'success' && ((steps.shard-plan.outputs.repo_shards == '[1]' && '[1]') || (steps.shard-plan.outputs.repo_shards == '[1,2]' && '[1, 2]') || (steps.shard-plan.outputs.repo_shards == '[1,2,3]' && '[1, 2, 3]') || '[1, 2, 3, 4]') || '[1, 2, 3, 4]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: github.event_name == 'push'
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: .github
-      - id: filter
-        if: github.event_name != 'pull_request' || github.event.pull_request.changed_files < 3000
-        continue-on-error: true
-        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d
-        with:
-          filters: |
-            code:
-              - ".gitattributes"
-              - "apps/browser/**"
-              - "apps/phone/scripts/**"
-              - "apps/site/src/assets/**"
-              - "apps/site/src/scripts/meadowApp.ts"
-              - "apps/site/src/scripts/meadow/**"
-              - "apps/site/src/data/heroPoster.ts"
-              - "apps/site/src/data/heroFrames.mjs"
-              - "packages/**"
-              - "engine/ardiacore/src/**"
-              - "engine/ardiacore-linux/src/**"
-              - "engine/ardiacore-desktop/src/**"
-              - "engine/patches/**"
-              - "spec/engine/build.md"
-              - "scripts/lib/**"
-              - "scripts/security/**"
-              - "package.json"
-              - "pnpm-lock.yaml"
-              - "pnpm-workspace.yaml"
-              - "turbo.json"
-              - "tsconfig.base.json"
-              - ".nvmrc"
-              - "patches/**"
-              - ".github/workflows/checks.yml"
-            repo:
-              - "packages/**"
-              - "spec/privacy.md"
-              - "scripts/benchmarks/perf/vs-browsers.md"
-              - "apps/browser/src/**"
-              - "crates/**"
-              - "third_party/gpui/**/*.rs"
-              - "third_party/gpui/**/Cargo.toml"
-              - "Cargo.toml"
-              - "Cargo.lock"
-              - "scripts/**"
-              - "extras/**"
-              - "apps/site/**"
-              - "apps/cli/**"
-              - "apps/docs/**"
-              - "apps/phone/scripts/**"
-              - "apps/android/scripts/android-version.ts"
-              - "apps/phone/package.json"
-              - "apps/browser/official-plugins.json"
-              - "apps/browser/official-plugins-history.json"
-              - "apps/browser/assets/offline-game/**"
-              - "apps/browser/assets/offline-game-pipeline/**"
-              - "engine/**"
-              - "apps/site/src/content/release-notes/**"
-              - "infra/site/**"
-              - "infra/docs/**"
-              - "infra/hexclave-cli/**"
-              - ".agents/**"
-              - ".claude/**"
-              - ".github/**"
-              - "package.json"
-              - ".nvmrc"
-              - "spec/dia-parity.md"
-              - "**/*.test.*"
-              - "**/*-test.mjs"
-              - "**/*Tests.swift"
-              - "**/test_*.py"
-              - "**/*Test.kt"
-            docs:
-              - "apps/docs/**"
-              - "infra/docs/**"
-              - "infra/hexclave-cli/**"
-              - ".github/workflows/checks.yml"
-            phone:
-              - "apps/phone/**"
-              - "packages/phone/**"
-              - "packages/core/**"
-              - ".github/workflows/checks.yml"
-            pin:
-              - "apps/browser/official-plugins.json"
-              - "scripts/release/official-plugins.py"
-              - ".github/workflows/checks.yml"
-            vault:
-              - "apps/vault/**"
-              - "extras/plugins/cloud-vault/**"
-              - "infra/vault/**"
-              - ".github/workflows/checks.yml"
-            translate:
-              - "crates/ardia-app/src/translate/**"
-              - ".github/workflows/checks.yml"
-      - id: shard-checkout
-        if: github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && !contains(github.event.pull_request.labels.*.name, 'full-ci') && (steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true')
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
           filter: blob:none
           fetch-depth: 2
           sparse-checkout: |
-            package.json
-            scripts/ci/select-root-tests.mjs
+            /package.json
+            /scripts/ci/select-root-tests.mjs
+            /scripts/lint-pipefail-readers.mjs
+            /extras/raycast-ardia/src/scripts.test.ts
+            /scripts/**/*.test.mjs
+            /engine/*.test.mjs
+            /packages/ardiacore/tests/*.test.mjs
+            /apps/site/src/**/*.test.ts
+            /apps/docs/scripts/*.test.mjs
+            /apps/browser/src/boundaries.test.mjs
           sparse-checkout-cone-mode: false
+      - id: filter
+        if: github.event_name != 'pull_request' || github.event.pull_request.changed_files < 3000
+        continue-on-error: true
+        env:
+          FILTERS: |
+            {
+              "code": [
+                ".gitattributes",
+                "apps/browser/**",
+                "apps/site/src/assets/**",
+                "apps/site/src/scripts/meadowApp.ts",
+                "apps/site/src/scripts/meadow/**",
+                "apps/site/src/data/heroPoster.ts",
+                "apps/site/src/data/heroFrames.mjs",
+                "packages/**",
+                "engine/ardiacore/src/**",
+                "engine/ardiacore-linux/src/**",
+                "engine/ardiacore-desktop/src/**",
+                "engine/patches/**",
+                "spec/engine/build.md",
+                "scripts/lib/**",
+                "scripts/security/**",
+                "package.json",
+                "pnpm-lock.yaml",
+                "pnpm-workspace.yaml",
+                "turbo.json",
+                "tsconfig.base.json",
+                ".nvmrc",
+                "patches/**",
+                ".github/workflows/checks.yml"
+              ],
+              "repo": [
+                "packages/**",
+                "spec/privacy.md",
+                "spec/engine/build.md",
+                "spec/engine/build-windows.md",
+                "spec/engine/desktop-tab-ops.json",
+                "spec/feature-matrix.json",
+                "scripts/benchmarks/perf/vs-browsers.md",
+                "apps/browser/src/**",
+                "apps/browser/scripts/**",
+                "crates/**",
+                "third_party/gpui/**",
+                "tools/lint-rules/**",
+                "assets/brand/**",
+                "Cargo.toml",
+                "Cargo.lock",
+                "clippy.toml",
+                "rust-toolchain.toml",
+                "version.env",
+                "scripts/**",
+                "extras/**",
+                "apps/site/**",
+                "apps/cli/**",
+                "apps/docs/**",
+                "apps/vault/**",
+                "apps/iphone/**",
+                "apps/android/**",
+                "apps/bot/**",
+                "apps/dashboard/**",
+                "apps/relay/**",
+                "apps/videos/**",
+                "apps/browser/official-plugins.json",
+                "apps/browser/official-plugins-history.json",
+                "apps/browser/assets/offline-game/**",
+                "apps/browser/assets/offline-game-pipeline/**",
+                "engine/**",
+                "apps/site/src/content/release-notes/**",
+                "infra/site/**",
+                "telemetry/schema.toml",
+                "infra/telemetry/collector/config.yaml",
+                "infra/docs/**",
+                "infra/hexclave-cli/**",
+                ".agents/**",
+                ".claude/**",
+                ".config/**",
+                ".github/**",
+                "package.json",
+                ".nvmrc",
+                "spec/dia-parity.md",
+                "spec/peek-motion.md",
+                "**/*.test.*",
+                "**/*-test.mjs",
+                "**/*Tests.swift",
+                "**/test_*.py",
+                "**/*Test.kt"
+              ],
+              "docs": [
+                "apps/docs/**",
+                "infra/docs/**",
+                "infra/hexclave-cli/**",
+                ".github/workflows/checks.yml"
+              ],
+              "pin": [
+                "apps/browser/official-plugins.json",
+                "scripts/release/official-plugins.py",
+                "scripts/linux/runtime_files.py",
+                ".github/workflows/checks.yml"
+              ],
+              "vault": [
+                "apps/vault/**",
+                "extras/plugins/cloud-vault/**",
+                "infra/vault/**",
+                ".github/workflows/checks.yml"
+              ],
+              "translate": [
+                "crates/ardia-app/src/translate/**",
+                ".github/workflows/checks.yml"
+              ]
+            }
+        run: node scripts/ci/select-root-tests.mjs --scope
       - id: shard-plan
-        if: steps.shard-checkout.outcome == 'success'
+        if: github.event_name == 'pull_request' && steps.filter.outcome == 'success' && steps.filter.outputs.repo == 'true' && !contains(github.event.pull_request.labels.*.name, 'full-ci')
         continue-on-error: true
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -229,9 +268,32 @@ jobs:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
           fetch-depth: 1
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/apps/
+            !/assets/
+            !/crates/
+            !/engine/
+            !/extras/
+            !/infra/
+            !/spec/
+            !/third_party/
+            !/tools/
+            !/packages/core-rs/
+            !/packages/import/
+            !/packages/ardiacore/
+            !/packages/shaders/**
+            /packages/shaders/package.json
+            !/packages/phone/android/src/
+            !/packages/phone/android/res-launcher/
+            !/packages/phone/android/res-system/
+            !/packages/phone/android/ardia-design/
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -249,14 +311,37 @@ jobs:
             checks-turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'turbo.json', 'packages/*/package.json') }}-
             checks-turbo-${{ runner.os }}-
       - run: pnpm install --frozen-lockfile
-      - name: Typecheck
-        run: pnpm typecheck
-      - name: Portable workspace tests
+      - name: Typecheck and portable workspace tests
         if: ${{ !cancelled() }}
-        run: pnpm run test:portable:packages
-      - name: The packages' portable tests
-        if: ${{ !cancelled() }}
-        run: pnpm run test:portable:mac
+        run: |
+          set -euo pipefail
+          logs="$RUNNER_TEMP/check-logs"
+          mkdir -p "$logs"
+          pids=()
+          names=()
+          run_task() {
+            local name="$1"
+            shift
+            "$@" >"$logs/$name.log" 2>&1 &
+            pids+=("$!")
+            names+=("$name")
+          }
+          run_task typecheck pnpm typecheck
+          run_task portable-packages pnpm run test:portable:packages
+          run_task portable-mac pnpm run test:portable:mac
+          failed=0
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            echo "::group::${names[$i]} (exit $rc)"
+            cat "$logs/${names[$i]}.log"
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::${names[$i]} failed with exit code $rc"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: ${{ !cancelled() && github.event_name == 'push' && steps.turbo-cache.outputs.cache-hit != 'true' }}
         with:
@@ -280,9 +365,20 @@ jobs:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
+          filter: blob:none
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/apps/videos/public/**/*.mp4
+            !/apps/videos/public/**/*.wav
+            !/apps/videos/public/**/*.jpg
+            !/apps/videos/public/**/*.png
+            !/apps/iphone/store/screenshots/**/*.png
+            ${{ matrix.shard == 1 && '/apps/site/public/release-videos/*.mp4' || '!/apps/site/public/release-videos/*.mp4' }}
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -299,11 +395,11 @@ jobs:
       - if: steps.root-deps.outputs.cache-hit != 'true'
         run: pnpm install --frozen-lockfile --ignore-scripts --filter .
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.root-deps.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && steps.root-deps.outputs.cache-hit != 'true' }}
         with:
           path: node_modules
           key: checks-root-nm-${{ runner.os }}-node24-${{ hashFiles('pnpm-lock.yaml', 'package.json') }}
-      - name: Repository tests
+      - name: Repository, C++, vouch and stale tests
         env:
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
@@ -311,7 +407,54 @@ jobs:
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           RUN_DOCS: ${{ needs.changes.result != 'success' || needs.changes.outputs.docs == 'true' }}
           RUN_PIN: ${{ needs.changes.result != 'success' || needs.changes.outputs.pin == 'true' }}
-        run: node scripts/ci/select-root-tests.mjs --run
+        run: |
+          set -euo pipefail
+          if [ "$SHARD" != 1 ]; then
+            exec node scripts/ci/select-root-tests.mjs --run
+          fi
+          logs="$RUNNER_TEMP/repo-shard1"
+          mkdir -p "$logs"
+          (
+            set -euo pipefail
+            c++ -std=c++20 -Wall -Werror packages/ardiacore/tests/prerender-posts.test.cc -o "$RUNNER_TEMP/ardiacore-prerender-posts-test"
+            "$RUNNER_TEMP/ardiacore-prerender-posts-test"
+          ) >"$logs/prerender-posts.log" 2>&1 &
+          cpp_pid=$!
+          node --test --test-concurrency="$(nproc)" \
+            .github/vouch/vouch.test.cjs \
+            .github/vouch/engine.test.cjs \
+            .github/stale/stale.test.cjs \
+            .github/cla/cla.test.cjs \
+            .github/land/gate.test.cjs \
+            .github/land/ui-surface.test.cjs \
+            .github/land/json-merge.test.cjs \
+            .github/land/merge-main.test.cjs \
+            .github/land/shepherd.test.cjs \
+            .github/land/nudge.test.cjs >"$logs/vouch-stale.log" 2>&1 &
+          vouch_pid=$!
+          root_rc=0
+          node scripts/ci/select-root-tests.mjs --run || root_rc=$?
+          cpp_rc=0
+          wait "$cpp_pid" || cpp_rc=$?
+          vouch_rc=0
+          wait "$vouch_pid" || vouch_rc=$?
+          echo "::group::ArdiaCore prerender posts C++ test (exit $cpp_rc)"
+          cat "$logs/prerender-posts.log"
+          echo "::endgroup::"
+          echo "::group::Vouch and stale tests (exit $vouch_rc)"
+          cat "$logs/vouch-stale.log"
+          echo "::endgroup::"
+          failed=0
+          if [ "$root_rc" -ne 0 ]; then failed=1; fi
+          if [ "$cpp_rc" -ne 0 ]; then
+            echo "::error::ArdiaCore prerender posts C++ test failed with exit code $cpp_rc"
+            failed=1
+          fi
+          if [ "$vouch_rc" -ne 0 ]; then
+            echo "::error::Vouch and stale tests failed with exit code $vouch_rc"
+            failed=1
+          fi
+          exit "$failed"
       - name: Verify the Hexclave docs upload
         if: ${{ !cancelled() && matrix.shard == 1 && (needs.changes.result != 'success' || needs.changes.outputs.docs == 'true') }}
         run: |
@@ -325,50 +468,6 @@ jobs:
           python3 -c 'import json; [print(p["name"], k) for p in json.load(open("apps/browser/official-plugins.json"))["plugins"] for k, a in p["artifacts"].items() if a.get("sha256")]' | while read -r name key; do
             python3 scripts/release/official-plugins.py fetch "$name" "$key" "$RUNNER_TEMP/official-$name-$key"
           done
-      - name: ArdiaCore prerender posts C++ test
-        if: ${{ !cancelled() && matrix.shard == 1 }}
-        run: |
-          c++ -std=c++20 -Wall -Werror packages/ardiacore/tests/prerender-posts.test.cc -o "$RUNNER_TEMP/ardiacore-prerender-posts-test"
-          "$RUNNER_TEMP/ardiacore-prerender-posts-test"
-      - name: Vouch and stale tests
-        if: ${{ !cancelled() && matrix.shard == 1 }}
-        run: node --test --test-concurrency="$(nproc)" .github/vouch/vouch.test.cjs .github/vouch/engine.test.cjs .github/stale/stale.test.cjs .github/cla/cla.test.cjs .github/land/gate.test.cjs .github/land/ui-surface.test.cjs .github/land/json-merge.test.cjs .github/land/merge-main.test.cjs .github/land/shepherd.test.cjs .github/land/nudge.test.cjs
-
-  phone:
-    name: phone typecheck and node tests
-    needs: [gate, changes]
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && (needs.changes.result != 'success' || needs.changes.outputs.phone == 'true') }}
-    concurrency:
-      group: checks-phone-${{ github.ref }}
-      cancel-in-progress: true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: apps/phone
-    steps:
-      - name: Parallel checkout
-        working-directory: .
-        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-      - uses: ./.github/actions/tune-runner
-        with:
-          eatmydata: "true"
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: apps/phone/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - name: Typecheck
-        run: pnpm run typecheck
-      - name: Node tests
-        if: ${{ !cancelled() }}
-        run: pnpm test
 
   vault:
     name: Cloud Vault plugin and service
@@ -383,6 +482,7 @@ jobs:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
           filter: blob:none
@@ -411,7 +511,7 @@ jobs:
         if: steps.vault-deps.outputs.cache-hit != 'true'
         run: pnpm -C apps/vault install --frozen-lockfile --ignore-workspace
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.vault-deps.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && steps.vault-deps.outputs.cache-hit != 'true' }}
         with:
           path: apps/vault/node_modules
           key: checks-vault-nm-${{ runner.os }}-node24-${{ hashFiles('apps/vault/pnpm-lock.yaml') }}
@@ -429,11 +529,12 @@ jobs:
       group: checks-translate-${{ github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 6
         with:
           persist-credentials: false
           filter: blob:none

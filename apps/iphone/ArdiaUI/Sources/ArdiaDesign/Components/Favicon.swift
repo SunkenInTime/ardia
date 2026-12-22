@@ -12,10 +12,11 @@ public enum FaviconPlate: Sendable {
   }
 }
 
-public enum FaviconSize {
+public nonisolated enum FaviconSize {
   public static let bar: CGFloat = 16
   public static let pill: CGFloat = 13
   public static let row: CGFloat = 20
+  public static let tile: CGFloat = 28
   public static let pin: CGFloat = 52
   public static let placeholder: CGFloat = 44
   public static let shareHeader: CGFloat = 40
@@ -26,24 +27,34 @@ public enum FaviconSize {
   public static let globeShare: CGFloat = 0.6
 }
 
+private struct FaviconRequest: Hashable {
+  let pageURL: String?
+  let isPrivate: Bool
+}
+
 public struct Favicon: View {
   let image: Image?
   let plate: FaviconPlate?
   let pageURL: String?
+  let isPrivate: Bool
   let size: CGFloat
 
-  public init(image: Image?, plate: FaviconPlate? = nil, pageURL: String?, size: CGFloat) {
+  @State private var fetched: CGImage?
+
+  public init(image: Image?, plate: FaviconPlate? = nil, pageURL: String?, isPrivate: Bool, size: CGFloat) {
     self.image = image
     self.plate = plate
     self.pageURL = pageURL
+    self.isPrivate = isPrivate
     self.size = size
+    _fetched = State(initialValue: image == nil ? FaviconLoader.shared.cached(for: pageURL) : nil)
   }
 
   public var body: some View {
     let shape = RoundedRectangle(cornerRadius: size * FaviconSize.cornerShare, style: .continuous)
     Group {
-      if let image {
-        image
+      if let resolved = resolvedImage {
+        resolved
           .resizable()
           .interpolation(.high)
           .scaledToFit()
@@ -56,6 +67,15 @@ public struct Favicon: View {
     .frame(width: size, height: size)
     .clipShape(shape)
     .accessibilityHidden(true)
+    .task(id: FaviconRequest(pageURL: pageURL, isPrivate: isPrivate)) {
+      guard image == nil else { return }
+      fetched = FaviconLoader.shared.cached(for: pageURL)
+      if fetched == nil { fetched = await FaviconLoader.shared.load(for: pageURL, isPrivate: isPrivate) }
+    }
+  }
+
+  private var resolvedImage: Image? {
+    image ?? fetched.map { Image(decorative: $0, scale: 1) }
   }
 }
 
@@ -82,11 +102,11 @@ private struct MonogramTile: View {
 
 #Preview("Favicon") {
   HStack(spacing: Spacing.small) {
-    Favicon(image: nil, pageURL: "https://www.github.com/ardia", size: FaviconSize.pin)
-    Favicon(image: nil, pageURL: "https://apple.com", size: FaviconSize.placeholder)
-    Favicon(image: nil, pageURL: nil, size: FaviconSize.placeholder)
-    Favicon(image: Image(systemName: "star.fill"), plate: .light, pageURL: nil, size: FaviconSize.placeholder)
-    Favicon(image: nil, pageURL: "https://example.org", size: FaviconSize.row)
+    Favicon(image: nil, pageURL: "https://www.github.com/ardia", isPrivate: false, size: FaviconSize.pin)
+    Favicon(image: nil, pageURL: "https://apple.com", isPrivate: false, size: FaviconSize.placeholder)
+    Favicon(image: nil, pageURL: nil, isPrivate: false, size: FaviconSize.placeholder)
+    Favicon(image: Image(systemName: "star.fill"), plate: .light, pageURL: nil, isPrivate: false, size: FaviconSize.placeholder)
+    Favicon(image: nil, pageURL: "https://example.org", isPrivate: false, size: FaviconSize.row)
   }
   .padding()
 }

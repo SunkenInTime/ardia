@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use super::{load, note, saved_by};
-use crate::app_icon_choice::{current, set, shown, taskbar};
+use super::{load, note, saved_by, taskbar};
+use crate::app_icon_choice::{current, set, shown};
 
 fn launch_in(dir: &std::path::Path) {
     let (loaded, wait) = std::sync::mpsc::channel();
@@ -103,7 +103,8 @@ fn the_window_icon_is_prepared_off_the_ui_thread_and_skipped_once_the_desktop_re
             assert_eq!((icon.image.width(), icon.image.height()), (128, 128));
             assert_eq!(
                 icon.taskbar,
-                cfg!(target_os = "windows")
+                ardia_platform::OsKind::current()
+                    .is_windows()
                     .then(|| data.path().join(taskbar::file_name("noir-flat")))
             );
         }

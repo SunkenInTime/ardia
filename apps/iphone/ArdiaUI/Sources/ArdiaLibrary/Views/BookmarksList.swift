@@ -5,12 +5,11 @@ import SwiftUI
 
 struct BookmarksList: View {
   let parent: String?
-  let title: String?
+  let query: String
 
   @Environment(AppModel.self) private var app
   @Environment(LibraryStore.self) private var store
   @State private var nodes: [BookmarkNode]?
-  @State private var query = ""
   @State private var syncOn = true
 
   var body: some View {
@@ -51,8 +50,6 @@ struct BookmarksList: View {
         Color.clear
       }
     }
-    .navigationTitle(title ?? LibrarySection.bookmarks.title)
-    .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Bookmarks")
     .task {
       if case .off = await store.source.spaces().sync { syncOn = false }
     }
@@ -87,6 +84,18 @@ struct BookmarksList: View {
   }
 }
 
+struct BookmarkFolderView: View {
+  let folder: BookmarkNode
+
+  @State private var query = ""
+
+  var body: some View {
+    BookmarksList(parent: folder.id, query: query)
+      .navigationTitle(folder.displayTitle)
+      .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: LibrarySection.bookmarks.searchPrompt ?? "")
+  }
+}
+
 struct BookmarkRow: View {
   let bookmark: BookmarkNode
   let onOpen: () -> Void
@@ -97,7 +106,7 @@ struct BookmarkRow: View {
         Text(bookmark.host)
       }
     }
-    .tint(.primary)
+    .buttonStyle(.ardiaRow)
     .linkMenu(title: bookmark.displayTitle, url: bookmark.url ?? "", host: bookmark.host, open: onOpen)
   }
 }

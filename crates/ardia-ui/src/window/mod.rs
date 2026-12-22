@@ -4,6 +4,7 @@ pub mod backdrop;
 pub mod backdrop_fallback;
 pub mod browser_window;
 pub mod caption_buttons;
+pub mod caption_fit;
 pub mod capture;
 mod card_change;
 pub mod chrome;
@@ -15,11 +16,13 @@ mod control_pill_hide;
 pub mod dock_motion;
 pub mod dock_rails;
 pub mod extension_new_tab_keys;
+pub mod file_drop;
 pub mod forget;
 pub mod fresh_tab;
 pub mod frozen_page;
 pub mod full_screen_restore;
 pub mod hover_hold;
+pub(crate) mod keyboard_claim;
 pub mod layout;
 pub mod leaving_key;
 pub mod motion;
@@ -37,6 +40,7 @@ pub mod place_at;
 pub mod preview_hooks;
 pub mod profile_pager;
 pub mod retiring_page;
+pub(crate) mod root_wake;
 pub mod saved_frame;
 pub mod sidebar_peek;
 pub mod slide_frames;
@@ -256,8 +260,7 @@ pub const fn offers_keep_on_top_button_on(
     wayland: bool,
 ) -> bool {
     match platform {
-        ardia_state::shortcuts::Platform::Mac => false,
-        ardia_state::shortcuts::Platform::Windows => true,
+        ardia_state::shortcuts::Platform::Mac | ardia_state::shortcuts::Platform::Windows => true,
         ardia_state::shortcuts::Platform::Linux => !wayland,
     }
 }
@@ -368,10 +371,7 @@ mod tests {
             !offers_keep_on_top_button_on(Linux, true),
             "Wayland has no protocol to keep a window above other apps"
         );
-        assert!(
-            !offers_keep_on_top_button_on(Mac, false),
-            "the Mac keeps Keep Window on Top in its Window menu"
-        );
+        assert!(offers_keep_on_top_button_on(Mac, false));
     }
 
     #[test]

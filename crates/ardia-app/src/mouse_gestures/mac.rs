@@ -1,6 +1,6 @@
 mod trail;
 
-pub(super) use trail::trail_report;
+pub(crate) use trail::trail_report;
 use trail::{close_trail, draw};
 
 use std::cell::{Cell, RefCell};
@@ -15,8 +15,10 @@ use objc2::{class, msg_send};
 use objc2_app_kit::{NSEvent, NSEventType};
 use objc2_foundation::NSPoint;
 
-use super::{Kind, Point, Release, Site, Tracker, Verdict, coordinator, enabled, tracker};
 use crate::coordinator::AppCoordinator;
+use crate::mouse_gestures::{
+    Kind, Point, Release, Site, Tracker, Verdict, coordinator, enabled, tracker,
+};
 
 const RIGHT_BUTTON: usize = 1 << 1;
 
@@ -63,9 +65,9 @@ fn notification_center() -> Option<Retained<AnyObject>> {
     unsafe { msg_send![class!(NSNotificationCenter), defaultCenter] }
 }
 
-fn observe(name: &str, object: Option<&AnyObject>) -> Option<Retained<AnyObject>> {
+fn observe(name: &str, object: Option<&AnyObject>, then: fn()) -> Option<Retained<AnyObject>> {
     let center = notification_center()?;
-    let block = RcBlock::new(|_: NonNull<AnyObject>| cancel_on_main());
+    let block = RcBlock::new(move |_: NonNull<AnyObject>| then());
     crate::note_center::observe_on(
         &center,
         name,
@@ -76,7 +78,11 @@ fn observe(name: &str, object: Option<&AnyObject>) -> Option<Retained<AnyObject>
 }
 
 fn observe_resign_active() {
-    std::mem::forget(observe("NSApplicationDidResignActiveNotification", None));
+    std::mem::forget(observe(
+        "NSApplicationDidResignActiveNotification",
+        None,
+        crate::pointer::focus_lost,
+    ));
 }
 
 fn stop_observing_close() {
@@ -174,7 +180,7 @@ fn site_at(me: &AppCoordinator, window: &AnyObject, at: NSPoint) -> Option<Site>
         return None;
     }
     let state = me.store().snapshot();
-    super::admits(&state, &window_id, &tab).then_some(Site {
+    crate::mouse_gestures::admits(&state, &window_id, &tab).then_some(Site {
         window: window_id,
         tab,
         page,
@@ -186,7 +192,7 @@ fn began(me: &AppCoordinator, event: NonNull<NSEvent>) -> bool {
     let shown = unsafe { event.as_ref() };
     let window = event_window(shown);
     let at = shown.locationInWindow();
-    let clean = super::modifiers_allow(shown.modifierFlags().0 as u64);
+    let clean = crate::mouse_gestures::modifiers_allow(shown.modifierFlags().0 as u64);
     let site = window
         .as_deref()
         .filter(|_| clean && enabled())
@@ -206,7 +212,7 @@ fn began(me: &AppCoordinator, event: NonNull<NSEvent>) -> bool {
     CLOSING.set(
         window
             .as_deref()
-            .and_then(|w| observe("NSWindowWillCloseNotification", Some(w))),
+            .and_then(|w| observe("NSWindowWillCloseNotification", Some(w), cancel_on_main)),
     );
     WINDOW.set(window);
     let serial = GESTURE.get().wrapping_add(1);
@@ -349,7 +355,7 @@ fn right_button_down() -> bool {
 }
 
 fn watch_release(serial: u64) {
-    let delay = Duration::from_secs_f64(super::RELEASE_WATCH_SECONDS);
+    let delay = Duration::from_secs_f64(crate::mouse_gestures::RELEASE_WATCH_SECONDS);
     crate::counted::main_queue::later_on_main(crate::counted::token(), delay, move || {
         if GESTURE.get() != serial {
             return;

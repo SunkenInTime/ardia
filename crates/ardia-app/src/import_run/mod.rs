@@ -1,6 +1,6 @@
 mod apply;
 mod platform;
-mod read;
+pub(crate) mod read;
 mod search_engine;
 mod services;
 mod session_tabs;
@@ -9,9 +9,9 @@ mod tab_batch;
 mod unlock;
 
 #[cfg(test)]
-mod cases;
+pub(crate) mod cases;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -93,6 +93,7 @@ pub type DiaTabsReader<'a> = &'a dyn Fn() -> Option<Result<DiaTabsResult, String
 pub const APP_TAB_KINDS: [&str; 2] = ["tabs", "pinnedTabs"];
 pub const DIA_SIDEBAR_KINDS: [&str; 3] = ["tabs", "pinnedTabs", "favorites"];
 pub const SIDEBAR_UNREAD: &str = "Dia's sidebar file couldn't be read, so Ardia asked Dia for its open and pinned tabs: their folders, custom names and split views stay in Dia.";
+pub const ARC_SIDEBAR_UNREAD: &str = "Arc's sidebar file couldn't be read, so its spaces, pinned tabs, open tabs and favorites weren't imported.";
 pub const FAVORITES_LOCKED: &str = "Dia's Favorites weren't imported: they're in its sidebar file, which needs the keychain access you skipped.";
 
 pub const DIA_NOT_BROUGHT: &str = "Dia's tabs couldn't be brought over:";
@@ -101,7 +102,7 @@ fn family(plan: &ImportPlan) -> Family {
     definition(&plan.source_id).map_or(Family::Chromium, |d| d.family)
 }
 
-fn wants(plan: &ImportPlan, kind: &str) -> bool {
+pub(crate) fn wants(plan: &ImportPlan, kind: &str) -> bool {
     plan.kinds.iter().any(|k| k == kind)
 }
 

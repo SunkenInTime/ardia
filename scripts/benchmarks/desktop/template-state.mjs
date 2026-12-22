@@ -10,6 +10,7 @@ export const STARTUP_COMPONENTS = {
 
 const TEMPLATE_LIMITS = {
   uboStoreMB: [25, 85],
+  uboSeededStoreMB: [18, 85],
   uboBlobsMB: [15, 40],
   uboLogMB: 1,
   sidesUboStoreRatio: 1.6,
@@ -68,15 +69,19 @@ export function templateProblems(record, limits = TEMPLATE_LIMITS) {
   const problems = [];
   const { sizes, components } = record;
   const outside = (v, [lo, hi]) => !(v >= lo && v <= hi);
-  if (outside(sizes.uboStoreMB, limits.uboStoreMB)) problems.push(`uBO's store is ${sizes.uboStoreMB.toFixed(1)} MB, outside ${limits.uboStoreMB.join("–")} MB`);
+  const store = record.uboSeeded ? limits.uboSeededStoreMB : limits.uboStoreMB;
+  if (outside(sizes.uboStoreMB, store)) problems.push(`uBO's store is ${sizes.uboStoreMB.toFixed(1)} MB, outside ${store.join("–")} MB`);
   if (outside(sizes.uboBlobsMB, limits.uboBlobsMB)) problems.push(`uBO's IndexedDB blobs are ${sizes.uboBlobsMB.toFixed(1)} MB, outside ${limits.uboBlobsMB.join("–")} MB`);
   if (sizes.uboLogMB > limits.uboLogMB) problems.push(`uBO's store has ${sizes.uboLogMB.toFixed(1)} MB still in its LevelDB log (a write wasn't flushed)`);
   for (const [name, c] of Object.entries(components ?? {})) if (!c.version) problems.push(`component ${name} isn't installed`);
   return problems;
 }
 
+export const uboVersionsDiffer = (records) =>
+  records.length > 1 && records.every((r) => typeof r.uboVersion === "string" && r.uboVersion) && new Set(records.map((r) => r.uboVersion)).size > 1;
+
 export function sidesProblems(records, limits = TEMPLATE_LIMITS) {
-  if (records.length < 2) return [];
+  if (records.length < 2 || uboVersionsDiffer(records)) return [];
   const stores = records.map((r) => r.sizes.uboStoreMB);
   const ratio = Math.max(...stores) / Math.min(...stores);
   return ratio > limits.sidesUboStoreRatio ? [`the templates' uBO stores differ ${ratio.toFixed(2)}× (${stores.map((s) => s.toFixed(1)).join(" vs ")} MB)`] : [];

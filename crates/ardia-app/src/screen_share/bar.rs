@@ -102,13 +102,15 @@ impl AppCoordinator {
                 _ => {}
             },
         }
+        drop(bridge);
+        self.publish_tab_uses();
     }
 
     pub(super) fn capture_changed(&self, tab: &TabId, screen: bool) {
         let ended = {
             let mut bridge = self.bridge.lock();
             let share = &mut bridge.share;
-            if screen {
+            let ended = if screen {
                 share.capturing.insert(tab.clone());
                 None
             } else {
@@ -117,12 +119,15 @@ impl AppCoordinator {
                     .remove(tab)
                     .then(|| share.shares.get(tab).map(|held| ids_of(held)))
                     .flatten()
-            }
+            };
+            self.note_capture_activity(&bridge, screen);
+            ended
         };
         if let Some(ids) = ended {
             let tab = tab.clone();
             self.share_after(SHARE_END_GRACE, move |me| me.end_idle_share(&tab, &ids));
         }
+        self.publish_tab_uses();
         self.signal.emit(HostTopics::PAGE);
     }
 
@@ -289,6 +294,7 @@ impl AppCoordinator {
                 share.captured = tab.clone();
                 share.dismissed.clear();
             });
+            self.publish_tab_uses();
             self.signal.emit(HostTopics::PAGE);
         }
     }
@@ -312,9 +318,82 @@ impl AppCoordinator {
         self.signal.emit(HostTopics::PAGE);
     }
 
-    pub(crate) fn shared_tab(&self, tab: &TabId) -> bool {
-        let bridge = self.bridge.lock();
-        let share = &bridge.share;
+    pub(crate) fn capture_badge_for(
+        &self,
+        tab: &TabId,
+    ) -> Option<ardia_ui::host_data::CaptureBadge> {
+        if !self
+            .capture_possible
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return None;
+        }
+        let (access, popups) = {
+            let bridge = self.bridge.lock();
+            if bridge.share.shared_tab(tab) {
+                return Some(ardia_ui::host_data::CaptureBadge::Screen);
+            }
+            (
+                bridge.runtime(tab).media_access.unwrap_or_default(),
+                bridge.share.popup_capturing.clone(),
+            )
+        };
+        let screen = access.screen
+            || popups
+                .into_iter()
+                .any(|popup| self.popup_target(popup).as_ref() == Some(tab));
+        ardia_ui::host_data::capture_badge(access.camera, access.microphone, screen)
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_tab(&self, tab: &TabId) -> bool {
+        self.bridge.lock().share.shared_tab(tab)
+    }
+}
+
+impl ShareState {
+    fn popup_opener(
+        &self,
+        popup: EngineTabId,
+        listed: &impl Fn(EngineTabId) -> Option<TabId>,
+    ) -> Option<TabId> {
+        let mut page = popup;
+        for _ in 0..MAX_POPUP_NESTING {
+            page = self.popups.get(&page)?.opener?;
+            if let Some(tab) = listed(page) {
+                return Some(tab);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn sharing_tabs(
+        &self,
+        listed: impl Fn(EngineTabId) -> Option<TabId>,
+    ) -> HashSet<TabId> {
+        let captured = |live: &Vec<TabShare>| {
+            live.iter()
+                .map(|held| held.captured.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut sharing = self.capturing.clone();
+        for capturer in &self.capturing {
+            sharing.extend(self.shares.get(capturer).map(captured).unwrap_or_default());
+        }
+        for popup in &self.popup_capturing {
+            sharing.extend(self.popup_opener(*popup, &listed));
+            sharing.extend(
+                self.popup_shares
+                    .get(popup)
+                    .map(captured)
+                    .unwrap_or_default(),
+            );
+        }
+        sharing
+    }
+
+    fn shared_tab(&self, tab: &TabId) -> bool {
+        let share = self;
         let captures = |live: &Vec<TabShare>| live.iter().any(|held| &held.captured == tab);
         share
             .shares

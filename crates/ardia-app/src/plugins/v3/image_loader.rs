@@ -1,14 +1,19 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+mod cache;
+mod file;
+
+use cache::{CachedPluginImages, RecordOutcome, close_image_pass};
+use file::load_bounded_file_bytes;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ardia_shell::materialize::{ImageKind, ImageLoader, MAX_LOCAL_IMAGE_BYTES};
-use futures::AsyncReadExt as _;
+use futures::channel::{mpsc, oneshot};
+use futures::{AsyncReadExt as _, StreamExt as _};
 use gpui::{
-    App, Asset, Global, Image, ImageCacheError, ImageFormat, ImageSource, RenderImage, SharedUri,
+    App, Asset, Image, ImageCacheError, ImageFormat, ImageSource, RenderImage, SharedUri,
     SvgRenderer, Window,
 };
 use http_client::AsyncBody;
@@ -17,10 +22,10 @@ use parking_lot::Mutex;
 use super::host::PluginCtx;
 use crate::shell::{ImageFetchLimiter, MAX_GPUI_IMAGE_BYTES, check_decoded_image_dimensions};
 
-pub const MAX_PLUGIN_IMAGE_DECODED_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_PLUGIN_IMAGE_DECODED_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_PLUGIN_IMAGE_SVG_BYTES: usize = 1024 * 1024;
 pub const MAX_CONCURRENT_FILE_IMAGE_LOADS: usize = 16;
-pub const MAX_CACHED_IMAGES_PER_OWNER: usize = 256;
+pub const MAX_CACHED_IMAGES_PER_OWNER: usize = 512;
 pub const MIN_IMAGE_EVICT_AGE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -28,6 +33,46 @@ struct BudgetState {
     used: u64,
     by_token: HashMap<u64, u64>,
     by_key: HashMap<PluginImageKey, u64>,
+}
+
+impl BudgetState {
+    fn reserve(&mut self, limit: u64, token: u64, bytes: u64) -> anyhow::Result<()> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        let next = self
+            .used
+            .checked_add(bytes)
+            .filter(|total| *total <= limit)
+            .ok_or_else(|| anyhow::anyhow!("plugin image memory budget exceeded"))?;
+        self.used = next;
+        *self.by_token.entry(token).or_insert(0) += bytes;
+        Ok(())
+    }
+
+    fn release(&mut self, token: u64, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let drop_amount = if let Some(entry) = self.by_token.get_mut(&token) {
+            let drop_amount = (*entry).min(bytes);
+            *entry -= drop_amount;
+            let empty = *entry == 0;
+            if empty {
+                self.by_token.remove(&token);
+            }
+            drop_amount
+        } else {
+            0
+        };
+        self.used = self.used.saturating_sub(drop_amount);
+    }
+
+    fn release_key(&mut self, key: &PluginImageKey) {
+        if let Some(bytes) = self.by_key.remove(key) {
+            self.release(key.runtime_token(), bytes);
+        }
+    }
 }
 
 pub(crate) struct PluginImageBudget {
@@ -83,37 +128,11 @@ impl PluginImageBudget {
     }
 
     fn reserve_raw(&self, token: u64, bytes: u64) -> anyhow::Result<()> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let mut state = self.state.lock();
-        let next = state
-            .used
-            .checked_add(bytes)
-            .filter(|total| *total <= self.limit)
-            .ok_or_else(|| anyhow::anyhow!("plugin image memory budget exceeded"))?;
-        state.used = next;
-        *state.by_token.entry(token).or_insert(0) += bytes;
-        Ok(())
+        self.state.lock().reserve(self.limit, token, bytes)
     }
 
     fn release_for_token(&self, token: u64, bytes: u64) {
-        if bytes == 0 {
-            return;
-        }
-        let mut state = self.state.lock();
-        let drop_amount = if let Some(entry) = state.by_token.get_mut(&token) {
-            let drop_amount = (*entry).min(bytes);
-            *entry -= drop_amount;
-            let empty = *entry == 0;
-            if empty {
-                state.by_token.remove(&token);
-            }
-            drop_amount
-        } else {
-            0
-        };
-        state.used = state.used.saturating_sub(drop_amount);
+        self.state.lock().release(token, bytes);
     }
 
     fn record_key(&self, key: PluginImageKey, bytes: u64) {
@@ -122,23 +141,7 @@ impl PluginImageBudget {
     }
 
     pub(crate) fn release_key(&self, key: &PluginImageKey) {
-        let mut state = self.state.lock();
-        let Some(amount) = state.by_key.remove(key) else {
-            return;
-        };
-        let token = key.runtime_token();
-        let drop_amount = if let Some(entry) = state.by_token.get_mut(&token) {
-            let drop_amount = (*entry).min(amount);
-            *entry -= drop_amount;
-            let empty = *entry == 0;
-            if empty {
-                state.by_token.remove(&token);
-            }
-            drop_amount
-        } else {
-            0
-        };
-        state.used = state.used.saturating_sub(drop_amount);
+        self.state.lock().release_key(key);
     }
 
     pub(crate) fn release_token(&self, token: u64) {
@@ -170,6 +173,7 @@ impl PluginImageBudget {
 }
 
 struct PluginImageContext {
+    owner: String,
     budget: Arc<PluginImageBudget>,
     file_limiter: Arc<ImageFetchLimiter>,
 }
@@ -247,97 +251,6 @@ impl Hash for PluginImageSource {
     }
 }
 
-struct CachedEntry {
-    seq: u64,
-    last_used: Instant,
-    handle: PluginImageSource,
-}
-
-enum RecordOutcome {
-    Accepted(Vec<PluginImageSource>),
-    Full,
-}
-
-#[derive(Default)]
-struct OwnerImageCache {
-    next_seq: u64,
-    order: BTreeMap<u64, PluginImageKey>,
-    entries: HashMap<PluginImageKey, CachedEntry>,
-}
-
-impl OwnerImageCache {
-    fn record(
-        &mut self,
-        source: &PluginImageSource,
-        cap: usize,
-        now: Instant,
-        min_age: Duration,
-    ) -> RecordOutcome {
-        let key = source.key();
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
-        if let Some(entry) = self.entries.get_mut(&key) {
-            self.order.remove(&entry.seq);
-            entry.seq = seq;
-            entry.last_used = now;
-            self.order.insert(seq, key);
-            return RecordOutcome::Accepted(Vec::new());
-        }
-        let mut evicted = Vec::new();
-        while self.entries.len() >= cap {
-            let oldest_stale = self
-                .order
-                .first_key_value()
-                .and_then(|(_, oldest_key)| self.entries.get(oldest_key))
-                .is_some_and(|entry| now.saturating_duration_since(entry.last_used) >= min_age);
-            if !oldest_stale {
-                return RecordOutcome::Full;
-            }
-            let Some((_, oldest_key)) = self.order.pop_first() else {
-                break;
-            };
-            if let Some(removed) = self.entries.remove(&oldest_key) {
-                evicted.push(removed.handle);
-            }
-        }
-        self.order.insert(seq, key.clone());
-        self.entries.insert(
-            key,
-            CachedEntry {
-                seq,
-                last_used: now,
-                handle: source.removal_handle(),
-            },
-        );
-        RecordOutcome::Accepted(evicted)
-    }
-
-    fn drain_sources(self) -> Vec<PluginImageSource> {
-        self.entries
-            .into_values()
-            .map(|entry| entry.handle)
-            .collect()
-    }
-}
-
-#[derive(Default)]
-struct CachedPluginImages {
-    by_owner: HashMap<String, OwnerImageCache>,
-}
-
-impl Global for CachedPluginImages {}
-
-impl CachedPluginImages {
-    fn register(&mut self, owner: &str, source: &PluginImageSource, now: Instant) -> RecordOutcome {
-        self.by_owner.entry(owner.to_owned()).or_default().record(
-            source,
-            MAX_CACHED_IMAGES_PER_OWNER,
-            now,
-            MIN_IMAGE_EVICT_AGE,
-        )
-    }
-}
-
 pub(super) fn release_owner_assets(owner: &str, cx: &mut App) {
     if !cx.has_global::<CachedPluginImages>() {
         return;
@@ -347,11 +260,47 @@ pub(super) fn release_owner_assets(owner: &str, cx: &mut App) {
     };
     let mut released_tokens: HashSet<(usize, u64)> = HashSet::new();
     for source in cache.drain_sources() {
-        cx.remove_asset::<PluginImageAsset>(&source);
+        drop_asset(cx, None, &source);
         let ptr = Arc::as_ptr(&source.context.budget) as usize;
         if released_tokens.insert((ptr, source.runtime_token)) {
             source.context.budget.release_token(source.runtime_token);
         }
+    }
+}
+
+fn drop_asset(cx: &mut App, window: Option<&mut Window>, source: &PluginImageSource) {
+    if let Some(Ok(render)) = cx.take_asset::<PluginImageAsset>(source) {
+        cx.drop_image(render, window);
+    }
+}
+
+struct Resize {
+    lease: BudgetLease,
+    bytes: u64,
+    reply: oneshot::Sender<anyhow::Result<BudgetLease>>,
+}
+
+impl BudgetLease {
+    async fn resize(
+        mut self,
+        bytes: u64,
+        pressure: &mpsc::UnboundedSender<Resize>,
+    ) -> anyhow::Result<Self> {
+        if bytes > self.budget.limit {
+            anyhow::bail!("plugin image memory budget exceeded");
+        }
+        if self.adjust(bytes).is_ok() {
+            return Ok(self);
+        }
+        let (reply, result) = oneshot::channel();
+        pressure
+            .unbounded_send(Resize {
+                lease: self,
+                bytes,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!("plugin image cache closed"))?;
+        result.await?
     }
 }
 
@@ -370,6 +319,35 @@ impl Asset for PluginImageAsset {
         let svg_renderer = cx.svg_renderer();
         let token = source.runtime_token;
         let key = source.key();
+        let owner = source.context.owner.clone();
+        let (pressure, mut requests) = mpsc::unbounded::<Resize>();
+        crate::counted::spawn_in_app(cx, async move |cx| {
+            while let Some(mut request) = requests.next().await {
+                if request.reply.is_canceled() {
+                    continue;
+                }
+                cx.update(|cx| {
+                    let Some(cache) = cx
+                        .default_global::<CachedPluginImages>()
+                        .by_owner
+                        .get_mut(&owner)
+                    else {
+                        return;
+                    };
+                    let result =
+                        cache
+                            .make_room(&mut request.lease, request.bytes)
+                            .map(|evicted| {
+                                for old in evicted {
+                                    drop_asset(cx, None, &old);
+                                }
+                                request.lease
+                            });
+                    let _ = request.reply.send(result);
+                });
+            }
+        })
+        .detach();
         async move {
             let bytes = match source.request {
                 PluginImageRequest::File(path) => {
@@ -417,8 +395,10 @@ impl Asset for PluginImageAsset {
                 svg_renderer,
                 &source.context.budget,
                 token,
-                Some(key),
+                key,
+                pressure,
             )
+            .await
             .map_err(|error| ImageCacheError::Other(Arc::new(error)))
         }
     }
@@ -445,71 +425,60 @@ fn render_image_bytes(render: &RenderImage) -> u64 {
         .sum()
 }
 
-pub(crate) fn load_bounded_file_bytes(path: &Path, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
-    use crate::fs_modes::OpenFlags as _;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .open_flags(crate::fs_modes::NO_WAIT)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() {
-        anyhow::bail!("image path is not a regular file");
-    }
-    if meta.len() > max_bytes as u64 {
-        anyhow::bail!("image file exceeds byte limit");
-    }
-    let mut bytes = Vec::new();
-    file.take((max_bytes as u64).saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > max_bytes {
-        anyhow::bail!("image file exceeds byte limit");
-    }
-    Ok(bytes)
-}
-
-fn decode_bounded_image(
+async fn decode_bounded_image(
     bytes: Vec<u8>,
     svg_renderer: SvgRenderer,
     budget: &Arc<PluginImageBudget>,
     token: u64,
-    key: Option<PluginImageKey>,
+    key: PluginImageKey,
+    pressure: mpsc::UnboundedSender<Resize>,
 ) -> anyhow::Result<Arc<RenderImage>> {
-    if let Ok(format) = image::guess_format(&bytes) {
-        let estimated = check_decoded_image_dimensions(&bytes)?;
-        let mut lease = budget.try_reserve(token, estimated)?;
-        let gpui_format = map_image_format(format)?;
-        let render = Image::from_bytes(gpui_format, bytes).to_image_data(svg_renderer)?;
-        let actual = render_image_bytes(&render);
-        lease.adjust(actual)?;
-        lease.commit(key);
-        return Ok(render);
-    }
-    if bytes.len() > MAX_PLUGIN_IMAGE_SVG_BYTES {
-        anyhow::bail!("svg image exceeds byte limit");
-    }
-    let mut lease = budget.try_reserve(token, bytes.len() as u64)?;
-    let render = Image::from_bytes(ImageFormat::Svg, bytes).to_image_data(svg_renderer)?;
+    let (format, estimated) = if let Ok(format) = image::guess_format(&bytes) {
+        (
+            map_image_format(format)?,
+            check_decoded_image_dimensions(&bytes)?,
+        )
+    } else {
+        if bytes.len() > MAX_PLUGIN_IMAGE_SVG_BYTES {
+            anyhow::bail!("svg image exceeds byte limit");
+        }
+        (ImageFormat::Svg, bytes.len() as u64)
+    };
+    let lease = budget
+        .try_reserve(token, 0)?
+        .resize(estimated, &pressure)
+        .await?;
+    let render = Image::from_bytes(format, bytes).to_image_data(svg_renderer)?;
     let actual = render_image_bytes(&render);
-    lease.adjust(actual)?;
-    lease.commit(key);
+    lease.resize(actual, &pressure).await?.commit(Some(key));
     Ok(render)
 }
 
-fn custom_source(owner: String, source: PluginImageSource) -> ImageSource {
-    ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| match cx
-        .default_global::<CachedPluginImages>()
-        .register(&owner, &source, Instant::now())
-    {
-        RecordOutcome::Accepted(evicted) => {
-            for old in evicted {
-                cx.remove_asset::<PluginImageAsset>(&old);
-                old.context.budget.release_key(&old.key());
-            }
-            window.use_asset::<PluginImageAsset>(&source, cx)
+fn custom_source(source: PluginImageSource) -> ImageSource {
+    ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
+        let window_id = window.window_handle().window_id().as_u64();
+        let now = cx.background_executor().now();
+        let (outcome, opens_pass) = cx.default_global::<CachedPluginImages>().register(
+            &source.context.owner,
+            &source,
+            now,
+            window_id,
+        );
+        if opens_pass {
+            cx.defer(close_image_pass);
         }
-        RecordOutcome::Full => Some(Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
-            "plugin image cache limit reached"
-        ))))),
+        match outcome {
+            RecordOutcome::Accepted(evicted) => {
+                for old in evicted {
+                    drop_asset(cx, Some(window), &old);
+                    old.context.budget.release_key(&old.key());
+                }
+                window.use_asset::<PluginImageAsset>(&source, cx)
+            }
+            RecordOutcome::Full => Some(Err(ImageCacheError::Other(Arc::new(anyhow::anyhow!(
+                "plugin image cache limit reached"
+            ))))),
+        }
     }))
 }
 
@@ -519,49 +488,42 @@ pub(super) fn plugin_image_loader(
     file_limiter: Arc<ImageFetchLimiter>,
 ) -> ImageLoader {
     let runtime_token = ctx.runtime_token;
-    let owner = ctx.owner();
     let context = Arc::new(PluginImageContext {
+        owner: ctx.owner(),
         budget,
         file_limiter,
     });
     Arc::new(move |kind| match kind {
         ImageKind::Asset(asset) => Some(ImageSource::from(asset)),
-        ImageKind::Inline(image) => Some(custom_source(
-            owner.clone(),
-            PluginImageSource {
-                runtime_token,
-                request: PluginImageRequest::Inline(image),
-                context: Arc::clone(&context),
-            },
-        )),
+        ImageKind::Inline(image) => Some(custom_source(PluginImageSource {
+            runtime_token,
+            request: PluginImageRequest::Inline(image),
+            context: Arc::clone(&context),
+        })),
         ImageKind::Uri(uri) => {
             let parsed = url::Url::parse(uri.as_ref()).ok()?;
             if !matches!(parsed.scheme(), "http" | "https") {
                 return None;
             }
-            Some(custom_source(
-                owner.clone(),
-                PluginImageSource {
-                    runtime_token,
-                    request: PluginImageRequest::Uri(uri),
-                    context: Arc::clone(&context),
-                },
-            ))
-        }
-        ImageKind::File(path) => Some(custom_source(
-            owner.clone(),
-            PluginImageSource {
+            Some(custom_source(PluginImageSource {
                 runtime_token,
-                request: PluginImageRequest::File(path),
+                request: PluginImageRequest::Uri(uri),
                 context: Arc::clone(&context),
-            },
-        )),
+            }))
+        }
+        ImageKind::File(path) => Some(custom_source(PluginImageSource {
+            runtime_token,
+            request: PluginImageRequest::File(path),
+            context: Arc::clone(&context),
+        })),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::cache::OwnerImageCache;
     use super::*;
+    use std::time::Instant;
 
     fn sample_png(width: u32, height: u32) -> Vec<u8> {
         let mut out = Vec::new();
@@ -569,6 +531,62 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
             .unwrap();
         out
+    }
+
+    #[gpui::test]
+    fn decoded_tiles_evict_the_least_recently_used_render_and_refund_bytes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let tile = 320 * 320 * 4;
+        let budget = PluginImageBudget::new(2 * tile);
+        let context = Arc::new(PluginImageContext {
+            owner: "reader".into(),
+            budget: Arc::clone(&budget),
+            file_limiter: ImageFetchLimiter::new(1),
+        });
+        let start = Instant::now();
+        let load = |index: u8, side| {
+            let mut png = sample_png(side, side);
+            png.push(index);
+            let source = PluginImageSource {
+                runtime_token: 1,
+                request: PluginImageRequest::Inline(Arc::new(Image::from_bytes(
+                    ImageFormat::Png,
+                    png,
+                ))),
+                context: Arc::clone(&context),
+            };
+            cx.update(|cx| {
+                let cache = cx.default_global::<CachedPluginImages>();
+                assert!(matches!(
+                    cache.register("reader", &source, start, 1),
+                    (RecordOutcome::Accepted(_), _)
+                ));
+                cx.fetch_asset::<PluginImageAsset>(&source);
+            });
+            cx.run_until_parked();
+            cx.update(|cx| cx.fetch_asset::<PluginImageAsset>(&source))
+                .unwrap()
+        };
+        let first = Arc::downgrade(&load(1, 320).unwrap());
+        let second = Arc::downgrade(&load(2, 320).unwrap());
+        assert!(Arc::ptr_eq(
+            &load(1, 320).unwrap(),
+            &first.upgrade().unwrap()
+        ));
+        load(3, 320).unwrap();
+        assert!(second.upgrade().is_none());
+        assert!(first.upgrade().is_some());
+        assert!(load(4, 512).is_err());
+        assert_eq!(budget.used(), 2 * tile);
+        assert!(first.upgrade().is_some());
+        for index in 5..25 {
+            load(index, 320).unwrap();
+            assert_eq!(budget.used(), 2 * tile);
+        }
+        assert!(first.upgrade().is_none());
+        cx.update(|cx| release_owner_assets("reader", cx));
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]
@@ -619,6 +637,7 @@ mod tests {
     fn owner_image_cache_drops_inline_bytes_and_evicts_oldest_over_cap() {
         let budget = PluginImageBudget::new(4096);
         let context = Arc::new(PluginImageContext {
+            owner: "test".into(),
             budget,
             file_limiter: ImageFetchLimiter::new(1),
         });
@@ -643,9 +662,11 @@ mod tests {
 
         let t0 = Instant::now();
         let min_age = Duration::from_secs(2);
+        let window = 1;
+        let none_idle = HashSet::new();
         let mut cache = OwnerImageCache::default();
         assert!(matches!(
-            cache.record(&src1, 2, t0, min_age),
+            cache.record(&src1, 2, t0, min_age, (window, 0)),
             RecordOutcome::Accepted(evicted) if evicted.is_empty()
         ));
         assert_eq!(Arc::strong_count(&img1), 2);
@@ -655,20 +676,49 @@ mod tests {
         assert_eq!(Arc::strong_count(&img1), 1);
 
         assert!(matches!(
-            cache.record(&src2, 2, t0, min_age),
+            cache.record(&src2, 2, t0, min_age, (window, 0)),
             RecordOutcome::Accepted(evicted) if evicted.is_empty()
         ));
         assert!(matches!(
-            cache.record(&src3, 2, t0 + Duration::from_millis(500), min_age),
+            cache.record(&src3, 2, t0, min_age, (window, 0)),
             RecordOutcome::Full
         ));
+        assert_eq!(cache.retry_after_pass(0, &none_idle, t0, min_age), None);
+
+        let t_swap = t0 + Duration::from_millis(500);
+        let other_window = 2;
+        assert!(matches!(
+            cache.record(&src3, 2, t_swap, min_age, (other_window, 1)),
+            RecordOutcome::Full
+        ));
+        assert_eq!(
+            cache.retry_after_pass(1, &HashSet::from([window]), t_swap, min_age),
+            None
+        );
+        assert!(matches!(
+            cache.record(&src3, 2, t_swap, min_age, (window, 1)),
+            RecordOutcome::Full
+        ));
+        assert_eq!(
+            cache.retry_after_pass(1, &none_idle, t_swap, min_age),
+            Some(Duration::from_millis(1500))
+        );
+        assert!(matches!(
+            cache.record(&src3, 2, t_swap, min_age, (window, 2)),
+            RecordOutcome::Full
+        ));
+        assert_eq!(cache.retry_after_pass(2, &none_idle, t_swap, min_age), None);
+        assert!(!OwnerImageCache::default().retry_due(1));
+        assert!(!cache.retry_due(2));
+        assert!(cache.retry_due(1));
+        assert!(!cache.retry_due(1));
 
         let t_later = t0 + Duration::from_secs(3);
         assert!(matches!(
-            cache.record(&src2, 2, t_later, min_age),
+            cache.record(&src2, 2, t_later, min_age, (window, 3)),
             RecordOutcome::Accepted(evicted) if evicted.is_empty()
         ));
-        match cache.record(&src3, 2, t_later, min_age) {
+        match cache.record(&src3, 2, t_later, min_age, (window, 3)) {
             RecordOutcome::Accepted(evicted) => {
                 assert_eq!(evicted.len(), 1);
                 assert!(evicted[0] == handle1);

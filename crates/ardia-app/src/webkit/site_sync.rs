@@ -1,5 +1,7 @@
 mod navigation;
 
+pub(crate) use navigation::SiteVisits;
+
 pub use ardia_webkit::site_sync::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -235,12 +237,10 @@ impl CookieObservations {
 
 #[derive(Default)]
 struct SyncState {
-    trails: HashMap<TabId, Vec<(String, f64)>>,
     hooked: bool,
     next_timer: u64,
     timers: HashMap<String, u64>,
     observations: HashMap<String, CookieObservations>,
-    tab_urls: HashMap<TabId, String>,
 }
 
 static SYNC: Mutex<Option<SyncState>> = Mutex::new(None);
@@ -464,7 +464,7 @@ impl AppCoordinator {
         );
     }
 
-    fn carries_site_data_in_background(&self) -> bool {
+    pub(crate) fn carries_site_data_in_background(&self) -> bool {
         background_carry_enabled(&self.store().snapshot().settings)
     }
 
@@ -978,7 +978,7 @@ impl AppCoordinator {
         }
     }
 
-    pub(super) fn queue_cookie_observation(&self, profile: String, announce: bool) {
+    pub(crate) fn queue_cookie_observation(&self, profile: String, announce: bool) {
         if let Some(observation) = self.request_cookie_observation(&profile, announce) {
             self.refresh_webkit_cookies(profile, observation);
         }
@@ -1670,12 +1670,3 @@ mod tests {
 #[cfg(test)]
 #[path = "../../tests/integration/chaos_support/site_data.rs"]
 mod contract_matrix;
-
-impl CookieObserver for AppCoordinator {
-    #[cfg(target_os = "macos")]
-    fn cookies_changed_in(&self, profile: String) {
-        if self.carries_site_data_in_background() {
-            self.queue_cookie_observation(profile, true);
-        }
-    }
-}

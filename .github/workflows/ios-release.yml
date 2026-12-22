@@ -10,9 +10,9 @@ on:
         options: [status, dry-run, upload, device, public-link, listing, app-store, add-tester, expire, certificate]
         default: status
       app:
-        description: dry-run, upload, device, listing and app-store modes only. native archives and preflights the SwiftUI app in apps/iphone under the shipping identity (apps/iphone/Config/release-contract.json); expo archives and preflights apps/phone
+        description: dry-run, upload, device, listing and app-store modes only. native archives and preflights the SwiftUI app in apps/iphone under the shipping identity (apps/iphone/Config/release-contract.json)
         type: choice
-        options: [native, expo]
+        options: [native]
         default: native
       build:
         description: Build number (empty takes the one after the highest uploaded)
@@ -88,6 +88,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ inputs.mode == 'upload' && 'ios-release-upload' || format('ios-release-{0}-{1}', inputs.mode, github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   status:
@@ -323,13 +327,14 @@ jobs:
 
   release:
     if: inputs.mode == 'dry-run' || inputs.mode == 'upload' || inputs.mode == 'device'
-    runs-on: blacksmith-12vcpu-macos-27
-    timeout-minutes: 120
+    runs-on: blacksmith-6vcpu-macos-27
+    timeout-minutes: 30
     concurrency:
       group: ios-release
       cancel-in-progress: false
     outputs:
       build: ${{ steps.plan.outputs.build }}
+      version: ${{ steps.plan.outputs.version }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       ASC_KEY: ${{ github.workspace }}/.ci/asc/AuthKey.p8
@@ -338,6 +343,11 @@ jobs:
       OUT: ${{ github.workspace }}/.ci/ios-release
       MODE: ${{ inputs.mode }}
       APP: ${{ inputs.app }}
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      CARGO_NET_RETRY: "5"
+      CARGO_HTTP_TIMEOUT: "30"
+      GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+      GIT_HTTP_LOW_SPEED_TIME: "30"
       BUILD_INPUT: ${{ inputs.build }}
       DEFAULT_BROWSER: ${{ inputs.default_browser }}
       LAB: ${{ inputs.lab }}
@@ -351,19 +361,30 @@ jobs:
         run: |
           echo "::error::Upload with public_testers=false. Use public-link after App Store Connect processes the build."
           exit 1
+      - name: Parallel checkout
+        run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - if: inputs.app != 'native'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - if: inputs.app != 'native'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: apps/phone/pnpm-lock.yaml
-      - if: inputs.app == 'native'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            .github/actions
+            apps/iphone
+            crates
+            packages/core
+            packages/core-rs
+            packages/mobile-core
+            scripts/ci
+            scripts/lib
+            scripts/mobile
+            third_party
+            Cargo.toml
+            Cargo.lock
+            rust-toolchain.toml
+            version.env
+      - uses: ./.github/actions/tune-runner
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
           package-manager-cache: false
@@ -375,7 +396,7 @@ jobs:
             [ -n "$RELEASE_VERSION" ] || echo "RELEASE_VERSION=$pinned" >> "$GITHUB_ENV"
           else
             if [ -n "$RELEASE_VERSION" ] && [ "$RELEASE_VERSION" != "$pinned" ]; then
-              echo "::error::Leave version empty for TestFlight. This workflow uses $pinned from apps/iphone/Config/release-version (apps/phone/ARCHITECTURE.md)."
+              echo "::error::Leave version empty for TestFlight. This workflow uses $pinned from apps/iphone/Config/release-version."
               exit 1
             fi
             echo "RELEASE_VERSION=$pinned" >> "$GITHUB_ENV"
@@ -385,48 +406,64 @@ jobs:
       - name: The app to archive
         run: |
           case "$APP" in
-            expo | native) echo "### Archiving the $APP iPhone app" >> "$GITHUB_STEP_SUMMARY" ;;
-            *) echo "::error::app is expo or native, not '$APP'"; exit 1 ;;
+            native) echo "### Archiving the $APP iPhone app" >> "$GITHUB_STEP_SUMMARY" ;;
+            *) echo "::error::app must be native, not '$APP'"; exit 1 ;;
           esac
+      - id: mobile-lock
+        name: Compute mobile Cargo lock hash
+        run: |
+          set -euo pipefail
+          echo "hash=$(python3 -I scripts/ci/mobile-lock-hash.py --lock Cargo.lock --manifest Cargo.toml --toolchain rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - id: prebuilt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            packages/mobile-core/ArdiaMobileFFI.xcframework
+            packages/mobile-core/Sources/ArdiaMobile/ArdiaMobile.swift
+            packages/mobile-core/.inputs-hash
+          key: mobile-core-xcframework-ios-mobile-v1-${{ steps.mobile-lock.outputs.hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/lib/cargo-path.sh', 'scripts/mobile/build-core.sh', 'crates/ardia-mobile/**', 'crates/ardia-flight-recorder/**', 'crates/ardia-mobile-store/**', 'crates/ardia-mobile-sync/**', 'crates/ardia-mobile-ux/**', 'crates/ardia-browsing-core/**', 'crates/ardia-omnibox/**', 'crates/ardia-content-rules/**', 'crates/ardia-theme/**', 'crates/ardia-sync-merge/**', 'crates/ardia-sync-protocol/**', 'crates/ardia-uniffi-bindgen/**', 'packages/core-rs/**', 'packages/core/src/tlds.ts', 'packages/core/src/bangList.json') }}
       - id: cas-key
-        run: echo "prefix=xcode-cas-${{ inputs.app == 'native' && 'iphone-native' || 'phone' }}-release-$(xcodebuild -version | awk '/Build version/ { print $3 }')-$(date -u +%Y-%m)-" >> "$GITHUB_OUTPUT"
+        env:
+          PREBUILT_KEY: ${{ steps.prebuilt.outputs.cache-primary-key }}
+        run: |
+          xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
+          tree_oids=""
+          for p in apps/iphone/App apps/iphone/Ardia.xcodeproj apps/iphone/ArdiaRuntime apps/iphone/ArdiaUI apps/iphone/Config apps/iphone/Extensions packages/mobile-core; do
+            oid="$(git rev-parse --verify -q "HEAD:$p" 2>/dev/null || true)"
+            if [ -n "$oid" ]; then
+              tree_oids+="$p=$oid"$'\n'
+            fi
+          done
+          if [ -n "$tree_oids" ]; then
+            src_hash="$(printf '%s%s\n' "$tree_oids" "$PREBUILT_KEY" | shasum -a 256 | cut -c1-12)"
+          else
+            src_hash="${GITHUB_SHA:0:12}"
+          fi
+          {
+            echo "xcode=$xcode"
+            echo "prefix=xcode-cas-iphone-native-release-$xcode-$(date -u +%G-W%V)-"
+            echo "src_hash=$src_hash"
+          } >> "$GITHUB_OUTPUT"
       - id: cas
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .ci/cas
-          key: ${{ steps.cas-key.outputs.prefix }}${{ github.sha }}
+          key: ${{ steps.cas-key.outputs.prefix }}${{ steps.cas-key.outputs.src_hash }}
           restore-keys: ${{ steps.cas-key.outputs.prefix }}
-      - if: inputs.app != 'native'
+      - id: spm
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: apps/phone/ios/Pods
-          key: phone-pods-${{ hashFiles('apps/phone/ios/Podfile.lock', 'apps/phone/pnpm-lock.yaml') }}
-          restore-keys: phone-pods-
-      - id: rn-key
-        if: inputs.app != 'native'
-        run: echo "key=$(scripts/ci/pod-install.sh --cache-key)" >> "$GITHUB_OUTPUT"
-      - id: rn-cache
-        if: inputs.app != 'native'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ~/Library/Caches/ReactNative
-          key: ${{ steps.rn-key.outputs.key }}
-      - if: inputs.app != 'native'
-        uses: ./.github/actions/core-rs-xcframework
-      - if: inputs.app != 'native'
-        name: The Expo app's dependencies and Pods
-        run: |
-          set -euo pipefail
-          (cd apps/phone && pnpm install --frozen-lockfile)
-          scripts/ci/pod-install.sh
-          git diff --exit-code -- apps/phone/ios/Podfile.lock || { echo "::error::pod install changed apps/phone/ios/Podfile.lock: commit the lockfile pod install writes"; exit 1; }
-          git diff --exit-code -- apps/phone/ios ':!apps/phone/ios/Pods' || { echo "::error::pod install rewrote the iPhone project (diff above): run pod install locally and commit what it writes"; exit 1; }
+          path: .ci/spm
+          key: mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-${{ hashFiles('apps/iphone/**/Package.resolved', 'packages/mobile-core/Package.resolved') }}
+          restore-keys: |
+            mobile-core-spm-checkouts-v1-${{ steps.cas-key.outputs.xcode }}-
+            mobile-core-spm-${{ steps.cas-key.outputs.xcode }}-
       - id: rust-env
-        if: inputs.app == 'native'
+        if: steps.prebuilt.outputs.cache-hit != 'true'
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: mobile-core-macos-v1
-          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          cache_prefix: ios-release-macos-v1
+          lock_hash: ${{ steps.mobile-lock.outputs.hash }}
           target: aarch64-apple-ios
       - name: App Store Connect key
         env:
@@ -436,7 +473,6 @@ jobs:
           mkdir -p "$(dirname "$ASC_KEY")" && chmod 700 "$(dirname "$ASC_KEY")"
           (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -D > "$ASC_KEY")
           grep -q 'BEGIN PRIVATE KEY' "$ASC_KEY" || { echo "::error::NOTARY_KEY_P8 isn't a base64 .p8 key"; exit 1; }
-          node apps/iphone/scripts/asc.mjs certificates --save "$(dirname "$ASC_KEY")/certificates.json"
       - name: Development certificate
         env:
           IOS_DEVELOPMENT_P12: ${{ secrets.IOS_DEVELOPMENT_P12 }}
@@ -461,13 +497,37 @@ jobs:
           security find-identity -v -p codesigning "$keychain" | grep 'Apple Development: ' >/dev/null \
             || { echo "::error::the stored certificate isn't a valid Apple Development identity: $(security find-identity -v -p codesigning "$keychain" | tail -1)"; exit 1; }
       - id: plan
-        name: Build number
+        name: Build number and certificate snapshot
         run: |
           set -euo pipefail
+          cert_log="$RUNNER_TEMP/asc-certificates.log"
+          build_log="$RUNNER_TEMP/asc-next-build.log"
+          build_err="$RUNNER_TEMP/asc-next-build.err"
+          node apps/iphone/scripts/asc.mjs certificates --save "$(dirname "$ASC_KEY")/certificates.json" >"$cert_log" 2>&1 &
+          pid_cert=$!
+          pid_build=""
+          if [ -z "$BUILD_INPUT" ]; then
+            node apps/iphone/scripts/asc.mjs next-build >"$build_log" 2>"$build_err" &
+            pid_build=$!
+          fi
+          rc_cert=0
+          wait "$pid_cert" || rc_cert=$?
+          rc_build=0
+          if [ -n "$pid_build" ]; then
+            wait "$pid_build" || rc_build=$?
+          fi
+          cat "$cert_log"
+          if [ -s "$build_err" ]; then
+            cat "$build_err" >&2
+          fi
+          if [ "$rc_cert" != 0 ] || [ "$rc_build" != 0 ]; then
+            exit 1
+          fi
           build="$BUILD_INPUT"
-          [ -n "$build" ] || build="$(node apps/iphone/scripts/asc.mjs next-build)"
+          [ -n "$build" ] || build="$(cat "$build_log")"
           if [ "$MODE" = device ] && [ -z "$BUILD_INPUT" ]; then build="$build.$GITHUB_RUN_NUMBER"; [ "$GITHUB_RUN_ATTEMPT" = 1 ] || build="$build.$GITHUB_RUN_ATTEMPT"; fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
           echo "### Ardia for iPhone $RELEASE_VERSION, build $build ($MODE)" >> "$GITHUB_STEP_SUMMARY"
       - if: inputs.mode == 'device'
         name: Register the iPhone
@@ -477,29 +537,48 @@ jobs:
           set -euo pipefail
           [ -n "$UDID" ] || { echo "::error::device mode needs udid"; exit 1; }
           node apps/iphone/scripts/asc.mjs register-device --udid "$UDID"
-      - name: Archive, sign${{ inputs.mode == 'upload' && ', upload' || '' }}
+      - name: Archive, sign${{ inputs.mode == 'upload' && ', export' || '' }}
         env:
           BUILD: ${{ steps.plan.outputs.build }}
+          ARDIA_MOBILE_PREBUILT: ${{ steps.prebuilt.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euo pipefail
           args=("$BUILD" --out "$OUT")
           [ -z "$RELEASE_VERSION" ] || args+=(--version "$RELEASE_VERSION")
-          if [ "$MODE" = device ]; then args+=(--development); elif [ "$MODE" != upload ]; then args+=(--no-upload); fi
+          if [ "$MODE" = device ]; then
+            args+=(--development)
+          elif [ "$MODE" = upload ]; then
+            args+=(--export-ipa)
+          else
+            args+=(--no-upload)
+          fi
           [ "$DEFAULT_BROWSER" = true ] || args+=(--no-default-browser)
           if [ "$LAB" = true ]; then
             [ "$MODE" = device ] || { echo "::error::lab goes only with device mode"; exit 1; }
             args+=(--lab)
           fi
           export RELEASE_COMPILATION_CACHE_CAS_PATH="$GITHUB_WORKSPACE/.ci/cas"
-          script=apps/phone/scripts/release-ios
-          [ "$APP" != native ] || script=apps/iphone/scripts/release-ios
-          "$script" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: ${{ !cancelled() && steps.cas.outputs.cache-hit != 'true' }}
+          export RELEASE_SPM_CACHE_DIR="$GITHUB_WORKSPACE/.ci/spm"
+          apps/iphone/scripts/release-ios "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: ${{ steps.prebuilt.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            packages/mobile-core/ArdiaMobileFFI.xcframework
+            packages/mobile-core/Sources/ArdiaMobile/ArdiaMobile.swift
+            packages/mobile-core/.inputs-hash
+          key: ${{ steps.prebuilt.outputs.cache-primary-key }}
+      - if: ${{ steps.cas.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .ci/cas
-          key: ${{ steps.cas-key.outputs.prefix }}${{ github.sha }}
-      - if: ${{ !cancelled() && inputs.app == 'native' }}
+          key: ${{ steps.cas.outputs.cache-primary-key }}
+      - if: ${{ steps.spm.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: .ci/spm
+          key: ${{ steps.spm.outputs.cache-primary-key }}
+      - if: ${{ inputs.app == 'native' && steps.prebuilt.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/rust-cache-save
         with:
           key_prefix: ${{ steps.rust-env.outputs.key_prefix }}
@@ -519,6 +598,14 @@ jobs:
           if [ -f "$keychain" ]; then security delete-keychain "$keychain" || true; fi
           rm -rf "$(dirname "$ASC_KEY")"
           [ ! -e "$ASC_KEY" ] || { echo "::error::couldn't remove the App Store Connect key"; exit 1; }
+      - if: inputs.mode == 'upload'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-release-ipa
+          path: ${{ github.workspace }}/.ci/ios-release/export/*.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
       - if: inputs.mode == 'device'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -537,9 +624,60 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  wait-upload:
+  upload:
     needs: release
     if: ${{ !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ios-release-ipa
+          path: ${{ runner.temp }}/ios-release-ipa
+      - name: Upload to App Store Connect
+        env:
+          ASC_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          BUILD: ${{ needs.release.outputs.build }}
+          RELEASE_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          [ -n "$ASC_KEY_P8" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER" ] || { echo "::error::upload requires NOTARY_KEY_P8, NOTARY_KEY_ID and NOTARY_ISSUER"; exit 1; }
+          ipas=()
+          while IFS= read -r file; do
+            [ -n "$file" ] && ipas+=("$file")
+          done < <(find "$RUNNER_TEMP/ios-release-ipa" -type f -name '*.ipa' | sort)
+          [ "${#ipas[@]}" -eq 1 ] || { echo "::error::expected 1 .ipa in ios-release-ipa, found ${#ipas[@]}"; exit 1; }
+          ipa="${ipas[0]}"
+          key_dir="$RUNNER_TEMP/asc-keys"
+          mkdir -p "$key_dir" && chmod 700 "$key_dir"
+          key="$key_dir/AuthKey_${ASC_KEY_ID}.p8"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s' "$ASC_KEY_P8" | base64 -d > "$key")
+          grep -q 'BEGIN PRIVATE KEY' "$key" || { echo "::error::NOTARY_KEY_P8 isn't a base64 .p8 key"; exit 1; }
+          log="$RUNNER_TEMP/ios-upload.log"
+          status=0
+          API_PRIVATE_KEYS_DIR="$key_dir" xcrun altool --upload-app \
+            -f "$ipa" -t ios \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER" >"$log" 2>&1 || status=$?
+          perl -pi -e 's/\Q$ENV{ASC_KEY_ID}\E/<key id>/g; s/\Q$ENV{ASC_ISSUER}\E/<issuer>/g' "$log"
+          if [ "$status" != 0 ]; then
+            cat "$log" >&2
+            exit "$status"
+          fi
+          echo "Uploaded Ardia for iPhone (native) $RELEASE_VERSION ($BUILD) to App Store Connect." | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-upload-logs
+          path: ${{ runner.temp }}/ios-upload.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  wait-upload:
+    needs: [release, upload]
+    if: ${{ !cancelled() && inputs.mode == 'upload' && needs.release.result == 'success' && needs.upload.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     steps:

@@ -1,6 +1,9 @@
 import ArdiaDesign
 import Foundation
 import Observation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 @Observable
 public final class PageState {
@@ -22,10 +25,14 @@ public final class PageState {
   public internal(set) var tone: PageTone?
   public internal(set) var themeColor: RGB?
   public internal(set) var backgroundColor: RGB?
+  public var isNightShadeActive = false
   public internal(set) var hasPainted = false
   public internal(set) var isOnScreen = false
   public internal(set) var isFindPresented = false
   public internal(set) var media: MediaReport?
+  var videoDeparture = VideoDeparture.inline
+  public internal(set) var videoCropUnavailable = false
+  public var isFloatingVideo: Bool { videoDeparture.isAway }
   public internal(set) var isMiniPlayerDismissed = false
   public internal(set) var isLive = false
   public internal(set) var isLoaded = false
@@ -36,6 +43,9 @@ public final class PageState {
   public internal(set) var loginOffer: LoginOffer?
   public internal(set) var saveOffer: SaveOffer?
   public internal(set) var summary: SummaryPhase?
+  #if canImport(UIKit)
+  public internal(set) var summarySnapshot: UIImage?
+  #endif
   public internal(set) var app: PageApp?
   public internal(set) var zap: ElementZapSession?
   public internal(set) var hiddenSelectors: [String] = []
@@ -63,6 +73,7 @@ public final class PageState {
 
   public var barTone: PageTone? {
     guard failure == nil else { return nil }
+    if isNightShadeActive { return .dark }
     return tone ?? backgroundColor.map { PageTone.of(red: $0.red, green: $0.green, blue: $0.blue) }
   }
 

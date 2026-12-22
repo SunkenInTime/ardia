@@ -867,6 +867,56 @@ fn suggestions_complete_inline_respect_scopes_and_navigate(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn tab_fills_a_title_match_and_leaves_the_url_editable(cx: &mut TestAppContext) {
+    let url = "https://github.com/example/shadowroom/tree/main?view=full#guide";
+    let b = H::open_gh(cx, &[(url, "Shadowroom guide")], "shadowroom");
+    let before = b.active_tab().url;
+    assert_eq!(b.panel_text(cx), "shadowroom");
+    b.keys(cx, "tab");
+    assert_eq!(b.panel_text(cx), url);
+    assert_eq!(b.active_tab().url, before);
+    b.typed(cx, "-two");
+    assert_eq!(b.panel_text(cx), format!("{url}-two"));
+    b.keys(cx, "enter");
+    assert_eq!(b.active_tab().url, format!("{url}-two"));
+}
+
+#[gpui::test]
+fn tab_fills_the_highlighted_open_tab_without_switching(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    let first = b.active();
+    b.visit(cx, ARDIA_GH, "Ardia on GitHub");
+    b.new_tab(cx, "https://github.com/");
+    let target = b.new_tab(cx, ARDIA_GH);
+    b.activate(cx, &first);
+    b.keys(cx, "cmd-l");
+    b.typed(cx, "github");
+    let index = b.view(cx, |v| {
+        use ardia_state::omnibox::suggest::Suggestion;
+        v.panel()
+            .result
+            .items
+            .iter()
+            .position(
+                |row| matches!(row, Suggestion::Page { tab_id: Some(id), .. } if id == &target),
+            )
+            .expect("the open tab is a suggestion")
+    });
+    assert!(
+        index > 0,
+        "the open page must be below the site search offer"
+    );
+    for _ in 0..index {
+        b.keys(cx, "down");
+    }
+    assert_eq!(b.panel_sel(cx), index);
+    b.keys(cx, "tab");
+    assert_eq!(b.panel_text(cx), ARDIA_GH);
+    assert_eq!(b.view(cx, |v| v.panel().typed().to_owned()), ARDIA_GH);
+    assert_eq!(b.active(), first);
+}
+
+#[gpui::test]
 fn a_typed_path_shows_and_opens_one_segment(cx: &mut TestAppContext) {
     let b = H::open_gh(
         cx,
@@ -895,6 +945,7 @@ fn custom_site_search_tab_to_search_uses_site_url_while_keeping_google_default(
         }]),
     );
     b.typed(cx, "prshv.com");
+    super::omnibox_hooks::let_typing_pause(cx);
     assert!(
         !b.host.take_suggestion_asks().is_empty(),
         "typing outside a scope asks the default engine"
@@ -907,7 +958,7 @@ fn custom_site_search_tab_to_search_uses_site_url_while_keeping_google_default(
     assert_eq!(scope.brand_color.as_deref(), Some("#6366F1"));
     b.host.take_suggestion_asks();
     b.typed(cx, "test xyz");
-    cx.run_until_parked();
+    super::omnibox_hooks::let_typing_pause(cx);
     let leaked: Vec<String> = b
         .host
         .take_suggestion_asks()
@@ -1636,11 +1687,27 @@ fn shifted_shortcuts_follow_active_keyboard_layout_and_exact_symbols(cx: &mut Te
     b.hosts(cx, ["two", "three"]);
     let before = b.active();
     let azerty = ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('-', '_'), ('=', '+')]);
-    set_shift(cx, azerty);
+    set_shift(cx, azerty.clone());
     b.redraw(cx);
     super::capture::capture_calls(&b);
     b.keys(cx, "cmd-2");
-    assert!(b.active() == before && !super::capture::capture_calls(&b).is_empty());
+    let offered = ardia_state::commands::Command::Capture.refusal().is_none();
+    let captured = !super::capture::capture_calls(&b).is_empty();
+    assert_eq!(captured, offered);
+    assert_eq!(
+        b.active() == before,
+        offered,
+        "Select Tab 2 takes the press only where Capture isn't offered"
+    );
+
+    let b = H::open(cx);
+    b.hosts(cx, ["two", "three"]);
+    let tab = b.active();
+    set_shift(cx, azerty);
+    b.rebind(cx, "zoomIn", "⇧⌘2");
+    b.keys(cx, "cmd-2");
+    assert_eq!(b.active(), tab, "Zoom In's own ⇧⌘2 beats Select Tab 2");
+    assert_eq!(b.zoom(&tab), 1.1);
 }
 
 #[gpui::test]

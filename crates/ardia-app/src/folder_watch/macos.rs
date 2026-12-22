@@ -62,6 +62,11 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
+    fn dispatch_queue_attr_make_with_qos_class(
+        attr: *const c_void,
+        qos: libc::qos_class_t,
+        relative_priority: i32,
+    ) -> *const c_void;
     fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> Queue;
     fn dispatch_async_f(queue: *const DispatchQueue, context: *mut c_void, work: Work);
     fn dispatch_sync_f(queue: *const DispatchQueue, context: *mut c_void, work: Work);
@@ -352,7 +357,12 @@ impl FolderWatcher {
         on_change: OnChange,
     ) -> FolderWatcher {
         let queue = unsafe {
-            dispatch_queue_create(c"ardia.shared-folders.watch".as_ptr(), std::ptr::null())
+            let attr = dispatch_queue_attr_make_with_qos_class(
+                std::ptr::null(),
+                libc::qos_class_t::QOS_CLASS_UTILITY,
+                0,
+            );
+            dispatch_queue_create(c"ardia.shared-folders.watch".as_ptr(), attr)
         };
         let inner = Arc::new(Inner {
             queue: queue as usize,
@@ -527,5 +537,9 @@ impl FolderWatcher {
     pub(super) fn live_streams(&self) -> Arc<std::sync::atomic::AtomicUsize> {
         let inner = unsafe { &*self.inner };
         Arc::clone(&inner.state.lock().streams)
+    }
+
+    pub(super) fn detach_stream(&self) {
+        self.post(true, |info| stop_stream(&mut info.inner().state.lock()));
     }
 }

@@ -589,7 +589,7 @@ pub fn description(view: &SettingsWindowView, row: &Row) -> Option<SharedString>
         "general.separateDownloadFolders" if settings.separate_download_folders => Some("Turning this off uses the default profile’s folder for all profiles.".to_owned()),
         "tabs.newTabUrl" if invalid_tab_address(&view.new_tab_typed) => Some("Enter a valid address, such as example.com. Your previous address is still in use.".to_owned()),
         "tabs.buttons" if top_tabs(&view.state) => Some("Hide Tabs in the toolbar.".to_owned()),
-        "tabs.newTabOpens" if settings.minimalism_mode => Some(
+        "tabs.newTabOpens" | "appearance.newTabOpens" if settings.minimalism_mode => Some(
             "Minimalism mode opens the command bar. Your choice here comes back when you turn it off."
                 .to_owned(),
         ),
@@ -1199,7 +1199,11 @@ fn toggle_in(
 }
 
 pub(crate) fn setting_toggle(view: &SettingsWindowView, key: &'static str) -> AnyElement {
-    let on = bool_value(&view.state.settings, key);
+    let settings = &view.state.settings;
+    let on = match key {
+        "commandBarShowPinned" => settings.command_bar_shows_pinned(),
+        _ => bool_value(settings, key),
+    };
     toggle_in(
         view,
         key,
@@ -1353,21 +1357,17 @@ fn card_picture(
             "auto" => div()
                 .size_full()
                 .flex()
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .child(mw::mode(false, (mw::CARD_INNER_RADIUS, 0.))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .child(mw::mode(true, (0., mw::CARD_INNER_RADIUS))),
-                )
+                .child(div().flex_1().h_full().child(mw::mode(
+                    &view.look.theme_in(false),
+                    (mw::CARD_INNER_RADIUS, 0.),
+                )))
+                .child(div().flex_1().h_full().child(mw::mode(
+                    &view.look.theme_in(true),
+                    (0., mw::CARD_INNER_RADIUS),
+                )))
                 .into_any_element(),
             other => mw::mode(
-                other == "dark",
+                &view.look.theme_in(other == "dark"),
                 (mw::CARD_INNER_RADIUS, mw::CARD_INNER_RADIUS),
             ),
         },
@@ -1376,6 +1376,7 @@ fn card_picture(
         "tabs.tabSwitcherView" => mw::switcher_view(p, value),
         "tabs.afterClosingTab" => mw::after_closing(p, value, top, right),
         "appearance.addressBar" => mw::address_bar(p, value),
+        "appearance.newTabCommandBar" => mw::new_tab_command_bar(p, value == "expanded"),
         "appearance.commandBarPlacement" => {
             let address = if top {
                 "toolbar".to_owned()
@@ -1458,39 +1459,17 @@ fn profile_colour(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     else {
         return div().into_any_element();
     };
-    let preset = target.preset;
-    let detail = target.detail();
-    let chosen = Some(preset);
-    let edited = target
-        .stored
-        .as_deref()
-        .map(|theme| crate::primitives::theme_bridge::hsla(theme.accent()));
-    let swatch_row = div()
-        .debug_selector(move || format!("setting:{}", row.id))
-        .child(
-            FormRow::new(SharedString::from(format!("setting:{}", row.id)), &p)
-                .title(rows::shown_keys(row.title))
-                .description(detail)
-                .reveal(view.flash_glow(row.id))
-                .child(te::swatches(&view.emit, &profile_id, chosen, edited)),
-        )
-        .into_any_element();
-    let editor = div()
-        .p(px(space::L))
-        .child(te::editor(
-            &view.emit,
-            &view.host,
-            target,
-            view.theme_stop,
-            &p,
-        ))
-        .into_any_element();
+    let editor = div().child(te::editor(
+        &view.emit,
+        &view.host,
+        target,
+        view.theme_stop,
+        &p,
+        te::arc_button(view, profile_id),
+    ));
     div()
-        .child(
-            crate::primitives::list::group_header(&p, "Theme", None)
-                .child(te::arc_button(view, profile_id)),
-        )
-        .child(group(&p, vec![swatch_row, editor]))
+        .child(crate::primitives::list::group_header(&p, "Theme", None))
+        .child(revealed_block(view, row, editor))
         .into_any_element()
 }
 
@@ -1775,6 +1754,92 @@ fn amount_slider(
                 .text_size(px(crate::primitives::tokens::type_size::small()))
                 .text_color(p.text_secondary)
                 .child(label),
+        )
+        .into_any_element()
+}
+
+fn caption_colors(opacity: u8) -> (gpui::Hsla, gpui::Hsla) {
+    use crate::primitives::theme_bridge::hsla;
+    use ardia_theme::tokens::media;
+
+    (
+        hsla(media::FOREGROUND),
+        hsla(media::BACKDROP.with_alpha(f32::from(opacity) / 100.)),
+    )
+}
+
+fn caption_scene(color: gpui::Hsla) -> gpui::Hsla {
+    use crate::primitives::theme_bridge::{hsla, theme_color};
+    use ardia_theme::tokens::{media, opacity};
+
+    let scene = theme_color(color).opaque();
+    if scene.contrast_ratio(media::FOREGROUND) >= 4.5 {
+        hsla(scene)
+    } else {
+        hsla(scene.mix(media::BACKDROP, opacity::MUTED))
+    }
+}
+
+fn caption_preview(settings: &Settings, p: &Palette) -> AnyElement {
+    use crate::primitives::tokens::spacing;
+    use ardia_state::settings::{CaptionWeight, Placement};
+    use ardia_theme::tokens::opacity;
+    use gpui::FontWeight;
+
+    let (size, line_height, _) = TextRole::Title.metrics();
+    let (text, backdrop) = caption_colors(settings.pip_caption_opacity);
+    let scale = f32::from(settings.pip_caption_size) / 100.;
+    let weight = match settings.pip_caption_weight {
+        CaptionWeight::Regular => FontWeight::NORMAL,
+        CaptionWeight::Medium => FontWeight::MEDIUM,
+        CaptionWeight::Bold => FontWeight::BOLD,
+    };
+    let lines = [
+        "The sun is rising",
+        "over the mountains",
+        "and the lake below.",
+    ];
+    div()
+        .debug_selector(|| "pip-caption-preview".into())
+        .mx(px(ROW_PAD_X))
+        .mb(px(ROW_PAD_Y))
+        .min_h(px(line_height * 6. + spacing(space::L)))
+        .rounded(px(radius::control()))
+        .bg(gpui::linear_gradient(
+            150.,
+            gpui::linear_color_stop(
+                caption_scene(p.accent.blend(p.scrim.alpha(opacity::MUTED))),
+                0.,
+            ),
+            gpui::linear_color_stop(
+                caption_scene(p.accent.blend(p.on_accent.opacity(opacity::DIMMED))),
+                1.,
+            ),
+        ))
+        .flex()
+        .flex_col()
+        .items_center()
+        .py(px(spacing(space::L)))
+        .when(settings.pip_caption_position == Placement::Bottom, |this| {
+            this.justify_end()
+        })
+        .child(
+            div()
+                .rounded(px(radius::badge()))
+                .px(px(spacing(space::M)))
+                .py(px(spacing(space::XS)))
+                .bg(backdrop)
+                .text_color(text)
+                .text_size(px(size * scale))
+                .line_height(px(line_height * scale))
+                .font_weight(weight)
+                .text_center()
+                .children(
+                    lines
+                        .into_iter()
+                        .take(usize::from(settings.pip_caption_lines))
+                        .map(|line| div().child(crate::i18n::text(line))),
+                ),
         )
         .into_any_element()
 }
@@ -2190,7 +2255,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             crate::keybindings::mouse_chord(stored).map(|chord| (id.as_str(), chord))
         })
         .collect();
-    let mut listed: Vec<ListedShortcut> = command_rows()
+    let mut listed: Vec<ListedShortcut> = command_rows(platform)
         .filter(|(_, id, _)| {
             paths.contains_key(menu_anchor(id)) || (paths.is_empty() && !id.starts_with("std:"))
         })
@@ -2929,6 +2994,43 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
                 },
             )
         }
+        Custom::CaptionPreview => {
+            PushButton::new("reset-pip-captions", "Reset to Defaults", &view.look.p)
+                .on_click(view.emit.click(patch(SettingsPatch::reset_pip_captions())))
+                .into_any_element()
+        }
+        Custom::CaptionSize | Custom::CaptionOpacity => {
+            let (key, value, min, range) = if which == Custom::CaptionSize {
+                ("pipCaptionSize", settings.pip_caption_size, 75., 65.)
+            } else {
+                ("pipCaptionOpacity", settings.pip_caption_opacity, 0., 100.)
+            };
+            amount_slider(
+                view,
+                row,
+                key,
+                (f32::from(value) - min) / range,
+                format!("{value}%"),
+                None,
+                move |fraction| set(key, (min + fraction * range).round() as u8),
+            )
+        }
+        Custom::CaptionLines => {
+            let emit = view.emit.clone();
+            Segmented::new(
+                "choice:pipCaptionLines",
+                usize::from(settings.pip_caption_lines - 1),
+                &view.look.p,
+            )
+            .label(row.title)
+            .option("1", None)
+            .option("2", None)
+            .option("3", None)
+            .on_select(move |index, window, cx| {
+                emit.send(set("pipCaptionLines", index + 1), window, cx);
+            })
+            .into_any_element()
+        }
         Custom::GlassTint => glass_tint(view, row),
         Custom::HighContrast => {
             let on = settings.high_contrast_text(crate::look::system_increase_contrast());
@@ -3315,6 +3417,16 @@ fn inline_row(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         Control::Custom(Custom::Buttons) => {
             row_shell(view, row, Some(buttons_checklist(view)), None, None)
         }
+        Control::Custom(Custom::CaptionPreview) => div()
+            .child(row_shell(
+                view,
+                row,
+                Some(custom_control(view, row, Custom::CaptionPreview)),
+                None,
+                None,
+            ))
+            .child(caption_preview(settings, &view.look.p))
+            .into_any_element(),
         Control::Custom(which) => row_shell(
             view,
             row,
@@ -3337,7 +3449,13 @@ fn standalone(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             };
             let is_bool = matches!(settings.get(key), Some(Value::Bool(_)));
             cards(view, row, true, &current, options, move |value| {
-                if is_bool {
+                if key == "newTabCommandBar" && value == "expanded" {
+                    patch(
+                        SettingsPatch::new()
+                            .set(key, value.to_owned())
+                            .set("commandBarShowPinned", Value::Null),
+                    )
+                } else if is_bool {
                     set(key, value == "true")
                 } else {
                     set(key, value.to_owned())
@@ -3767,7 +3885,7 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     );
     let keys = combo.format(platform);
     let paths = menu_paths();
-    command_rows()
+    command_rows(platform)
         .chain(expanded_rows(&view.state))
         .map(|(_, id, title)| (id, title))
         .filter(|(id, _)| {
@@ -4081,6 +4199,22 @@ pub fn sync_section(view: &SettingsWindowView) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn caption_preview_matches_native_video_colors_at_every_opacity() {
+        use crate::primitives::theme_bridge::theme_color;
+
+        for opacity in 0..=100 {
+            let (text, backdrop) = super::caption_colors(opacity);
+            assert_eq!(text, gpui::white());
+            assert_eq!(backdrop, gpui::black().opacity(f32::from(opacity) / 100.));
+            for color in [gpui::white(), gpui::black(), gpui::transparent_black()] {
+                let scene = theme_color(super::caption_scene(color));
+                let visible = theme_color(backdrop).over(scene);
+                assert!(theme_color(text).contrast_ratio(visible) >= 4.5);
+            }
+        }
+    }
+
     #[test]
     fn shortcut_dividers_keep_their_full_alpha_in_high_contrast() {
         let divider = gpui::black().opacity(ardia_theme::tokens::opacity::HALF);

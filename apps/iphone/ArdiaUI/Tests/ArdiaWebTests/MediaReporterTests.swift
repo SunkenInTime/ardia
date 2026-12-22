@@ -11,7 +11,9 @@ import Testing
     var window = { webkit: { messageHandlers: { ardiaMedia: { postMessage: function (body) { posted.push(body.state); bodies.push(body); } } } } };
     var navigator = {};
     var elements = [];
-    var document = { title: 'Page', pictureInPictureElement: null, addEventListener: function (type, handler) { listeners[type] = handler; }, querySelectorAll: function () { return elements; } };
+    var scans = 0;
+    var document = { title: 'Page', pictureInPictureElement: null, addEventListener: function (type, handler) { listeners[type] = handler; }, querySelectorAll: function () { scans++; return elements; },
+      getElementsByTagName: function () { scans++; return elements; } };
     function HTMLMediaElement() { this.muted = false; this.volume = 1; this.paused = false; this.duration = 10; this.currentTime = 0; this.playbackRate = 1; }
     function HTMLVideoElement() { HTMLMediaElement.call(this); }
     HTMLVideoElement.prototype = Object.create(HTMLMediaElement.prototype);
@@ -25,10 +27,80 @@ import Testing
     return context
   }
 
+  private func backgroundPlays(before: String = "", during: String) throws -> Int32 {
+    let context = try context()
+    context.evaluateScript("""
+      var now = 1000, plays = 0, events = {};
+      Date.now = () => now;
+      function AbortController() { this.signal = {}; this.abort = () => { this.signal.aborted = true; }; }
+      var clip = new HTMLVideoElement();
+      clip.isConnected = true;
+      clip.play = () => { plays++; return Promise.reject('declined'); };
+      clip.pause = () => { clip.paused = true; events.pause?.(); };
+      elements = [clip];
+      document.visibilityState = 'visible';
+      document.addEventListener = clip.addEventListener = (type, handle, options) => {
+        events[type] = () => { if (!options.signal.aborted) { handle({ isTrusted: true }); } };
+      };
+      function hide() { document.visibilityState = 'hidden'; events.visibilitychange?.(); }
+      fire('playing', clip);
+      \(before)
+      (function (deadline) { \(PageScripts.prepareVideoDeparture) })(2500);
+      \(during)
+      """)
+    #expect(context.exception == nil)
+    return context.evaluateScript("plays").toInt32()
+  }
+
+  @Test func `only a playing inline video paused immediately before hiding gets one play request`() throws {
+    #expect(try backgroundPlays(during: "clip.pause(); hide(); clip.pause(); hide();") == 1)
+    #expect(try backgroundPlays(before: "clip.paused = true;", during: "clip.pause(); hide();") == 0)
+    #expect(try backgroundPlays(before: "clip.webkitPresentationMode = 'fullscreen';", during: "clip.pause(); hide();") == 0)
+    #expect(try backgroundPlays(during: "hide(); clip.pause();") == 0)
+    #expect(try backgroundPlays(during: "clip.pause(); now += 251; hide();") == 0)
+    #expect(try backgroundPlays(during: "now += 1501; clip.pause(); hide();") == 0)
+  }
+
+  @Test func `user pauses and interruptions cancel background playback recovery`() throws {
+    let pause = PageScripts.mediaCommand(.pause, skipSeconds: 15)
+    #expect(try backgroundPlays(during: "(function () { \(pause) })(); hide();") == 0)
+    #expect(try backgroundPlays(during: "events.pointerdown(); clip.pause(); hide();") == 0)
+    #expect(try backgroundPlays(during: "clip.pause(); window.__ardiaCancelDeparture(); hide();") == 0)
+    #expect(try backgroundPlays(during: "navigator.mediaSession = { playbackState: 'paused' }; clip.pause(); hide();") == 0)
+    #expect(try backgroundPlays(during: "navigator.audioSession = { state: 'interrupted' }; clip.pause(); hide();") == 0)
+  }
+
   @Test func `a muted autoplaying video never shows the mini player`() throws {
     let context = try context()
     context.evaluateScript("var video = new HTMLVideoElement(); video.muted = true; fire('play', video); fire('playing', video);")
     #expect(context.evaluateScript("posted.length").toInt32() == 0)
+  }
+
+  @Test func mutedAndThrottledUpdatesSkipVideoLookups() throws {
+    let context = try context()
+    context.evaluateScript("""
+      Date.now = () => 10000;
+      var clip = new HTMLVideoElement();
+      elements = [clip];
+      clip.muted = true;
+      fire('playing', clip);
+      for (let i = 0; i < 400; i++) fire('timeupdate', clip);
+      """)
+    #expect(context.evaluateScript("scans").toInt32() == 0)
+    context.evaluateScript("clip.muted = false; fire('volumechange', clip); scans = 0; fire('timeupdate', clip);")
+    #expect(context.evaluateScript("scans").toInt32() == 0)
+    #expect(context.evaluateScript("posted.length").toInt32() == 1)
+  }
+
+  @Test func emptyHiddenRulesOnlyClearAnExistingPage() throws {
+    let context = try context()
+    let clear = ElementZapScript.source(for: .apply, selectors: [])
+    context.evaluateScript("function clearPage() { \(clear) } clearPage();")
+    #expect(context.evaluateScript("!window.__ardiaZap && scans === 0").toBool())
+    context.evaluateScript("window.__ardiaZap = { apply: selectors => posted.push(selectors.length) }; clearPage();")
+    #expect(context.evaluateScript("posted[0] === 0").toBool())
+    #expect(ElementZapScript.source(for: .apply, selectors: ["aside"]) == ElementZapScript.source)
+    #expect(ElementZapScript.source(for: .start, selectors: []) == ElementZapScript.source)
   }
 
   @Test func `media with sound is reported, and a muted video reports once it is unmuted`() throws {
@@ -80,6 +152,52 @@ import Testing
     let context = try run(.pictureInPicture, on: Self.page)
     #expect(context.evaluateScript("playing.modes.join(',')").toString() == "picture-in-picture")
     #expect(context.evaluateScript("idle.modes.length").toInt32() == 0)
+  }
+
+  @Test func `manual pop out only enters Picture in Picture`() throws {
+    let setup = Self.page + "fire('playing', playing);"
+    let entering = try run(.enterPictureInPicture, on: setup)
+    #expect(entering.evaluateScript("playing.modes.join(',')").toString() == "picture-in-picture")
+    let floating = try run(.enterPictureInPicture, on: setup + "playing.webkitPresentationMode = 'picture-in-picture';")
+    #expect(floating.evaluateScript("playing.modes.length").toInt32() == 0)
+  }
+
+  @Test func `return only cancels the automatic request that owns this video`() throws {
+    let context = try context()
+    context.evaluateScript(Self.page + """
+      playing.isConnected = true;
+      fire('playing', playing);
+      async function request(id) { \(PageScripts.requestAutomaticPiP) }
+      async function cancel(id) { \(PageScripts.cancelAutomaticPiP) }
+      var exits = 0, finish;
+      document.pictureInPictureEnabled = true;
+      playing.requestPictureInPicture = () => new Promise(resolve => {
+        finish = () => {
+          document.pictureInPictureElement = playing;
+          fire('enterpictureinpicture', playing);
+          resolve();
+        };
+      });
+      document.exitPictureInPicture = () => {
+        exits++;
+        document.pictureInPictureElement = null;
+        fire('leavepictureinpicture', playing);
+      };
+      request('first');
+      cancel('first');
+      finish();
+      """)
+    #expect(context.exception == nil)
+    #expect(context.evaluateScript("exits").toInt32() == 1)
+    context.evaluateScript("""
+      request('second');
+      cancel('second');
+      (function () { \(PageScripts.mediaCommand(.enterPictureInPicture, skipSeconds: 15)) })();
+      finish();
+      """)
+    #expect(context.exception == nil)
+    #expect(context.evaluateScript("exits").toInt32() == 1)
+    #expect(context.evaluateScript("bodies.map(body => body.autoPip).join(',')").toString() == ",first,,")
   }
 
   @Test func `pause stops what is playing even while another video floats`() throws {

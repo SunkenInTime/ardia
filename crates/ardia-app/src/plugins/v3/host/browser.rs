@@ -1,3 +1,5 @@
+mod documents;
+
 use crate::plugins::v3::host::state::window_visible;
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -51,6 +53,11 @@ pub const PAGE_METHODS: &[&str] = &[
 ];
 
 pub fn call_refusal(method: &str) -> Option<String> {
+    if crate::control_ops::debug::socket_only(method) {
+        return Some(format!(
+            "{method} answers only the control socket, never a plugin"
+        ));
+    }
     if !CONTROL_METHODS.contains(&method) && crate::control_ops::table::find(method).is_none() {
         return Some(format!("{method} isn't a known control method"));
     }
@@ -595,6 +602,8 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
     if watch {
         watch_tabs(ctx);
     }
+    let save_ctx = Arc::clone(ctx);
+    let type_ctx = Arc::clone(ctx);
     let active_ctx = Arc::clone(ctx);
     let list_ctx = Arc::clone(ctx);
     let open_ctx = Arc::clone(ctx);
@@ -632,6 +641,17 @@ pub fn tabs_module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
                 });
                 Ok(Value::Array(tabs.iter().map(TabInfo::to_json).collect()))
             },
+        )
+        .async_fn(
+            "saveDocument",
+            Signature::new().param("tabId", "string").param("destPath", "string")
+                .returns("{ path: string; source: \"file\" | \"network\" | \"cdp\"; mimeType: string | null; bytes: number }"),
+            move |args, reply| save_ctx.document_io("plugin_v3_save_document", reply, move |ctx| documents::save_document(ctx, &args)),
+        )
+        .async_fn(
+            "contentType",
+            Signature::new().param("tabId", "string").returns("{ mimeType: string | null; url: string }"),
+            move |args, reply| type_ctx.document_io("plugin_v3_content_type", reply, move |ctx| documents::content_type(ctx, &args)),
         )
         .async_fn(
             "open",
@@ -1002,6 +1022,17 @@ mod tests {
         assert!(
             call_refusal("eval_command").is_some_and(|why| why.contains("known control method"))
         );
+        let private_rows = call_refusal("debug.windows");
+        assert!(private_rows.is_some_and(|why| why.contains("only the control socket")));
+        for granted in [false, true] {
+            let effective = crate::plugins::v3::grants::Effective {
+                private_windows: granted,
+                ..Default::default()
+            };
+            assert!(
+                prepare_browser_call_for("debug.windows", json!({}), None, &effective).is_err()
+            );
+        }
     }
 
     #[test]

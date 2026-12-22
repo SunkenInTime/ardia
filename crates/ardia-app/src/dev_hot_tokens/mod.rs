@@ -9,11 +9,7 @@ use gpui::App;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-mod platform;
-
-#[cfg(target_os = "macos")]
-pub use platform::Watcher;
+use crate::platform::token_watcher::watch_file;
 
 pub const SWITCH: &str = "ARDIA_HOT_RELOAD";
 pub const FILE_SWITCH: &str = "ARDIA_HOT_TOKENS_FILE";
@@ -51,7 +47,7 @@ pub fn install(cx: &mut App, data_dir: Option<&Path>) {
         log::warn!("hot tokens: no data folder and no {FILE_SWITCH}, so no file is watched");
         return;
     };
-    platform::watch_file(&path);
+    watch_file(&path);
 }
 
 pub fn start_relay(cx: &mut App) {

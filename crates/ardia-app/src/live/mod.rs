@@ -1,6 +1,9 @@
+mod accounts;
 pub mod oauth;
+mod refilter;
 pub mod session;
 pub mod sources;
+mod waiting;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -20,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::net::Transport;
 use crate::secrets::SecretStore;
+use refilter::Unfiltered;
 use session::{CoordinatorSessionRunner, SessionPageRunner};
 use sources::{Endpoints, GithubAuth, GithubClient, Net};
 
@@ -90,6 +94,8 @@ pub struct LiveHub {
     github_generation: AtomicU64,
     source_generations: [AtomicU64; 5],
     github_connect_seq: AtomicU64,
+    account_seqs: [AtomicU64; 5],
+    account_writes: Mutex<()>,
     github_paused_until: AtomicI64,
     jobs: Mutex<Option<Sender<crate::counted::Counted<Job>>>>,
     timers: Mutex<Vec<(i64, crate::counted::Counted<Timer>)>>,
@@ -99,11 +105,13 @@ pub struct LiveHub {
     inflight: Mutex<HashSet<String>>,
     next_auto_at: Mutex<HashMap<String, i64>>,
     fetch_clock: AtomicU64,
+    unfiltered: Mutex<HashMap<String, Unfiltered>>,
     shared_fetches: Mutex<HashMap<FetchKey, (u64, bool, bool, Fetched)>>,
     shared_resolves: Mutex<HashMap<ResolveKey, (u64, bool, bool, Resolved)>>,
     main: Mutex<Option<MainRunner>>,
     last_saved: Mutex<Option<Value>>,
     revision: AtomicU64,
+    waiting: waiting::WaitingTabs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +164,8 @@ impl LiveHub {
             github_generation: AtomicU64::new(0),
             source_generations: std::array::from_fn(|_| AtomicU64::new(0)),
             github_connect_seq: AtomicU64::new(0),
+            account_seqs: std::array::from_fn(|_| AtomicU64::new(0)),
+            account_writes: Mutex::new(()),
             github_paused_until: AtomicI64::new(0),
             jobs: Mutex::new(None),
             timers: Mutex::new(Vec::new()),
@@ -165,11 +175,13 @@ impl LiveHub {
             inflight: Mutex::new(HashSet::new()),
             next_auto_at: Mutex::new(HashMap::new()),
             fetch_clock: AtomicU64::new(0),
+            unfiltered: Mutex::new(HashMap::new()),
             shared_fetches: Mutex::new(HashMap::new()),
             shared_resolves: Mutex::new(HashMap::new()),
             main: Mutex::new(None),
             last_saved: Mutex::new(None),
             revision: AtomicU64::new(1),
+            waiting: waiting::WaitingTabs::default(),
         })
     }
 
@@ -370,9 +382,12 @@ impl LiveHub {
         let Ok(bytes) = serde_json::to_vec(&Value::Object(envelope.clone())) else {
             return false;
         };
-        let temp = dir.join(format!("{CANONICAL_DOC}.tmp"));
-        let written = std::fs::write(&temp, bytes).is_ok()
-            && std::fs::rename(&temp, dir.join(CANONICAL_DOC)).is_ok();
+        let written = ardia_fs::durable::replace(
+            &dir.join(CANONICAL_DOC),
+            &bytes,
+            ardia_fs::durable::Options::PLAIN,
+        )
+        .is_ok();
         if written {
             ardia_telemetry::counts::count("live_saves_written");
             *self.last_saved.lock() = Some(payload);
@@ -392,6 +407,8 @@ impl LiveHub {
             log::warn!("live folders couldn't start: {problem}");
         }
         self.sync_tabs();
+        self.watch_waiting_tabs();
+        self.on_main(Box::new(LiveHub::close_all_completed_tabs));
     }
 
     pub fn note_focus(&self) {
@@ -472,26 +489,7 @@ impl LiveHub {
                     log::debug!("couldn't connect {}: {}", source.key(), error.message);
                 }
             }
-            LiveCommand::Disconnect { source } => {
-                if source == LiveSourceId::Github {
-                    let disconnect_seq = self.begin_github_connect();
-                    let async_disconnect = self.main.lock().is_some();
-                    if async_disconnect && let Some(live) = self.me.upgrade() {
-                        let token = crate::counted::token();
-                        if let Err(problem) =
-                            crate::counted::thread_under("live-disconnect", token, move || {
-                                live.disconnect_github_at(disconnect_seq);
-                            })
-                        {
-                            log::warn!("couldn't disconnect GitHub in the background: {problem}");
-                        }
-                    } else {
-                        self.disconnect_github_at(disconnect_seq);
-                    }
-                } else if self.secrets.delete(&self.endpoints.account(source)) {
-                    self.update(true, |s| s.set_account(source, None));
-                }
-            }
+            LiveCommand::Disconnect { source } => self.disconnect(source),
             LiveCommand::SetGithubSession { on } => {
                 self.update(true, |s| {
                     s.apply_local(&LiveCommand::SetGithubSession { on }, now);
@@ -511,14 +509,10 @@ impl LiveHub {
                 });
                 self.send(Job::CheckSession { profile });
             }
+            LiveCommand::SetQuery { folder, query } => self.set_query(folder, &query),
             other => {
-                let changed = match &other {
-                    LiveCommand::SetOptions { folder, .. }
-                    | LiveCommand::SetQuery { folder, .. } => Some(folder.clone()),
-                    _ => None,
-                };
                 self.update(true, |s| s.apply_local(&other, now));
-                if let Some(folder) = changed {
+                if let LiveCommand::SetOptions { folder, .. } = other {
                     self.ask_refresh(folder, false);
                 }
                 self.sync_tabs();
@@ -581,30 +575,6 @@ impl LiveHub {
 
     pub(crate) fn is_current_github_connect(&self, seq: Option<u64>) -> bool {
         seq.is_none_or(|s| self.github_connect_seq.load(Ordering::Acquire) == s)
-    }
-
-    fn disconnect_github_at(&self, disconnect_seq: u64) -> bool {
-        let disconnected = {
-            let mut auth = self.github_auth.lock();
-            if auth.last_connect_seq() > disconnect_seq {
-                return false;
-            }
-            if self
-                .secrets
-                .delete(&self.endpoints.account(LiveSourceId::Github))
-            {
-                let next_gen = auth.bump_generation();
-                self.github_paused_until.store(0, Ordering::Release);
-                self.set_account_state(LiveSourceId::Github, None, Some(next_gen));
-                true
-            } else {
-                false
-            }
-        };
-        if disconnected {
-            self.changed(true);
-        }
-        disconnected
     }
 
     pub fn connect_github_tokens(&self, tokens: sources::GithubTokens) -> Result<(), LiveError> {
@@ -758,16 +728,7 @@ impl LiveHub {
             }
             LiveSourceId::Confluence => {
                 let email = user.unwrap_or_default().trim().to_owned();
-                let base = site
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_end_matches('/')
-                    .to_owned();
-                let base = if base.starts_with("http://") || base.starts_with("https://") {
-                    base
-                } else {
-                    format!("https://{base}")
-                };
+                let base = sources::confluence_site(site.unwrap_or_default())?;
                 let (me, _) = net.request(
                     "GET",
                     &format!(
@@ -799,7 +760,7 @@ impl LiveHub {
                 ));
             }
         };
-        if !self.secrets.set(&self.endpoints.account(source), token) {
+        if !self.store_account_secret(source, token) {
             return Err(LiveError::new(
                 LiveErrorKind::Other,
                 "The Keychain didn't save the sign-in",
@@ -1015,19 +976,14 @@ impl LiveHub {
     }
 
     fn run(&self, folder_id: &str, interactive: bool, asked: u64) {
-        let (before, folder, source_gens, github_gen) = {
+        let (before, folder, stamp) = {
             let guard = self.state.lock();
-            let Some(folder) = guard.folders.get(folder_id).cloned() else {
+            let Some(folder) = guard.folders.get(folder_id) else {
                 return;
             };
-            let source_gens: Vec<(LiveSourceId, u64)> = folder
-                .sources
-                .iter()
-                .map(|src| (*src, self.source_gen(*src)))
-                .collect();
-            let github_gen = self.github_generation.load(Ordering::Acquire);
-            (Arc::clone(&guard), folder, source_gens, github_gen)
+            (Arc::clone(&guard), folder.clone(), self.fetch_stamp(folder))
         };
+        let (ref source_gens, github_gen, _) = stamp;
         let Some(transport) = self.transport.as_deref() else {
             return;
         };
@@ -1057,7 +1013,7 @@ impl LiveHub {
             && self.has_session_runner();
         let mut fetched: Vec<LiveItem> = Vec::new();
         let mut failed: Vec<(LiveSourceId, LiveError)> = Vec::new();
-        for (source, source_gen) in &source_gens {
+        for (source, source_gen) in source_gens {
             let fetch_run = FetchRun {
                 interactive,
                 asked,
@@ -1250,6 +1206,11 @@ impl LiveHub {
                     .cloned(),
             );
             let had_failure = !failed.is_empty() || !resolve_failed.is_empty();
+            self.keep_unfiltered(
+                &s.folders,
+                folder_id,
+                (!had_failure).then_some((stamp, fetched)),
+            );
             let leaving = if let Some((source, error)) = failed.first()
                 && failed.len() == folder.sources.len()
                 && prev.is_empty()
@@ -1505,12 +1466,7 @@ impl LiveHub {
             return;
         };
         let state = store.snapshot();
-        let shown: HashSet<TabId> = state
-            .windows
-            .values()
-            .filter_map(|w| state.active_tab(w.id.as_str()).map(|t| t.id.clone()))
-            .collect();
-        let tabs: Vec<TabId> = state
+        let finished: Vec<TabId> = state
             .tabs
             .values()
             .filter(|t| {
@@ -1526,9 +1482,7 @@ impl LiveHub {
                         .folders
                         .get(&r.folder_id)
                         .is_some_and(|f| !f.show_completed)
-                    && !shown.contains(&t.id)
-                    && t.pin.is_none()
-                    && !t.live.audible
+                    && !state.in_pinned_container(t.id.as_str())
                     && !live
                         .items
                         .get(&r.folder_id)
@@ -1536,13 +1490,7 @@ impl LiveHub {
             })
             .map(|t| t.id.clone())
             .collect();
-        if !tabs.is_empty() {
-            ardia_telemetry::counts::add("live_completed_tabs_closed", tabs.len() as u64);
-            let _ = store.dispatch(Action::CloseTabs {
-                tabs,
-                last_closes_window: false,
-            });
-        }
+        self.close_finished_tabs(store, &finished, only_folder.is_none());
     }
 
     pub fn sync_tabs(&self) {

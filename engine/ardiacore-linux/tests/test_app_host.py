@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from support import ROOT, REPO, SOURCE, LINUX, DESKTOP_SOURCE
+from support import ROOT, REPO, SOURCE, LINUX, DESKTOP_SOURCE, method
 
 
 PLUGIN_SOURCE = r'''
@@ -139,6 +139,15 @@ def direct_app_calls(source):
 
 
 class LinuxAppHostTests(unittest.TestCase):
+    def test_devtools_uses_shared_tab_observation_and_close(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('using AppTabObserver = ardia::desktop::DesktopTabObserver;', host)
+        self.assertIn('AppTabObserver::Attach(tab,', host)
+        self.assertIn('delegate.send = base::BindRepeating(&LinuxAppHost::Emit,', host)
+        self.assertIn('ardia::desktop::DispatchDesktopTabOp(', host)
+        self.assertNotIn('"closeDevTools"', host)
+
+
     def test_copied_engine_api_header_matches_canonical_crate_header(self):
         canonical = (REPO / 'crates/ardia-engine/include/ardia_engine_api.h').read_bytes()
         copied = (LINUX / 'public/ardia_engine_api.h').read_bytes()
@@ -416,30 +425,73 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertLess(show.index('ShowInactive()'), show.index('NoteTabShownByHost(contents, true);'))
         self.assertLess(show.index('NoteTabShownByHost(contents, true);'), show.index('contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);'))
 
+    def test_a_hosted_page_chromium_shows_or_activates_asks_the_app_instead_of_mapping_itself(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('extern bool (*g_ardia_linux_present_companion)(BrowserWindowInterface*,', host)
+        start = method(host, '  bool StartLibrary(')
+        self.assertIn('return TheHost().PresentsHostedPage(browser, activate);', start)
+        self.assertLess(start.index('g_ardia_linux_present_companion ='), start.index('dlopen('))
+        for stop in ('  void StopLibrary() {', '  void FailStart('):
+            self.assertIn('g_ardia_linux_present_companion = nullptr;', method(host, stop), stop)
+
+        present = method(host, '  bool PresentsHostedPage(')
+        self.assertIn('if (!activate || !window) {\n      return false;\n    }', present)
+        loop = present.index('for (const auto& [browser, hosted] : hosted_) {')
+        self.assertIn('if (browser != window) {\n        continue;\n      }', present[loop:])
+        emit = present[present.index('Emit("bridge"', loop):]
+        flat = re.sub(r'\s+', ' ', emit[:emit.index(';')])
+        self.assertIn('.Set("event", "activation")', flat)
+        self.assertIn('.Set("key", observer->key())', flat)
+        self.assertIn('.Set("reason", pip ? "pictureInPicture" : "page")', flat)
+        self.assertNotIn('->Show(', present)
+        self.assertNotIn('->Activate(', present)
+        self.assertNotIn('hosted.shown', present)
+        self.assertTrue(present.rstrip().endswith('return true;\n    }\n    return false;\n  }'))
+
+        patch = (REPO / 'engine/patches/chromium-linux-companion-browsers.patch').read_text()
+        asks = []
+        function = None
+        for line in patch.splitlines():
+            named = re.search(r'(?:^@@ .* @@ |^[ +])[\w:<>* ]*\bBrowserView::(\w+)\(', line)
+            if named:
+                function = named.group(1)
+            if line.startswith('--- '):
+                function = None
+            asked = re.search(r'g_ardia_linux_present_companion\(browser_\.get\(\), (true|false)\)', line)
+            if asked and function:
+                asks.append((function, asked.group(1)))
+        activating = {name for name, activate in asks if activate == 'true'}
+        self.assertEqual(activating, {'Show', 'Activate'})
+        self.assertIn('ShowInactive', {name for name, activate in asks if activate == 'false'})
+
+
     def test_the_shell_reads_paste_text_from_chromiums_copy_paste_clipboard(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         ops = host[host.index('void DispatchEngineOp('):host.index('void CloseBrowsersOfProfile(')]
-        self.assertIn('if (op == "readClipboardText") {\n      ReadClipboardText(std::move(reply));', ops)
-        read = host[host.index('static void ReadClipboardText('):host.index('void DispatchEngineOp(')]
-        posted = read[:read.index('static void ReadClipboardTextOutsideTheCaller(')]
+        self.assertIn('if (op == "readClipboardText") {\n      ardia::desktop::ReadDesktopClipboardText(', ops)
+        self.assertNotIn('ui::Clipboard', host)
+        shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_clipboard.cc').read_text()
+        read = shared[shared.index('void ReadOutsideTheCaller('):shared.index('void WriteOutsideTheCaller(')]
+        posted = shared[shared.index('void ReadDesktopClipboardText('):shared.index('void WriteDesktopClipboardText(')]
         self.assertIn('GetCurrentDefault()->PostTask(', posted)
-        self.assertIn('base::BindOnce(&LinuxAppHost::ReadClipboardTextOutsideTheCaller,', posted)
+        self.assertIn('base::BindOnce(&ReadOutsideTheCaller, std::move(reply))', posted)
         self.assertNotIn('ReadText(', posted)
-        self.assertIn('clipboard->ReadText(\n        ui::ClipboardBuffer::kCopyPaste,', read)
+        self.assertIn('clipboard->ReadText(\n      ui::ClipboardBuffer::kCopyPaste,', read)
         self.assertIn('result.Set("text", base::UTF16ToUTF8(text));', read)
-        self.assertIn('std::move(reply)));', read)
 
     def test_the_shell_writes_the_apps_copies_to_chromiums_copy_paste_clipboard(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         ops = host[host.index('void DispatchEngineOp('):host.index('void CloseBrowsersOfProfile(')]
-        self.assertIn('if (op == "writeClipboardText") {\n      WriteClipboardText(args, std::move(reply));', ops)
-        write = host[host.index('static void WriteClipboardText('):host.index('void DispatchEngineOp(')]
-        posted = write[:write.index('static void WriteClipboardTextOutsideTheCaller(')]
+        self.assertIn('if (op == "writeClipboardText") {\n      ardia::desktop::WriteDesktopClipboardText(', ops)
+        self.assertNotIn('ScopedClipboardWriter', host)
+        shared = (DESKTOP_SOURCE / 'ardia/desktop/ac_desktop_clipboard.cc').read_text()
+        posted = shared[shared.index('void WriteDesktopClipboardText('):]
+        write = shared[shared.index('void WriteOutsideTheCaller('):shared.index('void ReadDesktopClipboardText(')]
         self.assertIn('args.FindString("text")', posted)
         self.assertIn('GetCurrentDefault()->PostTask(', posted)
         self.assertNotIn('ScopedClipboardWriter', posted)
-        self.assertIn('ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);\n      writer.WriteText(std::move(text));', write)
-        self.assertLess(write.index('writer.WriteText('), write.index('reply.SendDict(OkDict());'))
+        self.assertIn('ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);\n    writer.WriteText(std::move(text));', write)
+        self.assertLess(write.index('writer.WriteText('), write.index('std::move(reply).Run(base::Value(OkDict()));'))
 
     def test_a_hidden_page_stops_rendering_but_its_window_stays_mapped_for_gpui(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
@@ -450,6 +502,11 @@ Log("stop_fn_(now)", 'x', 1'000);
                         hide.index('NoteShownTabLeft(browser, shown);'))
         self.assertNotIn('->Hide()', hide)
         self.assertNotIn('->Hide()', left)
+        self.assertIn('ReleaseBrowserCapture(browser);', hide)
+        release = host[host.index('static void ReleaseBrowserCapture('):host.index('void HidePage(')]
+        self.assertIn('aura::client::GetCaptureClient(root)', release)
+        self.assertIn('capture && root->Contains(capture)', release)
+        self.assertIn('capture_client->ReleaseCapture(capture);', release)
         observer_src = (REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_observer.cc').read_text()
         rehide = observer_src[observer_src.index('void DesktopTabObserver::OnVisibilityChanged('):observer_src.index('void DesktopTabObserver::OnRecentlyAudibleChanged(')]
         self.assertIn('ShownByHost(web_contents()) != false) {\n    return;', rehide)
@@ -684,6 +741,7 @@ int main() {
         )
 
         patch = (REPO / 'engine/patches/chromium-ardia-linux-layer.patch').read_text()
+        self.assertIn('ardia::AddLinuxParts(this);', patch)
         self.assertIn('ardia::PrepareLinuxHost();', patch)
         self.assertIn('ardia::StartLinuxHost();', patch)
         self.assertIn('ardia::StopLinuxHost();', patch)
@@ -711,6 +769,25 @@ int main() {
             '"//build/config/linux:glib"',
         ):
             self.assertIn(entry, build)
+
+    def test_closing_a_tab_runs_unload_handlers_without_prompt_and_wires_deadline_delete(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+
+        def body(signature):
+            start = host.index(signature)
+            return host[start:host.index('\n  }\n', start)]
+
+        close = re.sub(r'\s+', ' ', body('  base::DictValue CloseTab(const base::DictValue& args) {'))
+        self.assertIn('return core_.CloseTab( key, true,', close)
+        delegate = re.sub(r'\s+', ' ', body('  DesktopTabObserverDelegate ObserverDelegate() {'))
+        self.assertIn('delegate.delete_closed_tab = base::BindRepeating( &LinuxAppHost::DeleteClosedTab, base::Unretained(this))', delegate)
+        delete = body('  void DeleteClosedTab(content::WebContents* contents) {')
+        self.assertIn('core_.DeleteClosedTab(contents);', delete)
+        host_core = (REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_host_core.cc').read_text()
+        shared_close = host_core[host_core.index('base::DictValue DesktopHostCore::CloseTab('):host_core.index('void DesktopHostCore::DeleteClosedTab(')]
+        self.assertIn('if (allow_before_unload) {', shared_close)
+        self.assertIn('contents->NeedToFireBeforeUnloadOrUnloadEvents()', shared_close)
+        self.assertIn('observer->CloseAfterUnloadHandlers(', shared_close)
 
 
 if __name__ == '__main__':

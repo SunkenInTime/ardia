@@ -7,14 +7,18 @@ import Observation
 
 @Observable
 public final class LiveDeckSource: DeckSource {
+  private typealias Cache = (key: SnapshotKey, order: [MobileTab], snapshot: DeckSnapshot)
+
   @ObservationIgnored private let runtime: CoreRuntime
   @ObservationIgnored private weak var model: AppModel?
   @ObservationIgnored private let wallClockMs: () -> Int64
-  @ObservationIgnored private var cached: (key: SnapshotKey, snapshot: DeckSnapshot)?
+  @ObservationIgnored private var cached: Cache?
   @ObservationIgnored private var hosts: [String: String] = [:]
+  @ObservationIgnored private(set) var fullReads = 0
   public private(set) var currentSpaceId: String?
   public var syncOn = false
   public var devices: [String] = []
+  public var spaceLooks: [String: SpaceLook] = [:]
 
   public init(runtime: CoreRuntime, model: AppModel, wallClockMs: @escaping () -> Int64 = { Date().unixMilliseconds }) {
     self.runtime = runtime
@@ -29,10 +33,23 @@ public final class LiveDeckSource: DeckSource {
     return .defaultLook
   }
 
-  nonisolated static func space(_ space: MobileSpace) -> DeckSpace {
-    let icon = space.icon.flatMap { $0.isEmpty ? nil : String($0.prefix(64)) }
-    let isSymbol = icon?.unicodeScalars.allSatisfy { $0.isASCII } ?? false
-    return DeckSpace(id: space.id, name: space.name, symbol: isSymbol ? icon : nil, emoji: isSymbol ? nil : icon, look: look(for: space.color))
+  nonisolated static func parsedIcon(_ raw: String?) -> (symbol: String?, emoji: String?) {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return (nil, nil) }
+    if trimmed.hasPrefix("symbol:") {
+      let name = String(trimmed.dropFirst("symbol:".count).prefix(64))
+      return (name.isEmpty ? nil : name, nil)
+    }
+    if trimmed.hasPrefix("ardia-icon:") {
+      return (nil, nil)
+    }
+    let clipped = String(trimmed.prefix(64))
+    let isSymbol = clipped.unicodeScalars.allSatisfy { $0.isASCII }
+    return (isSymbol ? clipped : nil, isSymbol ? nil : clipped)
+  }
+
+  nonisolated static func space(_ space: MobileSpace, lookOverride: SpaceLook? = nil) -> DeckSpace {
+    let icon = parsedIcon(space.icon)
+    return DeckSpace(id: space.id, name: space.name, symbol: icon.symbol, emoji: icon.emoji, look: lookOverride ?? look(for: space.color))
   }
 
   struct SnapshotKey: Equatable {
@@ -42,6 +59,13 @@ public final class LiveDeckSource: DeckSource {
     var currentSpaceId: String?
     var syncOn: Bool
     var devices: [String]
+    var spaceLooks: [String: SpaceLook]
+
+    func atRevision(_ revision: UInt64) -> Self {
+      var key = self
+      key.revision = revision
+      return key
+    }
   }
 
   nonisolated static func host(of url: String) -> String {
@@ -70,30 +94,80 @@ public final class LiveDeckSource: DeckSource {
       groupsRevision: client.core.tabGroups().revision(),
       currentSpaceId: currentSpaceId,
       syncOn: syncOn,
-      devices: devices
+      devices: devices,
+      spaceLooks: spaceLooks
     )
-    if let cached, cached.key == key { return cached.snapshot }
-    let snapshot = makeSnapshot(client)
-    cached = (key, snapshot)
-    return snapshot
+    if let cached, cached.key.atRevision(key.revision) == key {
+      let revision = cached.key.revision
+      if revision == key.revision { return cached.snapshot }
+      if let changes = runtime.tabsChanges(after: revision, through: key.revision),
+        let patched = Self.patch(order: cached.order, snapshot: cached.snapshot, revision: revision, changes: changes, host: cachedHost)
+      {
+        if hosts.count > 2 * patched.order.count + 32 { rebuildHosts(patched.order) }
+        self.cached = (key, patched.order, patched.snapshot)
+        return patched.snapshot
+      }
+    }
+    let fresh = makeSnapshot(client, key: key)
+    cached = fresh
+    return fresh.snapshot
   }
 
-  private func makeSnapshot(_ client: CoreClient) -> DeckSnapshot {
+  nonisolated static func patch(
+    order: [MobileTab], snapshot: DeckSnapshot, revision: UInt64, changes: [TabsChange], host: (String) -> String
+  ) -> (order: [MobileTab], snapshot: DeckSnapshot)? {
+    var order = order
+    var snapshot = snapshot
+    var revision = revision
+    for change in changes {
+      guard revision < .max, change.revision == revision + 1, change.opened == nil, change.reopenedIds.isEmpty,
+        change.endedPageIds.isEmpty, change.removedIds.isEmpty, !change.clearArchived, !change.upserted.isEmpty,
+        change.selectedId == snapshot.selectedId, change.spaces == nil
+      else { return nil }
+      for tab in change.upserted {
+        guard tab.archivedAtMs == nil, let index = order.firstIndex(where: { $0.id == tab.id }) else { return nil }
+        let old = order[index]
+        guard old.position == tab.position, old.lastActiveMs == tab.lastActiveMs, old.spaceId == tab.spaceId, old.isPrivate == tab.isPrivate
+        else { return nil }
+        var deckTab = Self.tab(tab, host: host(tab.url))
+        deckTab.spaceId = snapshot.tabs[index].spaceId
+        order[index] = tab
+        snapshot.tabs[index] = deckTab
+      }
+      snapshot.canReopen = change.canReopen
+      revision = change.revision
+    }
+    return (order, snapshot)
+  }
+
+  private func cachedHost(_ url: String) -> String {
+    if let host = hosts[url] { return host }
+    let host = Self.host(of: url)
+    hosts[url] = host
+    return host
+  }
+
+  private func rebuildHosts(_ order: [MobileTab]) {
+    hosts = Dictionary(order.map { ($0.url, hosts[$0.url] ?? Self.host(of: $0.url)) }, uniquingKeysWith: { first, _ in first })
+  }
+
+  private func makeSnapshot(_ client: CoreClient, key: SnapshotKey) -> Cache {
+    fullReads += 1
     let deck = client.tabs.deckSnapshot()
     let mobileSpaces = client.tabs.spaces()
-    let spaces = mobileSpaces.map(Self.space)
+    let spaces = mobileSpaces.map { Self.space($0, lookOverride: spaceLooks[$0.id]) }
     let fallback = mobileSpaces.first(where: \.isCurrent)?.id ?? mobileSpaces.first(where: \.isDefault)?.id ?? spaces.first?.id
     let current = spaces.contains(where: { $0.id == currentSpaceId }) ? currentSpaceId : fallback
     let defaultId = mobileSpaces.first(where: \.isDefault)?.id ?? spaces.first?.id
     let known = Set(spaces.map(\.id))
     let order = deck.order
-    hosts = Dictionary(order.map { ($0.url, hosts[$0.url] ?? Self.host(of: $0.url)) }, uniquingKeysWith: { first, _ in first })
+    rebuildHosts(order)
     let ordered = order.map { tab in
       var deckTab = Self.tab(tab, host: hosts[tab.url] ?? "")
       if !deckTab.isPrivate, deckTab.spaceId.map(known.contains) != true { deckTab.spaceId = defaultId }
       return deckTab
     }
-    return DeckSnapshot(
+    let snapshot = DeckSnapshot(
       tabs: ordered,
       selectedId: deck.selectedId,
       spaces: spaces,
@@ -104,6 +178,7 @@ public final class LiveDeckSource: DeckSource {
       canUnpin: false,
       groups: client.core.tabGroups().list().map(Self.group)
     )
+    return (key.atRevision(deck.revision), order, snapshot)
   }
 
   nonisolated static func group(_ group: TabGroup) -> TabGroupEntry {
@@ -140,9 +215,12 @@ public final class LiveDeckSource: DeckSource {
     case .closeAllPrivate:
       return finish(run(.closeAllPrivate))
     case .reopenLastClosed:
-      return finish(run(.reopenLastClosed))
+      guard let change = try? runtime.applyMobile(.reopenLastClosed, nowMs: wallClockMs()) else { return false }
+      followSpace(of: change.selectedId ?? change.reopenedIds.last)
+      return finish(true)
     case .moveToSpace(let id, let spaceId):
-      let moved = run(.moveToSpace(id: id, spaceId: spaceId))
+      let ran = run(.moveToSpace(id: id, spaceId: spaceId))
+      let moved = ran && runtime.tabsSnapshot().tabs.contains { $0.id == id && !$0.isPrivate && $0.spaceId == spaceId }
       if moved { _ = changeGroups { try $0.removeTabs(tabIds: [id]) } }
       return finish(moved)
     case .move(let id, let before):
@@ -201,6 +279,15 @@ public final class LiveDeckSource: DeckSource {
       }
     }
     return true
+  }
+
+  private func followSpace(of id: String?) {
+    let current = snapshot
+    guard let id, let tab = current.tabs.first(where: { $0.id == id }), !tab.isPrivate,
+      let space = current.spaces.first(where: { $0.id == tab.spaceId }), space.id != current.currentSpaceId
+    else { return }
+    currentSpaceId = space.id
+    model?.syncedLook = space.look
   }
 
   private func run(_ action: TabAction) -> Bool {

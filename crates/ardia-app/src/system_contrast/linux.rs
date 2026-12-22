@@ -3,7 +3,7 @@ use std::sync::Weak;
 use ashpd::desktop::settings::{Namespace, Settings};
 use futures_lite::StreamExt;
 
-use super::{DesktopAccess, DesktopReadings, desktop_access};
+use super::desktop_contrast::{DesktopAccess, DesktopReadings, desktop_access};
 use crate::coordinator::{AppCoordinator, ShellEffect};
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -68,7 +68,7 @@ fn send(coordinator: &Weak<AppCoordinator>, access: DesktopAccess) -> bool {
     coordinator.effect(ShellEffect::DisplayOptions(
         ardia_ui::look::DisplayOptions {
             increase_contrast: access.increase_contrast,
-            ..crate::system_contrast::platform::display_options()
+            ..crate::platform::system_contrast::display_options()
         },
     ));
     coordinator.effect(ShellEffect::SystemReduceMotion(access.reduce_motion));

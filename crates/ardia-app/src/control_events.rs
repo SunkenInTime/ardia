@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1798,23 +1798,19 @@ const MAX_UNBOUND_COMMITS: usize = 4;
 
 pub(crate) type Seen = (ardia_engine::EngineEvent, ardia_engine::TabInfo);
 
-pub(crate) type UnboundCommits = std::collections::VecDeque<(
+pub(crate) type UnboundCommits = ardia_engine::recent::Recent<
     ardia_engine::EngineTabId,
-    Vec<crate::counted::Counted<Seen>>,
-)>;
+    VecDeque<crate::counted::Counted<Seen>>,
+    MAX_UNBOUND_TABS,
+>;
 
 fn stash_seen(unbound: &mut UnboundCommits, tab: ardia_engine::EngineTabId, seen: Seen) {
-    if let Some((_, events)) = unbound.iter_mut().find(|(t, _)| *t == tab) {
-        if events.len() >= MAX_UNBOUND_COMMITS {
-            events.remove(0);
-        }
-        events.push(crate::counted::Counted::new(seen));
-        return;
+    let seen = crate::counted::Counted::new(seen);
+    if let Some(events) = unbound.get_mut(&tab) {
+        ardia_engine::recent::push_capped::<_, MAX_UNBOUND_COMMITS>(events, seen);
+    } else {
+        unbound.insert(tab, VecDeque::from([seen]));
     }
-    if unbound.len() >= MAX_UNBOUND_TABS {
-        unbound.pop_front();
-    }
-    unbound.push_back((tab, vec![crate::counted::Counted::new(seen)]));
 }
 
 fn reported_after_pages(event: &ardia_engine::EngineEvent) -> bool {
@@ -1837,10 +1833,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn forget_unbound_commits(&self, tab: ardia_engine::EngineTabId) {
-        self.bridge
-            .lock()
-            .unbound_commits
-            .retain(|(t, _)| *t != tab);
+        self.bridge.lock().unbound_commits.remove(&tab);
     }
 
     pub(crate) fn note_control_event_after_pages(
@@ -1865,13 +1858,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn replay_unbound_commits(&self, tab: ardia_engine::EngineTabId) {
-        let events = {
-            let unbound = &mut self.bridge.lock().unbound_commits;
-            let at = unbound.iter().position(|(t, _)| *t == tab);
-            at.and_then(|at| unbound.remove(at))
-                .map(|(_, events)| events)
-                .unwrap_or_default()
-        };
+        let events = self
+            .bridge
+            .lock()
+            .unbound_commits
+            .remove(&tab)
+            .unwrap_or_default();
         let Some(state_tab) = self.state_tab(tab) else {
             return;
         };
@@ -2327,6 +2319,39 @@ mod tests {
         app.open_url("https://route.test/single");
         let _ = wait_for(&buffer, &app, |_| false);
         assert_eq!(little_ardia_windows(&app), 1);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_queued_link_still_undecided_when_the_app_stops_opens_at_the_next_launch() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let links = ["https://free.test/first", "https://ask.test/second"].map(str::to_owned);
+        let folder = tempfile::tempdir().unwrap();
+        let queue = folder.path().canonicalize().unwrap().join("queue");
+        crate::instance::enqueue(&queue, &links).unwrap();
+        let waiting = || std::fs::read_dir(&queue).unwrap().count();
+        let hooks = json!({"hooks": [
+            {"name": "Ask", "on": "tab.opening", "match": ["*://ask.test/*"], "run": ["/bin/cat"]}
+        ]});
+        let (app, buffer, data) = hooked_app("undecided-link", &hooks, 4_122_091);
+        crate::instance::deliver_queued_in(&queue, None, &app);
+        let _ = wait_for(&buffer, &app, |l| {
+            l.iter().any(|v| v.get("decide").is_some())
+        });
+        assert!(app.links_wait_on_hooks());
+        assert_eq!(waiting(), 1, "an undecided link keeps its record");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&data);
+
+        let (app, buffer, data) = hooked_app("decided-link", &json!({"hooks": []}), 4_122_092);
+        crate::instance::deliver_queued_in(&queue, None, &app);
+        let _ = wait_for(&buffer, &app, |_| waiting() == 0);
+        let opened = opened_urls(&app);
+        for link in &links {
+            assert!(opened.contains(link), "{link} never opened: {opened:?}");
+        }
+        assert_eq!(waiting(), 0);
         let _ = std::fs::remove_dir_all(&data);
     }
 

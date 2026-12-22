@@ -1,12 +1,31 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import { FIELD_COLOR, PAGE_COLOR, X11_COMMAND_BAR_SHOTS, X11_MENU_SHOTS, verifyX11CommandBar, backtraceCommand, displayLaunch, isTransientStartupTimeout, menuBoxOverPage, pagePressAway, verifyX11Menu, captureBacktrace, checkLayout, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, tryConnectUnix, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { EXTENSION_SETTINGS, LOAD_EXTENSION_SWITCH, PROBE_NAME, siteControlsPoint, verifyExtensionPopup, FIELD_COLOR, PAGE_COLOR, X11_COMMAND_BAR_SHOTS, X11_MENU_SHOTS, verifyX11CommandBar, backtraceCommand, displayLaunch, isTransientStartupTimeout, menuBoxOverPage, pagePressAway, verifyX11Menu, captureBacktrace, checkLayout, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, tryConnectUnix, unpackPackage, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 import { test } from "node:test";
-import { paintedScreen, blankScreen, makeTempDir, killRecorded, fakeApp, alive, OUTPUT, PAGE_RECT, FIELD_RECT } from "./smoke-gpui-fixtures.mjs";
+import { EXTENSION_UI, extensionDraw, extensionPress, paintedScreen, blankScreen, makeTempDir, killRecorded, fakeApp, alive, OUTPUT, PAGE_RECT, FIELD_RECT } from "./smoke-gpui-fixtures.mjs";
+import { writeSeededBlocker } from "../ubo/fixture.mjs";
+
+test("release smokes reuse one complete extraction in independent trees", { skip: process.platform !== "linux" }, (t) => {
+  const dir = makeTempDir(t);
+  const cache = join(dir, "cache");
+  const source = join(dir, "ardia");
+  mkdirSync(cache);
+  mkdirSync(source);
+  const archive = join(dir, "package.tar.xz");
+  writeFileSync(join(source, "install.sh"), "original", { mode: 0o755 });
+  assert.equal(spawnSync("tar", ["-cJf", archive, "-C", dir, "ardia"]).status, 0);
+  const first = unpackPackage(archive, makeTempDir(t), cache);
+  writeFileSync(join(first.root, "install.sh"), "changed");
+  const second = unpackPackage(archive, makeTempDir(t), cache);
+  assert.equal(readFileSync(join(second.root, "install.sh"), "utf8"), "original");
+  assert.equal(readdirSync(cache).filter((name) => !name.endsWith(".lock")).length, 1);
+  writeFileSync(archive, "broken");
+  assert.throws(() => unpackPackage(archive, makeTempDir(t), cache), /exited/);
+});
 
 test("parseArgs validates required flags and options", () => {
   const parsed = parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--expected-version", "0.2.50", "--timeout-seconds", "30", "--no-xvfb", "--require-ubo", "--layout-only"]);
@@ -57,7 +76,7 @@ test("runSmoke exercises hello, status, new_tab, list_tabs and quit over ArdiaCo
   const out = join(dir, "out");
   mkdirSync(join(runtime, "Resources/Extensions/ublock"), { recursive: true });
   writeFileSync(join(runtime, "libardia_app.so"), "so");
-  writeFileSync(join(runtime, "Resources/Extensions/ublock/manifest.json"), '{"manifest_version":2,"key":"k"}');
+  writeSeededBlocker(join(runtime, "Resources/Extensions/ublock"));
 
   const fakeLauncher = fakeApp();
   writeFileSync(join(runtime, "chrome"), fakeLauncher, "utf8");
@@ -82,7 +101,22 @@ test("runSmoke exercises hello, status, new_tab, list_tabs and quit over ArdiaCo
   assert.match(summary, /title='Ardia GPUI Smoke'/);
   assert.match(summary, /page painted -> 40001 px of rgb\(255,0,255\) on the 1280x1024 screen/);
   assert.match(summary, /quit -> exited cleanly with code 0/);
+  assert.match(summary, /uBlock Origin ships its precompiled default filters/);
   assert.doesNotMatch(summary, /second launch/);
+});
+
+test("runSmoke --require-ubo fails a package whose uBlock Origin would compile every list on a new profile's first page", async (t) => {
+  const dir = makeTempDir(t);
+  const runtime = join(dir, "app/lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeSeededBlocker(join(runtime, "Resources/Extensions/ublock"), { seed: null });
+  writeFileSync(join(runtime, "chrome"), fakeApp(), "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  await assert.rejects(
+    runSmoke({ app: join(dir, "app"), pkg: null, out: join(dir, "out"), expectedVersion: null, timeoutSeconds: 15, requireUbo: true, layoutOnly: true, xvfb: false, noSandbox: false, sampleScreen: paintedScreen }),
+    /not precompiled, so a new profile's first page waits for it to compile every list: no readable ardia-seed\/storage\.json/,
+  );
 });
 
 function handingOffApp(dir, secondExit, name = "ardia", headlessExit = 21, headlessLine = undefined) {
@@ -909,7 +943,7 @@ test("a signal while the launcher runs reaches it, SIGINT included, and the comp
 const ON_PATH = (tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0;
 const REAL_X = ON_PATH("xvfb-run") && ON_PATH("xcompmgr") && ON_PATH("python3");
 const NEEDS_REAL_X = { skip: !REAL_X && "needs xvfb-run, xcompmgr and python3 (the Linux workflow installs them)" };
-const SELECTION_OWNED = `import ctypes, sys
+const SELECTION_OWNED = `import ctypes, sys, time
 x = ctypes.CDLL("libX11.so.6")
 x.XOpenDisplay.restype = ctypes.c_void_p
 x.XOpenDisplay.argtypes = [ctypes.c_char_p]
@@ -919,8 +953,18 @@ x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
 x.XGetSelectionOwner.restype = ctypes.c_ulong
 x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 display = x.XOpenDisplay(None)
+if not display:
+    sys.stderr.write("selection-owned: can't open the X display $DISPLAY names\\n")
+    sys.exit(2)
 name = ("_NET_WM_CM_S%d" % x.XDefaultScreen(display)).encode()
-sys.exit(0 if x.XGetSelectionOwner(display, x.XInternAtom(display, name, 0)) else 1)
+atom = x.XInternAtom(display, name, 0)
+wait = sys.argv[1] if len(sys.argv) > 1 else ""
+for attempt in range(200 if wait else 1):
+    if bool(x.XGetSelectionOwner(display, atom)) == (wait != "unowned"):
+        sys.exit(0)
+    if wait:
+        time.sleep(0.05)
+sys.exit(1)
 `;
 
 function onRealX(t, script, screens = "-screen 0 640x480x24") {
@@ -947,15 +991,58 @@ test("on a real X server a compositor already running is reused, and one that re
   const external = (launcher) =>
     onRealX(
       t,
-      `xcompmgr -n & C=$!; export C; for attempt in $(seq 1 200); do python3 -I "$1" && break; sleep 0.05; done; "$0" sh -c '${launcher}' sh "$1"; status=$?; kill "$C" 2>/dev/null; exit "$status"`,
+      `xcompmgr -n & C=$!; export C; python3 -I "$1" owned || { status=$?; kill "$C" 2>/dev/null; exit "$status"; }; "$0" sh -c '${launcher}' sh "$1"; status=$?; kill "$C" 2>/dev/null; exit "$status"`,
     );
   const steady = external('test -z "$(pgrep -P "$PPID" -x xcompmgr)" && python3 -I "$1"');
   assert.equal(steady.status, 0, steady.output);
   const restarted = external(
-    'kill "$C"; for attempt in $(seq 1 200); do python3 -I "$1" || break; sleep 0.05; done; (xcompmgr -n &); for attempt in $(seq 1 200); do python3 -I "$1" && exit 0; sleep 0.05; done; exit 3',
+    'kill "$C"; python3 -I "$1" unowned || exit; (xcompmgr -n &); python3 -I "$1" owned || exit 3',
   );
   assert.equal(restarted.status, 71, restarted.output);
   assert.match(restarted.output, /went away while the command ran \(it exited 0\)/);
+});
+
+test("the selection probe names a missing display once and stops instead of retrying it", NEEDS_REAL_X, (t) => {
+  const probe = join(makeTempDir(t), "selection-owned.py");
+  writeFileSync(probe, SELECTION_OWNED);
+  for (const wait of ["owned", "unowned", ""]) {
+    const started = Date.now();
+    const run = spawnSync("python3", ["-I", probe, ...(wait ? [wait] : [])], { encoding: "utf8", timeout: 20000, env: { ...process.env, DISPLAY: ":4093" } });
+    assert.equal(run.status, 2, `${wait || "probe"}: ${run.signal ?? ""} ${run.stderr}`);
+    assert.equal(run.stderr.match(/can't open the X display/g)?.length, 1, run.stderr);
+    assert.ok(Date.now() - started < 5000, `${wait || "probe"} retried a display that isn't there`);
+  }
+});
+
+test("every X11 helper checks that XOpenDisplay opened the display before using it", () => {
+  const sources = [
+    ["the selection probe", SELECTION_OWNED],
+    ...readdirSync(new URL(".", import.meta.url), { withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.name.endsWith(".mjs"))
+      .map((entry) => entry.name)
+      .map((name) => [name, readFileSync(new URL(`./${name}`, import.meta.url), "utf8")])
+      .filter(([, source]) => source.includes("XOpenDisplay(")),
+  ];
+  assert.ok(sources.length >= 4, sources.map(([name]) => name).join(", "));
+  for (const [name, source] of sources) {
+    const lines = source.split("\n");
+    const calls = lines.filter((line) => line.includes("XOpenDisplay(")).length;
+    const opens = lines.flatMap((line, index) => {
+      const opened = line.match(/^\s*([\w.]+) = \w+\.XOpenDisplay\(/);
+      return opened ? [[opened[1], index]] : [];
+    });
+    assert.ok(opens.length > 0, `${name} no longer opens a display; drop it from this check`);
+    assert.equal(opens.length, calls, `${name} calls XOpenDisplay in a form this check can't follow; assign it to a handle on its own line`);
+    for (const [handle, index] of opens) {
+      const guard = lines[index + 1] ?? "";
+      assert.match(guard, new RegExp(`^\\s*if not ${handle.replace(".", "\\.")}:`), `${name} uses ${handle} without checking XOpenDisplay returned one`);
+      const depth = guard.match(/^\s*/)[0].length;
+      const rest = lines.slice(index + 2).filter((line) => line.trim());
+      const end = rest.findIndex((line) => line.match(/^\s*/)[0].length <= depth);
+      const branch = end === -1 ? rest : rest.slice(0, end);
+      assert.ok(branch.some((line) => /^\s*(raise\b|return\b|sys\.exit\()/.test(line)), `${name} goes on using ${handle} after XOpenDisplay failed; raise, return or exit in that branch`);
+    }
+  }
 });
 
 test("displayLaunch passes the debugging port to the first launch only, never to hand-offs", () => {
@@ -1082,6 +1169,85 @@ test("the X11 command bar check fails when the click reaches the page other than
   await assert.rejects(never.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 0 times, not once/);
   const typed = x11CommandBarRun(t, { pageClickClosesBar: true, chordReachesField: true });
   await assert.rejects(typed.run, /command bar: Ctrl\+T and the click reached the page's field/);
+});
+
+test("displayLaunch loads the probe extension in the first launch only, with the switch Chromium needs for --load-extension", () => {
+  const launch = displayLaunch({ xvfb: false, extensionDir: "/tmp/probe" }, "/opt/ardia/bin/ardia", {});
+  assert.deepEqual(launch.args.slice(-2), ["--load-extension=/tmp/probe", LOAD_EXTENSION_SWITCH]);
+  assert.ok(!launch.ardiaArgs.some((arg) => arg.startsWith("--load-extension")), "hand-off launches never reload it");
+});
+
+function extensionRun(t, behaviour = {}, { names = [PROBE_NAME], status = { started: true, windows: 1 }, crashAfterMs = null, settleMs = 20, stageTimeoutMs = 1_000 } = {}) {
+  const outRoot = makeTempDir(t);
+  let now = 0;
+  const clock = () => now;
+  const wait = async (ms) => {
+    now += ms;
+    await new Promise((done) => setImmediate(done));
+  };
+  let state = {};
+  const presses = [];
+  const settings = [];
+  let pageClicks = 0;
+  const click = (point) => {
+    presses.push(point);
+    const pressed = extensionPress(state, point, clock(), EXTENSION_UI, behaviour);
+    state = pressed.state;
+    pageClicks += Number(pressed.page);
+  };
+  const capture = (name) => {
+    const screen = x11Screen({ menu: false });
+    extensionDraw(state, (box, colour) => {
+      for (let y = box.y; y < box.y + box.height; y += 1) for (let x = box.x; x < box.x + box.width; x += 1) screen.pixels.set(colour, (y * OUTPUT.width + x) * 3);
+    }, clock(), EXTENSION_UI, behaviour);
+    writeFileSync(join(outRoot, name), "");
+    return screen;
+  };
+  const control = async (method) => (method === "status" ? status : names.map((name) => ({ name })));
+  const results = [];
+  const run = verifyExtensionPopup({
+    viewport: () => ({ width: PAGE_RECT.width, height: PAGE_RECT.height, scale: 1 }), capture, click, control, setSettings: async (values) => settings.push(values),
+    pageClicks: () => pageClicks, exited: () => (crashAfterMs !== null && state.closedAt !== null && state.closedAt !== undefined && clock() - state.closedAt >= crashAfterMs ? { code: null, signal: "SIGSEGV" } : null), results, where: "on X11", prefix: "x11", tools: { stageTimeoutMs, settleMs, clock, wait },
+  });
+  return { run, results, presses, settings, outRoot };
+}
+
+const middle = (box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
+test("the extension check opens the probe from the page menu, waits for its popup to load, clicks inside it and lets it close itself", async (t) => {
+  const { run, results, presses, settings, outRoot } = extensionRun(t, { loadMs: 600 });
+  await run;
+  assert.deepEqual(presses, [siteControlsPoint(PAGE_RECT, 1), middle(EXTENSION_UI.icon), middle(EXTENSION_UI.popup), middle(EXTENSION_UI.popup)]);
+  assert.deepEqual(settings, [EXTENSION_SETTINGS]);
+  assert.deepEqual(results, [
+    "PASS  extension: a click on Site Controls at (1217,79) opened the page menu on X11, listing the probe at (1000,300) (x11-extension-menu.png)",
+    "PASS  extension: clicking it opened its popup on X11, the 320x240 at (900,110) it draws once loaded, over the page (x11-extension-popup.png)",
+    "PASS  extension: a click inside the popup reached it, a second one closed it with window.close(), no click reached the page and Ardia keeps running (x11-extension-popup-click.png, x11-extension-popup-closed.png)",
+  ]);
+  assert.ok(["page", "menu", "popup", "popup-click", "popup-closed"].every((name) => existsSync(join(outRoot, `x11-extension-${name}.png`))));
+});
+
+test("the extension check fails when clicking the extension in the page menu opens no popup (#8400)", async (t) => {
+  const { run, results } = extensionRun(t, { opensPopup: false });
+  await assert.rejects(run, /extension: clicking the probe at \(1008,308\) in the page menu opened no popup on X11: none of the popup's rgb\(0, 255, 255\) is on screen \(x11-extension-popup\.png, #8400\)/);
+  assert.equal(results.length, 1);
+});
+
+test("the extension check names the step that goes wrong", async (t) => {
+  const cases = [
+    [{}, { names: ["uBlock Origin"] }, /not among the extensions Ardia lists \(uBlock Origin\)/],
+    [{ menuOpens: false }, {}, /a click on Site Controls at \(1217,79\) showed no page menu listing the probe: 0 pixels of the probe's rgb\(0, 255, 0\) icon are on screen/],
+    [{ loadMs: 60_000 }, {}, /opened no popup on X11: none of the popup's rgb\(0, 255, 255\) is on screen/],
+    [{ cardSize: { width: 160, height: 120 } }, {}, /opened no popup on X11: the popup's rgb\(0, 255, 255\) spans 160x120 at \(900,110\), not the 320x240 it draws once loaded/],
+    [{ outsidePage: true }, {}, /the popup's 320x240 at \(20,110\) lies outside the page's 1000x900 at \(240,100\), not in a popover over it/],
+    [{ takesClicks: false }, {}, /a click inside the popup at \(1060,230\) never reached it: none of the popup's rgb\(255, 128, 0\) is on screen/],
+    [{ closesItself: false }, {}, /a second click in the popup asked it to window\.close\(\), but 76800 pixels of the popup are on screen/],
+    [{}, { crashAfterMs: 0 }, /Ardia exited \(code=null, signal=SIGSEGV\) while waiting for the popup to close itself/],
+    [{}, { crashAfterMs: 150, settleMs: 400 }, /Ardia exited \(code=null, signal=SIGSEGV\) after the popup closed itself/],
+    [{}, { status: { started: false, windows: 0 } }, /after the popup closed itself, status reported no started window/],
+    [{ clicksReachPage: true }, {}, /clicks on Site Controls, the probe and its popup reached the page \(2 more page clicks\)/],
+  ];
+  await Promise.all(cases.map(([behaviour, options, pattern]) => assert.rejects(extensionRun(t, behaviour, options).run, pattern)));
 });
 
 test("runSmoke retries hello and status when Ardia transiently times out during cold startup", async (t) => {

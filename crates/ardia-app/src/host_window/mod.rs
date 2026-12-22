@@ -11,26 +11,16 @@ use ardia_ui::host::UtilityWindowKind;
 
 use crate::coordinator::AppCoordinator;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) mod linux;
-#[cfg(target_os = "macos")]
-pub(crate) mod macos;
-#[cfg(target_os = "windows")]
-pub(crate) mod windows;
-#[cfg(any(target_os = "windows", test))]
-mod windows_frame;
+pub(crate) use crate::platform::host_window as backend;
+#[cfg(any(windows, test))]
+pub(crate) mod windows_frame;
 
 #[cfg(test)]
-mod conformance;
+pub(crate) use crate::platform::window_corners::linux_corner_sample;
+#[cfg(test)]
+pub(crate) mod conformance;
 #[cfg(test)]
 pub mod fake;
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use linux as backend;
-#[cfg(target_os = "macos")]
-use macos as backend;
-#[cfg(target_os = "windows")]
-use windows as backend;
 
 pub const MAX_FRAME_COORDINATE: f64 = 100_000.0;
 
@@ -246,47 +236,19 @@ impl AppCoordinator {
     pub(crate) fn unregister_gpui_bridge(&self, window: &WindowId) -> bool {
         let mut bridge = self.bridge.lock();
         bridge.app_windows.remove(window);
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         bridge.gpui_geometry.remove(window);
-        bridge.gpui.remove(window).is_some()
+        let removed = bridge.gpui.remove(window).is_some();
+        bridge.mirror_escape_facts(window);
+        removed
     }
 
     #[cfg(test)]
     pub(crate) fn unregister_app_window(&self, window: &WindowId) {
         self.bridge.lock().app_windows.remove(window);
     }
-
-    #[cfg(any(not(target_os = "macos"), test))]
-    pub(crate) fn registered_app_window(&self, window: &WindowId) -> Option<HostWindowHandle> {
-        self.bridge.lock().app_windows.get(window).copied()
-    }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn gpui_window_handle(window: &gpui::Window) -> HostWindowHandle {
-    HostWindowHandle::from_raw(window.window_handle().window_id().as_u64() as usize)
-}
-
-#[cfg(any(not(any(target_os = "macos", target_os = "windows")), test))]
-pub(crate) fn linux_corner_sample(
-    window: HostWindowHandle,
-    fullscreen: bool,
-    maximized: bool,
-    decorations: gpui::Decorations,
-) -> CornerSample {
-    let tiled = matches!(
-        decorations,
-        gpui::Decorations::Client { tiling } if tiling.is_tiled()
-    );
-    CornerSample {
-        window,
-        square_now: fullscreen || maximized || tiled,
-        radius: None,
-        windowed_radius: None,
-    }
-}
-
-#[cfg(target_os = "windows")]
+#[cfg(windows)]
 pub(crate) fn state_geometry(
     coordinator: &AppCoordinator,
     window: &WindowId,

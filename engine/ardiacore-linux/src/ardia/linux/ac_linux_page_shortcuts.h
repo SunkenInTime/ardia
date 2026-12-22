@@ -10,6 +10,8 @@ inline constexpr int kShortcutVkeyCapital = 0x14;
 inline constexpr int kShortcutVkeyC = 0x43;
 inline constexpr int kShortcutVkeyLeftWin = 0x5B;
 inline constexpr int kShortcutVkeyRightWin = 0x5C;
+inline constexpr int kShortcutVkeyF1 = 0x70;
+inline constexpr int kShortcutVkeyF24 = 0x87;
 inline constexpr int kShortcutVkeyLeftShift = 0xA0;
 inline constexpr int kShortcutVkeyRightMenu = 0xA5;
 inline constexpr int kShortcutVkeyProcessKey = 0xE5;
@@ -52,7 +54,7 @@ inline bool AsksAppForPageShortcut(const PageShortcutPress& press) {
     return false;
   }
   if (!press.control && !press.alt && !press.meta) {
-    return false;
+    return press.key_code >= kShortcutVkeyF1 && press.key_code <= kShortcutVkeyF24;
   }
   return !DevToolsKeepsKey(press);
 }

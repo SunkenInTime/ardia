@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ import urllib.parse
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+LINUX_SCRIPTS = ROOT / "scripts/linux"
 PIN = ROOT / "apps/browser/official-plugins.json"
 HISTORY = ROOT / "apps/browser/official-plugins-history.json"
 FETCHED_ERA_MARKER = "packages/shell/ios/PluginCore/OfficialInstaller.swift"
@@ -31,10 +33,21 @@ ARTIFACTS = {
     "linux-arm64-standalone": "the Linux arm64 standalone command",
     "linux-x64": "the plugin folder Ardia fetches on Install on Linux",
     "linux-x64-standalone": "the standalone command's tarball the Linux package bundles",
+    "windows-x64": "the plugin folder Ardia fetches on Install on Windows x64",
+    "windows-x64-standalone": "the Windows x64 standalone command",
+    "windows-arm64": "the plugin folder Ardia fetches on Install on Windows arm64",
+    "windows-arm64-standalone": "the Windows arm64 standalone command",
     "installer": "install.sh",
 }
-PLUGIN_FOLDERS = {"macos-arm64", "linux-x64", "linux-arm64"}
+PLUGIN_FOLDERS = {"macos-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"}
+WINDOWS_FOLDERS = {key for key in PLUGIN_FOLDERS if key.startswith("windows-")}
+WINDOWS_RUNNABLE = (".exe", ".com", ".cmd", ".bat")
+CLI_SIBLINGS = {
+    "linux-x64": ("linux-arm64", "windows-x64", "windows-arm64"),
+    "linux-x64-standalone": ("linux-arm64-standalone", "windows-x64-standalone", "windows-arm64-standalone"),
+}
 STANDALONE = {key for key in ARTIFACTS if key.endswith("-standalone")}
+LINUX_CPUS = {"linux-x64": "x64", "linux-x64-standalone": "x64", "linux-arm64": "arm64", "linux-arm64-standalone": "arm64"}
 LIMIT = 512 * 1024 * 1024
 DEFAULT_PIN_JOBS = 6
 DOWNLOAD_ATTEMPTS = 3
@@ -53,7 +66,8 @@ one, a plugin folder that isn't <name>/ with its plugin.json, and a standalone c
   check                         the pin file is well formed, and apps/cli/install.sh is the pinned installer
   published <name> <artifact>   exits 0 when that artifact has a pinned SHA-256, 1 while it isn't published yet
   describe                      one provenance line per pinned plugin: name, version and the macOS folder's SHA-256
-  fetch <name> <artifact> <out> one pinned plugin folder, standalone command or installer, verified
+  fetch <name> <artifact> <out> one pinned plugin folder, standalone command or installer, verified (a
+                                windows-* plugin folder must name only programs Windows runs: .exe, .com, .cmd, .bat)
   fixtures <out dir>            every published macos-arm64 artifact, verified, under its own file name: the local
                                 copy the release smoke hands a hidden instance (ARDIA_INSTANCE officialPluginsFrom)
   signed-pin                    prints the pin as export-sign.sh puts it in Info.plist (ArdiaOfficialPlugins): the
@@ -66,7 +80,9 @@ one, a plugin folder that isn't <name>/ with its plugin.json, and a standalone c
   registry                      prints the program registry (reserved names, legacy installs) the pin implies, the
                                 JSON export-sign.sh puts in Info.plist as ArdiaProgramRegistry
   verify-registry <json>        checks a recorded registry against the pin
-  pin [--jobs N] [--write-installer <path>] <name> <version>  writes the SHA-256s of <version>'s artifacts into the pin file
+  pin [--jobs N] [--write-installer <path>] <name> <version>  writes the SHA-256s of <version>'s artifacts into the pin file;
+                                for cli it also pins the linux-arm64 and windows-x64/arm64 archives once a release
+                                publishes them, and requires them in every later release
   linux-cli [--cpu x64|arm64] <app version> <out> the pinned standalone ardia command, verified and renamed ardia-cli-<app version>, the
                                 name and top folder the Linux engine's installer expects (ac_linux_cli.cc)
 
@@ -300,7 +316,7 @@ def fetch(plugin, key, out, origin=None):
     if got != artifact["sha256"]:
         partial.unlink(missing_ok=True)
         fail(f"{artifact['file']} has SHA-256 {got}, not the pinned {artifact['sha256']}")
-    problem = layout_problem(plugin, key, partial)
+    problem = layout_problem(plugin, key, partial) or page_size_problem(key, partial)
     if problem:
         partial.unlink(missing_ok=True)
         fail(f"{artifact['file']}, pinned as {plugin['name']}'s {key} ({ARTIFACTS[key]}), {problem}")
@@ -321,8 +337,11 @@ def layout_problem(plugin, key, path):
         with tarfile.open(path, "r:gz") as archive:
             names = []
             manifest = None
+            files = set()
             for member in archive:
                 names.append(member.name)
+                if member.isfile():
+                    files.add(member.name)
                 if key in PLUGIN_FOLDERS and member.name == f"{top}/plugin.json" and member.isfile():
                     manifest = archive.extractfile(member).read(1 << 20)
     except (OSError, tarfile.TarError) as error:
@@ -344,6 +363,46 @@ def layout_problem(plugin, key, path):
         return f"has a {top}/plugin.json that isn't manifest 3 with an id, as the pin says"
     if declared.get("id", declared.get("name")) != plugin["name"] or declared.get("version") != plugin["version"]:
         return f"has a {top}/plugin.json that isn't {plugin['name']} {plugin['version']}"
+    if key in WINDOWS_FOLDERS:
+        return windows_program_problem(top, declared, files)
+    return None
+
+
+def linux_runtime_files():
+    if str(LINUX_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(LINUX_SCRIPTS))
+    try:
+        import runtime_files
+    except ImportError as error:
+        fail(f"checking a Linux artifact's ELF page sizes needs {LINUX_SCRIPTS}/runtime_files.py, which this checkout lacks ({error}): add scripts/linux to its sparse checkout")
+    return runtime_files
+
+
+def page_size_problem(key, path):
+    cpu = LINUX_CPUS.get(key)
+    if cpu is None:
+        return None
+    runtime_files = linux_runtime_files()
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            problems = [f"{member.name} {problem}" for member in archive if (problem := runtime_files.packed_page_size_problem(archive, member, cpu))]
+        runtime_files.refuse_page_size_problems(problems, cpu)
+    except (OSError, EOFError, tarfile.TarError) as error:
+        return f"isn't a gzipped tar ({error})"
+    except ValueError as error:
+        return f"has ELFs built for smaller pages: {error}"
+    return None
+
+
+def windows_program_problem(top, declared, files):
+    contributes = declared.get("contributes")
+    programs = contributes.get("programs") if isinstance(contributes, dict) else None
+    for program in programs if isinstance(programs, list) else []:
+        path = program.get("path") if isinstance(program, dict) else None
+        if not isinstance(path, str) or not path.lower().endswith(WINDOWS_RUNNABLE):
+            return f"declares the program {path!r} in {top}/plugin.json, which Windows can't run: it must end in {', '.join(WINDOWS_RUNNABLE)}"
+        if f"{top}/{path}" not in files:
+            return f"declares the program {path!r} in {top}/plugin.json, and {top}/{path} isn't in it"
     return None
 
 
@@ -488,7 +547,7 @@ def linux_cli(pin, app_version, out, origin=None, cpu="x64"):
         fetched = fetch(plugin, f"linux-{cpu}-standalone", Path(scratch) / "pinned.tar.gz", origin)
         old, new = f"ardia-cli-{plugin['version']}", f"ardia-cli-{app_version}"
         renamed = lambda name: new + name[len(old):] if name == old or name.startswith(old + "/") else fail(f"{name!r} isn't inside {old}/")
-        with tarfile.open(fetched, "r:gz") as source, tarfile.open(out, "w:gz") as target:
+        with tarfile.open(fetched, "r:gz") as source, gzip.GzipFile(out, "wb", mtime=0) as archive, tarfile.open(fileobj=archive, mode="w") as target:
             for member in source.getmembers():
                 if member.name.startswith("/") or ".." in member.name.split("/"):
                     fail(f"{member.name!r} has an absolute or .. path")
@@ -527,9 +586,11 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
     artifacts = plugin["artifacts"]
     candidates = {key: dict(artifact) for key, artifact in artifacts.items()}
     if name == "cli":
-        for key in ("linux-x64", "linux-x64-standalone"):
+        for key, siblings in CLI_SIBLINGS.items():
             if key in artifacts:
-                candidates.setdefault(key.replace("x64", "arm64"), {"file": artifacts[key]["file"].replace("linux-x64", "linux-arm64")})
+                for sibling in siblings:
+                    platform = sibling.removesuffix("-standalone")
+                    candidates.setdefault(sibling, {"file": artifacts[key]["file"].replace("linux-x64", platform)})
     pin_path = Path(path)
     installer_target = None
     if write_installer is not None:
@@ -555,6 +616,7 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
     had_prior_installer = False
     staged_pin = None
     cancel = threading.Event()
+    page_checked = tempfile.TemporaryDirectory(prefix="official-plugins-pin-")
     try:
         if installer_target is not None:
             installer_target.parent.mkdir(parents=True, exist_ok=True)
@@ -567,6 +629,8 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
             if not required and not is_remote_url(source) and not Path(source).exists():
                 return None
             out_path = staged_installer if (key == "installer" and staged_installer is not None) else None
+            if key in LINUX_CPUS:
+                out_path = Path(page_checked.name) / key
             try:
                 return download(source, out_path, cancel=cancel, proxies=proxies)
             except urllib.error.HTTPError as error:
@@ -599,6 +663,10 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
         if first_error is not None:
             filename, error = first_error
             fail(f"{filename}: {error}")
+        for key, filename, _source, _required in plan:
+            problem = page_size_problem(key, Path(page_checked.name) / key) if key in results else None
+            if problem:
+                fail(f"{filename}, {name} {version}'s {key} ({ARTIFACTS[key]}), {problem}")
         for key, filename, _source, _required in plan:
             if key not in results:
                 continue
@@ -639,6 +707,7 @@ def write_pin(name, version, origin=None, path=PIN, write_installer=None, jobs=D
                     installer_target.unlink(missing_ok=True)
             raise
     finally:
+        page_checked.cleanup()
         if staged_installer is not None:
             staged_installer.unlink(missing_ok=True)
         if installer_backup is not None:

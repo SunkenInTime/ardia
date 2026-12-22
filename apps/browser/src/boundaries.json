@@ -37,12 +37,32 @@
   },
   "rows": [
     {
+      "id": "socket:doctor-hello",
+      "source": "socket",
+      "guard": "Doctor sends only hello when cliControl is enabled. It accepts a framed reply of up to 4096 bytes and emits a fixed status. No peer metadata, error messages or paths enter the local snapshot.",
+      "checks": [
+        "crates/ardia-doctor/src/tests.rs#socket_protocol_and_framing",
+        "crates/ardia-doctor/src/tests.rs#report_never_copies_untrusted_text"
+      ],
+      "detected": false
+    },
+    {
+      "id": "plugin-extension:doctor-status",
+      "source": "plugin-extension",
+      "guard": "Doctor accepts four exact bridge status words. All other bytes become unknown. The snapshot never includes extension names, identifiers or free text.",
+      "checks": [
+        "crates/ardia-doctor/src/tests.rs#bridge_accepts_only_whole_status_words",
+        "crates/ardia-doctor/src/proofs.rs#only_exact_status_words_survive_scrubbing"
+      ],
+      "detected": false
+    },
+    {
       "id": "native:ui-response-diagnostics",
       "source": "native",
-      "guard": "Native GPUI input and display callbacks produce only fixed activity, control, window and source categories, code line numbers, counts and timings. No event text, control labels, page content, positions or identifiers. Skip private browser windows. Require the same sharing period to report an outcome. The local reporting CLI independently validates categories and numbers before printing.",
+      "guard": "Native GPUI input and display callbacks produce only fixed activity, control, window and source categories, code line numbers, counts and timings. No event text, control labels, page content, positions or identifiers. Private browser windows count only under the fixed category private (spec/privacy.md: a private window adds to counts, never a URL or a title), and windows the store doesn't know stay unreported. Require the same sharing period to report an outcome. The local reporting CLI independently validates categories and numbers before printing.",
       "checks": [
         "crates/ardia-profile/src/record/cadence.rs#a_dip_wakes_the_reporter_on_the_first_missed_refresh_and_counts_each_loss",
-        "crates/ardia-ui/src/press_telemetry/dead_click.rs#private_and_missing_windows_are_not_reportable",
+        "crates/ardia-ui/src/press_telemetry/dead_click.rs#private_windows_report_as_private_and_missing_windows_stay_quiet",
         "crates/ardia-ui/src/press_telemetry/dead_click.rs#real_clicks_wait_for_delayed_effects_recheck_consent_and_limit_reports",
         "scripts/fps-drops.test.mjs#untrusted labels, misleading numeric strings and terminal escapes cannot reach the reporter"
       ],
@@ -55,6 +75,23 @@
       "checks": [
         "crates/ardia-telemetry/src/native_crash.rs#only_a_matching_browser_exception_gets_the_saved_layout_note",
         "crates/ardia-telemetry/src/native_crash.rs#the_layout_write_note_ignores_unknown_keys_and_anything_but_small_integers"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native-crash:minidump",
+      "source": "native",
+      "guard": "Linux and Windows crash dumps, read only from inside the profile the engine reports it opened. Linux also needs the crash handler to have been given that same folder by ardia-launch, which picks it by the app's own rule, and Windows reads only with an engine that keeps every launch's dumps in its own profile and nothing when dumps were sent elsewhere, so no launch reads another profile's crashes. Each scan opens at most 512 files and 256 MiB, skips any over 32 MiB, keeps the newest five browser and five helper crashes and resumes after the last file it finished with, separately for each folder; a file it can't read yet holds the rest for at most five scans. Every offset, count, text length and stack step is bounded, and so is the text read from all annotations together. Only the module and offset of a frame, the signal or exception code, process kind, uptime, version and build IDs are kept: never memory, folders, annotations or an unknown library's name. It is sent once, through the same consent as a Mac crash report, and never for a crash from while sharing was off.",
+      "checks": [
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#every_cut_and_every_damaged_byte_is_read_without_a_panic",
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#a_chain_of_repeated_return_addresses_stops_at_the_step_limit",
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#notes_shared_by_every_module_are_read_only_up_to_the_budget",
+        "crates/ardia-app/src/hosted_desktop/linux.rs#the_launcher_and_the_app_agree_on_the_crash_folder_for_every_way_to_name_one",
+        "crates/ardia-telemetry/src/native_crash/minidump/tests.rs#nothing_from_memory_folders_or_annotations_leaves_with_a_crash",
+        "crates/ardia-telemetry/src/native_crash/dump_scan/tests.rs#malformed_dumps_and_helper_crashes_never_hide_a_browser_crash",
+        "crates/ardia-telemetry/src/native_crash/dump_folder.rs#linux_reads_only_the_folder_the_launcher_gave_this_profile",
+        "crates/ardia-telemetry/tests/integration/consent.rs#no_launch_sends_a_crash_from_another_profile_on_linux_or_windows",
+        "crates/ardia-telemetry/tests/integration/consent.rs#a_crash_dump_written_while_sharing_was_off_is_never_sent"
       ],
       "detected": false
     },
@@ -192,6 +229,16 @@
       "source": "frame",
       "guard": "Closes only notifications the same origin showed",
       "checks": []
+    },
+    {
+      "id": "chromium-page-message:pipCaptions",
+      "detected": false,
+      "source": "frame",
+      "guard": "macOS consumes captions locally for the active video PiP session from the main or a known live media frame. JSON is capped at 8192 UTF-16 units and plain text at 1024. A displayed cue stays bound to its sender until cleared.",
+      "checks": [
+        "crates/ardia-engine/src/macos/pip/ACPiPHost.mm",
+        "crates/ardia-engine/tests/pip_document_window.mm"
+      ]
     },
     {
       "id": "chromium-page-message:nowPlaying",
@@ -415,6 +462,20 @@
       ]
     },
     {
+      "id": "desktop-page:icon-links",
+      "source": "page",
+      "guard": "Primary-frame icon link changes are limited to HTTP, HTTPS, inline images or an explicit clear. Chromium and WebKit page channels cap messages at 64 KiB. WebKit accepts up to 16 addresses. Inline icons use the bounded data URI decoder. Remote refreshes use the same URL, private profile and download limits as initial loads.",
+      "detected": false,
+      "checks": [
+        "crates/ardia-engine/src/bridge_event.rs#fn favicon_link_reports_require_a_primary_frame_and_an_image_address_or_clear",
+        "engine/ardiacore-linux/tests/page_messages_test.cc#clear favicon",
+        "scripts/gpui-invariants.test.mjs#a loaded document reports icon removal",
+        "crates/ardia-webkit/src/page/tests.rs#fn helpers_follow_webkit_tab",
+        "crates/ardia-ui/src/primitives/favicon.rs#fn data_uris_decode_once_and_reject_garbage",
+        "crates/ardia-app/tests/integration/pages_and_prompts.rs#fn remote_favicons_load_once_and_skip_private_windows"
+      ]
+    },
+    {
       "id": "gpui-media:artwork",
       "source": "page",
       "guard": "crates/ardia-app/src/media_artwork.rs: a page's Media Session artwork or video poster address is only fetched when it is plain http(s) under 2048 bytes (favicons::is_remote), through the engine's credential-less image fetch capped at 2 MiB; decode_artwork refuses empty, oversized and SVG bytes and decodes only through web_image::thumbnail (4096 px source limit, 256 px out) on a worker thread; at most 4 fetches run, at most 32 images are kept in all (keyed by profile and address, oldest dropped first), and a failed address waits 2 minutes before another try",
@@ -462,9 +523,9 @@
         "crates/ardia-engine/src/policy.rs#pub fn from_question",
         "crates/ardia-app/src/file_arms/mod.rs#pub fn answer_chooser",
         "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel",
-        "crates/ardia-app/tests/integration/control_areas.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
-        "crates/ardia-app/tests/integration/control_areas.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
-        "crates/ardia-app/tests/integration/control_areas.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
+        "crates/ardia-app/tests/integration/control_areas/files.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
+        "crates/ardia-app/tests/integration/control_areas/files.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
+        "crates/ardia-app/tests/integration/control_areas/files.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
       ]
     },
     {
@@ -473,7 +534,7 @@
       "guard": "On Linux a GPUI text field's Paste and Paste and Match Style, the address bar menu's paste check and a plugin's clipboard read take the copy-and-paste clipboard (another app's selection, a page's copy or the app's own) through engine.op readClipboardText, which answers only ui::Clipboard's plain text; a field's text goes through the same insert_pasted path as any paste (newline folding where the field asks for it), the menu only classifies it with classify_paste, a plugin gets it as a string, it is never parsed or run, an empty answer is final, and only an engine that cannot answer falls back to GPUI's own clipboard",
       "detected": false,
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc#static void ReadClipboardText",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_clipboard.cc#void ReadDesktopClipboardText",
         "crates/ardia-engine/src/desktop.rs#fn linux_reads_clipboard_text_through_the_engine",
         "crates/ardia-ui/src/primitives/text_input.rs#fn paste_reads_the_engine_clipboard_and_falls_back_only_when_the_engine_cannot_answer",
         "crates/ardia-ui/src/primitives/text_input.rs#fn url_bar_menus_and_plugins_read_the_engine_clipboard_not_gpuis_own"
@@ -494,13 +555,13 @@
     {
       "id": "gpui-webkit-menu:saveVideoFrame",
       "source": "page",
-      "guard": "Save Video Frame As\u2026 takes the video's address from WebKit's hit test and the frame from a canvas script in Ardia's isolated world: the suggested name keeps only the address's last path segment, percent-decoded, with separators, colons and control characters replaced, leading dots trimmed and its length capped, falling back to Video Frame; only a data:image/png;base64 answer is decoded and written, and only to the file the user picks in the save sheet",
+      "guard": "Save Video Frame As… takes the video's address from WebKit's hit test and the frame from a canvas script in Ardia's isolated world: the suggested name keeps only the address's last path segment, percent-decoded, with separators, colons and control characters replaced, leading dots trimmed and its length capped, falling back to Video Frame; only a data:image/png;base64 answer is decoded and written, and only to the file the user picks in the save sheet",
       "detected": false,
       "checks": [
         "crates/ardia-webkit/src/context_menu.rs#pub fn file_stem",
         "crates/ardia-webkit/src/context_menu.rs#pub fn frame_file_name",
         "crates/ardia-webkit/src/context_menu.rs#pub fn png_of_data_url",
-        "crates/ardia-app/src/context_menu_share.rs#fn shared_images_get_a_safe_name_and_only_the_newest_stay",
+        "crates/ardia-app/src/context_menu_share/tests.rs#fn shared_images_get_a_safe_name_and_only_the_newest_stay",
         "crates/ardia-app/src/webkit/context_menu.rs#fn the_shared_hostile_inputs_give_a_plain_png_name_and_decode_only_png_data_urls"
       ]
     },
@@ -615,9 +676,10 @@
     {
       "id": "search-engine:customEngineFrom",
       "source": "sync",
-      "guard": "Custom engines are rebuilt from their four declared fields; templates must be http(s) with %s; suggestion requests bound to the live extension registry",
+      "guard": "A custom search template must be http(s), hold %s and keep it out of the site's address, so the typed text can never pick the host. The desktop app can send only a SuggestRequest, which an engine or an approved provider builds from its own template with a host the typed text can't change",
       "checks": [
-        "packages/core/src/engines.ts#customEngineFrom"
+        "crates/ardia-omnibox/src/engines.rs#pub fn search_template_error",
+        "crates/ardia-omnibox/src/suggest_request.rs#fn host_is_fixed"
       ],
       "findings": [
         "C2",
@@ -756,8 +818,26 @@
       "guard": "Rust Chromium bookmarks parser behind libardia_import, which the Mac reads every Chrome-family Bookmarks and AccountBookmarks file through (ChromiumBookmarks.swift, linked as libardia_apple in ArdiaCoreRS.xcframework): a Bookmarks file over 64 MiB is refused before it is read, RFC JSON only with at most 200 nested containers, 64 folder levels and 250,000 nodes; titles and URLs reach the tree verbatim and scheme policy stays with import:bookmarks; the shared hostile list runs through the static library and every vector through the Swift caller",
       "checks": [
         "packages/core-rs/crates/ardia-import-core/src/chromium_bookmarks.rs",
+        "packages/core-rs/crates/ardia-import-core/tests/input_boundaries.rs#fn damaged_bookmark_exports_preserve_import_contracts",
         "packages/import/ios/Core/ChromiumBookmarks.swift",
         "packages/core-rs/tests/import-bookmarks/test_import_bookmarks.py"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native:desktop-relaunch",
+      "source": "native",
+      "guard": "Only a committed restart or update can start a waiter. The running executable selects an absolute app bundle, Linux executable or package launcher, or Windows executable. APPIMAGE must name an executable and APPDIR must match the running package. The Unix waiter receives separate arguments and waits for pipe closure. Windows waits on an inherited process handle and reads literal paths from its environment. Explicit data folders stay explicit and default profiles keep their native layout. Restart forwards only effective IPC suppression, safe mode and the explicit engine selector as literal arguments.",
+      "checks": [
+        "crates/ardia-app/src/relaunch/mod.rs#pub(crate) fn if_chosen(",
+        "crates/ardia-app/src/relaunch/mod.rs#pub(crate) fn from_launch(",
+        "crates/ardia-app/src/relaunch/tests.rs#fn restart_uses_the_last_explicit_selector_before_the_engine_separator",
+        "crates/ardia-app/src/relaunch/windows.rs#fn windows_forwards_only_effective_restart_flags_as_literal_arguments",
+        "crates/ardia-app/src/relaunch/linux.rs#fn linux_program(",
+        "crates/ardia-app/src/relaunch/unix.rs#fn start(",
+        "crates/ardia-app/src/relaunch/windows.rs#fn start(",
+        "crates/ardia-app/src/relaunch/linux.rs#fn linux_uses_the_running_package_and_rejects_unsafe_images",
+        "crates/ardia-app/src/relaunch/windows.rs#fn windows_requires_an_executable_and_passes_the_folder_literally"
       ],
       "detected": false
     },
@@ -819,8 +899,8 @@
         "crates/ardia-app/src/coordinator/quit/windows.rs#pub(crate) fn hold_update_for_quit(",
         "crates/ardia-app/src/coordinator/quit.rs#pub(crate) fn take_update_for_committed_quit(",
         "crates/ardia-app/src/windows_updates.rs#pub fn install_at_quit(",
-        "crates/ardia-app/src/windows_updates.rs#pub fn reopen_waiter(",
-        "crates/ardia-app/src/windows_updates.rs#fn the_reopen_waiter_hands_its_inputs_over_in_its_own_environment",
+        "crates/ardia-app/src/relaunch/windows.rs#pub fn reopen_waiter(",
+        "crates/ardia-app/src/relaunch/windows.rs#fn the_reopen_waiter_hands_its_inputs_over_in_its_own_environment",
         "crates/ardia-app/src/windows_updates.rs#fn a_signed_feed_offers_only_a_newer_build_on_the_chosen_channel",
         "crates/ardia-app/src/windows_updates.rs#fn an_offer_needs_both_a_newer_build_and_a_newer_version",
         "crates/ardia-app/src/windows_updates.rs#fn a_check_reads_one_signed_envelope_for_its_channel",
@@ -869,6 +949,7 @@
       "guard": "Rust Netscape HTML bookmarks parser behind libardia_import, not linked by any host yet: a file over 64 MiB is refused before it is read, 64 folder levels and 250,000 nodes with each folder reserved before its contents, no recursion on the input, and one slot per attribute the parser reads whatever a tag carries; entities decode once and titles and URLs reach the tree verbatim, place: queries are skipped and scheme policy stays with import:bookmarks; the shared hostile list runs through the static library",
       "checks": [
         "packages/core-rs/crates/ardia-import-core/src/netscape_bookmarks.rs",
+        "packages/core-rs/crates/ardia-import-core/tests/input_boundaries.rs#fn damaged_bookmark_exports_preserve_import_contracts",
         "packages/core-rs/tests/import-netscape/test_import_netscape.py"
       ],
       "detected": false
@@ -1281,8 +1362,12 @@
     {
       "id": "linux-second-launch:handOff",
       "source": "other-app",
-      "guard": "Linux engine hosting the GPUI app: every app-library launch, right after the profile lock (linux-second-launch:profileLock, taken first so two cold launches never split the locks), opens the data folder's ardia-engine.lock and, only when the profile lock is its own, tries flock LOCK_EX|LOCK_NB on it before Chromium's process singleton (kept for the life of the process when taken; the file is opened O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK and refused unless it is a regular file with one name that belongs to geteuid()). A launch that finds it held goes on to Chromium's singleton, which hands it to the running browser as stock; only if this launch takes the singleton anyway (IsChromeProcess doesn't know an executable named ardia, or the singleton's links are gone) and the engine lock is still held does it hand its arguments to the running Ardia instead of opening the profile. Unless Chromium's SingletonLock named a live owner that is still starting (younger than its tenth second) before the singleton (an Ardia restarting, which still holds the engine lock while it exits), the launch first keeps the singleton for a 3-second grace (AwaitGrace, retried every 50 ms): a bare accepted connection never counts as a live Ardia, since a quitting Ardia's backlog still completes connects. A launch whose links the shell all takes (PlanLaunch), still holding the singleton, sends them as its first request to ArdiaControl.sock (peer checked as below), one open_url for a single link or one open_urls batch (LinksRequest), with the grace's end as the deadline: any reply line ends the grace, and after the release that reply is read as the batch's answer, so no link is sent twice; a hang-up or failed write keeps retrying the locks for the rest of the grace without reconnecting, becomes the browser when they free (the first link then opens as stock) and otherwise refuses with that reason without resending; a reply still pending at the grace's end is read on the same connection after the release. A launch that asks for a window (no links, --new-window, --incognito or --app, or a link the shell doesn't take) or carries a refused switch keeps retrying the locks for the whole grace even when the socket accepts. It becomes the browser, keeping the singleton, when the locks come free; while they stay held it releases the singleton before handing off. A launch without links that reached the running Ardia tests the engine lock once more before asking for a window, with a shared probe it never keeps (ProbeShared), so a launch that holds no profile lock never holds the engine lock: free by then, the Ardia quit, so it exits PROFILE_IN_USE saying to open Ardia again. The arguments are Chromium's own reading of argv (GetArgs, fixed up as StartupTabProviderImpl does, without the value of a separate --data-dir), kept only when ShellTakesUrl takes them (http, https or file, at most 32 KiB, printable) and at most 64 (TakeableUrls), and sent as one escaped one-line open_urls JSON request (OpenUrlsRequest), or open_url for one link or a batch over the 1 MiB line (OpenUrlRequest); the rest of a launch, up to 64 links and an --app link, goes as one open_window request (OpenWindowRequest), private for --incognito, and a window that opens fewer than it asked for is reported as only part of the launch. An unknown_method answer, or the launch-only refusal an Ardia from before these methods sends before running anything (kLaunchOnlyRefusal), falls back to one open_url at a time or the old answers; nothing else is resent. A launch carrying a switch Chromium must honour itself that no window stands in for (SwitchKeepsChromiumOpening minus new-window, incognito and app, read from the argv as launched, before the engine adds its own --no-startup-window, so one the launch passed counts, each argument trimmed of ASCII whitespace and -- ending the switches as Chromium's CommandLine reads them) sends nothing and is refused without waiting on the socket, after the grace. The control socket must answer SO_PEERCRED as this user and, when its pid is visible, as the pid the lock file names (PeerProblem); a peer in another pid namespace reports pid 0, and then the trust rests on the uid alone. One absolute monotonic 15-second deadline covers a non-blocking connect (an unbound socket or a full backlog is retried every 100 ms), the writes and the whole reply, read with poll and EINTR retried; a reply line over 1 MiB, JSON nested deeper than 32, a reply that isn't the matching id's opened:true (opened:<n>, at most the batch, for open_urls) or an id-null error, or a lost answer after a request ends the hand-off without resending, and every message is one printable line (Printable): control characters are escaped (\\n, \\t, \\r, \\xNN, \\u00NN for C1), invalid UTF-8, overlong forms and surrogates (including a lone \\uD800 from the peer's JSON) become U+FFFD, and a peer's text is cut to 512 bytes. An Ardia that predates the engine lock is found after the singleton by a brief flock(LOCK_SH|LOCK_NB) on ardia.lock that only the engine lock's holder takes and lets go at once; the singleton is released, after the same grace, before any longer wait or refusal. The core reads no /proc file. Every failure is one stderr line starting 'Ardia hand-off: ' that names the folder and why, and exits PROFILE_IN_USE; nothing indeterminate reads as free.",
+      "guard": "For external links, Chromium singleton switches and the Linux fallback socket carry activation separately from URLs. LinkActivation accepts 1 to 1024 visible ASCII bytes, drops malformed tokens and suppresses focus for background launches. Each launch keeps its own token until routing selects the target window. Linux engine hosting the GPUI app: every app-library launch, right after the profile lock (linux-second-launch:profileLock, taken first so two cold launches never split the locks), opens the data folder's ardia-engine.lock and, only when the profile lock is its own, tries flock LOCK_EX|LOCK_NB on it before Chromium's process singleton (kept for the life of the process when taken; the file is opened O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK and refused unless it is a regular file with one name that belongs to geteuid()). A launch that finds it held goes on to Chromium's singleton, which hands it to the running browser as stock; only if this launch takes the singleton anyway (IsChromeProcess doesn't know an executable named ardia, or the singleton's links are gone) and the engine lock is still held does it hand its arguments to the running Ardia instead of opening the profile. Unless Chromium's SingletonLock named a live owner that is still starting (younger than its tenth second) before the singleton (an Ardia restarting, which still holds the engine lock while it exits), the launch first keeps the singleton for a 3-second grace (AwaitGrace, retried every 50 ms): a bare accepted connection never counts as a live Ardia, since a quitting Ardia's backlog still completes connects. A launch whose links the shell all takes (PlanLaunch), still holding the singleton, sends them as its first request to ArdiaControl.sock (peer checked as below), one open_url for a single link or one open_urls batch (LinksRequest), with the grace's end as the deadline: any reply line ends the grace, and after the release that reply is read as the batch's answer, so no link is sent twice; a hang-up or failed write keeps retrying the locks for the rest of the grace without reconnecting, becomes the browser when they free (the first link then opens as stock) and otherwise refuses with that reason without resending; a reply still pending at the grace's end is read on the same connection after the release. A launch that asks for a window (no links, --new-window, --incognito or --app, or a link the shell doesn't take) or carries a refused switch keeps retrying the locks for the whole grace even when the socket accepts. It becomes the browser, keeping the singleton, when the locks come free; while they stay held it releases the singleton before handing off. A launch without links that reached the running Ardia tests the engine lock once more before asking for a window, with a shared probe it never keeps (ProbeShared), so a launch that holds no profile lock never holds the engine lock: free by then, the Ardia quit, so it exits PROFILE_IN_USE saying to open Ardia again. The arguments are Chromium's own reading of argv (GetArgs, fixed up as StartupTabProviderImpl does, without the value of a separate --data-dir), kept only when ShellTakesUrl takes them (http, https or file, at most 32 KiB, printable) and at most 64 (TakeableUrls), and sent as one escaped one-line open_urls JSON request (OpenUrlsRequest), or open_url for one link or a batch over the 1 MiB line (OpenUrlRequest); the rest of a launch, up to 64 links and an --app link, goes as one open_window request (OpenWindowRequest), private for --incognito, and a window that opens fewer than it asked for is reported as only part of the launch. An unknown_method answer, or the launch-only refusal an Ardia from before these methods sends before running anything (kLaunchOnlyRefusal), falls back to one open_url at a time or the old answers; nothing else is resent. A launch carrying a switch Chromium must honour itself that no window stands in for (SwitchKeepsChromiumOpening minus new-window, incognito and app, read from the argv as launched, before the engine adds its own --no-startup-window, so one the launch passed counts, each argument trimmed of ASCII whitespace and -- ending the switches as Chromium's CommandLine reads them) sends nothing and is refused without waiting on the socket, after the grace. The control socket must answer SO_PEERCRED as this user and, when its pid is visible, as the pid the lock file names (PeerProblem); a peer in another pid namespace reports pid 0, and then the trust rests on the uid alone. One absolute monotonic 15-second deadline covers a non-blocking connect (an unbound socket or a full backlog is retried every 100 ms), the writes and the whole reply, read with poll and EINTR retried; a reply line over 1 MiB, JSON nested deeper than 32, a reply that isn't the matching id's opened:true (opened:<n>, at most the batch, for open_urls) or an id-null error, or a lost answer after a request ends the hand-off without resending, and every message is one printable line (Printable): control characters are escaped (\\n, \\t, \\r, \\xNN, \\u00NN for C1), invalid UTF-8, overlong forms and surrogates (including a lone \\uD800 from the peer's JSON) become U+FFFD, and a peer's text is cut to 512 bytes. An Ardia that predates the engine lock is found after the singleton by a brief flock(LOCK_SH|LOCK_NB) on ardia.lock that only the engine lock's holder takes and lets go at once; the singleton is released, after the same grace, before any longer wait or refusal. The core reads no /proc file. Every failure is one stderr line starting 'Ardia hand-off: ' that names the folder and why, and exits PROFILE_IN_USE; nothing indeterminate reads as free.",
       "checks": [
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_open_urls.cc#Activation LinkActivation(",
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_launch_urls.cc#linux_open_urls::LinkActivation(",
+        "crates/ardia-engine/src/platform/linux.rs#external_links_accept_only_bounded_activation_tokens_and_honor_no_focus",
+        "crates/ardia-app/src/coordinator/tests.rs#external_activation_follows_the_routed_window_unless_focus_is_suppressed",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome ClaimEngine(",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome HandOffAfterSingleton(",
         "engine/ardiacore-linux/src/ardia/linux/ac_linux_hand_off.cc#Outcome HandOffToEarlier(",
@@ -1367,9 +1452,11 @@
     {
       "id": "linux-control-socket:launchOnlyPeer",
       "source": "other-app",
-      "guard": "Linux GPUI app: a control-socket peer of this user (SO_PEERCRED, start time rechecked) whose /proc/<pid>/exe isn't a deleted file is admitted launch-only (open_url, open_urls, open_window and open_queued and nothing else, opens_launch_links; no status, subscribe, quit or token scope) without program control when that executable is the app's own, or when it is named ardia or chrome in the folder the app's own executable was installed in, read from /proc/self/exe with an update's ' (deleted)' suffix removed (launched_from_own_install), so a second launch after a package update or across the chrome-to-ardia rename can still hand off links. open_urls takes 1 to 64 strings and opens only those admit_incoming_url admits, as one ordered link batch. open_window takes private and up to 64 strings, resolves each like typed input and opens only those admit_incoming_url then admits (no javascript:, data:, view-source: or invisible characters; launch_window_target), each tab after the last, refuses the request when it admits none and answers how many links it opened. Relative paths, other names in the folder (chrome-sandbox, chrome_crashpad_handler), subfolders and other folders fall through to the doorbell's normal verdict. AppImage runs (a new mount path per run) and Flatpak launches (pid 0 across pid namespaces, so no peer token) are not admitted this way. Each launch-only admission and each Linux peer refusal adds one consent-gated count (control_launch_only_admissions, control_linux_peer_refusals) with no path, name or pid.",
+      "guard": "Linux GPUI app: a control-socket peer of this user (SO_PEERCRED, start time rechecked) whose /proc/<pid>/exe isn't a deleted file is admitted launch-only (open_url, open_urls, open_window and open_queued and nothing else, opens_launch_links; no status, subscribe, quit or token scope) without program control when that executable is the app's own, or when it is named ardia or chrome in the folder the app's own executable was installed in, read from /proc/self/exe with an update's ' (deleted)' suffix removed (launched_from_own_install), so a second launch after a package update or across the chrome-to-ardia rename can still hand off links. open_urls takes 1 to 64 strings and opens only those admit_incoming_url admits, as one ordered link batch. open_window takes private and up to 64 strings, resolves each like typed input and opens only those admit_incoming_url then admits (no javascript:, data:, view-source: or invisible characters; launch_window_target), each tab after the last, refuses the request when it admits none and answers how many links it opened. Relative paths, other names in the folder (chrome-sandbox, chrome_crashpad_handler), subfolders and unrelated installations fall through to the doorbell's normal verdict. Across AppImage mounts or temporary extractions, both absolute paths must have the runtime's .mount_ or appimage_extracted_ directory directly above lib/ardia/ardia. The verified peer executable digest must match the digest of /proc/self/exe and the peer token must still be live. This grants launch methods only. Flatpak launches across pid namespaces have no peer token and remain excluded. Each launch-only admission and each Linux peer refusal adds one consent-gated count (control_launch_only_admissions, control_linux_peer_refusals) with no path, name or pid.",
       "checks": [
         "crates/ardia-app/src/control_peer/linux.rs#pub fn launched_from_own_install(",
+        "crates/ardia-app/src/control_peer/linux.rs#pub(crate) fn same_appimage_browser(",
+        "crates/ardia-app/src/control_peer/tests/linux.rs#appimage_relaunches_require_the_same_browser_across_mounts",
         "crates/ardia-app/src/control_peer/tests/linux.rs#a_launch_from_the_browsers_own_install_folder_is_its_own_code_across_an_update",
         "crates/ardia-app/src/control_doorbell/tests/linux.rs#a_linux_launch_after_an_update_replaced_the_running_browser_still_hands_off_links",
         "crates/ardia-app/src/control_doorbell/tests/linux.rs#a_linux_relaunch_can_open_links_without_program_access",
@@ -1383,7 +1470,7 @@
     {
       "id": "linux-control-socket:peerIdentity",
       "source": "other-app",
-      "guard": "Linux GPUI app: a control-socket peer that isn't admitted launch-only is identified for the doorbell by the file it runs. After SO_PEERCRED and its start time (the peer token), control_peer::resolve opens /proc/<pid>/exe itself (the inode the process runs, not a path that can be swapped), requires a regular file with at least one link and at most 512 MiB, hashes that open file with SHA-256 in 64 KiB reads, and keeps the hash only when the file's device, inode, size, mtime and ctime didn't change while it was read, every byte up to its size was read, /proc/<pid>/exe still names the same absolute path afterwards and that path is still the same device and inode (so a process that exec'd, a file replaced or renamed over, or a path swapped meanwhile gets none), and the peer token is still alive after all of it (so a reused pid is an unknown program). That hash is the peer's cdhash, so the approval key is code:<sha256>:<path> and the doorbell offers Allow for 30 Minutes and Always Allow, saved in ArdiaControlApprovals.json as on macOS; a changed file hashes differently and is asked about again. A deleted, replaced or memfd executable, one this user can't open (unreadable or a non-dumpable process), a special or oversized file, the app's own install (launched_from_own_install, admitted launch-only by path and never read) and a program that acts for others (acts_for_others: a shell, env, busybox or toybox; an interpreter such as python, node, bun, perl, ruby, php, java, mono, dotnet or osascript; a code host such as gdb, gdb-multiarch, lldb, valgrind, electron, box64, box86, FEX, rosetta, wine, the dynamic loader ld-* or ld.so, qemu-*; a relay such as socat, nc, ncat, netcat, websocat, curl, ssh, sshd, sshd-session, dropbear or systemd-socket-proxyd; matched case-insensitively on the name before its first dot as a listed root followed by nothing or a version suffix of digits, separators, at most two ABI letters and -dbg, so nc.openbsd, python3.13t, python3.12m, python3.12-dbg, lldb-18 and box64-1.0 count and box does not), whose hash says nothing about what it runs or forwards, are checked by name before anything is opened and have no cdhash, so they can only be allowed once. After hashing, a renamed copy or hard link of a runner installed under a runner's name on PATH or in /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin or /bin is refused the same way (copies_a_runner: only same-size files are compared, by device and inode, then by SHA-256); a runner Ardia can't find there is keyed like any other program. That scan reads folders named by PATH, which may sit on a stalled network mount, so it runs on its own thread (within) and admission waits for it at most 2 s; with 16 scans already running (a stuck one keeps its slot) none is started, so stalled folders can't pile up threads, and a peer whose scan didn't finish in time is left unkeyed (Allow Once) and counted like an unreadable one. Only a peer whose file couldn't be read, named or hashed is counted as unhashed, deleted executables included, not one left unkeyed on purpose. Not stopped, as spec/automation.md says: Linux keeps no exec generation for a socket peer, so a process of the user's that connects and then execs an allowed program (or hands it the socket) is keyed as that program, and LD_PRELOAD or ptrace run code inside an allowed one; none of that reaches further than writing ArdiaControlApprovals.json, which the user's processes already can. Each such live peer adds one consent-gated count (control_linux_peer_unhashed) with no path, name or pid.",
+      "guard": "Linux GPUI app: a control-socket peer that isn't admitted launch-only is identified for the doorbell by the file it runs. After SO_PEERCRED and its start time (the peer token), control_peer::resolve opens /proc/<pid>/exe itself (the inode the process runs, not a path that can be swapped), requires a regular file with at least one link and at most 512 MiB, hashes that open file with SHA-256 in 64 KiB reads, and keeps the hash only when the file's device, inode, size, mtime and ctime didn't change while it was read, every byte up to its size was read, /proc/<pid>/exe still names the same absolute path afterwards and that path is still the same device and inode (so a process that exec'd, a file replaced or renamed over, or a path swapped meanwhile gets none), and the peer token is still alive after all of it (so a reused pid is an unknown program). That hash is the peer's cdhash, so the approval key is code:<sha256>:<path> and the doorbell offers Allow for 30 Minutes and Always Allow, saved in ArdiaControlApprovals.json as on macOS; a changed file hashes differently and is asked about again. An approval saved for a program inside a plugin's version folder (<data dir>/ProgramsV3/<plugin>/<version>/<path>) still lets that program in after a plugin update moves it to another version folder only when the new file hashes the same, the plugin and the path inside the version folder are the same, and the plugin's current link names the folder it now runs from (control_peer::carries_over); the grant stays under the saved key, so revoking it still ends it, and each such admission adds one consent-gated count (cli_socket_approvals_carried_over) with no path, name or pid. A deleted, replaced or memfd executable, one this user can't open (unreadable or a non-dumpable process), a special or oversized file, the app's own install (launched_from_own_install, admitted launch-only by path and never read) and a program that acts for others (acts_for_others: a shell, env, busybox or toybox; an interpreter such as python, node, bun, perl, ruby, php, java, mono, dotnet or osascript; a code host such as gdb, gdb-multiarch, lldb, valgrind, electron, box64, box86, FEX, rosetta, wine, the dynamic loader ld-* or ld.so, qemu-*; a relay such as socat, nc, ncat, netcat, websocat, curl, ssh, sshd, sshd-session, dropbear or systemd-socket-proxyd; matched case-insensitively on the name before its first dot as a listed root followed by nothing or a version suffix of digits, separators, at most two ABI letters and -dbg, so nc.openbsd, python3.13t, python3.12m, python3.12-dbg, lldb-18 and box64-1.0 count and box does not), whose hash says nothing about what it runs or forwards, are checked by name before anything is opened and have no cdhash, so they can only be allowed once. After hashing, a renamed copy or hard link of a runner installed under a runner's name on PATH or in /usr/local/sbin, /usr/local/bin, /usr/sbin, /usr/bin, /sbin or /bin is refused the same way (copies_a_runner: only same-size files are compared, by device and inode, then by SHA-256); a runner Ardia can't find there is keyed like any other program. That scan reads folders named by PATH, which may sit on a stalled network mount, so it runs on its own thread (within) and admission waits for it at most 2 s; with 16 scans already running (a stuck one keeps its slot) none is started, so stalled folders can't pile up threads, and a peer whose scan didn't finish in time is left unkeyed (Allow Once) and counted like an unreadable one. Only a peer whose file couldn't be read, named or hashed is counted as unhashed, deleted executables included, not one left unkeyed on purpose. Not stopped, as spec/automation.md says: Linux keeps no exec generation for a socket peer, so a process of the user's that connects and then execs an allowed program (or hands it the socket) is keyed as that program, and LD_PRELOAD or ptrace run code inside an allowed one; none of that reaches further than writing ArdiaControlApprovals.json, which the user's processes already can. Each such live peer adds one consent-gated count (control_linux_peer_unhashed) with no path, name or pid.",
       "checks": [
         "crates/ardia-app/src/control_peer/linux.rs#pub(super) fn executable_digest(",
         "crates/ardia-app/src/control_peer/linux.rs#fn fingerprint(",
@@ -1419,14 +1506,14 @@
         "crates/ardia-app/src/control_peer/mod.rs#pub fn acts_for_others(&self)",
         "crates/ardia-app/src/control_peer/mod.rs#a_macos_relay_or_code_host_is_never_remembered_by_identifier_team_or_cdhash",
         "crates/ardia-app/tests/integration/control_doorbell.rs#a_relay_or_code_host_can_only_be_let_in_once_and_asks_again_next_time",
-        "crates/ardia-app/tests/integration/control_doorbell.rs#macos_nc_reaching_the_socket_is_named_by_its_signature_and_only_ever_let_in_once"
+        "crates/ardia-app/tests/integration/macos_integration/real_peers.rs#macos_nc_reaching_the_socket_is_named_by_its_signature_and_only_ever_let_in_once"
       ],
       "detected": false
     },
     {
       "id": "socket-native:tabs.input",
       "source": "socket",
-      "guard": "tabs.input params pass the method's closed schema, then Rust input validation (crates/ardia-app/src/control_ops/tab_engine.rs): one of eight actions with only that action's fields (clickCount on down and up only), finite coordinates within 0-100000, left or middle buttons (a right click or control-click would open Ardia's own menu), known modifiers (no control or meta on the wheel, which zooms), wheel deltas within \u00b110000, a key that is one printable character or a key name other than ContextMenu (or Shift+F10) and a code that is a key code, and well-formed NUL-free text of at most 4096 units; private and ineligible tabs are refused. crates/ardia-app/src/control_ops/tab_engine.rs tests exercise the validator and hostile fields; the engine checks again on its own (Dispatch, KeyEvent, KeyOf, PointOf, Takes, TakesInput, Text) and packages/ardiacore/scripts/tab-tools-check.mjs exercises live socket delivery",
+      "guard": "tabs.input params pass the method's closed schema, then Rust input validation (crates/ardia-app/src/control_ops/tab_engine.rs): one of eight actions with only that action's fields (clickCount on down and up only), finite coordinates within 0-100000, left or middle buttons (a right click or control-click would open Ardia's own menu), known modifiers (no control or meta on the wheel, which zooms), wheel deltas within ±10000, a key that is one printable character or a key name other than ContextMenu (or Shift+F10) and a code that is a key code, and well-formed NUL-free text of at most 4096 units; private and ineligible tabs are refused. crates/ardia-app/src/control_ops/tab_engine.rs tests exercise the validator and hostile fields; the engine checks again on its own (Dispatch, KeyEvent, KeyOf, PointOf, Takes, TakesInput, Text) and packages/ardiacore/scripts/tab-tools-check.mjs exercises live socket delivery",
       "checks": [
         "crates/ardia-app/src/control_ops/tab_engine.rs#input",
         "crates/ardia-app/src/control_ops/tab_engine.rs#input_is_checked_like_the_old_app",
@@ -1469,20 +1556,9 @@
       "source": "release-list",
       "guard": "Android release builds only, in the front; a 10 s deadline and a 1,000,000-character cap on each answer; tags must be refs/tags/android-v<release version> (androidRelease.ts, the parser the release script uses) on the installed build's channel and newer than it, at most 3 looked up a check; a release is offered only when draft is false, its tag_name is that tag, published_at is a real UTC time and an asset in state uploaded named Ardia-<version>.apk has exactly the download URL the app builds itself; stored memory (next check, offered versions, unpublished tags) is re-validated on read; the download request is rebuilt from that URL (updateDownloadRequest) and AppUpdateHandoff.kt checks it again before the DownloadManager or another browser gets it. The shared hostile list runs through every guard and the download request in apps/phone/src/lib/appUpdate.test.ts; the install reads the release's Ardia-<version>.apk.sha256 asset (required for an offer, at the URL the app builds) only as one sha256sum line for that file name, and AppUpdateHandoff.kt installs only a cache copy whose SHA-256 matches it, deleting the download otherwise; GitHub's asset digest is taken only as sha256:<64 lowercase hex> and must agree with the checksum file, standing in for it only when the file can't be reached; the install streams that copy into a PackageInstaller session for Ardia's own package, hashing it again and abandoning the session on a mismatch, and takes the status only from Ardia's own unexported receiver; installer callbacks are taken only for EXTRA_SESSION_ID values Ardia recorded before commit, and the ready notification's install request only with the one-time token it carried",
       "checks": [
-        "apps/phone/src/lib/appUpdate.ts#newerTaggedVersions",
-        "apps/phone/src/lib/appUpdate.ts#publishedRelease",
-        "apps/phone/src/lib/appUpdate.ts#isReleaseDownloadUrl",
-        "apps/phone/src/lib/appUpdate.ts#updateDownloadRequest",
-        "apps/phone/src/lib/appUpdate.ts#parseUnpublished",
-        "apps/phone/src/lib/appUpdate.ts#readGitHubJson",
         "packages/core/src/androidRelease.ts#parseAndroidRelease",
         "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#releaseApkName",
-        "apps/phone/src/lib/appUpdate.test.ts#the download action builds its request only from this repo's exact APK address",
-        "apps/phone/src/lib/appUpdate.ts#parseReleaseChecksum",
         "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#verifiedCopy",
-        "apps/phone/src/lib/appUpdate.test.ts#the release checksum file is read only in sha256sum's own form",
-        "apps/phone/src/lib/appUpdate.ts#assetDigest",
-        "apps/phone/src/lib/appUpdate.ts#checksumVerdict",
         "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#install",
         "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateInstaller.kt#report",
         "packages/phone/android/src/main/java/com/ardia/phone/AppUpdateHandoff.kt#noteInstallRequest"
@@ -1518,48 +1594,37 @@
         "packages/phone/android/src/main/java/com/ardia/phone/ResearchPageLoader.kt#private suspend fun extractInert",
         "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#redirectHopsToPrivateAddressesReturnNoText",
         "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#crossOriginRedirectDropsCredentialHeaders",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchAddressPolicy.swift#public static func allows",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchProxy.swift#private func serve",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Research/ResearchPageFetcher.swift#func fetch",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ResearchAddressPolicyTests.swift#redirectsToPrivateServicesReturnNoSourceText"
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/ResearchAddressPolicy.swift#public static func allows",
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift#private func serve",
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchPageFetcher.swift#func fetch",
+        "apps/iphone/ArdiaUI/Tests/ArdiaWebTests/ResearchAddressPolicyTests.swift#redirectsToPrivateServicesReturnNoSourceText"
+      ],
+      "detected": false
+    },
+    {
+      "id": "android-media-card:artwork",
+      "source": "page",
+      "guard": "Android's system media card shows artwork whose address a page sets. PageMediaMessage.artwork keeps only plain https addresses, and the card carries none for an Incognito tab. PageMediaSessionService gives media3 its own BitmapLoader (PageMediaArtwork), so media3 never opens a connection: the bytes come from HttpFaviconFetcher in its HTTPS-only mode, so no redirect can move the request to plain HTTP, and it checks every redirect hop and DNS answer against ResearchAddressPolicy and stops at 1 MiB, and FaviconPixels.decode scales them to 512 px",
+      "checks": [
+        "packages/phone/android/src/main/java/com/ardia/browser/PageMediaSessionService.kt#setBitmapLoader(CacheBitmapLoader(artwork))",
+        "packages/phone/android/src/main/java/com/ardia/browser/PageMediaMessage.kt#fun artwork",
+        "apps/android/app/src/main/kotlin/com/ardia/android/media/NowPlaying.kt#PageMediaSessionHub.artwork = ",
+        "apps/android/app/src/test/kotlin/com/ardia/android/media/MediaCardArtworkTest.kt#fun everyMediaSessionLoadsArtworkThroughArdia",
+        "apps/android/app/src/test/kotlin/com/ardia/android/media/MediaCardArtworkTest.kt#fun artworkNeverLeavesHttps"
       ],
       "detected": false
     },
     {
       "id": "phone-favicons:iconAddresses",
       "source": "page",
-      "guard": "Android fetches site icons for the tab favicons, the Space tiles and the Mac tabs widget only through HttpFaviconFetcher, which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. The tab favicon shows the PNG made from those checked bytes (FaviconModule returns it as a data address), so React Native's image loader never fetches the icon address itself, and a look without that image shows no icon. iPhone's loaders are not covered yet (#6321)",
+      "guard": "Android loads every image address a page or a synced tab chooses for the tab, bar, library, search and Space icons, the mini player's artwork and the Mac tabs widget only through HttpFaviconFetcher (FaviconCache in Pieces.kt, FaviconFetcher in SystemExport.kt), which runs every hop through ResearchFetch with manual redirects (max 10), no cookies, no proxy and a 1 MiB cap counted as the body streams, and only on the public web: each hop's host must pass ResearchAddressPolicy.allowsHost, which on Android takes an IPv4 literal only in canonical dotted decimal with no trailing dot (OkHttp connects to a numeric host without asking ResearchDns, and Android reads 010.0.0.1 as 10.0.0.1 where the policy would read octal), and ResearchDns refuses a name that resolves to any non-public address on each connection, so no icon address, redirect or DNS answer reaches a private, loopback, link-local, CGNAT, ULA or metadata address. A page on the local network shows its letter tile (#6367). FaviconPixels.sampleFor refuses an image over 4096 px on a side before decoding. Private tabs load through their own PageImageCache, with no disk cache, forgotten when Incognito ends. The mini player's artwork loads through ArtworkCache, which is HTTPS-only, so a redirect can't move it to plain HTTP, and memory only. It keeps regular and Incognito artwork in separate caches, and the Incognito one is forgotten, with its running loads, when Incognito ends. MiniPlayerRules.artwork already drops artwork from an Incognito tab before it loads. PageImageFetchTest fails when any other file in the app opens its own HTTP client. iPhone: iphone-page-images:addresses",
       "checks": [
-        "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#suspend fun fetch",
+        "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#suspend fun answer",
+        "packages/phone/android/src/main/java/com/ardia/design/FaviconPixels.kt#fun sampleFor",
+        "apps/android/app/src/main/kotlin/com/ardia/android/ui/Pieces.kt#private val privately = PageImageCache",
+        "apps/android/app/src/test/kotlin/com/ardia/android/ui/PageImageFetchTest.kt#fun aRedirectToALocalAddressStopsBeforeTheSecondRequest",
         "packages/phone/android/src/main/java/com/ardia/research/ResearchFetch.kt#class ResearchDns",
         "packages/phone/android/src/test/java/com/ardia/research/ResearchAddressPolicyTest.kt#faviconsAreFetchedOnlyFromThePublicWeb"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-page:downloadPrompt",
-      "source": "page",
-      "guard": "iPhone's download prompt (Download \u201cname\u201d?) shows a file name the server or the link chose. Both suggested names and percent-decoded URL path parts go through ResponseDownload.sanitizedFileName, which splits past slash and backslash separators at the Unicode scalar level (so combining or joining scalars after a separator can't hide path traversal), strips every Unicode control, format, line/paragraph separator, surrogate, private-use and unassigned scalar (so a right-to-left override or newline can't disguise an extension or spoof the dialog), rejects dot segments, skips data: URL paths, falls back to host or a generic label, and shortens to 80 characters keeping a short extension. DownloadManager.uniqueURL runs the same sanitization, caps saved filenames to 200 UTF-8 bytes, and appends as a single path component. Action downloads are restricted to http, https, blob and data schemes (ResponseDownload.allowsScheme). View is offered only for a main-frame response the page can show, nothing downloads until the person taps Download, and a superseded, cancelled, discarded or navigated prompt always cancels (ResponseDownload.responseDecision and navigationGeneration checks).",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/ResponseDownload.swift#static func sanitizedFileName",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/ResponseDownload.swift#static func shownName",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/ResponseDownload.swift#static func responseDecision",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/ResponseDownload.swift#static func allowsScheme",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/DownloadManager.swift#nonisolated static func uniqueURL",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/WebTab.swift#fileprivate func askToDownload",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ResponseDownloadTests.swift#a site can't put line breaks, control characters or a right-to-left override in the prompt"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-page:linkPreview",
-      "source": "page",
-      "guard": "iPhone's link preview (a long press on a page link) loads only http and https web links (LinkPreviewPolicy.allowsInitial, refusing file:, data:, blob:, javascript:, vbscript:, ardia-browse: and external app routes) in a separate WKWebView with the pressing tab's non-persistent Incognito or normal data store, installing a preview-local content blocker context with its own counter before preparing navigation and re-preparing across redirects. It has no UI delegate, takes no touches, blocks inline playback, autoplay, Picture in Picture, AirPlay, popups, downloads, all Content-Disposition attachments across frames and origins, HTTP auth prompts and TLS certificate bypasses, restricts subframes to http/https/about:blank/about:srcdoc, and tears down its web view, rule lists, scripts and message handlers on disappear and deinit. Opening the preview loads the same checked link in the tab.",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/LinkPreview.swift#enum LinkPreviewPolicy",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/LinkPreview.swift#final class LinkPreviewController",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/LinkPreview.swift#ExternalLinks.route(url",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/LinkPreviewPolicyTests.swift#initial previews allow only http and https web links"
       ],
       "detected": false
     },
@@ -1568,23 +1633,24 @@
       "source": "page",
       "guard": "iPhone's Visit Website on a This Connection Is Not Private page. It is offered only after a main-frame https load failed provisionally with a certificate error whose own error URL and server trust were reported by WebKit (never falling back to the previous committed page), and only after Show Details and a confirmation bound to that failure's unique visitToken and navigationGeneration (rejecting stale or replacement confirmations). The exception is kept in memory only (never written to disk), for that exact normalized host, port and leaf certificate, and for the tab's side (normal or Incognito); Incognito exceptions end with the Incognito session. Both WebTab and WKDownload server-trust challenges are answered with the server's own trust only when all of those match; any other certificate, host, port or challenge gets WebKit's default handling. While a page is on an excepted host and port its native security reads insecure and the address bar marks it Not Secure, clearing immediately on navigation to another origin (pageIsInsecure).",
       "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/CertificateExceptions.swift#public func allows",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/WebTab.swift#public func visitDespiteCertificate",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/WebTab.swift#if method == NSURLAuthenticationMethodServerTrust",
-        "apps/phone/src/lib/addressSecurity.ts#export function pageIsInsecure",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/CertificateExceptionsTests.swift#a site is let through only with the certificate it was refused with"
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Policy/CertificateExceptions.swift#public func allows",
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Host/WebTab.swift#public func visitDespiteCertificate"
       ],
       "detected": false
     },
     {
       "id": "phone-page:androidCertificateTrust",
       "source": "page",
-      "guard": "Android's base-config permits HTTP and trusts system and user-installed CAs for normal and Incognito WebViews and native clients using platform trust. The domain-config requires HTTPS and system CAs only for Ardia telemetry, OpenAI and ChatGPT accounts, Google Drive sync and GitHub releases, including subdomains, in both WebViews and native clients. Android verifies chains, hostnames and validity. WebViewPageClient cancels reported SSL errors unless the error URL's normalized host and port and the leaf certificate's SHA-256 fingerprint match an in-memory session exception for that tab's normal or Incognito side (approved only after Show Details and a refusal-token-bound Visit Website confirmation); when letting a match through it clears WebView's host-wide SSL preferences so other ports and certificates still hit onReceivedSslError and get default cancellation, marks the host as insecure for the session, and drops Incognito exceptions when private browsing ends.",
+      "guard": "Android's network security config permits HTTP and trusts system and user-installed CAs for the whole app, because it can't tell a WebView from the app's own requests. Only WebView pages use that: every native client (filter lists, search suggestions, icons and artwork, Reader and Browse for Me, page downloads, update checks, voice downloads, ChatGPT accounts, Drive sync and telemetry) is built by SystemTrust, whose trust manager holds only the system entries of Android's certificate store. A store that can't be read, or has none, refuses every HTTPS site. Android's trust store broadcast replaces the TLS context of every client already built, so a system CA the person turns off is refused on the next connection and no TLS session resumes under it. SystemTrustTest fails when any other file builds a client or a media session leaves artwork to media3's own client. The config's domain-config also requires HTTPS and system CAs for Ardia telemetry, OpenAI and ChatGPT accounts, Google Drive sync and GitHub releases, including subdomains, which covers WebView and the update APK that DownloadManager fetches. Android verifies chains, hostnames and validity. WebViewPageClient cancels reported SSL errors unless the error URL's normalized host and port and the leaf certificate's SHA-256 fingerprint match an in-memory session exception for that tab's normal or Incognito side (approved only after Show Details and a refusal-token-bound Visit Website confirmation); when letting a match through it clears WebView's host-wide SSL preferences so other ports and certificates still hit onReceivedSslError and get default cancellation, marks the host as insecure for the session, and drops Incognito exceptions when private browsing ends.",
       "checks": [
-        "apps/phone/android/app/src/main/AndroidManifest.xml#android:networkSecurityConfig",
-        "apps/phone/android/app/src/main/res/xml/network_security_config.xml#trust-anchors",
-        "apps/phone/android/app/src/main/res/xml/network_security_config.xml#domain-config",
-        "apps/phone/scripts/android-network-security.test.mjs#trustSources",
+        "packages/phone/android/src/main/java/com/ardia/browser/SystemTrust.kt#fun systemOnly",
+        "apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt#fun everyNativeClientIsBuiltBySystemTrust",
+        "apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt#fun aCertificateFromAPersonsAuthorityIsRefused",
+        "apps/android/app/src/test/kotlin/com/ardia/android/system/SystemTrustTest.kt#fun turningAnAuthorityOffAppliesToClientsAlreadyBuilt",
+        "apps/android/app/src/main/AndroidManifest.xml#android:networkSecurityConfig",
+        "apps/android/app/src/main/res/xml/network_security_config.xml#trust-anchors",
+        "apps/android/app/src/main/res/xml/network_security_config.xml#domain-config",
+        "apps/android/app/src/test/kotlin/com/ardia/android/system/NetworkSecurityConfigTest.kt#fun ardiasOwnServicesNeedHttpsAndSystemCertificates",
         "packages/phone/android/src/main/java/com/ardia/browser/WebViewPageClients.kt#override fun onReceivedSslError",
         "packages/phone/android/src/main/java/com/ardia/browser/CertificateExceptions.kt#fun letsThrough",
         "packages/phone/android/src/main/java/com/ardia/browser/CertificateExceptions.kt#fun forgetPrivate",
@@ -1630,53 +1696,15 @@
       "detected": false
     },
     {
-      "id": "phone-page:scrollCapture",
-      "source": "page",
-      "guard": "Android's system screenshot asks the page view for Capture more through View.setScrollCaptureCallback; the callback is a Java adapter (PageScrollCallback) that hands every system argument on as nullable, because Android's ScrollCaptureConnection can pass a null signal or session to a tile request and Kotlin's non-null parameter check crashed the app on it, and PageScrollCapture answers a request without its session or area with an empty rect. The search offers the page only when PageView.capturableWebView finds a bound, non-private page on an http(s) address with no page summary over it, fully opaque, unscaled, filling at least half the window and frontmost at its centre by React Native's own touch hit test, and only when the read-only ZOOMED probe answers exactly 0 within 400 ms; anything else answers an empty rect, so private tabs (which on Android 13+ carry no FLAG_SECURE) and covered or zoomed pages give no Capture more. The page's size comes only from the WebView (contentHeight times scale): ScrollCapturePlan.pageHeight takes a finite value no smaller than one screen and bounded, ScrollCapturePlan.scrollFor leaves tiles inside the screen that was taken unscrolled and clamps every other scroll to the page, and ScrollCapturePlan.tile draws only rows that are both inside the page and on screen at the scroll the view reports, in long arithmetic so no system-sent area can overflow. The session marks the document with a token on window under a per-session Symbol.for key and treats it as the same document exactly while that token is there: every scroll runs in the same script as the check (SCROLL sets scrollTop with scroll-behavior forced to auto on the scrolling and root elements, never through the page's window.scrollTo; MARK refuses a pinch-zoomed page before marking it), HIDE_FIXED (which walks open shadow roots too) and SHOW_FIXED check it the same way and keep each changed element and its original style attribute in a list under the token, never a DOM attribute, so a page can't plant a marker that makes cleanup touch its own elements; a missing token ends the session as failed and cleanup leaves the new document's scroll alone; every script waits at most 2 s and its answer is used only as an integer. JS counts the native outcome only through scrollCaptureCount, a fixed map that the shared hostile list maps to nothing. Nothing is published without a check right at the present: the host must still offer the same page and OWNS must still find the token, after every wait and for a repeated tile too, or the tile answers empty and the session ends and restores the page; syncAndDraw's lost-surface, stopped-context and dropped-frame flags are refused (ScrollCapturePlan.presented), with one retry",
-      "checks": [
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollCallback.java#capture.request(session, signal, captureArea, onComplete)",
-        "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#theSystemCallbackHandsNullArgumentsOnWithoutKotlinsNullChecks",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageView.kt#fun capturableWebView",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageView.kt#TouchTargetHelper.findTargetTagForTouch",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollCapture.kt#zoomed == 0",
-        "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun pageHeight",
-        "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun scrollFor",
-        "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun tile",
-        "packages/phone/android/src/test/java/com/ardia/phone/ScrollCapturePlanTest.kt#aPageHeightTheWebViewReportsIsAtLeastOneScreenAndFinite",
-        "packages/phone/android/src/test/java/com/ardia/phone/ScrollCapturePlanTest.kt#hugeOffsetsNeverOverflow",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#MARK",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#SCROLL",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#HIDE_FIXED",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#DROP",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#ZOOMED",
-        "apps/phone/src/lib/pageScrollScripts.test.ts#cleanup never touches an element the page marked itself",
-        "apps/phone/src/lib/pageScrollScripts.test.ts#without the capture's token nothing is hidden",
-        "apps/phone/src/lib/pageScrollScripts.test.ts#a pinch-zoomed page is refused before it is marked",
-        "apps/phone/src/lib/pageScrollScripts.test.ts#the search's zoom probe reads the visual viewport and changes nothing",
-        "apps/phone/src/lib/telemetrySchema.ts#scrollCaptureCount",
-        "apps/phone/src/lib/telemetrySchema.test.ts#the shared hostile list counts nothing",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollCapture.kt#private suspend fun publishable",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageScrollScripts.kt#OWNS",
-        "packages/phone/android/src/main/java/com/ardia/phone/ScrollCapturePlan.kt#fun presented",
-        "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aRepeatedTileIsNotPublishedOnceTheDocumentReloaded",
-        "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aNavigationDuringThePaintWaitIsNeverPublished",
-        "packages/phone/android/src/test/java/com/ardia/phone/PageScrollCaptureTest.kt#aFrameDroppedOrLostTwiceAnswersEmptyAndEndsTheSession",
-        "apps/phone/src/lib/pageScrollScripts.test.ts#fixed and sticky elements inside open shadow roots"
-      ],
-      "detected": false
-    },
-    {
       "id": "phone-page:homeScreenShortcut",
       "source": "page",
-      "guard": "Android's page menu Add to Home screen hands the launcher a pinned shortcut built from the shown document's title and favicon. PageShortcuts reads only document.title from the page, at the moment of the request: the page's main world can rewrite it, so it is taken only as a label, copied in the page only as a primitive string, at most 512 code units by index (no prototype method the page could replace), and refused natively above 4,096 characters of answer or when the answer isn't a JSON string (PageShortcuts.titleFrom); a read that fails or takes over 2 s leaves the label to the host. The host comes from the WebView's own URL, read before the title and checked again after it together with the WebView itself; the request is refused when either differs after the read. The address the shortcut opens is always the app's own cleaned tab address: PageShortcuts.destination takes it only as printable ASCII, http(s), with a host, and only when that host is the WebView's. PageShortcuts.label turns every control, format, separator, surrogate, private-use and unassigned code point of the title into one space and caps it at 80 code points, falling back to the host. The shortcut carries ardia://open?url= with the shortcut source, which PhoneSystemLinks reads back as an open of exactly that address; PageShortcutsTest runs the shared hostile list through the title, the path, the host and the scheme and checks the built ShortcutInfoCompat's labels and what PhoneSystemLinks.link makes of its intent. Private pages and launchers without pin support are refused. The favicon is the WebView's own bitmap, or bytes fetched from the page's icon address under HttpFaviconFetcher's 1 MiB cap with 2 s connect and read timeouts and a 2 s wait, decoded by FaviconPixels.decode; a blank or undecodable icon falls back to the app icon",
+      "guard": "Android's page menu Add to Home screen hands the launcher a pinned shortcut with the page's title, favicon and address. The menu shows the action only for a web address outside Incognito, and pinPageToHomeScreen refuses any address that isn't http(s). HomeScreenLabel.of takes the title only as a label: the shared core's clean_title flattens control characters and drops direction overrides, a title with nothing visible falls back to the host, and the result is cut at 80 characters without splitting one. The shortcut's intent opens the tab's address in Ardia itself.",
       "checks": [
-        "packages/phone/android/src/main/java/com/ardia/phone/PageShortcuts.kt#fun label",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageShortcuts.kt#fun destination",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageShortcuts.kt#page.isPrivate || !ShortcutManagerCompat.isRequestPinShortcutSupported(context)",
-        "packages/phone/android/src/test/java/com/ardia/phone/PageShortcutsTest.kt#everySharedHostileStringReachesTheLauncherCleanOrNotAtAll",
-        "packages/phone/android/src/test/java/com/ardia/phone/PageShortcutsTest.kt#aShortcutOpensOnlyAWebAddressOnTheDocumentsOwnHost",
-        "packages/phone/android/src/main/java/com/ardia/phone/PageShortcuts.kt#fun titleFrom",
-        "packages/phone/android/src/main/java/com/ardia/appmodel/SystemLink.kt#\"open\" -> parsed.getQueryParameter(\"url\")?.takeIf(BrowserUrl::isWeb)"
+        "apps/android/app/src/main/kotlin/com/ardia/android/ui/HomeScreenLabel.kt#fun of",
+        "apps/android/app/src/main/kotlin/com/ardia/android/ui/PageMenuActions.kt#if (!BrowserUrl.isWeb(url) || !ShortcutManagerCompat.isRequestPinShortcutSupported(context)) return false",
+        "apps/android/app/src/main/kotlin/com/ardia/android/ui/PageMenu.kt#if (!tab.isPrivate && isWeb && ShortcutManagerCompat.isRequestPinShortcutSupported(context))",
+        "crates/ardia-omnibox/src/safety.rs#pub fn clean_title",
+        "apps/android/app/src/test/kotlin/com/ardia/android/ui/HomeScreenLabelTest.kt#everySharedHostileTitleReachesTheLauncherClean"
       ],
       "detected": false
     },
@@ -1685,11 +1713,36 @@
       "source": "main-world",
       "guard": "The page media script selects an attached fullscreen video before audible media, including muted, silent, short and paused video. WebKit fullscreen events keep only a weak element reference. Native frame selection also prioritizes fullscreen video; commands go only to that frame, and Android carries its playback identity as well. The button shares the media script's page world so its fixed player flags are visible on iPhone; these are page-owned presentation hints, never permissions. Removed and hidden button targets are released. Assistant usage comes only from native fullscreen interactions and maps three fixed actions to consent-gated daily counts, with private or unknown-privacy pages excluded and no media identity, positions or adjustment values",
       "checks": [
-        "apps/phone/scripts/page-media-script.test.mjs#fullscreen video reports and controls stay on the video while another audio element starts",
-        "apps/phone/scripts/page-media-script.test.mjs#fullscreen selects muted, silent, short and never-played videos without audible eligibility",
-        "apps/phone/scripts/video-button.test.mjs#the video button releases its removed target on disconnect and every hide path",
-        "apps/phone/src/state/telemetry/videoAssistant.test.ts#assistant usage admits only fixed counts for non-private sessions and honors consent",
         "packages/phone/android/src/test/java/com/ardia/browser/PageMediaFramesTest.kt#fullscreenVideoKeepsCommandsAndStateWhenAnotherFrameStartsAudio"
+      ],
+      "detected": false
+    },
+    {
+      "id": "iphone-favicons:siteIcon",
+      "source": "page",
+      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, through the checked fetcher in iphone-page-images:addresses. The loader itself keeps at most 8 MB of icon files in Caches/SiteIcons, named by a hash of the host, and clearing deletes that folder. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. The loader has no network access until the app gives it that fetcher. Files over 1 MiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded",
+      "checks": [
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#nonisolated static func siteHost",
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#public func load",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#incognitoNeverAsksForAnIcon",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#onlyTheSiteItselfIsAsked",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#clearingLeavesNoIconInMemoryOrOnDisk"
+      ],
+      "detected": false
+    },
+    {
+      "id": "iphone-page-images:addresses",
+      "source": "page",
+      "guard": "The iPhone app loads site icons and Reader images, whose addresses a page chooses, only through PageImageFetcher, which uses the Browse for Me client (ResearchPageFetcher and ResearchProxy). Every hop, at most 10 redirects followed by hand, must be http or https on its default port without userinfo and pass ResearchAddressPolicy, checked against the table Android uses (packages/phone/research-addresses.json); a name is resolved once, every answer must be public, and the connection goes only to a checked address. No cookies, credentials or cache. Icons stop at 1 MiB and 6 s, Reader images at 8 MiB and 10 s and must say image/*, and an image over 16,384 px on a side or 64 million pixels is refused before decoding. Reader images are shown from the checked bytes, never loaded a second time. FaviconLoaderTests fails when a new file opens its own URLSession or uses AsyncImage",
+      "checks": [
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Host/PageImageFetcher.swift#func bytes",
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/ResearchAddressPolicy.swift#public static func allows",
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift#private func serve",
+        "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchPageFetcher.swift#func exchange",
+        "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/WebImage.swift#public static func decode",
+        "apps/iphone/ArdiaUI/Tests/ArdiaWebTests/PageImageFetcherTests.swift#localAddressesAreNeverReachedDirectlyByRedirectOrByName",
+        "apps/iphone/ArdiaUI/Tests/ArdiaWebTests/PageImageFetcherTests.swift#aFileOverTheLimitIsRefusedWithOrWithoutADeclaredLength",
+        "apps/iphone/ArdiaUI/Tests/ArdiaDesignTests/FaviconLoaderTests.swift#onlyKnownFilesOpenTheirOwnConnections"
       ],
       "detected": false
     },
@@ -1702,25 +1755,6 @@
         "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Host/WebPageView.swift#func showInline",
         "apps/iphone/ArdiaUI/Tests/ArdiaWebTests/MediaReporterTests.swift#onlyTrustedVideoExitsRequestAnInlinePageEvenWhenMuted",
         "apps/iphone/ArdiaUI/Tests/ArdiaWebTests/FullscreenReturnTests.swift#onlyTheCurrentHostCanReclaimThePageAfterExit"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-page-media:ardiaMedia",
-      "source": "main-world",
-      "guard": "iPhone: the page media script's messages come from the page world, which the page can rewrite, so WebMedia treats every field as the page's own claim: PageMediaMessage.parse takes only the media, left, hello, gone and undone types with a 6 to 16 character lowercase token, a known state or outcome, and for media and hello a keepsPlaying that must be a real boolean or is dropped; hello and gone only add or remove that token's frame in WebMedia's per-page list of at most 16 known frames, and a hello or report whose keepsPlaying differs from the setting only makes WebMedia send that frame the setting through PageMediaCommand.keepPlaying, so a page can learn the setting but never change it; the answer a frame gives to the departure's depart command is taken only as a whole count from 1 to 1000 (PageMediaDeparture.pausedCount; negative, NaN, infinite, boolean or non-number answers are 0) and the departure run adds counts with saturation, so a page can't overflow it; an undone report takes its generation, resumed and refused only as whole counts (generation 1 to 2^31-1, the others 0 to 1000, through the same reader) and is dropped when none of them counts, and it only ever adds to a usage count once per page and departure; PageMediaReport.parse clamps durations to a week, positions to the duration, rates to 16 and play counts, takes only real booleans, keeps titles and artists to one 200-character line without control, format or separator characters, and artwork only as a plain https address without credentials, spaces or non-ASCII; a message is tied to the page by its web view, never by anything it says. Commands go back only through PageMediaCommand's fixed scripts carrying a checked token, an offered skip length, a departure generation and Ardia's own uptime clock, all integers native made, so nothing the page sent is ever evaluated. The JS side keeps only https artwork, finite numbers and 200-character text (nowPlaying.mediaFromEvent) and never loads artwork for an Incognito tab",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaMessage.swift#static func parse",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaReport.swift#static func parse",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaCommand.swift#func script(token",
-        "packages/phone/ios/WebMedia.swift#func received",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#titlesComeOutAsOneShortCleanLine",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#artworkIsOnlyAPlainSecureAddress",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#commandsNeedTheFramesOwnToken",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#framesAnnounceThemselvesAndLeaveWithTheirToken",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#aPageAnswerIsOnlyEverASmallCount",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/PageMediaTests.swift#anUndoReportIsOnlyEverSmallCountsForAGeneration",
-        "apps/phone/src/state/media/nowPlaying.ts#mediaFromEvent"
       ],
       "detected": false
     },
@@ -1877,80 +1911,87 @@
       ]
     },
     {
-      "id": "rust-external-drop:ardia-ui/src/window/browser_window.rs",
+      "id": "rust-external-drop:ardia-ui/src/window/file_drop.rs",
       "source": "other-app",
-      "guard": "Files dropped on a regular window or on a page owned by a regular profile: crx_paths installs only when every dropped path is an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
+      "guard": "Files dropped on window chrome no closer target claims (root_drop, set on the browser window's root), or on a page owned by a regular profile: sort_dropped_files runs off the UI thread and sends a drop to the installer only when crx_paths finds every dropped path an absolute path to a regular .crx file (a mixed, missing, folder or socket drop installs nothing), never in a private window (FileDrop::message); any other drop opens only regular files, never folders or app bundles, as hostless file:// URLs (see rust-external-drop:ardia-ui/src/window/page_overlays.rs) in new tabs, the first in front; on a worker thread stage_dropped_crx opens each file once, checks that descriptor is a regular file of at most 1 GiB and copies from it into a new folder made relative to the DroppedExtensions folder's descriptor, which must be ours, 0700 and not a link; leftovers are reclaimed at launch, and only that staged copy reaches the engine's CrxInstaller, which always shows its install prompt",
       "checks": [
         "crates/ardia-app/src/extensions.rs#pub(crate) fn install_crx_dropped_on_page",
         "crates/ardia-ui/src/host_data.rs#pub fn crx_paths",
         "crates/ardia-app/src/extensions.rs#pub(crate) fn install_dropped_crx",
         "crates/ardia-ui/src/tests/media.rs#a_drop_installs_nothing_unless_every_file_is_a_crx_on_disk",
+        "crates/ardia-ui/src/window/file_drop.rs#pub fn sort_dropped_files",
+        "crates/ardia-ui/src/tests/file_drop.rs#extensions_dropped_on_the_sidebar_install_only_outside_private_windows",
         "crates/ardia-app/src/extensions/staging/unix.rs#pub fn stage_dropped_crx"
       ],
-      "count": 1
+      "count": 2
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/drag.rs",
       "source": "other-app",
-      "guard": "Drops on the sidebar: file_drop, items_drop and pinned_items_drop (reached from sidebar_link_drop and tile_link_drop) turn files into file:// URLs with file_url (absolute paths only, percent-encoded) and links into http(s) URLs with is_web_drop, read the drag's plain text only when it carries no link, drop repeats with distinct_urls, at most MAX_DROPPED_TABS, and open them as tabs",
+      "guard": "Drops on the sidebar: files_drop (reached from sidebar_file_drop, tab rows and the tab strip) hands file drops to file_drop::open_dropped_files, which keeps only regular files as hostless file:// URLs and sends extensions to the installer (see rust-external-drop:ardia-ui/src/window/file_drop.rs); dropped_item_urls turns dropped files into file:// URLs with file_url (absolute paths only, percent-encoded), keeps http(s) links that pass is_web_drop, reads the drag's plain text only when it carries no link, and distinct_urls drops repeats and keeps at most MAX_DROPPED_TABS; link drops open them through rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs",
       "checks": [
+        "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn dropped_file_urls",
         "crates/ardia-ui/src/sidebar/drag.rs#fn is_web_drop",
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn distinct_urls",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
       ],
-      "count": 11
+      "count": 8
+    },
+    {
+      "id": "rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs",
+      "source": "other-app",
+      "guard": "Link drops on the sidebar and the top strip (items_drop, row_items_drop, folder_link_drop, strip_link_drop, sidebar_link_drop and tile_link_drop) take their URLs only from drag::dropped_item_urls (see rust-external-drop:ardia-ui/src/sidebar/drag.rs), and urls_drop opens them as background tabs after distinct_urls",
+      "checks": [
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub(super) fn urls_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn items_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn row_items_drop"
+      ],
+      "count": 10
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/mod.rs",
       "source": "other-app",
-      "guard": "The empty sidebar area only tracks where a link drag would land (drag::external_moved); link drops on the docked and floating sidebar panels go through drag::sidebar_link_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "The empty sidebar area only tracks where a link drag would land (drag::external_moved); link drops on the docked and floating sidebar panels go through drag::sidebar_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs), and file drops through drag::sidebar_file_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
       "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_link_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn sidebar_link_drop",
+        "crates/ardia-ui/src/sidebar/drag.rs#pub fn sidebar_file_drop"
       ],
       "count": 1
     },
     {
-      "id": "rust-external-drop:ardia-ui/src/sidebar/pinned_grid.rs",
-      "source": "other-app",
-      "guard": "Link drops on Top Apps go through drag::tile_link_drop and drag::pinned_items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs); its drag move only clears the rows' landing spot",
-      "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn tile_link_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn pinned_items_drop"
-      ],
-      "count": 2
-    },
-    {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_row.rs",
       "source": "other-app",
-      "guard": "Drops on a tab row go through drag::file_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "Drops on a tab row go through drag::files_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs) and drag::items_drop and drag::row_items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
       "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn file_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn items_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn row_items_drop"
       ],
-      "count": 6
+      "count": 4
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/tab_strip.rs",
       "source": "other-app",
-      "guard": "Drops on the top tab strip go through drag::file_drop and drag::items_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs)",
+      "guard": "Drops on the top tab strip go through drag::files_drop (see rust-external-drop:ardia-ui/src/sidebar/drag.rs) and drag::strip_link_drop (see rust-external-drop:ardia-ui/src/sidebar/drag/link_drop.rs)",
       "checks": [
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn file_drop",
-        "crates/ardia-ui/src/sidebar/drag.rs#pub fn items_drop"
+        "crates/ardia-ui/src/sidebar/drag.rs#pub fn files_drop",
+        "crates/ardia-ui/src/sidebar/drag/link_drop.rs#pub fn strip_link_drop"
       ],
-      "count": 4
+      "count": 2
     },
     {
       "id": "rust-external-drop:ardia-ui/src/window/page_overlays.rs",
       "source": "other-app",
-      "guard": "Drops on the new tab page: dropped_file_entries keeps existing absolute files as file:// URLs and reads .webloc and .url link files, dropped_entries keeps http(s) links through web_url, at most MAX_DROPPED_TABS, and dropped_inputs passes only local file URLs and trimmed text to the address bar's resolver",
+      "guard": "Drops on the new tab page or an empty split pane: dropped_file_entries keeps only regular files (never folders or app bundles) at absolute paths as hostless file:// URLs built by local_file::local_file_url_of_path (POSIX or Windows drive paths, every byte outside the URL path set percent-encoded, UNC hosts refused) and reads .webloc and .url link files only at paths that pass that same check, dropped_entries keeps http(s) links through web_url, at most MAX_DROPPED_TABS, and dropped_inputs passes only local file URLs and trimmed text to the address bar's resolver",
       "checks": [
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_file_entries",
+        "crates/ardia-omnibox/src/local_file.rs#pub fn local_file_url_of_path",
+        "crates/ardia-ui/src/tests/file_drop.rs#missing_relative_and_folder_paths_open_nothing",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn web_url",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn dropped_inputs"
       ],
-      "count": 4
+      "count": 3
     },
     {
       "id": "rust-external-drop:ardia-ui/src/primitives/text_input.rs",
@@ -2059,6 +2100,14 @@
       "guard": "Wraps another adapter and adds no decoding of its own",
       "checks": [
         "crates/ardia-sync/src/adapters/mod.rs#impl Adapter for FromSession"
+      ]
+    },
+    {
+      "id": "rust-sync-adapter:ardia-sync/src/adapters/mod.rs#UntilJoined",
+      "source": "sync",
+      "guard": "Wraps another adapter and adds no decoding of its own",
+      "checks": [
+        "crates/ardia-sync/src/adapters/mod.rs#impl Adapter for UntilJoined"
       ]
     },
     {
@@ -2308,21 +2357,25 @@
     {
       "id": "rust-socket-area:tabs",
       "source": "socket",
-      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); the new_tab and navigate aliases take the same schema and openable_url as tabs.navigate; open_urls (launch_open) takes 1 to 64 strings and opens only those admit_incoming_url admits, as one link batch; tabs.handoff shows its reason and doneHint on Ardia's own card only after one_line drops control and bidi-override characters, folds whitespace and cuts each to 200 characters",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); the new_tab and navigate aliases take the same schema and openable_url as tabs.navigate; Linux open_url and open_urls accept optional top-level activationToken and focus metadata. Only 1 to 1024 visible ASCII bytes reach Wayland and focus false suppresses activation. Other methods ignore the metadata. open_urls (launch_open) takes 1 to 64 strings and opens only those admit_incoming_url admits, as one link batch; tabs.handoff shows its reason and doneHint on Ardia's own card only after one_line drops control and bidi-override characters, folds whitespace and cuts each to 200 characters; tabs.clone and tabs.closeClone take a session matching ^[A-Za-z0-9._-]{1,64}$, refuse private, Peek and non-browsing tabs through agent_forks::ForkSource::refusal, and close only a copy the same session or connection recorded in the ForkLedger",
       "checks": [
         "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
         "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
         "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
         "crates/ardia-app/src/ipc.rs#fn alias_url",
-        "crates/ardia-app/tests/integration/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
+        "crates/ardia-app/tests/integration/coordinator/macos.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
         "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_input",
         "crates/ardia-app/src/control_ops/tab_engine_act.rs#pub fn checked_act_params",
         "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
         "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked",
+        "crates/ardia-app/tests/integration/socket_methods/tab_clone.rs#a_clone_opens_behind_the_persons_tab_and_only_the_clone_can_be_closed",
+        "crates/ardia-engine/src/bridge_event.rs#pub fn valid_token",
+        "crates/ardia-app/src/instance/mod.rs#a_token_crosses_the_socket_once_without_changing_legacy_params",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists",
-        "crates/ardia-app/src/control_ops/handoff.rs#fn one_line"
+        "crates/ardia-app/src/control_ops/handoff.rs#fn one_line",
+        "crates/ardia-app/src/control_ops/focus.rs#fn focus"
       ],
-      "count": 36
+      "count": 39
     },
     {
       "id": "rust-socket-area:test",
@@ -2469,7 +2522,7 @@
         "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
         "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
         "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
-        "crates/ardia-app/src/control_ops/menus.rs#run_bar_runs_a_command_row_through_run_and_refuses_the_rest"
+        "crates/ardia-app/src/control_ops/menus/tests.rs#run_bar_runs_a_command_row_through_run_and_refuses_the_rest"
       ],
       "count": 5
     },
@@ -2693,9 +2746,25 @@
         "crates/ardia-app/src/control_ops/dev.rs#pub fn refusal",
         "crates/ardia-app/src/dev_hot_tokens/mod.rs#pub fn allowed",
         "crates/ardia-app/src/dev_hot_tokens/tests.rs#fn dev_tokens_methods_are_refused_without_the_hot_reload_switch",
-        "crates/ardia-app/tests/dev_hot_tokens.rs#fn dev_tokens_set_applies_and_reloads_windows_within_the_ceiling"
+        "crates/ardia-app/tests/integration/dev_hot_tokens.rs#fn dev_tokens_set_applies_and_reloads_windows_within_the_ceiling"
       ],
       "count": 3
+    },
+    {
+      "id": "rust-socket-area:debug",
+      "source": "socket",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks params against debug.windows' empty schema before it runs. debug.windows only reads ardia_profile's window health table and changes nothing: each row is a fixed category (main, little, private, settings) plus booleans and counts (platform key and main, GPUI active, Ardia focused, on screen, display link, parked drawables, pending presents, first frame, frame count, last frame age, queued keys). The table is keyed by GPUI's window number internally and never serializes it, so no window id, tab, URL, title or profile reaches the socket, and a private window shows up only as the category private. Plugins never reach it: plugins::v3::host::browser::call_refusal refuses every debug.* method whatever the plugin's grants",
+      "checks": [
+        "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+        "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+        "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+        "crates/ardia-app/src/control_ops/debug.rs#fn windows",
+        "crates/ardia-profile/src/expect/health.rs#fn describe",
+        "crates/ardia-profile/src/expect/tests.rs#fn health_rows_list_every_window_by_category_without_ids",
+        "crates/ardia-app/src/plugins/v3/host/browser.rs#pub fn call_refusal",
+        "crates/ardia-app/src/control_ops/debug.rs#pub fn socket_only"
+      ],
+      "count": 1
     },
     {
       "id": "rust-socket-area:features",
@@ -2735,6 +2804,18 @@
         "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
         "crates/ardia-app/src/file_arms/paths.rs#pub fn path_problem",
         "crates/ardia-app/src/file_arms/tests.rs#hostile_paths_are_refused_before_any_file_is_touched"
+      ],
+      "count": 4
+    },
+    {
+      "id": "rust-socket-area:remote",
+      "source": "socket",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against its SocketMethod schema (schema::schema_problem) before it runs, refusing wrong types and unknown fields; remote.revoke validates clientId with remote_control::valid_id and remote.devices never returns pairing secrets",
+      "checks": [
+        "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+        "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+        "crates/ardia-app/src/control_ops/schema.rs#pub fn schema_problem",
+        "crates/ardia-app/src/remote_control.rs#pub fn valid_id"
       ],
       "count": 4
     },
@@ -2798,110 +2879,6 @@
         "crates/ardia-app/swift/popovers/DownloadsPanel.swift#override func mouseDragged"
       ],
       "count": 3
-    },
-    {
-      "id": "phone-sync:loginMirror",
-      "source": "sync",
-      "guard": "A desktop sealed pws record reaching the iPhone's app-private password mirror. The companion read-only view validates canonical HTTPS origins, record keys, bounded usernames/seals/owners and escaped-byte budgets. LoginIndex accepts only a bounded regular no-follow file whose authenticated content, activation, connection and digest match the device-only Keychain state. The new in-app vault service owns exactly state, key-tag and key accounts; deleting them cannot delete unrelated app credentials. The password key requires user presence and is never synchronized; non-interactive keyTag checks read the unsecret key-tag item and check key existence with interactionNotAllowed=true so status and sync passes never trigger Face ID, while authenticated fills still verify the key item's own kSecAttrGeneric tag. LoginsPublisher's existing rule table, epochs and locks activate a current view, hold transient unavailable reads, and revoke denied/off/disconnected or replaced state. The app-owned persisted opt-in replaces OS provider lookup, invalidates pending attempts immediately, and prevents refresh after opt-out or Remove Passwords. Keychain state/key cleanup, off markers and failed-delete retries retain the reviewed fail-closed behavior. All sync transitions use the existing serial queue, leases and connection serials; a late or timed-out transition cannot publish for a replaced connection. Stop Syncing revokes before deleting sync state; Change Folder clears read-side scopes and file cursors, retaining only queued app writes, and persists folder identity before granting access. A fresh accepted snapshot and its offered-content digest bind both picker rows and the locked handoff to the current folder. Disabled consent removes the enable marker instead of allocating a replacement file. Index, off marker, lock and opt-in are in one private Application Support directory excluded from backup; no credential-provider extension or shared login access group participates.",
-      "checks": [
-        "packages/sync/src/companion/logins.ts#fillableOrigin",
-        "packages/sync/src/companion/logins.ts#viewLogins",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginOrigin.swift#fillable",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginRecords.swift#offered",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginRecords.swift#isSeal",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginIndex.swift#open",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsRules.swift#decide",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsPublisher.swift#revoke",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsPublisher.swift#deny",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#deleteAll",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#keyTag",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/KeychainLoginStoreTests.swift#backgroundChecksAndRefreshesNeverTriggerUserPresence",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/VaultLock.swift#held",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/RegularFile.swift#RegularFile",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#dropLoginsConnection",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#loginsView",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/LoginsDriver.swift#LoginsDriver",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginRecords.swift#escapedBytes",
-        "packages/sync/src/companion/logins.ts#escapedBytes",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#folderGeneration",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#enqueue",
-        "packages/phone/ios/PhoneLogins.swift#providerState",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsTransitionTests.swift#round7_blocker1_aConnectPausedBeforeItForgetsARetiredEngineCanNeverDeleteALaterConnectsState",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsTransitionTests.swift#round7_blocker2b_aDeletionSeenByADiscardedOldFolderCycleStillShowsAfterChangeFolderToACopy",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginsRulesTests.swift#round5_everyInputCombinationDecidesByTheFirstTableRowThatMatches",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginRecordTests.swift#round6_blocker4_theWorstListAtTheLimitsFitsTheIndexFile",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/PublisherTests.swift#round6_blocker1_aRevokeThatCantTakeTheLockDeniesAtOnceAndStaysPendingUntilALockedPass",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsParityTests.swift#round6_blocker4_theNativeChargeAndNumbersMatchTheShippedCompanion",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginOriginTests.swift#noSharedHostileInputBecomesAnOrigin",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaSyncTests/SyncLoginsParityTests.swift#theNativeOriginRuleMatchesTheShippedCompanionBundle"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-passwords:pageFill",
-      "source": "page",
-      "guard": "An explicit Fill Password action in Ardia's shown network page, normal or private. A native session binds the live opted-in driver and sync connection, shown-tab generation, host/window/scene, WebView identity, navigation and committed document. Synthetic HTML, loading/failing/insecure pages and background or replaced hosts are refused. A dedicated main-frame WKContentWorld captures an expiring one-use nonce and original document, focused username/current-password nodes, form owner, values and same-origin form action; prepare and commit require both location.origin and globalThis.origin to equal the native canonical HTTPS origin. Detached, hidden, disabled, readonly, replaced, ambiguous, new-password and cross-frame targets are refused. Native picker metadata comes only from the exact-origin encrypted mirror. One LAContext authenticates device ownership and unlocks the device-only Keychain key. Immediately before synchronous WebKit dispatch, the live session and target are rechecked inside LoginsFill.complete's nonwaiting vault lock. The renderer consumes the nonce and validates the original nodes, document, primary action and submit overrides before any write, preflights native value normalization on detached inputs, with structured arguments and no plaintext in React Native, page-world scripts, telemetry or replies. Dispatch is irreversible; later revocation cannot recall it, but it remains confined to the original authorized document and fields. Success is counted only on a boolean DOM acknowledgement, and private attempts never count.",
-      "checks": [
-        "packages/phone/ios/PageViewPasswords.swift#fillPassword",
-        "packages/phone/ios/PageViewPasswords.swift#current",
-        "packages/phone/ios/PhoneLogins.swift#session",
-        "packages/phone/ios/PhoneLogins.swift#dispatch",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#prepare",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#commit",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/WebTab.swift#loadHTML",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/RequestedOrigin.swift#canonical",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginsFill.swift#complete",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/KeychainLoginStore.swift#deleteAll",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/DestinationFillTests.swift#theHandoffRefusesEveryOtherDestination"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-passwords:loginReport",
-      "source": "page",
-      "guard": "Save Password on iPhone. The capture script runs only in the main frame inside the fill's dedicated ArdiaPasswordFields WKContentWorld, and its report handler (ardiaLoginReport) is registered for that world only, so the page's own scripts can neither see nor call it; native drops any message whose frameInfo is not the main frame, whose world is not that one or whose sender is not https. The world posts nothing until native arms that document: on each commit, finish and tab show, PageLoginSaves arms a fresh random token per tab and committed document only when the tab is not private (WebTab and PageView), the document is not synthetic, filling is on with a live sync session, Offer to Save is on and the canonical origin is not on the never list; otherwise it disarms the world and drops any pending submission. arm() also requires location.origin and globalThis.origin to equal that origin. The armed world listens only to trusted submit events, Enter in a password field and clicks on a submit control that has a form, in the capture phase; it reads controls by form owner (the pristine HTMLFormElement.elements getter, or document inputs with no form owner), requires exactly one visible password input (connected, not disabled, with client rects, computed visibility not hidden or collapse) that is not a one-time-code field, takes the last visible text, email or tel input before it as the username, reads values with the HTMLInputElement value getter captured at document start, drops ill-formed strings, passwords over 4,096 UTF-8 bytes and usernames over 512 JSON-escaped bytes or holding a control, format, separator, private-use or unassigned character (other than U+200D), as LoginRecords.usernameFits does, and repeats nothing within 2 s. Native checks the armed token, the tab's current committed document, the sender's WKSecurityOrigin against the origin recorded at that commit (RequestedOrigin.canonical, the fill's storage rule; never the message), eligibility and that the tab is shown before SubmissionReport.parse decodes anything; parse accepts only {kind:\"submit\",armed,field,username,password} or {kind:\"gone\",armed,field} with 32-hex tokens, reads the raw UTF-16 units so lone surrogates are refused, and enforces the same byte limits and the companion's username rule. Submissions are charged at most 5 per 10 s per tab and document (a new document resets it; gone reports never charge and count only for the pending submission's field); a refused or replaced submission wipes the tab's older one. The tab's own profile comes from the phone's tabs table by page id (the selected profile only for an unassigned tab; no row, no save), and its logins owner from the sync view. The pending LoginSubmission's bytes are zeroed when decided, replaced, after 60 s, on tab close, on disarm and when protected data goes away. The prompt appears on the tab's next committed document within 60 s or a gone report on the same document, only while that tab is shown, unparked and the scene active, and is dismissed on provisional navigation start, commit, tab change, parking, backgrounding or a session change; eligibility is checked again when the person answers. Native seals with the sync keys (SyncService.sealLogin, bound to that engine and logins connection) and wipes the plain copy before deciding against that owner's exact-origin rows in the encrypted mirror, comparing UTF-8 bytes; Save runs only if the same PhoneLoginSession, engine and connection are still current, and passes only the Base64 seal, origin, username, the tab's profile and the logins owner it decided against to companionSaveLogin, which refuses a changed owner; success is counted only when the next completed cycle's view (within 30 s) holds exactly that seal for that owner, origin and username. Nothing plain reaches React Native, telemetry or the page. The shared hostile list runs through the parser in SaveOfferTests.",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#install",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#arm",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#PageLoginReports",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginSubmission.swift#parse",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/SaveOffer.swift#watchedOrigin",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/SaveOffer.swift#decide",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/RequestedOrigin.swift#canonical",
-        "packages/phone/ios/PageLoginSaves.swift#rearm",
-        "packages/phone/ios/PageLoginSaves.swift#heard",
-        "packages/phone/ios/PageLoginSaves.swift#hold",
-        "packages/phone/ios/PageLoginSaves.swift#offer",
-        "packages/phone/ios/PageLoginSaves.swift#presentable",
-        "packages/phone/ios/PhoneSyncHost.swift#profileSavingLogins",
-        "packages/phone/ios/PhoneSync/Sources/PhoneSync/PhoneBrowsingSource.swift#tabProfile",
-        "packages/phone/ios/PhoneLogins.swift#seal",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncService.swift#saveLogin",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaSync/SyncEngine.swift#saveLogin",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/SaveOfferTests.swift#parsesOnlyWellFormedArmedReportsAndDropsEverySharedHostileInput"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-passwords:focusOffer",
-      "source": "page",
-      "guard": "In-app keyboard password suggestion pill on iPhone. Inside the dedicated ArdiaPasswordFields WKContentWorld, only trusted focusin events on a main-frame HTTPS fillable target (unambiguous username/password pair, password-only field, or login-identifier username-only step-1 field) with a safe same-origin HTTPS form destination post {kind:\"focus\"} to ardiaLoginReport; moving focus off the target, blurring into an iframe, or pagehide posts {kind:\"blur\"}. PageLoginReports drops any message whose frameInfo is not the main frame, whose world is not ArdiaPasswordFields, or whose sender is not https. LoginFocusReport.parse accepts only a single-key {kind:\"focus\"} or {kind:\"blur\"} dictionary and drops every other shape and shared hostile string. PageLoginOffers checks that no fill is in progress, a live PhoneLoginSession exists, the sender's WKSecurityOrigin equals the tab's committed canonical origin (RequestedOrigin.canonical, LoginOrigin.fillable), and PageLoginOfferTarget matches the shown, unparked, resting, foreground-active, secure committed document before charging LoginFocusBudget (at most 20 focus reports per 10 s per tab and document; blur never charges). Exact-origin rows are read asynchronously from the encrypted mirror (never prompting Face ID) and re-verified against the host generation and target before presenting the native PageLoginOfferButton capsule above the keyboard (hidden if KeyboardVisibilityRules.offerPillFrame finds insufficient room above the keyboard). Tapping a suggestion verifies the captured page identity and runs PagePasswordAttempt preflight; username-only step-1 fields write only the displayed username via commitUsername after re-checking the current shelf (never opening the password key), while pair and password-only fields require Face ID/passcode authentication, VaultLock verification and isolated-world commit. Keyboard dismissal, swipe-down, navigation, tab change, parking, pinch, resigning active, backgrounding, protected-data loss or PhoneLogins.changed clears the pill immediately.",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#PageLoginReports",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift#commitUsername",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginFocusOffer.swift#parse",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginFocusOffer.swift#charge",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaPasswords/LoginFocusOffer.swift#make",
-        "packages/phone/ios/PageLoginOffer.swift#heard",
-        "packages/phone/ios/PageLoginOffer.swift#matches",
-        "packages/phone/ios/PageLoginSaveBanner.swift#present",
-        "packages/phone/ios/PageViewPasswords.swift#fillPassword",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaPasswordsTests/LoginFocusOfferTests.swift#focusReportParsesOnlyExactFocusAndBlurPayloads",
-        "apps/phone/scripts/page-login-script.test.mjs#ios tracker reports focus and blur only for trusted HTTPS fillable login fields",
-        "apps/phone/scripts/page-login-script.test.mjs#ios tracker supports 2-step username-only and password-only forms while ignoring generic text fields"
-      ],
-      "detected": false
     },
     {
       "id": "android-logins:synced-record",
@@ -2975,22 +2952,21 @@
         "packages/phone/android/src/main/java/com/ardia/blocking/ScriptletTable.kt#BlockingScripts.jsString",
         "packages/phone/android/src/main/java/com/ardia/blocking/Preparser.kt#fun holds",
         "packages/phone/android/src/main/java/com/ardia/blocking/FilterParser.kt#ScriptletTable.parse(line, trustsScriptlets)",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func parse",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/ScriptletTable.swift#static func runs",
         "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets/ardia-scriptlets.js#const scriptlets = {",
         "packages/phone/android/src/test/java/com/ardia/blocking/ScriptletReviewTest.kt#eachSharedHostileValueIsRefusedOrReachesThePageAsData",
-        "packages/phone/android/src/main/java/com/ardia/blocking/CompiledListFile.kt#if (id != expectedId) return null",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaBrowserTests/ScriptletTests.swift#hostileArgumentTextStaysDataInThePageScript"
+        "packages/phone/android/src/main/java/com/ardia/blocking/CompiledListFile.kt#if (id != expectedId) return null"
       ],
       "detected": false
     },
     {
       "id": "phone-blocking:listRegex",
       "source": "filter-list",
-      "guard": "Android compiles a filter list's /regex/ network rules with RE2J, whose matching runs with an explicit stack and a step budget per request (MeteredRegex). ListRegex.check takes a rule only when it is 1 to 8,192 characters with no \\Q or \\E, then parses it with RE2J's own parser (ArdiaRegexCosts, in RE2J's package, with the same flags Pattern.compile uses) and walks the parsed tree with an explicit stack, before anything is simplified or compiled, to get two numbers: the depth the simplified tree will have, where x{n,m} with m > n nests its optional copies 2(m - n) - 1 levels below x, plus one level when n > 0 for the leading copies (x{n,} counts 2 levels, x* x+ x? and each group 1), and the expansion, the nodes the compiler will visit with every repeat multiplied out. A rule deeper than 1,536 or expanding past 16,384 is left out as over budget, so the hand-written scan that once read \\p{L}{0,1000} as shallow is gone and a nested-repeat rule worth a billion visits is refused in microseconds. RE2J's parser, simplifier and compiler recurse over that tree, so all list parsing and engine building runs on one blocking worker thread with an explicit 32 MB stack (BlockingWorker, #6236: Android 11 overflowed a 1 MB worker at every cold start), and a StackOverflowError while a rule is parsed, measured or compiled is still caught as the backstop and counted as over budget. Each installed engine reports the distinct rules it left out (blocker_regex_rules_over_budget, keyed by rule across lines, lists and the compiled cache); the parser marks them REGEX_OVER_BUDGET when the list is read. The compiled cache carries ListRegex.POLICY, a fingerprint of these budgets and the check's version, so a cache written under another policy is parsed again instead of reused. A compiled program over 4,096 instructions is refused. RegexCostTest checks the numbers against RE2J's real simplified tree; RegexEquivalenceTest keeps every default-list rule",
+      "guard": "Android compiles a filter list's /regex/ network rules with RE2J, whose matching runs with an explicit stack and a step budget per request (MeteredRegex). ListRegex.check takes a rule only when it is 1 to 8,192 characters with no \\Q or \\E, rejects class-heavy rules before RE2J parses them (exceedsParseBudget: at most 16 \\p/\\P Unicode escapes, 256 character classes or shorthand escapes, 128 items per class, and 2,048 class items total), then parses once with RE2J's own parser (ArdiaRegexCosts, in RE2J's package, with the same flags Pattern.compile uses) and walks the parsed tree with an explicit stack, before anything is simplified or compiled, to get two upper bounds: at most the depth the simplified tree can reach, where x{n,m} with m > n nests its optional copies 2(m - n) - 1 levels below x, plus one level when n > 0 for the leading copies (x{n,} for n >= 2 counts 2 levels, x{0,} x{1,} x* x+ x? and each group 1), and at most the expansion, the nodes the compiler can visit with every repeat multiplied out. A rule deeper than 1,536 or expanding past 16,384 is left out as over budget, so the hand-written scan that once read \\p{L}{0,1000} as shallow is gone and a nested-repeat rule worth a billion visits is refused in microseconds; rules within budget reuse that same parsed tree directly in ArdiaProgramBridge.compile without parsing twice. RE2J's parser, simplifier and compiler recurse over that tree, so all list parsing and engine building runs on one blocking worker thread with an explicit 32 MB stack (BlockingWorker, #6236: Android 11 overflowed a 1 MB worker at every cold start), and a StackOverflowError while a rule is parsed, measured or compiled is still caught as the backstop and counted as over budget. Each installed engine reports the distinct rules it left out (blocker_regex_rules_over_budget, keyed by rule across lines, lists and the compiled cache); the parser marks them REGEX_OVER_BUDGET when the list is read. The compiled cache carries ListRegex.POLICY, a fingerprint of these budgets and the check's version, so a cache written under another policy is parsed again instead of reused. A compiled program over 4,096 instructions is refused. RegexCostTest checks the numbers against RE2J's real simplified tree; RegexEquivalenceTest keeps every default-list rule",
       "checks": [
         "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#fun check(source: String, matchCase: Boolean): Checked",
+        "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#internal fun exceedsParseBudget(source: String): Boolean",
         "packages/phone/android/src/main/java/com/google/re2j/ArdiaRegexCost.kt#fun of(root: Regexp): ArdiaRegexCost",
+        "packages/phone/android/src/main/java/com/google/re2j/ArdiaProgramBridge.kt#fun compile(root: Regexp, maxProgramSize: Int): Program?",
         "packages/phone/android/src/main/java/com/ardia/blocking/ListSafety.kt#catch (overflow: StackOverflowError)",
         "packages/phone/android/src/main/java/com/ardia/blocking/BlockingWorker.kt#Thread(null, task, \"blocking-worker\", STACK_BYTES)",
         "packages/phone/android/src/main/java/com/ardia/blocking/NetworkMatcher.kt#ListRegex.check(filter.pattern, filter.matchCase)",
@@ -3189,7 +3165,7 @@
       "source": "plugin",
       "guard": "Linux opens descendants beneath a held folder with openat2 and refuses symbolic links and mount crossings. Windows opens plain names relative to a held handle, refuses named streams and every reparse point that can redirect (links, junctions and any tag other than a cloud-file placeholder), reopens a cloud-file placeholder through its own validated handle so reading it hydrates the same file, and applies the same size limits as the other platforms.",
       "checks": [
-        "crates/ardia-fs/src/beneath.rs#fn open_relative",
+        "crates/ardia-fs/src/beneath/linux.rs#fn open_relative",
         "crates/ardia-fs/src/beneath_windows.rs#fn entry",
         "crates/ardia-fs/src/beneath_windows.rs#fn name_utf16"
       ],
@@ -3203,6 +3179,17 @@
         "crates/ardia-app/src/shared_folders/windows.rs#pub(super) fn open_root",
         "crates/ardia-app/src/shared_folders/windows.rs#pub(super) fn parent_of",
         "crates/ardia-app/src/shared_folders.rs#fn level"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native-drop:promised-files",
+      "source": "other-app",
+      "guard": "A file promise or bare image another app drags onto a page on macOS (engine/patches/chromium-promised-file-drops.patch): renderer-initiated drags and drags that already carry files or file contents never take the promise path; each promised file is named only by the last path component of the source's suggested name (never empty, /, . or .., else Untitled.<type>) every receiver of the drag writes into one new 0700 staging folder under a fresh ardia-drop-<UUID> folder in the per-user temporary directory, and each received file is opened without following links (O_NOFOLLOW), checked to be a regular file on that descriptor and copied from it into a private 0700 delivered/<n>/<name> path the source never learns, which is the only path the page gets; the drop waits for every file each receiver promised, staging is removed when the drop ends, and the page sees the files only through Chromium's normal drop once every promise has arrived (DragTargetDrop grants read access to exactly those paths); a drop with any failed promise sends the page a drag leave, and its folder, like that of a drop a newer drag abandoned, is removed once its writers finish; delivered folders are removed when the page's view goes away; a fallback name takes its extension from the promised type through UTType; an item that carries only image data (a type conforming to public.image) is read from the pasteboard at the drop and written, at most 256 MiB, O_CREAT | O_EXCL | O_NOFOLLOW and 0600, to its own private delivered path, the same way",
+      "checks": [
+        "engine/patches/chromium-promised-file-drops.patch#NSString* ArdiaPromisedFileName",
+        "scripts/gpui-invariants.test.mjs#promised files and bare images reach both",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_promised_file_drops.py#test_each_promise_lands_before_the_drop_and_every_folder_has_an_owner"
       ],
       "detected": false
     },
@@ -3302,10 +3289,14 @@
     {
       "id": "shell-assets:image-source",
       "source": "plugin",
-      "guard": "A plugin's svg() path and img() source reach GPUI only as a plain relative asset path for the host's embedded asset source (is_asset_path: 1 to 1,024 bytes, no leading '/' or '~', no ':', '\\', NUL, '?', '#' or '%', no empty, '.' or '..' segment). URLs of any scheme (http, https, data, file), absolute and drive paths are never passed on, so a plugin cannot reach the network or the file system through an image; a refused img renders as an empty box that keeps its style and handlers",
+      "guard": "Embedded svg() and img() assets require plain relative paths of at most 1024 bytes. img() also accepts bounded inline data (4 MiB) and, with the plugin image loader, HTTP(S) and local files. File reads require a regular file opened with NO_WAIT and stop at 16 MiB. Network responses are capped at MAX_GPUI_IMAGE_BYTES. Decoded images share a 256 MiB budget per plugin and the owner cache evicts old tiles under pressure. A refused source keeps the node's style and handlers on an empty box",
       "checks": [
         "crates/ardia-shell/src/materialize.rs#pub fn is_asset_path",
         "crates/ardia-shell/src/materialize.rs#only_plain_relative_asset_paths_reach_gpui",
+        "crates/ardia-shell/src/materialize.rs#image_sources_accept_assets_http_file_and_data_uris",
+        "crates/ardia-app/src/plugins/v3/image_loader/file.rs#fn load_bounded_file_bytes(",
+        "crates/ardia-app/src/plugins/v3/image_loader.rs#fn decode_bounded_image(",
+        "crates/ardia-app/src/plugins/v3/image_loader.rs#decoded_tiles_evict_the_least_recently_used_render_and_refund_bytes",
         "crates/ardia-shell/tests/integration/lifecycle.rs#svg_and_image_nodes_take_clicks_and_styles"
       ],
       "detected": false
@@ -3345,6 +3336,21 @@
         "engine/ardiacore-linux/tests/component_extension_policy_test.cc#TestContainment",
         "engine/ardiacore-linux/tests/component_extension_policy_test.cc#TestManifestPlacement",
         "crates/ardia-engine/src/desktop.rs#hidden_parent_of"
+      ],
+      "detected": false
+    },
+    {
+      "id": "native:profile-deletion",
+      "source": "native",
+      "guard": "Deleting a profile's data on macOS, Linux and Windows: DeleteProfileData takes one plain folder name, finds it in Chromium's own profile record (ProfileAttributesStorage) and deletes only that record's path. It refuses the initial profile, a folder outside the user data folder, a link, and a folder with no record. The folder is saved in Local State before anything is removed and stays there until a later launch finds it gone, and no host loads a profile whose deletion is pending. The answer is deleted only when the folder is gone.",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#MayDelete",
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#RecordedPath",
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#KeepUntilGone",
+        "engine/chromium/src/chrome/browser/ardia/ac_profile_deletion.cc#LoadProfileUnlessDeleted",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_profile_deletion.py#test_the_default_profile_links_and_unrecorded_folders_are_refused",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_profile_deletion.py#test_a_locked_folder_is_retried_at_every_launch_and_never_loads",
+        "crates/ardia-app/src/idle_profiles.rs#deleting_an_unopened_profile_asks_for_its_own_folder_and_says_what_stays"
       ],
       "detected": false
     },
@@ -3412,15 +3418,35 @@
     {
       "id": "programmable-plugin:host-calls",
       "source": "plugin",
-      "guard": "Every ardia/* host call from a plugin's QuickJS VM arrives as JSON already capped at MAX_HOST_ARGS_BYTES (16 MiB + 64 KiB) and is type-checked by text_arg/number_arg/options_arg before use. Enabled plugins run trusted with full local access across ardia/fs, ardia/net, ardia/process, ardia/browser and ardia/engine while keeping host stability bounds: ardia/process caps 32 live processes, 1024 args of 128 KiB total, 256 env entries with no = or NUL, and holds every process in its own process group (watchdog plus PR_SET_PDEATHSIG on Linux) or a KILL_ON_JOB_CLOSE job object on Windows, all killed on disable, reload and app exit. ardia/net caps 64 open connections and 32 MB bodies, refuses header values with line breaks and only takes http(s) or ws(s) URLs. ardia/storage caps keys at 256 bytes and each store at 64 MB with private file permissions and automatic per-profile wipe on profile deletion, ardia/secrets keeps secrets under a v3- namespace (an in-memory store in hidden and scratch instances), ardia/worker caps 8 workers and 16 MB messages, ardia/fs caps reads at 64 MB and opens with NO_WAIT, and blocking work runs on at most 16 I/O threads per plugin",
+      "guard": "Every ardia/* host call from a plugin's QuickJS VM arrives as JSON already capped at MAX_HOST_ARGS_BYTES (16 MiB + 64 KiB) and is type-checked by text_arg/number_arg/options_arg before use. Enabled plugins run trusted with full local access across ardia/fs, ardia/net, ardia/process, ardia/browser and ardia/engine while keeping host stability bounds: ardia/process caps 32 live processes, 1024 args of 128 KiB total, 256 env entries with no = or NUL, and holds every process in its own process group (watchdog plus PR_SET_PDEATHSIG on Linux) or a KILL_ON_JOB_CLOSE job object on Windows, all killed on disable, reload and app exit. ardia/net caps 64 open connections per runtime and 32 MB in-memory bodies, refuses header values with line breaks, only takes http(s) or ws(s) URLs, and refuses a redirect to HTTP once a fetch has been on HTTPS, to any other scheme, or past ten hops. ardia/storage caps keys at 256 bytes and each store at 64 MB with private file permissions and automatic per-profile wipe on profile deletion, ardia/secrets keeps secrets under a v3- namespace (an in-memory store in hidden and scratch instances), ardia/worker caps 8 workers and 16 MB messages, ardia/fs caps reads at 64 MB and opens with NO_WAIT, and blocking work runs on at most 16 I/O threads per plugin",
       "checks": [
         "crates/ardia-shell/src/host_module.rs#MAX_HOST_ARGS_BYTES",
         "crates/ardia-app/src/plugins/v3/host/mod.rs#pub fn text_arg(",
         "crates/ardia-app/src/plugins/v3/host/mod.rs#MAX_IO_THREADS",
         "crates/ardia-app/src/plugins/v3/host/process.rs#MAX_PROCESSES",
         "crates/ardia-app/src/plugins/v3/host/net/mod.rs#fn header_list(",
+        "crates/ardia-app/src/plugins/v3/host/net/mod.rs#fn client_builder(",
+        "crates/ardia-app/src/net/redirects.rs#pub fn check(",
+        "crates/ardia-app/src/plugins/v3/host/net/redirect_tests.rs#fn plugin_requests_never_drop_from_https_to_http(",
         "crates/ardia-app/src/plugins/v3/host/storage.rs#MAX_STORE_BYTES",
         "crates/ardia-app/src/plugins/v3/host/worker.rs#MAX_MESSAGE_BYTES"
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:documents",
+      "source": "plugin",
+      "guard": "contentType and saveDocument resolve the tab against the current state and private window grant. MIME hints are advisory and an HTTP(S) probe uses HEAD with a two-second timeout. fetchToFile and network saves validate HTTP(S) URLs, share the runtime connection limit and cancel on teardown. Copies and downloads enforce a 256 MiB streaming limit and rename a temporary file only after success. Local reads and printFile require regular files. pickFile and saveFile validate the title, extensions, name and returned paths. Only one dialog can open at a time. Hidden and isolated instances cancel dialogs and suppress printing. Telemetry uses fixed counters and elapsed times without paths, URLs or document content",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/host/browser/documents.rs#fn visible_document_url(",
+        "crates/ardia-app/src/plugins/v3/host/net/document.rs#fn fetch_to_file(",
+        "crates/ardia-app/src/plugins/v3/host/net/document.rs#fn commit(",
+        "crates/ardia-app/src/plugins/v3/host/net/mod.rs#fn connections(",
+        "crates/ardia-app/src/plugins/v3/host/fs.rs#fn regular_file(",
+        "crates/ardia-app/src/plugins/v3/host/fs.rs#fn interactive(",
+        "crates/ardia-app/src/plugins/v3/ui/file_dialog.rs#fn selected(",
+        "crates/ardia-app/src/plugins/v3/tests.rs#document_files_and_dialogs_validate_inputs_and_respect_private_windows",
+        "crates/ardia-app/src/plugins/v3/tests.rs#document_downloads_preserve_binary_data_probe_head_and_replace_atomically"
       ],
       "detected": false
     },
@@ -3609,12 +3635,13 @@
     {
       "id": "programmable-plugin:bridge",
       "source": "plugin-extension",
-      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or the accept loop shuts the socket at that deadline even if the handshake or frame is still trickling in; no timer is scheduled per arrival. The handshake polls a non-blocking socket, so a slow handshake keeps waiting until that deadline on every platform. At most 32 connections wait to authenticate: when another arrives the oldest waiting socket is shut, and waiting sockets hold no client slot: one of the 8 client slots is claimed only once the secret checks out, so silent sockets from another extension can never lock the plugin out. 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret, and only it, extension pages and ISOLATED-world content scripts get ardiaPluginBridge: content scripts reach the worker through chrome.runtime ports from content.js, which adds no window listener and never posts to the page, and every port message is reported as source content. MAIN-world scripts run in the page's own JavaScript, so they get no bridge, no shim and no window.postMessage relay at all (as with WebKit and Chrome's own chrome.runtime), and a frame claiming source main is reported as background, so page JavaScript can never reach or speak for a plugin. Each extension's content core is keyed by a marker scoped to the plugin and the extension, so two bundled extensions never share one. Before the secret is written, every web_accessible_resources entry is percent-decoded until stable (at most 8 rounds), lowercased and stripped of leading / and ./ and doubled slashes; one that mentions __ardia, or whose glob (* spans folders, ? any one character) matches a shim file, refuses the extension. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
+      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or the accept loop shuts the socket at that deadline even if the handshake or frame is still trickling in; no timer is scheduled per arrival. The handshake waits for socket readiness until that deadline. Connected clients wait for I/O or an explicit wake. Each script caps pending requests at 256 and retires them on disconnect, ignoring callbacks from replaced sockets and ports. At most 32 connections wait to authenticate: when another arrives the oldest waiting socket is shut, and waiting sockets hold no client slot: one of the 8 client slots is claimed only once the secret checks out, so silent sockets from another extension can never lock the plugin out. 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret, and only it, extension pages and ISOLATED-world content scripts get ardiaPluginBridge: content scripts reach the worker through chrome.runtime ports from content.js, which adds no window listener and never posts to the page, and every port message is reported as source content. MAIN-world scripts run in the page's own JavaScript, so they get no bridge, no shim and no window.postMessage relay at all (as with WebKit and Chrome's own chrome.runtime), and a frame claiming source main is reported as background, so page JavaScript can never reach or speak for a plugin. Each extension's content core is keyed by a marker scoped to the plugin and the extension, so two bundled extensions never share one. Before the secret is written, every web_accessible_resources entry is percent-decoded until stable (at most 8 rounds), lowercased and stripped of leading / and ./ and doubled slashes; one that mentions __ardia, or whose glob (* spans folders, ? any one character) matches a shim file, refuses the extension. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
       "checks": [
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn handshake_refusal(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn same_secret(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn extension_origin(",
         "crates/ardia-app/src/plugins/v3/bridge_handshake.rs#pub fn handshake<",
+        "crates/ardia-app/src/plugins/v3/bridge_wire_tests.rs#fn socket_and_port_disconnect_retire_only_their_own_bounded_requests(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_CLIENTS",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_WAITING",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_QUEUE_BYTES",
@@ -3747,12 +3774,13 @@
     {
       "id": "engine-bridge:resizeAck",
       "source": "page",
-      "guard": "A page decides how long its own resizes take to acknowledge, so the resizeAck timing is page-influenced. ArdiaCore measures it itself (ResizeAckWatch, from Chromium sending a width change to that same widget's next visual-properties ack, dropped on navigation, renderer exit, hiding or a new main frame, and the first ack after a hide that interrupted a resize is discarded rather than reported); the page never supplies the number. decode_bridge_value drops a resizeAck whose ms is missing, not a number, negative or not finite, and ResizeAcks caps a sample at 60 s and forgets it when the tab navigates to a new document, its renderer exits, it closes or is unbound, and an event overflow forgets every sample (resync) or those of unbound tabs. The only effect is choosing which of two layouts a dock slide uses for that page (held at one width or resized every frame); it never reaches the page, the network or telemetry beyond a bucketed timing",
+      "guard": "A page decides how long its own resizes take to acknowledge, so the resizeAck timing is page-influenced. ArdiaCore measures it itself (ResizeAckWatch, from Chromium sending a width change to that same widget's next visual-properties ack, dropped on navigation, renderer exit, hiding or a new main frame, and the first ack after a hide that interrupted a resize is discarded rather than reported); the page never supplies the number. decode_bridge_value drops a resizeAck whose ms is missing, not a number, negative or not finite, and ResizeAcks caps a sample at 60 s and forgets it when the tab navigates to a new document, its renderer exits, it closes or is unbound, and an event overflow forgets every sample (resync) or those of unbound tabs. Only a page shown alone can use its own timing to skip intermediate layouts during a dock slide. Split panes always resize together independently of page timings. Pages never receive the sample. Only a bucketed timing can reach consented telemetry.",
       "checks": [
         "engine/ardiacore/src/ardia/core/ac_resize_acks.cc#DropPending",
         "crates/ardia-engine/src/bridge_event.rs#\"resizeAck\" => EngineEvent::ResizeAcked",
         "crates/ardia-app/src/resize_acks.rs#LONGEST_ACK",
-        "crates/ardia-ui/src/window/browser_window.rs#fn slowest_resize_ack("
+        "crates/ardia-ui/src/window/dock_motion.rs#fn single_page_resize_ack(",
+        "crates/ardia-ui/src/tests/interactive_motion.rs#fn dock_slide_split_widths_are_independent_of_pane_latency("
       ],
       "detected": false
     },
@@ -3846,8 +3874,8 @@
       "source": "search-engine",
       "guard": "Suggestion replies over 256 KiB are dropped unparsed; at most 20 queries and 20 sites are kept, queries are clamped to the query limit, site URLs must be clean and titles are cleaned before they reach the omnibox",
       "checks": [
-        "crates/ardia-mobile/src/omnibox.rs#const LONGEST_REMOTE_BODY",
-        "crates/ardia-mobile/src/omnibox.rs#pub fn parse_remote("
+        "crates/ardia-mobile/src/remote_suggestions.rs#const LONGEST_REMOTE_BODY",
+        "crates/ardia-mobile/src/remote_suggestions.rs#pub fn parse_remote("
       ],
       "detected": false
     },
@@ -3863,12 +3891,35 @@
       "detected": false
     },
     {
+      "id": "mobile-core:tabTitles",
+      "source": "page",
+      "guard": "Every tab title that enters the phone store, from a page, another synced device or a share, and every tab group name goes through clean_label: control characters and line separators become one space, direction overrides, embeddings and isolates are dropped, ordinary Hebrew and Arabic direction marks and emoji joiners stay, and the length is capped",
+      "checks": [
+        "crates/ardia-omnibox/src/safety.rs#pub fn clean_label(",
+        "crates/ardia-omnibox/src/safety/tests.rs#fn cleaned_labels_are_one_line_and_clean_again_to_themselves(",
+        "crates/ardia-mobile-store/tests/integration/store.rs#fn every_way_in_cleans_a_tab_title_and_group_name("
+      ],
+      "detected": false
+    },
+    {
+      "id": "mobile-core:validText",
+      "source": "page",
+      "guard": "Text passed to the shared core is always valid Unicode: the one converter every Kotlin string goes through replaces an unpaired surrogate with U+FFFD, the bindings fail to generate if that converter changes, and Swift strings already do the same",
+      "checks": [
+        "crates/ardia-uniffi-bindgen/src/bin/uniffi-bindgen.rs#fn with_valid_strings(",
+        "crates/ardia-uniffi-bindgen/src/bin/uniffi-bindgen.rs#fn a_missing_changed_or_second_encoder_is_refused(",
+        "packages/mobile-core/android/src/test/kotlin/com/ardia/mobile/ValidUnicodeTest.kt#everyKindOfCallCarriesRepairedText",
+        "packages/mobile-core/Tests/ArdiaCoreKitTests/CoreClientTests.swift#func validUnicode("
+      ],
+      "detected": false
+    },
+    {
       "id": "mobile-core:readingList",
       "source": "page",
       "guard": "Reading list entries keep only clean http(s) URLs under the URL length cap with no control or bidi characters, titles pass through clean_title, and the list keeps the newest 5000 entries",
       "checks": [
         "crates/ardia-mobile-store/src/reading_list.rs#fn checked_url(",
-        "crates/ardia-mobile-store/src/reading_list.rs#pub const MOST_READING_ITEMS",
+        "crates/ardia-browsing-core/src/reading_list.rs#pub const MOST_READING_ITEMS",
         "crates/ardia-mobile-store/tests/integration/sites.rs#fn the_reading_list_adds_marks_and_removes_pages("
       ],
       "detected": false
@@ -3887,55 +3938,13 @@
       "id": "phone-links:ardiaScheme",
       "source": "phone-other-app",
       "detected": false,
-      "guard": "an ardia:// link is dropped over 32 KiB (SystemInputLimits.fitsLink on iOS, PhoneSystemLinks.fitsLink on Android), parsed by SystemLink (Swift and Kotlin) into a fixed set of kinds, and open takes only an http(s) url. Voice search, a search that runs at once and incognito act only for a link authenticated with this install's 32-byte random key (iOS: a SHA-256 HMAC of the link from the private app group System/link-signing-key; Android: noBackupFilesDir/link-key, attached to explicit intents by SystemIntents and the unexported ShortcutActivity), verified in constant time; unsigned search, voice and incognito links only fill the search field and keep the current browsing mode. Upgrade or onboarding replay retains the original source and marks the link replayed. Queries are cut to 2,048 UTF-16 units with control characters flattened, tab and download ids to 128 printable characters",
+      "guard": "an ardia:// link is dropped over 32 KiB (SystemInputLimits.fitsLink on iOS, IncomingLinks.fits on Android), parsed by SystemLink (Swift and Kotlin) into a fixed set of kinds, and open takes only an http(s) url. Voice search, a search that runs at once and incognito act only for a link authenticated with this install's 32-byte random key (iOS: a SHA-256 HMAC of the link from the private app group System/link-signing-key; Android: noBackupFilesDir/link-key, attached to explicit intents by IncomingLinks), verified in constant time; unsigned search, voice and incognito links only fill the search field and keep the current browsing mode. Upgrade or onboarding replay retains the original source and marks the link replayed. Queries are cut to 2,048 UTF-16 units with control characters flattened, tab and download ids to 128 printable characters",
       "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemLinkKey.swift#isSigned",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemInputLimits.swift#longestLink",
         "packages/phone/android/src/main/java/com/ardia/phone/LinkKey.kt#matches",
-        "packages/phone/android/src/main/java/com/ardia/phone/PhoneSystemLinks.kt#LONGEST_LINK",
-        "apps/phone/src/state/links/linkRules.ts#actsForThePerson",
-        "apps/phone/src/state/links/linkRules.test.ts#an ardia link from a web page or another app never starts the microphone",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/SystemLinkKeyTests.swift#a signature only verifies for its command and parameters",
-        "packages/phone/android/src/test/java/com/ardia/phone/PhoneSystemLinksTest.kt#onlyLinksCarryingThisInstallsKeyCountAsArdiasOwnWidgetsAndShortcuts"
-      ]
-    },
-    {
-      "id": "phone-links:webLinks",
-      "source": "phone-other-app",
-      "detected": false,
-      "guard": "an http(s) link handed to Ardia as the default browser (openURLContexts, ACTION_VIEW) is taken only with an http or https scheme, dropped over 32 KiB of UTF-8 natively, and linkRules refuses one with control characters or over 32 KiB of UTF-8. Default browser links open a new tab in the current mode and are marked fromAnotherApp unless replayed. Android assigns the extension source to a raw share handoff only if the intent carries the install key",
-      "checks": [
-        "packages/phone/ios/PhoneSystem.swift#receive(url: URL)",
-        "apps/phone/src/lib/inputLimits.ts#isCleanUrl",
-        "apps/phone/src/state/links/linkRules.test.ts#an over-long or malformed address, tab or download id is ignored"
-      ]
-    },
-    {
-      "id": "phone-links:handoff",
-      "source": "phone-other-app",
-      "detected": false,
-      "guard": "a Handoff activity is taken only as NSUserActivityTypeBrowsingWeb with an http(s) webpageURL of at most 32 KiB, then passes linkRules like any web link",
-      "checks": [
-        "packages/phone/ios/PhoneSystem.swift#NSUserActivityTypeBrowsingWeb"
-      ]
-    },
-    {
-      "id": "phone-links:spotlight",
-      "source": "phone-other-app",
-      "detected": false,
-      "guard": "a Spotlight result's identifier is reduced to the first UUID it contains (tabID(fromItemIdentifier:)) and switches only to an open or archived tab with that id; private tabs are never indexed or opened",
-      "checks": [
-        "packages/phone/ios/PhoneSystem.swift#tabID(fromItemIdentifier"
-      ]
-    },
-    {
-      "id": "phone-links:quickActions",
-      "source": "native",
-      "detected": false,
-      "guard": "a Home Screen quick action maps only through the fixed PhoneSystemLinks.quickActions table; on Android the static shortcuts start the unexported ShortcutActivity, which only the launcher acting for Ardia can start, and it adds the link key",
-      "checks": [
-        "packages/phone/ios/PhoneSystem.swift#quickActions",
-        "apps/phone/android/app/src/main/java/com/ardia/browser/android/system/ShortcutActivity.kt#LinkKey.EXTRA"
+        "apps/android/app/src/main/kotlin/com/ardia/android/system/IncomingLinks.kt#fun fits",
+        "apps/android/app/src/main/kotlin/com/ardia/android/system/IncomingLinks.kt#fun sourceOf",
+        "apps/android/app/src/test/kotlin/com/ardia/android/system/IncomingLinksTest.kt#unsignedArdiaLinksOnlyOpenTheSearchField",
+        "apps/android/app/src/test/kotlin/com/ardia/android/system/IncomingLinksTest.kt#ardiaOpenLinksOnlyOpenWebPages"
       ]
     },
     {
@@ -3944,8 +3953,6 @@
       "detected": false,
       "guard": "App Intent parameters from Siri and Shortcuts: OpenURLInArdiaIntent refuses a non http(s) URL, SearchWithArdiaIntent's query is trimmed and then cut to 2,048 UTF-16 units with control characters flattened by linkRules; Android reads the full ACTION_WEB_SEARCH, ACTION_SEARCH and ACTION_PROCESS_TEXT extra before words() limits it to 65,536 UTF-16 units",
       "checks": [
-        "apps/phone/ios/Ardia/Intents.swift#notWebPage",
-        "apps/phone/src/lib/inputLimits.ts#flatText",
         "packages/phone/android/src/main/java/com/ardia/phone/PhoneSystemLinks.kt#LONGEST_TEXT"
       ]
     },
@@ -3955,48 +3962,7 @@
       "detected": false,
       "guard": "On iPhone, ShareInput reads at most 16 attachment providers off the main actor and stops waiting after 3 seconds. It drops text over 1 MiB and scans at most 64 KiB for links. Safari rejects URLs over 8,192 UTF-16 units and caps the title at 2,048 before passing the result to the extension. On each provider, ShareInput tries the Safari result, the URL, then plain text. SharedLink.check allows only http(s) URLs with a host, strips credentials, and limits URLs to 32 KiB. SharedLink strips credentials from URL occurrences in both the address and title, including URLs nested in raw query values and fragment segments, before the title is capped at 300 characters. The sheet asks the user to pick one of at most 10 links, or offers search for plain text. Android looks for the first http(s) link in the first 16,384 UTF-16 units of EXTRA_TEXT. Both share sheets cut search text to 2,048 UTF-16 units before signing the handoff. iOS queues an inbox fallback for URL handoffs. Android can send a signed explicit ACTION_VIEW intent when the raw URL fits 32 KiB.",
       "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/ShareInput.swift#public static func resolve",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/ShareInput.swift#static func load",
-        "apps/phone/scripts/share-page.test.mjs#Safari Share preprocessing refuses an oversized URL and caps the title",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/ShareSheetTests.swift#script, file and data links are refused by name",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/ShareSheetTests.swift#a title containing a credentialed URL drops the username and password",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/ShareSheetTests.swift#a provider that never answers can't hold the sheet past the deadline",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemInputLimits.swift#sharedSearch",
-        "packages/phone/android/src/main/java/com/ardia/phone/PhoneSystemLinks.kt#sharedSearch",
-        "apps/phone/android/app/src/main/java/com/ardia/browser/android/share/PhoneShareActivity.kt#TEXT_LIMIT",
-        "apps/phone/android/app/src/main/java/com/ardia/browser/android/share/PhoneShareActivity.kt#openInMain",
-        "apps/phone/android/app/src/test/java/com/ardia/browser/android/ShareSheetTest.kt#aLongSharedSearchFitsTheIntakeLimitAfterEncodingAndSigning"
-      ]
-    },
-    {
-      "id": "phone-store:filesMigration",
-      "source": "phone-files-visible",
-      "detected": false,
-      "guard": "the iOS migration checks the Documents directory, SQLite directory and each database family member with lstat before moving them. The directories must be directories, and browser.db, its WAL, SHM and rollback journal must be regular files if present. A resumed move checks the staged family before publishing it",
-      "checks": [
-        "packages/phone/ios/PhoneSync/Sources/PhoneSync/BrowserDatabaseLocation.swift#sourceFamily",
-        "packages/phone/ios/PhoneSync/Tests/PhoneSyncTests/BrowserDatabaseLocationTests.swift#migration rejects symlinked source directories and family members"
-      ]
-    },
-    {
-      "id": "phone-share:appGroupInbox",
-      "source": "phone-app-group",
-      "detected": false,
-      "guard": "An open item in the App Group inbox becomes an open link only when SharedLink accepts it. The app keeps the fallback file until JavaScript handles and acknowledges the open. A bounded receipt for the signed request UUID suppresses replays after inbox cleanup. An add stays in the native inbox until the app acknowledges a durable SQLite write, and SQLite retains a deletion receipt through native removal and the queued replay window. linkRules checks http(s), control characters and the 32 KiB limit again before opening a link. phone-share:outbox describes how the store reads and retains queued items.",
-      "checks": [
-        "packages/phone/ios/PhoneSystem.swift#private func drainInbox",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/ShareSheetTests.swift#an interrupted open survives a restart before JS acknowledges it",
-        "apps/phone/src/state/browse/deckUndo.test.ts#Share Add stays pending in the native inbox when SQLite falls back to memory",
-        "apps/phone/src/state/links/linkRules.ts#isCleanUrl"
-      ]
-    },
-    {
-      "id": "phone-share:appGroupSnapshot",
-      "source": "phone-app-group",
-      "detected": false,
-      "guard": "Widgets and the Share sheet use an empty snapshot when System/snapshot.json exceeds 512 KiB, fails to decode or has an unknown version. phone-share:snapshot covers how the writer keeps the file within that limit.",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemShared.swift#currentVersion"
+        "packages/phone/android/src/main/java/com/ardia/phone/PhoneSystemLinks.kt#sharedSearch"
       ]
     },
     {
@@ -4005,69 +3971,8 @@
       "detected": false,
       "guard": "the page title in browser state and visit payloads crosses the bridge cut to 1,024 UTF-16 units (PagePayloads.pageTitle on both phones). Tab writes cut titles to 1,024 UTF-16 units before SQLite stores them. New and imported history visits use the same title limit and drop URLs over 32 KiB of UTF-8. Sync can still export longer titles from existing rows",
       "checks": [
-        "packages/phone/ios/PagePayloads.swift#pageTitle",
-        "packages/phone/android/src/main/java/com/ardia/phone/PagePayloads.kt#pageTitle",
-        "apps/phone/src/state/history/historyLog.ts#storedTitle",
-        "apps/phone/src/state/store/browserDatabase.ts#clampText",
-        "apps/phone/src/state/legacy/importRules.ts#planVisit",
-        "apps/phone/src/state/history/historyLog.test.ts#a page can't store a megabyte title"
+        "packages/phone/android/src/main/java/com/ardia/phone/PagePayloads.kt#pageTitle"
       ]
-    },
-    {
-      "id": "phone-sync:receivedTabs",
-      "source": "sync",
-      "detected": false,
-      "guard": "tabs and history a Mac sends through the sync folder reach the phone's database only with an http(s) address (PhoneBrowsingSource.isSyncable) and their titles are cut to 1,024 characters when the tab is written",
-      "checks": [
-        "packages/phone/ios/PhoneSync/Sources/PhoneSync/PhoneBrowsingSource.swift#isSyncable",
-        "apps/phone/src/state/store/browserDatabase.ts#LONGEST_TITLE"
-      ]
-    },
-    {
-      "id": "phone-share:outbox",
-      "source": "phone-app-group",
-      "guard": "SystemStore.pendingInbox reads regular UUID-named files up to 64 KiB. It keeps unreadable files for retry and quarantines files with invalid names, sizes, JSON or mismatched IDs. SystemStore.enqueue accepts only http and https links with a host, strips credentials, and caps titles, identifiers and queue size. Adds have their own quota. ShareDelivery validates the link and target again. It falls back to the Mac's first Space after the Space list settles. The queue uses the same UUID across attempts and only clears a successful send when sync reports publication. Final failures stay on disk until Ardia confirms a notification or the app acknowledges the notice.",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemShared.swift#public func pendingInbox",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemShared.swift#static func validated",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SharedLink.swift#public static func check",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/ShareDelivery.swift#public static func decide",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/SystemSharedTests.swift#the inbox refuses anything that is not a web page",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/SystemSharedTests.swift#a full inbox refuses new items and garbage files are cleared"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-share:snapshot",
-      "source": "phone-app-group",
-      "guard": "The share extension and widgets read a version 1 snapshot of at most 512 KiB. SystemStore.save bounds and sanitizes the device and Space lists and trims widget tabs to the same byte limit before replacing the file. SystemSnapshot.sanitized limits the share list to 8 devices and 64 Spaces and keeps only valid IDs, bounded labels, recognized colors and receivers listed in the snapshot.",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemShared.swift#public func loadSnapshot",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemShared.swift#public func sanitized",
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaDesign/SystemSpaces.swift#func sanitized(knownMacs",
-        "packages/phone/ios/ArdiaKit/Tests/ArdiaDesignTests/SystemSharedTests.swift#a snapshot with Spaces round-trips and hostile fields are cleaned on read"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-share:outboxSignal",
-      "source": "phone-darwin-notify",
-      "guard": "The app observes com.ardia.browser.ios.share-outbox only to start a drain of its own app group outbox on the main actor; the notification carries nothing, a drain already running absorbs repeats, and every item is checked as in phone-share:outbox, so a stray or repeated post can at most make the app look at its own files again.",
-      "checks": [
-        "packages/phone/ios/ShareOutbox.swift#func observeSignal",
-        "packages/phone/ios/ShareOutbox.swift#func drain"
-      ],
-      "detected": false
-    },
-    {
-      "id": "phone-page:elementFullscreen",
-      "source": "page",
-      "guard": "On iPhone a page's requestFullscreen() is honoured because WKPreferences.isElementFullscreenEnabled is on; WebKit itself requires a user gesture, draws its own exit control and Swipe down to exit banner, and the app reads only WKWebView.fullscreenState (entering or in full screen) to hide its bar, never anything the page sends",
-      "checks": [
-        "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/WebTab.swift#configuration.preferences.isElementFullscreenEnabled = true",
-        "packages/phone/ios/PageWatcher.swift#let now = state == .enteringFullscreen || state == .inFullscreen"
-      ],
-      "detected": false
     },
     {
       "id": "native:open-at-login",

@@ -1,11 +1,6 @@
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "stub.rs")]
-mod platform;
+use crate::platform::full_screen_menu_bar as platform;
 
 pub use platform::*;
-
-#[cfg(any(target_os = "macos", test))]
-mod visibility;
 
 pub fn watch(coordinator: &crate::coordinator::AppCoordinator) {
     let me = coordinator.weak();

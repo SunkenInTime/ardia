@@ -4,6 +4,8 @@ use ardia_state::omnibox::engines::{SearchEngine, built_in_engines, validate_eng
 use ardia_state::omnibox::url::host_of;
 use serde_json::Value;
 
+use crate::sqlite::Snapshot;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportedSearchEngine {
     pub name: String,
@@ -70,12 +72,11 @@ fn selected_template(prefs: &Value) -> Option<ImportedSearchEngine> {
     )
 }
 
-#[cfg(target_os = "macos")]
-fn keyword(guid: &str, web_data: &Path) -> Option<ImportedSearchEngine> {
+fn stored_engine(guid: &str, web_data: &Path) -> Option<ImportedSearchEngine> {
     if std::fs::symlink_metadata(web_data).is_err() {
         return None;
     }
-    let db = super::sqlite::Snapshot::copying(web_data).ok()?;
+    let db = Snapshot::copying(web_data).ok()?;
     if !db.table_exists("keywords") {
         return None;
     }
@@ -98,16 +99,11 @@ fn keyword(guid: &str, web_data: &Path) -> Option<ImportedSearchEngine> {
     found
 }
 
-#[cfg(not(target_os = "macos"))]
-fn keyword(_guid: &str, _web_data: &Path) -> Option<ImportedSearchEngine> {
-    None
-}
-
 pub fn read(profile: &Path) -> Option<ImportedSearchEngine> {
     let data = super::read_regular(&profile.join("Preferences"), super::PROFILE_FILE_BYTES).ok()?;
     let prefs: Value = serde_json::from_slice(&data).ok()?;
     if let Some(guid) = chosen_guid(&prefs)
-        && let Some(found) = keyword(&guid, &profile.join("Web Data"))
+        && let Some(found) = stored_engine(&guid, &profile.join("Web Data"))
     {
         return Some(found);
     }
@@ -314,10 +310,27 @@ mod tests {
         assert_eq!(match_engine(&odd, &engines), None);
     }
 
-    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_engine_kept_only_in_web_data_comes_over() {
+        let profile = tempfile::tempdir().unwrap();
+        std::fs::write(
+            profile.path().join("Preferences"),
+            r#"{"default_search_provider":{"guid":"docs-guid"}}"#,
+        )
+        .unwrap();
+        assert_eq!(read(profile.path()), None);
+        crate::sqlite::write_database(
+            &profile.path().join("Web Data"),
+            "CREATE TABLE keywords (short_name TEXT, keyword TEXT, url TEXT, prepopulate_id INTEGER, sync_guid TEXT);
+             INSERT INTO keywords VALUES ('Other', 'other', 'https://other.example/?q={searchTerms}', 0, 'other-guid');
+             INSERT INTO keywords VALUES ('Ardia Docs', 'docs', 'https://docs.ardia.example/find?q={searchTerms}&enc={inputEncoding}&{google:RLZ}', 0, 'docs-guid');",
+        );
+        assert_eq!(read(profile.path()), Some(docs()));
+    }
+
     #[test]
     fn profiles_bring_the_engine_they_search_with() {
-        let support = crate::fixture("home/Library/Application Support");
+        let support = crate::support("");
         assert_eq!(
             read(&support.join("Arc/User Data/Default")),
             Some(duckduckgo())

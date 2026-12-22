@@ -15,6 +15,9 @@
 #                                                                   complete (siso ended by itself, built or failed),
 #                                                                   stopped (the budget ran out and siso stopped on
 #                                                                   SIGINT within 10 minutes) or killed
+#                                                                   A Mac build that succeeds dates the framework now:
+#                                                                   siso leaves it alone when a source changed only for
+#                                                                   another OS, and engine-fresh.sh compares dates
 #   tree.sh package --platform <p> --root <dir> --dest <dir>        packs as the publisher does, uploads nothing, and
 #                                                                   writes <dest>/engine-key
 #   tree.sh base --platform <p> --root <dir> --dest <dir>          a fresh mac or linux tree (never a seeded one):
@@ -75,13 +78,7 @@ case "$platform" in
 esac
 cpus=$(getconf _NPROCESSORS_ONLN)
 locked() { "$repo/scripts/agent/locked" chromium --wait 60 -- "$@"; }
-if ! command -v timeout >/dev/null; then
-  command -v gtimeout >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q coreutils >&2
-  mkdir -p "$root/.bin"
-  ln -sf "$(command -v gtimeout)" "$root/.bin/timeout"
-  export PATH="$root/.bin:$PATH"
-fi
-timeout_cmd=timeout
+command -v timeout >/dev/null || export PATH="$here/bin:$PATH"
 
 pin() {
   awk -F' *= *' -v s="[$2]" -v k="$3" '/^\[/ { c = $0 } c == s && $1 == k { print $2 }' "$1"
@@ -141,7 +138,7 @@ sync_series() {
 
 bounded() {
   local code=0
-  "$timeout_cmd" -s INT -k 600 "$((budget * 60))" "$@" || code=$?
+  timeout -s INT -k 600 "$((budget * 60))" "$@" || code=$?
   case "$code" in
     124) echo "status=stopped" >>"${GITHUB_OUTPUT:-/dev/null}"; echo "::warning::the build stopped at its ${budget}-minute budget"; exit 3 ;;
     137) echo "status=killed" >>"${GITHUB_OUTPUT:-/dev/null}"; echo "::error::siso didn't stop within 10 minutes of SIGINT and was killed"; exit 1 ;;
@@ -153,7 +150,7 @@ bounded() {
 metal_toolchain() {
   "$repo/scripts/ci/metal-toolchain.sh" || exit 1
 }
-[ "$os" != mac ] || case "$cmd" in seed | base | build | package) metal_toolchain ;; esac
+[ "$os" != mac ] || case "$cmd" in seed | base | build | instrument | package) metal_toolchain ;; esac
 
 win_packages() {
   local package missing=0
@@ -161,18 +158,29 @@ win_packages() {
     dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -x 'install ok installed' >/dev/null || missing=1
   done
   [ "$missing" = 1 ] || return 0
-  sudo apt-get update -qq
+  sudo apt-get update -qq --allow-releaseinfo-change
   sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 libfuse2t64 >/dev/null
 }
-[ "$platform" != win-x64 ] || case "$cmd" in seed | build | package) win_packages ;; esac
+[ "$platform" != win-x64 ] || case "$cmd" in seed | build | instrument | package) win_packages ;; esac
 
 cross_binutils() {
   [ "$(uname -m)" != aarch64 ] || return 0
   command -v aarch64-linux-gnu-strip >/dev/null && command -v aarch64-linux-gnu-objcopy >/dev/null && return 0
-  sudo apt-get update -qq
+  sudo apt-get update -qq --allow-releaseinfo-change
   sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
 }
-[ "$platform" != linux-arm64 ] || case "$cmd" in package) cross_binutils ;; esac
+[ "$platform" != linux-arm64 ] || case "$cmd" in build | instrument | package) cross_binutils ;; esac
+
+prune_win_toolchain() {
+  [ -d "$root/win-toolchain" ] || return 0
+  rm -rf \
+    "$root/win-toolchain/cache" \
+    "$root/win-toolchain/msvc" \
+    "$root/win-toolchain/zips" \
+    "$root/win-toolchain/dbgeng" \
+    "$root/win-toolchain/msvc-wine" \
+    "$root/win-toolchain/package.log"
+}
 
 case "$cmd" in
   seed)
@@ -193,12 +201,15 @@ case "$cmd" in
         clone_pinned "$win/helium-pins.ini" helium-chromium "$root/helium"
         clone_pinned "$win/helium-pins.ini" helium-windows "$root/helium-windows"
         depot_tools
-        if [ ! -f "$root/.ardia-ci-seed/sync" ] && ! locked "$win/01-sync.sh" --apply </dev/null; then
-          [ -d "$CHROMIUM_SRC/.git" ] || { echo "tree.sh: the first Windows checkout failed before its hooks" >&2; exit 1; }
-          echo "tree.sh: the first checkout's toolchain hooks fail until toolchain.sh has run (01-sync.sh says so); running it next"
+        if [ ! -f "$root/.ardia-ci-seed/sync" ]; then
+          if ! locked "$win/01-sync.sh" --apply </dev/null; then
+            [ -d "$CHROMIUM_SRC/.git" ] || { echo "tree.sh: the first Windows checkout failed before its hooks" >&2; exit 1; }
+            echo "tree.sh: the first checkout's toolchain hooks fail until toolchain.sh has run (01-sync.sh says so); running it next"
+          fi
+          locked "$win/toolchain.sh" --apply </dev/null
+          seed_step sync locked "$win/01-sync.sh" --apply </dev/null
         fi
-        locked "$win/toolchain.sh" --apply </dev/null
-        seed_step sync locked "$win/01-sync.sh" --apply </dev/null
+        prune_win_toolchain
         seed_step helium locked python3 "$win/03-helium.py" --apply </dev/null
         seed_step series locked "$win/04-series.sh" --apply </dev/null
         sync_series
@@ -223,19 +234,27 @@ case "$cmd" in
     python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("generation")==sys.argv[2] and d.get("platform")==sys.argv[3] else 1)' \
       "$marker" "$generation" "$platform" || { echo "::error::the $platform tree is another generation: reseed it"; exit 1; }
     ;;
-  build)
+  build | instrument)
     sync_series
-    if [ "$os" = win ]; then
+    if [ "$cmd" = instrument ]; then
+      export AC_PGO_PHASE=1 GN_OUT_CONFIGS=PGO_Instrument
+    fi
+    if [ "$os" = mac ] && [ "$cmd" = instrument ]; then
+      bounded "$repo/scripts/agent/engine-build" --as ci --wait 60 --synced --out-dir "$GN_OUT_CONFIGS" --pgo-phase 1 chrome
+    elif [ "$os" = mac ]; then
+      bounded "$repo/scripts/agent/engine-build" --as ci --wait 60 --synced --write-args chrome_framework
+      touch -c "$CHROMIUM_SRC/$out/Chromium Framework.framework/Versions/Current/Chromium Framework"
+    elif [ "$os" = win ]; then
+      if [ -f "$root/.ardia-ci-tree.json" ]; then
+        prune_win_toolchain
+        rm -rf "$root/package"
+      fi
       locked "$repo/scripts/windows/engine/02-gn-args.sh" --apply </dev/null
       TARGETS=chrome JOBS=$cpus BINDINGS_JOBS=4 bounded "$repo/scripts/agent/locked" chromium --wait 60 -- \
         "$repo/scripts/windows/engine/05-build.sh" --apply </dev/null
     else
       locked "$repo/engine/patches/build/02-gn-args.sh" --apply
-      if [ "$os" = mac ]; then
-        bounded "$repo/scripts/agent/engine-build" --as ci --wait 60 --no-series-check chrome_framework
-      else
-        bounded "$repo/scripts/agent/locked" chromium --wait 60 -- "$repo/engine/patches/build/05-build.sh" --apply
-      fi
+      bounded "$repo/scripts/agent/locked" chromium --wait 60 -- "$repo/engine/patches/build/05-build.sh" --apply
     fi
     ;;
   package)
@@ -249,8 +268,15 @@ case "$cmd" in
       linux) "$repo/scripts/linux/publish-engine.sh" --out "$CHROMIUM_SRC/$out" --source "$repo" --cpu "$cpu" --dest "$dest/publish"
         find "$dest/publish" -maxdepth 1 -type f -exec mv {} "$dest/" \;
         rm -rf "$dest/publish" ;;
-      win) PACKAGE_DIR=$dest/publish locked "$repo/scripts/windows/engine/06-package.sh" --apply </dev/null
-        find "$dest/publish" -maxdepth 1 -type f -name '*.zip' -exec mv {} "$dest/" \;
+      win)
+        (
+          pkg_work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/package-work.XXXXXX")
+          trap 'rm -rf "$root/package" "$pkg_work"' EXIT
+          rm -rf "$root/package"
+          ln -s "$pkg_work" "$root/package"
+          PACKAGE_DIR=$dest/publish locked "$repo/scripts/windows/engine/06-package.sh" --apply </dev/null
+        )
+        find "$dest/publish" -maxdepth 1 -type f \( -name '*.zip' -o -name SHA256SUMS \) -exec mv {} "$dest/" \;
         rm -rf "$dest/publish" ;;
     esac
     ;;
@@ -263,5 +289,5 @@ case "$cmd" in
     left=$(awk -v r="$root/" 'index($2, r) == 1 { print $2 }' /proc/mounts)
     [ -z "$left" ] || { echo "::error::still mounted under the tree: $left"; exit 1; }
     ;;
-  *) echo "usage: tree.sh seed|base|warm|build|package|release (--help)" >&2; exit 64 ;;
+  *) echo "usage: tree.sh seed|base|warm|build|instrument|package|release (--help)" >&2; exit 64 ;;
 esac

@@ -61,10 +61,9 @@ use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_x
 
 use gpui::{
     AnyWindowHandle, Bounds, ClipboardItem, CursorStyle, FileDropEvent, FrameRequestSource,
-    Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, Pixels, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point,
-    RequestFrameOptions, ScrollDelta, Size, TouchPhase, WindowButtonLayout, WindowParams,
-    WindowVisibility, point, px,
+    Keystroke, Modifiers, ModifiersChangedEvent, Pixels, PlatformDisplay, PlatformFrameSignal,
+    PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, RequestFrameOptions, ScrollDelta,
+    Size, TouchPhase, WindowButtonLayout, WindowParams, WindowVisibility, point, px,
 };
 use gpui_wgpu::{CompositorGpuHint, GpuContext};
 
@@ -1659,6 +1658,9 @@ impl X11Client {
                 let window = self
                     .get_window(event.event)
                     .or_else(|| crate::fast::composition::x11::pointer_window(event.event))?;
+                if crate::fast::x11_window_move::dragged_past_slop(&window, &event) {
+                    window.begin_window_move();
+                }
                 if crate::fast::x11_window_move::moved(&window, &event) {
                     let mut state = self.0.borrow_mut();
                     if let Some(pointer) = state.pointer_device_states.get_mut(&event.sourceid) {
@@ -2395,24 +2397,63 @@ impl X11ClientState {
                     return;
                 };
 
-                // Ideally this would be re-queried when the window changes screens, but there
-                // doesn't seem to be an efficient / straightforward way to do this. Should also be
-                // updated when screen configurations change.
-                let mode_info = screen_resources.crtcs.iter().find_map(|crtc| {
-                    let crtc_info = self
+                let window_center = self
+                    .xcb_connection
+                    .get_geometry(x_window)
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .and_then(|geom| {
+                        let root = self.xcb_connection.setup().roots[self.x_root_index].root;
+                        let coords = self
+                            .xcb_connection
+                            .translate_coordinates(
+                                x_window,
+                                root,
+                                (geom.width / 2) as i16,
+                                (geom.height / 2) as i16,
+                            )
+                            .ok()?
+                            .reply()
+                            .ok()?;
+                        Some((coords.dst_x, coords.dst_y))
+                    });
+                let mut containing_rate = None;
+                let mut fastest_rate = None;
+                for crtc in &screen_resources.crtcs {
+                    let Some(crtc_info) = self
                         .xcb_connection
                         .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
-                        .ok()?
-                        .reply()
-                        .ok()?;
-
-                    screen_resources
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                    else {
+                        continue;
+                    };
+                    if crtc_info.mode == 0 || crtc_info.width == 0 || crtc_info.height == 0 {
+                        continue;
+                    }
+                    let Some(mode_info) = screen_resources
                         .modes
                         .iter()
                         .find(|m| m.id == crtc_info.mode)
-                });
-                let refresh_rate = match mode_info {
-                    Some(mode_info) => mode_refresh_rate(mode_info),
+                    else {
+                        continue;
+                    };
+                    let rate = mode_refresh_rate(mode_info);
+                    if fastest_rate.is_none_or(|best| rate < best) {
+                        fastest_rate = Some(rate);
+                    }
+                    if let Some((cx, cy)) = window_center {
+                        let in_x = cx >= crtc_info.x
+                            && (cx as i32) < (crtc_info.x as i32 + crtc_info.width as i32);
+                        let in_y = cy >= crtc_info.y
+                            && (cy as i32) < (crtc_info.y as i32 + crtc_info.height as i32);
+                        if in_x && in_y {
+                            containing_rate = Some(rate);
+                        }
+                    }
+                }
+                let refresh_rate = match containing_rate.or(fastest_rate) {
+                    Some(rate) => rate,
                     None => {
                         log::error!(
                             "Failed to get screen mode info from xrandr, \
@@ -3427,6 +3468,8 @@ mod tests {
 
     #[test]
     fn a_press_on_a_window_outside_gpui_breaks_the_x11_click_sequence() {
+        use gpui::MouseButton;
+
         let start = Instant::now();
         let bar = point(px(40.0), px(10.0));
         let soon = start + Duration::from_millis(100);

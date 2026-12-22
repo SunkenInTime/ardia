@@ -9,12 +9,12 @@ use ardia_state::windows::Popover;
 use ardia_state::{Action, NewTab, TabId};
 use ardia_theme::{IconTheme, ProfileColor, RgbaColor, layout};
 use gpui::{
-    Bounds, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, ScrollDelta,
-    ScrollEvent, ScrollPhase, TestAppContext, VisualTestContext, point, px,
+    Bounds, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, ScrollPhase,
+    TestAppContext, VisualTestContext, point, px,
 };
 use serde_json::{Value, json};
 
-use super::support::{Browser, release};
+use super::support::{Browser, SteppedClock, release, swipe_event};
 use crate::mock::HostCall;
 use crate::msg::Msg;
 use crate::sidebar::{dock_drag, drag, drag_motion, hover_card, pager, strip_hover, strip_layout};
@@ -287,15 +287,6 @@ fn drop_below_tile(b: &H, cx: &mut TestAppContext, tile: &TabId, tab: &TabId) {
     release(&mut v, below);
 }
 
-fn swipe_event(at: Point<Pixels>, dx: f32, phase: ScrollPhase) -> ScrollEvent {
-    ScrollEvent {
-        position: at,
-        delta: ScrollDelta::Pixels(point(px(dx), px(0.))),
-        gesture_phase: phase,
-        ..ScrollEvent::default()
-    }
-}
-
 #[gpui::test]
 fn row_close_button_and_double_click_rename(cx: &mut TestAppContext) {
     let (b, [tab]) = H::open_tabs(cx, ["https://example.org/"]);
@@ -372,7 +363,7 @@ fn the_hover_card_wears_the_sidebar_backdrop(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn row_drag_cancels_with_escape_or_reorders_on_release(cx: &mut TestAppContext) {
-    let _clock = super::support::SteppedClock::start();
+    let _clock = SteppedClock::start();
     let (b, [a, mid, c]) = H::open_hosts(cx, ["a", "b", "c"]);
     b.settle_rows(cx);
     let (from, onto) = (b.row(cx, &a), b.row(cx, &c));
@@ -569,6 +560,7 @@ fn peek_badge_row_icon_insets_and_tile_icon_rounding(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_profile_swipe_that_ends_over_the_page_still_settles_on_a_page(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
     let b = H::open(cx);
     b.create_profile(cx, "Work", Some(ProfileColor::Green));
     b.redraw(cx);
@@ -589,11 +581,7 @@ fn a_profile_swipe_that_ends_over_the_page_still_settles_on_a_page(cx: &mut Test
     v.simulate_event(swipe_event(over_page, 0.0, ScrollPhase::Ended));
     v.run_until_parked();
     assert!(!pager::with_pager(&window, |p| p.engaged()));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while pager::paging(&window) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(8));
-        b.redraw(cx);
-    }
+    b.settle_rows(cx);
     assert!(!pager::paging(&window));
     let state = b.state();
     let active = &state.window(b.window.as_str()).expect("window").profile_id;
@@ -603,7 +591,7 @@ fn a_profile_swipe_that_ends_over_the_page_still_settles_on_a_page(cx: &mut Test
         .position(|p| p == active)
         .expect("profile");
     assert_eq!(
-        pager::with_pager(&window, |p| p.position(Instant::now())),
+        pager::with_pager(&window, |p| p.position(crate::sidebar::motion_clock::now())),
         index as f32
     );
 }
@@ -838,8 +826,16 @@ fn strip_tiles_and_corner_radius_follow_settings(cx: &mut TestAppContext) {
     b.set1(cx, "tabCornerRadius", 4);
     assert_eq!(strip_layout::tab_radius(), 4.0);
     assert_eq!(strip_layout::pinned_face_radius(), 2.0);
-    for side in [strip_layout::CLOSE_BOX, strip_layout::SPEAKER_BOX] {
-        assert_eq!(strip_layout::strip_control_radius(side), 0.0);
+    for (outer, close, speaker) in [(4, 2.0, 2.0), (0, 0.0, 0.0), (20, 10.0, 8.0)] {
+        b.set1(cx, "tabCornerRadius", outer);
+        assert_eq!(
+            strip_layout::strip_control_radius(strip_layout::CLOSE_BOX),
+            close
+        );
+        assert_eq!(
+            strip_layout::strip_control_radius(strip_layout::SPEAKER_BOX),
+            speaker
+        );
     }
     b.set1(cx, "tabCornerRadius", Value::Null);
     assert_eq!(strip_layout::tab_radius(), 10.0);
@@ -851,6 +847,52 @@ fn the_strip_hover_card_shows_the_host_unless_the_full_url_is_chosen() {
     let host = hover_card::card_address(url, false);
     assert!(!host.contains("/a/b") && host.contains("other.test"));
     assert!(hover_card::card_address(url, true).contains("/a/b"));
+}
+
+#[gpui::test]
+fn the_strip_hover_card_cuts_its_hole_in_the_native_page_below_the_strip(cx: &mut TestAppContext) {
+    let b = H(Browser::open_with(cx, |host| host.enable_page_slots()));
+    let first = b.active();
+    let other = b.new_tab(cx, "https://other.test/");
+    b.activate(cx, &first);
+    b.keys(cx, "shift-cmd-s");
+    let chip = b.box_of(cx, "strip-tab", &other);
+    let mut v = b.visual(cx);
+    hover_wait(&mut v, chip.center(), 1., 1500);
+    let card = v.debug_bounds("strip-hover-card").expect("card");
+    let scale = v.update(|window, _| window.scale_factor()) as f64;
+    drop(v);
+    let (_, page) = b
+        .host
+        .measured_page_slots()
+        .into_iter()
+        .find(|(tab, _)| *tab == first)
+        .expect("the active page has a native slot");
+    let device = |value: Pixels| f64::from(value) * scale;
+    let (card_left, card_right) = (device(card.left()), device(card.right()));
+    let card_bottom = device(card.bottom());
+    assert!(
+        device(card.top()) < page.y + 1.0 && card_bottom > page.y + 10.0,
+        "the card reaches down over the page: {card:?} {page:?}"
+    );
+    let holes = b.host.measured_page_holes_for(&first);
+    let cut = |x: f64, y: f64| {
+        holes.iter().any(|hole| {
+            let f = hole.frame;
+            x >= f.x && x < f.x + f.width && y >= f.y && y < f.y + f.height
+        })
+    };
+    let middle = (card_left + card_right) / 2.0;
+    for y in [
+        page.y + 1.0,
+        (page.y + card_bottom) / 2.0,
+        card_bottom - 4.0,
+    ] {
+        assert!(
+            cut(middle, y),
+            "the page under the strip card at y {y} is cut away so the card shows over it: {holes:?}"
+        );
+    }
 }
 
 #[gpui::test]

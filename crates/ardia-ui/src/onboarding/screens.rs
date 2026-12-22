@@ -3,7 +3,6 @@ use std::collections::HashSet;
 
 use ardia_state::omnibox::url::host_of;
 use ardia_state::{BrowserState, WindowId};
-use ardia_theme::ProfileColor;
 use ardia_theme::tokens::space;
 use gpui::{
     AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div, img,
@@ -46,7 +45,7 @@ pub fn pinned_hosts(state: &BrowserState, window: &WindowId) -> HashSet<String> 
             t.profile_id == w.profile_id
                 && (t.pin.is_some() || in_pinned_group.contains(t.id.as_str()))
         })
-        .map(|t| host_of(t.pinned_url.as_deref().unwrap_or(&t.url)))
+        .map(|t| host_of(t.pin_home()))
         .filter(|h| !h.is_empty())
         .collect()
 }
@@ -286,6 +285,7 @@ impl OnboardingWindowView {
         &mut self,
         id: QuestionId,
         fcx: &flow::Context,
+        active_window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = self.ink();
@@ -641,7 +641,7 @@ impl OnboardingWindowView {
                 section_layout("Toolbar and bookmarks", None, body, &ink)
             }
             QuestionId::Engine => self.engine_section(fcx, cx),
-            QuestionId::Pins => self.pins_section(cx),
+            QuestionId::Pins => self.pins_section(active_window, cx),
             QuestionId::Default => self.default_section(cx),
             QuestionId::Links => {
                 let current = value_text(&flow.resolve("openLinksInLittleArdia", fcx));
@@ -663,7 +663,7 @@ impl OnboardingWindowView {
         to_patch: impl Fn(f32) -> Map<String, Value> + 'static,
     ) -> AnyElement {
         let ink = self.ink();
-        let p = self.look.p;
+        let p = ink.p;
         let weak = cx.weak_entity();
         div()
             .flex()
@@ -821,38 +821,23 @@ impl OnboardingWindowView {
             .into_any_element()
     }
 
+    pub(super) fn theme_presets(
+        chosen: ardia_theme::ProfileColor,
+        cx: &Context<Self>,
+    ) -> crate::theme_editor::Presets {
+        let weak = cx.weak_entity();
+        crate::theme_editor::Presets {
+            prefix: "onboarding-color-",
+            chosen: Some(chosen),
+            choose: std::rc::Rc::new(move |color, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.preview_color(color, cx));
+            }),
+        }
+    }
+
     fn color_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ink = self.ink();
-        let profile = self.profile();
-        let chosen = self
-            .state
-            .profile(profile.as_str())
-            .map(|p| p.color.preset());
-        let swatches = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(space::XS))
-            .children(ProfileColor::ALL.into_iter().map(|color| {
-                let selected = chosen == Some(color);
-                let click = self.listen(cx, move |this, _, cx| this.preview_color(color, cx));
-                crate::primitives::controls::large_profile_swatch(
-                    format!("onboarding-color-{}", color.key()),
-                    color,
-                    selected,
-                )
-                .on_click(click)
-            }));
-        let editor = self.theme_editor_card(cx);
-        let body = vec![
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(space::XXXL))
-                .child(swatches)
-                .children(editor)
-                .into_any_element(),
-        ];
+        let body = self.theme_editor_card(cx).into_iter().collect();
         section_layout("Pick a theme color", None, body, &ink)
     }
 
@@ -921,11 +906,20 @@ impl OnboardingWindowView {
         preselected_sites(&visits, &pinned)
     }
 
-    fn pins_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn pins_section(
+        &mut self,
+        mut active_window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::primitives::controls::{focus_ring, keyboard_focus, keyboard_only};
         let ink = self.ink();
         let selected = self.chosen_pins();
         let dark = self.look.dark;
         let grid = parts::tile_grid()
+            .id("onboarding-pins")
+            .when(active_window.is_some(), |grid| {
+                grid.track_focus(&self.pins_focus)
+            })
             .children(copy::PINNABLE_SITES.iter().map(|site| {
                 let on = selected.iter().any(|s| s == site.id);
                 let id = site.id;
@@ -954,15 +948,20 @@ impl OnboardingWindowView {
                     })
                     .child(site_logo(site.url, 22., dark, &ink))
                     .into_any_element();
-                parts::check_tile(
-                    SharedString::from(format!("onboarding-pin-{}", site.id)),
-                    site.title,
-                    70.,
-                    on,
-                    logo,
-                    &ink,
-                    click,
-                )
+                let tile_id = SharedString::from(format!("onboarding-pin-{}", site.id));
+                let tile =
+                    parts::check_tile(tile_id.clone(), site.title, 70., on, logo, &ink, click);
+                let Some(window) = active_window.as_deref_mut() else {
+                    return tile;
+                };
+                let focus = keyboard_focus(&tile_id.into(), true, window, cx);
+                keyboard_only(tile, &focus).when(focus.is_focused(window), |tile| {
+                    tile.child(focus_ring(
+                        ink.ring_on,
+                        ardia_theme::tokens::radius::card(),
+                        false,
+                    ))
+                })
             }))
             .into_any_element();
         section_layout(
@@ -975,7 +974,7 @@ impl OnboardingWindowView {
 
     fn default_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ink = self.ink();
-        let system = self.system;
+        let system = self.system();
         let redo = self.flow.redo;
         let extras = self.flow.extras.clone();
         let set_default = extras.set_default.unwrap_or(true);

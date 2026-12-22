@@ -121,7 +121,8 @@ fn connect_create_refresh_and_open_an_item() {
 #[test]
 fn a_query_leaves_pull_requests_out_of_refreshes_until_it_matches_them() {
     let dir = tempfile::tempdir().expect("dir");
-    let hub = hub_with(dir.path(), github_stub(), None);
+    let transport = github_stub();
+    let hub = hub_with(dir.path(), Arc::clone(&transport), None);
     hub.connect(LiveSourceId::Github, "tok", None, None)
         .expect("connected");
     let folder = hub.update(false, |s| {
@@ -134,25 +135,53 @@ fn a_query_leaves_pull_requests_out_of_refreshes_until_it_matches_them() {
         )
     });
     let listed = || hub.snapshot().items.get(&folder).map_or(0, Vec::len);
+    let unread = || {
+        hub.snapshot()
+            .unread
+            .get(&folder)
+            .cloned()
+            .unwrap_or_default()
+    };
+    hub.update(false, |s| s.set_query(&folder, "-org:a"));
+    hub.refresh_folder(&folder, true);
+    assert_eq!(listed(), 0);
+    let (tx, rx) = channel();
+    *hub.jobs.lock() = Some(tx);
     let ask = |query: &str| {
+        let calls = transport.calls.lock().len();
         hub.command(LiveCommand::SetQuery {
             folder: folder.clone(),
             query: query.into(),
         });
+        assert!(
+            !rx.try_iter()
+                .any(|job| matches!(job.get(), Job::Refresh { .. }))
+        );
+        assert_eq!(transport.calls.lock().len(), calls);
     };
-    hub.refresh_folder(&folder, true);
+    ask("");
     assert_eq!(listed(), 1);
+    assert_eq!(unread(), vec!["github:PR_1".to_owned()]);
     ask("-org:a");
     assert_eq!(listed(), 0);
+    let revision = hub.revision();
+    ask("-org:a");
+    ask("  -org:a  ");
+    assert_eq!(hub.revision(), revision);
+    ask("org:a draft:false");
+    assert_eq!(listed(), 1);
+    hub.refresh_folder(&folder, true);
+    assert_eq!(listed(), 1);
+    assert!(unread().is_empty());
+    ask("-org:a");
     hub.refresh_folder(&folder, true);
     let live = hub.snapshot();
     assert_eq!(listed(), 0);
     assert!(live.unread.get(&folder).is_none_or(Vec::is_empty));
     assert!(live.completed.get(&folder).is_none_or(Vec::is_empty));
-    ask("org:a draft:false");
-    hub.refresh_folder(&folder, true);
+    ask("");
     assert_eq!(listed(), 1);
-    assert!(hub.snapshot().unread.get(&folder).is_none_or(Vec::is_empty));
+    assert!(unread().is_empty());
 }
 
 #[test]
@@ -1112,4 +1141,195 @@ fn github_session_runner_error_records_check_failed() {
         profile: "default".to_owned(),
     });
     assert!(!hub.snapshot().github_sessions.contains_key("default"));
+}
+
+fn connected_notion(hub: &LiveHub) {
+    assert!(hub.store_account_secret(LiveSourceId::Notion, "secret_notion"));
+    hub.update(true, |s| {
+        s.set_account(
+            LiveSourceId::Notion,
+            Some(sources::account("Team", None, None, 1)),
+        )
+    });
+}
+
+#[test]
+fn disconnecting_a_source_from_the_ui_thread_leaves_the_keychain_to_a_worker() {
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    hub.set_main_runner(Arc::new(|work| {
+        let _ = work;
+    }));
+    connected_notion(&hub);
+    let keychain_busy = hub.account_writes.lock();
+    let (returned, answered) = std::sync::mpsc::channel();
+    let ui = Arc::clone(&hub);
+    let ui_thread = std::thread::spawn(move || {
+        ui.command(LiveCommand::Disconnect {
+            source: LiveSourceId::Notion,
+        });
+        let _ = returned.send(());
+    });
+    assert!(
+        answered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok(),
+        "the command returns while the keychain is busy"
+    );
+    assert!(
+        hub.secrets.get("mock:notion").is_some(),
+        "the command returns before the keychain is touched"
+    );
+    drop(keychain_busy);
+    ui_thread.join().expect("the UI caller returns");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while hub.secrets.get("mock:notion").is_some()
+        || hub.snapshot().accounts.contains_key(&LiveSourceId::Notion)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the worker disconnects"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_disconnect_that_lands_after_a_newer_connect_keeps_the_newer_sign_in() {
+    let dir = tempfile::tempdir().expect("dir");
+    let hub = hub_with(dir.path(), github_stub(), None);
+    connected_notion(&hub);
+    let clicked = hub.begin_account_write(LiveSourceId::Notion);
+    assert!(hub.store_account_secret(LiveSourceId::Notion, "secret_newer"));
+    assert!(!hub.disconnect_account_at(LiveSourceId::Notion, clicked));
+    assert_eq!(
+        hub.secrets.get("mock:notion").as_deref(),
+        Some("secret_newer")
+    );
+    let clicked = hub.begin_account_write(LiveSourceId::Notion);
+    assert!(hub.disconnect_account_at(LiveSourceId::Notion, clicked));
+    assert!(hub.secrets.get("mock:notion").is_none());
+}
+
+fn confluence_stub() -> Arc<StubTransport> {
+    StubTransport::new(Box::new(|_, url, _| {
+        if url.ends_with("/wiki/rest/api/user/current") {
+            reply(200, json!({"accountId": "acc-1", "displayName": "Octo"}))
+        } else {
+            reply(200, json!({"results": []}))
+        }
+    }))
+}
+
+fn confluence_hub(dir: &std::path::Path) -> (Arc<LiveHub>, Arc<StubTransport>) {
+    let transport = confluence_stub();
+    let hub = LiveHub::new(
+        Some(dir.to_path_buf()),
+        SecretStore::isolated(dir.to_path_buf()),
+        Some(Arc::clone(&transport) as Arc<dyn Transport>),
+        Endpoints { mock: None },
+        None,
+    );
+    (hub, transport)
+}
+
+fn connect_confluence(hub: &LiveHub, site: &str) -> Result<(), LiveError> {
+    hub.connect(
+        LiveSourceId::Confluence,
+        "tok",
+        Some("me@example.com"),
+        Some(site),
+    )
+}
+
+#[test]
+fn confluence_setup_refuses_anything_but_https_before_it_sends_or_saves() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (hub, transport) = confluence_hub(dir.path());
+    for (site, message) in [
+        ("http://wiki.example.com", sources::CONFLUENCE_NEEDS_HTTPS),
+        ("HTTP://wiki.example.com", sources::CONFLUENCE_NEEDS_HTTPS),
+        (
+            "  hTTp://wiki.example.com/ ",
+            sources::CONFLUENCE_NEEDS_HTTPS,
+        ),
+        ("http:wiki.example.com", sources::CONFLUENCE_NEEDS_HTTPS),
+        ("ht\ttp://wiki.example.com", sources::CONFLUENCE_NEEDS_HTTPS),
+        ("ftp://wiki.example.com", sources::CONFLUENCE_NEEDS_HTTPS),
+        ("https://", sources::CONFLUENCE_NEEDS_HTTPS),
+        (
+            "https://me:pw@wiki.example.com",
+            sources::CONFLUENCE_ADDRESS_HAS_SIGN_IN,
+        ),
+        (
+            "me@wiki.example.com",
+            sources::CONFLUENCE_ADDRESS_HAS_SIGN_IN,
+        ),
+    ] {
+        let refused = connect_confluence(&hub, site).expect_err(site);
+        assert_eq!(refused.message, message, "{site}");
+        assert!(!ardia_ui::i18n::both(message)[1].is_empty(), "{message}");
+    }
+    assert!(transport.calls.lock().is_empty());
+    assert_eq!(hub.snapshot().config.confluence_site, "");
+    assert!(hub.snapshot().accounts.is_empty());
+    assert!(hub.secrets.get("confluence").is_none());
+}
+
+#[test]
+fn confluence_setup_connects_over_https_with_or_without_a_scheme() {
+    for (typed, site) in [
+        ("https://acme.atlassian.net", "https://acme.atlassian.net"),
+        (
+            " HTTPS://acme.atlassian.net/ ",
+            "https://acme.atlassian.net",
+        ),
+        ("acme.atlassian.net", "https://acme.atlassian.net"),
+        (
+            "wiki.example.com:8443/docs/",
+            "https://wiki.example.com:8443/docs",
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("dir");
+        let (hub, transport) = confluence_hub(dir.path());
+        connect_confluence(&hub, typed).expect(typed);
+        assert_eq!(hub.snapshot().config.confluence_site, site);
+        assert_eq!(
+            transport.calls.lock()[0].1,
+            format!("{site}/wiki/rest/api/user/current")
+        );
+    }
+}
+
+#[test]
+fn a_confluence_account_saved_with_http_fetches_nothing_and_asks_to_connect_again() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (hub, transport) = confluence_hub(dir.path());
+    assert!(hub.store_account_secret(LiveSourceId::Confluence, "tok"));
+    hub.update(false, |s| {
+        s.config.confluence_site = "http://wiki.example.com".into();
+        s.config.confluence_email = "me@example.com".into();
+        s.set_account(
+            LiveSourceId::Confluence,
+            Some(sources::account("acc-1", None, None, 1)),
+        );
+        s.create_folder(
+            "lf".into(),
+            "p",
+            LiveFolderKind::Documents,
+            Some(vec![LiveSourceId::Confluence]),
+            0,
+        );
+    });
+    hub.refresh_folder("lf", true);
+    assert!(transport.calls.lock().is_empty());
+    assert_eq!(hub.status_text("lf"), "Connect Confluence in Settings");
+    assert_eq!(hub.secrets.get("confluence").as_deref(), Some("tok"));
+    let live = hub.snapshot();
+    assert_eq!(live.config.confluence_site, "http://wiki.example.com");
+    assert!(live.accounts.contains_key(&LiveSourceId::Confluence));
+
+    connect_confluence(&hub, "https://wiki.example.com").expect("connected again");
+    hub.refresh_folder("lf", true);
+    assert_eq!(hub.status_text("lf"), "Updated just now");
 }

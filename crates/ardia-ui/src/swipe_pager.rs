@@ -1,5 +1,11 @@
 use std::time::{Duration, Instant};
 
+#[cfg_attr(kani, path = "swipe_pager/phase.rs")]
+mod phase;
+#[cfg(not(kani))]
+pub use phase::gesture_phase;
+pub use phase::stray_phase;
+
 pub const TRACKING_SCALE: f32 = 0.5;
 pub const RUBBER_LIMIT: f32 = 255.0;
 pub const RUBBER_COEFFICIENT: f32 = 0.15;
@@ -301,11 +307,11 @@ impl SwipePager {
 
     pub fn drop_gesture(&mut self) {
         self.gesture = None;
+        self.holding = false;
     }
 
     pub fn reset(&mut self, at: f32) {
-        self.gesture = None;
-        self.holding = false;
+        self.drop_gesture();
         self.place(at);
     }
 
@@ -628,20 +634,6 @@ impl WheelBurst {
     }
 }
 
-pub fn stray_phase(gesture: gpui::ScrollPhase, touch: gpui::TouchPhase) -> Option<Phase> {
-    match gesture {
-        gpui::ScrollPhase::MayBegin | gpui::ScrollPhase::Began => Some(Phase::Cancelled),
-        gpui::ScrollPhase::Changed | gpui::ScrollPhase::Stationary => Some(Phase::Moved),
-        gpui::ScrollPhase::Ended => Some(Phase::Ended),
-        gpui::ScrollPhase::Cancelled => Some(Phase::Cancelled),
-        gpui::ScrollPhase::None => match touch {
-            gpui::TouchPhase::Ended => Some(Phase::Ended),
-            gpui::TouchPhase::Cancelled => Some(Phase::Cancelled),
-            _ => None,
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -726,3 +718,7 @@ mod tests {
         assert_eq!(triggered, Some(1));
     }
 }
+
+#[cfg(any(test, kani))]
+#[cfg_attr(kani, path = "swipe_pager/proofs.rs")]
+mod proofs;

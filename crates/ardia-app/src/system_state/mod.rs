@@ -1,11 +1,4 @@
-#[cfg_attr(target_os = "linux", path = "linux.rs")]
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(windows, path = "windows.rs")]
-#[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos", windows)),
-    path = "stub.rs"
-)]
-mod platform;
+use crate::platform::system_state as platform;
 
 #[cfg(any(windows, test))]
 mod windows_values;
@@ -82,7 +75,7 @@ pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
 
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
-struct WatchHub {
+pub(crate) struct WatchHub {
     refresh_lock: Mutex<()>,
     state: Mutex<SystemState>,
     listeners: Mutex<Vec<(u64, Listener)>>,
@@ -94,7 +87,15 @@ struct WatchHub {
 static WATCH_HUB: OnceLock<WatchHub> = OnceLock::new();
 
 impl WatchHub {
-    fn new(initial: SystemState) -> Self {
+    pub(crate) fn existing() -> Option<&'static Self> {
+        WATCH_HUB.get()
+    }
+
+    pub(crate) fn snapshot(&self) -> SystemState {
+        *self.state.lock()
+    }
+
+    pub(crate) fn new(initial: SystemState) -> Self {
         WatchHub {
             refresh_lock: Mutex::new(()),
             state: Mutex::new(initial),
@@ -120,17 +121,35 @@ impl WatchHub {
         });
     }
 
-    fn refresh_with(&self, reader: impl FnOnce() -> SystemState) {
+    pub(crate) fn refresh_with(&self, reader: impl FnOnce() -> SystemState) {
         let changed = {
             let _refresh = self.refresh_lock.lock();
             let next = reader();
             let mut guard = self.state.lock();
             let previous = std::mem::replace(&mut *guard, next);
+            if previous.memory_pressure != next.memory_pressure {
+                ardia_profile::trace::flight::note(
+                    ardia_profile::trace::flight::EventKind::MemoryPressure,
+                    next.memory_pressure.severity().into(),
+                    0,
+                );
+            }
             previous.on_battery != next.on_battery
                 || previous.low_power_mode != next.low_power_mode
                 || previous.memory_pressure != next.memory_pressure
                 || previous.physical_memory != next.physical_memory
                 || previous.low_battery() != next.low_battery()
+        };
+        if changed {
+            self.notify_listeners();
+        }
+    }
+
+    pub fn refresh_memory_pressure(&self, pressure: MemoryPressure) {
+        let changed = {
+            let mut guard = self.state.lock();
+            let previous = std::mem::replace(&mut guard.memory_pressure, pressure);
+            previous != pressure
         };
         if changed {
             self.notify_listeners();
@@ -149,7 +168,7 @@ impl WatchHub {
         }
     }
 
-    fn subscribe(&self, listener: Listener) -> u64 {
+    pub(crate) fn subscribe(&self, listener: Listener) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.listeners.lock().push((id, listener));
         id
@@ -191,12 +210,12 @@ pub fn is_watching() -> bool {
 }
 
 pub fn current_for(force_low_power: bool) -> SystemState {
-    current_for_hub(WATCH_HUB.get(), force_low_power)
+    current_for_hub(WatchHub::existing(), force_low_power)
 }
 
 fn current_for_hub(hub: Option<&WatchHub>, force_low_power: bool) -> SystemState {
     let mut state = match hub {
-        Some(hub) if hub.active.load(Ordering::Acquire) => *hub.state.lock(),
+        Some(hub) if hub.active.load(Ordering::Acquire) => hub.snapshot(),
         _ => read(),
     };
     state.low_power_mode |= force_low_power;
@@ -217,8 +236,8 @@ mod tests {
 
     #[test]
     fn only_a_scratch_mac_test_instance_can_fake_low_power_mode() {
-        let test_build =
-            cfg!(target_os = "macos") && !crate::control_peer::signed_for_distribution();
+        let test_build = ardia_platform::OsKind::current().is_mac()
+            && !crate::control_peer::signed_for_distribution();
         assert_eq!(low_power_forced(true, Some("lowPowerMode")), test_build);
         assert_eq!(
             low_power_forced(true, Some("appMenu, lowPowerMode=1")),
@@ -420,5 +439,38 @@ mod tests {
         assert_eq!(windows_power_state(0, 2, 18, 1), (true, Some(0.18), true));
         assert_eq!(windows_power_state(1, 255, 100, 1), (false, None, true));
         assert_eq!(windows_power_state(0, 1, 101, 0), (true, None, false));
+    }
+
+    #[test]
+    fn memory_pressure_refresh_updates_pressure_without_touching_power_state() {
+        let initial = SystemState {
+            on_battery: true,
+            battery_level: Some(0.65),
+            low_power_mode: true,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 24 << 30,
+        };
+        let hub = WatchHub::new(initial);
+        hub.active.store(true, Ordering::Release);
+        let hits = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&hits);
+        let _id = hub.subscribe(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }));
+        hub.refresh_memory_pressure(MemoryPressure::Normal);
+        assert_eq!(hits.load(Ordering::Relaxed), 0);
+        hub.refresh_memory_pressure(MemoryPressure::Warning);
+        assert_eq!(hits.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            hub.snapshot(),
+            SystemState {
+                memory_pressure: MemoryPressure::Warning,
+                ..initial
+            }
+        );
+        hub.refresh_memory_pressure(MemoryPressure::Critical);
+        assert_eq!(hits.load(Ordering::Relaxed), 2);
+        assert_eq!(hub.snapshot().memory_pressure, MemoryPressure::Critical);
+        assert_eq!(hub.snapshot().battery_level, Some(0.65));
     }
 }

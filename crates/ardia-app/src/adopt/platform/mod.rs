@@ -1,9 +1,4 @@
-#[cfg(target_os = "macos")]
-#[path = "macos.rs"]
-mod desktop;
-#[cfg(not(target_os = "macos"))]
-#[path = "fallback.rs"]
-mod desktop;
+use crate::platform::adopt as desktop;
 
 #[cfg(unix)]
 #[path = "unix.rs"]
@@ -16,7 +11,7 @@ pub(super) use desktop::*;
 pub(crate) use system::create_new;
 pub(super) use system::{engine_lock_holder, open_read, this_host};
 
-pub const QUIT_BUTTON: &str = if cfg!(target_os = "windows") {
+pub const QUIT_BUTTON: &str = if ardia_platform::OsKind::current().is_windows() {
     "Exit"
 } else {
     "Quit"

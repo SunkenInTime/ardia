@@ -1,9 +1,7 @@
-#![cfg(any(test, target_os = "macos"))]
-
 use ardia_state::Action;
 
-use super::{GestureAction, Route, Site, little_target, route};
 use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::mouse_gestures::{GestureAction, Route, Site, little_target, route};
 
 impl AppCoordinator {
     pub(crate) fn run_mouse_gesture(&self, site: &Site, action: GestureAction) -> bool {

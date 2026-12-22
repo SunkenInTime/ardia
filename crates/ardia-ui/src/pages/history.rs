@@ -550,41 +550,14 @@ impl RenderOnce for HistoryPage {
         let actions = if selected > 0 {
             let clear = ctx.clone();
             let delete = ctx.clone();
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::M))
-                .child(
-                    div()
-                        .text_size(px(crate::primitives::tokens::type_size::small()))
-                        .text_color(p.text_secondary)
-                        .child(format!("{selected} selected")),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "history-cancel-selection".into())
-                        .child(
-                            PushButton::new("history-cancel-selection", "Cancel", &p).on_click(
-                                move |_, _, cx| {
-                                    clear.ui.update(cx, |ui, cx| {
-                                        let next = cleared(&ui.selection);
-                                        ui.set_selection(next);
-                                        cx.notify();
-                                    })
-                                },
-                            ),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "history-delete-selection".into())
-                        .child(
-                            PushButton::new("history-delete-selection", "Delete", &p)
-                                .kind(ButtonKind::Primary)
-                                .on_click(move |_, _, cx| delete.delete_selected(false, cx)),
-                        ),
-                )
-                .into_any_element()
+            super::shell::selection_actions(
+                selected,
+                "history-cancel-selection",
+                "history-delete-selection",
+                &p,
+                move |cx| dismiss_selection(&clear, cx),
+                move |cx| delete.delete_selected(false, cx),
+            )
         } else {
             let open = ctx.clone();
             div()
@@ -880,8 +853,12 @@ fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> 
                     state
                         .grouped(&p, row.first, row.last)
                         .id(("history-row", at))
+                        .debug_selector(move || format!("history-row-{at}"))
                         .size_full()
-                        .px(px(ROW_PAD_X))
+                        .pl(px(ROW_PAD_X))
+                        .pr(px(ardia_theme::tokens::centered_inset(
+                            ROW_HEIGHT, MENU_SLOT,
+                        )))
                         .gap(px(ROW_GAP))
                         .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
@@ -1120,20 +1097,6 @@ fn close_menu(ctx: &Ctx, cx: &mut App) {
     });
 }
 
-fn copy_links(links: &[(String, String)], markdown: bool) -> String {
-    links
-        .iter()
-        .map(|(url, title)| {
-            if markdown {
-                format!("[{}]({url})", title.replace(['[', ']'], ""))
-            } else {
-                url.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn run_menu_item(ctx: &Ctx, menu: &RowMenu, item: &RowMenuItem, cx: &mut App) {
     let urls: Vec<String> = menu.links.iter().map(|(url, _)| url.clone()).collect();
     let first = urls.first().cloned().unwrap_or_default();
@@ -1168,10 +1131,8 @@ fn run_menu_item(ctx: &Ctx, menu: &RowMenu, item: &RowMenuItem, cx: &mut App) {
             cx,
         ),
         RowMenuItem::CopyLink | RowMenuItem::CopyLinkAsMarkdown => {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_links(
-                &menu.links,
-                *item == RowMenuItem::CopyLinkAsMarkdown,
-            )))
+            let markdown = *item == RowMenuItem::CopyLinkAsMarkdown;
+            crate::bookmarks_bar::copy_links(&menu.links, markdown, cx)
         }
         RowMenuItem::MoreFromThisSite => {
             let host = host_label(&first);
@@ -1474,7 +1435,7 @@ fn clear_dialog(
                             if dialog.error { "Retry" } else { "Clear Data" },
                             &p,
                         )
-                        .kind(ButtonKind::Primary)
+                        .kind(ButtonKind::Destructive)
                         .disabled(!can_clear)
                         .on_click(move |_, _, cx| start_clear(&submit, cx)),
                     ),

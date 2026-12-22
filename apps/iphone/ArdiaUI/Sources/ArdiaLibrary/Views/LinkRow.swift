@@ -9,26 +9,28 @@ struct LinkRow<Subtitle: View>: View {
   var image: Image? = nil
   @ViewBuilder let subtitle: Subtitle
 
+  @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dynamicTypeSize) private var typeSize
-  @ScaledMetric(relativeTo: .body) private var icon: CGFloat = 20
+  @ScaledMetric(relativeTo: .body) private var icon: CGFloat = FaviconSize.row
 
   var body: some View {
     let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.tight)) : AnyLayout(HStackLayout(spacing: Spacing.small))
     layout {
-      Favicon(image: image, pageURL: url, size: min(icon, 40))
-      VStack(alignment: .leading, spacing: 2) {
+      Favicon(image: image, pageURL: url, isPrivate: app?.isShowingPrivate ?? false, size: min(icon, 40))
+      VStack(alignment: .leading, spacing: Spacing.scale[2]) {
         Text(title)
-          .font(.body)
-          .foregroundStyle(.primary)
+          .textRole(.body)
+          .foregroundStyle(SemanticColor.text.scheme.style)
           .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
         subtitle
-          .font(.footnote)
-          .foregroundStyle(.secondary)
+          .textRole(.caption)
+          .foregroundStyle(SemanticColor.supporting.scheme.style)
           .lineLimit(1)
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .padding(.vertical, 5)
+    .padding(.vertical, Spacing.hairline)
+    .frame(minHeight: HitTarget.minimum)
     .contentShape(.rect)
   }
 }
@@ -37,22 +39,23 @@ struct LinkPreviewCard: View {
   let title: String
   let url: String
   let host: String
+  let isPrivate: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: Spacing.tight) {
-      Favicon(image: nil, pageURL: url, size: 32)
+      Favicon(image: nil, pageURL: url, isPrivate: isPrivate, size: 32)
       Text(title)
-        .font(.headline)
-        .foregroundStyle(.primary)
+        .textRole(.label)
+        .foregroundStyle(SemanticColor.text.scheme.style)
         .lineLimit(3)
       Text(host.isEmpty ? url : host)
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
+        .textRole(.supporting)
+        .foregroundStyle(SemanticColor.supporting.scheme.style)
         .lineLimit(1)
     }
     .padding(Spacing.medium)
     .frame(width: 320, alignment: .leading)
-    .background(Color(.secondarySystemGroupedBackground))
+    .background(SemanticColor.panel.color)
   }
 }
 
@@ -79,7 +82,7 @@ struct LinkMenu<Extra: View>: ViewModifier {
         }
         extra
       } preview: {
-        LinkPreviewCard(title: title, url: url, host: host)
+        LinkPreviewCard(title: title, url: url, host: host, isPrivate: app.isShowingPrivate)
       }
   }
 }

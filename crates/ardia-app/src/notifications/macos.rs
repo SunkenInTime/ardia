@@ -5,7 +5,7 @@ use objc2::rc::autoreleasepool;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{class, msg_send};
 
-use super::{Notifier, Responder, Silent};
+use crate::notifications::{Notifier, PostDone, Responder, RichNotification, Silent};
 use crate::webkit::notification_hub as hub;
 
 pub fn system(_background: bool, _responder: Option<Responder>) -> Arc<dyn Notifier> {
@@ -57,16 +57,17 @@ unsafe fn center() -> *mut AnyObject {
 
 impl Notifier for UserNotifications {
     fn post(&self, id: &str, title: &str, body: &str) {
-        hub::post_rich(&super::RichNotification {
+        hub::post_rich(&RichNotification {
             id: id.to_owned(),
             title: title.to_owned(),
             body: body.to_owned(),
             silent: true,
-            ..super::RichNotification::default()
+            ..RichNotification::default()
         });
     }
 
     fn remove(&self, ids: &[String]) {
+        hub::withdraw_waiting(ids);
         autoreleasepool(|_| unsafe {
             let center = center();
             if center.is_null() {
@@ -83,11 +84,15 @@ impl Notifier for UserNotifications {
         });
     }
 
-    fn post_rich(&self, note: &super::RichNotification) {
+    fn cancel_queued_post(&self, id: &str, token: u64) -> bool {
+        hub::cancel_waiting(id, token)
+    }
+
+    fn post_rich(&self, note: &RichNotification) {
         hub::post_rich(note);
     }
 
-    fn post_rich_reporting(&self, note: &super::RichNotification, done: super::PostDone) {
+    fn post_rich_reporting(&self, note: &RichNotification, done: PostDone) {
         hub::post_rich_reporting(note, done);
     }
 

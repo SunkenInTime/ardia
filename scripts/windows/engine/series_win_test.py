@@ -194,6 +194,7 @@ class LedgerTest(unittest.TestCase):
         work = os.path.join(self.scratch, 'ardia-layer')
         build.prepare_layer(work)
         calls = set(build.engine_calls(work))
+        self.assertIn('ac_registrable_domains', calls)
         defined = set()
         for rel in build.windows_sources(build.ardia_build_file()):
             if not rel.endswith('.cc'):
@@ -214,6 +215,40 @@ class LedgerTest(unittest.TestCase):
                     if match and not any('!BUILDFLAG(IS_WIN)' in guard and '/ #else' not in guard for guard in stack):
                         defined.add(match.group(1))
         self.assertEqual(sorted(calls - defined), [])
+
+    def test_windows_exports_shared_cli_engine_calls_and_binary_search_dispatch(self):
+        with tempfile.TemporaryDirectory(prefix='series-win-calls-') as scratch:
+            work = build.overlaid_layer(os.path.join(scratch, 'ardia'))
+            calls = set(build.engine_calls(work))
+        for expected in (
+            'ac_cli_act',
+            'ac_cli_answer_dialog',
+            'ac_cli_cancel',
+            'ac_cli_click',
+            'ac_cli_control',
+            'ac_cli_devtools_close',
+            'ac_cli_devtools_endpoint',
+            'ac_cli_devtools_open',
+            'ac_cli_devtools_send',
+            'ac_cli_get_interceptors',
+            'ac_cli_hit_test',
+            'ac_cli_network_delta',
+            'ac_cli_owns_tab',
+            'ac_cli_page_delta',
+            'ac_cli_screenshot',
+            'ac_cli_set_interceptors',
+            'ac_cli_snapshot',
+            'ac_cli_token_revoke',
+            'ac_cli_wait_settled',
+        ):
+            self.assertIn(expected, calls)
+        generated = build.engine_calls_source(['ac_z', 'ac_a', 'ac_m', 'ac_a'])
+        self.assertIn('std::lower_bound(', generated)
+        self.assertLess(generated.index('{"ac_a"'), generated.index('{"ac_m"'))
+        self.assertLess(generated.index('{"ac_m"'), generated.index('{"ac_z"'))
+        empty = build.engine_calls_source([])
+        self.assertNotIn('kCalls[]', empty)
+        self.assertIn('return nullptr;', empty)
 
 
 if __name__ == '__main__':

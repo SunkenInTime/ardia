@@ -1,12 +1,11 @@
 use crate::Millis;
 use std::sync::Arc;
+use vstd::prelude::*;
 
 pub type Hlc = String;
 
 const WALL_DIGITS: usize = 9;
-const WALL_MAX: u64 = 36u64.pow(WALL_DIGITS as u32) - 1;
 const COUNTER_DIGITS: usize = 4;
-const COUNTER_MAX: u64 = 36u64.pow(COUNTER_DIGITS as u32) - 1;
 const OLDEST_COUNTER_DIGITS: usize = 12;
 pub const MOST_CLOCK_LEAD: Millis = 30 * 86_400_000;
 
@@ -51,6 +50,11 @@ fn digits(text: &str, lengths: std::ops::RangeInclusive<usize>) -> Option<u64> {
     .then(|| parse36(text))
 }
 
+#[cfg(kani)]
+pub fn counter_for_proof(text: &str) -> Option<u64> {
+    digits(text, COUNTER_DIGITS..=OLDEST_COUNTER_DIGITS)
+}
+
 fn parse_hlc(h: &str) -> Option<(u64, u64)> {
     let mut parts = h.splitn(3, '.');
     let wall = digits(parts.next()?, WALL_DIGITS..=WALL_DIGITS)?;
@@ -91,6 +95,139 @@ impl std::fmt::Debug for Clock {
     }
 }
 
+verus! {
+
+const WALL_MAX: u64 = 101_559_956_668_415;
+const COUNTER_MAX: u64 = 1_679_615;
+
+spec fn stamp_precedes(earlier: (u64, u64), later: (u64, u64)) -> bool {
+    earlier.0 < later.0 || (earlier.0 == later.0 && earlier.1 < later.1)
+}
+
+spec fn stamp_fits(stamp: (u64, u64)) -> bool {
+    stamp.0 <= WALL_MAX && stamp.1 <= COUNTER_MAX
+}
+
+spec fn last_stamp() -> (u64, u64) {
+    (WALL_MAX, COUNTER_MAX)
+}
+
+spec fn wall_at(now: i64) -> u64 {
+    if now < 0 {
+        0
+    } else if now > WALL_MAX as i64 {
+        WALL_MAX
+    } else {
+        now as u64
+    }
+}
+
+proof fn lemma_stamps_are_totally_ordered(a: (u64, u64), b: (u64, u64), c: (u64, u64))
+    ensures
+        !stamp_precedes(a, a),
+        stamp_precedes(a, b) ==> !stamp_precedes(b, a),
+        stamp_precedes(a, b) && stamp_precedes(b, c) ==> stamp_precedes(a, c),
+        stamp_precedes(a, b) || a == b || stamp_precedes(b, a),
+{
+}
+
+proof fn lemma_a_tick_after_observing_passes_the_observed_stamp(
+    seen: (u64, u64),
+    settled: (u64, u64),
+    kept: (u64, u64),
+    next: (u64, u64),
+)
+    requires
+        seen.0 <= WALL_MAX,
+        stamp_fits(kept),
+        settled == seen || stamp_precedes(seen, settled) || settled == last_stamp(),
+        !stamp_precedes(kept, settled),
+        stamp_precedes(kept, next) || kept == last_stamp(),
+    ensures
+        stamp_precedes(seen, next) || kept == last_stamp(),
+{
+}
+
+fn wall_now(now: i64) -> (wall: u64)
+    ensures
+        wall == wall_at(now),
+{
+    if now < 0 {
+        0
+    } else if now as u64 > WALL_MAX {
+        WALL_MAX
+    } else {
+        now as u64
+    }
+}
+
+fn next_stamp(wall: u64, counter: u64, now: i64) -> (next: (u64, u64))
+    ensures
+        wall_at(now) > wall ==> next == (wall_at(now), 0u64),
+        wall_at(now) <= wall && counter < COUNTER_MAX ==> next.0 == wall && next.1 == counter + 1,
+        wall_at(now) <= wall && counter >= COUNTER_MAX && wall < WALL_MAX ==> next.0 == wall + 1 && next.1 == 0,
+        wall_at(now) <= wall && counter >= COUNTER_MAX && wall >= WALL_MAX ==> next == (wall, counter),
+        next.0 >= wall_at(now),
+        stamp_fits((wall, counter)) ==> stamp_fits(next),
+        stamp_fits((wall, counter)) ==> stamp_precedes((wall, counter), next) || (wall, counter) == last_stamp(),
+{
+    let t = wall_now(now);
+    if t > wall {
+        (t, 0)
+    } else if counter < COUNTER_MAX {
+        (wall, counter + 1)
+    } else if wall < WALL_MAX {
+        (wall + 1, 0)
+    } else {
+        (wall, counter)
+    }
+}
+
+fn settle_observed(wall: u64, counter: u64) -> (settled: (u64, u64))
+    ensures
+        counter <= COUNTER_MAX ==> settled == (wall, counter),
+        counter > COUNTER_MAX && wall < WALL_MAX ==> settled.0 == wall + 1 && settled.1 == 0,
+        counter > COUNTER_MAX && wall >= WALL_MAX ==> settled == last_stamp(),
+        wall <= WALL_MAX ==> stamp_fits(settled),
+        settled == (wall, counter) || stamp_precedes((wall, counter), settled) || settled == last_stamp(),
+{
+    if counter > COUNTER_MAX && wall >= WALL_MAX {
+        (WALL_MAX, COUNTER_MAX)
+    } else if counter > COUNTER_MAX {
+        (wall + 1, 0)
+    } else {
+        (wall, counter)
+    }
+}
+
+fn later_stamp(own: (u64, u64), seen: (u64, u64)) -> (kept: (u64, u64))
+    ensures
+        kept == own || kept == seen,
+        !stamp_precedes(kept, own),
+        !stamp_precedes(kept, seen),
+{
+    if seen.0 > own.0 || (seen.0 == own.0 && seen.1 > own.1) {
+        seen
+    } else {
+        own
+    }
+}
+
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn ticks_advance_until_saturation() {
+    let wall = kani::any::<u64>();
+    let counter = kani::any::<u64>();
+    kani::assume(wall <= WALL_MAX && counter <= COUNTER_MAX);
+    let now = kani::any::<i64>();
+    let next = next_stamp(wall, counter, now);
+    assert!(next.0 <= WALL_MAX && next.1 <= COUNTER_MAX);
+    assert!(next.0 >= now.clamp(0, WALL_MAX as i64) as u64);
+    assert!(next > (wall, counter) || (wall, counter) == (WALL_MAX, COUNTER_MAX));
+}
+
 impl Clock {
     pub fn new(device: &str, last: Option<&str>) -> Clock {
         Clock::with_now(device, last, crate::now_ms)
@@ -118,18 +255,7 @@ impl Clock {
     }
 
     pub fn tick(&mut self) -> Hlc {
-        let t = ((self.now)().max(0) as u64).min(WALL_MAX);
-        if t > self.wall {
-            self.wall = t;
-            self.counter = 0;
-        } else if self.counter >= COUNTER_MAX {
-            if self.wall < WALL_MAX {
-                self.wall += 1;
-                self.counter = 0;
-            }
-        } else {
-            self.counter += 1;
-        }
+        (self.wall, self.counter) = next_stamp(self.wall, self.counter, (self.now)());
         format_hlc(self.wall as Millis, self.counter, &self.device)
     }
 
@@ -145,17 +271,8 @@ impl Clock {
         let Some((wall, counter)) = parse_hlc(h).filter(|(wall, _)| self.within_lead(*wall)) else {
             return;
         };
-        let (wall, counter) = if counter > COUNTER_MAX && wall >= WALL_MAX {
-            (WALL_MAX, COUNTER_MAX)
-        } else if counter > COUNTER_MAX {
-            (wall + 1, 0)
-        } else {
-            (wall, counter)
-        };
-        if wall > self.wall || (wall == self.wall && counter > self.counter) {
-            self.wall = wall;
-            self.counter = counter;
-        }
+        (self.wall, self.counter) =
+            later_stamp((self.wall, self.counter), settle_observed(wall, counter));
     }
 
     pub fn accepts(&self, h: &str) -> bool {
@@ -260,6 +377,12 @@ mod tests {
     }
 
     #[test]
+    fn the_stamp_limits_are_the_largest_base36_parts() {
+        assert_eq!(WALL_MAX, 36u64.pow(WALL_DIGITS as u32) - 1);
+        assert_eq!(COUNTER_MAX, 36u64.pow(COUNTER_DIGITS as u32) - 1);
+    }
+
+    #[test]
     fn a_peer_stamp_far_ahead_neither_pins_nor_drags_the_clock() {
         let mut pinned = Clock::with_now("dev", Some("zzzzzzzzz.zzzz.peer"), fixed);
         let first = pinned.tick();
@@ -302,5 +425,108 @@ mod tests {
             format_hlc(last_wall(), COUNTER_MAX, "D")
         );
         assert_eq!(format_hlc(-5, 0, "D"), format_hlc(0, 0, "D"));
+    }
+}
+
+#[test]
+fn observed_clocks_respect_skew_and_rollover() {
+    for now in [i64::MIN, 0, 1, WALL_MAX as i64, i64::MAX] {
+        for wall in [
+            0,
+            1,
+            MOST_CLOCK_LEAD,
+            MOST_CLOCK_LEAD + 1,
+            WALL_MAX as i64 - 1,
+            WALL_MAX as i64,
+        ] {
+            for counter in [0, 1, COUNTER_MAX - 1, COUNTER_MAX] {
+                let mut clock = Clock::with_clock("a", None, Arc::new(move || now));
+                let h = format_hlc(wall, counter, "b");
+                let accepted =
+                    i128::from(wall) <= i128::from(now.max(0)) + i128::from(MOST_CLOCK_LEAD);
+                assert_eq!(clock.accepts(&h), accepted);
+                clock.observe(&h);
+                let before = clock.last();
+                let next = clock.tick();
+                assert!(is_hlc(&next));
+                if accepted && (wall as u64, counter) != (WALL_MAX, COUNTER_MAX) {
+                    assert!(next > h);
+                }
+                assert!(next > before || before == format_hlc(i64::MAX, u64::MAX, "a"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod spots {
+    use super::*;
+    use vstd::pervasive::runtime_assert;
+
+    verus! {
+
+    /// pdd_spot: a clock ahead of the wall clock bumps its counter.
+    #[test]
+    fn spot_a_clock_ahead_of_now_bumps_its_counter() {
+        let next = next_stamp(5, 3, 2);
+        runtime_assert(next.0 == 5 && next.1 == 4);
+    }
+
+    #[cfg(pdd_refute = "a_clock_ahead_of_now_repeats_its_stamp")]
+    #[test]
+    fn refute_a_clock_ahead_of_now_repeats_its_stamp() {
+        let next = next_stamp(5, 3, 2);
+        runtime_assert(next.0 == 5 && next.1 == 3);
+    }
+
+    /// pdd_spot: a wall clock past the stamp restarts the counter at its time.
+    #[test]
+    fn spot_a_later_wall_clock_restarts_the_counter() {
+        let next = next_stamp(5, 3, 9);
+        runtime_assert(next.0 == 9 && next.1 == 0);
+    }
+
+    /// pdd_spot: a full counter rolls over into the next millisecond.
+    #[test]
+    fn spot_a_full_counter_rolls_into_the_next_millisecond() {
+        let next = next_stamp(5, COUNTER_MAX, 2);
+        runtime_assert(next.0 == 6 && next.1 == 0);
+    }
+
+    /// pdd_spot: a negative wall clock reads as zero.
+    #[test]
+    fn spot_a_negative_wall_clock_reads_as_zero() {
+        let next = next_stamp(0, 0, -5);
+        runtime_assert(next.0 == 0 && next.1 == 1);
+    }
+
+    /// pdd_spot: a legacy counter past four digits settles into the next millisecond.
+    #[test]
+    fn spot_a_long_counter_settles_into_the_next_millisecond() {
+        let settled = settle_observed(7, COUNTER_MAX + 1);
+        runtime_assert(settled.0 == 8 && settled.1 == 0);
+    }
+
+    /// pdd_spot: observing a later stamp moves the clock to it.
+    #[test]
+    fn spot_a_later_observed_stamp_is_kept() {
+        let kept = later_stamp((5, 3), (5, 4));
+        runtime_assert(kept.0 == 5 && kept.1 == 4);
+    }
+
+    /// pdd_spot: observing an earlier stamp leaves the clock where it was.
+    #[test]
+    fn spot_an_earlier_observed_stamp_is_ignored() {
+        let kept = later_stamp((6, 0), (5, 9));
+        runtime_assert(kept.0 == 6 && kept.1 == 0);
+    }
+
+    #[cfg(pdd_refute = "an_earlier_observed_stamp_drags_the_clock_back")]
+    #[test]
+    fn refute_an_earlier_observed_stamp_drags_the_clock_back() {
+        let kept = later_stamp((6, 0), (5, 9));
+        runtime_assert(kept.0 == 5 && kept.1 == 9);
+    }
+
     }
 }

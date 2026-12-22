@@ -3,6 +3,7 @@ use super::{
     layout_writes::{self, Writer},
     visual_effect::set_triangle_path,
 };
+use core_foundation::base::{CFType, TCFType};
 use gpui::{
     BackdropAppearance, Bounds, DrawOrder, LiquidGlassRegion, LiquidGlassStyle, Rgba, ScaledPixels,
 };
@@ -90,6 +91,19 @@ fn disable_adaptive_appearance(view: &NSView) {
     if supported.as_bool() {
         let _: () = unsafe { msg_send![view, set_adaptiveAppearance: ADAPTIVE_APPEARANCE_OFF] };
     }
+}
+
+pub(super) fn new_glass_view(class: &AnyClass, frame: NSRect) -> Retained<NSView> {
+    let view: Retained<NSView> =
+        unsafe { msg_send![msg_send![class, alloc], initWithFrame: frame] };
+    if view.downcast_ref::<NSVisualEffectView>().is_none() {
+        disable_adaptive_appearance(&view);
+    }
+    view
+}
+
+pub(super) fn system_glass_class() -> Option<&'static AnyClass> {
+    AnyClass::get(c"NSGlassEffectView")
 }
 
 pub(super) fn glass_class() -> &'static AnyClass {
@@ -1339,12 +1353,8 @@ fn pin_appearance(
 impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
     fn create(&mut self) -> Retained<NSView> {
         let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.));
-        let view: Retained<NSView> =
-            unsafe { msg_send![msg_send![glass_class(), alloc], initWithFrame: frame] };
+        let view = new_glass_view(glass_class(), frame);
         let vibrancy = view.downcast_ref::<NSVisualEffectView>();
-        if vibrancy.is_none() {
-            disable_adaptive_appearance(&view);
-        }
         view.setWantsLayer(true);
         view.setHidden(true);
         if let Some(vibrancy) = vibrancy {
@@ -1435,7 +1445,6 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
             previous.corner_radius != placement.corner_radius
                 || previous.tint != placement.tint
                 || previous.style != placement.style
-                || (view.downcast_ref::<NSVisualEffectView>().is_some() && size_changed)
         }) {
             note("style");
             mutated = true;
@@ -1682,6 +1691,25 @@ fn note(call: &'static str) {
 #[cfg(not(test))]
 fn note(_: &'static str) {}
 
+#[cfg(test)]
+pub(super) fn assert_adaptive_appearance_off(view: &NSView) {
+    let readable: Bool = unsafe { msg_send![view, respondsToSelector: sel!(_adaptiveAppearance)] };
+    let writable: Bool =
+        unsafe { msg_send![view, respondsToSelector: sel!(set_adaptiveAppearance:)] };
+    assert_eq!(
+        readable.as_bool(),
+        writable.as_bool(),
+        "AppKit exposes the adaptive appearance getter and setter together"
+    );
+    if readable.as_bool() {
+        let adaptive: isize = unsafe { msg_send![view, _adaptiveAppearance] };
+        assert_eq!(
+            adaptive, ADAPTIVE_APPEARANCE_OFF,
+            "a glass view kept adaptive appearance on, so its SwiftUI host re-dirties layout after a light/dark switch"
+        );
+    }
+}
+
 fn rect([x, y, width, height]: [f64; 4]) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }
@@ -1781,18 +1809,63 @@ pub(super) fn mask_layer(parent: &AnyObject, shaped: bool) -> Retained<AnyObject
     }
 }
 
+thread_local! {
+    static MASK_PATHS: std::cell::RefCell<std::collections::VecDeque<(GlassPlacement, bool, CFType)>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+}
+
+fn cached_path(shape: &AnyObject, placement: &GlassPlacement, cutout: bool, build: impl FnOnce()) {
+    let cached = MASK_PATHS.with_borrow(|paths| {
+        paths
+            .iter()
+            .rev()
+            .find(|(key, cut, _)| {
+                *cut == cutout
+                    && key.frame[2..] == placement.frame[2..]
+                    && key.corner_radius == placement.corner_radius
+                    && key.clip == placement.clip
+                    && key.holes == placement.holes
+                    && key.triangle == placement.triangle
+                    && key.pointed_body == placement.pointed_body
+            })
+            .map(|(_, _, path)| path.clone())
+    });
+    if let Some(path) = cached {
+        unsafe {
+            let _: () = msg_send![shape, setPath: path.as_CFTypeRef().cast::<CGPath>()];
+        }
+        return;
+    }
+    build();
+    let path: *const CGPath = unsafe { msg_send![shape, path] };
+    if !path.is_null() {
+        let path = unsafe { CFType::wrap_under_get_rule(path.cast()) };
+        MASK_PATHS.with_borrow_mut(|paths| {
+            if paths.len() == SPARE_VIEWS {
+                paths.pop_front();
+            }
+            paths.push_back((placement.clone(), cutout, path));
+        });
+    }
+}
+
+fn cutout_mask(parent: &AnyObject, placement: &GlassPlacement) -> Retained<AnyObject> {
+    let [_, _, width, height] = placement.frame;
+    let mask = mask_layer(parent, true);
+    unsafe {
+        let _: () = msg_send![&*mask, setFrame: rect([0., 0., width, height])];
+        cached_path(&mask, placement, true, || {
+            let pieces = placement.shown_pieces();
+            let path = pieces_path(&pieces);
+            let path: *const CGPath = &**path;
+            let _: () = msg_send![&*mask, setPath: path];
+        });
+    }
+    mask
+}
+
 fn clip_mask(layer: &AnyObject, placement: &GlassPlacement) -> Option<Retained<AnyObject>> {
     if !placement.holes.is_empty() {
-        let [_, _, width, height] = placement.frame;
-        let pieces = placement.shown_pieces();
-        let path = pieces_path(&pieces);
-        return Some(unsafe {
-            let path: *const CGPath = &**path;
-            let mask = mask_layer(layer, true);
-            let _: () = msg_send![&*mask, setFrame: rect([0., 0., width, height])];
-            let _: () = msg_send![&*mask, setPath: path];
-            mask
-        });
+        return Some(cutout_mask(layer, placement));
     }
     placement.clip.map(|clip| unsafe {
         let mask = mask_layer(layer, false);
@@ -1802,36 +1875,50 @@ fn clip_mask(layer: &AnyObject, placement: &GlassPlacement) -> Option<Retained<A
     })
 }
 
-fn triangle_mask(placement: &GlassPlacement, corners: [[f64; 2]; 3]) -> Retained<AnyObject> {
+fn triangle_mask(
+    parent: &AnyObject,
+    placement: &GlassPlacement,
+    corners: [[f64; 2]; 3],
+) -> Retained<AnyObject> {
     let [_, _, width, height] = placement.frame;
     let [left, bottom, right, top] = placement.shown();
     unsafe {
-        let container = new_layer();
+        let mask: Option<Retained<AnyObject>> = msg_send![parent, mask];
+        let (container, shape) = mask
+            .and_then(|mask| {
+                let layers: Option<Retained<objc2_foundation::NSArray<AnyObject>>> =
+                    msg_send![&*mask, sublayers];
+                let shape = layers?.firstObject()?;
+                (shape.class() == class!(CAShapeLayer)).then_some((mask, shape))
+            })
+            .unwrap_or_else(|| {
+                let container = new_layer();
+                let shape: Retained<AnyObject> = msg_send![class!(CAShapeLayer), layer];
+                let _: () = msg_send![&*container, addSublayer: &*shape];
+                (container, shape)
+            });
         let _: () =
             msg_send![&*container, setFrame: rect([left, bottom, right - left, top - bottom])];
         let _: () = msg_send![&*container, setMasksToBounds: Bool::YES];
-        let shape: Retained<AnyObject> = msg_send![class!(CAShapeLayer), layer];
         let _: () = msg_send![&*shape, setFrame: rect([-left, -bottom, width, height])];
-        if let Some(body) = placement.pointed_body {
-            super::native_views::set_panel_path(
-                &shape,
-                body,
-                [placement.corner_radius; 4],
-                Some(corners),
-            );
+        cached_path(&shape, placement, false, || {
+            if let Some(body) = placement.pointed_body {
+                super::native_views::set_panel_path(
+                    &shape,
+                    body,
+                    [placement.corner_radius; 4],
+                    Some(corners),
+                );
+            } else {
+                set_triangle_path(&shape, corners);
+            }
+        });
+        if placement.holes.is_empty() {
+            let _: () = msg_send![&*shape, setMask: ptr::null::<AnyObject>()];
         } else {
-            set_triangle_path(&shape, corners);
-        }
-        if !placement.holes.is_empty() {
-            let pieces = placement.shown_pieces();
-            let path = pieces_path(&pieces);
-            let path: *const CGPath = &**path;
-            let cut: Retained<AnyObject> = msg_send![class!(CAShapeLayer), layer];
-            let _: () = msg_send![&*cut, setFrame: rect([0., 0., width, height])];
-            let _: () = msg_send![&*cut, setPath: path];
+            let cut = cutout_mask(&shape, placement);
             let _: () = msg_send![&*shape, setMask: &*cut];
         }
-        let _: () = msg_send![&*container, addSublayer: &*shape];
         container
     }
 }
@@ -1841,7 +1928,7 @@ fn set_clip(view: &NSView, placement: &GlassPlacement) {
         return;
     };
     let mask = match placement.triangle {
-        Some(corners) => Some(triangle_mask(placement, corners)),
+        Some(corners) => Some(triangle_mask(&layer, placement, corners)),
         None => clip_mask(&layer, placement),
     };
     unsafe {
@@ -1972,6 +2059,7 @@ fn style_glass(view: &NSView, placement: &GlassPlacement) {
             None => {
                 let tint_layer = new_layer();
                 let _: () = msg_send![&*tint_layer, setName: name];
+                let _: () = msg_send![&*tint_layer, setAutoresizingMask: super::native_views::K_CALAYER_FULL_SIZE];
                 let _: () = msg_send![&*layer, addSublayer: &*tint_layer];
                 tint_layer
             }
@@ -2783,6 +2871,41 @@ mod tests {
     }
 
     #[test]
+    fn mask_paths_follow_geometry_and_are_shared_across_translations() {
+        MASK_PATHS.with_borrow_mut(|paths| paths.clear());
+        let layout = GlassLayout::new(
+            &[region(1, 3, 40., None)],
+            [],
+            2.,
+            [0., 0., 400., 300.],
+            DARK,
+        );
+        let mut placement = layout.regions[0].2.clone();
+        placement.holes.push([2., 3., 6., 7.]);
+        let parent = unsafe { new_layer() };
+        let mask = cutout_mask(&parent, &placement);
+        unsafe {
+            let _: () = msg_send![&*parent, setMask: &*mask];
+        }
+        placement.frame[0] += 3.;
+        let next = cutout_mask(&parent, &placement);
+        assert!(std::ptr::eq(&*mask, &*next));
+        assert_eq!(MASK_PATHS.with_borrow(|paths| paths.len()), 1);
+        placement.holes[0][0] += 1.;
+        cutout_mask(&parent, &placement);
+        placement.frame[2] += 1.;
+        cutout_mask(&parent, &placement);
+        placement.corner_radius += 1.;
+        cutout_mask(&parent, &placement);
+        assert_eq!(MASK_PATHS.with_borrow(|paths| paths.len()), 4);
+        for _ in 0..20 {
+            placement.frame[2] += 1.;
+            cutout_mask(&parent, &placement);
+        }
+        assert_eq!(MASK_PATHS.with_borrow(|paths| paths.len()), SPARE_VIEWS);
+    }
+
+    #[test]
     fn opaque_holes_are_cut_out_of_a_glass_views_mask() {
         let glass = region(1, 3, 40., None);
         let left_half = Bounds {
@@ -2860,7 +2983,11 @@ mod tests {
                 placement.pointed_body,
                 Some([0., if above { 0. } else { 10. }, 50., 30.])
             );
-            let mask = triangle_mask(placement, placement.triangle.unwrap());
+            let mask = triangle_mask(
+                &*unsafe { new_layer() },
+                placement,
+                placement.triangle.unwrap(),
+            );
             let layers: Retained<objc2_foundation::NSArray<AnyObject>> =
                 unsafe { msg_send![&*mask, sublayers] };
             let shape = layers.firstObject().unwrap();
@@ -3879,6 +4006,25 @@ mod tests {
 
         fixture.host.setAppearance(dark_aqua.as_deref());
         assert_eq!(window_side(&fixture.host), BackdropAppearance::Dark);
+    }
+
+    #[test]
+    fn every_glass_view_starts_with_adaptive_appearance_off() {
+        let frame = NSRect::new(NSPoint::new(0., 0.), NSSize::new(80., 40.));
+        for class in [Some(glass_class()), system_glass_class()]
+            .into_iter()
+            .flatten()
+        {
+            assert_adaptive_appearance_off(&new_glass_view(class, frame));
+        }
+        let mut fixture = GlassFixture::new();
+        fixture.sync(&[region(1, 1, 0., None), region(2, 2, 120., None)]);
+        let views = fixture.glass.owned_views().cloned().collect::<Vec<_>>();
+        assert!(!views.is_empty());
+        for view in &views {
+            assert_adaptive_appearance_off(view);
+        }
+        fixture.glass.remove();
     }
 
     #[test]

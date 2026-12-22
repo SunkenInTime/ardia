@@ -14,7 +14,7 @@ use crate::host_data::ago;
 use crate::look::{Look, Palette};
 use crate::msg::{Emit, Msg};
 use crate::primitives::favicon::{
-    Favicon, render_favicon, resolve_tab_favicon, tab_favicon_with_pending,
+    Favicon, render_favicon, resolve_listed_favicon, tab_favicon_with_pending,
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
@@ -100,13 +100,7 @@ impl PanelFavicons {
             if pending {
                 icons.pending.push(Arc::clone(tab));
             }
-            let shown = resolve_tab_favicon(
-                favicon,
-                &tab.url,
-                tab.live.engine_tab_id.is_some(),
-                host,
-                &tab.profile_id,
-            );
+            let shown = resolve_listed_favicon(tab, favicon, host);
             icons.shown.insert(tab.id.clone(), shown);
         }
         icons
@@ -489,7 +483,7 @@ impl Render for GroupPanel {
                     .debug_selector(|| "group-panel-list".into())
                     .flex_none()
                     .h(px(list))
-                    .py(px(LIST_PAD))
+                    .py(px(ardia_theme::fit::fit_inset(list, LIST_PAD, 2)))
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .when(rows.is_empty(), |this| {

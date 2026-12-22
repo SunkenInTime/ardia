@@ -27,7 +27,6 @@ test("isDesktopUiSurfaceFile matches non-test desktop UI and theme Rust files on
     "crates/ardia-ui/src/i18n/zh_hans.json",
     "crates/ardia-ui/src/settings/whats_sent.json",
     "crates/ardia-state/src/tabs.rs",
-    "apps/phone/src/components/Button.tsx",
     "apps/site/src/components/Hero.astro",
     null,
     "",
@@ -593,6 +592,11 @@ test("CLI checks --diff ranges cleanly in a git repository, including custom dif
     assert.equal(parsed.state, "needs_approval");
     assert.deepEqual(parsed.signals, ["new_element", "new_chrome_shape"]);
     assert.deepEqual(parsed.files, ["crates/ardia-ui/src/omnibox/view.rs"]);
+
+    const message = spawnSync(process.execPath, [CLI, "--diff", "HEAD~1..HEAD"], { cwd: dir, encoding: "utf8" });
+    assert.equal(message.status, 1, message.stdout + message.stderr);
+    assert.match(message.stdout, /Needs human UI sign-off \(ui-approved\)/);
+    assert.match(message.stdout, /explicitly ask their agent in chat to add it\. Agents must never add it on their own\./);
 
     const bad = spawnSync(process.execPath, [CLI, "--diff", "--output=/tmp/x"], { cwd: dir, encoding: "utf8" });
     assert.equal(bad.status, 2);

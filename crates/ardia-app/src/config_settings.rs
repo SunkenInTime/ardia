@@ -3,7 +3,7 @@ use std::path::Path;
 
 use ardia_state::ProfileId;
 use ardia_state::persistence::session::LoadOptions;
-use ardia_state::settings::{RETIRED_SETTING_KEYS, Settings};
+use ardia_state::settings::{PeekModifier, RETIRED_SETTING_KEYS, Settings, SplitLinkModifier};
 use ardia_state::shortcuts::{Platform, Shortcut, default_sources};
 use serde_json::{Map, Value};
 
@@ -27,6 +27,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("searchEngine", "must be a string"),
     ("searchSuggestions", "must be true or false"),
     ("commandBarHistory", "must be true or false"),
+    ("commandBarSwitchToTab", "must be true or false"),
     ("showSelectionSearch", "must be true or false"),
     ("blockNotificationRequests", "must be true or false"),
     ("tabLayout", "must be sidebar or top"),
@@ -59,6 +60,10 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("peekModifier", "must be alt, shift or off"),
     ("peekLinksToOtherSites", "must be true or false"),
     ("newTabLinksOpenIn", "must be tab, peek or littleArdia"),
+    (
+        "switchToExistingTab",
+        "must be off, sameWindow or everywhere",
+    ),
     ("popupsOpenAsTabs", "must be true or false"),
     ("peekButtons", "must be top, left or right"),
     ("splitLinkModifier", "must be altShift or alt"),
@@ -80,6 +85,11 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("developerModeSites", "must be an object"),
     ("pinnedTabsReopenAtPinnedUrl", "must be true or false"),
     ("autoPictureInPicture", "must be true or false"),
+    ("pipCaptionSize", "must be a whole number from 75 to 140"),
+    ("pipCaptionOpacity", "must be a whole number from 0 to 100"),
+    ("pipCaptionWeight", "must be regular, medium, or bold"),
+    ("pipCaptionPosition", "must be top or bottom"),
+    ("pipCaptionLines", "must be 1, 2, or 3"),
     ("playingNowAcrossProfiles", "must be true or false"),
     ("sidebarMediaControls", "must be true or false"),
     ("commandScrollZoom", "must be true or false"),
@@ -153,6 +163,8 @@ pub const DESCRIBED: &[(&str, &str)] = &[
         "commandBarPlacement",
         "must be field, centred or centredOnClick",
     ),
+    ("newTabCommandBar", "must be expanded or compact"),
+    ("commandBarShowPinned", "must be true, false or null"),
     ("spacesFollowAppearance", "must be true or false"),
     ("adaptTextToColor", "must be true or false"),
     ("showProfileDots", "must be true or false"),
@@ -304,17 +316,13 @@ fn keep_link_keys_apart(out: &mut ConfigSettings, settings: &Settings) {
     let given = |key: &str| {
         out.values
             .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
+            .find_map(|(k, v)| (k == key).then_some(v == "alt"))
     };
     let (peek, split) = (given("peekModifier"), given("splitLinkModifier"));
-    if peek.is_none() && split.is_none() {
-        return;
-    }
-    let peek = peek.or_else(|| settings.get("peekModifier"));
-    let split = split.or_else(|| settings.get("splitLinkModifier"));
-    let alt = Some(Value::String("alt".into()));
-    if peek != alt || split != alt {
+    if (peek.is_none() && split.is_none())
+        || !peek.unwrap_or(settings.peek_modifier == PeekModifier::Alt)
+        || !split.unwrap_or(settings.split_link_modifier == SplitLinkModifier::Alt)
+    {
         return;
     }
     out.problems.push(format!(
@@ -336,6 +344,9 @@ pub fn changed(values: &[(String, Value)], settings: &Settings) -> Vec<(String, 
 }
 
 pub(crate) fn launch_action_problem(entry: &str) -> Option<String> {
+    if let Some(problem) = ardia_state::commands::refusal_of(entry) {
+        return Some(problem);
+    }
     let (command, arg) = match entry.split_once(':') {
         Some((command, arg)) => (command, Some(arg)),
         None => (entry, None),
@@ -482,11 +493,15 @@ pub fn config_shortcuts(
                 })
             });
         let Some(defaults) = defaults else {
-            problems.push(if id.starts_with("system:") {
-                format!("{file}: shortcuts.{id} can't be rebound")
-            } else {
-                format!("{file}: shortcuts.{id} isn't a command")
-            });
+            problems.push(
+                if let Some(problem) = ardia_state::commands::refusal_of(id) {
+                    format!("{file}: shortcuts.{problem}")
+                } else if id.starts_with("system:") {
+                    format!("{file}: shortcuts.{id} can't be rebound")
+                } else {
+                    format!("{file}: shortcuts.{id} isn't a command")
+                },
+            );
             continue;
         };
         let Some(text) = value.as_str() else {

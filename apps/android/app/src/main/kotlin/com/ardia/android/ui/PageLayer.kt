@@ -82,6 +82,8 @@ import com.ardia.mobile.SettingValue
 import com.ardia.mobile.barPresentation
 import com.ardia.mobile.displayUrl
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -153,8 +155,10 @@ fun BrowsingSurface(browser: Browser, page: Page?, miniPlayer: MiniPlayerView, d
     }
     fun incoming(cardSide: Int): IncomingPose =
         TabSwipePhysics.incomingPose(cardSide, pager.offset.value, pager.width, hasLeft, hasRight, reduceMotion)
-    val pageState = page?.state?.collectAsState()?.value
-    val docked = pageState?.hasBottomBar == true
+    val dockedFlow = remember(page) {
+        page?.state?.map { it.hasBottomBar }?.distinctUntilChanged()
+    }
+    val docked = dockedFlow?.collectAsState(initial = page?.state?.value?.hasBottomBar == true)?.value == true
     BrowsingScaffold(browser, page, miniPlayer, pager, docked = docked, trayColor = trayColor) {
         Box(
             Modifier
@@ -307,7 +311,7 @@ fun PageLayer(browser: Browser, page: Page?) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 val settings by browser.store.settingValues.collectAsState()
                 val swipe = swipeModeOf((settings[SettingKey.SWIPE_NAVIGATION] as? SettingValue.Text)?.v1)
-                if (page != null) key(page.id) { PinchPageHost(page, browser.reading, swipe, browser::showDeck) }
+                if (page != null) PinchPageHost(page, browser.reading, swipe, browser::showDeck)
             }
         }
     }
@@ -410,7 +414,23 @@ fun BrowsingBar(
     val webView = page?.view?.collectAsState()?.value as? WebView
     val density by rememberUpdatedState(LocalDensity.current.density)
     val line = remember(snapshot, tab.id) { if (tab.isPrivate) snapshot.privates else snapshot.open.filter { !it.isPrivate } }
-    val model = barModel(browser, state, tab.url, tab.faviconUrl, tab.isPrivate, line.size)
+    val model = remember(
+        state.url,
+        tab.url,
+        state.title,
+        state.favicon,
+        state.faviconUrl,
+        tab.faviconUrl,
+        state.isLoading,
+        state.progress,
+        state.canGoBack,
+        state.canGoForward,
+        state.security,
+        tab.isPrivate,
+        line.size,
+    ) {
+        barModel(browser, state, tab.url, tab.faviconUrl, tab.isPrivate, line.size)
+    }
     val collapses = (settings[SettingKey.COLLAPSE_BOTTOM_BAR] as? SettingValue.Bool)?.v1 ?: true
     val scrollTracker = remember(tab.id) { ScrollFoldTracker() }
     val scrollMemo = remember(tab.id) { ScrollMemo(page?.scrollRevision?.value ?: 0L) }
@@ -453,15 +473,17 @@ fun BrowsingBar(
         }
     }
     val scrollDirection = if (trackingRoot) trackedDirection else engineDirection
-    val presentation = browsingBarPresentation(
-        collapses = collapses,
-        scrollDirection = scrollDirection,
-        fullscreen = fullscreen != null,
-        finding = finding,
-        failed = state.failure != null,
-        pillTapped = pillTapped,
-        atTop = state.isScrolledToTop,
-    )
+    val presentation = remember(collapses, scrollDirection, fullscreen != null, finding, state.failure != null, pillTapped, state.isScrolledToTop) {
+        browsingBarPresentation(
+            collapses = collapses,
+            scrollDirection = scrollDirection,
+            fullscreen = fullscreen != null,
+            finding = finding,
+            failed = state.failure != null,
+            pillTapped = pillTapped,
+            atTop = state.isScrolledToTop,
+        )
+    }
     if (presentation == BarPresentation.HIDDEN && !finding) return
     val collapsed = presentation == BarPresentation.FOLDED
     ReportBarCollapsed(browser, collapsed)

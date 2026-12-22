@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(super) type HydrateFn = Arc<dyn Fn(&Path) + Send + Sync>;
+pub(crate) type HydrateFn = Arc<dyn Fn(&Path) + Send + Sync>;
 
 #[derive(Default)]
 struct HydrationState {
@@ -15,14 +15,14 @@ struct HydrationState {
     wave_max: Option<PathBuf>,
 }
 
-pub(super) struct HydrationQueue {
+pub(crate) struct HydrationQueue {
     max_workers: usize,
     max_queued: usize,
     state: parking_lot::Mutex<HydrationState>,
 }
 
 impl HydrationQueue {
-    pub(super) fn new(max_workers: usize, max_queued: usize) -> Arc<Self> {
+    pub(crate) fn new(max_workers: usize, max_queued: usize) -> Arc<Self> {
         Arc::new(Self {
             max_workers,
             max_queued,
@@ -30,7 +30,7 @@ impl HydrationQueue {
         })
     }
 
-    pub(super) fn enqueue(self: &Arc<Self>, target: PathBuf, hydrate: HydrateFn) {
+    pub(crate) fn enqueue(self: &Arc<Self>, target: PathBuf, hydrate: HydrateFn) {
         let should_run = {
             let mut state = self.state.lock();
             if state.in_flight.contains(&target) || state.queued.contains(&target) {
@@ -91,6 +91,7 @@ impl HydrationQueue {
         let spawned = std::thread::Builder::new()
             .name("ardia-sync-hydrate".into())
             .spawn(move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 struct Release {
                     queue: Arc<HydrationQueue>,
                     path: PathBuf,

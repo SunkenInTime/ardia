@@ -254,6 +254,25 @@ fn an_open_little_ardia_menu_keeps_the_keys_until_it_closes(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn leaving_little_ardia_closes_its_open_menu_like_the_browser_window(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let (handle, _) = little_ardia(cx, &host, true);
+    send(
+        handle,
+        cx,
+        Msg::Menu(Some((MenuTarget::LittleProfile, point(px(40.), px(20.))))),
+    );
+    assert!(handle.read_view(cx, |view, _| view.menu_open()));
+
+    gpui::VisualTestContext::from_window(handle.into(), cx).deactivate_window();
+    cx.run_until_parked();
+    assert!(
+        !handle.read_view(cx, |view, _| view.menu_open()),
+        "a menu left open over another app's window never dismisses on its own"
+    );
+}
+
+#[gpui::test]
 fn a_native_menu_keeps_little_ardia_keys_until_menu_tracking_ends(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     let (handle, tab) = little_ardia(cx, &host, true);
@@ -273,4 +292,67 @@ fn a_native_menu_keeps_little_ardia_keys_until_menu_tracking_ends(cx: &mut TestA
         "the end of menu tracking hands the keys to the page"
     );
     assert_eq!(host.page_focus_asks().split_off(before), vec![tab]);
+}
+
+#[gpui::test]
+fn a_little_ardia_extension_menu_closes_when_its_extension_is_removed(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let (handle, _) = little_ardia(cx, &host, false);
+    host.set_extensions(vec![crate::host_data::ExtensionItem {
+        id: "a".into(),
+        name: "Alpha".into(),
+        enabled: true,
+        ..Default::default()
+    }]);
+    send(
+        handle,
+        cx,
+        Msg::Menu(Some((
+            MenuTarget::Extension("a".into()),
+            point(px(40.), px(20.)),
+        ))),
+    );
+    frames(handle, cx, 2);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    assert!(
+        visual.debug_bounds("context-menu").is_some(),
+        "the extension's menu is drawn"
+    );
+    host.set_extensions(Vec::new());
+    visual.run_until_parked();
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("context-menu").is_none(),
+        "the extension's menu closes with its extension"
+    );
+}
+
+#[gpui::test]
+fn a_little_ardia_reload_menu_closes_when_its_tab_closes(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let (handle, first) = little_ardia(cx, &host, false);
+    let second = second_tab(&host, handle, cx, &first);
+    send(
+        handle,
+        cx,
+        Msg::Menu(Some((
+            MenuTarget::Reload(second.clone()),
+            point(px(40.), px(20.)),
+        ))),
+    );
+    frames(handle, cx, 2);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    assert!(
+        visual.debug_bounds("context-menu").is_some(),
+        "the reload menu is drawn"
+    );
+    close(&host, cx, &second);
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("context-menu").is_none(),
+        "the reload menu closes with its tab"
+    );
 }

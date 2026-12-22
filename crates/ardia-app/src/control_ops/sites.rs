@@ -1,4 +1,4 @@
-use ardia_engine::Services;
+use ardia_engine::{EngineError, Services};
 use ardia_ui::site::model::ContentBlockerCommand;
 use serde_json::{Map, Value, json};
 
@@ -103,9 +103,11 @@ fn set(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     let t = or_done!(engine_target(c, &p), done);
     let kind = p["type"].as_str().unwrap_or_default().to_owned();
     let value = p["value"].as_str().unwrap_or_default().to_owned();
-    let write = Services::new(t.engine.as_ref(), &t.dir)
-        .sites()
-        .set_setting(&origin, &kind, &value);
+    let write = c.write_site_setting(
+        Services::new(t.engine.as_ref(), &t.dir),
+        &origin,
+        Some((&kind, &value)),
+    );
     let engine = t.engine.clone();
     let dir = t.dir.clone();
     later(c, done, async move {
@@ -133,9 +135,7 @@ fn set(c: &AppCoordinator, _: u64, p: Value, done: Done) {
 fn reset(c: &AppCoordinator, _: u64, p: Value, done: Done) {
     let origin = or_done!(origin_of(p.get("origin")), done);
     let t = or_done!(engine_target(c, &p), done);
-    let reply = Services::new(t.engine.as_ref(), &t.dir)
-        .sites()
-        .reset(&origin);
+    let reply = c.write_site_setting(Services::new(t.engine.as_ref(), &t.dir), &origin, None);
     later(c, done, async move {
         reply.await.map_err(engine_failed)?;
         Ok(json!({ "ok": true }))
@@ -210,12 +210,9 @@ fn allow_ads(c: &AppCoordinator, _: u64, p: Value, done: Done) {
         .registrable_domains(&[site.clone(), probe]);
     let weak = c.weak();
     later(c, done, async move {
-        let reply = check.await.map_err(|e| {
-            if e.to_string().contains("unknown") {
-                refused(NOT_HERE_YET)
-            } else {
-                failed("Ardia couldn't check whether that's one site; try again.")
-            }
+        let reply = check.await.map_err(|e| match e {
+            EngineError::MissingService(_) => refused(NOT_HERE_YET),
+            _ => failed("Ardia couldn't check whether that's one site; try again."),
         })?;
         let domains: Vec<Option<String>> = reply
             .get("domains")

@@ -15,6 +15,9 @@ const bin = join(root, "bin");
 mkdirSync(join(tree, "scripts", "lib"), { recursive: true });
 mkdirSync(join(tree, "scripts", "agent"), { recursive: true });
 mkdirSync(bin, { recursive: true });
+mkdirSync(join(tree, "scripts", "ci"), { recursive: true });
+mkdirSync(join(tree, "crates", "ardia-app"), { recursive: true });
+copyFileSync(join(repo, "scripts", "ci", "gpui-tests.py"), join(tree, "scripts", "ci", "gpui-tests.py"));
 copyFileSync(join(repo, "scripts", "gpui-checks.sh"), join(tree, "scripts", "gpui-checks.sh"));
 copyFileSync(join(repo, "scripts", "lib", "current-copy.sh"), join(tree, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(repo, "scripts", "lib", "runtime-shaders.sh"), join(tree, "scripts", "lib", "runtime-shaders.sh"));
@@ -70,7 +73,7 @@ function tool(name, body) {
   writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
   chmodSync(join(bin, name), 0o755);
 }
-tool("cargo", 'echo "cargo $*" >> "$FAKE_LOG"\nif [ "$1" = metadata ]; then [ -z "$FAKE_METADATA_FAILS" ] || exit 101; cat "$FAKE_METADATA"; fi\nexit 0');
+tool("cargo", 'echo "cargo $*" >> "$FAKE_LOG"\nif [ "$1" = metadata ]; then [ -z "$FAKE_METADATA_FAILS" ] || exit 101; cat "$FAKE_METADATA"; fi\nif [ "$1" = test ] && [ -n "$FAKE_BUILD" ]; then cat "$FAKE_BUILD"; fi\nexit 0');
 tool("uname", 'if [ "$1" = -s ]; then echo "$FAKE_UNAME"; else exec /usr/bin/uname "$@"; fi');
 tool("xcrun", 'echo "xcrun $*" >> "$FAKE_LOG"\nif [ -n "$FAKE_METAL" ]; then echo "Apple metal version 32023.922"; exit 0; fi\necho \'xcrun: error: unable to find utility "metal", not a developer tool or in PATH\' >&2\nexit 72');
 
@@ -156,9 +159,23 @@ test("the test step builds and runs with the same runtime shader features", () =
   for (const line of state.cargo.filter((entry) => entry.startsWith("cargo test"))) assert.doesNotMatch(line, /--features/, line);
 });
 
+test("the macOS app test group runs the built dispatcher once per case and keeps the other targets", () => {
+  tool("macos_harnesses", 'test "$PWD" = "$CARGO_MANIFEST_DIR" || exit 1\necho "dispatch $*" >> "$FAKE_LOG"');
+  const build = join(root, "build.json");
+  writeFileSync(build, ["integration", "macos_harnesses", "refusal_dialog_attached"].map((name) =>
+    JSON.stringify({ target: { name, kind: ["test"] }, executable: join(bin, name) })).join("\n"));
+  const result = run(["--crates", "ardia-app", "test"], { env: { FAKE_BUILD: build } });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.ok(result.cargo.some((line) => line.endsWith("--bins --test integration --test refusal_dialog_attached")));
+  const calls = result.calls.filter((line) => line.startsWith("dispatch "));
+  assert.equal(new Set(calls).size, 10);
+  assert.equal(calls.length, 10);
+  assert.ok(calls.includes("dispatch quit_question_attached"));
+});
+
 test("the macOS attached and dialogs harnesses get the features too", () => {
   assert.equal(onlyCall(run(["attached"]), "cargo test"), "cargo test --locked -p gpui_platform --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --test attached_macos");
-  assert.equal(onlyCall(run(["dialogs"]), "cargo test"), "cargo test --locked -p ardia-app --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --test quit_question_attached");
+  assert.equal(onlyCall(run(["dialogs"]), "cargo test"), "cargo test --locked -p ardia-app --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --test macos_harnesses -- quit_question_attached");
 });
 
 test("a Mac with a Metal compiler runs exactly the commands it ran before", () => {
@@ -166,7 +183,7 @@ test("a Mac with a Metal compiler runs exactly the commands it ran before", () =
     "--crates ardia-ui clippy": "cargo clippy --locked --no-deps -p ardia-ui --all-targets -- -D warnings",
     check: "cargo check --locked --workspace --all-targets",
     attached: "cargo test --locked -p gpui_platform --test attached_macos",
-    dialogs: "cargo test --locked -p ardia-app --test quit_question_attached",
+    dialogs: "cargo test --locked -p ardia-app --test macos_harnesses -- quit_question_attached",
   };
   for (const [args, command] of Object.entries(expected)) {
     const result = run(args.split(" "), { metal: true });
@@ -254,3 +271,22 @@ test("every flag the real workspace gets is one Cargo accepts, and it turns runt
   }
 });
 
+
+test("the lint step fails when the pattern lint or the render reach check fails, so CI can't pass over their errors (#13067)", () => {
+  const patterns = join(tree, "scripts", "lint-patterns.sh");
+  const reach = join(tree, "scripts", "lint-render-reach.mjs");
+  writeFileSync(patterns, '#!/bin/sh\necho "lint-patterns $*" >> "$FAKE_LOG"\nexit "${FAKE_PATTERNS_EXIT:-0}"\n');
+  chmodSync(patterns, 0o755);
+  writeFileSync(reach, 'import { appendFileSync } from "node:fs";\nappendFileSync(process.env.FAKE_LOG, "render-reach\\n");\nprocess.exit(Number(process.env.FAKE_REACH_EXIT || 0));\n');
+  try {
+    for (const [patternsExit, reachExit, ok] of [["0", "0", true], ["1", "0", false], ["0", "1", false], ["2", "0", false]]) {
+      const result = run(["lint"], { os: "Linux", env: { FAKE_PATTERNS_EXIT: patternsExit, FAKE_REACH_EXIT: reachExit } });
+      const label = `lint-patterns exit ${patternsExit}, render reach exit ${reachExit}`;
+      assert.ok(result.calls.includes("lint-patterns --test"), `${label}: ${result.calls}`);
+      assert.equal(result.status === 0, ok, `${label}: gpui-checks exited ${result.status}\n${result.stderr}`);
+    }
+  } finally {
+    rmSync(patterns, { force: true });
+    rmSync(reach, { force: true });
+  }
+});

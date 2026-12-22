@@ -187,6 +187,59 @@ fn a_fresh_phone_joins_publishes_and_sees_the_mac() {
 }
 
 #[test]
+fn a_phone_started_from_key_material_syncs_but_needs_the_phrase_for_passwords() {
+    let (folder, entropy) = mac_world(9);
+    let material = SyncKeys::from_entropy(&entropy).unwrap().material();
+    let store = Arc::new(MemoryStore::new());
+    let mut engine = phone(
+        "materialaaaaaaaaaaaaaaaaaa",
+        Arc::clone(&folder),
+        Arc::clone(&store),
+        material.as_slice(),
+        'q',
+    );
+    let outcome = engine.cycle(&browsing("iPhone"), false, None).unwrap();
+    assert_eq!(outcome.status, ChainStatus::Ok);
+    let view = outcome
+        .snapshot
+        .expect("the first cycle builds a view")
+        .view;
+    assert!(
+        view.profiles[0]
+            .history
+            .iter()
+            .any(|h| h.url == "https://mac.example/")
+    );
+    let origin = "https://material.example";
+    assert!(matches!(
+        engine.seal_password("hunter2", origin, "luke", material.as_slice()),
+        Err(SyncError::Keys)
+    ));
+    let sealed = engine
+        .seal_password("hunter2", origin, "luke", &entropy)
+        .unwrap();
+    let mac_keys = SyncKeys::from_entropy(&entropy).unwrap();
+    assert_eq!(
+        mac_keys
+            .open_password(&sealed, origin, "luke")
+            .unwrap()
+            .as_str(),
+        "hunter2"
+    );
+    assert_eq!(
+        engine
+            .open_password(&sealed, origin, "luke", &entropy)
+            .unwrap()
+            .as_str(),
+        "hunter2"
+    );
+    assert!(matches!(
+        engine.open_password(&sealed, origin, "luke", &self::entropy(10)),
+        Err(SyncError::Keys)
+    ));
+}
+
+#[test]
 fn one_engine_per_device() {
     let (folder, entropy) = mac_world(2);
     let store = Arc::new(MemoryStore::new());
@@ -687,11 +740,25 @@ fn two_phones_writing_at_once_converge() {
         vec!["https://example.com/a".to_owned()],
         "and the other sees the first phone's"
     );
+    for view in [&left, &right] {
+        for device in &view.profiles[0].device_tabs {
+            let seen = view
+                .devices
+                .iter()
+                .find(|d| d.id == device.device_id)
+                .and_then(|d| d.last_seen);
+            assert!(
+                device.last_seen.is_some(),
+                "open tabs carry when their device was last seen"
+            );
+            assert_eq!(device.last_seen, seen, "and it matches the device list");
+        }
+    }
 }
 
 #[test]
 fn async_cycles_run_off_the_caller() {
-    let (folder, entropy) = mac_world(9);
+    let (folder, entropy) = mac_world(1);
     let engine = AsyncSyncEngine::new(phone(
         "asyncaaaaaaaaaaaaaaaaaaaaa",
         folder,
@@ -976,7 +1043,7 @@ fn write_rust_folder(out: &Path) {
         .unwrap();
     let owner = view.profiles[0].logins_owner.clone();
     let sealed = engine
-        .seal_password("hunter2", "https://rust.example", "luke")
+        .seal_password("hunter2", "https://rust.example", "luke", &entropy)
         .unwrap();
     engine
         .save_login(&owner, "https://rust.example", "luke", &sealed, &profile)

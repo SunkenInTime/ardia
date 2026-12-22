@@ -7,7 +7,7 @@ UBO_REPO="imputnet/uBlock"
 UBO_VERSION="1.77.4-5"
 UBO_SHA256="68c7014112b227071e2c754e3fe840d6f6c224b487584227abd6e2a4aba749da"
 UBO_KEY="MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyqQYDhKkM6NlQjOgb11DpHQHsqvK4IMPDIDhvmR47JDGOrf/UyI6+wmx9MfMuqzUBFigip+57UUr+mWoWtI4eNga1zKb8wEphTDmm0Oo0NHInSlN5t8FmUEPjJ0WVf+CiwA3ucf32OAe+1akOLtMAgHqe4jax7k/b69miKDz3gvi7lEPmP+H4XDoQ3dOSgEHyjyP4Nf7QgPPrvK2zkB+8q17T0w2bTApETDDkr45K563pxBqb7i9JmYPP+sXQEB8qDevA5BlPAYBAINFZPOO+SOPpMUguOSA/eb1mjNcfLMGwJs1Zn5ejxqT3RgceqjrN86AgpQvCVeqFtcal/LZFwIDAQAB"
-UBO_PATCH="45"
+UBO_PATCH="48"
 ubo="$vendor/ubo"
 stamp="$UBO_VERSION-$UBO_PATCH"
 installed() { [ -f "$ubo/.version" ] && [ "$(cat "$ubo/.version")" = "$stamp" ]; }
@@ -124,6 +124,27 @@ def patch(rel, old, new):
         sys.exit(f"ubo.sh: {rel} no longer has exactly one {old.strip().splitlines()[0]!r}")
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(source.replace(old, new))
+patch("js/cachestorage.js",
+      "        select(api) {",
+      """        async seedFilteringEngines(storage) {
+            const engines = {};
+            const keys = [ 'Main', 'ExtFilteringEngine', 'NetFilteringEngine' ]
+                .map(name => 'cache/selfie/staticArdia2' + name);
+            const [ saved, ...decoded ] = await Promise.allSettled([
+                extensionStorage.set(storage),
+                ...keys.map(key => {
+                    engines[key] = storage[key];
+                    return decompress(engines, key);
+                }),
+            ]);
+            if ( saved.status === 'rejected' ) { throw saved.reason; }
+            if ( decoded.some(result => result.status === 'rejected') ) { return; }
+            if ( keys.every(key => engines[key] instanceof Object) ) {
+                await idbStorage.set(engines);
+            }
+        },
+
+        select(api) {""")
 patch("js/cachestorage.js",
       """            const results = await Promise.all([
                 cacheAPIs[fastCache].keys(regex),
@@ -721,6 +742,52 @@ patch("js/contentscript.js",
       "                what: 'shouldRenderNoscriptTags',\n"
       "            });\n"
       "        }\n")
+patch("js/start.js",
+      "µb.isReadyPromise = (async function start() {\n",
+      "let ardiaFilteringReady;\n"
+      "µb.ardiaFilteringReady = new Promise(resolve => { ardiaFilteringReady = resolve; });\n"
+      "\n"
+      "µb.isReadyPromise = (async function start() {\n")
+patch("js/start.js",
+      "    µb.readyToFilter = true;\n",
+      "    µb.readyToFilter = true;\n"
+      "    ardiaFilteringReady();\n")
+patch("js/messaging.js",
+      "    case 'getLists':\n"
+      "        return µb.isReadyPromise.then(( ) => {\n",
+      "    case 'getLists':\n"
+      "        return µb.ardiaFilteringReady.then(( ) => {\n")
+patch("js/start.js",
+      "µb.isReadyPromise = (async function start() {\n"
+      "    try {\n",
+      "const ardiaSeedFromPackage = async ( ) => {\n"
+      "    try {\n"
+      "        const stored = await vAPI.storage.get('version');\n"
+      "        if ( stored instanceof Object && stored.version !== undefined ) { return; }\n"
+      "        const response = await fetch('/ardia-seed/storage.json').catch(( ) => undefined);\n"
+      "        if ( response === undefined || response.ok !== true ) { return; }\n"
+      "        const seed = await response.json();\n"
+      "        if ( seed instanceof Object === false || seed.storage instanceof Object === false ) { return; }\n"
+      "        if ( seed.storage.version !== vAPI.app.version ) { return; }\n"
+      "        const env = vAPI.webextFlavor.env.slice().sort().join(' ');\n"
+      "        if ( Array.isArray(seed.env) === false || seed.env.slice().sort().join(' ') !== env ) { return; }\n"
+      "        const selected = seed.storage.selectedFilterLists;\n"
+      "        if ( Array.isArray(selected) === false ) { return; }\n"
+      "        const assets = await fetch('/assets/assets.json').then(r => r.json());\n"
+      "        for ( const [ key, list ] of Object.entries(assets) ) {\n"
+      "            if ( list.content !== 'filters' || list.off !== true ) { continue; }\n"
+      "            if ( µb.listMatchesEnvironment(list) && selected.includes(key) === false ) { return; }\n"
+      "        }\n"
+      "        await cacheStorage.seedFilteringEngines(seed.storage);\n"
+      "        ubolog(`Storage seeded from the package ${Date.now()-vAPI.T0} ms after launch`);\n"
+      "    } catch (reason) {\n"
+      "        ubolog(reason);\n"
+      "    }\n"
+      "};\n"
+      "\n"
+      "µb.isReadyPromise = (async function start() {\n"
+      "    try {\n"
+      "        await ardiaSeedFromPackage();\n")
 PY
   [ -d "$ubo/ext" ] && mv "$ubo/ext" "$ubo/ext.old"
   mv "$ubo/ext.new" "$ubo/ext"

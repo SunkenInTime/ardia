@@ -1,0 +1,88 @@
+--- a/chrome/browser/extensions/api/tabs/tabs_api.cc
++++ b/chrome/browser/extensions/api/tabs/tabs_api.cc
+@@ -20,6 +20,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/time/time.h"
+ #include "base/types/expected.h"
+@@ -118,6 +119,9 @@
+ 
+ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
++bool (*g_ardia_show_tab_for_extension)(content::WebContents* contents,
++                                       base::OnceClosure shown) = nullptr;
++
+ namespace extensions {
+ 
+ namespace tabs = api::tabs;
+@@ -1562,6 +1566,33 @@ ExtensionFunction::ResponseAction TabsHighlightFunction::Run() {
+ #endif
+ 
+   tab_list->HighlightTabs(active_tab->GetHandle(), tabs);
++  if (g_ardia_show_tab_for_extension) {
++    base::RepeatingClosure respond;
++    base::OnceClosure shown;
++#if BUILDFLAG(IS_LINUX)
++    if (ardia_window) {
++      respond = base::BindRepeating(
++          [](scoped_refptr<TabsHighlightFunction> function, int window_id) {
++            if (function->did_respond()) {
++              return;
++            }
++            function->Respond(
++                function->WithArguments(ardia_app_windows::WindowValue(
++                    window_id, function->extension(), true,
++                    function->source_context_type())));
++          },
++          base::WrapRefCounted(this), *ardia_window);
++      shown = base::BindPostTaskToCurrentDefault(base::OnceClosure(respond));
++    }
++#endif
++    if (g_ardia_show_tab_for_extension(active_tab->GetContents(),
++                                       std::move(shown)) &&
++        respond) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, std::move(respond), base::Seconds(1));
++      return RespondLater();
++    }
++  }
+ 
+ #if BUILDFLAG(IS_LINUX)
+   if (ardia_window) {
+@@ -1725,6 +1756,33 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
+ #endif
+   }
+ 
++  if (g_ardia_show_tab_for_extension &&
++      (params->update_properties.active.value_or(
++           params->update_properties.selected.value_or(false)) ||
++       params->update_properties.highlighted.value_or(false))) {
++    base::RepeatingClosure respond = base::BindRepeating(
++        [](scoped_refptr<TabsUpdateFunction> function,
++           base::WeakPtr<content::WebContents> contents, int tab_id) {
++          if (function->did_respond()) {
++            return;
++          }
++          if (!contents) {
++            function->Respond(function->Error(ErrorUtils::FormatErrorMessage(
++                kTabNotFoundError, base::NumberToString(tab_id))));
++            return;
++          }
++          function->Respond(function->GetResult(contents.get()));
++        },
++        base::WrapRefCounted(this), original_contents->GetWeakPtr(), tab_id);
++    if (g_ardia_show_tab_for_extension(
++            original_contents,
++            base::BindPostTaskToCurrentDefault(base::OnceClosure(respond)))) {
++      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++          FROM_HERE, std::move(respond), base::Seconds(1));
++      return RespondLater();
++    }
++  }
++
+   return RespondNow(GetResult(original_contents));
+ }
+ 

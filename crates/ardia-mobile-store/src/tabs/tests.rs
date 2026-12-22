@@ -131,6 +131,24 @@ fn reopening_puts_the_tab_back_and_selects_it() {
 }
 
 #[test]
+fn selecting_keeps_the_deck_in_tab_order() {
+    let (mut data, a, b, c) = three();
+    let (private, _) = open(&mut data, "https://p.example/", 4, true, None);
+    let ids =
+        |data: &TabsData| -> Vec<String> { data.deck_order().into_iter().map(|t| t.id).collect() };
+    let before = ids(&data);
+    assert_eq!(
+        before,
+        vec![a.id.clone(), b.id.clone(), c.id, private.id.clone()]
+    );
+    select(&mut data, &a.id, 5);
+    select(&mut data, &b.id, 6);
+    select(&mut data, &private.id, 7);
+    select(&mut data, &a.id, 8);
+    assert_eq!(ids(&data), before);
+}
+
+#[test]
 fn reopening_after_close_all_restores_order_and_front_tab() {
     let (mut data, a, b, c) = three();
     select(&mut data, &c.id, 3);
@@ -559,4 +577,71 @@ proptest! {
             prop_assert!(data.undo.len() <= UNDO_LIMIT);
         }
     }
+}
+
+#[test]
+fn opening_after_a_loaded_archived_tab_inherits_its_space() {
+    let mut data = TabsData::default();
+    let mut delta = Delta::default();
+    let opener = data.open_tab(
+        &OpenRequest {
+            space_id: Some("work".into()),
+            ..OpenRequest::new("https://opener.example/", TabOrigin::Typed)
+        },
+        10,
+        "A".into(),
+        &mut delta,
+    );
+    data.archive = Some(Vec::new());
+    data.archive_tabs(std::slice::from_ref(&opener.id), true, 20, &mut delta);
+    let child = data.open_tab(
+        &OpenRequest {
+            after: Some(opener.id),
+            space_id: None,
+            ..OpenRequest::new("https://child.example/", TabOrigin::Link)
+        },
+        30,
+        "B".into(),
+        &mut delta,
+    );
+    assert_eq!(child.space_id.as_deref(), Some("work"));
+}
+
+#[test]
+fn moving_onto_a_hidden_tab_position_tie_keeps_core_order() {
+    let mut data = TabsData::default();
+    let mut delta = Delta::default();
+    for (id, pos, space) in [
+        ("A", 0.0, "s1"),
+        ("C", 1024.0, "s1"),
+        ("B", 1536.0, "s2"),
+        ("D", 2048.0, "s1"),
+    ] {
+        data.open.push(Tab {
+            id: id.into(),
+            url: format!("https://{id}.example/"),
+            title: id.into(),
+            created_ms: 1,
+            last_active_ms: 1,
+            archived_at_ms: None,
+            position: pos,
+            space_id: Some(space.into()),
+            favicon_url: None,
+            theme_color: None,
+            snapshot_file: None,
+            origin: TabOrigin::Typed,
+            received_key: None,
+            received_from_device: None,
+            pinned_key: None,
+            is_private: false,
+        });
+    }
+    data.spaces = TabSpaces {
+        current: Some("s1".into()),
+        default_id: Some("s1".into()),
+        known: vec!["s1".into(), "s2".into()],
+    };
+    data.move_tab("A", Some("D"), &mut delta);
+    let ids: Vec<&str> = data.open.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, vec!["C", "B", "A", "D"]);
 }

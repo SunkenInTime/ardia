@@ -200,6 +200,51 @@ class SharedWaylandContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'which is missing'):
                 publish_engine.publish(out, self.root, self.root / 'dest2', 'owner/name', False, 'x64')
 
+    def test_publishing_overlaps_symbols_archive_with_strip(self):
+        import threading
+
+        out = engine(self.root / 'out-overlap', chrome(), shared_wayland())
+        (out / 'args.gn').write_text('is_debug = false\ntarget_cpu = "x64"\n')
+        symbols_started = threading.Event()
+        strip_entered = threading.Event()
+        overlapped = []
+
+        def stage(out_dir, source, stage_dir, cpu):
+            publish_engine.stage_from_out(out_dir, source, stage_dir, cpu)
+            return {'chromium_version': '1.2.3.4', 'args_gn_sha256': '0' * 64, 'built_at': '2026-01-01T00:00:00Z'}
+
+        def fake_write_archive(stage_dir, destination, root):
+            if 'symbols' in destination.name:
+                symbols_started.set()
+                strip_entered.wait(timeout=5)
+            destination.write_bytes(b'xz')
+
+        def fake_strip(engine_dir, tools):
+            overlapped.append(symbols_started.wait(timeout=5))
+            strip_entered.set()
+
+        with mock.patch.object(publish_engine, 'engine_identity', return_value=('a' * 40, None)), \
+                mock.patch.object(publish_engine, 'require_binutils'), \
+                mock.patch.object(publish_engine, 'chromium_version', return_value='1.2.3.4'), \
+                mock.patch.object(publish_engine, 'stage_locked', side_effect=stage), \
+                mock.patch.object(publish_engine, 'keep_symbols'), \
+                mock.patch.object(publish_engine, 'build_id', return_value='deadbeef'), \
+                mock.patch.object(publish_engine, 'write_archive', side_effect=fake_write_archive), \
+                mock.patch.object(publish_engine, 'strip', side_effect=fake_strip), \
+                mock.patch('sys.stdout', new_callable=lambda: __import__('io').StringIO()):
+            publish_engine.publish(out, self.root, self.root / 'dest-overlap', 'owner/name', False, 'x64')
+        self.assertEqual(overlapped, [True])
+
+    def test_nearest_engine_is_not_rehashed_when_checking_for_an_exact_match(self):
+        key = 'a' * 40
+        directory = engine(self.root / key[:12], chrome(), shared_wayland())
+        write_manifest(directory, key)
+        table = self.root / 'prebuilt-engines-linux.tsv'
+        with mock.patch.object(runtime_files, 'sha256_of', wraps=runtime_files.sha256_of) as digest:
+            self.assertTrue(runtime_files.serves(directory, key, table))
+            self.assertFalse(runtime_files.serves(directory, 'b' * 40, table))
+            digest.assert_called_once_with(directory / 'chrome')
+
     def test_serves_rejects_a_cached_engine_whose_wayland_dispatch_probe_fails(self):
         key = 'a' * 40
         directory = engine(self.root / key[:12], chrome(), shared_wayland())
@@ -325,9 +370,11 @@ class WaylandDispatchProbeTests(unittest.TestCase):
         self.assertTrue(runtime_files.serves(cached, key, table))
         env = {**os.environ, 'ARDIACORE_PREBUILT_LINUX_TABLE': str(table), 'ARDIACORE_PREBUILT_TABLE_URL': 'none',
                'ARDIACORE_PREBUILT_ASSETS': f'file://{self.root / "missing-assets"}'}
-        ok_unlisted = subprocess.run([str(scripts_dir / 'fetch-engine.sh')], cwd=repo, env=env, capture_output=True, text=True)
+        ok_unlisted = subprocess.run(['bash', '-x', str(scripts_dir / 'fetch-engine.sh')], cwd=repo, env=env, capture_output=True, text=True)
         self.assertEqual(ok_unlisted.returncode, 0, ok_unlisted.stderr)
         self.assertEqual(ok_unlisted.stdout.strip(), str(cached))
+        if shutil.which('flock'):
+            self.assertEqual(ok_unlisted.stderr.count('runtime_files.py serves --engine'), 1)
         listed_table = repo / 'listed.tsv'
         listed_table.write_text(f'{key}\tengine-{key[:12]}\t{sha}\n')
         listed_env = {**env, 'ARDIACORE_PREBUILT_LINUX_TABLE': str(listed_table)}

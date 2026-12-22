@@ -12,18 +12,7 @@ use futures::future::LocalBoxFuture;
 use parking_lot::Mutex;
 use serde_json::Value;
 
-use super::telemetry::{self, SiteDataSkip};
-
-mod cookies;
-mod drm_storage;
-mod ledger;
-mod merge;
-#[cfg(target_os = "macos")]
-pub mod native;
-#[cfg_attr(target_os = "macos", path = "site_data/macos.rs")]
-#[cfg_attr(not(target_os = "macos"), path = "site_data/stub.rs")]
-mod platform;
-mod writes;
+use crate::telemetry::{self, SiteDataSkip};
 
 pub use cookies::*;
 pub use drm_storage::{
@@ -33,7 +22,10 @@ pub use ledger::*;
 pub use merge::{
     CarryCause, Merged, SiteReach, SourceWins, merge_into, merge_site_cookies, merge_site_storage,
 };
-pub use platform::{WebKitClearSnapshot, execute_webkit_site_clear, snapshot_webkit_site_clear};
+pub use platform::{
+    WebKitClearSnapshot, execute_webkit_site_clear, read_with_cookie_completion,
+    snapshot_webkit_site_clear, write_tracked,
+};
 pub use writes::*;
 
 pub type StillWanted = std::rc::Rc<dyn Fn() -> bool>;
@@ -59,7 +51,7 @@ pub const RECENT_LIMIT: usize = 30;
 pub type Base = BTreeMap<String, String>;
 
 pub fn web_origin(url: &str) -> Option<String> {
-    super::site_settings::origin_of(url)
+    crate::site_settings::origin_of(url)
 }
 
 pub fn host_of_origin(origin: &str) -> String {
@@ -156,7 +148,7 @@ impl Drop for WriteClaim {
 pub async fn settle_clears(profile: &str) {
     let began = Instant::now();
     while clearing_now(profile) && began.elapsed() < CLEAR_WAIT {
-        let _ = super::site_sync::sleeper(super::site_sync::UNDER_WAY_POLL).await;
+        let _ = crate::site_sync::sleeper(crate::site_sync::UNDER_WAY_POLL).await;
     }
 }
 
@@ -182,7 +174,7 @@ pub fn begin_site_data_clear(profile: &str) -> LocalBoxFuture<'static, bool> {
                 telemetry::note_site_data_skip(SiteDataSkip::ClearWaitTimeout);
                 return false;
             }
-            let _ = super::site_sync::sleeper(super::site_sync::UNDER_WAY_POLL).await;
+            let _ = crate::site_sync::sleeper(crate::site_sync::UNDER_WAY_POLL).await;
         }
         true
     })
@@ -472,25 +464,4 @@ pub fn remember_domain(host: &str, domain: &str) {
 pub struct WebKitRead {
     pub cookies: Vec<PageCookie>,
     pub storage: BTreeMap<String, Option<StorageItems>>,
-}
-
-#[cfg(any(target_os = "macos", test, feature = "test-hooks"))]
-pub async fn finish_webkit_read<F: Future<Output = Option<StorageItems>>>(
-    cookies: Vec<PageCookie>,
-    origins: impl IntoIterator<Item = (String, String)>,
-    still: &StillWanted,
-    mut read_storage: impl FnMut(String) -> F,
-) -> Option<WebKitRead> {
-    if !still() {
-        return None;
-    }
-    let mut storage = BTreeMap::new();
-    for (origin, root) in origins {
-        let items = read_storage(root).await;
-        if !still() {
-            return None;
-        }
-        storage.insert(origin, items);
-    }
-    Some(WebKitRead { cookies, storage })
 }

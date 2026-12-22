@@ -12,6 +12,15 @@ mod tests;
 pub(super) use menu::MenuState;
 pub use menu::{gpui_dock_menu, gpui_menus, localize_menus};
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlatformEffect {}
+
+impl PlatformEffect {
+    pub(super) fn apply(self, _: &mut Shell, _: &mut App) {
+        match self {}
+    }
+}
+
 pub(super) fn install_shift_layer(cx: &mut App) {
     ardia_ui::keybindings::set_shift_layer(crate::global_hotkey::live_shift_layer(), cx);
 }
@@ -43,7 +52,11 @@ impl ShellBackend for Shell {
         if kind == WindowKind::LittleArdia {
             let _ = handle.update(cx, |_, native_window, _| {
                 if let Some(native) = crate::window_frames::utility_native(native_window) {
-                    crate::native_ui::route_little_zoom(native, &self.coordinator, window);
+                    crate::native_ui::platform::route_little_zoom(
+                        native,
+                        &self.coordinator,
+                        window,
+                    );
                 }
             });
         }
@@ -183,7 +196,7 @@ impl Shell {
         let parent = cx.active_window().and_then(|handle| {
             handle
                 .update(cx, |_, window, _| {
-                    crate::library_actions::sheet_parent(window)
+                    crate::host_window::backend::sheet_parent(window)
                 })
                 .ok()
                 .flatten()

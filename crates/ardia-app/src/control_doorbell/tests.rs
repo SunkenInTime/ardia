@@ -1,9 +1,6 @@
 #[cfg(unix)]
 use std::os::unix::net::UnixStream as Stream;
 
-#[cfg(target_os = "linux")]
-mod linux;
-
 use super::*;
 use crate::control_peer::Signer;
 
@@ -19,7 +16,22 @@ fn a_closed_write_half_has_left_but_only_a_full_close_has_hung_up() {
     assert!(!peer_hung_up(&ours), "it still waits for the answer");
     drop(theirs);
     assert!(peer_left(&ours));
-    assert!(peer_hung_up(&ours), "nobody is left to answer");
+    assert!(
+        hung_up_once_inherited_copies_close(&ours),
+        "nobody is left to answer"
+    );
+}
+
+#[cfg(unix)]
+fn hung_up_once_inherited_copies_close(ours: &Stream) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !peer_hung_up(ours) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
 }
 
 #[test]
@@ -266,6 +278,36 @@ fn an_ask_stopped_by_turning_control_off_counts_under_the_consent_of_that_write(
 }
 
 #[test]
+fn an_ask_another_app_stops_at_the_same_time_never_counts_in_a_labs_period() {
+    let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
+        telemetry: true,
+        ..crate::race_lab::LabOptions::default()
+    });
+    let field = doorbell_outcome_field(Outcome::Stopped).expect("stops are counted");
+    let period = ardia_telemetry::consent_now();
+    assert!(period.is_some());
+    let _ = ardia_telemetry::counts::take(period.as_ref());
+    std::thread::spawn(|| {
+        let (app, gate) = settling_rig();
+        let a = peer("a");
+        let _ = asked(gate.state.lock().doorbell.ring(
+            1,
+            &a,
+            a.approval_key(),
+            token(1),
+            now_seconds(),
+        ));
+        app.retire_control_programs();
+        assert!(gate.state.lock().doorbell.open_asks().is_empty());
+    })
+    .join()
+    .expect("the other app");
+    let counts = ardia_telemetry::counts::take(period.as_ref());
+    assert_eq!(counts.get(field), None);
+    drop(lab);
+}
+
+#[test]
 fn an_ask_that_times_out_is_counted_under_the_consent_it_was_asked_under() {
     let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
         telemetry: true,
@@ -437,7 +479,7 @@ fn settling_rig() -> (Arc<AppCoordinator>, Arc<ControlGate>) {
     settling_rig_in(None)
 }
 
-fn settling_rig_in(
+pub(crate) fn settling_rig_in(
     data_dir: Option<std::path::PathBuf>,
 ) -> (Arc<AppCoordinator>, Arc<ControlGate>) {
     use ardia_engine::{BrowserEngine, MockBrowserEngine};
@@ -565,7 +607,7 @@ fn an_expired_connection_is_judged_from_memory_and_a_new_approval_renews_it() {
     );
 }
 
-fn coordinator_with_control(
+pub(crate) fn coordinator_with_control(
     on: bool,
 ) -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
     let store = Arc::new(crate::test_fixtures::fresh_store(

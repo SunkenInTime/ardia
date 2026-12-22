@@ -1,9 +1,11 @@
+use ardia_platform::{HostCapabilities, OsKind};
+
 use super::DownloadsQuestion;
 
 #[test]
 fn windows_claims_its_app_id_before_any_window_opens() {
     assert_eq!(super::WINDOWS_APP_ID, "Ardia.Browser");
-    let shell = include_str!("../shell.rs");
+    let shell = include_str!("mod.rs");
     let (_, install) = shell.split_once("pub fn install(").expect("install");
     let (_, body) = install.split_once(") {").expect("the body");
     assert!(
@@ -217,7 +219,11 @@ fn a_shown_settings_window_never_stands_in_for_a_minimized_or_closed_browser_win
         .expect("a main window");
     let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
     let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
-    app.bridge.lock().gpui.insert(main.clone(), browser);
+    {
+        let mut bridge = app.bridge.lock();
+        bridge.gpui.insert(main.clone(), browser);
+        bridge.mirror_escape_facts(&main);
+    }
     let only_settings = move |window: &mut gpui::Window| window.window_handle() == settings;
     let only_browser = move |window: &mut gpui::Window| window.window_handle() == browser;
 
@@ -244,6 +250,84 @@ fn a_shown_settings_window_never_stands_in_for_a_minimized_or_closed_browser_win
         !cx.update(|cx| app.browser_window_shown(cx, |_| true)),
         "with the browser window closed, a shown Settings window is not a browser window"
     );
+}
+
+#[gpui::test]
+fn a_second_launch_link_keeps_the_first_links_token_until_the_window_opens(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::sync::Arc;
+
+    use crate::ShellEffect;
+    use ardia_engine::{LinkActivation, MockBrowserEngine};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("pending-activation"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    app.open_launch_urls(
+        &serde_json::json!({"urls": ["https://first.example/", "https://second.example/"]}),
+        LinkActivation::Token("launch".into()),
+    )
+    .unwrap();
+    let state = app.store().snapshot();
+    assert_eq!(state.windows.len(), 1);
+    let window = state.main_window_for(None).unwrap().clone();
+    assert_eq!(state.windows[&window].tab_ids.len(), 2);
+    let effects: Vec<_> = app
+        .take_effects()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                ShellEffect::FocusWindowWithToken { .. } | ShellEffect::FocusWindow { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        effects,
+        [
+            ShellEffect::FocusWindowWithToken {
+                window: window.clone(),
+                token: "launch".into()
+            },
+            ShellEffect::FocusWindow {
+                window: window.clone()
+            },
+        ]
+    );
+    cx.update(|cx| {
+        for effect in effects {
+            shell.apply(effect, cx);
+        }
+        assert_eq!(
+            shell.pending_focus,
+            Some((window.clone(), Some("launch".into())))
+        );
+        shell.apply(
+            ShellEffect::FocusWindowWithToken {
+                window: window.clone(),
+                token: "newer".into(),
+            },
+            cx,
+        );
+        assert_eq!(shell.pending_focus, Some((window, Some("newer".into()))));
+        app.open_home_window_now(None);
+        let other = app.store().snapshot().window_order.last().unwrap().clone();
+        shell.apply(
+            ShellEffect::FocusWindow {
+                window: other.clone(),
+            },
+            cx,
+        );
+        assert_eq!(shell.pending_focus, Some((other, None)));
+    });
 }
 
 #[gpui::test]
@@ -276,9 +360,16 @@ fn the_last_window_quits_only_when_no_window_opened_before_the_check_ran(
     app.open_home_window_now(None);
     let main = app.store().snapshot().window_order[0].clone();
     let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
-    app.bridge.lock().gpui.insert(main.clone(), browser);
+    {
+        let mut bridge = app.bridge.lock();
+        bridge.gpui.insert(main.clone(), browser);
+        bridge.mirror_escape_facts(&main);
+    }
     let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
-    assert_eq!(shell.quits_with_last_window, !cfg!(target_os = "macos"));
+    assert_eq!(
+        shell.quits_with_last_window,
+        HostCapabilities::current().quits_with_last_window()
+    );
     shell.quits_with_last_window = true;
     cx.update(|cx| super::watch_closed_windows(app.clone(), cx));
     let run_out_checks = |shell: &mut super::Shell, cx: &mut gpui::TestAppContext| {
@@ -341,7 +432,7 @@ fn only_the_mac_shell_keeps_running_once_the_last_window_closes(cx: &mut gpui::T
 
     assert_eq!(
         app.take_effects().contains(&ShellEffect::Quit),
-        !cfg!(target_os = "macos"),
+        HostCapabilities::current().quits_with_last_window(),
         "Windows and Linux quit with their last window, the Mac keeps its dock"
     );
 }
@@ -371,7 +462,11 @@ fn a_relaunch_in_the_same_pump_as_the_last_window_closing_opens_a_window(
     shell.quits_with_last_window = true;
 
     app.effect(ShellEffect::WindowsRanOut);
-    mock.emit(EngineEvent::WindowRequested);
+    mock.emit(EngineEvent::WindowRequested {
+        private: false,
+        urls: Vec::new(),
+        activation: Default::default(),
+    });
     cx.update(|cx| {
         let _ = shell.run_pump(cx);
     });
@@ -433,6 +528,60 @@ fn presenting_the_first_window_leaves_activation_to_the_launcher(cx: &mut gpui::
         Vec::<bool>::new(),
         "a launch with open -g stays in the background, as the old app did"
     );
+}
+
+#[gpui::test]
+fn external_settings_links_only_activate_the_window_when_requested(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use ardia_engine::{LinkActivation, MockBrowserEngine};
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("settings-link"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    shell
+        .utility
+        .insert(super::UtilityWindowKind::Settings, settings);
+    browser
+        .update(cx, |_, window, _| window.activate_window())
+        .unwrap();
+
+    for (activation, expected, activates) in [
+        (LinkActivation::Background, browser, false),
+        (LinkActivation::Normal, settings, true),
+    ] {
+        assert!(app.open_url_activated(
+            "ardia://settings",
+            crate::links::Batch::SINGLE,
+            activation
+        ));
+        let effect = app
+            .take_effects()
+            .into_iter()
+            .find(|effect| matches!(effect, crate::ShellEffect::OpenSettings { .. }))
+            .expect("a settings link opens Settings");
+        assert_eq!(
+            effect,
+            crate::ShellEffect::OpenSettings {
+                destination: None,
+                activate: activates
+            }
+        );
+        cx.update(|cx| {
+            shell.apply(effect, cx);
+            assert_eq!(cx.active_window(), Some(expected));
+        });
+        assert_eq!(cx.app_activations().len(), usize::from(activates));
+    }
 }
 
 #[gpui::test]
@@ -509,6 +658,73 @@ fn the_intro_handoff_never_activates_ardia_even_once_the_intro_has_closed(
 }
 
 #[gpui::test]
+fn the_intro_closing_while_active_hands_activation_to_onboarding_over_the_browser(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use ardia_state::ids::IdGen;
+    use ardia_ui::UiHost;
+    use ardia_ui::host::UtilityWindowKind;
+    use std::sync::Arc;
+
+    struct Blank;
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    for (was_active, background) in [(true, false), (false, false), (true, true)] {
+        let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+            "intro-closed",
+        )));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(
+            store,
+            engine,
+            crate::CoordinatorConfig {
+                background,
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let onboarding: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        shell
+            .utility
+            .insert(UtilityWindowKind::Onboarding, onboarding);
+        app.intro_closed(was_active);
+        let effects = app.take_effects();
+        assert_eq!(
+            effects,
+            vec![crate::ShellEffect::IntroClosed { was_active }]
+        );
+        cx.update(|cx| {
+            browser
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
+            for effect in effects {
+                shell.apply(effect, cx);
+            }
+            let expected = if was_active && !background {
+                onboarding
+            } else {
+                browser
+            };
+            assert_eq!(
+                cx.active_window(),
+                Some(expected),
+                "intro was active {was_active}, background {background}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn closing_a_little_ardia_placeholder_stops_counting_it_as_floating(cx: &mut gpui::TestAppContext) {
     use ardia_engine::{BrowserEngine, MockBrowserEngine};
     use ardia_state::ids::IdGen;
@@ -546,7 +762,7 @@ fn the_downloads_question_names_what_cancels_them() {
     );
     assert_eq!(closing.keep, "Keep Downloading");
     let quitting = DownloadsQuestion::new(3, true);
-    let (word, verb) = if cfg!(target_os = "windows") {
+    let (word, verb) = if OsKind::current().is_windows() {
         ("Exit", "exit")
     } else {
         ("Quit", "quit")
@@ -593,10 +809,10 @@ fn a_pump_that_stays_busy_gives_the_platform_a_turn_before_pumping_again(
         }
     }
     app.take_effects();
-    let (sender, wakes) = futures::channel::mpsc::unbounded();
+    let (sender, wakes) = super::wake_channel();
     let backlog = sender.clone();
     app.set_waker(move || {
-        let _ = sender.unbounded_send(());
+        let _ = sender.try_send(());
     });
     let shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
     let runs = Arc::new(AtomicUsize::new(0));
@@ -613,7 +829,7 @@ fn a_pump_that_stays_busy_gives_the_platform_a_turn_before_pumping_again(
         other_turn.load(Ordering::SeqCst) && first < BUSY_JOBS,
         "a pump that ends busy yields before pumping again, so other main-thread work runs ({first} busy jobs ran first)"
     );
-    let first_backlog = backlog.len();
+    let first_backlog = backlog.max_capacity() - backlog.capacity();
     let mut before = first;
     for _ in 0..3 {
         cx.executor().advance_clock(super::pump::PLATFORM_TURN);
@@ -624,9 +840,9 @@ fn a_pump_that_stays_busy_gives_the_platform_a_turn_before_pumping_again(
             "each turn pumps once more and yields again ({before} then {after})"
         );
         assert!(
-            backlog.len() <= first_backlog,
+            backlog.max_capacity() - backlog.capacity() <= first_backlog,
             "busy turns drain the wakes they already served ({} queued, {first_backlog} after the first turn)",
-            backlog.len()
+            backlog.max_capacity() - backlog.capacity()
         );
         before = after;
     }
@@ -644,16 +860,24 @@ fn an_idle_shell_waits_for_a_wake_and_stops_when_the_channel_closes() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let world = crate::tab_lifecycle::tests::World::new(0);
     let mut shell = super::Shell::new(world.app, super::ShellMode::Standalone);
-    let (sender, mut wakes) = futures::channel::mpsc::unbounded();
+    let (sender, mut wakes) = super::wake_channel();
     let mut next = || {
         shell
             .wait_for_pump(&mut wakes, |_| panic!("no menu is pending"))
             .now_or_never()
     };
     assert_eq!(next(), None);
-    sender.unbounded_send(()).unwrap();
-    assert_eq!(next(), Some(true));
-    assert_eq!(next(), None);
+    for _ in 0..4 {
+        sender.try_send(()).unwrap();
+        for _ in 0..1024 {
+            assert!(matches!(
+                sender.try_send(()),
+                Err(tokio::sync::mpsc::error::TrySendError::Full(()))
+            ));
+        }
+        assert_eq!(next(), Some(true));
+        assert_eq!(next(), None);
+    }
     drop(sender);
     assert_eq!(next(), Some(false));
 }
@@ -710,5 +934,66 @@ fn launch_binds_the_keymap_the_first_window_would_otherwise_reinstall(
     assert!(
         !cx.update(|cx| ardia_ui::keybindings::sync(&state, cx)),
         "the first window's sync_shortcuts finds the launch keymap already bound"
+    );
+}
+
+#[gpui::test]
+fn a_question_closes_when_its_asker_stops_waiting(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use ardia_engine::MockBrowserEngine;
+
+    use crate::ShellEffect;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let store = Arc::new(crate::test_fixtures::fresh_store(
+        ardia_state::ids::IdGen::with_launch("withdrawn-question"),
+    ));
+    let app = crate::AppCoordinator::new(
+        store,
+        Arc::new(MockBrowserEngine::started()),
+        crate::CoordinatorConfig::default(),
+    );
+    let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+    cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+    let id = ardia_state::WindowId::new("w");
+    let handle: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+    app.bridge.lock().gpui.insert(id.clone(), handle);
+    let question = ardia_ui::Confirmation {
+        title: "Delete “Work”?".into(),
+        message: String::new(),
+        confirm: "Delete".into(),
+        destructive: true,
+    };
+    let asked = || {
+        let reply = app.ask_confirmation(Some(id.clone()), question.clone(), "Cancel");
+        let effect = app
+            .take_effects()
+            .into_iter()
+            .find(|effect| matches!(effect, ShellEffect::Confirm(_)))
+            .expect("a question for the shell");
+        (reply, effect)
+    };
+    let drawn = |cx: &mut gpui::TestAppContext| {
+        handle
+            .update(cx, |_, window, _| window.active_prompt_id().is_some())
+            .expect("the window is open")
+    };
+
+    let (reply, effect) = asked();
+    cx.update(|cx| shell.apply(effect, cx));
+    cx.run_until_parked();
+    assert!(drawn(cx), "the question shows while its asker waits");
+    drop(reply);
+    cx.run_until_parked();
+    assert!(!drawn(cx), "the question closes once nobody waits for it");
+
+    let (reply, effect) = asked();
+    drop(reply);
+    cx.update(|cx| shell.apply(effect, cx));
+    cx.run_until_parked();
+    assert!(
+        !drawn(cx),
+        "a question withdrawn before it was drawn never shows"
     );
 }

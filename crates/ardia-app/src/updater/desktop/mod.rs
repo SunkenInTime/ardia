@@ -1,3 +1,6 @@
+#[path = "../../updater_progress/desktop.rs"]
+pub(crate) mod progress;
+
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::path::PathBuf;
@@ -7,49 +10,35 @@ use std::time::Duration;
 use ardia_ui::host::UpdateChannel;
 use serde_json::Value;
 
-use super::{
-    SwitchEvent, current_channel, display_version, note_later, notify_updates, set_pending,
-    settle_now,
-};
-use crate::coordinator::{AppCoordinator, CoordinatorConfig};
-use crate::net::Transport;
-pub(crate) use crate::updater_progress::later_on;
-use crate::updater_progress::{
+pub(crate) use self::progress::later_on;
+use self::progress::{
     DesktopLabels, desktop_progress_reporter, note_desktop_failed, note_desktop_ready,
     note_desktop_up_to_date,
 };
-use crate::windows_updates::{Failure, Prefs};
+use crate::coordinator::AppCoordinator;
+use crate::net::Transport;
+use crate::updater::lifecycle::{Session, SessionBackend};
+use crate::updater::{
+    self, SwitchEvent, current_channel, display_version, note_later, notify_updates, set_pending,
+    settle_now,
+};
+use crate::windows_updates::Prefs;
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(windows)]
-mod windows;
-
-const AUTOMATIC_CHECKS_KEY: &str = "SUEnableAutomaticChecks";
-const AUTOMATIC_DOWNLOADS_KEY: &str = "SUAutomaticallyUpdate";
+pub(super) const AUTOMATIC_CHECKS_KEY: &str = "SUEnableAutomaticChecks";
+pub(super) const AUTOMATIC_DOWNLOADS_KEY: &str = "SUAutomaticallyUpdate";
 const LAST_CHECK_MS_KEY: &str = "ACUpdateLastCheckMs";
 const DOWNLOADS_FOLDER: &str = "Updates";
 const PREFS_FILE: &str = "update-settings.json";
 
-pub(crate) enum SessionOutcome<O, R> {
-    UpToDate { newer_than_latest: bool },
-    Found(O),
-    Ready(R),
-    Failed(Failure),
-}
+pub(crate) type OfferOf<D> = <<D as DesktopUpdateDriver>::Backend as SessionBackend>::Offer;
+pub(crate) type ReadyOf<D> = <<D as DesktopUpdateDriver>::Backend as SessionBackend>::Ready;
+pub(crate) type InstallOf<D> = <<D as DesktopUpdateDriver>::Backend as SessionBackend>::Install;
 
 pub(crate) trait DesktopUpdateDriver: 'static {
-    type Backend: Clone + Send + 'static;
-    type Install: Clone + Send + 'static;
-    type Offer: Clone + Send + 'static;
-    type Ready: Clone + Send + 'static;
+    type Backend: SessionBackend;
 
     const AUTOMATIC_DOWNLOADS_PREF: &'static str;
     const LABELS: DesktopLabels;
-
-    fn names_data_dir(config: &CoordinatorConfig) -> bool {
-        config.scratch || config.data_dir_from_env
-    }
 
     fn available() -> bool;
 
@@ -69,19 +58,13 @@ pub(crate) trait DesktopUpdateDriver: 'static {
 
     fn has_offer_on_other_channel(current: UpdateChannel) -> bool;
 
-    fn record_offer(channel: UpdateChannel, install: Self::Install, offer: &Self::Offer);
-
-    fn offer_version(offer: &Self::Offer) -> &str;
-
-    fn ready_offer(ready: &Self::Ready) -> &Self::Offer;
-
-    fn ready_matches_offer(ready: &Self::Ready, offer: &Self::Offer) -> bool;
+    fn record_offer(channel: UpdateChannel, install: InstallOf<Self>, offer: &OfferOf<Self>);
 
     fn should_count_download(_version: &str) -> bool {
         true
     }
 
-    fn on_found_install_after(_install: &Self::Install, _offer: &Self::Offer) {}
+    fn on_found_install_after(_install: &InstallOf<Self>, _offer: &OfferOf<Self>) {}
 
     fn installed_awaiting_relaunch() -> bool {
         false
@@ -95,30 +78,10 @@ pub(crate) trait DesktopUpdateDriver: 'static {
         false
     }
 
-    fn busy(backend: &Self::Backend) -> bool;
-
-    fn active_session(backend: &Self::Backend) -> Option<u64>;
-
-    fn current_session(backend: &Self::Backend) -> u64;
-
-    fn ready(backend: &Self::Backend, channel: UpdateChannel) -> Option<Self::Ready>;
-
-    fn feed_url(backend: &Self::Backend, channel: UpdateChannel) -> String;
-
-    fn begin_with_progress(
-        backend: &Self::Backend,
-        channel: UpdateChannel,
-        fetch_package: bool,
-        progress: impl FnMut(&str, u64, u64) + Send + 'static,
-        finish: impl FnOnce(u64, Self::Install, SessionOutcome<Self::Offer, Self::Ready>)
-        + Send
-        + 'static,
-    ) -> Option<u64>;
-
     fn install_ready(
         coordinator: Weak<AppCoordinator>,
         backend: &Self::Backend,
-        ready: Self::Ready,
+        ready: ReadyOf<Self>,
         channel: UpdateChannel,
     );
 
@@ -131,6 +94,7 @@ pub(crate) trait DesktopUpdateDriver: 'static {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Attached {
     pub(crate) coordinator: Weak<AppCoordinator>,
     pub(crate) data_dir: Option<PathBuf>,
@@ -140,14 +104,16 @@ pub(crate) struct Attached {
     pub(crate) named_data_dir: bool,
     #[allow(dead_code)]
     pub(crate) background: bool,
+    #[allow(dead_code)]
+    pub(crate) relaunch_flags: crate::platform::UpdateFlags,
 }
 
 thread_local! {
-    static ATTACHED: RefCell<Option<Attached>> = const { RefCell::new(None) };
-    static PREFS: RefCell<Option<Prefs>> = const { RefCell::new(None) };
+    pub(super) static ATTACHED: RefCell<Option<Attached>> = const { RefCell::new(None) };
+    pub(super) static PREFS: RefCell<Option<Prefs>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn attach_with<D: DesktopUpdateDriver>(coordinator: &Arc<AppCoordinator>) {
+pub(super) fn attach_desktop(coordinator: &Arc<AppCoordinator>) {
     let config = coordinator.config();
     let data_dir = config.data_dir.clone();
     PREFS.with(|prefs| {
@@ -160,8 +126,9 @@ pub(crate) fn attach_with<D: DesktopUpdateDriver>(coordinator: &Arc<AppCoordinat
             coordinator: coordinator.weak(),
             data_dir,
             scratch: config.scratch,
-            named_data_dir: D::names_data_dir(config),
+            named_data_dir: crate::relaunch::names_data_dir(config),
             background: config.background,
+            relaunch_flags: crate::platform::update_flags(config),
         })
     });
 }
@@ -175,11 +142,8 @@ pub(super) fn set_attached_for_test(data_dir: Option<PathBuf>) {
     });
     ATTACHED.with(|attached| {
         *attached.borrow_mut() = data_dir.map(|data_dir| Attached {
-            coordinator: Weak::new(),
             data_dir: Some(data_dir),
-            scratch: false,
-            named_data_dir: false,
-            background: false,
+            ..Default::default()
         })
     });
 }
@@ -192,11 +156,11 @@ pub(crate) fn attached_coordinator() -> Weak<AppCoordinator> {
     with_attached(|attached| attached.coordinator.clone()).unwrap_or_default()
 }
 
-fn data_dir() -> Option<PathBuf> {
+pub(super) fn data_dir() -> Option<PathBuf> {
     with_attached(|attached| attached.data_dir.clone()).flatten()
 }
 
-fn with_prefs<T>(run: impl FnOnce(&mut Prefs) -> T) -> Option<T> {
+pub(super) fn with_prefs<T>(run: impl FnOnce(&mut Prefs) -> T) -> Option<T> {
     PREFS.with(|prefs| prefs.borrow_mut().as_mut().map(run))
 }
 
@@ -229,9 +193,9 @@ pub fn flush_settings(wait_at_most: Duration) {
 }
 
 pub(crate) fn channel_switched_with<D: DesktopUpdateDriver>(channel: UpdateChannel) {
-    super::set_install_when_ready(false);
+    updater::set_install_when_ready(false);
     drop_offer_from_another_channel::<D>(channel);
-    if super::pending_update().is_some_and(|pending| pending.in_progress()) {
+    if updater::pending_update().is_some_and(|pending| pending.in_progress()) {
         set_pending(None);
     }
     D::on_channel_switched(channel);
@@ -242,7 +206,7 @@ pub fn short_version() -> Option<String> {
 }
 
 pub fn build_channel() -> UpdateChannel {
-    super::channel_of_version(&crate::cli::current_app_version())
+    updater::channel_of_version(&crate::cli::current_app_version())
 }
 
 pub(crate) fn info_string_with<D: DesktopUpdateDriver>(key: &str, peek: bool) -> Option<String> {
@@ -272,7 +236,7 @@ pub fn set_default_integer(key: &str, value: i64) {
 pub fn show_not_set_up() {}
 
 pub fn retry_after(after: Duration) {
-    later(after, super::retry_switch);
+    later(after, updater::retry_switch);
 }
 
 pub fn later(after: Duration, job: impl FnOnce() + Send + 'static) {
@@ -280,17 +244,17 @@ pub fn later(after: Duration, job: impl FnOnce() + Send + 'static) {
 }
 
 pub fn now_secs() -> i64 {
-    crate::updater_progress::now_secs()
+    self::progress::now_secs()
 }
 
 pub fn read_feed(b: String, c: UpdateChannel, g: u64, _f: String, _a: Vec<String>) {
-    super::staged_checked(b, c, g, Ok(None))
+    updater::staged_checked(b, c, g, Ok(None))
 }
 
-fn drop_offer<D: DesktopUpdateDriver>() {
+pub(super) fn drop_offer<D: DesktopUpdateDriver>() {
     D::clear_offer();
     set_pending(None);
-    crate::updater_progress::retire_desktop_ready();
+    self::progress::retire_desktop_ready();
 }
 
 fn drop_offer_from_another_channel<D: DesktopUpdateDriver>(current: UpdateChannel) {
@@ -299,15 +263,15 @@ fn drop_offer_from_another_channel<D: DesktopUpdateDriver>(current: UpdateChanne
     }
 }
 
-fn remember_offer<D: DesktopUpdateDriver>(
+pub(super) fn remember_offer<D: DesktopUpdateDriver>(
     channel: UpdateChannel,
-    install: D::Install,
-    offer: &D::Offer,
+    install: InstallOf<D>,
+    offer: &OfferOf<D>,
     downloaded: bool,
 ) {
-    let shown = display_version(D::offer_version(offer));
+    let shown = display_version(D::Backend::offer_version(offer));
     D::record_offer(channel, install, offer);
-    set_pending(Some(crate::updater_progress::pending_offer(
+    set_pending(Some(self::progress::pending_offer(
         shown.clone(),
         downloaded,
     )));
@@ -321,11 +285,11 @@ pub(crate) fn deliver_outcome<D: DesktopUpdateDriver>(
     backend: &D::Backend,
     channel: UpdateChannel,
     session_id: u64,
-    install: D::Install,
-    session: SessionOutcome<D::Offer, D::Ready>,
+    install: InstallOf<D>,
+    session: Session<OfferOf<D>, ReadyOf<D>>,
     install_after: bool,
 ) {
-    if session_id != D::current_session(backend) {
+    if session_id != backend.current_session() {
         return;
     }
     let current = current_channel();
@@ -333,41 +297,42 @@ pub(crate) fn deliver_outcome<D: DesktopUpdateDriver>(
     if channel != current {
         log::info!(
             "[updater] dropped a {} check's result after the switch to {}",
-            super::channel_name(channel),
-            super::channel_name(current)
+            updater::channel_name(channel),
+            updater::channel_name(current)
         );
         note_later(SwitchEvent::finished(false, Some(session_id)));
         return settle_now();
     }
     let mut ready_to_install = None;
     match session {
-        SessionOutcome::UpToDate { newer_than_latest } => {
-            super::clear_install_when_ready_for(Some(session_id));
+        Session::UpToDate { newer_than_latest } => {
+            updater::clear_install_when_ready_for(Some(session_id));
             drop_offer::<D>();
             note_desktop_up_to_date(newer_than_latest, session_id);
         }
-        SessionOutcome::Found(offer) => {
-            let downloaded = D::ready(backend, channel)
-                .is_some_and(|ready| D::ready_matches_offer(&ready, &offer));
+        Session::Found(offer) => {
+            let downloaded = backend.ready(channel).is_some_and(|ready| {
+                D::Backend::same_release(D::Backend::ready_offer(&ready), &offer)
+            });
             remember_offer::<D>(channel, install.clone(), &offer, downloaded);
             note_later(SwitchEvent::finished(false, Some(session_id)));
             if install_after {
                 D::on_found_install_after(&install, &offer);
             }
         }
-        SessionOutcome::Ready(ready) => {
-            let version = D::offer_version(D::ready_offer(&ready)).to_owned();
+        Session::Ready(ready) => {
+            let version = D::Backend::offer_version(D::Backend::ready_offer(&ready)).to_owned();
             if D::should_count_download(&version) {
                 ardia_telemetry::counts::count(D::LABELS.downloads);
             }
-            remember_offer::<D>(channel, install, D::ready_offer(&ready), true);
+            remember_offer::<D>(channel, install, D::Backend::ready_offer(&ready), true);
             note_desktop_ready(channel, &version, session_id);
-            if super::take_install_when_ready_for(Some(session_id)) || install_after {
+            if updater::take_install_when_ready_for(Some(session_id)) || install_after {
                 ready_to_install = Some(ready);
             }
         }
-        SessionOutcome::Failed(failure) => {
-            super::clear_install_when_ready_for(Some(session_id));
+        Session::Failed(failure) => {
+            updater::clear_install_when_ready_for(Some(session_id));
             note_desktop_failed(
                 D::LABELS,
                 failure.downloading(),
@@ -432,15 +397,15 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
     }
 
     pub fn can_check(&self) -> bool {
-        !D::busy(&self.backend)
+        !self.backend.busy()
     }
 
     pub fn session_in_progress(&self) -> bool {
-        D::busy(&self.backend)
+        self.backend.busy()
     }
 
     pub fn current_session(&self) -> Option<u64> {
-        Some(D::current_session(&self.backend))
+        Some(self.backend.current_session())
     }
 
     pub fn last_check_ms(&self) -> Option<f64> {
@@ -458,7 +423,7 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
     }
 
     pub fn feed_url(&self) -> Option<String> {
-        Some(D::feed_url(&self.backend, current_channel()))
+        Some(self.backend.feed_url(current_channel()))
     }
 
     pub fn has_ready_reply(&self) -> bool {
@@ -475,14 +440,14 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
         if D::handle_installed_relaunch() {
             return true;
         }
-        if let Some(session) = D::active_session(&self.backend) {
-            super::set_install_when_ready_for(Some(session));
+        if let Some(session) = self.backend.active_session() {
+            updater::set_install_when_ready_for(Some(session));
             return true;
         }
-        super::clear_install_when_ready();
+        updater::clear_install_when_ready();
         let channel = current_channel();
         drop_offer_from_another_channel::<D>(channel);
-        if let Some(ready) = D::ready(&self.backend, channel) {
+        if let Some(ready) = self.backend.ready(channel) {
             D::install_ready(attached_coordinator(), &self.backend, ready, channel);
             return true;
         }
@@ -490,7 +455,7 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
             return true;
         }
         if let Some(session) = self.begin(true, true) {
-            super::set_install_when_ready_for(Some(session));
+            updater::set_install_when_ready_for(Some(session));
         }
         true
     }
@@ -501,19 +466,17 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
             note_later(SwitchEvent::finished(false, None));
             return None;
         }
-        let previous = D::current_session(&self.backend);
-        let fetch_package = fetch_package || super::install_when_ready_for(Some(previous));
+        let previous = self.backend.current_session();
+        let fetch_package = fetch_package || updater::install_when_ready_for(Some(previous));
         let (backend, probe) = (self.backend.clone(), self.backend.clone());
         let coordinator = attached_coordinator();
         let channel = current_channel();
-        let mut report = desktop_progress_reporter(coordinator.clone(), channel, move || {
-            D::active_session(&probe)
-        });
-        let started = D::begin_with_progress(
-            &self.backend,
+        let mut report =
+            desktop_progress_reporter(coordinator.clone(), channel, move || probe.active_session());
+        let started = self.backend.begin_with_progress(
             channel,
             fetch_package,
-            move |version, got, total| report(version, got, total),
+            move |offer, got, total| report(D::Backend::offer_version(offer), got, total),
             move |id, install, session| {
                 finish_check::<D>(&coordinator, backend, move |b| {
                     deliver_outcome::<D>(b, channel, id, install, session, install_after)
@@ -521,9 +484,9 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
             },
         );
         if let Some(session) = started {
-            super::transfer_install_when_ready(Some(previous), Some(session));
+            updater::transfer_install_when_ready(Some(previous), Some(session));
             ardia_telemetry::counts::count(D::LABELS.checks);
-        } else if D::busy(&self.backend) {
+        } else if self.backend.busy() {
             log::info!(
                 "[updater] a {} update check is already running",
                 D::LABELS.platform
@@ -535,62 +498,6 @@ impl<D: DesktopUpdateDriver> DesktopSparkle<D> {
     }
 }
 
-#[cfg(any(target_os = "linux", windows))]
-mod active {
-    use std::sync::Arc;
-
-    use ardia_ui::host::UpdateChannel;
-
-    #[cfg(target_os = "linux")]
-    use super::linux::LinuxDriver as ActiveDriver;
-    #[cfg(windows)]
-    use super::windows::WindowsDriver as ActiveDriver;
-
-    use crate::coordinator::AppCoordinator;
-
-    pub(crate) type Sparkle = super::DesktopSparkle<ActiveDriver>;
-
-    pub fn reject_prewarm() {}
-    pub fn stop_prewarm() {}
-    pub fn can_offer_restart(_backend: Option<&Sparkle>) -> bool {
-        crate::updater::pending_update().is_some_and(|pending| pending.downloaded)
-    }
-
-    pub fn attach(coordinator: &Arc<AppCoordinator>) {
-        super::attach_with::<ActiveDriver>(coordinator);
-    }
-
-    pub fn held_update_dropped() {
-        super::held_update_dropped_with::<ActiveDriver>();
-    }
-
-    pub fn remember_install_failure(build: u64) {
-        super::remember_install_failure_with::<ActiveDriver>(build);
-    }
-
-    pub fn after_launch(coordinator: &AppCoordinator) {
-        super::after_launch_with::<ActiveDriver>(coordinator);
-    }
-
-    pub fn channel_switched(channel: UpdateChannel) {
-        super::channel_switched_with::<ActiveDriver>(channel);
-    }
-
-    pub fn info_string(key: &str) -> Option<String> {
-        super::info_string_with::<ActiveDriver>(key, false)
-    }
-
-    pub fn info_string_peek(key: &str) -> Option<String> {
-        super::info_string_with::<ActiveDriver>(key, true)
-    }
-}
-
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) use active::*;
-
-#[cfg(all(test, windows))]
-pub(crate) use windows::{INSTALL_FAILED_KEY, attach_for_test, deliver, held_for_quit};
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -598,9 +505,11 @@ mod tests {
     use ardia_ui::host::{PendingUpdate, SwitchPhase};
     use parking_lot::Mutex;
 
-    use super::super as updater;
     use super::*;
+    use crate::coordinator::CoordinatorConfig;
+    use crate::updater;
     use crate::updater::SwitchCheck;
+    use crate::windows_updates::Failure;
 
     const FAKE_INSTALL_FAILED_KEY: &str = "ACUpdateInstallFailedBuild";
 
@@ -632,8 +541,7 @@ mod tests {
         offer: FakeOffer,
     }
 
-    type FinishCallback =
-        Box<dyn FnOnce(u64, (), SessionOutcome<FakeOffer, FakeReady>) + Send + 'static>;
+    type FinishCallback = Box<dyn FnOnce(u64, (), Session<FakeOffer, FakeReady>) + Send + 'static>;
 
     struct PendingBegin {
         session: u64,
@@ -652,6 +560,7 @@ mod tests {
         pending_begins: VecDeque<PendingBegin>,
         install_calls: Vec<(UpdateChannel, FakeReady)>,
         feed_base: String,
+        channel_feeds: bool,
     }
 
     #[derive(Clone, Default)]
@@ -663,6 +572,12 @@ mod tests {
                 feed_base: feed_base.to_owned(),
                 ..FakeBackendInner::default()
             })))
+        }
+
+        fn windows(feed_base: &str) -> Self {
+            let backend = Self::new(feed_base);
+            backend.0.lock().channel_feeds = true;
+            backend
         }
 
         fn set_ready(&self, channel: UpdateChannel, ready: FakeReady) {
@@ -680,7 +595,7 @@ mod tests {
             }
         }
 
-        fn complete_next(&self, outcome: SessionOutcome<FakeOffer, FakeReady>) -> u64 {
+        fn complete_next(&self, outcome: Session<FakeOffer, FakeReady>) -> u64 {
             let pending = self
                 .0
                 .lock()
@@ -691,24 +606,85 @@ mod tests {
                 let mut inner = self.0.lock();
                 inner.busy = false;
                 inner.active_session = None;
-                match &outcome {
-                    SessionOutcome::Ready(ready) => {
-                        inner.ready = Some((pending.channel, ready.clone()));
-                    }
-                    SessionOutcome::UpToDate { .. } => inner.ready = None,
-                    SessionOutcome::Found(offer) => {
-                        if inner.ready.as_ref().is_some_and(|(from, ready)| {
-                            *from != pending.channel || ready.offer.version != offer.version
-                        }) {
-                            inner.ready = None;
-                        }
-                    }
-                    SessionOutcome::Failed(_) => {}
-                }
+                crate::updater::lifecycle::settle_staged(
+                    &mut inner.ready,
+                    pending.channel,
+                    &outcome,
+                    |ready, offer| FakeBackend::same_release(&ready.offer, offer),
+                );
             }
             let session = pending.session;
             (pending.finish)(session, (), outcome);
             session
+        }
+    }
+
+    impl SessionBackend for FakeBackend {
+        type Install = ();
+        type Offer = FakeOffer;
+        type Ready = FakeReady;
+
+        fn busy(&self) -> bool {
+            self.0.lock().busy
+        }
+
+        fn active_session(&self) -> Option<u64> {
+            self.0.lock().active_session
+        }
+
+        fn current_session(&self) -> u64 {
+            self.0.lock().current_session
+        }
+
+        fn ready(&self, channel: UpdateChannel) -> Option<FakeReady> {
+            crate::updater::lifecycle::staged_for(&self.0.lock().ready, channel)
+        }
+
+        fn feed_url(&self, channel: UpdateChannel) -> String {
+            let inner = self.0.lock();
+            let name = match (inner.channel_feeds, channel) {
+                (false, _) => "appcast.xml",
+                (true, UpdateChannel::Stable) => "stable.feed",
+                (true, UpdateChannel::Nightly) => "nightly.feed",
+            };
+            format!("{}{name}", inner.feed_base)
+        }
+
+        fn offer_version(offer: &FakeOffer) -> &str {
+            &offer.version
+        }
+
+        fn ready_offer(ready: &FakeReady) -> &FakeOffer {
+            &ready.offer
+        }
+
+        fn same_release(staged: &FakeOffer, offered: &FakeOffer) -> bool {
+            staged.version == offered.version && staged.build == offered.build
+        }
+
+        fn begin_with_progress(
+            &self,
+            channel: UpdateChannel,
+            fetch_package: bool,
+            _progress: impl FnMut(&FakeOffer, u64, u64) + Send + 'static,
+            finish: impl FnOnce(u64, (), Session<FakeOffer, FakeReady>) + Send + 'static,
+        ) -> Option<u64> {
+            let mut inner = self.0.lock();
+            if inner.busy || inner.fail_next_begin {
+                inner.fail_next_begin = false;
+                return None;
+            }
+            inner.busy = true;
+            inner.current_session += 1;
+            let session = inner.current_session;
+            inner.active_session = Some(session);
+            inner.started_fetches.push((channel, fetch_package));
+            inner.pending_begins.push_back(PendingBegin {
+                session,
+                channel,
+                finish: Box::new(finish),
+            });
+            Some(session)
         }
     }
 
@@ -773,9 +749,6 @@ mod tests {
 
     impl DesktopUpdateDriver for FakeLinuxDriver {
         type Backend = FakeBackend;
-        type Install = ();
-        type Offer = FakeOffer;
-        type Ready = FakeReady;
 
         const AUTOMATIC_DOWNLOADS_PREF: &'static str = AUTOMATIC_DOWNLOADS_KEY;
         const LABELS: DesktopLabels = FAKE_LINUX_LABELS;
@@ -815,20 +788,8 @@ mod tests {
             })
         }
 
-        fn record_offer(channel: UpdateChannel, _install: Self::Install, offer: &Self::Offer) {
+        fn record_offer(channel: UpdateChannel, _install: (), offer: &FakeOffer) {
             FAKE_LINUX.with(|state| state.borrow_mut().offered = Some((channel, offer.clone())));
-        }
-
-        fn offer_version(offer: &Self::Offer) -> &str {
-            &offer.version
-        }
-
-        fn ready_offer(ready: &Self::Ready) -> &Self::Offer {
-            &ready.offer
-        }
-
-        fn ready_matches_offer(ready: &Self::Ready, offer: &Self::Offer) -> bool {
-            ready.offer.version == offer.version
         }
 
         fn should_count_download(version: &str) -> bool {
@@ -837,7 +798,7 @@ mod tests {
             })
         }
 
-        fn on_found_install_after(_install: &Self::Install, offer: &Self::Offer) {
+        fn on_found_install_after(_install: &(), offer: &FakeOffer) {
             FAKE_LINUX.with(|state| {
                 state
                     .borrow_mut()
@@ -879,63 +840,10 @@ mod tests {
             })
         }
 
-        fn busy(backend: &Self::Backend) -> bool {
-            backend.0.lock().busy
-        }
-
-        fn active_session(backend: &Self::Backend) -> Option<u64> {
-            backend.0.lock().active_session
-        }
-
-        fn current_session(backend: &Self::Backend) -> u64 {
-            backend.0.lock().current_session
-        }
-
-        fn ready(backend: &Self::Backend, channel: UpdateChannel) -> Option<Self::Ready> {
-            backend
-                .0
-                .lock()
-                .ready
-                .as_ref()
-                .filter(|(from, _)| *from == channel)
-                .map(|(_, ready)| ready.clone())
-        }
-
-        fn feed_url(backend: &Self::Backend, _channel: UpdateChannel) -> String {
-            format!("{}appcast.xml", backend.0.lock().feed_base)
-        }
-
-        fn begin_with_progress(
-            backend: &Self::Backend,
-            channel: UpdateChannel,
-            fetch_package: bool,
-            _progress: impl FnMut(&str, u64, u64) + Send + 'static,
-            finish: impl FnOnce(u64, Self::Install, SessionOutcome<Self::Offer, Self::Ready>)
-            + Send
-            + 'static,
-        ) -> Option<u64> {
-            let mut inner = backend.0.lock();
-            if inner.busy || inner.fail_next_begin {
-                inner.fail_next_begin = false;
-                return None;
-            }
-            inner.busy = true;
-            inner.current_session += 1;
-            let session = inner.current_session;
-            inner.active_session = Some(session);
-            inner.started_fetches.push((channel, fetch_package));
-            inner.pending_begins.push_back(PendingBegin {
-                session,
-                channel,
-                finish: Box::new(finish),
-            });
-            Some(session)
-        }
-
         fn install_ready(
             _coordinator: Weak<AppCoordinator>,
             backend: &Self::Backend,
-            ready: Self::Ready,
+            ready: FakeReady,
             channel: UpdateChannel,
         ) {
             backend.0.lock().install_calls.push((channel, ready));
@@ -990,9 +898,6 @@ mod tests {
 
     impl DesktopUpdateDriver for FakeWindowsDriver {
         type Backend = FakeBackend;
-        type Install = ();
-        type Offer = FakeOffer;
-        type Ready = FakeReady;
 
         const AUTOMATIC_DOWNLOADS_PREF: &'static str = AUTOMATIC_CHECKS_KEY;
         const LABELS: DesktopLabels = FAKE_WINDOWS_LABELS;
@@ -1077,68 +982,14 @@ mod tests {
             })
         }
 
-        fn record_offer(channel: UpdateChannel, _install: Self::Install, offer: &Self::Offer) {
+        fn record_offer(channel: UpdateChannel, _install: (), offer: &FakeOffer) {
             FAKE_WINDOWS.with(|state| state.borrow_mut().offered = Some((channel, offer.clone())));
-        }
-
-        fn offer_version(offer: &Self::Offer) -> &str {
-            &offer.version
-        }
-
-        fn ready_offer(ready: &Self::Ready) -> &Self::Offer {
-            &ready.offer
-        }
-
-        fn ready_matches_offer(ready: &Self::Ready, offer: &Self::Offer) -> bool {
-            ready.offer.build == offer.build
-        }
-
-        fn busy(backend: &Self::Backend) -> bool {
-            backend.0.lock().busy
-        }
-
-        fn active_session(backend: &Self::Backend) -> Option<u64> {
-            backend.0.lock().active_session
-        }
-
-        fn current_session(backend: &Self::Backend) -> u64 {
-            backend.0.lock().current_session
-        }
-
-        fn ready(backend: &Self::Backend, channel: UpdateChannel) -> Option<Self::Ready> {
-            backend
-                .0
-                .lock()
-                .ready
-                .as_ref()
-                .filter(|(from, _)| *from == channel)
-                .map(|(_, ready)| ready.clone())
-        }
-
-        fn feed_url(backend: &Self::Backend, channel: UpdateChannel) -> String {
-            let suffix = match channel {
-                UpdateChannel::Stable => "stable.feed",
-                UpdateChannel::Nightly => "nightly.feed",
-            };
-            format!("{}{suffix}", backend.0.lock().feed_base)
-        }
-
-        fn begin_with_progress(
-            backend: &Self::Backend,
-            channel: UpdateChannel,
-            fetch_package: bool,
-            progress: impl FnMut(&str, u64, u64) + Send + 'static,
-            finish: impl FnOnce(u64, Self::Install, SessionOutcome<Self::Offer, Self::Ready>)
-            + Send
-            + 'static,
-        ) -> Option<u64> {
-            FakeLinuxDriver::begin_with_progress(backend, channel, fetch_package, progress, finish)
         }
 
         fn install_ready(
             _coordinator: Weak<AppCoordinator>,
             backend: &Self::Backend,
-            ready: Self::Ready,
+            ready: FakeReady,
             channel: UpdateChannel,
         ) {
             let already = FAKE_WINDOWS.with(|state| {
@@ -1196,7 +1047,7 @@ mod tests {
         );
 
         let coordinator = test_coordinator(data.path().to_path_buf());
-        attach_with::<FakeLinuxDriver>(&coordinator);
+        attach_desktop(&coordinator);
         assert!(with_attached(|a| a.scratch && a.named_data_dir && a.background).unwrap());
         assert!(DesktopSparkle::<FakeLinuxDriver>::available());
         assert_eq!(
@@ -1225,7 +1076,7 @@ mod tests {
         sparkle.check();
         assert!(sparkle.session_in_progress());
         assert!(!sparkle.can_check());
-        let session1 = backend.complete_next(SessionOutcome::Found(managed_offer.clone()));
+        let session1 = backend.complete_next(Session::Found(managed_offer.clone()));
         assert_eq!(sparkle.current_session(), Some(session1));
         drain_deferred();
         assert!(sparkle.last_check_ms().is_some());
@@ -1249,7 +1100,7 @@ mod tests {
             UpdateChannel::Stable,
             session1,
             (),
-            SessionOutcome::Found(managed_offer),
+            Session::Found(managed_offer),
             true,
         );
         assert_eq!(
@@ -1270,7 +1121,7 @@ mod tests {
             UpdateChannel::Stable,
             session1,
             (),
-            SessionOutcome::Ready(ready.clone()),
+            Session::Ready(ready.clone()),
             false,
         );
         deliver_outcome::<FakeLinuxDriver>(
@@ -1278,7 +1129,7 @@ mod tests {
             UpdateChannel::Stable,
             session1,
             (),
-            SessionOutcome::Ready(ready.clone()),
+            Session::Ready(ready.clone()),
             false,
         );
         let counts = ardia_telemetry::counts::take(consent.as_ref());
@@ -1317,7 +1168,7 @@ mod tests {
             UpdateChannel::Stable,
             session1,
             (),
-            SessionOutcome::UpToDate {
+            Session::UpToDate {
                 newer_than_latest: true,
             },
             false,
@@ -1340,7 +1191,7 @@ mod tests {
         reset_fake_env();
         let _guard = ResetGuard;
         let data = tempfile::tempdir().unwrap();
-        let backend = FakeBackend::new("https://example.invalid/");
+        let backend = FakeBackend::windows("https://example.invalid/");
         FAKE_WINDOWS.with(|state| {
             let mut state = state.borrow_mut();
             state.backend_to_start = Some(backend.clone());
@@ -1392,7 +1243,7 @@ mod tests {
             UpdateChannel::Nightly,
             0,
             (),
-            SessionOutcome::Ready(ready_7400.clone()),
+            Session::Ready(ready_7400.clone()),
             false,
         );
         assert_eq!(
@@ -1439,7 +1290,7 @@ mod tests {
             UpdateChannel::Nightly,
             0,
             (),
-            SessionOutcome::Ready(ready_7400),
+            Session::Ready(ready_7400),
             false,
         );
         assert!(sparkle.install());
@@ -1478,7 +1329,7 @@ mod tests {
     fn channel_switch_drops_off_channel_offer_clears_in_progress_and_notifies_driver() {
         reset_fake_env();
         let _guard = ResetGuard;
-        let backend = FakeBackend::new("https://example.invalid/");
+        let backend = FakeBackend::windows("https://example.invalid/");
         let nightly_ready = FakeReady {
             offer: FakeOffer {
                 version: "0.2.99-nightly.1".to_owned(),
@@ -1492,7 +1343,7 @@ mod tests {
             UpdateChannel::Nightly,
             0,
             (),
-            SessionOutcome::Ready(nightly_ready.clone()),
+            Session::Ready(nightly_ready.clone()),
             false,
         );
         FakeWindowsDriver::held_for_quit(&backend, UpdateChannel::Nightly, 9901, Ok(9901));
@@ -1529,7 +1380,7 @@ mod tests {
             UpdateChannel::Nightly,
             0,
             (),
-            SessionOutcome::Ready(nightly_ready),
+            Session::Ready(nightly_ready),
             false,
         );
         assert_eq!(updater::pending_update(), None);
@@ -1566,7 +1417,7 @@ mod tests {
         flush_settings(Duration::from_secs(1));
 
         sparkle.check();
-        let session_a = backend.complete_next(SessionOutcome::UpToDate {
+        let session_a = backend.complete_next(Session::UpToDate {
             newer_than_latest: false,
         });
         drain_deferred();
@@ -1589,7 +1440,7 @@ mod tests {
             UpdateChannel::Stable,
             session_a,
             (),
-            SessionOutcome::Failed(Failure::Status(503)),
+            Session::Failed(Failure::Status(503)),
             false,
         );
         assert_eq!(updater::pending_update(), Some(downloading));
@@ -1605,7 +1456,7 @@ mod tests {
                 managed: false,
             },
         };
-        backend.complete_next(SessionOutcome::Ready(ready));
+        backend.complete_next(Session::Ready(ready));
         drain_deferred();
         assert_eq!(
             backend.0.lock().install_calls.len(),
@@ -1618,9 +1469,7 @@ mod tests {
         set_pending(Some(PendingUpdate::downloading("0.2.101", 10, Some(100))));
         updater::set_install_when_ready_for(Some(session_c));
         let _ = take_noted();
-        backend.complete_next(SessionOutcome::Failed(Failure::Download(
-            "reset".to_owned(),
-        )));
+        backend.complete_next(Session::Failed(Failure::Download("reset".to_owned())));
         drain_deferred();
         assert_eq!(updater::pending_update(), None);
         assert!(!updater::install_when_ready());

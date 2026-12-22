@@ -185,6 +185,19 @@ fn shown(window: gpui::WindowId, tab: &TabId) -> Option<Bounds<Pixels>> {
     measure(window, tab).map(|measure| measure.shown)
 }
 
+pub(crate) fn shown_rect(
+    window: gpui::WindowId,
+    tab: &TabId,
+) -> Option<crate::window::layout::Rect> {
+    let bounds = shown(window, tab)?;
+    Some(crate::window::layout::Rect::new(
+        crate::scale::points(bounds.origin.x),
+        crate::scale::points(bounds.origin.y),
+        crate::scale::points(bounds.size.width),
+        crate::scale::points(bounds.size.height),
+    ))
+}
+
 fn record_bounds(
     window: gpui::WindowId,
     tab: &TabId,
@@ -400,6 +413,7 @@ impl TabViewport {
             } => {
                 if fresh {
                     window.request_animation_frame();
+                    crate::window::root_wake::wake_next_frame(window);
                 }
                 let shell = shell.when_some(background, |shell, fill| shell.bg(fill));
                 let docked = crate::window::viewport_devtools::docked_split(

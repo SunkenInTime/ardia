@@ -66,6 +66,16 @@ impl AppCoordinator {
         method: &str,
         params: &Value,
     ) -> Result<Value, ControlError> {
+        self.answer_control_with_activation(connection, method, params, Default::default())
+    }
+
+    pub(crate) fn answer_control_with_activation(
+        &self,
+        connection: u64,
+        method: &str,
+        params: &Value,
+        activation: ardia_engine::LinkActivation,
+    ) -> Result<Value, ControlError> {
         if !params.is_null() && !params.is_object() {
             return Err(ControlError::new(
                 "bad_request",
@@ -89,7 +99,41 @@ impl AppCoordinator {
                 Ok(crate::control_protocol::hello(&version))
             }
             "caller" => {
-                let known = self.with_program_control(|book| book.note_caller(connection));
+                if let Some(problem) =
+                    crate::control_methods::params_problem("caller", params, &["caller", "title"])
+                {
+                    return Err(problem);
+                }
+                let caller = match params.get("caller") {
+                    None | Some(Value::Null) => None,
+                    Some(raw @ Value::Object(_)) => {
+                        crate::program_control::parse_control_caller(raw)
+                    }
+                    Some(_) => {
+                        return Err(ControlError::new(
+                            "bad_request",
+                            "caller: caller must be an object.",
+                        ));
+                    }
+                };
+                let title = match params.get("title") {
+                    None => crate::program_control::TitleUpdate::Keep,
+                    Some(Value::Null) => crate::program_control::TitleUpdate::Clear,
+                    Some(Value::String(text)) => {
+                        match crate::program_control::clean_control_title(text) {
+                            Some(cleaned) => crate::program_control::TitleUpdate::Set(cleaned),
+                            None => crate::program_control::TitleUpdate::Clear,
+                        }
+                    }
+                    Some(_) => {
+                        return Err(ControlError::new(
+                            "bad_request",
+                            "caller: title must be a string or null.",
+                        ));
+                    }
+                };
+                let known =
+                    self.with_program_control(|book| book.update_caller(connection, caller, title));
                 Ok(json!({ "ok": known }))
             }
             "run" => {
@@ -117,7 +161,7 @@ impl AppCoordinator {
             }
             "closed.restore" => self.control_closed_restore(params),
             "methods" => Ok(crate::control_protocol::catalog()),
-            "profile" => Ok(ardia_profile::snapshot_json()),
+            "profile" => Ok(ardia_profile::trace::flight::profile()),
             "status" => Ok(self.control_status()),
             "input" => {
                 if !crate::synthetic_input::enabled() {
@@ -154,13 +198,15 @@ impl AppCoordinator {
                 }
                 let url = text(params, "url")
                     .ok_or_else(|| ControlError::new("bad_request", "open_url needs a url"))?;
-                if !crate::links::is_openable(url) || !self.open_url(url) {
+                if !crate::links::is_openable(url)
+                    || !self.open_url_activated(url, crate::links::Batch::SINGLE, activation)
+                {
                     return Err(ControlError::new("bad_request", "that url can't be opened"));
                 }
                 Ok(json!({ "opened": true }))
             }
             crate::control_protocol::OPEN_QUEUED => self.open_queued(params),
-            crate::control_protocol::OPEN_URLS => self.open_launch_urls(params),
+            crate::control_protocol::OPEN_URLS => self.open_launch_urls(params, activation),
             crate::control_protocol::OPEN_WINDOW => self.open_launch_window(params),
             "new_tab" => {
                 use crate::control_tabs::{Param, Ty, schema_problem};
@@ -354,13 +400,6 @@ impl AppCoordinator {
             ));
         }
         Ok(json!({ "opened": opened }))
-    }
-
-    pub(crate) fn control_wait(&self, wait: std::time::Duration) -> std::time::Duration {
-        self.bridge
-            .lock()
-            .control_wait_cap
-            .map_or(wait, |cap| wait.min(cap))
     }
 
     pub(crate) fn control_admits(&self, connection: u64, method: &str) -> Result<(), ControlError> {
@@ -607,6 +646,7 @@ mod profile_tests {
         assert_eq!(answer["id"], 7);
         let result = &answer["result"];
         assert_eq!(result["enabled"], ardia_profile::ENABLED);
+        assert!(result["flight"].is_array());
         for key in [
             "spans",
             "frames",

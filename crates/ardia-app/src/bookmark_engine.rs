@@ -1989,7 +1989,7 @@ async fn run_off_main<T: Send + 'static>(
     let slot = Arc::new(Mutex::new(Some(job)));
     let worker_slot = Arc::clone(&slot);
     let started =
-        crate::counted::thread_under("ardia-bookmarks", crate::counted::token(), move || {
+        crate::counted::utility_under("ardia-bookmarks", crate::counted::token(), move || {
             if let Some(work) = worker_slot.lock().take() {
                 let out = work();
                 let _ = tx.send(out);
@@ -2868,13 +2868,12 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn engine_bookmarks_changed(&self, event: &ardia_engine::ServiceEvent) {
+    pub(crate) fn refresh_engine_bookmarks(&self, event: Option<&ardia_engine::ServiceEvent>) {
         if self.is_shutting_down() {
             return;
         }
-        let canonical = crate::reconcile::chromium_profile_folder(
-            crate::history_sync::event_profile_folder(event),
-        );
+        let folder = crate::reconcile::chromium_profile_folder;
+        let canonical = event.map(|e| folder(crate::history_sync::event_profile_folder(e)));
         let engines: Vec<String> = {
             let mut bridge = self.bridge.lock();
             bridge
@@ -2883,7 +2882,7 @@ impl AppCoordinator {
                 .iter_mut()
                 .filter(|(key, entry)| {
                     (entry.shadow.is_some() || entry.started || entry.busy)
-                        && crate::reconcile::chromium_profile_folder(key) == canonical
+                        && canonical.as_ref().is_none_or(|name| folder(key) == *name)
                 })
                 .map(|(key, entry)| {
                     entry.clear_failures();
@@ -4238,12 +4237,12 @@ mod tests {
     }
 
     fn chrome_changed(app: &AppCoordinator) {
-        app.engine_bookmarks_changed(&ardia_engine::ServiceEvent {
+        app.refresh_engine_bookmarks(Some(&ardia_engine::ServiceEvent {
             topic: "bookmarks.changed".into(),
             profile: Some("/mock/Default".into()),
             off_the_record: false,
             payload: json!({ "profile": "/mock/Default" }),
-        });
+        }));
     }
 
     fn add_at(
@@ -4379,15 +4378,15 @@ mod tests {
         }
     }
 
-    fn cached(
-        bar: &[&str],
-        other: &[&str],
-        mut nodes: Vec<BookmarkNode>,
-        now: i64,
-    ) -> BookmarkTree {
+    fn cached(bar: &[&str], other: &[&str], nodes: Vec<BookmarkNode>, now: i64) -> BookmarkTree {
         let (bar_id, other_id) = roots_for("");
-        nodes.insert(0, folder_node(&other_id, None, "Other Bookmarks", other, 1));
-        nodes.insert(0, folder_node(&bar_id, None, "Bookmarks Bar", bar, 1));
+        let nodes = [
+            folder_node(&bar_id, None, "Bookmarks Bar", bar, 1),
+            folder_node(&other_id, None, "Other Bookmarks", other, 1),
+        ]
+        .into_iter()
+        .chain(nodes)
+        .collect();
         BookmarkTree::from_nodes("", nodes, now)
     }
 

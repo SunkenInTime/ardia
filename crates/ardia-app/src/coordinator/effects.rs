@@ -21,6 +21,10 @@ pub enum ShellEffect {
     FocusWindow {
         window: WindowId,
     },
+    FocusWindowWithToken {
+        window: WindowId,
+        token: String,
+    },
     DockReopened,
     ActivateNotification {
         window: WindowId,
@@ -28,22 +32,19 @@ pub enum ShellEffect {
     },
     OpenUtility(UtilityWindowKind),
     OpenOnboardingPicker,
+    IntroClosed {
+        was_active: bool,
+    },
     UtilityCommand {
         kind: UtilityWindowKind,
         command: String,
     },
-    OpenSettings(Option<ardia_ui::settings::SettingsDestination>),
-    #[cfg(not(target_os = "macos"))]
-    ChooseSyncFolder {
-        id: uuid::Uuid,
-        prompt: &'static str,
+    OpenSettings {
+        destination: Option<ardia_ui::settings::SettingsDestination>,
+        activate: bool,
     },
+    Platform(crate::shell::PlatformEffect),
     OpenPluginSettings(String),
-    #[cfg(target_os = "linux")]
-    UpdateNotice(
-        crate::linux_update_kind::UpdateNotice,
-        crate::counted::Carried,
-    ),
     ConfirmCloseWithDownloads {
         window: Option<WindowId>,
         request: u64,
@@ -60,6 +61,7 @@ pub enum ShellEffect {
     PluginPageMenu(TabId),
     InstallMenu,
     Copy(String),
+    CopyImage(Vec<u8>),
     Quit,
     WindowsRanOut,
     SyntheticInput {
@@ -95,8 +97,6 @@ pub enum ShellEffect {
     },
     DisplayOptions(ardia_ui::look::DisplayOptions),
     SystemReduceMotion(bool),
-    #[cfg(not(target_os = "macos"))]
-    ApplyAppIcon,
     ScreenLocked,
     ToggleKeepOnTop {
         window: WindowId,
@@ -104,8 +104,21 @@ pub enum ShellEffect {
     ShowAbout,
     MinimizeAll,
     ArrangeInFront,
-    ToggleLittleSearch,
+    ToggleLittleSearch {
+        activation: Option<String>,
+    },
     TrimMemory,
+}
+
+impl ShellEffect {
+    pub(crate) fn open_settings(
+        destination: Option<ardia_ui::settings::SettingsDestination>,
+    ) -> Self {
+        Self::OpenSettings {
+            destination,
+            activate: true,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

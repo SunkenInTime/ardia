@@ -247,6 +247,7 @@ pub enum Msg {
     },
     Recording(Option<SharedString>),
     PaneOverlay(crate::window::page_overlays::PaneOverlayMsg),
+    DropInBar(TabId, Vec<String>),
     People(crate::profiles::layer::PeopleMsg),
     Site(crate::site::SiteMsg),
     Live(ardia_state::live::LiveCommand),
@@ -383,7 +384,7 @@ impl Msg {
             }
             Msg::DropFiles(paths) => match window {
                 Some(window) => {
-                    for path in crate::host_data::crx_paths(&paths) {
+                    for path in crate::host_data::looks_like_crx_paths(&paths) {
                         host.extension_command(crate::host::ExtensionCommand::InstallCrx {
                             window: window.clone(),
                             path,
@@ -482,6 +483,12 @@ type Sink = Rc<dyn Fn(Msg, &mut Window, &mut App)>;
 
 #[derive(Clone)]
 pub struct Emit(Sink);
+
+impl PartialEq for Emit {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 impl Emit {
     pub fn new<V: 'static>(

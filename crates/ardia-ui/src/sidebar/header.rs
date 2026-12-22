@@ -39,7 +39,6 @@ pub const INDICATOR_HEIGHT: f32 = ardia_theme::tokens::icon_button::TOOLBAR.box_
 pub const INDICATOR_PAD: f32 = 9.0;
 pub const INDICATOR_ICON_WIDTH: f32 = 32.0;
 pub const INDICATOR_ICON_MIN_WIDTH: f32 = 26.0;
-pub const INDICATOR_RADIUS: f32 = ardia_theme::tokens::radius::TOOLBAR;
 pub fn indicator_font() -> f32 {
     crate::primitives::tokens::type_size::body()
 }
@@ -47,7 +46,6 @@ pub const HEADER_RIGHT: f32 = 8.0;
 pub const PROFILE_BUTTON_ANCHOR: &str = "profile-button";
 pub const DOWNLOADS_SIZE: f32 = ardia_theme::tokens::icon_button::TOOLBAR.box_size;
 pub const DOWNLOADS_GLYPH: f32 = ardia_theme::tokens::icon_button::TOOLBAR.glyph;
-pub const DOWNLOADS_RADIUS: f32 = ardia_theme::tokens::radius::TOOLBAR;
 pub const DOWNLOADS_GAP: f32 = ardia_theme::layout::toolbar::BUTTON_GAP;
 pub const FOOTER_BAND_BOTTOM: f32 = 3.0;
 pub const TOOLS_PITCH: f32 = ardia_theme::layout::toolbar::BUTTON_PITCH;
@@ -71,7 +69,6 @@ pub fn toggle_x(window_full_screen: bool) -> f32 {
         TOOLS_TOGGLE_X
     }
 }
-pub const TOOLS_RADIUS: f32 = ardia_theme::tokens::radius::TOOLBAR;
 
 pub fn footer_downloads_inset() -> f32 {
     FOOTER_BAND_BOTTOM + (sidebar::FOOTER_HEIGHT - FOOTER_BAND_BOTTOM - DOWNLOADS_SIZE) / 2.0
@@ -223,7 +220,7 @@ fn header_menu_button(c: &Chrome, center: [f32; 2]) -> Option<AnyElement> {
                 icon: Icon::LineThree,
                 size: TOOLS_PLATE,
                 height: TOOLS_PLATE,
-                radius: TOOLS_RADIUS,
+                radius: ardia_theme::tokens::radius::toolbar(),
                 glyph: TOOLS_GLYPH,
             },
             center,
@@ -243,6 +240,10 @@ fn lights_y(c: &Chrome) -> f32 {
 
 pub fn move_window_natively(window: &gpui::Window) {
     hand_window_drag_to_system(window, gpui::Window::start_window_move);
+}
+
+pub fn move_window_after_drag(window: &gpui::Window) {
+    hand_window_drag_to_system(window, gpui::Window::start_held_window_move);
 }
 
 pub fn hand_window_drag_to_system(window: &gpui::Window, start: impl FnOnce(&gpui::Window)) {
@@ -428,37 +429,44 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
     }
     let emit = c.emit.clone();
     let tip = "Switch between profiles";
-    IconButton::toolbar_surface(id, tip, INDICATOR_HEIGHT, INDICATOR_RADIUS, false, c.p)
-        .w(gpui::auto())
-        .child(drawn_anchor::probe(
-            &c.window.id,
-            PROFILE_BUTTON_ANCHOR,
-            false,
-        ))
-        .tooltip(tooltip(tip.into(), c.p))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, {
-            let emit = c.emit.clone();
-            let profile = c.window.profile_id.clone();
-            move |event, window, cx| {
-                cx.stop_propagation();
-                emit.send(
-                    Msg::Menu(Some((
-                        MenuTarget::ProfileItem(profile.clone()),
-                        event.position,
-                    ))),
-                    window,
-                    cx,
-                );
-            }
-        })
-        .on_click(move |event, window, cx| {
+    IconButton::toolbar_surface(
+        id,
+        tip,
+        INDICATOR_HEIGHT,
+        ardia_theme::tokens::radius::toolbar(),
+        false,
+        c.p,
+    )
+    .w(gpui::auto())
+    .child(drawn_anchor::probe(
+        &c.window.id,
+        PROFILE_BUTTON_ANCHOR,
+        false,
+    ))
+    .tooltip(tooltip(tip.into(), c.p))
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .on_mouse_down(MouseButton::Right, {
+        let emit = c.emit.clone();
+        let profile = c.window.profile_id.clone();
+        move |event, window, cx| {
+            cx.stop_propagation();
             emit.send(
-                Msg::Menu(Some((MenuTarget::Profile, event.position()))),
+                Msg::Menu(Some((
+                    MenuTarget::ProfileItem(profile.clone()),
+                    event.position,
+                ))),
                 window,
                 cx,
             );
-        })
+        }
+    })
+    .on_click(move |event, window, cx| {
+        emit.send(
+            Msg::Menu(Some((MenuTarget::Profile, event.position()))),
+            window,
+            cx,
+        );
+    })
 }
 
 pub fn indicator_wanted(c: &Chrome) -> bool {
@@ -710,7 +718,7 @@ fn header_tools(c: &Chrome, nav: ArcNav) -> Vec<AnyElement> {
         left: center - plate / 2.0,
         top: y - plate / 2.0,
         button: plate,
-        radius: TOOLS_RADIUS,
+        radius: ardia_theme::tokens::radius::toolbar(),
         glyph: TOOLS_GLYPH,
     };
     let menu_y = if menu_in_caption_row(c) {
@@ -813,6 +821,7 @@ pub fn header(c: &Chrome) -> AnyElement {
     let base = window_drag(div())
         .id("sidebar-header")
         .debug_selector(|| "sidebar-header".into())
+        .on_drag_move(crate::sidebar::drag::link_left_rows(c))
         .flex_none()
         .relative()
         .mx(px(-sidebar::INSET))

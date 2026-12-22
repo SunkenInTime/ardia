@@ -50,7 +50,6 @@ use crate::window::chrome::{Chrome, TabDrag};
 use motion::group_ui;
 
 pub const GROUP_HEADER: &str = "group-header";
-pub const GROUP_INNER_RADIUS: f32 = sidebar::GROUP_RADIUS - sidebar::GROUP_BORDER;
 pub const TITLE_GAP: f32 = sidebar::DIA_ROW_TITLE_GAP;
 pub const TITLE_TRAILING: f32 = ardia_theme::tokens::space::M;
 pub const TITLE_FADE_GAP: f32 = ardia_theme::tokens::space::XS;
@@ -67,7 +66,7 @@ pub(crate) fn group_frame(id: gpui::ElementId, padding: f32) -> gpui::Stateful<g
         .flex()
         .flex_col()
         .py(px(padding))
-        .rounded(px(sidebar::GROUP_RADIUS))
+        .rounded(px(sidebar::group_radius()))
 }
 
 pub(crate) fn member_column(sides: (f32, f32), top: f32, bottom: f32) -> gpui::Div {
@@ -85,7 +84,7 @@ pub(crate) fn group_box(fill: Hsla, stroke: Hsla, opacity: f32) -> gpui::Div {
     div()
         .absolute()
         .inset_0()
-        .rounded(px(sidebar::GROUP_RADIUS))
+        .rounded(px(sidebar::group_radius()))
         .bg(fill)
         .border(px(sidebar::GROUP_BORDER))
         .border_color(stroke)
@@ -304,11 +303,12 @@ fn hover_slot(c: &Chrome, group: &TabGroup, renaming: bool) -> AnyElement {
                     )),
                 ),
             };
-            crate::sidebar::row_look::close_button(
+            crate::sidebar::row_look::close_button_with_radius(
                 row_id("group-close", group.id.as_str()),
                 glyph,
                 tip,
                 c.p,
+                crate::sidebar::row_look::group_action_radius(),
             )
             .selector("group-close")
             .on_click({
@@ -354,6 +354,22 @@ thread_local! {
         std::cell::RefCell::new(Default::default());
 }
 
+fn wiggle_now(
+    started: &mut std::collections::HashMap<String, std::time::Instant>,
+    group: &str,
+) -> (f32, bool) {
+    let Some(at) = started.get(group).copied() else {
+        return (0.0, false);
+    };
+    let elapsed = crate::sidebar::motion_clock::since(at);
+    let value = wiggle_value(elapsed.as_secs_f32() * 1000.0);
+    let playing = elapsed < WIGGLE_STEP * WIGGLE.len() as u32;
+    if value.is_none() && !playing {
+        started.remove(group);
+    }
+    (value.unwrap_or(0.0), playing)
+}
+
 #[derive(IntoElement)]
 struct WiggleTitle {
     host: Arc<dyn crate::UiHost>,
@@ -368,7 +384,7 @@ impl RenderOnce for WiggleTitle {
             let end = meeting.end.filter(|_| meeting.ended_at.is_none())?;
             Some((end - motion_clock::now_ms()) as f64 / 60_000.0)
         });
-        let started = WIGGLES.with(|cell| {
+        let (value, playing) = WIGGLES.with(|cell| {
             let mut cell = cell.borrow_mut();
             let (marks, started) = &mut *cell;
             if let Some(left) = minutes_left
@@ -376,18 +392,9 @@ impl RenderOnce for WiggleTitle {
             {
                 started.insert(self.group.clone(), crate::sidebar::motion_clock::now());
             }
-            started.get(&self.group).copied()
+            wiggle_now(started, &self.group)
         });
-        let value = started
-            .and_then(|at| {
-                wiggle_value(crate::sidebar::motion_clock::since(at).as_secs_f32() * 1000.0)
-            })
-            .unwrap_or(0.0);
-        if value != 0.0
-            || started.is_some_and(|at| {
-                crate::sidebar::motion_clock::since(at) < WIGGLE_STEP * WIGGLE.len() as u32
-            })
-        {
+        if value != 0.0 || playing {
             window.request_animation_frame();
         }
         div()
@@ -395,7 +402,7 @@ impl RenderOnce for WiggleTitle {
             .min_w_0()
             .flex()
             .items_center()
-            .rotate(gpui::radians((value * WIGGLE_DEGREES).to_radians()))
+            .rotate(gpui::degrees(value * WIGGLE_DEGREES))
             .child(self.child)
     }
 }
@@ -450,9 +457,9 @@ impl RenderOnce for MeetingLabel {
 
 pub(crate) fn group_header(id: gpui::ElementId) -> gpui::Stateful<gpui::Div> {
     TabControl::content_inset(
-        TabControl::frame(id, sidebar::row_height(), GROUP_INNER_RADIUS),
+        TabControl::frame(id, sidebar::row_height(), sidebar::group_inner_radius()),
         sidebar::ROW_CONTENT_LEFT,
-        sidebar::ROW_TRAILING,
+        crate::sidebar::row_look::close_inset(),
     )
     .group(GROUP_HEADER)
     .relative()
@@ -654,6 +661,8 @@ fn header(c: &Chrome, group: &Arc<TabGroup>, state: HeaderState) -> AnyElement {
                 }
             }
         })
+        .on_drag_move(crate::sidebar::drag::link_left_rows(c))
+        .on_drop(crate::sidebar::drag::folder_link_drop(c, &group.id))
         .when(into_now, |this| this.bg(p.tab_pressed))
         .child(folder_or_icon_ajar(
             c,
@@ -1631,6 +1640,20 @@ impl RenderOnce for GroupBlock {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_finished_wiggle_forgets_its_start() {
+        use crate::sidebar::motion_clock;
+        motion_clock::step_by_hand();
+        let mut started = std::collections::HashMap::new();
+        started.insert("meeting".to_owned(), motion_clock::now());
+        motion_clock::advance(std::time::Duration::from_secs(60));
+        assert_eq!(super::wiggle_now(&mut started, "meeting"), (0.0, false));
+        assert!(started.is_empty());
+        started.insert("meeting".to_owned(), motion_clock::now());
+        assert!(super::wiggle_now(&mut started, "meeting").1);
+        assert_eq!(started.len(), 1, "a wiggle still playing keeps its start");
+    }
 
     #[gpui::test]
     fn a_colour_emoji_in_the_group_title_is_drawn_once(cx: &mut gpui::TestAppContext) {

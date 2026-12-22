@@ -16,16 +16,26 @@ rule:
     - pattern: $X.block_on($$$)
     - pattern: std::thread::sleep($$$)
     - pattern: thread::sleep($$$)
-    - pattern: get_generic_password($$$)
-    - pattern: set_generic_password($$$)
-    - pattern: delete_generic_password($$$)
-    - pattern: SecretStore::keychain()
+    - matches: os-secret-call
     - pattern: $S.read_to_string($$$)
     - pattern: std::process::Command::new($$$).output()
     - pattern: std::process::Command::new($$$).status()
     - pattern: Command::new($$$).output()
     - pattern: Command::new($$$).status()
+    - pattern: $F.sync_all()
+    - pattern: $F.sync_data()
+    - pattern: $P.try_exists()
+    - pattern: Path::new($$$).exists()
+    - pattern: std::path::Path::new($$$).exists()
+    - pattern: Path::new($$$).is_file()
+    - pattern: Path::new($$$).is_dir()
+    - pattern: std::path::Path::new($$$).is_file()
+    - pattern: std::path::Path::new($$$).is_dir()
     - kind: call_expression
+      regex: ^(std::fs::)?OpenOptions::new\(\)[\s\S]*\.open\(
       has:
         field: function
-        regex: ^(\w+::)*SecItem\w+$
+        kind: field_expression
+        has:
+          field: field
+          regex: ^open$

@@ -1,28 +1,13 @@
-use super::linux_login::{
-    linux_autostart_dir, linux_escape_exec, linux_is_flatpak, linux_login_executable,
-    linux_parse_exec_executable,
-};
 use super::windows_login::{
     windows_run_command, windows_run_value_matches, windows_startup_approved_disabled,
 };
 use super::*;
+use crate::platform::linux_login::{
+    linux_autostart_dir, linux_escape_exec, linux_is_flatpak, linux_login_executable,
+    linux_parse_exec_executable,
+};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn settings_is_offered_login_item_on_linux_and_windows_but_not_default_browser() {
-    DEFAULT_BROWSER.reprobe(is_default_browser);
-    let probed = reprobe_login_item();
-    assert!(DEFAULT_BROWSER.known.lock().is_some());
-    assert!(LOGIN_ITEM.known.lock().is_some());
-    assert_eq!(cached_default_browser(|| {}), None);
-    if login_item_supported() {
-        assert_eq!(cached_login_item(|| {}), Some(probed));
-    } else {
-        assert_eq!(cached_login_item(|| {}), None);
-    }
-}
 
 #[test]
 fn login_item_is_isolated_for_scratch_and_custom_data_dir_instances() {
@@ -198,7 +183,7 @@ fn linux_parse_exec_executable_round_trips_and_rejects_malformed_values() {
 #[cfg(unix)]
 #[test]
 fn linux_autostart_round_trips_atomically_and_honors_hidden_and_disable() {
-    use super::linux_login::{
+    use crate::platform::linux_login::{
         LINUX_AUTOSTART_FILE, linux_login_item_in, linux_set_open_at_login_in,
     };
     use std::path::Path;

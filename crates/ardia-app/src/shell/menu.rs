@@ -1,8 +1,6 @@
-use crate::shell::{
-    App, AppCoordinator, MenuCommand, Shell, ShellMode, UnboundedReceiver, WindowId,
-};
+use crate::shell::{App, AppCoordinator, MenuCommand, Shell, ShellMode, WakeReceiver, WindowId};
+use futures::FutureExt as _;
 use futures::future::{Fuse, FusedFuture};
-use futures::{FutureExt as _, StreamExt as _};
 use std::time::Duration;
 
 const PAGER_RECHECK: Duration = Duration::from_millis(100);
@@ -86,21 +84,21 @@ impl Shell {
         true
     }
 
-    pub(in crate::shell) async fn wait_for_pump(
+    pub(in crate::platform::app_shell) async fn wait_for_pump(
         &mut self,
-        wakes: &mut UnboundedReceiver<()>,
+        wakes: &mut WakeReceiver,
         mut flush: impl FnMut(&mut Self),
     ) -> bool {
         while let Some(pending) = &mut self.menus.pending
             && !pending.timer.is_terminated()
         {
             futures::select_biased! {
-                wake = wakes.next().fuse() => return wake.is_some(),
+                wake = wakes.recv().fuse() => return wake.is_some(),
                 () = &mut pending.timer => {}
             }
             flush(self);
         }
-        wakes.next().await.is_some()
+        wakes.recv().await.is_some()
     }
 }
 
@@ -141,7 +139,7 @@ pub(super) struct ShortcutKey {
 }
 
 #[derive(Default)]
-pub(in crate::shell) struct MenuState {
+pub(in crate::platform::app_shell) struct MenuState {
     pub(super) signature: Option<(u64, Option<ShortcutKey>)>,
     pub(super) shortcuts: Option<(ShortcutKey, ardia_state::shortcuts::ShortcutMap)>,
     pub(super) pending: Option<PendingMenu>,
@@ -153,7 +151,7 @@ pub(in crate::shell) struct MenuState {
 }
 
 impl MenuState {
-    pub(in crate::shell) fn invalidate(&mut self) {
+    pub(in crate::platform::app_shell) fn invalidate(&mut self) {
         self.signature = None;
         self.sync_key = None;
     }
@@ -210,7 +208,7 @@ impl Shell {
         }
     }
 
-    pub(in crate::shell) fn sync_menu(&mut self, cx: &mut App) {
+    pub(in crate::platform::app_shell) fn sync_menu(&mut self, cx: &mut App) {
         self.sync_menu_with(cx, install_hosted);
     }
 

@@ -1,5 +1,8 @@
 mod budget;
+mod engine_codes;
+mod facts;
 mod memory_pressure;
+pub mod pressure_budget;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -21,6 +24,9 @@ use crate::coordinator::AppCoordinator;
 use crate::system_state::{MemoryPressure, SystemState};
 
 use budget::{TabMemory, tabs_to_sleep_within};
+pub use engine_codes::{
+    engine_veto, kept_awake_reason, only_automatic_protections, slept_past_soft_keeps, veto_field,
+};
 use memory_pressure::{
     FOOTPRINT_SAMPLE_EVERY, FootprintWatch, MemoryTrimState, with_footprint_pressure,
 };
@@ -48,7 +54,6 @@ const PRESSURE_ARMS_AFTER: Duration = Duration::from_secs(10);
 const ASK_AGAIN_MS: Millis = 10 * MINUTE_MS;
 const KEPT_RECENTLY_MS: Millis = 60 * MINUTE_MS;
 const GIB: f64 = (1u64 << 30) as f64;
-const OVERRIDDEN_BY_ASKING: [i32; 10] = [6, 7, 13, 14, 23, 25, 100, 101, 102, 103];
 const REOPENED_SOON_MS: Millis = 30 * MINUTE_MS;
 const REOPENED_SOON_KEEP_MS: Millis = 2 * 60 * MINUTE_MS;
 pub const MENU_SLEEP_SETTLES_MS: Millis = 10_000;
@@ -76,6 +81,7 @@ pub enum SleepVeto {
     Shown,
     CliSession,
     Call,
+    LiveConnection,
     PictureInPicture,
     Audible,
     RecentlyAudible,
@@ -264,99 +270,6 @@ pub fn unused_tabs_to_sleep(awake: &[TabSleepFacts], now: Millis, after_ms: Mill
     plan
 }
 
-pub fn slept_past_soft_keeps(kept_by: &[i32]) -> bool {
-    kept_by == [ardia_engine::KEPT_SLEPT_PAST_SOFT_KEEPS]
-}
-
-pub fn veto_field(veto: SleepVeto) -> Option<&'static str> {
-    Some(match veto {
-        SleepVeto::CliSession => "sleep_kept_cli_session",
-        SleepVeto::Call => "sleep_kept_call",
-        SleepVeto::PictureInPicture => "sleep_kept_picture_in_picture",
-        SleepVeto::Audible => "sleep_kept_audible",
-        SleepVeto::RecentlyAudible => "sleep_kept_recently_audible",
-        SleepVeto::FrequentlyUsed => "sleep_kept_frequently_used",
-        SleepVeto::ReopenedSoon => "sleep_kept_reopened_soon",
-        SleepVeto::TypedInput => "sleep_kept_typed_input",
-        SleepVeto::PostedDocument => "sleep_kept_posted_document",
-        SleepVeto::BeforeUnload => "sleep_kept_before_unload",
-        SleepVeto::Download => "sleep_kept_download",
-        SleepVeto::Other => "sleep_kept_other",
-        SleepVeto::NotSleepable
-        | SleepVeto::Shown
-        | SleepVeto::RecentlySeen
-        | SleepVeto::KeptRecently
-        | SleepVeto::Loading => return None,
-    })
-}
-
-fn engine_code_veto(code: i32) -> SleepVeto {
-    match code {
-        -1 => SleepVeto::NotSleepable,
-        4 | 22 => SleepVeto::Shown,
-        5 => SleepVeto::Audible,
-        6 => SleepVeto::RecentlyAudible,
-        7 => SleepVeto::RecentlySeen,
-        8 => SleepVeto::PictureInPicture,
-        15..=19 => SleepVeto::Call,
-        26 | 27 => SleepVeto::TypedInput,
-        100 => SleepVeto::PostedDocument,
-        101 => SleepVeto::BeforeUnload,
-        102 => SleepVeto::Download,
-        103 => SleepVeto::CliSession,
-        _ => SleepVeto::Other,
-    }
-}
-
-pub fn engine_veto(kept_by: &[i32]) -> Option<SleepVeto> {
-    const ORDER: [SleepVeto; 12] = [
-        SleepVeto::PostedDocument,
-        SleepVeto::BeforeUnload,
-        SleepVeto::TypedInput,
-        SleepVeto::Download,
-        SleepVeto::CliSession,
-        SleepVeto::Call,
-        SleepVeto::PictureInPicture,
-        SleepVeto::Audible,
-        SleepVeto::RecentlyAudible,
-        SleepVeto::RecentlySeen,
-        SleepVeto::Shown,
-        SleepVeto::NotSleepable,
-    ];
-    if kept_by.is_empty() {
-        return None;
-    }
-    let vetoes: HashSet<SleepVeto> = kept_by.iter().copied().map(engine_code_veto).collect();
-    Some(
-        ORDER
-            .into_iter()
-            .find(|veto| vetoes.contains(veto))
-            .unwrap_or(SleepVeto::Other),
-    )
-}
-
-pub fn kept_awake_reason(kept_by: &[i32]) -> &'static str {
-    let Some(code) = kept_by
-        .iter()
-        .find(|code| !OVERRIDDEN_BY_ASKING.contains(code))
-    else {
-        return "other";
-    };
-    match code {
-        -1 => "noPage",
-        5 => "audio",
-        8 => "pictureInPicture",
-        15..=19 => "capturing",
-        20 | 21 => "device",
-        24 => "devTools",
-        26 | 27 => "typedInput",
-        100 => "postedDocument",
-        101 => "beforeUnload",
-        102 => "download",
-        _ => "other",
-    }
-}
-
 static MENU_SLEEP_KEPT_REASON: parking_lot::Mutex<Option<(Option<Consent>, &'static str)>> =
     parking_lot::Mutex::new(None);
 static MENU_SLEEP_KEPT_REASON_SENT: std::sync::Once = std::sync::Once::new();
@@ -383,13 +296,6 @@ pub fn note_menu_sleep_kept_reason(consent: Option<&Consent>, reason: &'static s
         });
     });
     *MENU_SLEEP_KEPT_REASON.lock() = Some((consent.cloned(), reason));
-}
-
-pub fn only_automatic_protections(kept_by: &[i32]) -> bool {
-    !kept_by.is_empty()
-        && kept_by
-            .iter()
-            .all(|code| OVERRIDDEN_BY_ASKING.contains(code))
 }
 
 pub fn battery_saver_wanted(
@@ -720,6 +626,7 @@ pub struct LifecycleBook {
     last_pressure: MemoryPressure,
     footprint: FootprintWatch,
     memory_trim: MemoryTrimState,
+    last_ui_interaction: Option<Instant>,
     slept_at: HashMap<TabId, (Millis, Option<Consent>)>,
     reopened_soon: HashMap<TabId, (Millis, Option<Consent>)>,
     unused_ask_again_at: HashMap<TabId, Millis>,
@@ -806,7 +713,9 @@ impl LifecycleBook {
         if self.front.get(window) == Some(tab) {
             return;
         }
-        self.front.insert(window.clone(), tab.clone());
+        if self.front.insert(window.clone(), tab.clone()).is_some() {
+            self.last_ui_interaction = Some(Instant::now());
+        }
         *self.switches.entry(tab.clone()).or_default() += 1;
     }
 
@@ -1161,12 +1070,12 @@ impl AppCoordinator {
 
     fn note_seen_since_wake(&self, wake: &LifecycleWake, state: &BrowserState, now: Millis) {
         let watch_profiles = crate::idle_profiles::profile_unload_delay(&state.settings).is_some();
+        let mut in_use = watch_profiles.then(|| crate::idle_profiles::shown_engine_profiles(state));
         let mut bridge = self.bridge.lock();
         let seen = wake.take_seen();
-        if watch_profiles && !seen.profiles.is_empty() {
-            let mut in_use = crate::idle_profiles::shown_engine_profiles(state);
+        if let Some(in_use) = in_use.as_mut().filter(|_| !seen.profiles.is_empty()) {
             in_use.extend(seen.profiles);
-            bridge.lifecycle.profiles.idle.note_shown(&in_use, now);
+            bridge.lifecycle.profiles.idle.note_shown(in_use, now);
         }
         bridge.lifecycle.note_heard(&seen.heard, now);
     }
@@ -1216,7 +1125,7 @@ impl AppCoordinator {
         }
         self.push_memory_saver();
         self.update_battery_saver(false, true);
-        self.load_profiles_eagerly();
+        self.after_first_windows(AppCoordinator::load_profiles_eagerly);
         let launched_at = ardia_state::store::now_ms();
         delay_then(self.weak(), RECENT_TABS_AFTER, move |app| {
             app.reload_recent_tabs(launched_at)
@@ -1225,17 +1134,14 @@ impl AppCoordinator {
         let spawned = std::thread::Builder::new()
             .name("ardia-tab-lifecycle-tick".into())
             .spawn(move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 let mut ticker = LifecycleTicker::new(Instant::now() + LIFECYCLE_TICK);
                 let mut on_queue = |coordinator: &Arc<AppCoordinator>| {
                     coordinator.post(|coordinator| {
                         coordinator.drain_lifecycle_tick();
                     });
                 };
-                loop {
-                    if !ticker.step(&me, &wake, &mut on_queue) {
-                        return;
-                    }
-                }
+                while ticker.step(&me, &wake, &mut on_queue) {}
             });
         if let Err(problem) = spawned {
             log::warn!("tabs won't sleep on their own: {problem}");
@@ -1714,20 +1620,26 @@ impl AppCoordinator {
         let state = self.store().snapshot();
         let wake = Arc::clone(&self.bridge.lock().lifecycle.wake_signal);
         self.note_seen_since_wake(&wake, &state, now);
-        let playing: HashSet<TabId> = {
+        let audible_dirty = {
+            let bridge = self.bridge.lock();
+            Self::audible_changed(&bridge, &state)
+        };
+        let playing = audible_dirty.then(|| {
             let bridge = self.bridge.lock();
             state
                 .tabs
                 .values()
                 .filter(|tab| Self::tab_is_playing(&bridge, tab))
                 .map(|tab| tab.id.clone())
-                .collect()
-        };
+                .collect::<HashSet<TabId>>()
+        });
         let pressure_rose = {
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.lifecycle;
             book.system = Some(system);
-            book.note_audible(playing, now);
+            if let Some(playing) = playing {
+                book.note_audible(playing, now);
+            }
             book.forget_missing(&state, now);
             let before = std::mem::replace(&mut book.last_pressure, system.memory_pressure);
             system.memory_pressure.severity() > before.severity()
@@ -1749,36 +1661,6 @@ impl AppCoordinator {
         self.tend_profiles(&state, now);
         if let Some((pids, sampled_at, generation)) = sampled_busy {
             self.finish_busy_warning(pids, sampled_at, generation);
-        }
-    }
-
-    fn sleep_facts(
-        &self,
-        state: &BrowserState,
-        tab: &Tab,
-        shown: &HashSet<TabId>,
-        now: Millis,
-    ) -> TabSleepFacts {
-        let bridge = self.bridge.lock();
-        let book = &bridge.lifecycle;
-        let capturing = bridge.runtime(&tab.id).capturing();
-        let playing = book.audible.contains(&tab.id);
-        TabSleepFacts {
-            id: tab.id.clone(),
-            sleepable: is_web_page(&tab.url) && state.tab(tab.id.as_str()).is_some(),
-            shown: shown.contains(&tab.id),
-            cli_session: crate::control_tabs::held_by_cli(&tab.id),
-            last_seen_at: tab
-                .last_active_at
-                .max(book.seen_at.get(&tab.id).copied().unwrap_or(0)),
-            switches: book.switches.get(&tab.id).copied().unwrap_or(0),
-            audible: playing || tab.live.audible,
-            last_audible_at: book.last_audible_at.get(&tab.id).copied().unwrap_or(0),
-            call: capturing,
-            picture_in_picture: bridge.media.book.pip_open.contains(&tab.id),
-            loading: tab.live.loading,
-            ask_again_at: book.ask_again_at.get(&tab.id).copied().unwrap_or(0),
-            reopened_soon: book.reopened_soon_active(&tab.id, now),
         }
     }
 
@@ -1817,10 +1699,7 @@ impl AppCoordinator {
             book.forget_missing(state, now);
             book.footprint.credited_by_pid(|_| true)
         };
-        let facts: Vec<TabSleepFacts> = awake
-            .iter()
-            .map(|tab| self.sleep_facts(state, tab, &shown, now))
-            .collect();
+        let facts = self.sleep_facts_batch(state, awake, &shown, now);
         let (plan, freed) = match within {
             Some((memory, excess)) => tabs_to_sleep_within(
                 &facts,
@@ -1873,13 +1752,31 @@ impl AppCoordinator {
         };
         let hidden_seconds = rules.hidden_ms as f64 / 1000.0;
         let mut kept_pids = HashSet::new();
+        let mut slept_batch = Vec::new();
+        let slice_started = Instant::now();
+        let slice_limit = asking.len();
+        let mut processed = 0usize;
+        let mut yielded_early = false;
         for tab in asking {
+            let elapsed_ms = u64::try_from(slice_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if !pressure_budget::PressureSlicePolicy::can_continue_slice(
+                rules.pressure,
+                elapsed_ms,
+                processed,
+                slice_limit,
+            ) {
+                yielded_early = true;
+                break;
+            }
             let Some(engine_tab) = self.engine_tab(&tab) else {
                 continue;
             };
+            processed += 1;
             let answer = engine.sleep_if_hidden(engine_tab, hidden_seconds);
             if matches!(&answer, Ok(kept_by) if kept_by.is_empty()) {
-                self.mark_slept(&tab);
+                self.bridge.lock().runtime_mut(&tab).applied_mut().asleep = true;
+                self.suspend_media_for_discard(&tab);
+                slept_batch.push(tab.clone());
             }
             let mut bridge = self.bridge.lock();
             let book = &mut bridge.lifecycle;
@@ -1916,6 +1813,13 @@ impl AppCoordinator {
                 }
             }
         }
+        if yielded_early {
+            self.bridge.lock().lifecycle.sweep_backlog = true;
+        }
+        if !slept_batch.is_empty() {
+            self.dispatch_quietly(Action::SleepTabs { tabs: slept_batch });
+            self.schedule_memory_trim();
+        }
     }
 
     pub(crate) fn mark_slept(&self, tab: &TabId) {
@@ -1927,34 +1831,16 @@ impl AppCoordinator {
         self.schedule_memory_trim();
     }
 
-    fn sweep_unused_if_due(&self, now: Millis) {
-        let state = self.store().snapshot();
-        let wanted = unused_after_ms(&state.settings).is_some();
-        if self.bridge.lock().lifecycle.unused_sweep_due(wanted, now) {
-            self.sleep_unused_tabs(now);
-        }
-    }
-
-    fn unused_facts(
-        &self,
-        state: &BrowserState,
-        tab: &Tab,
-        shown: &HashSet<TabId>,
-        now: Millis,
-    ) -> TabSleepFacts {
-        let mut facts = self.sleep_facts(state, tab, shown, now);
-        facts.ask_again_at = self
-            .bridge
-            .lock()
-            .lifecycle
-            .unused_ask_again_at
-            .get(&tab.id)
-            .copied()
-            .unwrap_or(0);
-        facts
-    }
-
     pub(crate) fn sleep_unused_tabs(&self, now: Millis) -> Vec<TabId> {
+        self.sleep_unused_tabs_budgeted(now, SLEEPS_PER_TICK)
+    }
+
+    pub(super) fn sleep_unused_tabs_with_slice(
+        &self,
+        now: Millis,
+        budget: usize,
+        slice_budget_ms: u64,
+    ) -> Vec<TabId> {
         let state = self.store().snapshot();
         let Some(planned) = unused_after_ms(&state.settings) else {
             return Vec::new();
@@ -1972,12 +1858,8 @@ impl AppCoordinator {
             }
             book.forget_missing(&state, now);
         }
-        let facts: Vec<TabSleepFacts> = self
-            .awake_engine_tabs(&state)
-            .iter()
-            .filter(|tab| tab.page.has_page())
-            .map(|tab| self.unused_facts(&state, tab, &shown, now))
-            .collect();
+        let awake = self.awake_engine_tabs(&state);
+        let facts = self.unused_facts_batch(&state, &awake, &shown, now);
         let plan = unused_tabs_to_sleep(&facts, now, planned);
         {
             let mut bridge = self.bridge.lock();
@@ -1986,7 +1868,20 @@ impl AppCoordinator {
             }
         }
         let mut slept = Vec::new();
-        for tab in plan.sleep.into_iter().take(SLEEPS_PER_TICK) {
+        let slice_started = Instant::now();
+        let mut processed = 0usize;
+        let mut yielded_slice = false;
+        for tab in plan.sleep.into_iter().take(budget) {
+            let elapsed_ms = u64::try_from(slice_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if !pressure_budget::PressureSlicePolicy::can_continue_with_budget(
+                slice_budget_ms,
+                elapsed_ms,
+                processed,
+                budget,
+            ) {
+                yielded_slice = true;
+                break;
+            }
             let fresh = self.store().snapshot();
             let Some(after_ms) = unused_after_ms(&fresh.settings) else {
                 break;
@@ -2019,6 +1914,7 @@ impl AppCoordinator {
                 }
                 continue;
             }
+            processed += 1;
             let seconds = after_ms as f64 / 1000.0;
             let answer = engine
                 .sleep_if_unused(engine_tab, seconds)
@@ -2048,12 +1944,12 @@ impl AppCoordinator {
                 }
                 continue;
             }
-            self.bridge
-                .lock()
-                .lifecycle
-                .unused_ask_again_at
-                .remove(&tab);
-            self.mark_slept(&tab);
+            {
+                let mut bridge = self.bridge.lock();
+                bridge.lifecycle.unused_ask_again_at.remove(&tab);
+                bridge.runtime_mut(&tab).applied_mut().asleep = true;
+            }
+            self.suspend_media_for_discard(&tab);
             let counted = |field| ardia_telemetry::counts::add_for(consent.as_ref(), field, 1);
             counted("tabs_slept_unused");
             if listed.is_pinned() {
@@ -2065,20 +1961,16 @@ impl AppCoordinator {
             log::debug!("{tab} slept: unused longer than Sleep tabs unused for");
             slept.push(tab);
         }
+        if !slept.is_empty() {
+            self.dispatch_quietly(Action::SleepTabs {
+                tabs: slept.clone(),
+            });
+            self.schedule_memory_trim();
+        }
+        if yielded_slice {
+            self.schedule_unused_sweep_continuation(now, budget.saturating_sub(processed), consent);
+        }
         slept
-    }
-
-    pub(crate) fn tab_in_use(&self, tab: &Tab) -> bool {
-        let bridge = self.bridge.lock();
-        tab.live.audible
-            || bridge
-                .media
-                .book
-                .sessions
-                .get(&tab.id)
-                .is_some_and(|session| session.now.is_playing())
-            || bridge.media.book.pip_open.contains(&tab.id)
-            || bridge.runtime(&tab.id).capturing()
     }
 
     pub(crate) fn sleep_when_asked(
@@ -2213,7 +2105,11 @@ pub(crate) mod tests {
         assert_eq!(engine_veto(&[7, 5]), Some(SleepVeto::Audible));
         assert_eq!(engine_veto(&[7]), Some(SleepVeto::RecentlySeen));
         assert_eq!(engine_veto(&[999]), Some(SleepVeto::Other));
+        assert_eq!(engine_veto(&[7, 104]), Some(SleepVeto::LiveConnection));
+        assert_eq!(engine_veto(&[13, 25, 104]), Some(SleepVeto::LiveConnection));
         assert!(only_automatic_protections(&[6, 7, 101]));
+        assert!(!only_automatic_protections(&[104]));
+        assert!(!only_automatic_protections(&[13, 104]));
         assert!(!only_automatic_protections(&[7, 5]));
         assert!(!only_automatic_protections(&[]));
     }
@@ -2852,6 +2748,7 @@ pub(crate) mod tests {
                     ..SystemState::default()
                 });
                 bridge.lifecycle.battery_saver = Some(false);
+                bridge.lifecycle.last_ui_interaction = None;
             }
             for tab in &world.hidden {
                 assert!(world.app.engine_tab(tab).is_some(), "{tab} has its page");
@@ -3181,6 +3078,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_live_webrtc_peer_keeps_its_tab_through_the_budget_sweep_until_the_connection_closes() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(2);
+        let now = ardia_state::store::now_ms() + 16 * 60 * MINUTE_MS;
+        let [receiver, plain] = [&world.hidden[0], &world.hidden[1]];
+        world.seen(receiver, now - 3 * 60 * MINUTE_MS);
+        world.seen(plain, now - 2 * 60 * MINUTE_MS);
+        world
+            .engine
+            .set_soft_keeps(world.engine_tab(receiver), vec![104]);
+        let rules = SleepRules {
+            tabs: 1,
+            hidden_ms: 30 * MINUTE_MS,
+            pressure: MemoryPressure::Normal,
+            per_tick: 4,
+            every_ms: MINUTE_MS,
+        };
+        let sweep = |at: Millis| {
+            let state = world.app.store().snapshot();
+            let awake = world.app.awake_engine_tabs(&state);
+            world.app.sweep(&state, &awake, &rules, at, None);
+        };
+        taken(consent.as_ref());
+        sweep(now);
+        assert!(!world.asleep(receiver), "the live peer stays connected");
+        assert!(world.asleep(plain), "an ordinary tab still sleeps");
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "sleep_kept_live_connection"), 1);
+        assert_eq!(field(&counts, "sleep_kept_other"), 0);
+        world
+            .engine
+            .set_soft_keeps(world.engine_tab(receiver), Vec::new());
+        sweep(now + ASK_AGAIN_MS + MINUTE_MS);
+        assert!(
+            world.asleep(receiver),
+            "a closed connection no longer keeps the tab awake"
+        );
+        drop(started);
+    }
+
+    #[test]
     fn reopen_protection_and_its_count_come_from_opening_the_tab_under_the_consent_of_its_sleep() {
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
@@ -3351,6 +3290,77 @@ pub(crate) mod tests {
         drop(started);
     }
 
+    fn reopen_with_saved_file(chromium: Option<&'static str>) -> (usize, bool, bool) {
+        let world = World::new(1);
+        let tab = world.hidden[0].clone();
+        let dir = tempfile::tempdir().unwrap();
+        world.engine.set_profile_root(dir.path().to_string_lossy());
+        world.app.bridge.lock().profile_paths.clear();
+        let folder = dir.path().join("Default");
+        let file = crate::saved_history::history_file(&folder, &tab);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let saved = serde_json::json!({
+            "version": 1,
+            "state": r#"["https://before.example/","https://hidden-0.example/"]"#,
+            "url": "https://hidden-0.example/",
+            "generation": "g",
+        });
+        std::fs::write(&file, saved.to_string()).unwrap();
+        let take = serde_json::json!({ "state": chromium });
+        let generation = serde_json::json!({ "generation": "g" });
+        let engine = &world.engine;
+        engine.set_service_handler("ac_tab_restore_take", move |_, _| Ok(take.clone()));
+        engine.set_service_handler("ac_tab_history_generation", move |_, _| {
+            Ok(generation.clone())
+        });
+        let window = world.app.store().snapshot().tabs[&tab].window_id.clone();
+        let (tabs, last_closes_window) = (vec![tab], false);
+        world.app.dispatch_quietly(Action::CloseTabs {
+            tabs,
+            last_closes_window,
+        });
+        world.pump();
+        world.app.dispatch_quietly(Action::ReopenClosed {
+            window: Some(window),
+        });
+        world.pump();
+        world.pump();
+        let state = world.app.store().snapshot();
+        let back = state
+            .tabs
+            .values()
+            .find(|t| t.url.contains("hidden-0"))
+            .unwrap();
+        let page = world.app.engine_tab(&back.id).expect("the page came back");
+        let entries = world.engine.navigation_entries(page).unwrap().len();
+        let moved = crate::saved_history::history_file(&folder, &back.id).exists();
+        (entries, file.exists(), moved)
+    }
+
+    #[test]
+    fn a_reopened_tab_takes_chromiums_history_first_and_its_saved_file_only_without_it() {
+        let started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let from_file = reopen_with_saved_file(None);
+        assert_eq!(
+            from_file,
+            (2, false, true),
+            "restored from the file, which moves"
+        );
+        let restored = field(&taken(consent.as_ref()), "reopen_history_from_file");
+        assert_eq!(restored, 1);
+        let chromium = r#"["https://a.example/","https://b.example/","https://hidden-0.example/"]"#;
+        let from_chromium = reopen_with_saved_file(Some(chromium));
+        assert_eq!(
+            from_chromium,
+            (3, false, false),
+            "Chromium wins; the file is removed"
+        );
+        let restored = field(&taken(consent.as_ref()), "reopen_history_from_file");
+        assert_eq!(restored, 0);
+        drop(started);
+    }
+
     #[test]
     fn menu_sleeps_count_the_tabs_kept_awake_and_those_slept_past_automatic_protections() {
         use ardia_ui::{HostCommand, UiHost};
@@ -3440,6 +3450,7 @@ pub(crate) mod tests {
         assert_eq!(kept_awake_reason(&[20]), "device");
         assert_eq!(kept_awake_reason(&[27]), "typedInput");
         assert_eq!(kept_awake_reason(&[24]), "devTools");
+        assert_eq!(kept_awake_reason(&[13, 104]), "liveConnection");
         assert_eq!(kept_awake_reason(&[100, 2]), "other");
         assert_eq!(kept_awake_reason(&[2]), "other");
         assert_eq!(kept_awake_reason(&[]), "other");
@@ -5259,7 +5270,7 @@ pub(crate) mod tests {
                 count.fetch_add(1, Ordering::SeqCst);
                 Ok(json!({ "ok": true }))
             });
-        world.app.run_memory_trim();
+        world.app.run_memory_trim_with_guard(None);
         world.pump();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(
@@ -5280,6 +5291,56 @@ pub(crate) mod tests {
             "dropping TrimPendingGuard on shutdown or timer drop must clear pending"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn deferred_memory_trim_preserves_pending_ownership_until_replacement_runs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let world = World::new(1);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        world
+            .engine
+            .set_service_handler("ac_memory_trim", move |_, _| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({ "ok": true }))
+            });
+        {
+            let mut bridge = world.app.bridge.lock();
+            bridge.lifecycle.memory_trim.pending = true;
+            bridge.lifecycle.last_ui_interaction = Some(Instant::now());
+        }
+        world
+            .app
+            .run_memory_trim_with_guard(Some(TrimPendingGuard(world.app.weak())));
+        assert!(
+            world.app.bridge.lock().lifecycle.memory_trim.pending,
+            "deferring a scheduled trim must transfer TrimPendingGuard ownership instead of clearing pending"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn unused_sweep_schedules_yielded_continuation_when_slice_budget_exhausts() {
+        let world = World::new(3);
+        let now = ardia_state::store::now_ms() + 16 * 60 * MINUTE_MS;
+        for (index, tab) in world.hidden.iter().enumerate() {
+            world.seen(tab, now - (5 - index as Millis) * 60 * MINUTE_MS);
+        }
+        world.unused_after("1h");
+        let first = world
+            .app
+            .sleep_unused_tabs_with_slice(now, SLEEPS_PER_TICK, 0);
+        assert_eq!(first.len(), 1);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !world.hidden.iter().all(|tab| world.asleep(tab)) && Instant::now() < deadline {
+            world.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            world.hidden.iter().all(|tab| world.asleep(tab)),
+            "yielded unused-tab slice must resume and finish sleeping remaining eligible tabs"
+        );
     }
 
     #[test]

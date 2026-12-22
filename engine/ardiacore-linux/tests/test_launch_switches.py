@@ -1,5 +1,6 @@
 import os
 import pathlib
+import re
 import runpy
 import shutil
 import subprocess
@@ -272,8 +273,10 @@ int main(int argc, char** argv) {
     return 0;
   }
   assert(ardiacore::hand_off_launches == (ardiacore::LinuxAppLibraryMode() ? 1 : 0));
-  assert(std::ranges::none_of(ardiacore::hand_off_argv, [](const std::string& arg) {
-    return arg == "--no-startup-window" || arg == "--background" || arg.starts_with("--user-data-dir");
+  const bool own_no_startup_window = std::getenv("FIXTURE_OWN_NO_STARTUP_WINDOW") != nullptr;
+  assert(std::ranges::none_of(ardiacore::hand_off_argv, [own_no_startup_window](const std::string& arg) {
+    return (arg == "--no-startup-window" && !own_no_startup_window) || arg == "--background" ||
+           arg.starts_with("--user-data-dir");
   }));
   ardiacore::DecideTestGateAtStartup();
   assert(ardiacore::SignedForDistribution());
@@ -448,6 +451,8 @@ int main(int argc, char** argv) {
     assert(!config.At("isolated").boolean);
   } else if (scenario == "app-library-data-dir") {
     assert(ardiacore::LinuxAppLibraryMode());
+    assert(command->HasSwitch("no-startup-window"));
+    assert(command->HasSwitch("ardia-added-no-startup-window") == !own_no_startup_window);
     const char* expected = std::getenv("FIXTURE_EXPECTED_DATA_DIR");
     assert(expected != nullptr);
     assert(command->GetSwitchValueNative("ardia-data-dir") == std::string(expected));
@@ -545,6 +550,13 @@ class LaunchSwitchTests(unittest.TestCase):
         rust = self.root / 'mac'
         subprocess.run(['rustc', '--edition=2024', '-Adead_code', '-Ccodegen-units=1', '-', '-o', rust],
                        cwd=self.root, check=True, text=True, input="""
+#[path = "."]
+mod platform {
+    #[cfg_attr(target_os = "macos", path = "launch/macos.rs")]
+    #[cfg_attr(windows, path = "launch/windows.rs")]
+    #[cfg_attr(not(any(target_os = "macos", windows)), path = "launch/platform.rs")]
+    pub(crate) mod launch;
+}
 mod launch;
 fn main() {
     let mut options = launch::LaunchOptions::new("/tmp/Chromium");
@@ -557,17 +569,18 @@ fn main() {
         caches = ['PartitionAllocLargeEmptySlotSpanRing', 'PartitionAllocLargeThreadCacheSize',
                   'PartitionAllocAdjustSizeWhenInForeground']
         reducer = '--no-memory-reducer-limit-based --gc-memory-reducer-start-delay-ms=4000 --memory-reducer-delay-ms=4000'
-        for args, reuse, disabled, js in [
-            ([], True, caches, reducer),
+        for args, per_site, disabled, js in [
+            ([], False, caches, reducer),
             (['--process-per-tab', '--js-flags=--nomemory_reducer_limit_based'],
              False, caches, '--nomemory_reducer_limit_based'),
-            (['--js-flags=--trace-gc', '--js-flags=--expose-gc'], True, caches, reducer + ' --trace-gc --expose-gc'),
+            (['--js-flags=--trace-gc', '--js-flags=--expose-gc'], False, caches, reducer + ' --trace-gc --expose-gc'),
             (['--renderer-process-limit=12', '--enable-features=' + ','.join(caches),
               '--js-flags=--trace-gc,--memory_reducer_delay_ms=9000', '--js-flags=--expose-gc'],
              False, [], '--trace-gc,--memory_reducer_delay_ms=9000 --expose-gc'),
             (['--enable-features=DisableProcessReuse<Trial', '--enable-features=' + caches[0] + '.Group',
               '--js-flags=--no-memory-reducer'], False, caches[1:], '--no-memory-reducer'),
             (['--disable-features=Other,ProcessPerSiteUpToMainFrameThreshold'], False, caches, reducer),
+            (['--process-per-site'], True, caches, reducer),
         ]:
             outputs = {'macOS': subprocess.check_output([rust, *args], text=True),
                        'Linux': self.run_case('memory', *args).stdout}
@@ -576,7 +589,9 @@ fn main() {
             for platform, output in outputs.items():
                 with self.subTest(platform=platform, args=args):
                     switches = output.splitlines()
-                    self.assertEqual(switches.count('--process-per-site'), int(reuse))
+                    self.assertEqual(switches.count('--process-per-site'), int(per_site))
+                    self.assertEqual([s for s in switches if s.startswith('--renderer-process-limit')],
+                                     [a for a in args if a.startswith('--renderer-process-limit')])
                     self.assertNotIn('--disable-site-isolation-trials', switches)
                     self.assertNotIn('--single-process', switches)
                     self.assertEqual([s for s in switches if s.startswith('--js-flags=')], ['--js-flags=' + js])
@@ -586,6 +601,8 @@ fn main() {
                         or (platform == 'macOS' and sys.platform in ('darwin', 'win32'))
                     )
                     self.assertEqual(enabled.count('Canvas2dDeferredFlush'), int(canvas))
+                    self.assertNotIn('ProcessPerSiteUpToMainFrameThreshold',
+                                     [re.split(r'[<:.]', f.lstrip('*'), maxsplit=1)[0] for f in enabled])
                     lists = [s.split('=', 1)[1] for s in switches if s.startswith('--disable-features=')]
                     self.assertEqual(len(lists), 1)
                     self.assertCountEqual([f for f in lists[0].split(',') if f.startswith('PartitionAlloc')], disabled)
@@ -864,6 +881,16 @@ fn main() {
 
     def test_missing_document_root_is_null(self):
         self.run_case('null-directory', directory='')
+
+    def test_app_library_marks_only_the_no_startup_window_it_adds(self):
+        bundle = self.root / 'app-shortcut'
+        bundle.mkdir()
+        (bundle / 'libardia_app.so').write_text('stub')
+        env = {'FIXTURE_EXE_DIR': str(bundle), 'ARDIA_DATA_DIR': '/tmp/ardia-app',
+               'FIXTURE_EXPECTED_DATA_DIR': '/tmp/ardia-app'}
+        self.run_case('app-library-data-dir', '--app-id=mldnpnnoiloahfhddhobgjeophloidmo', environment=env)
+        self.run_case('app-library-data-dir', '--no-startup-window',
+                      environment={**env, 'FIXTURE_OWN_NO_STARTUP_WINDOW': '1'})
 
     def test_app_library_mode_supports_equals_and_space_separated_data_dir(self):
         bundle = self.root / 'app-library-bundle'

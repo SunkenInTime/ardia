@@ -125,11 +125,11 @@ The Site page's **Where they clicked Download** panel splits `download_clicked` 
 ## Freezes
 
 Performance › Freezes reads `app_freeze` over the last 7 days, grouped by `signature`: people (`uniqExact(distinct_id)`),
-freezes (`count()`), time frozen (`sum(freeze_ms)`), the most common thread and job, the latest version, and the top
+freezes (`count()`), time frozen (`sum(freeze_ms)`), the most common cause (`cause` and `wait`, from 0.2.53) and job, the latest version, and the top
 three frames from Ardia's own images. Frames read as function names wherever the build's symbols are published; hover
 a place to see each name with its raw offset. The summary line says how many places are named. The names come from
 `sandbox.ardia_frame_symbols`, which the hourly frame-naming job fills (`.agents/guides/symbolication.md`). Errors names the native
-frames of the crashes it shows the same way, and each crash row says how many native frames were named. A browser crash that failed an engine check also lists, under **Task posted from:**, the frames of the code that queued the task it was running (`PostedTask` in `$exception_list`, up to 17), below the crash's own 40. Hermes frames
+frames of the crashes it shows the same way, and each crash row says how many native frames were named. A browser crash that failed an engine check also lists, under **Task posted from:**, the frames of the code that queued the task it was running (`PostedTask` in `$exception_list`, up to 17), below the crash's own 40. A GPU crash from the compositor hang watchdog lists the stalled compositor thread's frames under **Stalled compositor thread:** the same way (`StalledCompositor`, up to 17, with `crash_gpu_compositor_hang` true). Hermes frames
 stay raw.
 
 Android's Material You switch was removed for one day (#4985, 2026-11-30) and is back (2026-12-01). Builds from that day send no `material_you_turned_on`, count each phone moved back at launch on `material_you_turned_off`, and read `app_launched.material_colors` as `not_material`; discount that spike. From the next version both counts mean the switch in Settings › Appearance again. The Material counts below come only from phones with it on, except `find_closed_bar`.

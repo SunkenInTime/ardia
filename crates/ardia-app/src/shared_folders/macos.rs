@@ -1,9 +1,10 @@
-use super::{AppCoordinator, FolderError, Identity, SharedFolders, file_url_of};
+use crate::coordinator::AppCoordinator;
+use crate::shared_folders::{FolderError, Identity, SharedFolders, file_url_of};
 use crate::sync_engine::actions::ActionContext;
 use ardia_state::WindowId;
 use ardia_ui::sync_api::SyncAnswer;
 
-pub(super) fn parent_question() -> ardia_ui::Confirmation {
+pub(crate) fn parent_question() -> ardia_ui::Confirmation {
     ardia_ui::Confirmation {
         title: "iCloud Drive Is Off".into(),
         message: "Shared folders live in iCloud Drive, where the people you invite get your changes. Turn it on in System Settings › Apple Account › iCloud, or keep the folder in another folder that syncs, like one in Dropbox.".into(),
@@ -12,15 +13,17 @@ pub(super) fn parent_question() -> ardia_ui::Confirmation {
     }
 }
 
-pub(super) fn parent(
+pub(crate) fn parent(
     _: &SharedFolders,
     path: String,
 ) -> Result<(String, Option<Identity>), FolderError> {
     Ok((path, None))
 }
 
-pub(super) fn share(engine: &ActionContext, window: &WindowId, path: &str) -> SyncAnswer {
-    let url = file_url_of(path);
+pub(crate) fn share(engine: &ActionContext, window: &WindowId, path: &str) -> SyncAnswer {
+    let Some(url) = file_url_of(path) else {
+        return SyncAnswer::Flag(false);
+    };
     let window_id = window.clone();
     let shown = engine
         .on_main(move |c| c.share_folder_url(&window_id, &url))
@@ -41,7 +44,7 @@ impl AppCoordinator {
     }
 }
 
-pub(super) fn binary_plist_as_xml(data: &[u8]) -> Option<String> {
+pub(crate) fn binary_plist_as_xml(data: &[u8]) -> Option<String> {
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject};

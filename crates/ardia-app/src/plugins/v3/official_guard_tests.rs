@@ -113,7 +113,7 @@ fn migration_writes_one_grant_with_every_opt_in_off() {
     let data = tempfile::tempdir().unwrap();
     let mut failing = GrantBook::load(data.path());
     let folder = data.path().join(super::grants::GRANTS_FOLDER);
-    std::fs::create_dir_all(folder.join("grants.json.tmp")).unwrap();
+    let _refused = ardia_fs::durable::refuse_writes_to(&folder.join(super::grants::GRANTS_FILE));
     assert!(
         migrate::carry_over(
             &mut failing,
@@ -161,6 +161,34 @@ fn manager_at(bench: &Bench) -> Arc<Manager> {
     );
     manager.set_program_places(Ok(v3_places(bench.scratch.places.clone())));
     manager
+}
+
+#[test]
+fn a_removal_that_cannot_forget_the_approval_says_so_instead_of_calling_it_clean() {
+    let bench = bench();
+    let good = archive("1.0.0", "");
+    let manager = manager_at(&bench);
+    manager.set_official_catalog(vec![entry(&good, None)]);
+    manager
+        .install_official_archive("cli", &saved(&bench, &good))
+        .unwrap();
+    manager
+        .set_grant("cli", AccessToggle::Enabled, true)
+        .unwrap();
+    let identity = manager.removal_identity("cli").unwrap();
+    let grants = bench
+        .data
+        .join(super::grants::GRANTS_FOLDER)
+        .join(super::grants::GRANTS_FILE);
+    std::fs::remove_file(&grants).unwrap();
+    std::fs::create_dir_all(grants.join("blocked")).unwrap();
+
+    let removal = manager.remove_confirmed_official("cli", &identity);
+
+    assert!(removal.removed, "{removal:?}");
+    let said = removal.reason.unwrap_or_default();
+    assert!(said.contains("approval couldn't be cleared"), "{said:?}");
+    manager.shutdown();
 }
 
 #[test]

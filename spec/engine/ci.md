@@ -8,10 +8,10 @@ the same jobs publish the prebuilt engine, so neither releases nor updates wait 
 |---|---|---|
 | Linux x64 | `blacksmith-32vcpu-ubuntu-2404` | Blacksmith sticky disk `engine-tree-linux-x64-<generation>` at `/home/runner/cb` |
 | Windows x64 (cross-built) | `blacksmith-32vcpu-ubuntu-2404` | sticky disk `engine-tree-win-x64-<generation>` |
-| macOS arm64 | `blacksmith-12vcpu-macos-27` | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
-| Windows arm64 | `blacksmith-12vcpu-macos-27` (an arm64 host builds V8's arm64 snapshot natively) | Actions artifacts `engine-win-arm64-<generation>-<xcode build>-<sdk>-*` |
+| macOS arm64 | `blacksmith-12vcpu-macos-27` (`pr-mac`, seed), `blacksmith-6vcpu-macos-27` (`main-mac`) | Actions artifacts `engine-mac-<generation>-<xcode build>-<sdk>-*` (macOS runners have no sticky disks, and their Actions cache is GitHub's own 10 GB one, too small for a Mac tree) |
+| Windows arm64 | `blacksmith-6vcpu-macos-27` (`main-mac`, `blacksmith-12vcpu-macos-27` for seed; an arm64 host builds V8's arm64 snapshot natively) | Actions artifacts `engine-win-arm64-<generation>-<xcode build>-<sdk>-*` |
 | Linux arm64 (cross-built, main only) | `blacksmith-32vcpu-ubuntu-2404` (Chromium's Debian arm64 sysroot, which `.gclient`'s `target_cpu` fetches; V8's `clang_x64_v8_arm64` snapshot toolchain) | sticky disk `engine-tree-linux-arm64-<generation>` |
-| macOS x64 (cross-built, main only) | `blacksmith-12vcpu-macos-27` (V8's `clang_arm64_v8_x64` snapshot toolchain) | Actions artifacts `engine-mac-x64-<generation>-<xcode build>-<sdk>-*` |
+| macOS x64 (cross-built, main only) | `blacksmith-6vcpu-macos-27` (`main-mac`, `blacksmith-12vcpu-macos-27` for seed; V8's `clang_arm64_v8_x64` snapshot toolchain) | Actions artifacts `engine-mac-x64-<generation>-<xcode build>-<sdk>-*` |
 
 Pull requests build only Linux x64, Windows x64 and macOS arm64 (`plan.py`'s `PR_PLATFORMS`); Windows arm64, Linux
 arm64 and macOS x64 build and publish on main.
@@ -35,14 +35,18 @@ siso decides what to rebuild from file mtimes. Everything here exists to change 
   - `out/`;
   - a listing of every entry.
 
-  Restore downloads the parts and checks every SHA-256 before extracting. It rebuilds the tree into an empty root,
-  removes what was deleted since the base, and fails unless the result is exactly the saved listing.
+  Restore streams ranged ZIP downloads into the parts and checks every SHA-256 before unpacking the tars. New
+  indexes sign the ordered list of base piece hashes so workers can verify the pieces independently. Older indexes
+  still require SHA-256 over the concatenated base. Main records the piece hashes during that check and signs them
+  for its next pack. Restore rebuilds the tree into an empty root, removes what was deleted since the base, and
+  fails unless the result is exactly the saved listing.
   - The index naming the parts carries an HMAC keyed by the main-only secret. Main and the seed refuse an index they
     didn't sign, whether or not the cache backend scopes entries by branch.
   - Each part's key is looked up before its index is saved.
-  - Seed checkpoints use their own `-seed-index-` prefix, so main never builds on an unfinished seed. `mtime_rescue.py` then
-  reconciles siso's recorded state with the image's Xcode: where the content matches the recorded digest, it puts the
-  recorded mtime back, or patches the record for a file it can't write.
+  - Seed checkpoints use their own `-seed-index-` prefix, so main never builds on an unfinished seed.
+  - The signed index covers a compact record of siso file and symlink mtimes. `mtime_rescue.py` skips export only
+    when the output path and state digest match and every present entry has its recorded mtime. Otherwise it
+    exports the state, checks changed entries by content and restores mtimes or patches records for read-only files.
 - **The series.**
   - `sync_tree.py` (macOS and Linux) materializes the whole series from the series base in a scratch dir. It writes into
     the tree only paths whose type, mode, link target or bytes differ, then runs `series.py check`.
@@ -109,7 +113,9 @@ another branch's overlay, and after main moves the branch starts again from main
   (`tripwire.py`) keeps an HMAC over every byte of the tree, keyed by a secret only `engine-publish` holds, and binds
   it to the platform and generation.
   - A main build verifies it first. It refuses a disk anything else committed, a disk with files but no seal, and a
-    seal for another platform or generation.
+    seal for another platform or generation. Workers scan and hash disjoint subtrees in parallel. Format 1 JSON
+    seals remain readable. The next seal writes format 2 with tab-separated rows in deterministic traversal order.
+    Paths and link targets escape percent, tab and newline as `%25`, `%09` and `%0a`. The HMAC binds the format.
   - It seals again only after a build that ran to completion, whether it built or failed.
   - An interrupted main build leaves the old seal, so the next run refuses until the tree is reseeded.
 
@@ -128,10 +134,12 @@ release isn't its table row. The full design, including the weekly clean-rebuild
 gh auth login                                        # once; accept the invitation to ardia-browser/engines
 scripts/engine/fetch-ci-engine.sh --pr 1234          # this machine's platform, into ~/.cache/ardia/ci-engines
 scripts/engine/fetch-ci-engine.sh --pr 1234 --install   # macOS, with the PR checked out: the next app build uses it
+scripts/engine/fetch-ci-engine.sh --run 50472769997  # a branch dispatch's engine-dev-<platform> artifact (3 days)
 ```
 
 No token goes anywhere but GitHub. `--install` calls `packages/ardiacore/scripts/fetch-engine.sh --adopt`, which
-records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this checkout's macOS engine key.
+records the engine as `match=exact` with `version=ci-pr-<n>-<run>` (`ci-run-<run>-<attempt>` for `--run`) under this
+checkout's macOS engine key.
 
 ## Maintainers
 
@@ -158,11 +166,14 @@ records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this ch
     waiting for the private engines repo, the App or the age key (which only PR engines need). `ENGINE_CI_ENABLED` turns
     them on too, so stopping main's automatic builds means neither variable is `true`; a dispatch by hand still runs.
     Only `main-tree`, `main-mac` and `tables` hold `contents: write`, each in the main-only `engine-publish`
-    environment, and `publish.sh` refuses any ref but main and any HEAD not on `origin/main`.
-  - A rerun never replaces a published asset: when the key's release already holds its archive, `publish.sh` uploads
-    nothing and takes the table row from that asset's digest, after checking every companion file is there (and on the
-    Mac that the symbols name this build's crashes). A release it can't read stops the publish instead of re-uploading,
-    and an incomplete one stops with what to upload by hand.
+    environment. Before writing, `publish.sh` requires the main ref and a HEAD on `origin/main`.
+  - Main checks each missing table row on the free planner and again after acquiring the platform lock.
+    A published prerelease qualifies when the tag commit matches the engine key, the archive and all companions
+    finished uploading, and the final `<archive>.published.json` records the archive digest. The verified row goes
+    straight to `tables`. An incomplete upload may still be in progress during planning, so the locked check
+    decides whether to stop for inspection. Scheduled keepalive mounts still cover every live disk.
+  - On a fresh publish, the macOS and Linux publishers package once. Windows uploads the ZIP from `tree.sh package`.
+    The Mac framework uses xz preset 6 for releases and 1 for dry runs. `ARDIA_ENGINE_XZ_LEVEL` accepts 0 through 9.
 
 ## One-time setup
 

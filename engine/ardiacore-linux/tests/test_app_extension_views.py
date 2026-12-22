@@ -44,10 +44,9 @@ class AppExtensionViewTests(unittest.TestCase):
                 hook = re.split(r'\n    (?:hooks\.|return hooks;)', hooks[start:], maxsplit=1)[0]
                 self.assertLess(hook.index(f'ardia::{helper}('),
                                 hook.index('host->NoteExtensionViewBrowser(host->BrowserOf(contents))'))
-        shown = body(self.host, 'Browser* ShownBrowserIn(')
-        self.assertLess(shown.index('extension_view_browsers_.find(window_handle)'),
-                        shown.index('for (const auto& [browser, hosted] : hosted_)'))
-        self.assertIn('acted->second->GetProfile() == profile', shown)
+        finish = body(self.host, 'void FinishOpenExtensionView(')
+        self.assertIn('BrowserOf(FindTab(source))', finish)
+        self.assertIn('kind == AppExtensionViewKind::kPopup', finish)
         closed = body(self.host, 'void OnBrowserClosed(')
         self.assertIn('extension_view_browsers_', closed)
         self.assertIn('extension_view_browsers_.erase(window_handle)', body(self.host, 'void DetachWindow('))
@@ -59,12 +58,17 @@ class AppExtensionViewTests(unittest.TestCase):
         self.assertIn('op == "nativeView"', view_op)
         self.assertIn('WaylandSurfaceOfNative(native)', view_op)
         self.assertIn('X11WindowOfNative(native)', view_op)
-        self.assertIn('reply.SendValue(base::Value());', view_op)
-        self.assertNotIn('result.Set("handle", base::Value())', view_op)
+        self.assertIn('reply.SendValue(ardia::desktop::DesktopNativeViewReply(handle));', view_op)
+        self.assertNotIn('result.Set("handle"', view_op)
         self.assertIn('ardia::desktop::HasLiveDesktopFrame(hosted.view->contents(), args)', view_op)
         tab_native_view = body(self.host, 'void NativeViewOp(')
         self.assertIn('std::move(reply).Run(base::Value());', tab_native_view)
-        self.assertNotIn('result.Set("handle", base::Value())', tab_native_view)
+        self.assertIn('ardia::desktop::DesktopNativeViewReply(handle)', tab_native_view)
+        self.assertNotIn('result.Set("handle"', tab_native_view)
+        shared = (DESKTOP / 'ac_desktop_tab_calls.cc').read_text()
+        reply = shared[shared.index('base::Value DesktopNativeViewReply('):]
+        reply = reply[:reply.index('\n}\n')]
+        self.assertLess(reply.index('if (handle == 0) {\n    return base::Value();'), reply.index('result.Set("handle"'))
 
     def test_the_view_is_a_normal_window_wayland_hosts_like_a_page(self):
         self.assertIn('views::Widget::InitParams::TYPE_WINDOW)', self.view)
@@ -94,7 +98,8 @@ class AppExtensionViewTests(unittest.TestCase):
         closed = body(self.host, 'void ExtensionViewClosed(')
         self.assertLess(closed.index('"windowClose"'), closed.index('extension_views_.erase(found)'))
         resized = body(self.host, 'void ExtensionViewResized(')
-        self.assertIn('"preferredSize"', resized)
+        self.assertIn('ardia::desktop::PreferredSizeEvent(', resized)
+        self.assertIn('ContentScale()', resized)
         for teardown in ('OnBrowserClosed', 'OnExtensionUnloaded', 'OnProfileWillBeDestroyed', 'OnShutdown',
                          'OnExtensionHostRegistryShutdown'):
             method = self.view[self.view.index(f'void DesktopExtensionView::{teardown}('):]

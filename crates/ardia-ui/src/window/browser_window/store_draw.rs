@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use ardia_state::windows::CommandBarPlacementState;
-use ardia_state::{BrowserState, TabId, Topics};
-use gpui::{App, AppContext as _, Context, Entity, Window};
+use ardia_state::{BrowserState, Topics};
+use gpui::{AppContext as _, Context, Entity, Window};
 
 use super::BrowserWindowView;
 use crate::report::sheet::ReportSheetView;
@@ -106,12 +106,8 @@ impl BrowserWindowView {
         {
             return false;
         }
-        let mut window = (**new).clone();
-        window.chrome.command_bar = old.chrome.command_bar.clone();
-        let mut probe = next.clone();
-        probe.windows = Arc::clone(&before.windows);
-        window == **old
-            && before.same_apart_from_library(&probe)
+        new.eq_ignoring_command_bar(old)
+            && before.same_apart_from_library_and_windows(next)
             && Arc::ptr_eq(&before.history, &next.history)
             && Arc::ptr_eq(&before.downloads, &next.downloads)
             && Arc::ptr_eq(&before.typed_redirects, &next.typed_redirects)
@@ -181,15 +177,6 @@ impl BrowserWindowView {
                 self.sidebar_state = None;
                 cx.notify();
             }
-        }
-    }
-
-    pub(super) fn reveal_page_at_once(&self, tab: &TabId, window: &Window, cx: &App) {
-        let Some(view) = self.natives.view_of(tab, self.gpui_window, cx) else {
-            return;
-        };
-        if window.reveal_native_view_immediately(&view) {
-            ardia_telemetry::counts::count("tab_switch_pages_revealed_at_once");
         }
     }
 

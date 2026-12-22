@@ -9,6 +9,8 @@ publish.workspace = true
 doctest = false
 
 [dependencies]
+arc-swap = "1.8"
+ardia-platform.workspace = true
 ardia-profile.workspace = true
 ardia-theme.workspace = true
 ardia-sync-merge.workspace = true
@@ -45,9 +47,12 @@ winapi-util = "0.1"
 test-hooks = []
 
 [dev-dependencies]
+ardia-mobile-store.workspace = true
 ardia-update-core = { workspace = true, features = ["rustcrypto"] }
 ardia-shell-migration.workspace = true
 proptest = "1"
+rayon = "1.12"
+stateright = "0.31"
 tempfile = "3"
 
 [lints]

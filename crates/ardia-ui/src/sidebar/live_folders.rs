@@ -25,11 +25,12 @@ use crate::primitives::fade_label::fade_label;
 use crate::primitives::favicon::{favicon_of, render_favicon};
 use crate::primitives::icons::Icon;
 use crate::primitives::tokens::{line_height, space, type_size};
+use crate::primitives::unread::{UNREAD_DOT, unread_dot};
 use crate::scale::px;
 use crate::sidebar::group_list::motion::group_ui;
 use crate::sidebar::group_list::{
-    FoldMember, GROUP_INNER_RADIUS, GroupBlock, TITLE_GAP, TITLE_TRAILING, folder_or_icon,
-    group_surface, group_title_color,
+    FoldMember, GroupBlock, TITLE_GAP, TITLE_TRAILING, folder_or_icon, group_surface,
+    group_title_color,
 };
 use crate::sidebar::motion_clock;
 use crate::sidebar::row_look;
@@ -41,9 +42,9 @@ pub use glyphs::{
     glyph, refresh_arrow_spinner, refresh_spinner, sf,
 };
 use rows::{
-    Completion, Folder, FolderData, Item, Note, Row, active_live_tab, entry_anchor, folder_note,
-    folder_rows, item_tab, keep_key, place_live, pr_badge, service_icon, stack_tab_open,
-    status_text, strays, updating,
+    Completion, Folder, FolderData, Item, Note, Row, Section, active_live_tab, entry_anchor,
+    folder_note, folder_rows, item_tab, keep_key, place_live, pr_badge, service_icon,
+    stack_tab_open, status_text, strays, updating,
 };
 
 pub const PAD: f32 = ardia_theme::tokens::space::XXS;
@@ -118,15 +119,6 @@ pub fn live_colors(c: &Chrome) -> LiveColors {
     crate::live::card::live_colors(c.p)
 }
 
-fn dot(size: f32, color: Hsla) -> AnyElement {
-    div()
-        .flex_none()
-        .size(px(size))
-        .rounded_full()
-        .bg(color)
-        .into_any_element()
-}
-
 pub fn live_folder_icon(c: &Chrome, folder: &Folder, open: bool) -> AnyElement {
     if c.state.settings.live_folder_icon != LiveFolderIcon::Service {
         return folder_or_icon(
@@ -146,9 +138,36 @@ pub fn live_folder_icon(c: &Chrome, folder: &Folder, open: bool) -> AnyElement {
     render_favicon(&favicon, c.look.icon_points(sidebar::ROW_FAVICON), c.p)
 }
 
-#[derive(Default)]
+pub(crate) const LIVE_STARTS_KEPT: usize = 1024;
+
 struct LiveClock {
     first_seen: HashMap<(String, String), Instant>,
+    prune_above: usize,
+}
+
+impl Default for LiveClock {
+    fn default() -> Self {
+        LiveClock {
+            first_seen: HashMap::new(),
+            prune_above: LIVE_STARTS_KEPT,
+        }
+    }
+}
+
+impl LiveClock {
+    fn first_seen(&mut self, key: (String, String)) -> Instant {
+        if let Some(start) = self.first_seen.get(&key) {
+            return *start;
+        }
+        let start = motion_clock::now();
+        self.first_seen.insert(key, start);
+        if self.first_seen.len() > self.prune_above {
+            self.first_seen
+                .retain(|_, start| motion_clock::since(*start) <= rows::COMPLETION_WINDOW);
+            self.prune_above = (2 * self.first_seen.len()).max(LIVE_STARTS_KEPT);
+        }
+        start
+    }
 }
 
 impl Global for LiveClock {}
@@ -200,11 +219,7 @@ struct CompletingRow {
 
 impl RenderOnce for CompletingRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let start = *cx
-            .default_global::<LiveClock>()
-            .first_seen
-            .entry(self.key)
-            .or_insert_with(motion_clock::now);
+        let start = cx.default_global::<LiveClock>().first_seen(self.key);
         let delay = rows::COMPLETION_WINDOW.saturating_sub(LIVE_FOLD + LIVE_FOLD_FINISH_GUARD);
         let elapsed = motion_clock::since(start);
         let fold = if elapsed <= delay {
@@ -233,11 +248,9 @@ struct PoppingIcon {
 
 impl RenderOnce for PoppingIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let start = *cx
+        let start = cx
             .default_global::<LiveClock>()
-            .first_seen
-            .entry((format!("pop:{}", self.key.0), self.key.1))
-            .or_insert_with(motion_clock::now);
+            .first_seen((format!("pop:{}", self.key.0), self.key.1));
         let t = motion_clock::since(start).as_secs_f64() / ICON_POP.as_secs_f64();
         if t < 1.0 {
             window.request_animation_frame();
@@ -529,8 +542,11 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
                 div()
                     .absolute()
                     .left(px(UNREAD_DOT_LEFT + indent))
-                    .top(px((sidebar::row_height() - 5.) / 2.))
-                    .child(dot(5., p.accent)),
+                    .top(px((sidebar::row_height() - UNREAD_DOT) / 2.))
+                    .child(
+                        unread_dot(Some(title_color), p.dark)
+                            .debug_selector(|| "live-item-unread".into()),
+                    ),
             )
         })
         .child(icon_el)
@@ -602,22 +618,17 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
             let emit = c.emit.clone();
             let window_id = c.window.id.clone();
             crate::sidebar::hover_card::attach_card(row, c, &card_key, width, hover, move || {
-                crate::primitives::controls::hover_card(&p)
-                    .w(px(width))
-                    .child(div().p(px(ardia_theme::tokens::space::L)).child(
-                        crate::live::card::live_item_card(
-                            &crate::live::card::CardContext {
-                                host: host.as_ref(),
-                                p: &p,
-                                emit: &emit,
-                                window: &window_id,
-                                now: now_millis(),
-                            },
-                            &folder,
-                            &stored,
-                        ),
-                    ))
-                    .into_any_element()
+                crate::live::card::live_item_card(
+                    &crate::live::card::CardContext {
+                        host: host.as_ref(),
+                        p: &p,
+                        emit: &emit,
+                        window: &window_id,
+                        now: now_millis(),
+                    },
+                    &folder,
+                    &stored,
+                )
             })
             .into_any_element()
         }
@@ -748,6 +759,10 @@ fn more_row(x: &Ctx, section: rows::Section, count: usize) -> AnyElement {
     .into_any_element()
 }
 
+fn stack_action_radius() -> f32 {
+    row_look::action_radius(row_look::chrome_radius(), STACK_HEIGHT)
+}
+
 fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f32) {
     let c = x.c;
     let p = *c.p;
@@ -756,11 +771,12 @@ fn stack_block(x: &Ctx, id: &str, repo: &str, items: &[Item]) -> (AnyElement, f3
     let short = repo.split('/').nth(1).unwrap_or(repo).to_owned();
     let key = GroupId::new(format!("stack:{}:{id}", x.folder.id));
     let hide = (!tab_open).then(|| {
-        row_look::close_button(
+        row_look::close_button_with_radius(
             row_id("live-stack-hide", key.as_str()),
             Icon::XMark,
             "Hide Stack Until Refresh",
             c.p,
+            stack_action_radius(),
         )
         .on_click({
             let sink = Rc::clone(x.sink);
@@ -903,7 +919,7 @@ impl RenderOnce for StackChevron {
                 crate::sidebar::group_list::glyphs::CHEVRON_DOWN,
                 12.,
                 self.color,
-                -std::f32::consts::FRAC_PI_2 * (1.0 - open),
+                gpui::turns(-0.25 * (1.0 - open)),
             ))
     }
 }
@@ -913,6 +929,7 @@ fn header(x: &Ctx) -> AnyElement {
     let p = *c.p;
     let folder = x.folder;
     let collapsed = folder.collapsed;
+    let title_color = group_title_color(c.look.dark, c.look.high_contrast);
     let status = x.data.status.as_ref();
     let busy = updating(status);
     let tip = status_text(status, x.data.hidden.len(), now_millis());
@@ -940,7 +957,10 @@ fn header(x: &Ctx) -> AnyElement {
                 .mr(px(space::XXS))
                 .gap(px(space::XS))
                 .when(collapsed && !x.data.unread.is_empty(), |this| {
-                    this.child(dot(7., p.accent))
+                    this.child(
+                        unread_dot(Some(title_color), p.dark)
+                            .debug_selector(|| "live-folder-unread".into()),
+                    )
                 })
                 .when(collapsed, |this| {
                     this.child(badge(x.data.items.len().to_string(), c.p))
@@ -971,7 +991,8 @@ fn header(x: &Ctx) -> AnyElement {
                 .into_any_element()
         });
         let over = IconButton::new(row_id("live-refresh", &folder.id), Icon::Reload, c.p)
-            .size(icon_button::S)
+            .glyph(icon_button::S.glyph)
+            .square(SLOT, row_look::group_action_radius())
             .tooltip(tip, c.p)
             .on_click(header_action(x.sink, refresh))
             .into_any_element();
@@ -1002,10 +1023,10 @@ fn header(x: &Ctx) -> AnyElement {
             row_id("live-header", &folder.id),
             folder.name.clone(),
             sidebar::row_height(),
-            GROUP_INNER_RADIUS,
+            sidebar::group_inner_radius(),
         ),
         sidebar::ROW_CONTENT_LEFT,
-        sidebar::ROW_TRAILING,
+        row_look::close_inset(),
     );
     header
         .aria_expanded(!collapsed)
@@ -1049,7 +1070,7 @@ fn header(x: &Ctx) -> AnyElement {
                         .child(
                             fade_label(
                                 SharedString::from(folder.name.clone()),
-                                group_title_color(c.look.dark, c.look.high_contrast),
+                                title_color,
                                 c.points(type_size::body()),
                             )
                             .weight(FontWeight::MEDIUM)
@@ -1094,7 +1115,13 @@ pub fn live_folder_block(
         hidden_and_items: (data.hidden.clone(), item_ids),
     };
     let (hidden, items) = &x.hidden_and_items;
-    let rows = folder_rows(folder, &data.items, &data.show_all);
+    let show_all: HashSet<Section> = data
+        .show_all
+        .iter()
+        .filter(|(shown_in, _)| shown_in == window)
+        .map(|(_, section)| *section)
+        .collect();
+    let rows = folder_rows(folder, &data.items, &show_all);
     let stray_ids = strays(&x.view, &folder.id, items, hidden);
     let active = active_live_tab(c.active.map(|t| t.as_ref()), &folder.id, hidden);
     let keep = folder
@@ -1356,6 +1383,58 @@ mod ui_tests {
     use crate::tests::support::Browser;
     use gpui::TestAppContext;
 
+    fn live_pass(clock: &mut LiveClock, batch: usize, rows: usize) -> Vec<Instant> {
+        (0..rows)
+            .map(|i| clock.first_seen((format!("folder-{batch}"), format!("item-{i}"))))
+            .collect()
+    }
+
+    #[test]
+    fn stack_actions_use_the_fixed_stack_height_at_every_tab_size() {
+        for minimal in [false, true] {
+            row_look::sync_chrome_radius(None, minimal);
+            for size in ardia_theme::SidebarTextSize::all() {
+                sidebar::set_row_metrics(sidebar::RowMetrics::of(minimal, size));
+                assert_eq!(
+                    stack_action_radius(),
+                    icon_button::nested_radius(
+                        row_look::chrome_radius(),
+                        (STACK_HEIGHT - SLOT) / 2.0,
+                        SLOT,
+                    ),
+                    "{minimal} {size:?}",
+                );
+            }
+        }
+        sidebar::set_row_metrics(sidebar::RowMetrics::BASE);
+        row_look::sync_chrome_radius(None, false);
+    }
+
+    #[test]
+    fn every_live_row_drawn_in_one_pass_keeps_its_start_past_the_cap() {
+        motion_clock::step_by_hand();
+        let mut clock = LiveClock::default();
+        let rows = LIVE_STARTS_KEPT + LIVE_STARTS_KEPT / 4;
+        let first = live_pass(&mut clock, 0, rows);
+        motion_clock::advance(Duration::from_millis(16));
+        assert_eq!(live_pass(&mut clock, 0, rows), first);
+    }
+
+    #[test]
+    fn starts_of_rows_that_finished_completing_are_forgotten() {
+        motion_clock::step_by_hand();
+        let mut clock = LiveClock::default();
+        let rows = LIVE_STARTS_KEPT * 3 / 4;
+        let mut most = 0;
+        for batch in 0..8 {
+            live_pass(&mut clock, batch, rows);
+            most = most.max(clock.first_seen.len());
+            motion_clock::advance(rows::COMPLETION_WINDOW + Duration::from_millis(1));
+        }
+        assert_eq!(clock.first_seen.len(), rows);
+        assert!(most <= 2 * LIVE_STARTS_KEPT, "{most}");
+    }
+
     #[test]
     fn badge_and_completion_colours_follow_the_live_tokens() {
         let colors = LiveColors {
@@ -1403,6 +1482,9 @@ mod ui_tests {
         browser.redraw(cx);
         let header = browser.drawn(cx, "live-folder-header");
         let controls = browser.drawn(cx, "live-folder-controls");
+        let unread = browser.drawn(cx, "live-folder-unread");
+        assert_eq!(unread.size.width, px(UNREAD_DOT));
+        assert!(controls.contains(&unread.center()));
         let (title, _) = take_painted_labels()
             .into_iter()
             .find(|(bounds, _)| header.contains(&bounds.center()))
@@ -1450,6 +1532,7 @@ mod ui_tests {
                 pr("1", Section::Authored, None),
                 pr("2", Section::Review, None),
             ],
+            unread: HashSet::from(["1".into()]),
             status: Some(Status {
                 state: FetchState::Idle,
                 last_fetch: Some(0),
@@ -1460,6 +1543,9 @@ mod ui_tests {
         let browser = Browser::open_with(cx, |host| host.set_live_folder(f, data));
         browser.redraw(cx);
         assert!(browser.bounds(cx, "live-folder-header").is_some());
+        let unread = browser.drawn(cx, "live-item-unread");
+        assert_eq!(unread.size.height, px(UNREAD_DOT));
+        assert!(browser.bounds(cx, "live-folder-unread").is_none());
         browser.host.take_calls();
         browser.click(cx, "live-folder-header");
         assert!(browser.host.calls().contains(&crate::mock::HostCall::Live(

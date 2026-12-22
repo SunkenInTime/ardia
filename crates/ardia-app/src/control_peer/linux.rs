@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use super::{
+use crate::control_peer::{
     BROWSER_EXECUTABLES, ControlPeer, PeerToken, start_time_in_stat, started_of, token_for,
 };
 use crate::control_scope::PerScope;
@@ -27,7 +27,7 @@ pub fn remember_own_executable() {
     own_executable();
 }
 
-pub(super) fn own_executable() -> Option<String> {
+pub(crate) fn own_executable() -> Option<String> {
     OWN_EXECUTABLE
         .get_or_init(|| {
             std::fs::read_link("/proc/self/exe")
@@ -55,6 +55,38 @@ pub fn launched_from_own_install(own_executable: &str, peer: &str) -> bool {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| BROWSER_EXECUTABLES.contains(&name)))
+}
+
+fn appimage_browser(path: &str) -> bool {
+    path.starts_with('/')
+        && path
+            .strip_suffix("/lib/ardia/ardia")
+            .and_then(|mount| mount.rsplit('/').next())
+            .is_some_and(|name| {
+                name.starts_with(".mount_") || name.starts_with("appimage_extracted_")
+            })
+}
+
+pub(crate) fn same_appimage_browser(own: &str, peer: &ControlPeer, token: &PeerToken) -> bool {
+    matches_appimage(own, peer, "/proc/self/exe") && alive(token)
+}
+
+fn matches_appimage(
+    own: &str,
+    peer: &ControlPeer,
+    executable: impl AsRef<std::path::Path>,
+) -> bool {
+    let (Some(path), Some(hash)) = (peer.path.as_deref(), peer.cdhash.as_deref()) else {
+        return false;
+    };
+    if !appimage_browser(own) || !appimage_browser(path) {
+        return false;
+    }
+    std::fs::File::open(executable)
+        .ok()
+        .and_then(|mut file| executable_digest(&mut file, EXECUTABLE_HASH_LIMIT))
+        .as_deref()
+        == Some(hash)
 }
 
 pub(super) fn start_time(pid: i32) -> Option<u64> {
@@ -167,7 +199,7 @@ fn same_file(running: &std::fs::File, path: &str) -> bool {
 }
 
 fn keyed_by_its_file(path: &str) -> bool {
-    !super::acts_for_others(path)
+    !crate::control_peer::acts_for_others(path)
         && !own_executable().is_some_and(|own| launched_from_own_install(&own, path))
 }
 
@@ -229,7 +261,7 @@ pub(super) fn copies_a_runner(
             let path = entry.path();
             let Some(candidate) = path
                 .to_str()
-                .filter(|candidate| super::acts_for_others(candidate))
+                .filter(|candidate| crate::control_peer::acts_for_others(candidate))
             else {
                 return false;
             };
@@ -362,3 +394,11 @@ pub fn resolve_self() -> ControlPeer {
         ..ControlPeer::unknown(std::process::id() as i32)
     }
 }
+
+pub fn signed_for_distribution() -> bool {
+    false
+}
+
+#[cfg(test)]
+#[path = "tests/linux.rs"]
+pub(crate) mod linux_tests;

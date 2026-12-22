@@ -15,8 +15,9 @@ use ardia_update_core::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::desktop_update_worker::{SignedAsset, UpdateWorker, download_signed, prune_entries};
+use crate::desktop_update_worker::{SignedAsset, download_signed, prune_entries};
 use crate::net::{NetError, Transport};
+use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
 
 pub const RELEASE_FEED: &str = "https://github.com/ardia-browser/ardia/releases/latest/download/";
 pub const STABLE_FEED: &str = "windows-update-stable.feed";
@@ -168,11 +169,12 @@ pub struct Offer {
     pub bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Checked {
-    UpToDate,
-    Offer(Offer),
-}
+pub type Checked = lifecycle::Checked<Offer>;
+pub type Session = lifecycle::Session<Offer, Ready>;
+pub type Backend = DesktopBackend<WindowsInstaller>;
+const UP_TO_DATE: Checked = Checked::UpToDate {
+    newer_than_latest: false,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -238,7 +240,7 @@ pub fn verify_offer(
         core_channel(channel),
     ) {
         Ok(update) => update,
-        Err(UpdateError::NotNewer) => return Ok(Checked::UpToDate),
+        Err(UpdateError::NotNewer) => return Ok(UP_TO_DATE),
         Err(error) => return Err(Failure::Refused(error)),
     };
     let offered = Version::parse(update.version).map_err(Failure::Refused)?;
@@ -337,7 +339,7 @@ pub fn check(
         MAX_ENVELOPE_BYTES,
     )?;
     if status == 404 {
-        return Ok(Checked::UpToDate);
+        return Ok(UP_TO_DATE);
     }
     if !(200..300).contains(&status) {
         return Err(Failure::Status(status));
@@ -608,11 +610,19 @@ pub fn reopens_after(install: QuitInstall, session_ending: impl FnOnce() -> bool
     install == QuitInstall::Refused && !session_ending()
 }
 
-pub fn reopen_after_refused_install(install: QuitInstall, session_ending: impl FnOnce() -> bool) {
+pub fn reopen_after_refused_install(
+    app: &crate::coordinator::AppCoordinator,
+    install: QuitInstall,
+    session_ending: impl FnOnce() -> bool,
+) {
     if !reopens_after(install, session_ending) {
         return;
     }
-    match reopen_after_exit() {
+    let target = crate::relaunch::RelaunchTarget::current(app.config());
+    match target
+        .ok_or_else(|| std::io::Error::other("no safe restart target"))
+        .and_then(|target| target.start())
+    {
         Ok(()) => {
             ardia_telemetry::counts::count("windows_update_refused_reopens");
             log::info!(
@@ -624,108 +634,6 @@ pub fn reopen_after_refused_install(install: QuitInstall, session_ending: impl F
             log::warn!("[updater] Ardia won't reopen after the installer didn't start: {problem}");
         }
     }
-}
-
-pub const REOPEN_AFTER_ENV: &str = "ARDIA_REOPEN_AFTER_HANDLE";
-pub const REOPEN_PROGRAM_ENV: &str = "ARDIA_REOPEN_PROGRAM";
-pub const REOPEN_SCRIPT: &str = concat!(
-    "$ErrorActionPreference = 'Stop'; ",
-    "$exited = New-Object System.Threading.ManualResetEvent $false; ",
-    "$exited.SafeWaitHandle = New-Object Microsoft.Win32.SafeHandles.SafeWaitHandle ([IntPtr][long]$env:ARDIA_REOPEN_AFTER_HANDLE), $true; ",
-    "$program = $env:ARDIA_REOPEN_PROGRAM; ",
-    "Remove-Item Env:ARDIA_REOPEN_AFTER_HANDLE, Env:ARDIA_REOPEN_PROGRAM; ",
-    "try { [void]$exited.WaitOne() } finally { $exited.Dispose() }; ",
-    "Add-Type -Namespace ArdiaReopen -Name Session -MemberDefinition '[DllImport(\"user32.dll\")] public static extern int GetSystemMetrics(int index);'; ",
-    "if ([ArdiaReopen.Session]::GetSystemMetrics(0x2000) -ne 0) { exit 3 }; ",
-    "$start = New-Object System.Diagnostics.ProcessStartInfo; ",
-    "$start.FileName = $program; ",
-    "$start.UseShellExecute = $false; ",
-    "$start.WorkingDirectory = [System.IO.Path]::GetDirectoryName($program); ",
-    "[void][System.Diagnostics.Process]::Start($start)",
-);
-
-pub fn reopen_waiter(system_root: &Path, exited: u64, program: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new(
-        system_root
-            .join("System32")
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe"),
-    );
-    command
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            REOPEN_SCRIPT,
-        ])
-        .env(REOPEN_AFTER_ENV, exited.to_string())
-        .env(REOPEN_PROGRAM_ENV, program)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    command
-}
-
-#[cfg(windows)]
-fn inheritable_exit_handle(
-    process: std::os::windows::io::BorrowedHandle<'_>,
-) -> std::io::Result<std::os::windows::io::OwnedHandle> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use windows_sys::Win32::Foundation::DuplicateHandle;
-    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    let mut duplicate = std::ptr::null_mut();
-    let copied = unsafe {
-        DuplicateHandle(
-            GetCurrentProcess(),
-            process.as_raw_handle(),
-            GetCurrentProcess(),
-            &mut duplicate,
-            SYNCHRONIZE,
-            1,
-            0,
-        )
-    } != 0;
-    if !copied {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(duplicate) })
-}
-
-#[cfg(windows)]
-fn reopen_after_exit() -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-    use windows_sys::Win32::System::Threading::{
-        CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess,
-    };
-    let system_root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no SystemRoot"))?;
-    let program = std::env::current_exe()?;
-    let exited = inheritable_exit_handle(unsafe {
-        std::os::windows::io::BorrowedHandle::borrow_raw(GetCurrentProcess())
-    })?;
-    let start = |flags: u32| {
-        let mut waiter = reopen_waiter(&system_root, exited.as_raw_handle() as u64, &program);
-        waiter.creation_flags(flags);
-        crate::spawn::spawn(&mut waiter)
-    };
-    start(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
-        .or_else(|_| start(CREATE_NO_WINDOW))
-        .map(drop)
-}
-
-#[cfg(not(windows))]
-fn reopen_after_exit() -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "Ardia reopens itself after a refused installer only on Windows",
-    ))
 }
 
 pub fn install_failure_notice() -> String {
@@ -875,157 +783,76 @@ fn spawn_installer(_path: &Path) -> std::io::Result<()> {
     ))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Session {
-    UpToDate,
-    Found(Offer),
-    Ready(Ready),
-    Failed(Failure),
+#[derive(Clone)]
+pub struct WindowsInstaller {
+    install: Install,
+    feed: Feed,
 }
 
-pub fn run_session(
-    transport: &dyn Transport,
-    feed: &Feed,
-    install: &Install,
-    downloads: &Path,
-    channel: UpdateChannel,
-    fetch_installer: bool,
-) -> Session {
-    run_session_with_progress(
-        transport,
-        feed,
-        install,
-        downloads,
-        channel,
-        fetch_installer,
-        &mut |_, _, _| {},
-    )
-}
+impl UpdateInstaller for WindowsInstaller {
+    type Install = Install;
+    type Offer = Offer;
+    type Ready = Ready;
 
-pub fn run_session_with_progress(
-    transport: &dyn Transport,
-    feed: &Feed,
-    install: &Install,
-    downloads: &Path,
-    channel: UpdateChannel,
-    fetch_installer: bool,
-    progress: &mut dyn FnMut(&Offer, u64, u64),
-) -> Session {
-    match check(transport, feed, install, channel) {
-        Err(failure) => Session::Failed(failure),
-        Ok(Checked::UpToDate) => Session::UpToDate,
-        Ok(Checked::Offer(offer)) if !fetch_installer => Session::Found(offer),
-        Ok(Checked::Offer(offer)) => {
-            progress(&offer, 0, offer.bytes);
-            match download_with_progress(
-                transport,
-                feed,
-                &offer,
-                downloads,
-                &mut |received, total| progress(&offer, received, total),
-            ) {
-                Ok(ready) => Session::Ready(ready),
-                Err(failure) => Session::Failed(failure),
-            }
-        }
+    const THREAD: &'static str = "windows-update";
+    const START_FAILURE: &'static str = "couldn't start the Windows update check";
+
+    fn feed_url(&self, channel: UpdateChannel) -> String {
+        self.feed.url(channel)
+    }
+
+    fn install(&self) -> Install {
+        self.install.clone()
+    }
+
+    fn check(
+        &self,
+        transport: &dyn Transport,
+        install: &Install,
+        channel: UpdateChannel,
+    ) -> Result<Checked, Failure> {
+        check(transport, &self.feed, install, channel)
+    }
+
+    fn package_bytes(offer: &Offer) -> Option<u64> {
+        Some(offer.bytes)
+    }
+
+    fn stage(
+        &self,
+        transport: &dyn Transport,
+        offer: &Offer,
+        downloads: &Path,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Ready, Failure> {
+        download_with_progress(transport, &self.feed, offer, downloads, progress)
+    }
+
+    fn version(offer: &Offer) -> &str {
+        &offer.version
+    }
+
+    fn staged_offer(ready: &Ready) -> &Offer {
+        &ready.offer
+    }
+
+    fn same_release(staged: &Offer, offered: &Offer) -> bool {
+        staged.build == offered.build
     }
 }
 
-#[derive(Clone)]
-pub struct Backend {
-    install: Install,
-    feed: Feed,
-    downloads: PathBuf,
-    transport: Arc<dyn Transport>,
-    worker: UpdateWorker<Ready>,
-}
-
-impl Backend {
+impl DesktopBackend<WindowsInstaller> {
     pub fn new(
         install: Install,
         feed: Feed,
         downloads: PathBuf,
         transport: Arc<dyn Transport>,
     ) -> Backend {
-        Backend {
-            install,
-            feed,
-            downloads,
-            transport,
-            worker: UpdateWorker::default(),
-        }
-    }
-
-    pub fn busy(&self) -> bool {
-        self.worker.busy()
-    }
-
-    pub fn active_session(&self) -> Option<u64> {
-        self.worker.active_session()
-    }
-
-    pub fn current_session(&self) -> u64 {
-        self.worker.current_session()
-    }
-
-    pub fn ready(&self, channel: UpdateChannel) -> Option<Ready> {
-        self.worker.ready(channel)
+        DesktopBackend::with_installer(WindowsInstaller { install, feed }, downloads, transport)
     }
 
     pub fn forget_ready_of(&self, channel: UpdateChannel, build: u64) {
-        self.worker
-            .forget_ready(|from, ready| from == channel && ready.offer.build == build);
-    }
-
-    pub fn feed_url(&self, channel: UpdateChannel) -> String {
-        self.feed.url(channel)
-    }
-
-    pub fn begin(
-        &self,
-        channel: UpdateChannel,
-        fetch_installer: bool,
-        finish: impl FnOnce(Session) + Send + 'static,
-    ) -> bool {
-        let done = move |_, session| finish(session);
-        self.begin_with_progress(channel, fetch_installer, |_, _, _| {}, done)
-            .is_some()
-    }
-
-    pub fn begin_with_progress(
-        &self,
-        channel: UpdateChannel,
-        fetch_installer: bool,
-        mut progress: impl FnMut(&Offer, u64, u64) + Send + 'static,
-        finish: impl FnOnce(u64, Session) + Send + 'static,
-    ) -> Option<u64> {
-        let me = self.clone();
-        self.worker.begin(
-            "windows-update",
-            "couldn't start the Windows update check",
-            move || {
-                run_session_with_progress(
-                    &*me.transport,
-                    &me.feed,
-                    &me.install,
-                    &me.downloads,
-                    channel,
-                    fetch_installer,
-                    &mut progress,
-                )
-            },
-            move |session, slot| match session {
-                Session::Ready(ready) => *slot = Some((channel, ready.clone())),
-                Session::UpToDate => *slot = None,
-                Session::Found(offer) => {
-                    slot.take_if(|(from, ready)| {
-                        *from != channel || ready.offer.build != offer.build
-                    });
-                }
-                Session::Failed(_) => {}
-            },
-            finish,
-        )
+        self.forget_ready_where(channel, |staged| staged.build == build);
     }
 }
 
@@ -1099,7 +926,7 @@ fn start_writer(path: PathBuf) -> Option<Sender<PrefWrite>> {
 fn spawn_writer(mut save: impl FnMut(&str) + Send + 'static) -> Option<Sender<PrefWrite>> {
     let (writer, writes) = std::sync::mpsc::channel::<PrefWrite>();
     let started =
-        crate::counted::thread_under("update-settings", crate::counted::token(), move || {
+        crate::counted::utility_under("update-settings", crate::counted::token(), move || {
             while let Ok(first) = writes.recv() {
                 let mut newest = None;
                 let mut flushes = Vec::new();
@@ -1127,24 +954,9 @@ fn spawn_writer(mut save: impl FnMut(&str) + Send + 'static) -> Option<Sender<Pr
 }
 
 fn save_atomically(path: &Path, text: &str) {
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let staged = path.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-    let written = path
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&staged)?;
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&staged, path));
-    if let Err(problem) = written {
-        std::fs::remove_file(&staged).ok();
+    if let Err(problem) =
+        ardia_fs::durable::replace(path, text.as_bytes(), ardia_fs::durable::Options::PLAIN)
+    {
         log::warn!("[updater] couldn't save the update settings: {problem}");
     }
 }
@@ -1166,6 +978,7 @@ mod tests {
     use super::*;
     use crate::net::Reply;
     use crate::net::stub::StubTransport;
+    use crate::updater::lifecycle::SessionBackend;
     use ed25519_dalek::{Signer, SigningKey};
     use parking_lot::Mutex;
 
@@ -1335,7 +1148,7 @@ mod tests {
                 &installed(7400),
                 UpdateChannel::Nightly
             ),
-            Ok(Checked::UpToDate)
+            Ok(UP_TO_DATE)
         );
         assert_eq!(
             verify_offer(
@@ -1419,7 +1232,7 @@ mod tests {
         );
         assert_eq!(
             offered("0.2.52", 7300, &nightly_4),
-            Ok(Checked::UpToDate),
+            Ok(UP_TO_DATE),
             "a newer version under a build that isn't newer is never offered"
         );
     }
@@ -1448,7 +1261,7 @@ mod tests {
         );
         assert_eq!(
             check(&*transport, &feed, &installed(7300), UpdateChannel::Stable),
-            Ok(Checked::UpToDate),
+            Ok(UP_TO_DATE),
             "a channel with no Windows feed yet is up to date"
         );
         let failing = StubTransport::new(Box::new(|_, _, _| reply(503, b"")));
@@ -1664,6 +1477,29 @@ mod tests {
         assert!(download(&*offline, &feed, &offer, folder.path()).is_ok());
     }
 
+    fn run_session(
+        transport: &dyn Transport,
+        feed: &Feed,
+        install: &Install,
+        downloads: &Path,
+        channel: UpdateChannel,
+        fetch_installer: bool,
+    ) -> Session {
+        let installer = WindowsInstaller {
+            install: install.clone(),
+            feed: feed.clone(),
+        };
+        lifecycle::run_session(
+            &installer,
+            transport,
+            install,
+            downloads,
+            channel,
+            fetch_installer,
+            &mut |_, _, _| {},
+        )
+    }
+
     fn ready_in(folder: &Path) -> Ready {
         let transport = serving(release("0.2.51-nightly.4", 7400, b"installer"));
         let Session::Ready(ready) = run_session(
@@ -1776,12 +1612,14 @@ mod tests {
         );
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let first = done_tx.clone();
-        assert!(backend.begin(UpdateChannel::Nightly, true, move |session| {
-            first.send(session).ok();
-        }));
+        assert!(
+            backend.begin(UpdateChannel::Nightly, true, move |_, session| {
+                first.send(session).ok();
+            })
+        );
         assert!(backend.busy());
         assert!(
-            !backend.begin(UpdateChannel::Nightly, true, move |session| {
+            !backend.begin(UpdateChannel::Nightly, true, move |_, session| {
                 done_tx.send(session).ok();
             })
         );
@@ -1811,119 +1649,6 @@ mod tests {
         );
         backend.forget_ready_of(UpdateChannel::Nightly, 7400);
         assert_eq!(backend.ready(UpdateChannel::Nightly), None);
-    }
-
-    #[test]
-    fn the_reopen_waiter_hands_its_inputs_over_in_its_own_environment() {
-        let program = r#"C:\Program Files\Ardia [x64]'s "quoted" $(folder)\ardia.exe"#;
-        let waiter = reopen_waiter(Path::new(r"C:\Windows"), 4242, Path::new(program));
-        assert_eq!(
-            Path::new(waiter.get_program()),
-            Path::new(r"C:\Windows")
-                .join("System32")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe")
-        );
-        assert_eq!(waiter.get_args().last(), Some(REOPEN_SCRIPT.as_ref()));
-        assert!(
-            !REOPEN_SCRIPT.contains("ardia.exe") && !REOPEN_SCRIPT.contains("4242"),
-            "the program and the process handle never become script text"
-        );
-        assert!(
-            !REOPEN_SCRIPT.contains("Start-Process") && !REOPEN_SCRIPT.contains("Wait-Process"),
-            "it waits on the inherited handle, not a reusable process id, and starts the program by its literal path"
-        );
-        let cleared = REOPEN_SCRIPT.find("Remove-Item Env:").unwrap();
-        let wait = REOPEN_SCRIPT.find("WaitOne").unwrap();
-        assert!(
-            cleared < wait,
-            "the waiter's inputs are gone from its environment before anything it starts could inherit them"
-        );
-        let closed = REOPEN_SCRIPT.find("$exited.Dispose()").unwrap();
-        let shutdown = REOPEN_SCRIPT.find("GetSystemMetrics(0x2000)").unwrap();
-        let launch = REOPEN_SCRIPT.find("Process]::Start").unwrap();
-        assert!(
-            wait < closed && closed < shutdown && shutdown < launch,
-            "the inherited handle is closed after the wait, so the reopened app never inherits it, and Windows ending the session is checked right before the launch"
-        );
-        let envs: Vec<_> = waiter.get_envs().collect();
-        assert!(envs.contains(&(REOPEN_AFTER_ENV.as_ref(), Some("4242".as_ref()))));
-        assert!(envs.contains(&(REOPEN_PROGRAM_ENV.as_ref(), Some(program.as_ref()))));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_reopen_waiter_starts_a_bracketed_program_once_the_process_it_holds_is_gone() {
-        use std::os::windows::io::{AsHandle, AsRawHandle};
-        let system_root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        let folder = tempfile::tempdir().unwrap();
-        let bracketed = folder.path().join("Ardia [x64]");
-        std::fs::create_dir(&bracketed).unwrap();
-        let program = bracketed.join("ardia.exe");
-        std::fs::copy(system_root.join("System32").join("where.exe"), &program).unwrap();
-        let mut gone = std::process::Command::new("cmd.exe")
-            .args(["/c", "exit"])
-            .spawn()
-            .unwrap();
-        gone.wait().unwrap();
-        let exited = inheritable_exit_handle(gone.as_handle()).unwrap();
-        let mut waiter = reopen_waiter(&system_root, exited.as_raw_handle() as u64, &program)
-            .spawn()
-            .unwrap();
-        drop(exited);
-        assert!(
-            waiter.wait().unwrap().success(),
-            "the waiter stops on any error, so it exits cleanly only once it started the program by its literal bracketed path"
-        );
-        let still_gone = inheritable_exit_handle(gone.as_handle()).unwrap();
-        let mut missing = reopen_waiter(
-            &system_root,
-            still_gone.as_raw_handle() as u64,
-            &bracketed.join("missing.exe"),
-        );
-        assert!(
-            !missing.status().unwrap().success(),
-            "a program that won't start fails the waiter"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn the_reopen_waiter_holds_the_launch_until_the_process_it_inherited_exits() {
-        use std::io::Write;
-        use std::os::windows::io::{AsHandle, AsRawHandle};
-        let system_root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        let folder = tempfile::tempdir().unwrap();
-        let program = folder.path().join("ardia.exe");
-        std::fs::copy(system_root.join("System32").join("where.exe"), &program).unwrap();
-        let mut alive = std::process::Command::new("cmd.exe")
-            .args(["/d", "/c", "set /p line="])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let exited = inheritable_exit_handle(alive.as_handle()).unwrap();
-        let mut waiter = reopen_waiter(&system_root, exited.as_raw_handle() as u64, &program)
-            .spawn()
-            .unwrap();
-        drop(exited);
-        let held_until = std::time::Instant::now() + Duration::from_secs(5);
-        while std::time::Instant::now() < held_until {
-            assert!(
-                waiter.try_wait().unwrap().is_none(),
-                "the waiter blocks on the inherited handle while that process lives, instead of failing on a handle it never got"
-            );
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let mut input = alive.stdin.take().unwrap();
-        input.write_all(b"done\r\n").unwrap();
-        drop(input);
-        alive.wait().unwrap();
-        assert!(
-            waiter.wait().unwrap().success(),
-            "once that process exits the waiter starts the program and exits cleanly"
-        );
     }
 
     #[test]

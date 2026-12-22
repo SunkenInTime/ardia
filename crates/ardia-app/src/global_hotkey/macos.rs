@@ -7,13 +7,13 @@ use block2::RcBlock;
 use objc2::runtime::AnyObject;
 use objc2_foundation::MainThreadMarker;
 
-mod search;
-
-use super::{Chord, wanted};
 use crate::coordinator::AppCoordinator;
+use crate::global_hotkey::driver;
+use crate::global_hotkey::registry::{GlobalShortcut, Registry};
+use crate::global_hotkey::search::{HotKeyRole, HotKeys, WantedKeys};
+use crate::global_hotkey::{self, Chord, LayoutCodes};
 use crate::main_thread::mac::app_active;
 use ardia_state::shortcuts::ShiftLayer;
-use search::{HotKeyRole, HotKeys, wanted_search};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -115,7 +115,10 @@ pub fn live_shift_layer() -> ShiftLayer {
         layer
             .borrow_mut()
             .get_or_insert_with(|| {
-                super::main_keys_shift_layer(&live_layout(), &translated_layout(SHIFT_KEY_STATE))
+                global_hotkey::main_keys_shift_layer(
+                    &live_layout(),
+                    &translated_layout(SHIFT_KEY_STATE),
+                )
             })
             .clone()
     })
@@ -131,7 +134,7 @@ fn translated_layout(modifier_state: u32) -> Vec<Option<String>> {
     } else {
         (KEY_ACTION_DOWN, NO_DEAD_KEYS)
     };
-    let mut typed = vec![None; usize::from(super::LAYOUT_KEY_CODES)];
+    let mut typed = vec![None; usize::from(global_hotkey::LAYOUT_KEY_CODES)];
     if MainThreadMarker::new().is_none() && !cfg!(test) {
         return typed;
     }
@@ -185,37 +188,49 @@ const HOT_KEY_ID_TYPE: u32 = 0x686B_6964;
 const NOT_HANDLED: i32 = -9874;
 
 #[derive(Default)]
-struct Slot {
-    registered: Option<(Chord, usize)>,
-    held_back: Option<Chord>,
-    refused: Option<Chord>,
-}
-
-impl Slot {
-    fn current(&self) -> Option<Chord> {
-        self.registered
-            .map(|(chord, _)| chord)
-            .or(self.held_back)
-            .or(self.refused)
-    }
-}
-
-#[derive(Default)]
 struct HotKey {
     coordinator: Weak<AppCoordinator>,
     background: bool,
-    little: Slot,
-    search: Slot,
+    registry: Registry<usize>,
     handler: bool,
     watching: bool,
     layout: Option<Vec<Option<String>>>,
+    wanted: Option<WantedKeys>,
 }
 
-impl HotKey {
-    fn slot(&mut self, role: HotKeyRole) -> &mut Slot {
-        match role {
-            HotKeyRole::Little => &mut self.little,
-            HotKeyRole::Search => &mut self.search,
+struct Carbon<'a> {
+    handler: &'a mut bool,
+}
+
+impl GlobalShortcut for Carbon<'_> {
+    type Handle = usize;
+
+    fn register(&mut self, role: HotKeyRole, chord: Chord) -> Option<usize> {
+        install_handler(self.handler);
+        let mut reference = std::ptr::null_mut();
+        let status = unsafe {
+            RegisterEventHotKey(
+                chord.key_code,
+                chord.modifiers,
+                EventHotKeyId {
+                    signature: SIGNATURE,
+                    id: role.id(),
+                },
+                GetApplicationEventTarget(),
+                0,
+                &mut reference,
+            )
+        };
+        if status != 0 || reference.is_null() {
+            log::info!("Carbon refused the global shortcut ({status})");
+            return None;
+        }
+        Some(reference as usize)
+    }
+
+    fn unregister(&mut self, _: HotKeyRole, handle: usize) {
+        unsafe {
+            UnregisterEventHotKey(handle as *mut c_void);
         }
     }
 }
@@ -243,34 +258,21 @@ extern "C" fn pressed(_: *mut c_void, event: *mut c_void, _: *mut c_void) -> i32
     let Some(role) = HotKeyRole::from_id(id.id) else {
         return NOT_HANDLED;
     };
-    let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
+    let coordinator = HOT_KEY.with(|h| {
+        let hot_key = h.borrow();
+        hot_key
+            .registry
+            .registered(role)
+            .and_then(|_| hot_key.coordinator.upgrade())
+    });
     if let Some(coordinator) = coordinator {
-        match role {
-            HotKeyRole::Little => {
-                log::info!("the Little Ardia shortcut was pressed in another app");
-                coordinator.open_little_ardia_from_shortcut();
-            }
-            HotKeyRole::Search => {
-                log::info!("the Search with Little Ardia shortcut was pressed");
-                coordinator.toggle_little_search_from_shortcut();
-            }
-        }
+        coordinator.global_shortcut_pressed(role, None);
     }
     0
 }
 
-fn unregister(slot: &mut Slot) {
-    if let Some((_, reference)) = slot.registered.take() {
-        unsafe {
-            UnregisterEventHotKey(reference as *mut c_void);
-        }
-    }
-    slot.held_back = None;
-    slot.refused = None;
-}
-
-fn install_handler(hot_key: &mut HotKey) {
-    if hot_key.handler {
+fn install_handler(installed: &mut bool) {
+    if *installed {
         return;
     }
     let spec = EventTypeSpec {
@@ -288,7 +290,7 @@ fn install_handler(hot_key: &mut HotKey) {
             &mut handler,
         )
     };
-    hot_key.handler = status == 0;
+    *installed = status == 0;
 }
 
 fn watch_activation() {
@@ -312,7 +314,11 @@ fn watch_activation() {
 }
 
 fn reset_input_source(coordinator: Option<&AppCoordinator>) {
-    HOT_KEY.with(|h| h.borrow_mut().layout = None);
+    HOT_KEY.with(|h| {
+        let mut hot_key = h.borrow_mut();
+        hot_key.layout = None;
+        hot_key.wanted = None;
+    });
     SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
     SHIFT_LAYER_EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
     if let Some(coordinator) = coordinator {
@@ -335,70 +341,37 @@ fn refresh() {
     };
     let state = coordinator.store().snapshot();
     let active = app_active();
-    let keys = HotKeys::of(
-        wanted(&state, active, cached_layout),
-        wanted_search(&state, active, cached_layout),
-    );
-    HOT_KEY.with(|h| {
+    let keys = wanted_keys(&state, active);
+    let claims = HOT_KEY.with(|h| {
         let mut hot_key = h.borrow_mut();
-        for role in HotKeyRole::ALL {
-            if hot_key.slot(role).current() != role.chord(keys) {
-                unregister(hot_key.slot(role));
-            }
-        }
-        for role in HotKeyRole::ALL {
-            register(&mut hot_key, role, role.chord(keys));
-        }
+        let HotKey {
+            registry,
+            handler,
+            background,
+            ..
+        } = &mut *hot_key;
+        registry.sync(&mut Carbon { handler }, keys, *background)
     });
+    driver::report(claims);
 }
 
-fn register(hot_key: &mut HotKey, role: HotKeyRole, want: Option<Chord>) {
-    if hot_key.slot(role).current() == want {
-        return;
+fn wanted_keys(state: &ardia_state::BrowserState, active: bool) -> HotKeys {
+    let known = HOT_KEY.with(|h| {
+        h.borrow()
+            .wanted
+            .as_ref()
+            .filter(|wanted| wanted.answers(state, active))
+            .map(|wanted| wanted.keys)
+    });
+    if let Some(keys) = known {
+        return keys;
     }
-    let Some(chord) = want else {
-        return;
-    };
-    if hot_key.background {
-        hot_key.slot(role).held_back = Some(chord);
-        log::info!(
-            "global shortcut {}/{} not registered (background mode)",
-            chord.key_code,
-            chord.modifiers
-        );
-        return;
-    }
-    install_handler(hot_key);
-    let mut reference = std::ptr::null_mut();
-    let status = unsafe {
-        RegisterEventHotKey(
-            chord.key_code,
-            chord.modifiers,
-            EventHotKeyId {
-                signature: SIGNATURE,
-                id: role.id(),
-            },
-            GetApplicationEventTarget(),
-            0,
-            &mut reference,
-        )
-    };
-    if status != 0 || reference.is_null() {
-        log::info!(
-            "global shortcut {}/{} is taken ({status})",
-            chord.key_code,
-            chord.modifiers
-        );
-        if role == HotKeyRole::Search {
-            ardia_telemetry::counts::count("little_ardia_search_shortcut_taken");
-            hot_key.slot(role).refused = Some(chord);
-        }
-        return;
-    }
-    hot_key.slot(role).registered = Some((chord, reference as usize));
+    let keys = HotKeys::wanted(state, active, &mut LayoutCodes::new(cached_layout));
+    HOT_KEY.with(|h| h.borrow_mut().wanted = Some(WantedKeys::new(state, active, keys)));
+    keys
 }
 
-pub(super) fn sync(coordinator: &AppCoordinator) {
+pub(crate) fn sync(coordinator: &AppCoordinator) {
     if MainThreadMarker::new().is_none() {
         return;
     }
@@ -414,7 +387,9 @@ pub(super) fn sync(coordinator: &AppCoordinator) {
     refresh();
 }
 
-pub const WORKS_FROM_OTHER_APPS: bool = true;
+pub fn works_from_other_apps() -> bool {
+    true
+}
 
 pub fn window_cycle_key() -> Option<char> {
     let layout = live_layout();
@@ -424,15 +399,8 @@ pub fn window_cycle_key() -> Option<char> {
     chars.next().is_none().then_some(c)
 }
 
-pub(super) fn app_in_front() -> bool {
+pub(crate) fn app_in_front() -> bool {
     app_active()
-}
-
-impl AppCoordinator {
-    pub(crate) fn toggle_little_search_from_shortcut(&self) {
-        ardia_telemetry::counts::count("little_ardia_search_shortcut_presses");
-        self.toggle_little_search();
-    }
 }
 
 #[cfg(test)]
@@ -443,10 +411,36 @@ pub(crate) fn input_source_changed(coordinator: &AppCoordinator) {
 #[cfg(test)]
 mod tests {
     use super::{
-        hold_shift_layer, live_layout, live_shift_layer, reset_input_source, shift_layer_epoch,
+        HOT_KEY, HotKeys, WantedKeys, hold_shift_layer, live_layout, live_shift_layer,
+        reset_input_source, shift_layer_epoch,
     };
     use crate::global_hotkey::{LAYOUT_KEY_CODES, key_code};
     use ardia_state::shortcuts::Key;
+
+    #[test]
+    fn wanted_keys_stay_until_settings_profiles_or_activation_change() {
+        let state = ardia_state::BrowserState::default();
+        let kept = WantedKeys::new(&state, false, HotKeys::default());
+        assert!(kept.answers(&state, false));
+        assert!(!kept.answers(&state, true));
+        let mut resettled = state.clone();
+        assert!(kept.answers(&resettled, false));
+        resettled.settings = std::sync::Arc::new((*state.settings).clone());
+        assert!(!kept.answers(&resettled, false));
+        let mut reordered = state.clone();
+        reordered.profile_order = std::sync::Arc::new((*state.profile_order).clone());
+        assert!(!kept.answers(&reordered, false));
+    }
+
+    #[test]
+    fn input_source_change_forgets_the_wanted_keys() {
+        let state = ardia_state::BrowserState::default();
+        HOT_KEY.with(|h| {
+            h.borrow_mut().wanted = Some(WantedKeys::new(&state, false, HotKeys::default()))
+        });
+        reset_input_source(None);
+        assert!(HOT_KEY.with(|h| h.borrow().wanted.is_none()));
+    }
 
     #[test]
     fn input_source_change_drops_the_cached_shift_layer_and_bumps_the_epoch() {

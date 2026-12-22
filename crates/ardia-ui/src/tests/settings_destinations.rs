@@ -17,7 +17,9 @@ use crate::popovers::context_menu::{MenuEntry, MenuItem};
 use crate::popovers::extension_menus::{extension_entries, overflow_entries};
 use crate::popovers::toast::{ENGINE_VIDEO_SETTINGS_ACTION, open_settings_action};
 use crate::settings::data::SettingsQuery;
-use crate::settings::destination::{ADDRESS_BAR_ACTION_ROW, EXTENSIONS_ROW, UPDATES_ROW};
+use crate::settings::destination::{
+    ADDRESS_BAR_ACTION_ROW, CONTENT_BLOCKING_ROW, EXTENSIONS_ROW, UPDATES_ROW, WHATS_SENT_ROW,
+};
 use crate::settings::rows::Pane;
 use crate::settings::subpages::Detail;
 use crate::settings::{SettingsDestination, SettingsWindowView};
@@ -305,6 +307,145 @@ fn the_updates_destination_scrolls_to_the_updates_section(cx: &mut TestAppContex
     );
 }
 
+fn telemetry_ask(cx: &mut TestAppContext) -> Browser {
+    super::a11y_scenes_browser::ntp_with(
+        cx,
+        ardia_state::ntp_extras::NtpExtras {
+            check_in: false,
+            telemetry: ardia_state::ntp_extras::TelemetryChoice {
+                sharing: false,
+                decided: false,
+                ask_done: false,
+            },
+            existing_user: true,
+            release_notes: None,
+        },
+    )
+}
+
+fn settings_opened(browser: &Browser) -> bool {
+    browser
+        .host
+        .calls()
+        .contains(&HostCall::Utility(UtilityWindowKind::Settings))
+}
+
+fn click_whats_sent(browser: &Browser, cx: &mut TestAppContext) {
+    let body = browser.drawn(cx, "ntp-telemetry-ask-body");
+    let last_line = body.bottom() - gpui::px(6.);
+    let mut x = body.right() - gpui::px(1.);
+    while x > body.left() && !settings_opened(browser) {
+        browser.click_at(cx, gpui::point(x, last_line));
+        x -= gpui::px(4.);
+    }
+    assert!(
+        settings_opened(browser),
+        "clicking What's Sent in the New Tab ask opens Settings"
+    );
+}
+
+fn assert_shows_row_in_view(
+    settings: WindowHandle<SettingsWindowView>,
+    row: &'static str,
+    pane: Pane,
+    cx: &mut TestAppContext,
+) {
+    assert_eq!(settings.read_with(cx, |v, _| v.pane()).expect("open"), pane);
+    assert_eq!(
+        settings
+            .read_with(cx, |v, _| v.detail().cloned())
+            .expect("open"),
+        None
+    );
+    assert_eq!(
+        settings.read_with(cx, |v, _| v.flashed()).expect("open"),
+        Some(row)
+    );
+    let mut visual = gpui::VisualTestContext::from_window(settings.into(), cx);
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let height = visual.update(|window, _| window.viewport_size().height);
+    let selector: &'static str = Box::leak(format!("setting:{row}").into_boxed_str());
+    let shown = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{row} is scrolled into view, not left below the fold"));
+    assert!(
+        shown.top() >= gpui::px(0.) && shown.bottom() <= height,
+        "{row} sits inside the window: {shown:?} in a {height:?} tall window"
+    );
+}
+
+#[gpui::test]
+fn clicking_whats_sent_in_the_new_tab_ask_reveals_the_whats_sent_row(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = telemetry_ask(cx);
+    click_whats_sent(&browser, cx);
+    let settings = open_settings_for(&browser.host, cx);
+    assert_shows_row_in_view(settings, WHATS_SENT_ROW, Pane::General, cx);
+}
+
+#[gpui::test]
+fn pressing_whats_sent_with_assistive_tech_reveals_the_whats_sent_row(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
+    let browser = telemetry_ask(cx);
+    assert!(super::a11y_scenes_browser::press(
+        cx,
+        browser.handle.into(),
+        gpui::accesskit::Role::Link,
+        ardia_state::ntp_extras::WHATS_SENT,
+    ));
+    assert!(settings_opened(&browser));
+    let settings = open_settings_for(&browser.host, cx);
+    assert_shows_row_in_view(settings, WHATS_SENT_ROW, Pane::General, cx);
+}
+
+#[gpui::test]
+fn blocking_turned_off_in_settings_opens_to_the_content_blocking_rows(cx: &mut TestAppContext) {
+    let item = crate::site::menus::blocking_item(
+        &ardia_state::TabId::new("t1"),
+        crate::site::model::ReloadBlocker::OffInSettings,
+    );
+    let MenuEntry::Item(item) = item else {
+        panic!("blocking is a menu item");
+    };
+    assert_eq!(
+        item.msgs,
+        vec![Msg::SettingsTo(SettingsDestination::content_blocking())]
+    );
+    let browser = Browser::open(cx);
+    let settings = open_settings_for(&browser.host, cx);
+    send(&browser, cx, item.msgs[0].clone());
+    cx.run_until_parked();
+    assert_shows_row_in_view(settings, CONTENT_BLOCKING_ROW, Pane::General, cx);
+}
+
+#[gpui::test]
+fn the_whats_sent_destination_reveals_its_general_settings_row(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let settings = open_settings_for(&browser.host, cx);
+    cx.update(|cx| crate::settings::request(SettingsDestination::whats_sent(), cx));
+    cx.run_until_parked();
+    assert_eq!(
+        settings.read_with(cx, |v, _| v.pane()).expect("open"),
+        Pane::General
+    );
+    assert_eq!(
+        settings.read_with(cx, |v, _| v.flashed()).expect("open"),
+        Some(WHATS_SENT_ROW)
+    );
+    assert!(
+        settings
+            .read_with(cx, |v, _| crate::settings::panes::block_index(
+                &v.state.settings,
+                &v.system,
+                Pane::General,
+                WHATS_SENT_ROW,
+            ))
+            .expect("open")
+            .is_some()
+    );
+}
+
 #[gpui::test]
 fn extension_menus_open_the_extension_detail_and_profile_extensions_section(
     cx: &mut TestAppContext,
@@ -329,6 +470,7 @@ fn extension_menus_open_the_extension_detail_and_profile_extensions_section(
         Arc::make_mut(&mut little).kind = WindowKind::LittleArdia;
         let mut c = Chrome {
             drag_source: Default::default(),
+            memo: Default::default(),
             state: &state,
             window,
             active: None,
@@ -415,6 +557,7 @@ fn bundled_content_blocker_options_open_ardia_filter_lists_not_its_dashboard(
         let sections = std::rc::Rc::new(crate::sidebar::model::Sections::default());
         let c = Chrome {
             drag_source: Default::default(),
+            memo: Default::default(),
             state: &state,
             window,
             active: None,
@@ -494,9 +637,10 @@ fn autofill_and_settings_commands_open_their_target_subpages(cx: &mut TestAppCon
 
 #[gpui::test]
 fn clicking_settings_toasts_routes_to_their_panes(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     let settings = open_settings_for(&browser.host, cx);
-    let now = ardia_state::store::now_ms();
+    let now = crate::sidebar::motion_clock::now_ms();
 
     let battery = Toast {
         id: 101,
@@ -690,7 +834,8 @@ fn alternate_command_bar_dispositions_still_route_native_app_urls(cx: &mut TestA
     let initial_windows = browser.state().windows.len();
     let initial_tabs = browser.state().tabs.len();
 
-    for key in ["shift-enter", "alt-enter"] {
+    let split = crate::tests::support::split_enter(ardia_state::platform::Platform::current());
+    for key in ["shift-enter", "alt-enter", split] {
         for (input, expected) in [
             ("ardia://welcome", UtilityWindowKind::Onboarding),
             ("ardia://onboarding", UtilityWindowKind::Onboarding),
@@ -744,7 +889,7 @@ fn alternate_command_bar_dispositions_still_route_native_app_urls(cx: &mut TestA
 
     cx.simulate_keystrokes(handle, &crate::tests::support::chord("cmd-l"));
     cx.simulate_input(handle, "chrome://settings");
-    cx.simulate_keystrokes(handle, "alt-enter");
+    cx.simulate_keystrokes(handle, split);
     cx.run_until_parked();
     assert_eq!(browser.state().splits.len(), 1);
 }

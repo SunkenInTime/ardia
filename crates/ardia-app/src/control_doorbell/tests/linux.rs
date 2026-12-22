@@ -1,5 +1,12 @@
-use super::*;
-use crate::coordinator::ShellEffect;
+use crate::control_doorbell::{
+    tests::{coordinator_with_control, settling_rig_in},
+    *,
+};
+use crate::control_peer::{ControlPeer, HALF_HOUR_SECONDS, PeerToken, Policy};
+use crate::coordinator::{AppCoordinator, ShellEffect};
+use std::os::unix::net::UnixStream as Stream;
+use std::sync::{Arc, atomic::AtomicBool};
+use std::time::Duration;
 
 #[test]
 fn a_linux_relaunch_can_open_links_without_program_access() {
@@ -130,7 +137,7 @@ fn admit_answering(
 
 #[test]
 fn a_linux_program_can_be_remembered_and_its_changed_file_is_asked_about_again() {
-    use crate::control_peer::tests::programs;
+    use crate::control_peer::linux_tests::programs;
     let _scope = crate::control_scope::ControlScope::isolated();
     let data = tempfile::tempdir().expect("data");
     let folder = tempfile::tempdir().expect("folder");
@@ -199,7 +206,7 @@ fn a_linux_program_can_be_remembered_and_its_changed_file_is_asked_about_again()
 
 #[test]
 fn a_deleted_linux_program_is_only_offered_allow_once_and_nothing_is_saved() {
-    use crate::control_peer::tests::programs;
+    use crate::control_peer::linux_tests::programs;
     let _scope = crate::control_scope::ControlScope::isolated();
     let data = tempfile::tempdir().expect("data");
     let folder = tempfile::tempdir().expect("folder");

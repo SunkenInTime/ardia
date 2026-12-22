@@ -123,6 +123,7 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   BOOL _hostShown;
   __weak NSWindow *_shownWindow;
   __weak NSWindow *_keyBeforeHide;
+  __weak NSWindow *_pipWindow;
   BOOL _reported;
   BOOL _mountWaitOver;
   BOOL _openedByUser;
@@ -133,6 +134,10 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   NSUInteger _sightTurn;
   NSUInteger _mountTurn;
   NSMutableOrderedSet<NSString *> *_mediaFrames;
+  __weak ArdiaPiPOverlay *_captionOverlay;
+  NSString *_captionSession;
+  NSString *_captionFrame;
+  NSString *_captionText;
   ardia_auto_pip::Hold _hold;
 }
 
@@ -151,6 +156,12 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   objc_setAssociatedObject(tab, kSourceKey, source, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   [LiveSources() addObject:source];
   return source;
+}
+
+- (void)refreshCaptionStyle {
+  ArdiaPiPOverlay *overlay = _captionOverlay;
+  overlay.needsLayout = YES;
+  overlay.needsDisplay = YES;
 }
 
 - (uint64_t)browserId {
@@ -175,10 +186,64 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   [self.tab exitPictureInPicture];
 }
 
+- (NSString *)captionCommand:(BOOL)watch {
+  NSString *action = watch ? @"watchPictureInPictureCaptions" : @"stopPictureInPictureCaptions";
+  return [NSString stringWithFormat:@"{\"action\":\"%@\",\"session\":\"%@\"}", action, _captionSession];
+}
+
+- (void)attachCaptionOverlay:(ArdiaPiPOverlay *)overlay {
+  if (!_captionSession) return;
+  if (_captionOverlay != overlay) [_captionOverlay setCaptionText:@""];
+  _captionOverlay = overlay;
+  [overlay setCaptionText:_captionText ?: @""];
+}
+
+- (void)displayCaption:(NSString *)text {
+  _captionText = text;
+  if (!text.length) _captionFrame = nil;
+  [_captionOverlay setCaptionText:text];
+}
+
+- (void)watchCaptions:(BOOL)watch {
+  if (watch == (_captionSession != nil)) return;
+  if (watch) _captionSession = NSUUID.UUID.UUIDString;
+  NSString *json = [self captionCommand:watch];
+  if (!watch) {
+    _captionSession = nil;
+    [self displayCaption:@""];
+    _captionOverlay = nil;
+  }
+  [self.tab callPage:@"media" json:json];
+  for (NSString *frame in _mediaFrames.array)
+    if ([self.tab hasLiveFrame:frame]) [self.tab callFrame:frame kind:@"media" json:json];
+}
+
+- (void)receiveCaptions:(NSString *)json frame:(NSString *)frame main:(BOOL)main {
+  if (!_captionSession || !_inPictureInPicture || _showsDocument || !json.length || json.length > 8192) return;
+  NSString *sender = main ? @"" : frame;
+  if (_captionFrame && ![_captionFrame isEqual:sender]) return;
+  if (!main && (![_mediaFrames containsObject:frame] || ![self.tab hasLiveFrame:frame])) return;
+  NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+  NSDictionary *message = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+  if (![message isKindOfClass:NSDictionary.class] || ![_captionSession isEqual:message[@"session"]]) return;
+  NSString *text = message[@"text"];
+  if (![text isKindOfClass:NSString.class] || text.length > 1024 || [_captionText isEqual:text]) return;
+  _captionFrame = sender;
+  [self displayCaption:text];
+}
+
 - (void)noteMediaFrame:(NSString *)frame main:(BOOL)main {
-  if (main || !frame.length) return;
+  if (main || !frame.length || [_mediaFrames containsObject:frame]) return;
+  if (_mediaFrames.count == 16) {
+    NSString *old = _mediaFrames.firstObject;
+    if (_captionSession && [self.tab hasLiveFrame:old])
+      [self.tab callFrame:old kind:@"media" json:[self captionCommand:NO]];
+    if ([_captionFrame isEqual:old]) [self displayCaption:@""];
+    [_mediaFrames removeObjectAtIndex:0];
+  }
   [_mediaFrames addObject:frame];
-  while (_mediaFrames.count > 16) [_mediaFrames removeObjectAtIndex:0];
+  if (_captionSession && [self.tab hasLiveFrame:frame])
+    [self.tab callFrame:frame kind:@"media" json:[self captionCommand:YES]];
 }
 
 - (void)seekPictureInPictureBy:(double)seconds {
@@ -203,7 +268,18 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   [self reconsiderSightForHost:YES];
 }
 
+- (BOOL)raisePictureInPicture {
+  if (!_inPictureInPicture) return NO;
+  NSWindow *window = _pipWindow;
+  if (window && !ardia_host::Background()) {
+    [[ArdiaPiPController forWindow:window] unstash];
+    [window orderFront:nil];
+  }
+  return YES;
+}
+
 - (void)keepBrowserKeyOnEntry:(NSWindow *)pip {
+  _pipWindow = pip;
   NSWindow *browser = _keyBeforeHide;
   _keyBeforeHide = nil;
   if (!browser || !NSApp.isActive || NSApp.keyWindow != pip || NSApp.modalWindow || ardia_host::Background()) return;
@@ -236,6 +312,7 @@ extern "C" void ardia_bridge_set_consent_epoch(const char *epoch) {
   if (active && !_inPictureInPicture) _openedByUser = self.seenNow || _appAsked || !_hiddenWithAutoOn;
   if (active) [self noteAppAsked:NO];
   if (!active || _requestStamp) _keyBeforeHide = nil;
+  if (!active) _pipWindow = nil;
   _inPictureInPicture = active;
 }
 
@@ -364,6 +441,26 @@ void ReconsiderSight(NSWindow *window) {
 
 namespace ardia_pip {
 
+static NSDictionary *captionPreferences;
+
+NSDictionary *CaptionPreferences() {
+  if (!captionPreferences)
+    captionPreferences = @{@"size" : @100, @"opacity" : @76, @"weight" : @"medium", @"position" : @"bottom", @"lines" : @2};
+  return captionPreferences;
+}
+
+void SetCaptionPreferences(NSDictionary *preferences) {
+  NSDictionary *style = [preferences dictionaryWithValuesForKeys:@[@"size", @"opacity", @"weight", @"position", @"lines"]];
+  for (NSString *key in @[@"size", @"opacity", @"lines"])
+    if (![style[key] isKindOfClass:NSNumber.class]) return;
+  NSInteger size = [style[@"size"] integerValue], opacity = [style[@"opacity"] integerValue], lines = [style[@"lines"] integerValue];
+  if (size < 75 || size > 140 || opacity < 0 || opacity > 100 || lines < 1 || lines > 3 ||
+      ![@[@"regular", @"medium", @"bold"] containsObject:style[@"weight"]] ||
+      ![@[@"top", @"bottom"] containsObject:style[@"position"]] || [style isEqual:CaptionPreferences()]) return;
+  captionPreferences = style;
+  for (ACPiPSource *source in LiveSources().allObjects) [source refreshCaptionStyle];
+}
+
 void Install() {
   static BOOL installed;
   if (installed) return;
@@ -389,6 +486,7 @@ void TabChangedPictureInPicture(ArdiaCoreTab *tab, NSDictionary *state) {
   const BOOL active = [state[@"active"] boolValue];
   const BOOL document = [state[@"kind"] isEqual:@"document"];
   if (!active && source.inPictureInPicture) [source holdAutoPictureInPictureAfterEnd:[state[@"closedBy"] isEqual:@"app"]];
+  if (!active || document) [source watchCaptions:NO];
   [source setInPictureInPicture:active];
   source.showsDocument = active && document;
   NoteGesture(@"pip %@ kind=%@ by=%@ auto=%d appActive=%d seenByUser=%d", active ? @"opened" : @"closed", document ? @"document" : @"video",
@@ -403,6 +501,7 @@ void TabChangedPictureInPicture(ArdiaCoreTab *tab, NSDictionary *state) {
     return;
   }
   if (document) return DocumentEntered(source, stamp);
+  [source watchCaptions:YES];
   WatchZoom();
   VideoEntered(source, [NSURL URLWithString:tab.url ?: @""].host ?: @"", stamp);
 }

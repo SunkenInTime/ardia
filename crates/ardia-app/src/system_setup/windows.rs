@@ -3,8 +3,8 @@ pub use desktop::DesktopSystem as PlatformSystem;
 const CONFIRM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 const CONFIRM_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
-pub(super) fn confirmed_default(calls: &PlatformSystem) -> bool {
-    use super::SystemCalls;
+pub(crate) fn confirmed_default(calls: &PlatformSystem) -> bool {
+    use crate::system_setup::SystemCalls;
     let started = std::time::Instant::now();
     while started.elapsed() < CONFIRM_WAIT {
         if calls.is_default_browser() {

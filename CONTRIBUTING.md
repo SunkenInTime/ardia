@@ -160,31 +160,20 @@ system integrations, persistence and performance measurements.
 
 ### Full app
 
-You need an Apple Silicon Mac on macOS 14 or later, Xcode, CocoaPods, Node and pnpm 12.
+You need a Mac on macOS 14 or later, Xcode 26+ and the Rust toolchain pinned in `rust-toolchain.toml` (rustup
+installs it on the first build). Node 24 and pnpm 12 run the scripts.
 
 ```sh
-pnpm install
-pnpm pods
-pnpm dev      # Metro, leave it running
-pnpm macos    # builds the Debug app and opens it
+scripts/build-gpui-macos.sh --out build
+open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-dev build/Ardia.app
 ```
 
-You don't need to build Chromium. When there's no Chromium tree at `~/chromium-build`, the app's build downloads the
-prebuilt engine that matches your checkout's `engine/` folder
-(`packages/ardiacore/scripts/fetch-engine.sh`). That only works while `engine/` is unchanged from a commit on `main`.
-If you change the engine you need your own Chromium build: `spec/engine/build.md` has the whole thing, and a first
-build takes about five hours.
+You don't need to build Chromium. The app's build downloads the prebuilt engine that matches your checkout's macOS
+engine key (`engine/engine-key.sh --platform macos`) from `packages/ardiacore/prebuilt-engines*.tsv`. To change the
+engine, change `engine/` in your branch and let Engine CI build it (`.agents/guides/engine.md`).
 
-`pnpm macos` runs the app on its own data folder, `~/Library/Application Support/Ardia Dev`, so it never touches the
-Ardia you browse with. Keep it that way. A Debug build refuses to start without `ARDIA_DATA_DIR`, and every test
-instance should get a throwaway one. To run a build without it popping up over your work:
-
-```sh
-open -g -n --env ARDIA_BACKGROUND=1 --env ARDIA_DATA_DIR=/tmp/ardia-test \
-  --env ARDIA_REMOTE_DEBUGGING_PORT=9333 apps/browser/build/Build/Products/Debug/Ardia.app
-```
-
-A JS-only change doesn't need a rebuild. Metro reloads it, though relaunch the instance before you judge the result.
+Every test instance gets a throwaway `ARDIA_DATA_DIR`, so it never touches the Ardia you browse with, and
+`ARDIA_BACKGROUND=1` keeps it from popping up over your work.
 
 Where things live:
 
@@ -348,8 +337,8 @@ issue.
   failing check before and the passing one after. You don't need a local build to open the PR: push it, let CI
   build and test it (once a maintainer starts it, if you aren't vouched), and add screenshots or a video once you
   or a maintainer can build it.
-- **Handle the review bots.** Greptile reviews every PR, and CodeRabbit joins once a maintainer starts it. Fix or
-  answer each comment and resolve its thread.
+- **Handle the review bots.** Codex reviews every PR and must finish on your latest push before it can land;
+  CodeRabbit and Greptile may comment too. Fix or answer each comment and resolve its thread.
 - **`ready` and `incomplete`.** A PR is `ready` when it has a screenshot or video, no open bot threads, no conflicts
   with `main` and no failed check (the Land gate doesn't count: it only says whether a maintainer can land the PR).
   Otherwise it is `incomplete`. The labels update on every push and once a day;
@@ -395,9 +384,9 @@ no-comments rule), and they're why a change goes in without a long back-and-fort
 come first: if you tell it to skip local builds, it pushes and lets CI check the change, and it never needs a full
 local app build or the full toolchain to open a PR. If you want a second opinion on risky logic (races, object
 lifetimes, security, migrations, sync), ask for one with the provider and model of your choice, and reproduce each
-finding before acting on it; an agent doesn't start another provider's model unless you ask. The local multi-agent
-guards (`scripts/agent/guard-git`, `scripts/agent/guard-kill` and a pre-push hook) are off unless you turn them on
-with `scripts/agent/guard-launch --enable`. Check the agent's diff yourself before you open the PR. You're the one
+finding before acting on it; an agent doesn't start another provider's model unless you ask. The local
+multi-agent guards (`scripts/agent/guard-git`, `scripts/agent/guard-kill` and a pre-push hook) are off unless you
+turn them on with `scripts/agent/guard-launch --enable`. Check the agent's diff yourself before you open the PR. You're the one
 answering for it. End the PR description with the model and harness that did the work.
 
 ## License

@@ -2,37 +2,6 @@ use std::collections::HashMap;
 
 use super::*;
 
-#[cfg(target_os = "macos")]
-#[test]
-fn prewarm_env_is_read_once_from_the_launch_environment() {
-    let captured = prewarm_env(
-        &|name| match name {
-            "HOME" => Some("/Users/x".to_owned()),
-            crate::update_prewarm::DISABLE_ENV => Some("1".to_owned()),
-            _ => None,
-        },
-        [
-            ("PATH".into(), "/usr/bin".into()),
-            ("DYLD_INSERT_LIBRARIES".into(), "/tmp/x.dylib".into()),
-        ],
-    );
-    assert!(captured.disabled);
-    assert_eq!(
-        captured.caches.as_deref(),
-        Some(Path::new("/Users/x/Library/Caches"))
-    );
-    assert!(captured.child_env.iter().any(|(key, _)| key == "PATH"));
-    assert!(
-        captured
-            .child_env
-            .iter()
-            .all(|(key, _)| !key.to_string_lossy().starts_with("DYLD_"))
-    );
-    let enabled = prewarm_env(&|_| None, std::iter::empty());
-    assert!(!enabled.disabled);
-    assert_eq!(enabled.caches, None);
-}
-
 fn run(args: &[&str], vars: &[(&str, &str)]) -> CliOutcome {
     let vars: HashMap<String, String> = vars
         .iter()
@@ -282,7 +251,7 @@ fn urls_switches_and_launch_services_noise_are_sorted() {
     );
     assert!(!config.scratch);
     assert_eq!(config.engine, EngineChoice::Auto);
-    if cfg!(target_os = "macos") {
+    if OsKind::current().is_mac() {
         assert_eq!(
             config.data_dir,
             PathBuf::from("/Users/x/Library/Application Support/Ardia GPUI")
@@ -488,8 +457,7 @@ fn a_case_alias_or_link_of_the_installed_folder_is_the_installed_folder() {
         &installed,
         &home.path().join("com.ardia.browser/.")
     ));
-    #[cfg(target_os = "macos")]
-    {
+    if OsKind::current().is_mac() {
         assert!(
             same_folder(&installed, &home.path().join("COM.Ardia.Browser")),
             "a case-only alias on macOS"
@@ -777,7 +745,7 @@ fn an_installed_linux_launch_keeps_the_earlier_linux_apps_chromium_profile_in_pl
         &[relaunch_switch.as_str(), "--", "--user-data-dir=/elsewhere"],
         &[("HOME", home_text.as_str())],
     );
-    if cfg!(target_os = "linux") {
+    if OsKind::current().is_linux() {
         assert_eq!(relaunch.kept_engine_dir, Some(earlier.clone()));
         assert_eq!(installed.kept_engine_dir, Some(earlier.clone()));
         assert_eq!(installed.chromium_data_dir(), earlier);
@@ -804,7 +772,7 @@ fn installed_and_scratch_chromium_dirs_match_the_platform_engine() {
         installed.chromium_data_dir_for(false),
         installed.data_dir.join("Chromium")
     );
-    if cfg!(target_os = "windows") {
+    if OsKind::current().is_windows() {
         assert_eq!(installed.data_dir, PathBuf::from(r"C:\Local").join("Ardia"));
         assert_eq!(
             installed.chromium_data_dir(),

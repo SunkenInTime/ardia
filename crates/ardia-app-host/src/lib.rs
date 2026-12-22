@@ -10,13 +10,7 @@ use ardia_engine::engine_api::{
     ArdiaAppStartFn, ArdiaAppStopFn, ArdiaEngineApi,
 };
 
-#[cfg(any(test, target_os = "linux", target_os = "windows"))]
-mod launch;
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-#[path = "desktop.rs"]
-mod platform;
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
-#[path = "unsupported.rs"]
+#[cfg_attr(not(any(target_os = "linux", windows)), path = "unsupported.rs")]
 mod platform;
 
 #[cfg(windows)]
@@ -69,6 +63,7 @@ pub unsafe extern "C" fn ArdiaAppStart(engine: *const ArdiaEngineApi) -> i32 {
     if catch_unwind(tear_down).is_err() {
         log::error!("the app panicked while undoing a refused start");
     }
+    ardia_app::logging::flush();
     code
 }
 
@@ -77,6 +72,7 @@ pub unsafe extern "C" fn ArdiaAppStop() {
     if catch_unwind(tear_down).is_err() {
         log::error!("the app panicked while it stopped");
     }
+    ardia_app::logging::flush();
 }
 
 #[unsafe(no_mangle)]

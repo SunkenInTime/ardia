@@ -29,6 +29,19 @@ nonisolated public enum DeviceKind: Hashable, Sendable {
     case .desktop: "desktopcomputer"
     }
   }
+
+  public static func mac(named name: String) -> DeviceKind {
+    let desktops = ["imac", "mac mini", "macmini", "mac studio", "macstudio", "mac pro", "macpro"]
+    let folded = name.lowercased()
+    return desktops.contains { folded.contains($0) } && !folded.contains("macbook") ? .desktop : .laptop
+  }
+
+  var place: String {
+    switch self {
+    case .phone: String(localized: "On your iPhone")
+    case .laptop, .desktop: String(localized: "On your Mac")
+    }
+  }
 }
 
 nonisolated public struct SpaceDevice: Identifiable, Hashable, Sendable {
@@ -36,12 +49,43 @@ nonisolated public struct SpaceDevice: Identifiable, Hashable, Sendable {
   public var name: String
   public var kind: DeviceKind
   public var links: [SpaceLink]
+  public var lastSeen: Date?
 
-  public init(id: String, name: String, kind: DeviceKind, links: [SpaceLink]) {
+  public init(id: String, name: String, kind: DeviceKind, links: [SpaceLink], lastSeen: Date? = nil) {
     self.id = id
     self.name = name
     self.kind = kind
     self.links = links
+    self.lastSeen = lastSeen
+  }
+
+  public func menuTitle(now: Date) -> String {
+    seen(now: now).map { "\(name) · \($0)" } ?? name
+  }
+
+  public func sectionTitle(showsName: Bool, now: Date) -> String {
+    switch (showsName, seen(now: now)) {
+    case (true, let when?): "\(name) · \(when)"
+    case (true, nil): name
+    case (false, let when?): when
+    case (false, nil): kind.place
+    }
+  }
+
+  public func spokenTitle(showsName: Bool, now: Date) -> String {
+    let place = showsName ? name : kind.place
+    return seen(now: now).map { "\(place), \($0)" } ?? place
+  }
+
+  public static func namesShown(among devices: [SpaceDevice]) -> Set<String> {
+    let crowded = Dictionary(grouping: devices, by: \.kind).filter { $0.value.count > 1 }.keys
+    return Set(devices.filter { crowded.contains($0.kind) }.map(\.id))
+  }
+
+  private func seen(now: Date) -> String? {
+    guard let lastSeen else { return nil }
+    if now.timeIntervalSince(lastSeen) < 60 { return String(localized: "just now") }
+    return lastSeen.formatted(.relative(presentation: .numeric, unitsStyle: .narrow))
   }
 
   public static let collapsedLimit = 8
@@ -146,6 +190,21 @@ nonisolated public struct SpacePage: Identifiable, Hashable, Sendable {
     SpaceTreeRow.rows(bookmarks, open: open, parent: "bookmarks")
   }
 
+  public var activeDevices: [SpaceDevice] {
+    devices.filter { !$0.links.isEmpty }
+  }
+
+  public func selectedDevice(id: String?) -> SpaceDevice? {
+    let active = activeDevices
+    if let id, let match = active.first(where: { $0.id == id }) { return match }
+    return active.first(where: { $0.kind != .phone }) ?? active.first
+  }
+
+  public func openLinks(forDevice id: String?) -> [SpaceLink] {
+    guard let id else { return activeDevices.flatMap(\.links) }
+    return activeDevices.first { $0.id == id }?.links ?? []
+  }
+
   public var isEmpty: Bool {
     pinned.isEmpty && folders.isEmpty && pinnedTabs.isEmpty && bookmarks.isEmpty && devices.allSatisfy(\.links.isEmpty)
   }
@@ -194,5 +253,22 @@ nonisolated public struct SpacesState: Hashable, Sendable {
     self.sync = sync
     self.pages = pages
     self.currentId = currentId
+  }
+
+  public var availableDevices: [SpaceDevice] {
+    var seen: Set<String> = []
+    var result: [SpaceDevice] = []
+    for page in pages {
+      for device in page.activeDevices where seen.insert(device.id).inserted {
+        result.append(device)
+      }
+    }
+    return result
+  }
+
+  public func selectedDevice(id: String?) -> SpaceDevice? {
+    let devices = availableDevices
+    if let id, let match = devices.first(where: { $0.id == id }) { return match }
+    return devices.first(where: { $0.kind != .phone }) ?? devices.first
   }
 }

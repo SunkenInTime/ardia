@@ -1,3 +1,4 @@
+pub mod add_extension;
 pub mod automations;
 mod confirmations;
 pub mod containers;
@@ -12,6 +13,7 @@ pub mod indicator_previews;
 #[cfg(test)]
 mod keyword_phrase_table;
 pub mod keyword_phrases;
+mod leaving_key;
 pub(crate) mod memo;
 pub mod mini_window;
 mod navigation;
@@ -52,6 +54,7 @@ use crate::msg::{Emit, Msg};
 use crate::primitives::icons::Icon;
 use crate::primitives::reveal_highlight;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::tokens::typography::TextRole;
 use crate::primitives::tokens::{line_height, radius, space, type_size};
 use crate::primitives::{controls::NavigationCapsule, list::ListRow};
 use crate::settings::rows::Pane;
@@ -63,7 +66,7 @@ pub const NAV_WIDTH: f32 = 208.;
 pub const PANE_ROW_HEIGHT: f32 = 32.;
 pub const PANE_TILE: f32 = 20.0;
 pub const PANE_SYMBOL: f32 = 11.0;
-pub const PREVIEW_DELAY_MS: u64 = 140;
+pub use ardia_theme::motion::SETTINGS_PREVIEW_DELAY_MS as PREVIEW_DELAY_MS;
 const PROFILE_COMMAND: &str = "settings:profile:";
 pub const SETTINGS_PEOPLE_WINDOW: &str = "settings";
 const KEYS_COMMAND: &str = "settings:revealKeys:";
@@ -198,7 +201,7 @@ pub struct SettingsWindowView {
     pub(crate) menu_focus: FocusHandle,
     pub(crate) menu_scroll: gpui::ScrollHandle,
     pub(crate) menu_active: Option<usize>,
-    menu_return: Option<FocusHandle>,
+    pub(crate) menu_return: Option<FocusHandle>,
     pub(crate) system: rows::System,
     pub(crate) login: Option<crate::host::LoginItemState>,
     pub(crate) popup: Entity<fitted_menu::Popup>,
@@ -345,6 +348,7 @@ impl SettingsWindowView {
                 crate::scale::sync(&this.state, cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.host.window_activation_changed();
                 this.report_pane(window.is_window_active());
                 this.window_active = crate::window::looks_active(window);
                 if window.is_window_active() && this.pane == Pane::Automations {
@@ -356,6 +360,7 @@ impl SettingsWindowView {
                 this.sync_theme_key_look(cx);
                 if !window.is_window_active() {
                     this.stop_recording(cx);
+                    this.close_menus_left_open(window, cx);
                 } else {
                     this.refresh_system();
                 }
@@ -387,6 +392,7 @@ impl SettingsWindowView {
         let host_link = HostLink::new(
             host.host_signal(),
             HostTopics::SYNC
+                | HostTopics::APP_ICONS
                 | HostTopics::PLUGINS
                 | HostTopics::PEOPLE
                 | HostTopics::UPDATES
@@ -924,6 +930,10 @@ impl SettingsWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics == HostTopics::APP_ICONS {
+            cx.notify();
+            return;
+        }
         let blocker = self.host.content_blocker();
         let blocker_changed = blocker != self.last_blocker;
         self.last_blocker = blocker;
@@ -943,7 +953,9 @@ impl SettingsWindowView {
         }
         self.sync_status = self.host.sync_status();
         subpages::close_password_sheet_when_locked(self, window, cx);
-        sync_sheets::refresh(self, cx);
+        if sync_sheets::refresh(self, cx) && sync_sheets::close_menu(self, window, cx) {
+            window.focus(&self.focus, cx);
+        }
         self.refresh_system();
         cx.notify();
     }
@@ -2229,7 +2241,9 @@ impl SettingsWindowView {
     }
 
     pub(crate) fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
+        if automations::cancel_rule_drag(window, cx) {
+            cx.notify();
+        } else if self.sync.sheet.is_some() && self.menu.is_none() && !self.scale_menu {
             sync_sheets::close(self, window, cx);
         } else if self.automations.has_sheet() && self.menu.is_none() && !self.scale_menu {
             automations::close_sheet(self, cx);
@@ -2612,7 +2626,8 @@ impl SettingsWindowView {
                 }),
             })
             .child(
-                div()
+                TextRole::TitleEmphasis
+                    .apply(div())
                     .debug_selector(|| "settings-title".into())
                     .absolute()
                     .left(px(TITLEBAR * 2.))
@@ -2621,8 +2636,6 @@ impl SettingsWindowView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(type_size::title()))
-                    .font_weight(gpui::FontWeight::MEDIUM)
                     .truncate()
                     .child(self.title()),
             )
@@ -2680,6 +2693,7 @@ impl SettingsWindowView {
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
         self.menu_viewport = window.viewport_size();
+        extras::pairing_probe::ensure_pairing_probe(self, cx);
         let blocks = panes::content(self);
         div()
             .id("settings-window")

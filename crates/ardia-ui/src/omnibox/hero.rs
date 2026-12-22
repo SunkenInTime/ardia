@@ -1,4 +1,5 @@
 mod index_ready;
+mod submit_watch;
 
 use ardia_state::model::EffectiveLayout;
 use ardia_state::omnibox::resolve_input;
@@ -11,6 +12,7 @@ use gpui::{ClipboardItem, Context, Window};
 use crate::HostCommand;
 use crate::content::toolbar::is_new_tab_page;
 use crate::msg::Msg;
+use crate::omnibox::enter_keys::own_ctrl_enter_command;
 use crate::omnibox::frame::Variant;
 use crate::omnibox::view::field_style;
 use crate::omnibox::{CommandPanel, Disposition, Outcome, PanelKey, PanelMsg};
@@ -77,19 +79,14 @@ pub fn panel_variant(
     new_tab: bool,
     placement: &CommandBarPlacementState,
 ) -> Variant {
-    if new_tab || *placement == CommandBarPlacementState::Centred {
+    if new_tab || *placement == CommandBarPlacementState::Centred || state.minimalism_in(window) {
         Variant::Floating
     } else if state
         .window(window)
         .is_some_and(|w| w.kind == WindowKind::LittleArdia)
+        || state.effective_layout(window) == EffectiveLayout::ArcSidebar
     {
         Variant::Dropdown
-    } else if state.effective_layout(window) == EffectiveLayout::ArcSidebar {
-        if state.minimalism_in(window) {
-            Variant::Floating
-        } else {
-            Variant::Dropdown
-        }
     } else {
         Variant::Panel
     }
@@ -153,8 +150,16 @@ impl BrowserWindowView {
             self.dismiss_by_key(window, cx);
             return;
         }
+        if let InputEvent::Submit(kind) = event
+            && let Some(id) = own_ctrl_enter_command(*kind, &state, crate::platform::current(cx))
+        {
+            window.dispatch_action(crate::keybindings::action_for(&id), cx);
+            return;
+        }
+        let submitted = self.submit_began(matches!(event, InputEvent::Submit(_)), window, cx);
         let outcome = match event {
             InputEvent::Changed { deleting } => {
+                self.note_chrome_edit_for_popup();
                 self.panel.extensions =
                     crate::omnibox::extension_candidates(&self.host.extensions(&self.window_id));
                 self.panel.providers = crate::omnibox::provider_queries::discover_providers(
@@ -176,11 +181,11 @@ impl BrowserWindowView {
                 self.request_providers(window, cx);
                 Outcome::Stay
             }
-            InputEvent::Submit(SubmitKind::Plain) => {
-                self.panel.submit(Disposition::Current, &engine, cx)
-            }
-            InputEvent::Submit(SubmitKind::Alternate) => {
+            InputEvent::Submit(SubmitKind::Alternate) if crate::platform::current(cx).is_mac() => {
                 self.panel.enter(true, false, false, false, &engine, cx)
+            }
+            InputEvent::Submit(kind @ (SubmitKind::Plain | SubmitKind::Alternate)) => {
+                self.panel.submit_in_place(*kind, &engine, cx)
             }
             InputEvent::Submit(SubmitKind::Shift) => {
                 self.panel.enter(false, false, true, false, &engine, cx)
@@ -204,7 +209,7 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
         };
-        self.run_outcome(outcome, window, cx);
+        self.run_submitted(submitted, outcome, window, cx);
     }
 
     pub(crate) fn panel_msg(&mut self, msg: PanelMsg, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,9 +218,8 @@ impl BrowserWindowView {
         }
         let state = std::sync::Arc::clone(&self.state);
         let engine = state.default_search_engine();
-        if let PanelMsg::Key(key) = &msg
-            && self.panel.queue_key(*key)
-        {
+        let submitted = self.submit_began(submit_watch::submits(&msg), window, cx);
+        if self.queue_panel_key(&msg, submitted, window) {
             return;
         }
         let last = self.panel.result.items.len().saturating_sub(1);
@@ -315,34 +319,26 @@ impl BrowserWindowView {
                 Outcome::Stay
             }
         };
-        self.run_outcome(outcome, window, cx);
+        self.run_submitted(submitted, outcome, window, cx);
         cx.notify();
     }
 
     fn request_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = std::sync::Arc::clone(&self.state);
-        let Some(ask) = self.panel.begin_remote(&state, &self.window_id) else {
-            return;
-        };
-        let reply = self
-            .host
-            .search_suggestions(ask.profile.clone(), ask.url.clone());
-        cx.spawn_in(window, async move |view, cx| {
-            let body = reply.await.ok().flatten();
-            let _ = view.update_in(cx, |this, _, cx| {
+        crate::omnibox::provider_queries::query_engine(
+            &self.host,
+            &state,
+            &self.window_id,
+            &mut self.panel,
+            window,
+            cx,
+            |this: &mut Self, ask, body, cx| {
                 let state = std::sync::Arc::clone(&this.state);
-                this.panel.take_remote(
-                    &ask,
-                    body.as_deref(),
-                    &state,
-                    &this.window_id,
-                    Self::now(),
-                    cx,
-                );
+                this.panel
+                    .take_remote(ask, body, &state, &this.window_id, Self::now(), cx);
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn request_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,14 +357,14 @@ impl BrowserWindowView {
                     this.panel
                         .take_provider_rows(answer, &state, &this.window_id, Self::now(), cx);
                 if let Some(outcome) = chosen {
-                    this.run_outcome(outcome, window, cx);
+                    this.run_submitted(true, outcome, window, cx);
                 }
                 cx.notify();
             },
         );
     }
 
-    fn dismiss_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel.is_hero() {
             self.panel.reset_hero(cx);
         } else {
@@ -557,22 +553,6 @@ impl BrowserWindowView {
                     cx,
                 );
             }
-        }
-    }
-
-    fn note_typed_redirect_chosen(&self, url: &str) {
-        let Some(profile) = self
-            .state
-            .window(self.window_id.as_str())
-            .map(|w| w.profile_id.clone())
-        else {
-            return;
-        };
-        let engine = self.state.engine_profile(&profile);
-        if !self.state.suggestion_redirects(&profile).is_empty()
-            && self.state.typed_redirects.has(&engine, url)
-        {
-            ardia_telemetry::counts::count("command_bar_typed_redirects_chosen");
         }
     }
 

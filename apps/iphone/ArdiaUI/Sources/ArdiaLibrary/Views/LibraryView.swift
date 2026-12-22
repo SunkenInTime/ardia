@@ -6,6 +6,8 @@ import SwiftUI
 struct LibraryView: View {
   let showsPicker: Bool
   @State private var section: LibrarySection
+  @State private var queries: [LibrarySection: String] = [:]
+  @State private var searching = false
   @State private var path = NavigationPath()
   @State private var confirmingDeleteDownloads = false
   @State private var downloadsVersion = 0
@@ -22,19 +24,14 @@ struct LibraryView: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      Group {
-        switch section {
-        case .history: HistoryList()
-        case .bookmarks: BookmarksList(parent: nil, title: nil)
-        case .readingList: ReadingListView()
-        case .downloads: DownloadsList(version: downloadsVersion)
-        }
-      }
+      LibraryPager(section: $section, page: page)
+      .background { searchField }
+      .onChange(of: section) { searching = false }
       .navigationTitle(section.title)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar(removing: showsPicker ? .title : nil)
       .navigationDestination(for: BookmarkNode.self) { folder in
-        BookmarksList(parent: folder.id, title: folder.displayTitle)
+        BookmarkFolderView(folder: folder)
       }
       .toolbar {
         if showsPicker {
@@ -43,15 +40,15 @@ struct LibraryView: View {
           }
           .sharedBackgroundVisibility(.hidden)
         }
-        if section == .downloads {
-          ToolbarItem(placement: .primaryAction) {
-            Button("Delete All", systemImage: "trash", role: .destructive) { confirmingDeleteDownloads = true }
-              .disabled(!hasFiles)
-          }
-        }
         ToolbarItem(placement: .confirmationAction) {
           Button("Done") { dismiss() }
             .fontWeight(.semibold)
+        }
+        if section == .downloads, hasFiles {
+          ToolbarItem(placement: .bottomBar) {
+            Button("Delete All Downloads", systemImage: "trash", role: .destructive) { confirmingDeleteDownloads = true }
+              .foregroundStyle(SemanticColor.destructive.color)
+          }
         }
       }
       .onPreferenceChange(LibraryHasFilesKey.self) { hasFiles = $0 }
@@ -67,6 +64,29 @@ struct LibraryView: View {
       width = newWidth
     }
     .presentationDetents([.large])
+  }
+
+  @ViewBuilder
+  private func page(_ item: LibrarySection) -> some View {
+    let query = queries[item] ?? ""
+    switch item {
+    case .history: HistoryList(query: query)
+    case .bookmarks: BookmarksList(parent: nil, query: query)
+    case .readingList: ReadingListView(query: query)
+    case .downloads: DownloadsList(version: downloadsVersion)
+    }
+  }
+
+  @ViewBuilder
+  private var searchField: some View {
+    if let prompt = section.searchPrompt {
+      Color.clear
+        .searchable(text: query, isPresented: $searching, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+    }
+  }
+
+  private var query: Binding<String> {
+    Binding(get: { queries[section] ?? "" }, set: { queries[section] = $0 })
   }
 
   private func deleteAllDownloads() {

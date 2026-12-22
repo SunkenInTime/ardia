@@ -9,6 +9,7 @@ import {
   ACCEPTED_RISK_LISTS,
   annotationSkipMarkers,
   helpExempt,
+  jsRcShells,
   jsSkipMarkers,
   jsSleeps,
   listMarkers,
@@ -16,19 +17,17 @@ import {
   pythonSkipMarkers,
   pythonSleeps,
   resolveMarker,
+  shellInlineScripts,
+  shellMkdirLocks,
   shellSleeps,
   swiftSkipMarkers,
 } from "../scripts/conventions/houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "expiring-skip"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
-const GENERATED = new Set([
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-core.js",
-  "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/ardia-sync.js",
-]);
+const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
-const FROZEN_SPECS = new Set(["packages/core/src/suggest.reference.ts"]);
 const LAUNCH_CONFIG = [/^packages\/ardiacore\/ios\/ArdiaLaunchConfig\.\w+$/];
 const MIGRATION_FILE = /(?:^|\/)(?:LegacyMigration\.swift|legacy\.ts|\w*[Mm]igrations?\.(?:ts|swift|mm|m))$/;
 const ENGINE_ENV_READS = {
@@ -66,7 +65,7 @@ const ANDROID_SOURCE = /^packages\/[^/]+\/android\/.*\.(?:kt|java)$/;
 const TEST_FILE = /\.test\.[cm]?[jt]sx?$|(?:^|\/)(?:test-native|fixtures|tests|Tests)\/|(?:^|\/)test-(?:loader|hooks)\.mjs$/;
 
 const TOOL_DIRECTIVE =
-  /^(?:\/\/+|\/\*+)\s*(?:@ts-(?:expect-error|ignore|nocheck|check)|eslint-(?:disable|enable|env)|swiftlint:|swift-format-ignore|swift-tools-version:|prettier-ignore|clang-format (?:on|off)|NOLINT|nogncheck|IWYU pragma|[#@]__PURE__|# sourceURL=|# sourceMappingURL=|<reference\s|@jsxImportSource\s|@vite-ignore|webpack\w+:|stylelint-(?:disable|enable)|ktlint-(?:disable|enable)|@formatter:(?:on|off)|noinspection\s|biome-ignore|(?:c8|v8|istanbul) ignore\b)|^\/\*\*\s*@(?:type|satisfies)\s*\{.*\}\s*\*\/$|^\/\*\s*globals?\s+[\w$,\s]+\*\/$/;
+  /^(?:\/\/+|\/\*+)\s*(?:@ts-(?:expect-error|ignore|nocheck|check)|eslint-(?:disable|enable|env)|swiftlint:|swift-format-ignore|swift-tools-version:|prettier-ignore|clang-format (?:on|off)|NOLINT|nogncheck|IWYU pragma|[#@]__PURE__|# sourceURL=|# sourceMappingURL=|<reference\s|@jsxImportSource\s|@vite-ignore|webpack\w+:|stylelint-(?:disable|enable)|ktlint-(?:disable|enable)|@formatter:(?:on|off)|noinspection\s|biome-ignore|TRUSTED(?:\([^)\n]*\))?:\s|pdd_spot:\s|(?:c8|v8|istanbul) ignore\b)|^\/\*\*\s*@(?:type|satisfies)\s*\{.*\}\s*\*\/$|^\/\*\s*globals?\s+[\w$,\s]+\*\/$/;
 const HASH_DIRECTIVE =
   /^#\s*(?:shellcheck\s|noqa\b|type:\s|pyright:|mypy:|pylint:|ruff:|fmt:\s*(?:on|off|skip)|isort:|nosec\b|pragma:?\s|yaml-language-server:|zizmor:|actionlint\b|syntax=|escape=|check=|requires\s+-|frozen_string_literal:|-\*-|vim?:|coding[:=]|rubocop:|cspell:|codespell:)/i;
 const MARKUP_DIRECTIVE = /^<!--\s*(?:prettier-ignore|htmlhint\s|eslint-|markdownlint-)/;
@@ -456,6 +455,12 @@ function skipMarkers(path, src, lang, parts) {
   return markers.map((marker) => resolveMarker(src, marker));
 }
 
+function mkdirLocksIn(part, depth = 0) {
+  let found = shellMkdirLocks(part.code);
+  if (depth < 4) for (const script of shellInlineScripts(part)) found += mkdirLocksIn(scanFile(script, "shell", { embedded: true }).parts[0], depth + 1);
+  return found;
+}
+
 function houseRules(path, src, lang, parts, add, markers) {
   if (CHECKER_FILES.has(path)) return;
   if (!NO_SLEEP_RULE.test(path)) {
@@ -467,6 +472,10 @@ function houseRules(path, src, lang, parts, add, markers) {
     }
     add("bare-sleep", path, sleeps);
   }
+  if (TEST_FILE.test(path)) {
+    for (const part of parts) if (part.lang === "js") add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
+  }
+  for (const part of parts) if (part.lang === "shell") add("mkdir-lock", path, mkdirLocksIn(part));
   const found = skipMarkers(path, src, lang, parts);
   add("expiring-skip", path, found.filter((marker) => !marker.date).length);
   markers?.push(...found.filter((marker) => marker.date || marker.never || marker.invalid).map((marker) => ({ ...marker, path })));
@@ -500,6 +509,13 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   const sourced = new Set([...src.matchAll(SOURCES_HELP)].map((match) => match[1]).filter((name) => helpPrinters.has(name)));
   const { stray, codeAndStrings, code, parts } = scanFile(src, lang, { codeInStrings: structural, helpPrinters: sourced, path });
   add("comments", path, stray.length);
+  if (lang === "docker") {
+    const stages = new Set(["scratch"]);
+    for (const [, image, alias] of src.matchAll(/^[ \t]*FROM[ \t]+(?:--platform=\S+[ \t]+)?(\S+)(?:[ \t]+AS[ \t]+(\S+))?/gim)) {
+      if (!stages.has(image.toLowerCase()) && !/@sha256:[a-f0-9]{64}$/.test(image)) add("docker-digest", path, 1);
+      if (alias) stages.add(alias.toLowerCase());
+    }
+  }
   houseRules(path, src, lang, parts, add, markers);
   if (ANDROID_SOURCE.test(path) && !HOUSE_TEST_FILE.test(path) && lineCount(src) > SIZE_CAP.native) add("size", path, 1);
   if (!structural) return;
@@ -510,7 +526,7 @@ function checkFile(path, src, add, markers, helpPrinters = new Set()) {
   }
 
   const lines = lineCount(src);
-  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path)) && !FROZEN_SPECS.has(path);
+  const isJs = /\.tsx?$/.test(path) && (inApp || /^packages\/[^/]+\/src\//.test(path));
   const isNative = /\.(?:swift|h|m|mm|cc|mojom|js)$/.test(path) && !ONE_INJECTED_SCRIPT.has(path);
   if ((isJs && lines > SIZE_CAP.js) || (isNative && lines > SIZE_CAP.native)) add("size", path, 1);
   if (isJs) add("native-loops", path, count(code, JS_RESTARTED_LOOP));
@@ -560,14 +576,35 @@ function docRepoPaths(src) {
   return found;
 }
 
+function gitTrackedIndex(repoRoot) {
+  const listed = spawnSync("git", ["-C", repoRoot, "ls-files", "-z"], { maxBuffer: 1 << 30 });
+  if (listed.status !== 0) return { files: new Set(), dirs: new Set() };
+  const deletedResult = spawnSync("git", ["-C", repoRoot, "ls-files", "-d", "-z"], { maxBuffer: 1 << 30 });
+  const deleted = new Set(deletedResult.status === 0 ? deletedResult.stdout.toString().split("\0").filter(Boolean) : []);
+  const files = new Set();
+  const dirs = new Set();
+  for (const file of listed.stdout.toString().split("\0")) {
+    if (!file || deleted.has(file)) continue;
+    files.add(file);
+    let parent = posix.dirname(file);
+    while (parent !== "." && !dirs.has(parent)) {
+      dirs.add(parent);
+      parent = posix.dirname(parent);
+    }
+  }
+  return { files, dirs };
+}
+
 function deadAgentDocPaths(repoRoot, docs) {
+  const { files, dirs } = gitTrackedIndex(repoRoot);
+  const existsInRepo = (candidate) => files.has(candidate) || dirs.has(candidate) || existsSync(repoRoot + candidate);
   const dead = [];
   for (const [docPath, src] of docs) {
     const dir = posix.dirname(docPath);
     for (const { line, path } of docRepoPaths(src)) {
       if (UNTRACKED_DOC_PATHS.has(path)) continue;
-      const existsAtRoot = existsSync(repoRoot + path);
-      const existsRelative = dir !== "." && !docPath.startsWith(".agents/") && existsSync(repoRoot + posix.join(dir, path));
+      const existsAtRoot = existsInRepo(path);
+      const existsRelative = dir !== "." && !docPath.startsWith(".agents/") && existsInRepo(posix.join(dir, path));
       if (!existsAtRoot && !existsRelative) dead.push(`${docPath}:${line} -> ${path}`);
     }
   }
@@ -780,10 +817,27 @@ if (ARGS.includes("--expired")) {
     });
     return found;
   };
+  test("PDD Kit's Verus trust reasons and proof test markers are tool-read directives", () => {
+    assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED: the build applies it\nimpl Clone for A {}\n// TRUSTED(From<u8>): widening\nimpl From<u8> for A {}\n/// pdd_spot: one plus one is two.\nfn spot() {}\n"), {});
+    assert.deepEqual(violationsOf("crates/hello/src/lib.rs", "// TRUSTED\n// trusted: lower case\n/// pdd_spotted\nfn f() {}\n"), { comments: 3 });
+  });
   test("a Swift package manifest's tools version line is a compiler directive", () => {
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\nimport PackageDescription\n"), {});
     assert.deepEqual(violationsOf("packages/phone/ios/PhoneSync/Package.swift", "// swift-tools-version:6.2\n// a note\nimport PackageDescription\n"), { comments: 1 });
   });
+
+  for (const path of [
+    "apps/iphone/ArdiaUI/Sources/ArdiaWeb/Research/Fetch/ResearchProxy.swift",
+  ]) {
+    test(`ResearchProxy listener binds IPv4 loopback without acceptLocalOnly in ${path}`, () => {
+      const { code } = scanFile(repoFile(path), "swift");
+      assert.doesNotMatch(code, /\.\s*acceptLocalOnly\b/);
+      assert.match(
+        code,
+        /\b(\w+)\.requiredLocalEndpoint = \.hostPort\(host: \.ipv4\(\.loopback\), port: \.any\)\s+let \w+ = try NWListener\(using: \1\)/,
+      );
+    });
+  }
 
   test("a closing JSX tag doesn't hide a comment after it", () => {
     assert.deepEqual(violationsOf("packages/phone/src/Hello.tsx", "<Text>Hello</Text>; // comment\n"), { comments: 1 });
@@ -814,6 +868,49 @@ if (ARGS.includes("--expired")) {
     const found = violationsOf(path, src);
     return { comments: found.comments ?? 0, sleeps: found["bare-sleep"] ?? 0, skips: found["expiring-skip"] ?? 0 };
   };
+  test("a test's bash spawn with a bare env literal must pass --norc", () => {
+    const rc = (src, path = "scripts/ci/hello.test.mjs") => violationsOf(path, src)["bash-rc"] ?? 0;
+    assert.equal(rc(`spawnSync("bash", ["-ec", 'f() { (:); }\\n' + step], { env: { A: "1" }, encoding: "utf8" });\n`), 1);
+    assert.equal(rc('spawnSync("/bin/bash", ["-c", s], {\n  encoding: "utf8",\n  env: { HOME: dir, PATH: p },\n});\n'), 1);
+    assert.equal(rc('spawnSync("bash", ["--norc", "-ec", step], { env: { A: "1" } });\n'), 0);
+    assert.equal(rc('spawnSync("bash", ["-c", s], { env: { ...process.env, A: "1" } });\n'), 0);
+    assert.equal(rc('spawnSync("bash", ["-c", s], { env, encoding: "utf8" });\n'), 0);
+    assert.equal(rc('spawnSync("sh", ["-c", s], { env: { A: "1" } });\n'), 0);
+    assert.equal(rc('spawnSync("bash", ["-c", s], { env: { A: "1" } });\n', "scripts/ci/hello.mjs"), 0);
+  });
+  test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {
+    const locks = (src) => violationsOf("scripts/hello.sh", `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
+    assert.equal(locks('until mkdir "$lock" 2>/dev/null; do\n  sleep 0.1\ndone\n'), 1);
+    assert.equal(locks('while ! mkdir "$lock"; do (( SECONDS < 9 )) || exit 1; done\n'), 1);
+    assert.equal(locks('if ! mkdir "$lock" 2>/dev/null; then\n  exit 1\nfi\n'), 1);
+    assert.equal(locks('if [[ -n "$a" ]]; then :; elif mkdir "$lock"; then :; fi\n'), 1);
+    assert.equal(locks('if ! mkdir -p "$out"; then exit 1; fi\n'), 0);
+    assert.equal(locks('mkdir "$dir"\nmkdir -p "$out" || exit 1\n'), 0);
+    assert.equal(locks('lockf -s -k -t 60 "$out/.swap.lockf" mv "$a" "$b"\n'), 0);
+  });
+  test("a bare mkdir lock counts inside a bash -c or sh -c script and as a silenced mkdir that branches (#12208)", () => {
+    const locks = (src, path = "scripts/hello.sh") => violationsOf(path, `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
+    assert.equal(locks(`script='\n  if mkdir "$1" 2>/dev/null; then exit 0; fi\n  exit 1\n'\nflock -w 10 "$x" bash -c "$script" _ "$lock"\n`), 1);
+    assert.equal(locks(`  local script\n  script='until mkdir "$1"; do :; done'\n  lockf -s -t 10 "$x" bash -c "$script"\n`), 1);
+    assert.equal(locks(`sh -c 'while ! mkdir "$0"; do :; done' "$lock"\n`), 1);
+    assert.equal(locks(`/bin/bash -euc "if mkdir \\"\\$1\\"; then :; fi" _ "$lock"\n`), 1);
+    assert.equal(locks(`bash -c "\${inner}"\ninner="if mkdir x; then :; fi"\n`), 1);
+    assert.equal(locks('mkdir "$lock" 2>/dev/null && printf "%s\\n" "$$" > "$lock/pid"\n'), 1);
+    assert.equal(locks('mkdir "$lock" 2>/dev/null || exit 1\n'), 1);
+    assert.equal(locks('mkdir "$dir" 2>/dev/null || true\nmkdir "$dir" 2>/dev/null || :\n'), 0);
+    assert.equal(locks('mkdir "$target" && : >"$target/marker" || return 1\nmkdir "$staged" || fail "no"\n'), 0);
+    assert.equal(locks(`script='mkdir -p "$1" && touch "$1/a"'\nbash -c "$script" _ "$out"\n`), 0);
+    assert.equal(locks(`printf '%s' 'if mkdir x; then :; fi'\nnote='if mkdir y; then :; fi'\n`), 0);
+    assert.equal(locks("jobs:\n  a:\n    steps:\n      - run: |\n          bash -c 'if mkdir \"$L\"; then :; fi'\n", ".github/workflows/hello.yml"), 1);
+  });
+  test("bash spawned over a socket stdin with no SHLVL sources ~/.bashrc unless --norc", (t) => {
+    const home = mkdtempSync(`${tmpdir()}/bash-rc-`);
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    writeFileSync(`${home}/.bashrc`, "echo sourced >&2\n");
+    const run = (args) => spawnSync("bash", [...args, "-c", "true"], { env: { HOME: home, PATH: process.env.PATH }, encoding: "utf8" }).stderr;
+    assert.equal(run([]), "sourced\n");
+    assert.equal(run(["--norc"]), "");
+  });
   test("a shell # starts a comment only at a word start, outside quotes, heredocs and expansions", () => {
     const src = [
       "#!/bin/bash",
@@ -928,6 +1025,12 @@ if (ARGS.includes("--expired")) {
     assert.equal(house(".github/workflows/hello.yml", 'jobs:\n  a:\n    steps:\n      - run: "echo preparing\\nsleep 1"\n').sleeps, 1);
     const jobs = ["jobs:", "  a:", "    defaults:", "      run:", "        shell: pwsh", "    steps:", "      - run: Start-Sleep 1", "  b:", "    steps:", "      - run: Start-Sleep 1", ""].join("\n");
     assert.equal(house(".github/workflows/hello.yml", jobs).sleeps, 1);
+  });
+  test("each external Dockerfile base image needs a SHA-256 digest", () => {
+    const check = (src) => violationsOf("apps/hello/Dockerfile", src);
+    assert.deepEqual(check("FROM node:24-alpine AS builder\nFROM node:24-alpine AS runner"), { "docker-digest": 2 });
+    assert.deepEqual(check("from --platform=linux/arm64 node:26@sha256:abc"), { "docker-digest": 1 });
+    assert.deepEqual(check("FROM node@sha256:" + "a".repeat(64) + " AS builder\nFROM builder\nFROM scratch"), {});
   });
   test("TOML, GN, Ruby and Dockerfile comments count outside strings", () => {
     assert.equal(house("packages/hello/Cargo.toml", 'name = "a#b" # c\nlit = \'#d\'\n').comments, 1);
@@ -1260,6 +1363,43 @@ if (ARGS.includes("--expired")) {
     assert.deepEqual(deadAgentDocPaths(REPO, [["apps/iphone/AGENTS.md", "Run `scripts/asc.mjs` or `scripts/missing.mjs`."]]), [
       "apps/iphone/AGENTS.md:1 -> scripts/missing.mjs",
     ]);
+    const sparse = mkdtempSync(posix.join(tmpdir(), "conventions-sparse-"));
+    try {
+      const gitIn = (...args) => spawnSync("git", ["-C", sparse, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8" });
+      assert.equal(gitIn("init", "-q").status, 0);
+      mkdirSync(posix.join(sparse, "apps/site/public/release-videos"), { recursive: true });
+      writeFileSync(posix.join(sparse, "apps/site/public/release-videos/kept.mp4"), "x");
+      writeFileSync(posix.join(sparse, "apps/site/public/release-videos/deleted.mp4"), "y");
+      assert.equal(gitIn("add", "-A").status, 0);
+      assert.equal(gitIn("commit", "-q", "-m", "init").status, 0);
+      assert.equal(gitIn("update-index", "--skip-worktree", "apps/site/public/release-videos/kept.mp4").status, 0);
+      rmSync(posix.join(sparse, "apps/site/public/release-videos/kept.mp4"));
+      rmSync(posix.join(sparse, "apps/site/public/release-videos/deleted.mp4"));
+      assert.deepEqual(
+        deadAgentDocPaths(`${sparse}/`, [[".agents/guides/media.md", "Kept: `apps/site/public/release-videos/kept.mp4`, dir `apps/site/public/release-videos`. Deleted: `apps/site/public/release-videos/deleted.mp4`."]]),
+        [".agents/guides/media.md:1 -> apps/site/public/release-videos/deleted.mp4"],
+      );
+    } finally {
+      rmSync(sparse, { recursive: true, force: true });
+    }
+  });
+  test("the flags spec/cli.md says the Linux ardia launcher hands to the CLI are the ones it hands over", () => {
+    const spec = readFileSync(REPO + "spec/cli.md", "utf8").replace(/\s+/g, " ");
+    const sentence = spec.match(/The command answers its own flags (.*?), alone or after shared options/);
+    assert.ok(sentence, "spec/cli.md names the flags the CLI answers on Linux");
+    const documented = [...sentence[1].matchAll(/`ardia (-[^`]+)`/g)].map((match) => match[1]).sort();
+    const launcher = readFileSync(REPO + "scripts/linux/ardia-launch", "utf8");
+    const arm = launcher.match(/^\s*((?:-[-a-z]+ \| )*-[-a-z]+)\) return 0 ;;$/m);
+    assert.ok(arm, "scripts/linux/ardia-launch has one case arm that hands flags to the CLI");
+    const handed = arm[1].split(" | ").filter((flag) => flag !== "--skill").sort();
+    assert.deepEqual(handed, documented);
+  });
+  test("every service image starts from the same pinned Node, so a security update can't miss one", () => {
+    const files = spawnSync("git", ["-C", REPO, "ls-files", "-z", "--", "*Dockerfile"], { encoding: "utf8" }).stdout.split("\0").filter(Boolean);
+    const nodes = files.flatMap((path) => [...readFileSync(REPO + path, "utf8").matchAll(/^FROM\s+(?:--\S+\s+)?(\S*\bnode:\S+)/gim)].map((match) => ({ path, image: match[1] })));
+    assert.ok(nodes.length > 5);
+    const [first] = nodes;
+    assert.deepEqual(nodes.filter(({ image }) => image !== first.image).map(({ path, image }) => `${path}: ${image}, not ${first.image}`), []);
   });
   test("agent docs reference existing repository paths", () => {
     const dead = deadAgentDocPaths(REPO, agentDocFiles());

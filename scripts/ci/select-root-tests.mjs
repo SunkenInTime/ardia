@@ -2,50 +2,63 @@ import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { appendFileSync, existsSync, readFileSync, realpathSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
+import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
 const FULL_RUN_SHARDS = [1, 2, 3, 4];
 const SMALL_SUBSET_FILE_LIMIT = 20;
-const HEAVY_WEIGHT_THRESHOLD = 160;
+const HEAVY_WEIGHT_THRESHOLD = 150;
 const SHARD_ONE_BASE_PENALTY = 12;
 const SHARD_ONE_DOCS_PENALTY = 36;
 const SHARD_ONE_PIN_PENALTY = 28;
 
 const HEAVY_SECONDS = {
-  "scripts/agent/run.test.mjs": 59,
-  "scripts/linux/smoke-gpui-wayland.test.mjs": 45,
-  "scripts/linux/smoke-gpui-wayland-input.test.mjs": 43,
-  "scripts/agent/guard-git.test.mjs": 37,
-  "scripts/symbolicate-crash.test.mjs": 37,
-  "scripts/agent/guard-git-stack.test.mjs": 29,
-  "scripts/linux/smoke-gpui.test.mjs": 29,
-  "scripts/agent/guard-git-stack-rebase.test.mjs": 28,
-  "scripts/agent/guard-git-ci.test.mjs": 27,
-  "scripts/release/appcast.test.mjs": 27,
-  "scripts/agent/guard-git-checks.test.mjs": 27,
-  "scripts/agent/locked.test.mjs": 16,
-  "packages/ardiacore/tests/ubo-hiding-cleanup.test.mjs": 14,
-  "engine/engine-key.test.mjs": 13,
-  "scripts/gpui-checks.test.mjs": 13,
-  "scripts/agent/deadline.test.mjs": 12,
-  "scripts/ci/linux-fixture-scope.test.mjs": 12,
-  "scripts/linux/smoke-gpui-record.test.mjs": 11,
-  "scripts/ci/workflow-paths.test.mjs": 10,
+  "scripts/linux/smoke-gpui-wayland-input.test.mjs": 57,
+  "scripts/agent/run.test.mjs": 54,
+  "scripts/symbolicate-crash.test.mjs": 48,
+  "scripts/linux/smoke-gpui-wayland.test.mjs": 40,
+  "scripts/ci/workflow-paths.test.mjs": 33,
+  "scripts/release/appcast.test.mjs": 33,
+  "scripts/linux/smoke-gpui.test.mjs": 30,
+  "scripts/agent/locked.test.mjs": 21,
+  "engine/engine-key.test.mjs": 16,
+  "scripts/ci/workflow-embeds.test.mjs": 13,
+  "scripts/ci/linux-fixture-scope.test.mjs": 13,
+  "packages/ardiacore/tests/ubo-dom-watcher.test.mjs": 13,
+  "scripts/linux/smoke-gpui-record.test.mjs": 13,
+  "scripts/linux/drm-check.test.mjs": 12,
+  "scripts/gpui-checks.test.mjs": 12,
+  "scripts/agent/warm-main.test.mjs": 11,
+  "scripts/gpui-invariants.test.mjs": 11,
   "scripts/benchmarks/desktop/processes.test.mjs": 10,
-  "scripts/linux/drm-check.test.mjs": 10,
+  "scripts/gpui-checks-touched.test.mjs": 15,
+  "scripts/agent/deadline.test.mjs": 10,
+  "scripts/agent/guard-git.test.mjs": 10,
+  "packages/ardiacore/tests/mac-crash-guards-wiring.test.mjs": 10,
   "scripts/release/smoke-harness.test.mjs": 9,
-  "scripts/agent/guard-git-main.test.mjs": 9,
-  "apps/browser/src/boundaries.test.mjs": 8,
-  "scripts/build-gpui-macos-engine-fallback.test.mjs": 8,
-  "packages/ardiacore/tests/ubo-ad-shield.test.mjs": 8,
-  "packages/ardiacore/tests/mac-crash-guards-wiring.test.mjs": 8,
+  "scripts/build-gpui-macos-engine-fallback.test.mjs": 9,
+  "scripts/release/official-plugins.test.mjs": 9,
+  "scripts/ci/select-root-tests.test.mjs": 8,
+  "scripts/release/publish.test.mjs": 8,
+  "scripts/lib/cargo-path.test.mjs": 7,
   "scripts/verify-packaged-features.test.mjs": 7,
+  "packages/ardiacore/tests/engine-match.test.mjs": 7,
   "scripts/release/artifact-entry-fetch.test.mjs": 7,
-  "scripts/linux/release-assets.test.mjs": 7,
   "scripts/lib/worktree-deps.test.mjs": 6,
-  "scripts/release/publish.test.mjs": 6,
-  "packages/ardiacore/tests/engine-match.test.mjs": 6,
-  "scripts/release/official-plugins.test.mjs": 6,
+  "scripts/release/preflight.test.mjs": 6,
+  "scripts/test-lab/test-lab.test.mjs": 6,
+  "scripts/agent/land.test.mjs": 5,
+  "apps/browser/src/boundaries.test.mjs": 5,
+  "scripts/agent/pick-host.test.mjs": 5,
+  "scripts/linux/ardia-update.test.mjs": 5,
+  "scripts/linux/release-assets.test.mjs": 5,
+  "scripts/release/update-tap.test.mjs": 5,
+  "packages/ardiacore/tests/ubo-my-filters.test.mjs": 4,
+  "packages/ardiacore/tests/fullscreen-own-capture-wiring.test.mjs": 4,
+  "scripts/benchmarks/desktop/bench-sweep.test.mjs": 4,
+  "scripts/agent/ci-status.test.mjs": 4,
+  "scripts/agent/guard-kill.test.mjs": 4,
 };
 
 const FULL_RUN_FILES = new Set([
@@ -58,10 +71,23 @@ const FULL_RUN_FILES = new Set([
 
 const TEST_FILE_PATTERN = /\.test\.[cm]?[jt]sx?$|(?:-test\.mjs|Tests\.swift|Test\.kt)$|(?:^|\/)test_[^/]+\.py$/;
 const GPUI_CORE_PATTERN = /^(?:crates|third_party\/gpui)\//;
-const GPUI_MANIFEST_FILES = new Set(["Cargo.toml", "Cargo.lock", "clippy.toml", "version.env"]);
+const GPUI_MANIFEST_FILES = new Set(["Cargo.toml", "Cargo.lock", "clippy.toml", "rust-toolchain.toml", "version.env"]);
+const WORKFLOW_PATHS_CRATE_TRIGGER = /(?:^|\/)Cargo\.toml$|\/(?:icons|resources)\/|\.icns$/;
+const CARGO_PATH_CONSUMERS = new Set([
+  "scripts/agent/locked",
+  "scripts/agent/warm-main",
+  "scripts/agent/warm-main-lib.mjs",
+  "scripts/linux/build-gpui.sh",
+  "scripts/linux/release.sh",
+  "scripts/linux/update-verify.sh",
+]);
+const GPUI_INVARIANTS_SCAN_PATTERN = /^(?:(?:crates|engine|packages|apps|scripts|third_party\/gpui)\/.*\.(?:rs|mm|m|h|hh|c|cc|cpp|swift|kt|java|toml|json|ya?ml|js|cjs|mjs|ts|tsx|py|sh)|.*\.(?:rs|mm?|swift))$/s;
+const PRIVACY_SCAN_PATTERN = /^(?:crates|engine|packages|scripts\/windows\/engine)\/|^spec\/privacy\.md$|^apps\/browser\/official-plugins\.json$/;
+const OFFICIAL_PLUGINS_LINUX_IMPORTS = new Set(["scripts/linux/runtime_files.py", "scripts/linux/elf_fixture.py"]);
 const UBO_SOURCE_PATTERN = /^crates\/(?:ardia-app\/resources\/ubo\.sh|ardia-app\/src\/content_blocker\/|ardia-ui\/src\/settings\/data\.rs)/;
 const MOBILE_OR_CLI_PATTERN = /^apps\/(?:phone|android|iphone|cli)\//;
-const DOT_CONFIG_PATTERN = /^\.(?:github|agents|claude)\//;
+const SCANNED_ONLY_APP_PATTERN = /^apps\/(?:bot|dashboard|videos)\//;
+const DOT_CONFIG_PATTERN = /^\.(?:github|agents|claude|config)\//;
 
 export function readRootTestGlobs(pkgPath = "package.json") {
   const script = JSON.parse(readFileSync(pkgPath, "utf8")).scripts["test:root"];
@@ -80,7 +106,7 @@ export function globToRegExp(glob) {
     .replace(/\*/g, "[^/]*")
     .replace(/\u0000/g, ".*")
     .replace(/\u0001/g, "(?:.*/)?");
-  return new RegExp(`^${escaped}$`);
+  return new RegExp(`^${escaped}$`, "s");
 }
 
 export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
@@ -95,6 +121,9 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     if (FULL_RUN_FILES.has(file) || file.startsWith("scripts/lib/") || file.startsWith("scripts/ci/")) {
       return { full: true, globs: allGlobs };
     }
+    if (pipefailLintScans(file)) selected.add("scripts/lint-pipefail-readers.test.mjs");
+    if (GPUI_INVARIANTS_SCAN_PATTERN.test(file)) selected.add("scripts/gpui-invariants.test.mjs");
+    if (PRIVACY_SCAN_PATTERN.test(file)) selected.add("scripts/privacy-endpoints.test.mjs");
     if (TEST_FILE_PATTERN.test(file)) {
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
@@ -103,7 +132,10 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
       selected.add("scripts/gpui-invariants.test.mjs");
       selected.add("scripts/gpui-ux-invariants.test.mjs");
       selected.add("scripts/gpui-checks.test.mjs");
-      selected.add("scripts/ci/workflow-paths.test.mjs");
+      selected.add("scripts/ci/workflow-embeds.test.mjs");
+      if (GPUI_MANIFEST_FILES.has(file) || WORKFLOW_PATHS_CRATE_TRIGGER.test(file)) {
+        selected.add("scripts/ci/workflow-paths.test.mjs");
+      }
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
       selected.add("scripts/engine/op-coverage.test.mjs");
@@ -135,6 +167,9 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
       selected.add("apps/site/src/**/*.test.ts");
       selected.add("scripts/release-notes-paths.test.mjs");
       selected.add("apps/docs/scripts/cli-examples.test.mjs");
+      if (file.startsWith("apps/site/src/assets/")) selected.add("scripts/gpui-invariants.test.mjs");
+    } else if (file.startsWith("assets/brand/")) {
+      selected.add("scripts/gpui-invariants.test.mjs");
     } else if (file.startsWith("apps/docs/") || file.startsWith("infra/docs/") || file.startsWith("infra/hexclave-cli/")) {
       selected.add("apps/docs/scripts/*.test.mjs");
     } else if (file.startsWith("apps/vault/") || file.startsWith("infra/vault/")) {
@@ -149,12 +184,11 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
       selected.add("scripts/gpui-invariants.test.mjs");
       selected.add("scripts/ci/workflow-paths.test.mjs");
     } else if (MOBILE_OR_CLI_PATTERN.test(file)) {
-      selected.add("scripts/ci/ios-changes.test.mjs");
-      selected.add("scripts/ci/pod-install.test.mjs");
-      selected.add("scripts/ci/voice-pack-android.test.mjs");
       selected.add("scripts/ci/parity-tests.test.mjs");
       selected.add("scripts/ci/promises.test.mjs");
       selected.add("scripts/ci/workflow-paths.test.mjs");
+    } else if (SCANNED_ONLY_APP_PATTERN.test(file)) {
+      continue;
     } else if (file.startsWith("extras/")) {
       selected.add("extras/raycast-ardia/src/scripts.test.ts");
       selected.add("scripts/gpui-invariants.test.mjs");
@@ -165,11 +199,14 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
       selected.add("engine/engine-key.test.mjs");
     } else if (file.startsWith("scripts/agent/")) {
       selected.add("scripts/agent/*.test.mjs");
+      if (CARGO_PATH_CONSUMERS.has(file)) selected.add("scripts/ci/workflow-paths.test.mjs");
     } else if (file.startsWith("scripts/benchmarks/")) {
       selected.add("scripts/benchmarks/**/*.test.mjs");
     } else if (file.startsWith("scripts/linux/")) {
       selected.add("scripts/linux/*.test.mjs");
       selected.add("scripts/gpui-invariants.test.mjs");
+      if (OFFICIAL_PLUGINS_LINUX_IMPORTS.has(file)) selected.add("scripts/release/official-plugins.test.mjs");
+      if (CARGO_PATH_CONSUMERS.has(file)) selected.add("scripts/ci/workflow-paths.test.mjs");
     } else if (file.startsWith("scripts/release/")) {
       selected.add("scripts/release/*.test.mjs");
       selected.add("scripts/release-notes-paths.test.mjs");
@@ -199,10 +236,80 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
   return { full: false, globs: [...selected] };
 }
 
+export function namedPaths(testFile, source) {
+  const named = new Set();
+  for (const [, double, single, template] of source.matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`$\n]*)`/g)) {
+    const literal = double ?? single ?? template;
+    if (!literal || literal.includes("*")) continue;
+    const path = posix.normalize(/^\.\.?\//.test(literal) ? posix.join(posix.dirname(testFile), literal) : literal).replace(/\/+$/, "");
+    if (path !== "." && !path.startsWith("../")) named.add(path);
+  }
+  return named;
+}
+
+export function namesFile(named, file) {
+  if (named.has(file)) return true;
+  for (let end = file.lastIndexOf("/"); end > 0; end = file.lastIndexOf("/", end - 1)) {
+    const folder = file.slice(0, end);
+    if (folder.includes("/") && named.has(folder)) return true;
+  }
+  return false;
+}
+
+export function scopedTestFiles({ globs, allGlobs, changedFiles, expand, namedPathsOf }) {
+  const selected = expand(globs);
+  const all = expand(allGlobs);
+  if (!selected || !all) return null;
+  const files = new Set(selected);
+  for (const testFile of all) {
+    if (files.has(testFile)) continue;
+    const named = namedPathsOf(testFile);
+    if (changedFiles.some((file) => namesFile(named, file))) files.add(testFile);
+  }
+  return [...files].sort();
+}
+
+function namedPathsOnDisk(testFile) {
+  try {
+    return namedPaths(testFile, readFileSync(testFile, "utf8"));
+  } catch {
+    return new Set();
+  }
+}
+
 function readChangedFiles() {
-  const diff = spawnSync("git", ["diff", "--name-only", "HEAD^1", "HEAD"], { encoding: "utf8" });
-  if (diff.status !== 0) return null;
-  return diff.stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  let event;
+  try {
+    event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+  } catch {
+    return null;
+  }
+  const git = (...args) => spawnSync("git", args, {
+    encoding: "utf8", env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+  });
+  let base;
+  if (process.env.GITHUB_EVENT_NAME === "pull_request") {
+    if (event.pull_request?.changed_files >= 3000) return null;
+    const head = git("rev-parse", "--verify", "HEAD^2");
+    if (head.status !== 0 || head.stdout.trim() !== event.pull_request?.head?.sha) return null;
+    base = "HEAD^1";
+  } else if (process.env.GITHUB_EVENT_NAME === "push" && !event.forced && /^[0-9a-f]{40}$/.test(event.before)) {
+    base = event.before;
+  } else {
+    return null;
+  }
+  const diff = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--");
+  return diff.status === 0 && diff.stdout ? diff.stdout.split("\0").filter(Boolean) : null;
+}
+
+function runScope() {
+  const files = readChangedFiles();
+  const filters = JSON.parse(process.env.FILTERS);
+  for (const [name, globs] of Object.entries(filters)) {
+    const patterns = globs.map(globToRegExp);
+    const run = !files || files.some((file) => patterns.some((pattern) => pattern.test(file)));
+    appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${run}\n`);
+  }
 }
 
 function expandFromGitTree(globs) {
@@ -250,7 +357,8 @@ export function partitionFiles(files, totalShards, penalty = 0) {
   const ranked = [...files].sort((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b));
   for (const file of ranked) {
     let target = 0;
-    for (let index = 1; index < totalShards; index++) {
+    const eligibleShards = file === "scripts/lib/release-note.test.mjs" ? 1 : totalShards;
+    for (let index = 1; index < eligibleShards; index++) {
       if (buckets[index].weight < buckets[target].weight) target = index;
     }
     buckets[target].weight += fileWeight(file);
@@ -311,7 +419,7 @@ function runPlan() {
     allGlobs,
     changedFiles,
   });
-  const files = full ? null : expandFromGitTree(globs);
+  const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk });
   const shards = chooseShards({ full, files });
   console.log(`Planned root tests: full=${full} files=${files ? files.length : "all"} shards=${JSON.stringify(shards)}`);
   if (process.env.GITHUB_OUTPUT) {
@@ -328,7 +436,7 @@ async function runTests() {
     allGlobs,
     changedFiles,
   });
-  const files = expandFromDisk(globs);
+  const files = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
   const shard = Math.max(1, Number.parseInt(process.env.SHARD ?? "1", 10) || 1);
   const totalShards = Math.max(1, Number.parseInt(process.env.SHARDS ?? "1", 10) || 1);
   const concurrency = Math.max(1, Number.parseInt(process.env.TEST_CONCURRENCY ?? "", 10) || availableParallelism());
@@ -355,12 +463,14 @@ async function runTests() {
 
 const isMain = process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 if (isMain) {
-  if (process.argv.includes("--plan")) {
+  if (process.argv.includes("--scope")) {
+    runScope();
+  } else if (process.argv.includes("--plan")) {
     runPlan();
   } else if (process.argv.includes("--run")) {
     await runTests();
   } else {
-    console.error("Usage: node scripts/ci/select-root-tests.mjs <--plan|--run>");
+    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run>");
     process.exit(64);
   }
 }

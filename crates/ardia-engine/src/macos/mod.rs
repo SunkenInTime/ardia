@@ -1,4 +1,4 @@
-use crate::wire_engine::macos::{
+use crate::platform::wire::{
     checked_container, checked_sleep_seconds, field_mac as field, tab_id, typed_mac as typed,
     validate_profile_folder,
 };
@@ -938,6 +938,10 @@ impl crate::wire_engine::WireTransport for MacEngine {
 impl BrowserEngine for MacEngine {
     crate::wire_engine::delegate_wire_engine_methods!();
 
+    fn presents_extension_windows(&self) -> bool {
+        false
+    }
+
     fn window_info(&self, window: EngineWindowId) -> EngineResult<WindowInfo> {
         typed(self.window_call(window, &json!({ "op": "info" }))?)
     }
@@ -953,6 +957,7 @@ impl BrowserEngine for MacEngine {
     fn open_extension_view(
         &self,
         window: EngineWindowId,
+        _source: EngineTabId,
         url: &str,
         profile: EngineProfileId,
         kind: ExtensionViewKind,
@@ -1270,6 +1275,9 @@ impl BrowserEngine for MacEngine {
             | WindowCommand::PrepareProfile { profile } => self
                 .window_profile_call(window, *profile, &command)
                 .map(|_| ()),
+            WindowCommand::ExtensionWindow { .. }
+            | WindowCommand::ExtensionWindowClosing
+            | WindowCommand::ExtensionRequestFailed { .. } => Ok(()),
             _ => self.window_call(window, &command).map(|_| ()),
         }
     }

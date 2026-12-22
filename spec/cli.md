@@ -8,8 +8,8 @@ is what Ardia does for it: how it ships, how it's installed, and the contract th
 ## How Ardia ships it
 
 - **The pin.** `apps/browser/official-plugins.json` names each official plugin Ardia bundles: its version, the GitHub
-  release it comes from and the SHA-256 of each artifact (`macos-arm64`, the plugin folder; `linux-x64`, the command's
-  tarball; `installer`, `install.sh`). A `null` SHA-256 means not published yet, and every release step that needs it
+  release it comes from and the SHA-256 of each artifact (`macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64` and
+  `windows-arm64`, the plugin folders; `<platform>-standalone`, the command's tarballs; `installer`, `install.sh`). A `null` SHA-256 means not published yet, and every release step that needs it
   refuses. `scripts/release/official-plugins.py pin cli <version>` writes the hashes of a published release, and
   `check` (in the tests) holds the file well formed and `apps/cli/install.sh` equal to the pinned installer. The app's
   official catalogue (`state/plugins/official.ts`) is held equal to it by a test.
@@ -25,6 +25,13 @@ is what Ardia does for it: how it ships, how it's installed, and the contract th
   with that top folder, the name the Linux engine's installer (`ac_linux_cli.cc`) expects; `scripts/linux/package.py`
   puts it in `lib/ardia/cli/` with `apps/cli/install.sh` and its digest. The smoke's `cli-install` checks that the
   installed `ardia --version` prints a version (the command's own, not the app's).
+- **Windows** installs the same way as macOS and Linux, from the `windows-x64` or `windows-arm64` plugin folder (its
+  manifest runs `bin/ardia.exe`; `fetch` refuses a Windows folder whose programs don't end in `.exe`, `.com`, `.cmd` or
+  `.bat` or aren't in the archive). The app lists Command Line on Windows only once the pin has that folder, so it
+  ships in two steps: the plugins repo's `cli-release.yml` publishes `cli-plugin-<version>-windows-{x64,arm64}.tar.gz`
+  and `ardia-cli-<version>-windows-{x64,arm64}.tar.gz` (tag `cli-v<version>`), then `official-plugins.py pin cli
+  <version>` here pins all four alongside the macOS and Linux ones. After a release pins them, every later
+  `pin cli` requires them.
 - **`apps/cli/install.sh`** is the one file of the command kept here: the engine's Linux packaging test
   (`engine/patches/build/tests/test_linux_release.py`) reads it, and moving it would change the engine key. It is a copy
   of the pinned release's `install.sh`; when the engine is next rebuilt, that test can read the fetched installer and
@@ -69,7 +76,8 @@ runtime's `lib/ardia/ardia-launch` through `ProgramsV3/cli/.browser-launcher`. M
 managed link. An isolated `cliBinDir` links directly to its own CLI. Both PATH orders and shells that cached the old path reach the same launcher.
 A different system program named `ardia` still blocks linking. Systems without Ardia's launcher keep a direct CLI link.
 
-Bare launches, URLs, files, `--incognito` and `--new-window` open the browser. A command such as `ardia tabs`
+Bare launches, URLs, files, `--incognito` and `--new-window` open the browser. The command answers its own flags
+`ardia --help`, `ardia -h` and `ardia --version`, alone or after shared options, as on macOS. A command such as `ardia tabs`
 checks `$ARDIA_CLI_HOME/current/bin/ardia` first when `ARDIA_CLI_HOME` is set, then
 `$ARDIA_DATA_DIR/ProgramsV3/cli/current/bin/ardia` when `ARDIA_DATA_DIR` is set, then the legacy
 `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli/current/bin/ardia` (when `ARDIA_CLI_HOME` is unset), and finally
@@ -184,6 +192,12 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
     once (more are refused), each has 3 s, one stops with an error if the page or the frame at the point navigates
     meanwhile, and one still running when its session detaches or its connection closes is called off.
 
+  A background tab lays out at its window's page area, the size it has when the person opens it, so a screenshot or
+  layout read from it matches what they'll see. On macOS the app keeps every tab bound to a window and not shown
+  (opened by the app, by `Target.createTarget` or in another profile's space) on a hidden shelf that follows the shown
+  page's slot as the window, sidebar or split changes (`hidden_pages/macos.rs`, #12388). Linux and Windows size a
+  hosted page only when it's shown (#10841, #12393).
+
   Background tabs the command attaches to keep drawing while its session is attached (`ac_cli_visible_tabs.cc`), and
   every engine-side state of a connection (sessions, visible holds, running hit tests, pending `Ardia.*` replies)
   goes the moment the connection closes, so a command that crashes or is killed leaves nothing behind. The control socket's
@@ -205,7 +219,10 @@ While `cliControl` is on, `ardia` reaches Ardia two ways (`spec/automation.md`, 
   site's sign-in approval) and answers when they press Done or Cancel, so an agent that refuses CAPTCHAs waits for
   the person instead of failing (`spec/control-socket.md` › Handing a tab to the person). `tabs.challenge` names a
   bot challenge on a tab without touching it, so the agent knows when to hand over (`spec/control-socket.md` › Seeing a
-  bot challenge).
+  bot challenge). `tabs.clone` forks the person's tab into a background copy the agent owns, with its history,
+  session storage and scroll, so `ardia browse tab clone --background` can try a form or page through results while
+  the person keeps reading, and `tabs.closeClone` closes only that copy (`spec/control-socket.md` › Forking a tab into
+  a background clone).
 
 ## The contract
 

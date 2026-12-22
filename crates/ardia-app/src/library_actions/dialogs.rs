@@ -1,15 +1,9 @@
-#[cfg(not(target_os = "macos"))]
-#[path = "dialogs/gpui.rs"]
-mod platform;
-#[cfg(target_os = "macos")]
-#[path = "dialogs/macos.rs"]
-mod platform;
+use std::task::Poll;
 
 use ardia_state::WindowId;
 use ardia_ui::{Confirmation, NativeMenuItem};
 use futures::channel::oneshot;
-#[cfg(target_os = "macos")]
-pub(crate) use platform::sheet_parent;
+use futures::future::{Either, select};
 
 use crate::coordinator::AppCoordinator;
 
@@ -40,14 +34,27 @@ impl AppCoordinator {
                 crate::menu_test::describe(&items)
             );
         }
+        let art = crate::native_ui::platform::prepare_menu_art(&items).map(|decode| {
+            crate::counted::prepare_in_background(
+                self.background_executor.get(),
+                "menu-art",
+                decode,
+            )
+        });
         self.spawn_under(crate::counted::token(), async move {
-            crate::popup_host::popup_menu(
-                &items,
-                bounds,
-                Box::new(move |chosen| {
-                    let _ = answer.send(chosen);
-                }),
-            );
+            let art = match art {
+                Some(art) => art.await.ok(),
+                None => None,
+            };
+            crate::native_ui::platform::with_menu_art(art, || {
+                crate::popup_host::popup_menu(
+                    &items,
+                    bounds,
+                    Box::new(move |chosen| {
+                        let _ = answer.send(chosen);
+                    }),
+                );
+            });
         });
         reply
     }
@@ -102,7 +109,9 @@ impl AppCoordinator {
     }
 
     pub fn held_confirmations(&self) -> usize {
-        self.bridge.lock().confirm_hold.as_ref().map_or(0, Vec::len)
+        self.bridge.lock().confirm_hold.as_ref().map_or(0, |held| {
+            held.iter().filter(|answer| !answer.is_canceled()).count()
+        })
     }
 
     pub fn answer_held_confirmations(&self, yes: bool) {
@@ -159,7 +168,7 @@ impl AppCoordinator {
         window: &WindowId,
         question: Confirmation,
     ) -> oneshot::Receiver<Option<bool>> {
-        let (answer, reply) = oneshot::channel();
+        let (mut answer, reply) = oneshot::channel();
         let given = self.test_confirm_titled(&question, "Cancel").or_else(|| {
             let mut bridge = self.bridge.lock();
             let held = bridge.confirm_hold.as_mut()?;
@@ -169,11 +178,39 @@ impl AppCoordinator {
         });
         if let Some(given) = given {
             self.spawn_under(crate::counted::token(), async move {
-                let _ = answer.send(given.await.ok());
+                let given = match select(given, answer.cancellation()).await {
+                    Either::Left((given, _)) => given,
+                    Either::Right(_) => return,
+                };
+                let _ = answer.send(given.ok());
             });
             return reply;
         }
         self.prompt_in_window_seen(window, question, answer);
         reply
+    }
+
+    pub(crate) fn confirm_wanted(&self, id: u64) -> bool {
+        self.bridge
+            .lock()
+            .webkit
+            .confirms
+            .get(&id)
+            .is_some_and(|answer| !answer.is_canceled())
+    }
+
+    pub(crate) fn confirm_unwanted(&self, id: u64) -> impl Future<Output = ()> + use<> {
+        let weak = self.weak();
+        std::future::poll_fn(move |cx| {
+            weak.upgrade().map_or(Poll::Ready(()), |coordinator| {
+                coordinator
+                    .bridge
+                    .lock()
+                    .webkit
+                    .confirms
+                    .get_mut(&id)
+                    .map_or(Poll::Ready(()), |answer| answer.poll_canceled(cx))
+            })
+        })
     }
 }

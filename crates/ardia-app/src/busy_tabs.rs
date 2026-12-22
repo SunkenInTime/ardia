@@ -170,7 +170,6 @@ pub struct BusyBook {
     kept_tabs: HashSet<TabId>,
     warnings: HashMap<u64, Warning>,
     pub(crate) ticking: bool,
-    unsupported: bool,
     generation: u64,
     pub(crate) last_tick_at: Option<Millis>,
     watching: Option<bool>,
@@ -209,7 +208,7 @@ pub(crate) enum NextTick {
 
 impl BusyBook {
     pub(crate) fn next_tick_at(&self) -> NextTick {
-        if self.unsupported || self.ticking {
+        if self.ticking {
             return NextTick::Idle;
         }
         match self.due_at() {
@@ -450,7 +449,7 @@ impl AppCoordinator {
             let busy = &mut bridge.lifecycle.busy;
             busy.watching
                 .get_or_insert(state.settings.busy_tab_warnings);
-            if !watching || busy.unsupported || busy.ticking || !busy.due(now) {
+            if !watching || busy.ticking || !busy.due(now) {
                 return None;
             }
         }
@@ -462,7 +461,7 @@ impl AppCoordinator {
         let generation = {
             let mut bridge = self.bridge.lock();
             let busy = &mut bridge.lifecycle.busy;
-            if busy.unsupported || busy.ticking {
+            if busy.ticking {
                 return None;
             }
             busy.note_hidden(state, &shown, &bound, now);
@@ -506,6 +505,7 @@ impl AppCoordinator {
         let sampling = std::thread::Builder::new()
             .name("ardia-child-cpu".into())
             .spawn(move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 let _ = done.send(crate::child_cpu::sample());
             });
         if sampling.is_err() {
@@ -535,18 +535,10 @@ impl AppCoordinator {
         generation: u64,
     ) -> Option<Vec<i32>> {
         let wanted = self.busy_still_wanted(generation);
-        let Some(readings) = readings else {
-            let mut bridge = self.bridge.lock();
-            bridge.lifecycle.busy.ticking = false;
-            if wanted {
-                bridge.lifecycle.busy.unsupported = true;
-            }
-            return None;
-        };
-        if !wanted {
+        let Some(readings) = readings.filter(|_| wanted) else {
             self.bridge.lock().lifecycle.busy.ticking = false;
             return None;
-        }
+        };
         let state = self.store().snapshot();
         let busy_pids = {
             let mut bridge = self.bridge.lock();
@@ -1334,6 +1326,52 @@ mod tests {
     }
 
     #[test]
+    fn stale_sleep_replies_do_not_discard_a_new_page() {
+        let _started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        for flags in 0..8 {
+            let world = World::new(1);
+            let tab = world.hidden[0].clone();
+            let engine_tab = world.engine_tab(&tab);
+            let chrome_tab = world.engine.tab_info(engine_tab).unwrap().tab_id;
+            world
+                .engine
+                .set_service_handler("ac_tasks_list", move |_, _| {
+                    Ok(json!({ "tasks": [{ "pid": PID, "tabIds": [chrome_tab] }] }))
+                });
+            let now = ardia_state::store::now_ms();
+            hidden_since(&world, &tab, now - 10 * 60_000);
+            heat_up(&world, now - 3 * 60_000);
+            world.pump();
+            let generation = world.app.bridge.lock().lifecycle.busy.generation;
+            world.app.warn_for_busy(vec![PID], now, generation);
+            world.pump();
+            let id = {
+                let mut bridge = world.app.bridge.lock();
+                let busy = &mut bridge.lifecycle.busy;
+                let (&id, warning) = busy.warnings.iter_mut().next().unwrap();
+                if flags & 1 != 0 {
+                    warning
+                        .warned_urls
+                        .insert(tab, "https://old.example/".into());
+                }
+                if flags & 2 != 0 {
+                    busy.generation += 1;
+                }
+                if flags & 4 != 0 {
+                    busy.heat.clear();
+                }
+                id
+            };
+            taken(consent.as_ref());
+            answer(&world, id, BUSY_TAB_SLEEP);
+            let counts = taken(consent.as_ref());
+            assert_eq!(field(&counts, "busy_tab_slept"), u64::from(flags == 0));
+            assert_eq!(field(&counts, "busy_tab_sleep_moot"), u64::from(flags != 0));
+        }
+    }
+
+    #[test]
     fn a_busy_tab_warning_its_owner_lookups_and_each_answer_are_counted_like_the_old_app() {
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
@@ -1517,6 +1555,29 @@ mod tests {
         assert_eq!(book.next_tick_at(), NextTick::At(900 + BUSY_TICK_MS));
         book.ticking = true;
         assert_eq!(book.next_tick_at(), NextTick::Idle);
+    }
+
+    #[test]
+    fn a_reading_that_fails_is_tried_again_on_the_next_tick() {
+        let world = World::new(1);
+        let now = ardia_state::store::now_ms() + 1;
+        {
+            let mut bridge = world.app.bridge.lock();
+            bridge.lifecycle.busy.last_tick_at = None;
+            bridge.lifecycle.busy.hidden_since.clear();
+        }
+        let state = world.app.store().snapshot();
+        assert!(world.app.begin_busy_tick(&state, now).is_none());
+        let first = now + BUSY_TICK_MS;
+        let generation = world.app.begin_busy_tick(&state, first).expect("due");
+        assert_eq!(world.app.settle_busy_tick(None, first, generation), None);
+        assert!(!world.app.bridge.lock().lifecycle.busy.ticking);
+        assert!(
+            world
+                .app
+                .begin_busy_tick(&state, first + QUIET_TICK_MS)
+                .is_some()
+        );
     }
 
     #[test]

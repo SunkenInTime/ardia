@@ -11,6 +11,7 @@
 
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "base/base64.h"
 #include "base/base_paths.h"
 #include "base/files/file_util.h"
@@ -27,6 +28,7 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/image_fetcher/image_decoder_impl.h"
@@ -45,6 +47,7 @@
 #include "extensions/browser/extension_system.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
+#include "net/base/load_flags.h"
 #include "net/base/mime_sniffer.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
@@ -262,6 +265,10 @@ void ResolveDesktopProfile(std::string_view name,
     return;
   }
   const base::FilePath path = DesktopProfilePath(manager, *parsed);
+  if (ardia::IsProfileDeletionPending(path)) {
+    std::move(done).Run(nullptr);
+    return;
+  }
   if (parsed->off_the_record && !create_otr_if_needed) {
     const std::string_view session_key =
         session_name.empty() ? name : std::string_view(session_name);
@@ -297,7 +304,7 @@ void ResolveDesktopProfile(std::string_view name,
     std::move(finish).Run(loaded);
     return;
   }
-  manager->CreateProfileAsync(path, std::move(finish));
+  ardia::LoadProfileUnlessDeleted(path, std::move(finish));
 }
 
 std::optional<CheckedDesktopComponentExtension> BundledComponentExtension(
@@ -586,9 +593,8 @@ constexpr net::NetworkTrafficAnnotationTag kIconFetchTrafficAnnotation =
       semantics {
         sender: "Ardia favicons"
         description:
-          "Downloads the favicon of a page the browser shows without a live "
-          "tab (a restored or unloaded tab, a bookmark, a history entry)."
-        trigger: "The sidebar, bookmarks or history list a page with no icon."
+          "Downloads an icon for a tab, bookmark or history entry."
+        trigger: "An icon is missing or a live page updates its favicon."
         data: "None: no cookies or credentials are sent."
         destination: WEBSITE
       }
@@ -963,6 +969,7 @@ class DesktopIconFetch : public ProfileObserver {
     auto request = std::make_unique<network::ResourceRequest>();
     request->url = url;
     request->method = "GET";
+    request->load_flags = net::LOAD_VALIDATE_CACHE;
     request->credentials_mode = network::mojom::CredentialsMode::kOmit;
     request->destination = network::mojom::RequestDestination::kImage;
     loader_ = network::SimpleURLLoader::Create(std::move(request),
@@ -1214,6 +1221,33 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
       return;
     }
     content::SpareRenderProcessHostManager::Get().WarmupSpare(target);
+    std::move(done).Run(OkDict());
+    return;
+  }
+  if (op == "holdNavigationsUntilRulesetsOf" ||
+      op == "releaseNavigationHold" || op == "releaseNavigationHoldReady") {
+    const std::optional<ParsedDesktopProfile> parsed =
+        ParseDesktopProfile(profile, options.profile_directory);
+    const std::string extension_id = StringArg(args, "extensionId");
+    if (!parsed || (op == "holdNavigationsUntilRulesetsOf" &&
+                    !crx_file::id_util::IdIsValid(extension_id))) {
+      std::move(done).Run(ErrorDict("bad arguments"));
+      return;
+    }
+    ProfileManager* manager =
+        g_browser_process ? g_browser_process->profile_manager() : nullptr;
+    Profile* target = LoadedDesktopProfile(profile, *parsed, manager);
+    if (op == "holdNavigationsUntilRulesetsOf") {
+      if (!target || target->ShutdownStarted()) {
+        std::move(done).Run(ErrorDict("profile not loaded"));
+        return;
+      }
+      HoldDesktopNavigationsForRulesets(target, extension_id);
+    } else if (op == "releaseNavigationHold") {
+      ReleaseDesktopNavigationHold(target, StringArg(args, "reason"));
+    } else {
+      ReleaseDesktopNavigationHoldReady(target);
+    }
     std::move(done).Run(OkDict());
     return;
   }

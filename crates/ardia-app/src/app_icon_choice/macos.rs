@@ -1,3 +1,4 @@
+#[path = "macos/bundle.rs"]
 mod bundle;
 
 use std::ffi::c_void;
@@ -7,15 +8,23 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, Bool, NSObject};
 use objc2::{AnyThread, class, define_class, msg_send, sel};
+use objc2_app_kit::NSImage;
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::CGImage;
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
 
 use super::{
     CURRENT_STATE, DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS, load_current_index, unpack_current,
 };
 use crate::bundle_icon::WRITTEN_KEY;
+use crate::control_scope::PerScope;
 use crate::dock_default::{DefaultDock, DockDraws, LaunchIcon};
 use ardia_theme::winter_icon::WinterIconThemeKey;
 use bundle::{helper_writers, icns_decodes, stored_pairs, writer};
+
+pub(super) mod api {
+    pub use super::{current, note, saved_by};
+}
 
 pub fn current() -> &'static str {
     let (_, slot) = unpack_current(CURRENT_STATE.load(Ordering::Acquire));
@@ -92,18 +101,21 @@ fn bundle_path() -> Option<PathBuf> {
 
 const DOCK_ICON_PIXELS: u32 = 512;
 
-fn image_from_png(bytes: &[u8]) -> Option<Retained<AnyObject>> {
-    let data = NSData::with_bytes(bytes);
-    let alloc: objc2::rc::Allocated<AnyObject> = unsafe { msg_send![class!(NSImage), alloc] };
-    unsafe { msg_send![alloc, initWithData: &*data] }
+fn dock_pixels(bytes: &[u8]) -> Option<CFRetained<CGImage>> {
+    let pixels = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    crate::native_ui::platform::premultiplied_image(pixels.into_rgba8())
 }
 
-fn image_of(id: &str) -> Option<Retained<AnyObject>> {
-    let bytes = VARIANTS
-        .iter()
-        .find(|variant| variant.id == id)
-        .and_then(|variant| variant.artwork)?;
-    image_from_png(bytes)
+fn dock_image(pixels: &CGImage) -> Retained<NSImage> {
+    NSImage::initWithCGImage_size(NSImage::alloc(), pixels, NSSize::new(0.0, 0.0))
+}
+
+fn artwork(id: &str) -> Option<&'static [u8]> {
+    VARIANTS.iter().find(|variant| variant.id == id)?.artwork
+}
+
+fn image_of(id: &str) -> Option<Retained<NSImage>> {
+    dock_pixels(artwork(id)?).as_deref().map(dock_image)
 }
 
 fn resource_icon() -> Option<Retained<AnyObject>> {
@@ -321,11 +333,16 @@ pub fn show(id: &str) {
     LAUNCH_ICON.note_shown(id);
     match (id, LAUNCH_ICON.for_default()) {
         ("default", DefaultDock::LeaveUsersIcon) => {}
-        ("default", default_dock) => match crate::app_icon_theme::active_theme_override() {
-            Some(key) => draw_tinted(key, default_dock, draw),
-            None => show_untinted(default_dock),
-        },
-        _ => set_app_icon(image_of(id).as_deref()),
+        ("default", default_dock) => {
+            match crate::platform::active_icon_theme::active_theme_override() {
+                Some(key) => draw_dock(draw, default_dock, move || tinted_pixels(key)),
+                None => show_untinted(default_dock),
+            }
+        }
+        _ => {
+            let bytes = artwork(id);
+            draw_dock(draw, DefaultDock::Reset, move || dock_pixels(bytes?));
+        }
     }
 }
 
@@ -337,19 +354,50 @@ fn show_untinted(default_dock: DefaultDock) {
     }
 }
 
-fn draw_tinted(key: WinterIconThemeKey, fallback: DefaultDock, draw: u64) {
+fn tinted_pixels(key: WinterIconThemeKey) -> Option<CFRetained<CGImage>> {
+    const CAPACITY: usize = 8;
+    type Pixels = (WinterIconThemeKey, CFRetained<CGImage>);
+    static CACHE: PerScope<Vec<Pixels>> = PerScope::new();
+    if let Some(pixels) = CACHE.with(|cache| {
+        cache
+            .iter()
+            .find(|(cached, _)| *cached == key)
+            .map(|(_, pixels)| pixels.clone())
+    }) {
+        return Some(pixels);
+    }
+    let png = crate::app_icon_theme::themed_icon_png(key, DOCK_ICON_PIXELS)?;
+    let pixels = dock_pixels(&png)?;
+    CACHE.with(|cache| {
+        cache.retain(|(cached, _)| *cached != key);
+        if cache.len() == CAPACITY {
+            cache.pop();
+        }
+        cache.insert(0, (key, pixels.clone()));
+    });
+    Some(pixels)
+}
+
+fn draw_dock(
+    draw: u64,
+    fallback: DefaultDock,
+    prepare: impl FnOnce() -> Option<CFRetained<CGImage>> + Send + 'static,
+) {
     let carried = crate::counted::carried();
     let drawing = std::thread::Builder::new()
         .name("ardia-dock-icon".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let png = crate::app_icon_theme::themed_icon_png(key, DOCK_ICON_PIXELS);
+            if !DOCK_DRAWS.is_latest(draw) {
+                return;
+            }
+            let pixels = prepare();
             dispatch2::DispatchQueue::main().exec_async(move || {
                 if !DOCK_DRAWS.is_latest(draw) {
                     return;
                 }
-                match png.as_deref().and_then(image_from_png) {
-                    Some(image) => set_app_icon(Some(&image)),
+                match pixels {
+                    Some(pixels) => set_app_icon(Some(&dock_image(&pixels))),
                     None => show_untinted(fallback),
                 }
             });
@@ -444,4 +492,5 @@ fn rasterize(image: &AnyObject, pixels: isize) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "macos/tests.rs"]
 mod tests;

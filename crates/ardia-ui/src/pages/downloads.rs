@@ -172,15 +172,18 @@ pub fn newest_draggable_download(state: &BrowserState, window: &WindowId) -> Opt
 
 pub fn trash_download(host: &dyn UiHost, request: TrashRequest, cx: &mut App) {
     let answer = host.move_to_trash(request.clone());
-    let store = Arc::clone(host.store());
+    let dispatch_if = host.conditional_dispatch();
     cx.spawn(async move |_: &mut gpui::AsyncApp| {
         let moved = answer.await == Ok(true);
         recheck_file(request.path());
         if moved {
             let id = request.download.id.to_string();
-            let _ = store.dispatch_if(Action::RemoveDownload { id }, |state| {
-                request.still_names(state.downloads.get(request.download.id.as_str()))
-            });
+            dispatch_if(
+                Action::RemoveDownload { id },
+                Box::new(move |state| {
+                    request.still_names(state.downloads.get(request.download.id.as_str()))
+                }),
+            );
         }
     })
     .detach();
@@ -459,13 +462,13 @@ impl RenderOnce for DownloadsPage {
             div()
                 .debug_selector(|| "downloads-clear-all".into())
                 .child(
-                    PushButton::new("downloads-clear-all", "Clear All", &p).on_click(
-                        move |_, _, _| {
+                    PushButton::new("downloads-clear-all", "Clear All", &p)
+                        .kind(ButtonKind::Destructive)
+                        .on_click(move |_, _, _| {
                             for download in all.iter().filter(|download| !download.is_active()) {
                                 clear.remove(download.id.as_str());
                             }
-                        },
-                    ),
+                        }),
                 )
                 .into_any_element()
         });
@@ -516,6 +519,7 @@ impl RenderOnce for DownloadsPage {
                 .find(|download| download.id.as_str() == id)?;
             Some(download_menu_popover(&ctx, download, at))
         });
+        probe_files_after_draw(cx);
         page_frame_with("downloads-page", header, body, menu)
     }
 }
@@ -658,6 +662,7 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
         p.text_secondary
     };
     let row = ListRow::new(SharedString::from(format!("download-card:{id}")), &p)
+        .interactive(false)
         .padding(CARD_PAD, CARD_PAD)
         .corner(ardia_theme::tokens::radius::card())
         .a11y(crate::primitives::a11y::Role::Group, name)

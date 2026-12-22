@@ -34,6 +34,7 @@ impl Pending for DeferredPresent {
 pub(super) struct DeferredPresents<P, L> {
     pending: VecDeque<(P, L)>,
     carried: Option<L>,
+    requested_replacement: bool,
     presented: u64,
     superseded: u64,
 }
@@ -43,6 +44,7 @@ impl<P, L> Default for DeferredPresents<P, L> {
         Self {
             pending: VecDeque::new(),
             carried: None,
+            requested_replacement: false,
             presented: 0,
             superseded: 0,
         }
@@ -86,6 +88,13 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
         }
     }
 
+    pub(super) fn revise_layouts(&mut self, revise: impl FnMut(&mut L)) {
+        self.carried
+            .iter_mut()
+            .chain(self.pending.iter_mut().map(|(_, layout)| layout))
+            .for_each(revise);
+    }
+
     fn carry(&mut self, layout: L) {
         self.carried = Some(match self.carried.take() {
             Some(older) => layout.over(older),
@@ -93,7 +102,14 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
         });
     }
 
+    fn needs_replacement(&mut self) -> bool {
+        self.pending.is_empty()
+            && self.carried.is_some()
+            && !mem::replace(&mut self.requested_replacement, true)
+    }
+
     fn with_carried(&mut self, layout: L) -> L {
+        self.requested_replacement = false;
         match self.carried.take() {
             Some(older) => layout.over(older),
             None => layout,
@@ -135,24 +151,14 @@ impl<P: Pending, L: Supersedes> DeferredPresents<P, L> {
     }
 
     pub(super) fn supersede_all(&mut self, layout: L) -> L {
-        let mut older: Option<L> = self.carried.take();
-        for (present, pending_layout) in self.pending.drain(..) {
-            drop(present);
-            older = Some(match older {
-                Some(older) => pending_layout.over(older),
-                None => pending_layout,
-            });
-            self.superseded += 1;
-        }
-        match older {
-            Some(older) => layout.over(older),
-            None => layout,
-        }
+        self.invalidate_geometry();
+        self.with_carried(layout)
     }
 
     pub(super) fn clear(&mut self) {
         self.pending.clear();
         self.carried = None;
+        self.requested_replacement = false;
     }
 }
 
@@ -167,6 +173,7 @@ impl DeferredPresents<DeferredPresent, native_views::Layout> {
 
 pub(super) struct DeferredPresentDelivery {
     source: DispatchRetained<DispatchSource>,
+    observing_commit: bool,
 }
 
 impl DeferredPresentDelivery {
@@ -185,7 +192,14 @@ impl DeferredPresentDelivery {
             source.resume();
             source
         };
-        Self { source }
+        Self {
+            source,
+            observing_commit: false,
+        }
+    }
+
+    pub(super) fn is_observing_commit(&self) -> bool {
+        self.observing_commit
     }
 
     pub(super) fn ready(&self) -> DeferredPresentReady {
@@ -205,20 +219,54 @@ extern "C" fn release_delivery_context(context: *mut c_void) {
 }
 
 extern "C" fn present_ready_frame(context: *mut c_void) {
-    let window_state =
-        mem::ManuallyDrop::new(unsafe { Weak::from_raw(context as *const Mutex<MacWindowState>) });
-    if let Some(window_state) = window_state.upgrade() {
+    if let Some(window_state) = super::observed_window(context) {
+        schedule_ready(&window_state);
+    }
+}
+
+fn schedule_ready(window_state: &Rc<Mutex<MacWindowState>>) {
+    let mut lock = window_state.lock();
+    let Some(delivery) = &mut lock.deferred_present_delivery else {
+        return;
+    };
+    if delivery.observing_commit {
+        return;
+    }
+    delivery.observing_commit =
+        super::schedule_before_ca_commit(window_state, present_before_waiting);
+    if !delivery.observing_commit {
+        drop(lock);
+        super::after_window_callbacks(window_state, present_ready);
+    }
+}
+
+extern "C" fn present_before_waiting(
+    _observer: super::CFRunLoopObserverRef,
+    _activity: super::CFRunLoopActivity,
+    info: *mut c_void,
+) {
+    if let Some(window_state) = super::observed_window(info) {
+        if let Some(delivery) = &mut window_state.lock().deferred_present_delivery {
+            delivery.observing_commit = false;
+        }
         present_ready(&window_state);
     }
 }
 
 fn present_ready(window_state: &Rc<Mutex<MacWindowState>>) {
     if layout_writes::in_layout_or_display_callback() {
-        super::after_window_callbacks(window_state, present_ready);
+        super::after_window_callbacks(window_state, schedule_ready);
         return;
     }
     let mut lock = window_state.lock();
     let Some((present, mut layout)) = lock.deferred_presents.take_ready() else {
+        if lock.deferred_presents.needs_replacement()
+            && !lock.closed.load(std::sync::atomic::Ordering::Acquire)
+            && lock.commit_request.request()
+        {
+            drop(lock);
+            super::schedule_commit_display(window_state);
+        }
         return;
     };
     if let Some(crate::DeferredInput {
@@ -227,15 +275,18 @@ fn present_ready(window_state: &Rc<Mutex<MacWindowState>>) {
     }) = layout.deferred_input
         && let FrameSource::Metal(frames) = &lock.frame_source
         && let Some(log) = &*frames.latency_log()
+        && let Some(drawable) = present.observable_drawable()
     {
-        log.watch_input(present.drawable(), input, frame);
+        log.watch_input(drawable, input, frame);
     }
     let deferred_gesture = layout.deferred_gesture.take();
     let presented_with_transaction = lock.renderer.presents_with_transaction();
     lock.renderer.set_presents_with_transaction(true);
     drop(lock);
-    present.present();
-    native_views::apply_layout(window_state, layout);
+    super::liquid_glass::with_disabled_actions(|| {
+        present.present();
+        native_views::apply_layout(window_state, layout);
+    });
     let (metal_frames, in_gesture, wake_non_gesture) = {
         let mut lock = window_state.lock();
         let metal_frames = match &lock.frame_source {
@@ -453,6 +504,23 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_last_frame_requests_one_replacement_until_a_frame_presents() {
+        let (frames, _, _) = frames(3);
+        let mut queue = DeferredPresents::default();
+        for (index, frame) in frames.into_iter().enumerate() {
+            frame.stale.set(true);
+            queue.push(frame, Placements(vec![]));
+            assert!(!queue.needs_replacement());
+            assert!(queue.take_ready().is_none());
+            assert_eq!(queue.needs_replacement(), index != 1);
+            assert!(!queue.needs_replacement());
+            if index == 1 {
+                queue.supersede_all(Placements(vec![]));
+            }
+        }
+    }
+
+    #[test]
     fn released_stale_frames_stop_blocking_the_next_drawable_and_keep_their_layouts() {
         let (frames, _readies, presented) = frames(2);
         let stales: Vec<_> = frames.iter().map(|frame| frame.stale.clone()).collect();
@@ -482,5 +550,142 @@ mod tests {
         assert!(!queue.holds_layouts());
         assert!(presented.take().is_empty());
         assert_eq!((queue.presented(), queue.superseded()), (0, 2));
+    }
+
+    struct UnseenWindow {
+        queue: DeferredPresents<Frame, Placements>,
+        in_flight: Vec<(Rc<Cell<bool>>, Rc<Cell<bool>>)>,
+        presented: Presented,
+        parked: bool,
+        planned: u32,
+        placed: Vec<u32>,
+        replacement_owed: bool,
+    }
+
+    impl UnseenWindow {
+        fn new() -> Self {
+            Self {
+                queue: DeferredPresents::default(),
+                in_flight: Vec::new(),
+                presented: Rc::new(Cell::new(Vec::new())),
+                parked: false,
+                planned: 0,
+                placed: Vec::new(),
+                replacement_owed: false,
+            }
+        }
+
+        fn draw(&mut self, layout: Placements, deferred: bool) {
+            if !self.parked && deferred {
+                let ready = Rc::new(Cell::new(false));
+                let stale = Rc::new(Cell::new(false));
+                self.queue.push(
+                    Frame {
+                        number: self.planned,
+                        ready: ready.clone(),
+                        stale: stale.clone(),
+                        presented: self.presented.clone(),
+                    },
+                    layout,
+                );
+                self.in_flight.push((ready, stale));
+                return;
+            }
+            let layout = self.queue.supersede_all(layout);
+            self.placed.extend(layout.0);
+        }
+
+        fn plan(&mut self, deferred: bool) {
+            self.planned += 1;
+            self.draw(Placements(vec![self.planned]), deferred);
+        }
+
+        fn present_ready(&mut self) {
+            match self.queue.take_ready() {
+                Some((frame, layout)) => {
+                    frame.present();
+                    self.placed.extend(layout.0);
+                }
+                None => self.replacement_owed |= self.queue.needs_replacement(),
+            }
+        }
+
+        fn finish_gpu(&mut self, failed: bool) -> bool {
+            let Some((ready, stale)) = self
+                .in_flight
+                .iter()
+                .find(|(ready, stale)| !ready.get() && !stale.get())
+                .cloned()
+            else {
+                return false;
+            };
+            if failed {
+                stale.set(true);
+            } else {
+                ready.set(true);
+            }
+            self.present_ready();
+            true
+        }
+
+        fn serve_replacement(&mut self) {
+            if std::mem::take(&mut self.replacement_owed) {
+                self.draw(Placements(vec![]), false);
+            }
+        }
+
+        fn step(&mut self, event: u32) {
+            match event {
+                0 => self.plan(false),
+                1 => self.plan(true),
+                2 => {
+                    self.finish_gpu(false);
+                }
+                3 => {
+                    self.finish_gpu(true);
+                }
+                4 => {
+                    self.parked = true;
+                    self.queue.invalidate_geometry();
+                }
+                _ => {
+                    self.replacement_owed |= std::mem::replace(&mut self.parked, false);
+                }
+            }
+        }
+
+        fn settle(&mut self) {
+            while self.finish_gpu(false) {}
+            self.serve_replacement();
+        }
+    }
+
+    #[test]
+    fn every_layout_reaches_its_page_once_the_gpu_finishes_without_another_draw_parked_or_not() {
+        const EVENTS: u32 = 6;
+        const STEPS: u32 = 6;
+        for sequence in 0..EVENTS.pow(STEPS) {
+            let mut window = UnseenWindow::new();
+            let mut code = sequence;
+            let mut events = Vec::new();
+            for _ in 0..STEPS {
+                let event = code % EVENTS;
+                code /= EVENTS;
+                events.push(event);
+                window.step(event);
+            }
+            window.settle();
+            assert!(
+                !window.queue.holds_layouts(),
+                "{events:?} left a layout waiting for a frame that never comes"
+            );
+            if window.planned > 0 {
+                assert_eq!(
+                    window.placed.iter().max(),
+                    Some(&window.planned),
+                    "{events:?} never placed the newest layout"
+                );
+            }
+        }
     }
 }

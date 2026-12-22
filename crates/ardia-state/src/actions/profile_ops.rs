@@ -138,14 +138,10 @@ impl Tx<'_> {
         } else {
             ProfileId::new(&self.s.settings.default_profile_id)
         };
-        let showing: Vec<Arc<BrowserWindow>> = self
-            .s
-            .windows
-            .values()
-            .filter(|w| w.profile_id == *id)
-            .cloned()
-            .collect();
-        for w in showing {
+        let windows: Vec<WindowId> = self.s.windows.keys().cloned().collect();
+        for window in windows {
+            let showing = self.s.windows.get(&window).filter(|w| w.profile_id == *id);
+            let Some(w) = showing.cloned() else { continue };
             if !w.kind.has_tabs() {
                 if let Some(w) = self.window_mut(&w.id) {
                     w.profile_id = fallback.clone();
@@ -310,10 +306,6 @@ impl Tx<'_> {
         }
         self.update_settings(&SettingsPatch::new().set("mutedSites", sites), false);
         Ok(())
-    }
-
-    pub(super) fn update_settings(&mut self, patch: &SettingsPatch, from_sync: bool) {
-        self.write_settings(patch, from_sync, false);
     }
 
     pub(super) fn write_settings(

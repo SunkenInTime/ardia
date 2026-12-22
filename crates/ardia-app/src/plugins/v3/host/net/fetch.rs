@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use super::super::process::decode;
 use super::{
     DEFAULT_TIMEOUT, Handle, MAX_BODY_BYTES, MAX_TIMEOUT, MODULE, Open, PluginCtx, STOPPED,
-    header_list,
+    client_builder, header_list,
 };
 
 pub(super) struct FetchInit {
@@ -17,6 +17,7 @@ pub(super) struct FetchInit {
     body: Option<Vec<u8>>,
     timeout: Duration,
     stream: bool,
+    base64: bool,
 }
 
 pub(super) fn fetch_init(options: &Map<String, Value>) -> Result<FetchInit, String> {
@@ -43,7 +44,14 @@ pub(super) fn fetch_init(options: &Map<String, Value>) -> Result<FetchInit, Stri
         Some(ms) => Duration::from_millis(ms).min(MAX_TIMEOUT),
         None => DEFAULT_TIMEOUT,
     };
+    let base64 = match options.get("encoding") {
+        Some(Value::String(encoding)) if encoding == "base64" => true,
+        Some(Value::String(encoding)) if encoding == "utf8" => false,
+        None => false,
+        _ => return Err("encoding must be utf8 or base64".into()),
+    };
     Ok(FetchInit {
+        base64,
         method,
         headers,
         body,
@@ -74,11 +82,13 @@ fn header_map(headers: &reqwest::header::HeaderMap) -> Value {
     Value::Object(out)
 }
 
-fn describe(error: &reqwest::Error) -> String {
+pub(super) fn describe(error: &reqwest::Error) -> String {
     if error.is_timeout() {
         "the request timed out".into()
     } else if error.is_connect() {
         "the server couldn't be reached".into()
+    } else if let Some(refused) = crate::net::redirects::refused(error) {
+        refused.to_string()
     } else {
         format!("the request failed ({error})")
     }
@@ -105,9 +115,7 @@ pub(super) fn run_fetch(
                 .enable_all()
                 .build()
                 .map_err(|error| format!("the request couldn't be made ({error})"))?;
-            let client = reqwest::Client::builder()
-                .use_rustls_tls()
-                .timeout(init.timeout)
+            let client = client_builder(init.timeout)
                 .build()
                 .map_err(|error| format!("the request couldn't be made ({error})"))?;
             let method = reqwest::Method::from_bytes(init.method.as_bytes())
@@ -151,7 +159,11 @@ pub(super) fn run_fetch(
                         }
                     };
                     if init.stream {
-                        let data = decode(&mut carry, &chunk);
+                        let data = if init.base64 {
+                            base64::engine::general_purpose::STANDARD.encode(&chunk)
+                        } else {
+                            decode(&mut carry, &chunk)
+                        };
                         if !data.is_empty()
                             && !ctx.emit_waiting(
                                 MODULE,
@@ -173,10 +185,15 @@ pub(super) fn run_fetch(
                     }
                 }
                 if let Some(responder) = responder.take() {
+                    let body = if init.base64 {
+                        base64::engine::general_purpose::STANDARD.encode(body)
+                    } else {
+                        String::from_utf8_lossy(&body).into_owned()
+                    };
                     responder.resolve(json!({
                         "status": status,
                         "headers": headers,
-                        "body": String::from_utf8_lossy(&body),
+                        "body": body,
                     }));
                 }
                 Ok(())

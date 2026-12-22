@@ -1,9 +1,9 @@
 use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
 
-use super::super::thermal_label;
-use super::Graphics;
+use crate::telemetry_events::platform::Graphics;
+use crate::telemetry_events::thermal_label;
 
-pub(in crate::telemetry_events) use crate::update_prewarm::last_run_for_current_build as update_prewarm;
+pub(crate) use crate::update_prewarm::last_run_for_current_build as update_prewarm;
 
 type DisplayId = u32;
 
@@ -16,7 +16,7 @@ unsafe extern "C" {
     fn CGDisplayModeRelease(mode: *mut std::ffi::c_void);
 }
 
-pub(in crate::telemetry_events) fn chip() -> Option<String> {
+pub(crate) fn chip() -> Option<String> {
     let name = c"machdep.cpu.brand_string";
     let mut size = 0usize;
     if unsafe {
@@ -52,7 +52,7 @@ pub(in crate::telemetry_events) fn chip() -> Option<String> {
     Some(text).filter(|t| !t.is_empty())
 }
 
-pub(in crate::telemetry_events) fn pressure_level() -> Option<i64> {
+pub(crate) fn pressure_level() -> Option<i64> {
     let name = c"kern.memorystatus_vm_pressure_level";
     let mut value: i32 = 0;
     let mut size = std::mem::size_of::<i32>();
@@ -98,7 +98,7 @@ pub fn running_image_uuid() -> Option<String> {
     None
 }
 
-pub(in crate::telemetry_events) fn thermal_state() -> Option<&'static str> {
+pub(crate) fn thermal_state() -> Option<&'static str> {
     use objc2::runtime::AnyObject;
     let info: *mut AnyObject =
         unsafe { objc2::msg_send![objc2::class!(NSProcessInfo), processInfo] };
@@ -109,7 +109,7 @@ pub(in crate::telemetry_events) fn thermal_state() -> Option<&'static str> {
     thermal_label(state)
 }
 
-pub(in crate::telemetry_events) fn graphics() -> Option<Graphics> {
+pub(crate) fn graphics() -> Option<Graphics> {
     let gpu = MTLCreateSystemDefaultDevice().map(|device| device.name().to_string());
     let (displays, scale) = displays();
     Some(Graphics {
@@ -141,7 +141,7 @@ fn displays() -> (u32, f64) {
     (count, scale)
 }
 
-pub(in crate::telemetry_events) fn cpu_and_wakeups() -> Option<(f64, f64)> {
+pub(crate) fn wakeups() -> Option<u64> {
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
     let read = unsafe {
         libc::proc_pid_rusage(
@@ -150,22 +150,28 @@ pub(in crate::telemetry_events) fn cpu_and_wakeups() -> Option<(f64, f64)> {
             (&mut info as *mut libc::rusage_info_v4).cast(),
         )
     };
-    if read == 0 {
-        let (numer, denom) = timebase();
-        if denom == 0 {
-            return None;
-        }
-        let ticks = (info.ri_user_time + info.ri_system_time) as f64;
-        let cpu_ms = ticks * f64::from(numer) / f64::from(denom) / 1_000_000.0;
-        let wakeups = (info.ri_pkg_idle_wkups + info.ri_interrupt_wkups) as f64;
-        return Some((cpu_ms, wakeups));
-    }
-    None
+    (read == 0).then(|| {
+        info.ri_pkg_idle_wkups
+            .saturating_add(info.ri_interrupt_wkups)
+    })
 }
 
-#[allow(deprecated)]
-fn timebase() -> (u32, u32) {
-    let mut timebase = libc::mach_timebase_info { numer: 0, denom: 0 };
-    unsafe { libc::mach_timebase_info(&mut timebase) };
-    (timebase.numer, timebase.denom)
+#[test]
+fn freeze_mappings_match_the_old_tables() {
+    use crate::telemetry_events::tabs_floor;
+
+    assert_eq!(tabs_floor(0), 0);
+    assert_eq!(tabs_floor(24), 10);
+    assert_eq!(tabs_floor(2000), 1000);
+    assert_eq!(thermal_label(2), Some("serious"));
+    assert_eq!(thermal_label(9), None);
+    assert!(running_image_uuid().is_some_and(|id| id.len() == 36));
+}
+
+#[test]
+fn hardware_props_include_graphics_and_display_scale() {
+    let props = crate::telemetry_events::hardware_props();
+    assert!(props.contains_key("gpu"));
+    assert!(props.contains_key("displays"));
+    assert!(props.contains_key("max_scale"));
 }

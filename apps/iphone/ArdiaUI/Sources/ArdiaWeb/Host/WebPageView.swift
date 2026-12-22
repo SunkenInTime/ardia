@@ -11,7 +11,7 @@ public struct WebPageView: UIViewRepresentable {
 
   public init(tab: WebTab, topInset: CGFloat, bottomInset: CGFloat) {
     self.tab = tab
-    webView = tab.webView
+    webView = tab.state.isFloatingVideo ? nil : tab.webView
     self.topInset = topInset
     self.bottomInset = bottomInset
   }
@@ -21,7 +21,8 @@ public struct WebPageView: UIViewRepresentable {
   }
 
   public func updateUIView(_ container: PageContainerView, context: Context) {
-    container.host(webView, tab: tab)
+    let page = tab.state.isFloatingVideo ? nil : webView
+    container.host(page, tab: tab)
     if tab.pageContainer === container { tab.setInsets(top: topInset, bottom: bottomInset) }
   }
 
@@ -99,6 +100,12 @@ public final class PageContainerView: UIView {
     } else if window != nil {
       showInline(hosted)
     }
+  }
+
+  override public func layoutSubviews() {
+    super.layoutSubviews()
+    guard let hosted, hosted.superview === self, tab?.pageContainer === self else { return }
+    tab?.safeAreaChanged()
   }
 
   override public func safeAreaInsetsDidChange() {

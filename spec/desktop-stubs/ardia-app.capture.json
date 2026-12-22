@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/capture/platform.rs",
+  "stubs": {
+    "AppCopies::forward_current_scroll": "tracked:#12460",
+    "AppCopies::takes_frames": "tracked:#12460"
+  }
+}

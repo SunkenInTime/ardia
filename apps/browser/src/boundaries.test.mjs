@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import inventory from "./boundaries.json" with { type: "json" };
+import { boundaryTestsNothingRuns, repository } from "../../../scripts/ci/mobile-tests-run.mjs";
 import { listenerCalls as parsedListenerCalls, messageCalls, rustTestOnlyFiles } from "../../../scripts/security/boundary-detectors.mjs";
 
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -169,6 +170,18 @@ test("every check a row names still exists where the row says", () => {
   }
 });
 
+const UNRUN_EVIDENCE = {
+  "packages/phone/ios/": "the Expo iPhone module, #13153 and #13154",
+  "packages/phone/android/src/androidTest/": "needs a device, #13260",
+  "scripts/windows/engine/tests/webui_": "the Windows WebUI shell no package starts, #5077",
+};
+
+test("CI runs every test a row cites", () => {
+  const unrun = boundaryTestsNothingRuns(rows, repository(ROOT));
+  const unexplained = unrun.filter(({ check }) => !Object.keys(UNRUN_EVIDENCE).some((prefix) => check.startsWith(prefix)));
+  assert.deepEqual(unexplained, [], "a test nothing runs proves nothing: run it in CI or cite one that runs");
+});
+
 function unlisted(found) {
   const detectedIds = new Set(found.map((e) => e.id));
   return {
@@ -230,7 +243,7 @@ const PROMISED_FORMS = {
     { form: "a URL scheme handler with whitespace in its selector", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method( webView : startURLSchemeTask: ))]", missing: "rust-scheme-handler:ardia-app/src/ipc.rs" },
     { form: "a file drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |paths: &gpui::ExternalPaths, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
     { form: "a link or text drop from another app", file: "crates/ardia-ui/src/sidebar/footer.rs", code: "fn fixture() { div().on_drop(move |items: &gpui::ExternalItems, w, cx| {}); }", missing: "rust-external-drop:ardia-ui/src/sidebar/footer.rs" },
-    { form: "one more drop in a file with a row", file: "crates/ardia-ui/src/window/browser_window.rs", code: "fn fixture(paths: &gpui::ExternalPaths) {}", changed: "rust-external-drop:ardia-ui/src/window/browser_window.rs" },
+    { form: "one more drop in a file with a row", file: "crates/ardia-ui/src/window/file_drop.rs", code: "fn fixture(paths: &gpui::ExternalPaths) {}", changed: "rust-external-drop:ardia-ui/src/window/file_drop.rs" },
     { form: "a sync adapter", file: "crates/ardia-sync/src/adapters/tabs.rs", code: "impl Adapter for FixtureAdapter {}", missing: "rust-sync-adapter:ardia-sync/src/adapters/tabs.rs#FixtureAdapter" },
     { form: "an indented sync adapter inside a module", file: "crates/ardia-sync/src/adapters/tabs.rs", code: "mod fixture {\n    impl Adapter for IndentedAdapter {}\n}", missing: "rust-sync-adapter:ardia-sync/src/adapters/tabs.rs#IndentedAdapter" },
     { form: "a trait-qualified sync adapter", file: "crates/ardia-sync/src/adapters/tabs.rs", code: "impl ardia_state::sync_engine::scope::Adapter for QualifiedAdapter {}", missing: "rust-sync-adapter:ardia-sync/src/adapters/tabs.rs#QualifiedAdapter" },

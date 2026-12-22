@@ -38,6 +38,7 @@ source_set("page_agent") {
   ]
   deps = [
     ":page_links_mojom",
+    "//ardia/desktop/renderer",
     "//base",
     "//chrome/common",
     "//content/public/renderer",
@@ -187,6 +188,7 @@ source_set("win") {
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tab_contents",
     "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs:utils",
     "//chrome/browser/profiles:profile",
     "//chrome/common",
     "//chrome/chrome_elf:chrome_elf_main_include",

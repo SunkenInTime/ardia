@@ -1,3 +1,6 @@
+mod command_bar;
+mod link_options;
+
 use crate::host::ProfileFlagKind as Flag;
 use crate::host::UtilityWindowKind;
 use crate::primitives::icons::Icon;
@@ -122,70 +125,8 @@ pub enum Act {
     DeleteProfile,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Custom {
-    AppIcon,
-    NewTabUrl,
-    KeptSites,
-    Version,
-    OfficialPlugins,
-    PasswordManager,
-    AutoUpdate,
-    UpdateChannel,
-    ShareDiagnostics,
-    ProfileFlag(Flag),
-    PluginList,
-    ProfileName,
-    ProfileIcon,
-    ProfileSync,
-    OpenAtLogin,
-    DownloadsFolder,
-    SeparateDownloads,
-    AskWhereToSave,
-    ProfileDownloadsFolder,
-    RestoreSession,
-    SyncSection,
-    SyncSectionPart,
-    InterfaceSize,
-    SidebarTextSize,
-    DefaultPageZoom,
-    ProfileBar,
-    ProfileColour,
-    Containers,
-    TabIndicator,
-    SearchEngine,
-    DefaultProfile,
-    TabLayout,
-    Buttons,
-    Badges,
-    SleepingTabs,
-    NewTabOpens,
-    NewTabPosition,
-    LinksInLittleArdia,
-    PeekOtherSites,
-    CleanUp,
-    GlassTint,
-    HighContrast,
-    AfterClosing,
-    TabStripMode,
-    CommandBarPlacement,
-    CommandBarOnClick,
-    BookmarksBar,
-    PageFrame,
-    FullScreenFrame,
-    TabCorners,
-    CtrlTab,
-    ShortcutList,
-    MemorySaver,
-    BatterySaver,
-    InstalledExtensions,
-    ExportBookmarks,
-    BlockCategory,
-    SearchControlled,
-    EngineMode,
-    PageEngine,
-    WebsiteEngines,
-}
+mod custom;
+pub use custom::Custom;
 
 pub type Options = &'static [(&'static str, &'static str)];
 pub type Cards = &'static [(&'static str, &'static str, &'static str)];
@@ -217,6 +158,8 @@ pub enum When {
     SidebarAddress,
     ToolbarAddress,
     CentredCommandBar,
+    NewTabCommandBar,
+    CompactNewTabCommandBar,
     Minimalism,
     Framed,
     NewTabPage,
@@ -337,6 +280,8 @@ impl Row {
             | When::StandardLayout
             | When::ToolbarAddress
             | When::CentredCommandBar
+            | When::NewTabCommandBar
+            | When::CompactNewTabCommandBar
             | When::Minimalism
             | When::Framed
             | When::NewTabPage
@@ -363,8 +308,8 @@ impl Row {
     fn turned_on_by(&self, settings: &Settings, system: &System) -> bool {
         use ardia_state::model::TabLayout;
         use ardia_state::settings::{
-            AddressBar, CommandBarPlacement, EngineMode, InterfaceStyle, NewTabOpens,
-            TabSwitcherOrder,
+            AddressBar, CommandBarPlacement, EngineMode, InterfaceStyle, NewTabCommandBar,
+            NewTabOpens, TabSwitcherOrder,
         };
         let top = system
             .top_tabs
@@ -403,6 +348,11 @@ impl Row {
             When::Framed => !settings.minimalism_mode && !settings.borderless_mode,
             When::NewTabPage => {
                 settings.new_tab_opens == NewTabOpens::Page && !settings.minimalism_mode
+            }
+            When::NewTabCommandBar => settings.new_tab_opens() == NewTabOpens::CommandBar,
+            When::CompactNewTabCommandBar => {
+                settings.new_tab_opens() == NewTabOpens::CommandBar
+                    && settings.new_tab_command_bar == NewTabCommandBar::Compact
             }
             When::RecentTabs => settings.tab_switcher_order == TabSwitcherOrder::Recent,
             When::NeverCleansUp => settings.clean_up_inactive_tabs_after_minutes.is_none(),
@@ -549,16 +499,6 @@ const SLEEP_UNUSED: Options = &[
     ("4h", "4 hours"),
     ("12h", "12 hours"),
     ("24h", "1 day"),
-];
-const NEW_TAB_LINKS: Options = &[
-    ("tab", "New tab"),
-    ("peek", "Peek"),
-    ("littleArdia", "Little Ardia"),
-];
-const PEEK_BUTTONS: Options = &[
-    ("top", "In the title bar"),
-    ("left", "On the left"),
-    ("right", "On the right"),
 ];
 pub const CLEAN_UP: Options = &[
     ("never", "Never"),
@@ -747,6 +687,9 @@ pub const ROWS: &[Row] = &[
     row("general.suggestWhileTyping", General, "Search", "Suggest while typing", Checklist(SUGGEST))
         .says("Searches and pages from your history.")
         .keys("autocomplete show search suggestions history visited pages browsing history command bar omnibox search suggestions history suggestions"),
+    row("general.commandBarSwitchToTab", General, "Search", "Switch to open tabs first", Toggle("commandBarSwitchToTab"))
+        .says("Return goes to a tab you already have open when it matches what you type. Off, Return opens the page and the open tab is listed below it.")
+        .keys("switch to tab open tabs pinned tabs new tab cmd t command bar omnibox duplicate tab prioritize url address existing tab jump"),
     row("general.showSelectionSearch", General, "Search", "Search button on selected text", Toggle("showSelectionSearch"))
         .says("Shows a Search button over text you select.")
         .keys("selection selected text popover popup highlight show search button when selecting text"),
@@ -945,13 +888,26 @@ pub const ROWS: &[Row] = &[
         .says("Sharpens low-resolution video in the tab you're watching, on Apple silicon.")
         .keys("super resolution sharpen video quality")
         .when(When::MacOnly, ""),
-    row("tabs.newTabOpens", Tabs, "New tabs", "New tab opens", Control::Custom(C::NewTabOpens))
-        .says("Command Bar opens over the page when you press ⌘T, like Arc.")
-        .keys("new tab page command bar cmd t"),
-    row("tabs.newTabUrl", Tabs, "New tabs", "Custom address", Control::Custom(C::NewTabUrl))
-        .says("A page to open instead of the New Tab page: a web address or an extension's page. Leave empty for the default, or for the page a New Tab extension sets.")
-        .keys("custom new tab new tab url home page homepage start page custom url cmd t new tab page address extension chrome-extension speed dial")
-        .when(When::NewTabPage, "Set New tab opens to New Tab page"),
+    row("tabs.pipCaptions", Tabs, "Picture in Picture captions", "Preview", Control::Custom(C::CaptionPreview))
+        .keys("pip captions subtitles closed captions preview reset defaults")
+        .when(When::MacOnly, ""),
+    row("tabs.pipCaptionSize", Tabs, "Picture in Picture captions", "Text size", Control::Custom(C::CaptionSize))
+        .keys("pip captions subtitles closed captions font size scale")
+        .when(When::MacOnly, ""),
+    row("tabs.pipCaptionOpacity", Tabs, "Picture in Picture captions", "Background opacity", Control::Custom(C::CaptionOpacity))
+        .keys("pip captions subtitles closed captions transparency background")
+        .when(When::MacOnly, ""),
+    row("tabs.pipCaptionWeight", Tabs, "Picture in Picture captions", "Text weight", Segmented("pipCaptionWeight", &[("regular", "Regular"), ("medium", "Medium"), ("bold", "Bold")]))
+        .keys("pip captions subtitles closed captions font weight bold")
+        .when(When::MacOnly, ""),
+    row("tabs.pipCaptionPosition", Tabs, "Picture in Picture captions", "Position", Segmented("pipCaptionPosition", &[("top", "Top"), ("bottom", "Bottom")]))
+        .keys("pip captions subtitles closed captions placement top bottom")
+        .when(When::MacOnly, ""),
+    row("tabs.pipCaptionLines", Tabs, "Picture in Picture captions", "Maximum lines", Control::Custom(C::CaptionLines))
+        .keys("pip captions subtitles closed captions line limit")
+        .when(When::MacOnly, ""),
+    command_bar::TABS_NEW_TAB_OPENS,
+    command_bar::TABS_NEW_TAB_URL,
     row("tabs.newTabPosition", Tabs, "New tabs", "Add new tabs", Control::Custom(C::NewTabPosition))
         .says("Where ⌘T puts the new tab.")
         .keys("new tab position next to current tab after current tab beside right of below adjacent end left top bottom order cmd t new tab button plus position"),
@@ -996,13 +952,16 @@ pub const ROWS: &[Row] = &[
     row("tabs.peekLinksToOtherSites", Tabs, "Links", "Links to other sites open in", Control::Custom(C::PeekOtherSites))
         .explains("From Top Apps and pinned tabs.")
         .keys("peek preview external links other sites pinned pinned tabs top apps favorites glance arc zen gmail target blank"),
-    row("tabs.newTabLinksOpenIn", Tabs, "Links", "Links that would open a new tab", Popup("newTabLinksOpenIn", NEW_TAB_LINKS))
+    row("tabs.newTabLinksOpenIn", Tabs, "Links", "Links that would open a new tab", Popup("newTabLinksOpenIn", link_options::NEW_TAB_LINKS))
         .says("When you click a link that would open a new tab.")
         .keys("peek new tab target blank links preview open links open new-tab links in"),
+    row("tabs.switchToExistingTab", Tabs, "Links", "Switch to existing tabs", Popup("switchToExistingTab", link_options::SWITCH_TO_EXISTING_TAB))
+        .explains("Reuse tabs in this profile when a link would open a new tab. Peek and Little Ardia take priority.")
+        .keys("duplicate tabs duplicates dedupe reuse tab already open links from other apps same window all windows"),
     row("tabs.popupsOpenAsTabs", Tabs, "Links", "Open pop-ups as tabs", Toggle("popupsOpenAsTabs"))
         .says("Pop-up windows from pages open as tabs instead.")
         .keys("popup pop-up pop up window.open new window outlook sign in oauth as tab links"),
-    row("tabs.peekButtons", Tabs, "Links", "Show Peek buttons", Popup("peekButtons", PEEK_BUTTONS))
+    row("tabs.peekButtons", Tabs, "Links", "Show Peek buttons", Popup("peekButtons", link_options::PEEK_BUTTONS))
         .says("Close, Open as Tab and Split View, in the title bar or beside it.")
         .keys("peek buttons close expand split view left right side position arc zen glance open as tab title bar float beside"),
     row("tabs.cleanUp", Tabs, "Clean up", "Close unused tabs after", Control::Custom(C::CleanUp))
@@ -1078,12 +1037,8 @@ pub const ROWS: &[Row] = &[
         .says("In the toolbar or in the sidebar.")
         .keys("url bar location bar toolbar address bar address field omnibox url field address bar in sidebar arc dia")
         .when(When::SidebarAddress, "Use the sidebar and turn off Minimalism mode"),
-    row("appearance.commandBarPlacement", Appearance, "Toolbar", "⌘L opens the command bar", Control::Custom(C::CommandBarPlacement))
-        .says("Shows the address over the middle of the page, like Arc.")
-        .keys("cmd l command l ctrl l command bar command palette centred centered middle floating arc url bar location bar click click address click url"),
-    row("appearance.commandBarOnClick", Appearance, "Toolbar", "Also center when clicking the address", Control::Custom(C::CommandBarOnClick))
-        .keys("click address click url centred on click command bar on click")
-        .when(When::CentredCommandBar, "Choose In the center for ⌘L and turn off Minimalism mode"),
+    command_bar::COMMAND_BAR_PLACEMENT,
+    command_bar::COMMAND_BAR_ON_CLICK,
     row("appearance.compactToolbar", Appearance, "Toolbar", "Compact toolbar", Toggle("compactToolbar"))
         .says("A shorter toolbar, so pages get more room.")
         .keys("toolbar height smaller toolbar thin toolbar slim dense helium video 16:9 black bars url bar")
@@ -1103,6 +1058,9 @@ pub const ROWS: &[Row] = &[
     row("appearance.bookmarksBar", Appearance, "Toolbar", "Bookmarks bar", Control::Custom(C::BookmarksBar))
         .says("Below the toolbar. ⇧⌘B toggles it.")
         .keys("bookmarks bar favorites bar favourites bar toolbar hide bookmarks show bookmarks show bookmarks bar bookmark button star bookmarks menu copy url arc no bookmarks"),
+    command_bar::APPEARANCE_NEW_TAB_OPENS,
+    command_bar::NEW_TAB_LAYOUT,
+    command_bar::SHOW_PINNED,
     row("appearance.pageFrame", Appearance, "Page frame", "Frame around the page", Control::Custom(C::PageFrame))
         .says("0 is borderless.")
         .keys("border borderless edge to edge margin inset padding rounded corners corner radius frame gap full bleed arc compact no borders frameless borderless mode")
@@ -1162,8 +1120,8 @@ pub const ROWS: &[Row] = &[
         .says("Recently changed documents.")
         .keys("documents docs connect"),
     row("automations.linkRules", Automations, "Link routing", "Rules", Note)
-        .explains("The first rule that matches a link decides where it opens.")
-        .keys("arc air traffic control atc links from other apps route links open links in profile default browser work profile rule add rule tab group group link rules hooks hooks.json link.opening automation link hooks from hooks.json"),
+        .explains("The first rule that matches a link decides where it opens. Drag to reorder.")
+        .keys("arc air traffic control atc links from other apps route links open links in profile default browser work profile rule add rule tab group group link rules reorder drag move rule order hooks hooks.json link.opening automation link hooks from hooks.json"),
     row("automations.linkFallback", Automations, "Link routing", "Links no rule catches", Note)
         .says("Where links open when no rule decides.")
         .keys("everything else fallback otherwise air traffic control links from other apps"),
@@ -2139,10 +2097,20 @@ mod tests {
     fn mac_only_tab_controls_are_available_and_searchable_together() {
         let system = System::default();
         let settings = Settings::default();
-        let upscaling = row("tabs.videoUpscaling");
         let mac = ardia_state::platform::Platform::current().is_mac();
-        assert_eq!(upscaling.shown_in(&settings, &system), mac);
-        assert_eq!(found_by_title(upscaling, &settings, &system), mac);
+        for id in [
+            "tabs.videoUpscaling",
+            "tabs.pipCaptions",
+            "tabs.pipCaptionSize",
+            "tabs.pipCaptionOpacity",
+            "tabs.pipCaptionWeight",
+            "tabs.pipCaptionPosition",
+            "tabs.pipCaptionLines",
+        ] {
+            let control = row(id);
+            assert_eq!(control.shown_in(&settings, &system), mac, "{id}");
+            assert_eq!(found_by_title(control, &settings, &system), mac, "{id}");
+        }
     }
 
     #[test]

@@ -143,18 +143,19 @@ impl LineLayout {
         let mut right_runs = Vec::new();
 
         for run in &self.runs {
-            let split_pos = run.glyphs.partition_point(|g| g.index < byte_index);
+            let (left_glyphs, right_glyphs): (Vec<ShapedGlyph>, Vec<ShapedGlyph>) =
+                run.glyphs.iter().cloned().partition(|g| g.index < byte_index);
 
-            if split_pos > 0 {
+            if !left_glyphs.is_empty() {
                 left_runs.push(ShapedRun {
                     font_id: run.font_id,
-                    glyphs: run.glyphs[..split_pos].to_vec(),
+                    glyphs: left_glyphs,
                 });
             }
 
-            if split_pos < run.glyphs.len() {
-                let right_glyphs = run.glyphs[split_pos..]
-                    .iter()
+            if !right_glyphs.is_empty() {
+                let right_glyphs = right_glyphs
+                    .into_iter()
                     .map(|g| ShapedGlyph {
                         id: g.id,
                         position: point(g.position.x - x_offset, g.position.y),
@@ -716,19 +717,46 @@ impl LineLayoutCache {
             previous_frame,
             current_frame,
         } = &mut *state;
-        previous_frame.lines.shrink_to_fit();
-        previous_frame.wrapped_lines.shrink_to_fit();
-        previous_frame.used_lines.shrink_to_fit();
-        previous_frame.used_wrapped_lines.shrink_to_fit();
-        current_frame.lines.shrink_to_fit();
-        current_frame.wrapped_lines.shrink_to_fit();
-        current_frame.used_lines.shrink_to_fit();
-        current_frame.used_wrapped_lines.shrink_to_fit();
+        trim_oversized_map(&mut previous_frame.lines);
+        trim_oversized_map(&mut previous_frame.wrapped_lines);
+        trim_oversized_vec(&mut previous_frame.used_lines);
+        trim_oversized_vec(&mut previous_frame.used_wrapped_lines);
+        trim_oversized_map(&mut current_frame.lines);
+        trim_oversized_map(&mut current_frame.wrapped_lines);
+        trim_oversized_vec(&mut current_frame.used_lines);
+        trim_oversized_vec(&mut current_frame.used_wrapped_lines);
         let scratch = &mut *self.wrap_scratch.borrow_mut();
-        scratch.glyph_indices = FxHashSet::default();
-        scratch.break_indices = Vec::new();
+        if scratch.glyph_indices.capacity() > 256 {
+            scratch.glyph_indices = FxHashSet::default();
+        } else {
+            scratch.glyph_indices.clear();
+        }
+        if scratch.break_indices.capacity() > 256 {
+            scratch.break_indices = Vec::new();
+        } else {
+            scratch.break_indices.clear();
+        }
     }
+}
 
+fn trim_oversized_vec<T>(vec: &mut Vec<T>) {
+    let keep = vec.len().max(128) * 2;
+    if vec.capacity() > keep * 2 {
+        vec.shrink_to(keep);
+    }
+}
+
+fn trim_oversized_map<K, V>(map: &mut FxHashMap<K, V>)
+where
+    K: Eq + std::hash::Hash,
+{
+    let keep = map.len().max(128) * 2;
+    if map.capacity() > keep * 2 {
+        map.shrink_to(keep);
+    }
+}
+
+impl LineLayoutCache {
     pub fn layout_wrapped_line<Text>(
         &self,
         text: Text,

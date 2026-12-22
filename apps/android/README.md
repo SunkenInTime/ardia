@@ -6,7 +6,7 @@ The native app uses Compose, WebView and the Rust mobile core. The default build
 ## Build
 
 From the repository root, run `cd apps/android`, then
-`./gradlew :app:assembleDebug :app:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
+`./gradlew :app:assembleDebug :app:testDebugUnitTest :engine:testDebugUnitTest :design:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
 Use `-Pardia.core.abis=arm64-v8a` for a phone or `-Pardia.core.abis=x86_64` for an Intel emulator.
 `-PardiaBuildRoot=<absolute-directory>` redirects Gradle output.
 
@@ -14,6 +14,16 @@ The engine and app share Kotlin sources, the design module (`ardia-design`), the
 resources (`res-launcher`, `res-system`, `res-shortcuts`) and the development key from `packages/phone/android`.
 The seeded Material palettes come from `packages/phone/src/materialSchemes.ts`. The build reads nothing from
 `apps/phone`.
+
+## Shared tests
+
+Tests of Kotlin shared from `packages/phone/android` stay in `packages/phone/android/src/test`.
+`packages/phone/android/test-modules.json` says which module compiles each one: `app`, `engine`, or `uncompiled` when no
+module compiles its subject. A test goes with the module that lists its subject. `engineSupport` names main sources only
+the engine's tests need. Run one class with `./gradlew :engine:testDebugUnitTest --tests '*LoginStoreTest'`.
+`scripts/ci/mobile-tests-run.test.mjs` fails when CI runs a Kotlin or Swift test file nowhere, and `boundaries.test.mjs`
+fails when a boundary row cites a test CI doesn't run. Robolectric uses the Android images named in
+`apps/android/build.gradle.kts`, so a new `@Config(sdk = ...)` level needs its image added there.
 
 ## Test an upgrade
 
@@ -69,27 +79,25 @@ when sync next connects, for up to a day. Expo's snapshot, queue and pinned page
 
 ## Release
 
-`-PardiaUpgradeTarget=store` selects `com.ardia.browser.android` and disables debug builds and debug signing.
-It needs `-PardiaVersionName`, `-PardiaVersionCode` and `-PardiaCommit`, the Phonon directory and the matching ABIs,
-and produces an unsigned release APK stamped with the commit and release version. For Drive use
-`ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID`.
+Two distribution targets share `com.ardia.browser.android` and disable debug builds and debug signing:
 
-Releases go through the Android Release workflow with `app: native`. It keeps the Expo app's distribution
-contract, so the installed Expo app offers the build as an update and Android installs it over that app:
+- `-PardiaUpgradeTarget=store` builds the direct GitHub Releases APK (`--format apk`) with `REQUEST_INSTALL_PACKAGES`
+  and the in-app GitHub updater (`AppUpdates`).
+- `-PardiaUpgradeTarget=play` builds the Google Play App Bundle (`--format aab`) with `REQUEST_INSTALL_PACKAGES`,
+  `AppUpdateInstallReceiver`, and the in-app GitHub updater stripped so Google Play owns updates.
 
+Both need `-PardiaVersionName`, `-PardiaVersionCode`, `-PardiaCommit`, the Phonon directory and matching ABIs. For
+Drive use `ARDIA_GOOGLE_DRIVE_ANDROID_CLIENT_ID`.
+
+Releases go through the Android Release workflow (or the paired Mobile Release workflow for iOS + Android in parallel):
+
+- `mode: dry-run` / `draft` builds, signs (`sign-release-apk`), checks (`--updater required` on draft) and attaches
+  `Ardia-<version>.apk`, `.apk.txt` and `.apk.sha256` to a draft prerelease `android-v<version>`.
+- `mode: play-dry-run` / `play-release` builds a stable Google Play `.aab`, signs (`sign-release-aab`), checks
+  (`--updater forbidden`, verifying `REQUEST_INSTALL_PACKAGES` is absent) and uploads `android-play-<version>` as an
+  artifact.
 - `scripts/release-plan` turns the version into the versionName and versionCode with
-  `apps/android/scripts/android-version.ts` and refuses any version at or below a published `android-v` tag. Stable
-  installs are offered only stable releases, so the first native release that reaches them is a stable above the
-  newest published one.
-- `scripts/build-release-apk` builds a clean checkout of one commit with Talk to Me's engine.
-- `apps/android/scripts/sign-release-apk` signs it with the release key from the workflow's secrets.
-- `scripts/check-release-apk` checks the signer, package, version, minimum SDK, launcher, link handling, native
-  libraries, 16 KB alignment and stamps against what phones on the Expo app already have, and that R8 kept the
-  no-argument constructor of every component registrar the manifest names (ML Kit's among them, which Gemini Nano
-  starts from). A draft also needs
-  `REQUEST_INSTALL_PACKAGES` for the in-app updater; a dry run only reports it.
-- The workflow attaches `Ardia-<version>.apk`, `.apk.txt` and `.apk.sha256` to a draft prerelease
-  `android-v<version>`. Only the owner publishes it.
+  `apps/android/scripts/android-version.ts` and refuses any version at or below a published `android-v` tag.
 
 To build and check a release locally, start from a clean checkout of the commit:
 

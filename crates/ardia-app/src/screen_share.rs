@@ -22,13 +22,13 @@ const MAX_POPUP_NESTING: usize = 8;
 const TAB_SOURCE: &str = "web-contents-media-stream://";
 
 #[derive(Clone, Debug)]
-struct Pending {
-    view: DisplayRequest,
-    frame: String,
-    page_id: u32,
-    page_url: String,
-    webkit: bool,
-    popup: Option<EngineTabId>,
+pub(crate) struct Pending {
+    pub(crate) view: DisplayRequest,
+    pub(crate) frame: String,
+    pub(crate) page_id: u32,
+    pub(crate) page_url: String,
+    pub(crate) webkit: bool,
+    pub(crate) popup: Option<EngineTabId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ struct PopupOrigin {
 
 #[derive(Debug, Default)]
 pub struct ShareState {
-    requests: HashMap<TabId, Pending>,
+    pub(crate) requests: HashMap<TabId, Pending>,
     popups: HashMap<EngineTabId, PopupOrigin>,
     shares: HashMap<TabId, Vec<TabShare>>,
     popup_shares: HashMap<EngineTabId, Vec<TabShare>>,
@@ -271,6 +271,22 @@ fn display_id(data: &Value) -> Option<u32> {
 }
 
 impl AppCoordinator {
+    pub(crate) fn note_capture_activity(&self, bridge: &crate::coordinator::Bridge, started: bool) {
+        use std::sync::atomic::Ordering;
+        if started {
+            self.capture_possible.store(true, Ordering::Release);
+        } else if self.capture_possible.load(Ordering::Relaxed)
+            && bridge.share.capturing.is_empty()
+            && bridge.share.popup_capturing.is_empty()
+            && !bridge
+                .tab_runtime
+                .values()
+                .any(|runtime| runtime.capturing())
+        {
+            self.capture_possible.store(false, Ordering::Release);
+        }
+    }
+
     pub(crate) fn note_share_event(&self, event: &EngineEvent) {
         match event {
             EngineEvent::PageMessage { tab, message } => match self.state_tab(*tab) {
@@ -451,49 +467,13 @@ impl AppCoordinator {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(crate) fn webkit_display_request(&self, tab: &TabId, origin: String, frame_origin: String) {
-        let request = Pending {
-            view: DisplayRequest {
-                id: uuid::Uuid::new_v4().to_string(),
-                origin,
-                frame_origin,
-                audio: None,
-                controller: false,
-            },
-            frame: String::new(),
-            page_id: 0,
-            page_url: String::new(),
-            webkit: true,
-            popup: None,
-        };
-        let stale = self
-            .bridge
-            .lock()
-            .share
-            .requests
-            .insert(tab.clone(), request);
-        if let Some(stale) = stale {
-            self.answer_page(tab, &stale, None, false);
-        }
-        self.signal.emit(HostTopics::PAGE);
-    }
-
-    #[cfg(any(test, target_os = "macos"))]
-    pub(crate) fn forget_webkit_display_request(&self, tab: &TabId) {
-        let mut bridge = self.bridge.lock();
-        if bridge.share.requests.get(tab).is_some_and(|r| r.webkit) {
-            bridge.share.requests.remove(tab);
-            let idle = bridge.share.clear_previews_if_idle();
-            drop(bridge);
-            if idle {
-                crate::screen_capture::clear_thumbs();
-            }
-            self.signal.emit(HostTopics::PAGE);
-        }
-    }
-
-    fn answer_page(&self, tab: &TabId, request: &Pending, source: Option<&str>, audio: bool) {
+    pub(crate) fn answer_page(
+        &self,
+        tab: &TabId,
+        request: &Pending,
+        source: Option<&str>,
+        audio: bool,
+    ) {
         if request.webkit {
             crate::webkit::permissions::answer_display(tab, source);
             return;
@@ -629,7 +609,7 @@ impl AppCoordinator {
         }
         let source = source
             .filter(|s| !s.is_empty())
-            .filter(|s| crate::screen_capture::may_capture(s));
+            .filter(|s| crate::screen_capture::may_capture(s, self.hidden_instance()));
         if let Some(window) = source.as_deref().and_then(native_pick) {
             self.pick_natively(tab.clone(), request, window, share_audio);
             return;
@@ -767,6 +747,80 @@ mod tests {
             Some(false)
         );
         assert_eq!(native_pick("screen:1:0"), None);
+    }
+
+    fn offer_for(
+        system_audio: bool,
+        window_audio: &str,
+        captures_system: bool,
+        captures_app: bool,
+    ) -> AudioOffer {
+        audio_offer(
+            &json!({ "audio": true, "systemAudio": system_audio, "windowAudio": window_audio }),
+            &json!({ "system": captures_system, "application": captures_app }),
+        )
+        .expect("the page asked for audio")
+    }
+
+    #[test]
+    fn system_audio_governs_screens_and_window_audio_governs_windows_as_in_the_spec_and_chromium() {
+        const APP: Option<&str> = Some("application");
+        const SYSTEM: Option<&str> = Some("system");
+        let window_rows = [
+            ("exclude", false, false, None),
+            ("exclude", false, true, None),
+            ("exclude", true, false, None),
+            ("exclude", true, true, None),
+            ("window", false, false, None),
+            ("window", false, true, APP),
+            ("window", true, false, SYSTEM),
+            ("window", true, true, APP),
+            ("system", false, false, None),
+            ("system", false, true, None),
+            ("system", true, false, SYSTEM),
+            ("system", true, true, SYSTEM),
+        ];
+        let screen_rows = [
+            (false, false, None),
+            (false, true, None),
+            (true, false, None),
+            (true, true, SYSTEM),
+        ];
+        for (window_audio, captures_system, captures_app, on_window) in window_rows {
+            for (system_audio, screen_support, on_screen) in screen_rows {
+                if screen_support != captures_system {
+                    continue;
+                }
+                let offer = offer_for(system_audio, window_audio, captures_system, captures_app);
+                let case = format!(
+                    "systemAudio {system_audio}, windowAudio {window_audio}, captures system {captures_system}, app {captures_app}"
+                );
+                let granted = |source| audio_for(Some(&offer), source);
+                assert_eq!(offer.window.as_deref(), on_window, "{case}");
+                assert_eq!(granted("window:7:0:s").as_deref(), on_window, "{case}");
+                assert_eq!(offer.screen, on_screen.is_some(), "{case}");
+                assert_eq!(granted("screen:1:0").as_deref(), on_screen, "{case}");
+                assert_eq!(
+                    granted("web-contents-media-stream://1:2").as_deref(),
+                    Some("tab"),
+                    "{case}"
+                );
+                assert_eq!(granted("other:1"), None, "{case}");
+                for audio in [json!(false), Value::Null] {
+                    let silent = json!({ "audio": audio, "systemAudio": system_audio, "windowAudio": window_audio });
+                    let support = json!({ "system": captures_system, "application": captures_app });
+                    assert_eq!(audio_offer(&silent, &support), None, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_audio_window_falls_back_to_system_audio_without_app_capture_even_with_system_audio_excluded()
+     {
+        let offer = offer_for(false, "window", true, false);
+        assert_eq!(offer.window.as_deref(), Some("system"));
+        assert!(!offer.screen);
     }
 
     fn share_test_app() -> (
@@ -1574,6 +1628,13 @@ mod tests {
         );
         assert!(app.media_access(&tab).screen);
         assert!(app.shared_tab(&other));
+        use ardia_state::tab_use::TabUse;
+        let sharing = |tab: &TabId| app.store.snapshot().tabs[tab].live.in_use == TabUse::SHARING;
+        assert!(sharing(&tab) && sharing(&other));
+        assert_eq!(
+            app.tab_capture(&other),
+            Some(ardia_ui::host_data::CaptureBadge::Screen)
+        );
         let (capturer, share) = app.share_bar_for(&other).expect("the share bar");
         assert_eq!(capturer, tab);
         assert_eq!(share.captured, other);
@@ -1589,6 +1650,11 @@ mod tests {
         pump_share(&app);
         assert!(app.tab_capture(&tab).is_none());
         assert!(!app.shared_tab(&other));
+        assert!(!sharing(&tab) && !sharing(&other));
+        assert!(
+            !app.capture_possible
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
     }
 
     #[test]

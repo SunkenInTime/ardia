@@ -44,6 +44,10 @@ impl Harness {
     fn build(store: Arc<BrowserStore>, setup: impl FnOnce(&MockBrowserEngine)) -> Self {
         let engine = Arc::new(MockBrowserEngine::started());
         setup(&engine);
+        Self::start(store, engine)
+    }
+
+    fn start(store: Arc<BrowserStore>, engine: Arc<MockBrowserEngine>) -> Self {
         let shared: Arc<dyn BrowserEngine> = engine.clone();
         let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
         let wakes = Arc::new(AtomicUsize::new(0));
@@ -279,16 +283,6 @@ impl Harness {
                 }) if request_id == id && *got == accepted
             )
         })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn pump_thread<T>(&self, handle: std::thread::JoinHandle<T>, secs: u64) -> T {
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        while !handle.is_finished() && Instant::now() < deadline {
-            self.pump();
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        handle.join().unwrap()
     }
 }
 
@@ -953,6 +947,7 @@ fn little_ardia_promotion_hooks_and_air_traffic_routing() {
     h.pump();
     assert_eq!(h.windows(WindowKind::Main).len(), 2);
     h.engine.emit(EngineEvent::OpenUrls {
+        activation: Default::default(),
         urls: vec!["https://apple-event.example".into()],
         sender: None,
     });
@@ -997,6 +992,7 @@ fn little_ardia_promotion_hooks_and_air_traffic_routing() {
     ] {
         h.switch_profile(&main, &personal);
         h.engine.emit(EngineEvent::OpenUrls {
+            activation: Default::default(),
             urls: vec![url.into()],
             sender: Some(ardia_engine::UrlSender {
                 bundle_id: Some("com.tinyspeck.slackmacgap".into()),
@@ -1121,7 +1117,7 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
 
     let h = Harness::new();
     let window = h.window();
-    let tab = h.open(&window, "https://menu.example");
+    let tab = h.open(&window, "https://menu.example/?utm_source=mail");
     let et = h.live(&tab);
     h.app.run_command("reload", None).unwrap();
     for cmd in ["zoomIn", "renameTab", "focusCommandBar"] {
@@ -1142,9 +1138,13 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     assert!((h.state().tab(tab.as_str()).unwrap().zoom - 1.1).abs() < 1e-9);
     h.effects();
     h.app.run_command("copyUrl", None).unwrap();
+    h.app.run_command("copyUrlAsMarkdown", None).unwrap();
     h.app.run_command("openSettings", None).unwrap();
     let effects = h.effects();
-    assert!(effects.contains(&ShellEffect::Copy("https://menu.example".into())));
+    assert!(effects.contains(&ShellEffect::Copy("https://menu.example/".into())));
+    assert!(effects.contains(&ShellEffect::Copy(
+        "[menu.example](https://menu.example/)".into()
+    )));
     assert!(effects.contains(&ShellEffect::OpenUtility(UtilityWindowKind::Settings)));
 
     h.app.run_command("newTab", None).unwrap();
@@ -1279,38 +1279,6 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     h.pump();
     assert_eq!(h.windows(WindowKind::Main).len(), 2);
     assert!(h.has_tab("https://keep.example") && h.state().window(first.as_str()).is_some());
-}
-
-#[cfg(not(target_os = "macos"))]
-#[test]
-fn the_desktop_quit_command_waits_for_confirmation_and_can_be_retried() {
-    let h = Harness::new();
-    let window = h.window();
-    h.patch_settings(SettingsPatch::new().set("warnBeforeQuitting", true));
-    h.effects();
-
-    for confirmed in [false, true] {
-        h.app.run_app_command(window.clone(), "std:quit:");
-        h.app.run_app_command(window.clone(), "std:quit:");
-        let confirmations: Vec<_> = h
-            .effects()
-            .into_iter()
-            .filter_map(|effect| match effect {
-                ShellEffect::Confirm(request) => Some(request),
-                _ => None,
-            })
-            .collect();
-        let [request] = confirmations.as_slice() else {
-            panic!("expected one quit confirmation, got {confirmations:?}");
-        };
-        assert_eq!(request.confirm, "Quit");
-        assert!(!h.app.is_shutting_down());
-        h.app.answer_confirm(request.id, confirmed);
-        h.app.poll_parked();
-        h.pump();
-        assert_eq!(h.app.is_shutting_down(), confirmed);
-        assert_eq!(h.effects().contains(&ShellEffect::Quit), confirmed);
-    }
 }
 
 #[test]
@@ -1463,6 +1431,42 @@ fn prompts_resync_refusals_and_generation_guards() {
     });
     h.pump();
     assert_eq!(shown(), 0);
+}
+
+#[test]
+fn tab_pip_opens_on_the_source_and_a_show_request_does_not_toggle_it_off() {
+    for backend in [
+        EngineBackend::Mac,
+        EngineBackend::Linux,
+        EngineBackend::Windows,
+    ] {
+        let h = Harness::start(
+            Arc::new(fresh_store("pip")),
+            Arc::new(MockBrowserEngine::started().reporting(backend)),
+        );
+        let window = h.window();
+        let video = h.open(&window, "https://video.test/watch");
+        let source = h.live(&video);
+        h.app.send(HostCommand::ToggleMediaPip(video.clone()));
+        h.pump();
+        assert!(h.app.media_pip_open(&video), "{backend:?}");
+
+        let other = h.open(&window, "https://other.test/");
+        h.engine.take_calls();
+        h.app.send(HostCommand::EnterPip(video.clone()));
+        h.pump();
+        assert!(
+            h.calls().contains(&MockCall::EnterPip(source)),
+            "{backend:?}"
+        );
+        assert!(h.app.media_pip_open(&video));
+        assert!(!h.app.media_pip_open(&other));
+        assert_eq!(h.active(&window), other);
+
+        h.app.send(HostCommand::ToggleMediaPip(video.clone()));
+        h.pump();
+        assert!(!h.app.media_pip_open(&video));
+    }
 }
 
 #[test]
@@ -1775,7 +1779,7 @@ fn favicons_downloads_media_titles_history_and_settings_propagation() {
             })
             .collect::<Vec<_>>()
     };
-    if cfg!(target_os = "macos") {
+    if ardia_platform::OsKind::current().is_mac() {
         assert_eq!(glass_calls(), vec![true]);
         h.patch_settings(SettingsPatch::new().set("interfaceStyle", "classic"));
         assert_eq!(glass_calls(), vec![true, false]);
@@ -1786,6 +1790,82 @@ fn favicons_downloads_media_titles_history_and_settings_propagation() {
     } else {
         assert!(glass_calls().is_empty());
     }
+}
+
+#[test]
+fn video_pip_caption_menu_and_settings_share_a_live_style() {
+    let h = Harness::new();
+    let tab = h.live(&h.open(&h.window(), "https://video.example/"));
+    let menu = |payload| {
+        h.engine.emit(EngineEvent::PipActivity {
+            tab,
+            name: "pictureInPictureCaptionMenu".into(),
+            payload,
+        });
+        h.pump();
+    };
+    let pip = |active| {
+        h.engine.emit(EngineEvent::PipChanged {
+            tab,
+            state: ardia_engine::PipState {
+                active,
+                ..Default::default()
+            },
+        });
+        h.pump();
+    };
+    let styles = || {
+        h.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                MockCall::Global(GlobalCommand::SetPipCaptionStyle {
+                    size,
+                    opacity,
+                    weight,
+                    position,
+                    lines,
+                }) => Some(json!([size, opacity, weight, position, lines])),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    if !ardia_platform::OsKind::current().is_mac() {
+        pip(true);
+        menu(json!({"size": 130}));
+        menu(json!({"action": "customize"}));
+        assert!(styles().is_empty());
+        assert_eq!(h.state().settings.pip_caption_size, 100);
+        assert!(
+            !h.effects()
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::OpenSettings { .. }))
+        );
+        return;
+    }
+    let defaults = json!([100, 76, "medium", "bottom", 2]);
+    menu(json!({"size": 130}));
+    assert_eq!(styles(), vec![defaults.clone()]);
+    pip(true);
+    h.patch_settings(
+        SettingsPatch::new()
+            .set("pipCaptionPosition", "top")
+            .set("pipCaptionLines", 3),
+    );
+    menu(json!({"size": 115}));
+    menu(json!({"style": "contrast"}));
+    assert_eq!(styles().last(), Some(&json!([115, 100, "bold", "top", 3])));
+    assert_eq!(h.state().settings.pip_caption_size, 115);
+    menu(json!({"size": 110}));
+    menu(json!({"size": 100, "action": "reset"}));
+    menu(json!({"action": "customize"}));
+    assert_eq!(styles().len(), 4);
+    assert!(h.effects().iter().any(|effect| matches!(effect,
+        ShellEffect::OpenSettings { destination: Some(destination), activate: true } if destination.reveal == Some("tabs.pipCaptions")
+    )));
+    menu(json!({"action": "reset"}));
+    pip(false);
+    menu(json!({"style": "shadow"}));
+    assert_eq!(styles().last(), Some(&defaults));
 }
 
 #[test]
@@ -1917,277 +1997,6 @@ fn engine_opened_tabs_notifications_session_flush_and_imports() {
     assert_eq!(
         Harness::build(off, |_| {}).service_args("ac_cli_control"),
         vec![json!({})]
-    );
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn the_control_socket_speaks_json_lines() {
-    let _scope = ardia_app::control_scope::ControlScope::isolated();
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-
-    let h = Harness::new();
-    h.patch_settings(SettingsPatch::new().set("cliControl", true));
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ArdiaControl.sock");
-    let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
-    let mode = std::fs::metadata(&path).unwrap();
-    assert_eq!(
-        std::os::unix::fs::PermissionsExt::mode(&mode.permissions()) & 0o777,
-        0o600
-    );
-    assert!(ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).is_err());
-    let client = std::thread::spawn(move || {
-        let stream = UnixStream::connect(&path).unwrap();
-        let mut writer = stream.try_clone().unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut ask = |line: &str| -> Value {
-            writeln!(writer, "{line}").unwrap();
-            let mut reply = String::new();
-            reader.read_line(&mut reply).unwrap();
-            serde_json::from_str(&reply).unwrap()
-        };
-        let mut replies = vec![
-            ask(r#"{"id": 1, "method": "status"}"#),
-            ask(r#"{"id": 2, "method": "new_tab", "params": {"url": "https://ipc.example"}}"#),
-        ];
-        let tab = replies[1]["result"]["tab"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        for req in [
-            json!({"id": 3, "method": "navigate", "params": {"tab": tab, "url": "https://ipc.example/next"}}).to_string(),
-            r#"{"id": 4, "method": "list_tabs"}"#.into(),
-            r#"{"id": 5, "method": "eval_command", "params": {"command": "reload"}}"#.into(),
-            r#"{"id": 6, "method": "navigate", "params": {"tab": "missing", "url": "https://x.example"}}"#.into(),
-            r#"{"id": 7, "method": "teleport"}"#.into(),
-            "{not json".into(),
-            r#"{"id": 9, "method": "status", "params": [1]}"#.into(),
-            r#"{"id": 10, "method": "open_url", "params": {}}"#.into(),
-            json!({"id": 11, "method": "close_tab", "params": {"tab": tab}}).to_string(),
-            r#"{"id": 12, "method": "quit"}"#.into(),
-        ] {
-            replies.push(ask(&req));
-        }
-        replies
-    });
-    let replies = h.pump_thread(client, 20);
-    assert_eq!(
-        (
-            &replies[0]["id"],
-            &replies[0]["result"]["engine"],
-            &replies[0]["result"]["windows"]
-        ),
-        (&json!(1), &json!("mock"), &json!(1))
-    );
-    let tab = replies[1]["result"]["tab"].as_str().unwrap().to_owned();
-    assert_eq!(replies[2]["result"]["tab"], json!(tab));
-    let row = replies[3]["result"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == json!(tab))
-        .unwrap();
-    assert_eq!(
-        (&row["url"], &row["canGoBack"], &row["live"]),
-        (
-            &json!("https://ipc.example/next"),
-            &json!(true),
-            &json!(true)
-        )
-    );
-    assert_eq!(replies[4]["result"]["ran"], true);
-    for (idx, code) in [
-        (5, "no_window"),
-        (6, "unknown_method"),
-        (7, "bad_request"),
-        (8, "bad_request"),
-        (9, "bad_request"),
-    ] {
-        assert_eq!(replies[idx]["error"]["code"], code);
-    }
-    assert_eq!(replies[10]["result"]["closed"], json!(tab));
-    assert_eq!(replies[11]["result"]["quitting"], true);
-    assert!(h.app.is_shutting_down() && h.state().tab(tab.as_str()).is_none());
-    assert!(
-        h.calls()
-            .iter()
-            .any(|call| matches!(call, MockCall::Tab(_, TabCommand::Reload)))
-    );
-    let socket = server.path().to_path_buf();
-    drop(server);
-    assert!(!socket.exists());
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn the_socket_aliases_take_only_what_tabs_navigate_takes() {
-    let _scope = ardia_app::control_scope::ControlScope::isolated();
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixStream;
-
-    let h = Harness::new();
-    h.patch_settings(SettingsPatch::new().set("cliControl", true));
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("ArdiaControl.sock");
-    let server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
-    let tabs_before = h.state().tabs.len();
-    let client = std::thread::spawn(move || {
-        let stream = UnixStream::connect(&path).unwrap();
-        let mut writer = stream.try_clone().unwrap();
-        let mut reader = BufReader::new(stream);
-        let mut ask = |line: Value| -> Value {
-            writeln!(writer, "{line}").unwrap();
-            let mut reply = String::new();
-            reader.read_line(&mut reply).unwrap();
-            serde_json::from_str(&reply).unwrap()
-        };
-        let opened =
-            ask(json!({"id": 1, "method": "new_tab", "params": {"url": "https://alias.example/"}}));
-        let tab = opened["result"]["tab"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
-        let refused_new_tabs: Vec<_> = [
-            json!({"url": {"href": "https://object.example/"}}),
-            json!({"url": 7}),
-            json!({"url": "javascript:alert(1)"}),
-            json!({"url": "data:text/html,hi"}),
-            json!({"url": "not a url at all"}),
-            json!({"url": "a".repeat(9000)}),
-            json!({"background": "yes"}),
-            json!({"window": 3}),
-            json!({"url": "https://ok.example/", "extra": true}),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, params)| ask(json!({"id": 10 + i, "method": "new_tab", "params": params})))
-        .collect();
-        let refused_navigations: Vec<_> = [
-            json!({"tab": tab, "url": "not a url at all"}),
-            json!({"tab": tab, "url": "javascript:alert(1)"}),
-            json!({"tab": tab, "url": {"href": "https://object.example/"}}),
-            json!({"tab": tab, "url": ["https://list.example/"]}),
-            json!({"tab": 5, "url": "https://ok.example/"}),
-            json!({"tab": tab, "url": "https://ok.example/", "extra": 1}),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, params)| ask(json!({"id": 30 + i, "method": "navigate", "params": params})))
-        .collect();
-        let navigated = ask(
-            json!({"id": 50, "method": "navigate", "params": {"tab": tab, "url": "https://alias.example/next"}}),
-        );
-        (
-            tab,
-            opened,
-            refused_new_tabs,
-            refused_navigations,
-            navigated,
-        )
-    });
-    let (tab, opened, refused_new_tabs, refused_navigations, navigated) = h.pump_thread(client, 20);
-    assert_eq!(opened["result"]["tab"], json!(tab), "{opened}");
-    for reply in refused_new_tabs.iter().chain(&refused_navigations) {
-        assert!(
-            matches!(
-                reply["error"]["code"].as_str(),
-                Some("bad_request" | "refused")
-            ),
-            "{reply}"
-        );
-    }
-    assert_eq!(h.state().tabs.len(), tabs_before + 1);
-    assert_eq!(navigated["result"]["tab"], json!(tab), "{navigated}");
-    assert_eq!(
-        h.state().tab(&tab).map(|t| t.url.as_str()),
-        Some("https://alias.example/next")
-    );
-    drop(server);
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn macos_instance_forwarding_and_devtools_endpoint() {
-    let _scope = ardia_app::control_scope::ControlScope::isolated();
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixStream;
-
-    let h = Harness::new();
-    let dir = tempfile::tempdir().unwrap();
-    let held = match ardia_app::instance::claim(dir.path()).unwrap() {
-        ardia_app::instance::Claim::Ours(lock) => lock,
-        ardia_app::instance::Claim::Taken { .. } => panic!("folder starts free"),
-    };
-    let socket = dir.path().join("ArdiaControl.sock");
-    let _server = ardia_app::ipc::socket::ControlServer::start(socket.clone(), &h.app).unwrap();
-    let pid = match ardia_app::instance::claim(dir.path()).unwrap() {
-        ardia_app::instance::Claim::Taken { pid } => pid,
-        ardia_app::instance::Claim::Ours(_) => panic!("running instance holds folder"),
-    };
-    assert_eq!(pid, Some(std::process::id()));
-    let urls = vec!["https://handed.example/".to_owned()];
-    let fwd = std::thread::spawn(move || {
-        ardia_app::instance::forward(&socket, &urls, Duration::from_secs(5))
-    });
-    assert_eq!(h.pump_thread(fwd, 5).unwrap(), 1);
-    h.pump();
-    assert!(h.has_tab("https://handed.example/"));
-    drop(held);
-
-    let h = Harness::new();
-    let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("ArdiaControl.sock");
-    let target = socket.clone();
-    let urls = vec!["https://early.example/".to_owned()];
-    let fwd = std::thread::spawn(move || {
-        ardia_app::instance::forward(&target, &urls, Duration::from_secs(5))
-    });
-    std::thread::sleep(Duration::from_millis(400));
-    assert!(!fwd.is_finished());
-    let _server = ardia_app::ipc::socket::ControlServer::start(socket, &h.app).unwrap();
-    assert_eq!(h.pump_thread(fwd, 5).unwrap(), 1);
-    h.pump();
-    assert!(h.has_tab("https://early.example/"));
-
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("ArdiaControl.json");
-    let token = "t".repeat(40);
-    std::fs::write(
-        &file,
-        json!({ "port": 9333, "generation": 2, "pid": std::process::id(), "token": token })
-            .to_string(),
-    )
-    .unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let shown = file.to_string_lossy().into_owned();
-    let h = Harness::with_engine(move |engine| {
-        engine.set_service_handler("ac_cli_control", move |_, _| {
-            Ok(json!({ "state": "on", "port": 9333, "generation": 2, "file": shown, "connections": 0 }))
-        });
-    });
-    h.patch_settings(SettingsPatch::new().set("cliControl", true));
-    let path = dir.path().join("ArdiaControl.sock");
-    let _server = ardia_app::ipc::socket::ControlServer::start(path.clone(), &h.app).unwrap();
-    let client = std::thread::spawn(move || {
-        let stream = UnixStream::connect(&path).unwrap();
-        let mut writer = stream.try_clone().unwrap();
-        let mut reader = BufReader::new(stream);
-        writeln!(
-            writer,
-            r#"{{"id": 1, "method": "control.devtoolsEndpoint"}}"#
-        )
-        .unwrap();
-        let mut reply = String::new();
-        reader.read_line(&mut reply).unwrap();
-        serde_json::from_str::<Value>(&reply).unwrap()
-    });
-    let reply = h.pump_thread(client, 20);
-    assert_eq!(
-        reply["result"],
-        json!({ "port": 9333, "generation": 2, "token": "t".repeat(40) })
     );
 }
 
@@ -2611,7 +2420,27 @@ fn hosted_windows_and_download_confirmation_questions() {
     assert!(!effects.contains(&ShellEffect::Quit) && !h.app.is_shutting_down());
     h.app.quit_now();
     assert!(h.effects().contains(&ShellEffect::Quit) && h.app.is_shutting_down());
+}
 
+#[test]
+fn cancelling_quit_keeps_update_retries_running() {
+    const CHILD: &str = "ARDIA_TEST_CANCELLED_QUIT";
+    if std::env::var_os(CHILD).is_none() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "platform::coordinator::cancelling_quit_keeps_update_retries_running",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && report.contains("1 passed"),
+            "{child:?}"
+        );
+        return;
+    }
     let h = Harness::new();
     h.app.request_quit();
     h.engine.emit(EngineEvent::QuitCancelled);
@@ -4131,6 +3960,55 @@ fn a_custom_emoji_on_a_live_tab_drops_the_favicon_ring() {
         Some(IconTheme::Default),
         "the emoji tile never borrows the hidden favicon's coloured ring"
     );
+}
+
+#[test]
+fn a_loaded_top_app_refreshes_pixels_at_repeated_and_returning_icon_urls() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let tab = h.open(&h.window(), "https://chat.example/");
+    pin_as_top_app(&h, &tab);
+    let live = h.live(&tab);
+    let icon = "https://chat.example/favicon.png";
+    let normal = colourful_png();
+    let badge = png(32, 32, |_, _| [220, 20, 20, 255]);
+    let report = |url: &str| {
+        h.engine.emit(EngineEvent::FaviconChanged {
+            tab: live,
+            url: Some(url.to_owned()),
+        });
+        h.pump();
+        let state = h.state();
+        let listed = state.tab(tab.as_str()).unwrap();
+        assert_eq!(listed.page.kind, PageKind::Loaded);
+        assert_eq!(listed.favicon.as_deref(), Some(url));
+        h.app.icon_theme_for(tab.clone()).unwrap()
+    };
+    h.engine.set_icon(icon, normal.clone());
+    assert!(matches!(report(icon), IconTheme::Blur { .. }));
+    h.engine.set_icon(icon, badge.clone());
+    assert!(matches!(report(icon), IconTheme::Template { .. }));
+    h.engine.set_icon(icon, normal.clone());
+    assert!(matches!(report(icon), IconTheme::Blur { .. }));
+    let inline = data_url(&badge);
+    assert!(matches!(report(&inline), IconTheme::Template { .. }));
+    assert!(matches!(report(icon), IconTheme::Blur { .. }));
+    h.engine.set_icon(icon, badge);
+    assert!(matches!(report(icon), IconTheme::Template { .. }));
+    assert!(matches!(report(&data_url(&normal)), IconTheme::Blur { .. }));
+    h.engine.set_icon(icon, normal);
+    assert!(matches!(report(icon), IconTheme::Blur { .. }));
+    let missing = "https://chat.example/missing.png";
+    assert_eq!(report(missing), IconTheme::Default);
+    assert_eq!(report(missing), IconTheme::Default);
+    assert!(matches!(report(&inline), IconTheme::Template { .. }));
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: live,
+        url: None,
+    });
+    h.pump();
+    assert!(h.state().tab(tab.as_str()).unwrap().favicon_cleared());
+    assert_eq!(h.app.icon_theme_for(tab), None);
 }
 
 #[test]

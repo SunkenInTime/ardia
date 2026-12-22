@@ -3,10 +3,13 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use ardia_engine::LinkActivation;
+use ardia_platform::OsKind;
+
 use crate::cli::LaunchConfig;
 
 #[cfg(unix)]
-mod unix;
+pub(crate) mod unix;
 #[cfg(windows)]
 mod windows;
 
@@ -15,9 +18,12 @@ use unix as platform;
 #[cfg(windows)]
 use windows as platform;
 
+pub(crate) use platform::finish_queued;
 pub use platform::{claim_queued, discard_queued, enqueue, take_queued};
 #[cfg(unix)]
 pub use unix::SYSTEM_ALIASES;
+#[cfg(unix)]
+pub(crate) use unix::window as forward_window;
 #[cfg(all(test, windows))]
 pub(crate) use windows::forward_pipe_links;
 
@@ -63,20 +69,36 @@ pub fn queueable(urls: &[String]) -> Vec<&String> {
         .collect()
 }
 
+#[derive(Debug)]
+pub(crate) struct QueuedRecord {
+    pub file: PathBuf,
+    pub urls: Vec<String>,
+}
+
 pub fn deliver_queued(
     data_dir: &Path,
     first: Option<&str>,
     coordinator: &crate::coordinator::AppCoordinator,
 ) -> usize {
-    let Some(queue) = launch_queue(data_dir) else {
-        return 0;
-    };
+    launch_queue(data_dir).map_or(0, |queue| deliver_queued_in(&queue, first, coordinator))
+}
+
+pub(crate) fn deliver_queued_in(
+    queue: &Path,
+    first: Option<&str>,
+    coordinator: &crate::coordinator::AppCoordinator,
+) -> usize {
+    let records = &coordinator.queued_records;
+    let _one_delivery = records.one_delivery();
     let mut count = 0;
     let quitting = || coordinator.is_shutting_down();
-    platform::take_queued_each(&queue, first, quitting, |urls| {
-        if !urls.is_empty() {
-            count += urls.len();
-            coordinator.queue_urls(urls);
+    let is_opening = |file: &Path| records.is_opening(file);
+    platform::take_queued_each(queue, first, quitting, is_opening, |record| {
+        if record.urls.is_empty() {
+            finish_queued(&record.file);
+        } else {
+            count += record.urls.len();
+            coordinator.queue_record(record);
         }
     });
     if count > 0 {
@@ -141,6 +163,17 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
     }
 }
 
+fn launch_activation(background: bool, env: impl Fn(&str) -> Option<String>) -> LinkActivation {
+    if background {
+        return LinkActivation::Background;
+    }
+    ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+        .into_iter()
+        .filter_map(env)
+        .find(|token| LinkActivation::valid_token(token))
+        .map_or(LinkActivation::Normal, LinkActivation::Token)
+}
+
 pub fn hand_off(config: &mut LaunchConfig, pid: Option<u32>) -> i32 {
     let queue = launch_queue(&config.data_dir);
     hand_off_with(config, pid, HAND_OFF_WAIT, queue.as_deref())
@@ -159,21 +192,30 @@ pub fn hand_off_with(
     let folder = config.data_dir.display();
     if config.startup.ipc {
         #[cfg(unix)]
-        if cfg!(target_os = "macos")
+        if OsKind::current().is_mac()
             && let Some(window) = crate::launch_open::launch_window_switch(&config.switches)
         {
-            return platform::window(config, window, wait, queue, &who).unwrap_or_else(|message| {
+            return forward_window(config, window, wait, queue, &who).unwrap_or_else(|message| {
                 eprintln!("{message}");
                 1
             });
         }
         let asked = config.open_urls.len();
         let mut deliveries = vec![LinkDelivery::Pending; asked];
+        let activation = if OsKind::current().is_linux() {
+            launch_activation(
+                config.background || config.switches.iter().any(|s| s == "--open-in-background"),
+                |key| std::env::var(key).ok(),
+            )
+        } else {
+            LinkActivation::Normal
+        };
         let result = platform::forward_recording(
             &config.socket_path(),
             &config.open_urls,
             &mut deliveries,
             wait,
+            activation,
         );
         let accepted = accepted_links(&deliveries);
         platform::after_forward(&mut config.open_urls, &deliveries);
@@ -214,7 +256,14 @@ pub fn forward_lines(
     urls: &[String],
 ) -> usize {
     let mut deliveries = vec![LinkDelivery::Pending; urls.len()];
-    forward_lines_before(reader, writer, urls, &mut deliveries, || true);
+    forward_lines_before(
+        reader,
+        writer,
+        urls,
+        &mut deliveries,
+        LinkActivation::Normal,
+        || true,
+    );
     accepted_links(&deliveries)
 }
 
@@ -245,12 +294,18 @@ fn send_link(
     id: usize,
     url: &str,
     delivery: &mut LinkDelivery,
+    activation: LinkActivation,
 ) -> io::Result<LinkReply> {
     use std::io::BufRead;
 
     use serde_json::{Value, json};
 
-    let request = json!({ "id": id, "method": "open_url", "params": { "url": url } });
+    let mut request = json!({ "id": id, "method": "open_url", "params": { "url": url } });
+    match activation {
+        LinkActivation::Token(token) => request["activationToken"] = Value::String(token),
+        LinkActivation::Background => request["focus"] = Value::Bool(false),
+        LinkActivation::Normal => {}
+    }
     let frame = format!("{request}\n");
     if let Err(problem) = writer.write_all(frame.as_bytes()) {
         return if pipe_disconnected(&problem) {
@@ -328,6 +383,7 @@ pub(super) fn forward_lines_before(
     writer: &mut impl Write,
     urls: &[String],
     deliveries: &mut [LinkDelivery],
+    mut activation: LinkActivation,
     mut begin: impl FnMut() -> bool,
 ) -> LinkAttempt {
     for (index, (url, delivery)) in urls.iter().zip(deliveries).enumerate() {
@@ -337,7 +393,14 @@ pub(super) fn forward_lines_before(
         if !begin() {
             break;
         }
-        match send_link(reader, writer, index, url, delivery) {
+        match send_link(
+            reader,
+            writer,
+            index,
+            url,
+            delivery,
+            activation.take_for_link(),
+        ) {
             Ok(LinkReply::Opened) => *delivery = LinkDelivery::Opened,
             Ok(LinkReply::Refused) => {}
             Ok(LinkReply::Full) => {
@@ -356,13 +419,67 @@ pub(super) fn forward_lines_before(
 
 pub fn forward(socket: &Path, urls: &[String], wait: Duration) -> io::Result<usize> {
     let mut deliveries = vec![LinkDelivery::Pending; urls.len()];
-    platform::forward_recording(socket, urls, &mut deliveries, wait)?;
+    platform::forward_recording(socket, urls, &mut deliveries, wait, LinkActivation::Normal)?;
     Ok(accepted_links(&deliveries))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_prefers_a_bounded_xdg_token_and_skips_hidden_launches() {
+        let read = |xdg: &str, legacy: &str, hidden| {
+            launch_activation(hidden, |name| match name {
+                "XDG_ACTIVATION_TOKEN" => Some(xdg.into()),
+                "DESKTOP_STARTUP_ID" => Some(legacy.into()),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            read("abc-123", "other", false),
+            LinkActivation::Token("abc-123".into())
+        );
+        for invalid in ["", "a b", "a\n", "bad\0", "é", &"x".repeat(1025)] {
+            assert_eq!(
+                read(invalid, "id_TIME1", false),
+                LinkActivation::Token("id_TIME1".into())
+            );
+            assert_eq!(read(invalid, invalid, false), LinkActivation::Normal);
+        }
+        assert_eq!(read("abc", "other", true), LinkActivation::Background);
+    }
+
+    #[test]
+    fn a_token_crosses_the_socket_once_without_changing_legacy_params() {
+        let mut reader = io::Cursor::new(
+            b"{\"id\":0,\"result\":{\"opened\":true}}\n{\"id\":1,\"result\":{\"opened\":true}}\n",
+        );
+        let mut written = Vec::new();
+        let mut deliveries = [LinkDelivery::Pending; 2];
+        let activation = LinkActivation::Token("a-123".into());
+        forward_lines_before(
+            &mut reader,
+            &mut written,
+            &["https://a/".into(), "https://b/".into()],
+            &mut deliveries,
+            activation.clone(),
+            || true,
+        );
+        assert_eq!(deliveries, [LinkDelivery::Opened; 2]);
+        let mut requests = written
+            .split(|b| *b == b'\n')
+            .map(|line| crate::control_protocol::parse_request(line).unwrap());
+        let first = requests.next().unwrap();
+        assert_eq!(first.params, serde_json::json!({"url":"https://a/"}));
+        let expected = if OsKind::current().is_linux() {
+            activation
+        } else {
+            LinkActivation::Normal
+        };
+        assert_eq!(first.activation, expected);
+        assert_eq!(requests.next().unwrap().activation, LinkActivation::Normal);
+    }
 
     #[test]
     fn a_handoff_only_retries_disconnects_before_a_complete_write() {
@@ -386,6 +503,7 @@ mod tests {
                 &mut ClosedWriter,
                 &urls,
                 &mut deliveries,
+                LinkActivation::Normal,
                 || true,
             ),
             LinkAttempt::Unsent
@@ -400,6 +518,7 @@ mod tests {
                     &mut written,
                     &urls,
                     &mut deliveries,
+                    LinkActivation::Normal,
                     || true,
                 ),
                 LinkAttempt::Done
@@ -419,6 +538,7 @@ mod tests {
                 &mut Vec::new(),
                 &["https://example.com/".into()],
                 &mut deliveries,
+                LinkActivation::Normal,
                 || true,
             ),
             LinkAttempt::Full

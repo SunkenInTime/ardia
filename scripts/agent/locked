@@ -14,17 +14,27 @@
 #     slots (default 1) at a quarter of the cores, for fmt, clippy and test runs before a push, so they never queue behind
 #     an app build, and falls back to a free build slot. CARGO_BUILD_JOBS is set to the slot's jobs and RUSTC_WRAPPER
 #     to sccache when it is installed, found in ~/.cargo/bin, /opt/homebrew/bin or /usr/local/bin even when a bare
-#     SSH PATH lacks them. Test threads are left alone: the GPUI tests mostly wait, an ardia-ui run used
+#     SSH PATH lacks them; cargo itself is found in ~/.cargo/bin or Homebrew's keg-only rustup
+#     (/opt/homebrew/opt/rustup/bin, /usr/local/opt/rustup/bin) the same way (scripts/lib/cargo-path.sh). A missing or empty CARGO_TARGET_DIR (default: the checkout's target/) is first seeded
+#     from the warm origin/main snapshot with an APFS clone (scripts/agent/warm-main --seed; ARDIA_WARM_SEED=0 skips
+#     it, ARDIA_WARM_PROFILE picks test, release or kani), and a worktree without node_modules is linked
+#     (scripts/agent/worktree-setup --if-missing). A target seeded that way builds without sccache (RUSTC_WRAPPER is
+#     set empty, which also beats a cargo config wrapper) unless the caller set RUSTC_WRAPPER itself: warm targets
+#     make it redundant and local sccache servers have stalled builds for 20+ minutes. Test threads are left alone: the GPUI tests mostly wait, an ardia-ui run used
 #     0.6 cores uncapped and took 3x as long at two threads (#5517). On the owner's working Mac (the
 #     file ~/.config/ardia/owner-mac exists; AC_OWNER_MAC_MARKER moves it) every slot gets half its usual jobs, so
-#     agents' Rust work stays under half its cores. A command already inside a cargo slot runs straight through. Measured on mini
-#     (#5293): two builds and two test runs took 644 s in two half-core slots, 646 s unlimited (four at all cores,
+#     agents' Rust work stays under half its cores. A command already inside a cargo slot runs straight through.
+#     Outside CI the command runs under scripts/agent/disk-guard.mjs: when the volume of
+#     CARGO_TARGET_DIR falls below AC_CARGO_FLOOR_GB GiB (default 15, 0 turns it off) it stops the command and
+#     everything it started, says so and exits 113. INT, TERM or HUP to this script stops it all too.
+#     Measured on mini (#5293): two builds and two test runs took 644 s in two half-core slots, 646 s unlimited (four at all cores,
 #     18.4 GB peak against 14.0 GB) and 769 s in one all-core slot. To fall back to CI instead of waiting, use
 #     scripts/agent/run.
 #   - xcodebuild is one lock per derived data: builds with different -derivedDataPath run in parallel (the Podfile and
 #     the build phases keep each build's writes in its own folder); two into the same one take turns. A command
 #     without -derivedDataPath (one run through `sh -c`, say) takes the single shared xcodebuild lock.
-#   - pod covers pod install (the phone's), pnpm install and edits to a package.json; chromium covers ~/chromium-build.
+#   - pod covers pod install (the phone's), pnpm install and edits to a package.json; chromium covers a Chromium
+#     tree (Engine CI's step scripts, engine-build and series.py).
 #   - The Pods directory is a readers-writer lock between them: any number of xcodebuild commands read it at once,
 #     a pod command rewrites it alone. A pod command waits for running builds to finish, and builds that start
 #     meanwhile wait for it, so it isn't starved.
@@ -38,8 +48,12 @@
 #   - --take records WHO and an expiry (default 60 min); --as WHO runs the taker's own commands (one
 #     at a time) and pushes the expiry back. An expired take counts as abandoned. Taking again what
 #     WHO already holds just renews it;
-#   - the old /tmp/ac-<name>.lock directory is still created while held, so agents on the mkdir
-#     pattern keep waiting for us. One of theirs is never removed: we wait and say so.
+#   - the old /tmp/ac-<name>.lock directory is still created while held, next to its holder record. One that has a
+#     holder record, or has files in it, is never removed: we wait and say so. An empty one with no holder record is
+#     what a holder killed between its mkdir and its record leaves behind, so it is removed once it is a minute old
+#     rather than blocking a lock or a cargo slot until every waiter times out (#12140). Nothing takes these locks
+#     with a bare `until mkdir …; rmdir` any more, and such a lock is not honoured past that minute: use this script.
+#     A holder's cleanup removes the directory and record only while the record is still its own.
 # Nested calls: a command run under `locked <name>` may call `locked <name>` again (a build script that takes
 # chromium, run by a caller already holding it). If an enclosing call already holds that
 # lock, the inner command runs straight through. --as WHO is passed down too (AC_LOCKED_AS), so under
@@ -70,6 +84,7 @@ if [[ "$(uname -s)" == Linux ]]; then
   edit_in_place() { sed -i "$@"; }
   clock_of() { date -d "@$1" '+%H:%M:%S'; }
   modified_at() { stat -c %y "$1" | cut -d. -f1; }
+  modified_epoch() { stat -c %Y "$1"; }
   hold_kernel() { local secs=$1 path=$2; shift 2; flock -o -w "$secs" -E 75 "$path" "$@"; }
   cpu_count() { nproc; }
 else
@@ -78,6 +93,7 @@ else
   edit_in_place() { sed -i '' "$@"; }
   clock_of() { date -r "$1" '+%H:%M:%S'; }
   modified_at() { stat -f %Sm "$1"; }
+  modified_epoch() { stat -f %m "$1"; }
   hold_kernel() { local secs=$1 path=$2; shift 2; lockf -s -k -t "$secs" "$path" "$@"; }
   cpu_count() { sysctl -n hw.ncpu; }
 fi
@@ -145,6 +161,7 @@ fi
 kernel=$root/ac-$lock.lockf
 legacy=$root/ac-$lock.lock
 holder=$root/ac-$lock.holder
+legacy_grace=60
 now() { date +%s; }
 pid_alive() { local why; [[ "$1" =~ ^[1-9][0-9]{0,9}$ ]] && (( $1 <= 2147483647 )) || return 1; why=$(LC_ALL=C; kill -0 "$1" 2>&1) || [[ "$why" == *"Operation not permitted"* ]]; }
 
@@ -158,8 +175,25 @@ describe() {
   elif [[ -s "$holder" ]]; then
     echo "held by pid $(head -1 "$holder" | cut -d' ' -f2-)"
   elif [[ -d "$legacy" ]]; then
-    echo "held since $(modified_at "$legacy") by an agent using the old mkdir lock; if nothing is building, the owner can rmdir $legacy"
+    recordless_note "$legacy"
   fi
+}
+
+recordless_note() {
+  if [[ -n "$(ls -A "$1" 2>/dev/null)" ]]; then
+    echo "blocked since $(modified_at "$1") by $1, which has no holder record and has files in it; if nothing is building, the owner can remove it"
+  else
+    echo "blocked since $(modified_at "$1") by $1, which has no holder record; the next caller removes it once it is ${legacy_grace}s old"
+  fi
+}
+
+recordless_age() {
+  local dir=$1 record=$2 kind born
+  kind=$(awk '{print $1; exit}' "$record" 2>/dev/null)
+  [[ $kind != pid && $kind != take ]] || return 1
+  born=$(modified_epoch "$dir" 2>/dev/null) || return 1
+  [[ $born =~ ^[0-9]+$ ]] || return 1
+  echo $(($(now) - born))
 }
 
 held_file() { printf '%s.held' "${1%.lockf}"; }
@@ -217,6 +251,11 @@ write_held() {
 
 run() {
   held=$(held_file "$kernel")
+  local guard=()
+  if [[ -n "${AC_LOCKED_FLOOR_GB:-}" ]]; then
+    guard=(node "$(dirname "$0")/disk-guard.mjs" --floor-gb "$AC_LOCKED_FLOOR_GB" --volume "${CARGO_TARGET_DIR:-$PWD}" --owner "$$"
+      --advice "scripts/agent/build-folders shows what deleting each build folder would free; AC_CARGO_FLOOR_GB moves the floor, 0 turns it off." --)
+  fi
   nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   local held_list=${AC_LOCKED_HELD:-}
   if write_held 2>/dev/null; then
@@ -225,7 +264,7 @@ run() {
   fi
   [[ -n "${AC_LOCKED_STARTED:-}" ]] && : >"$AC_LOCKED_STARTED"
   [[ -n "${AC_LOCKED_RAN:-}" ]] && : >"$AC_LOCKED_RAN"
-  AC_LOCKED_HELD="$held_list" AC_LOCKED_AS="$as" AC_LOCKED_STARTED="" AC_LOCKED_RAN="" AC_LOCKED_QUIET_BUSY="" "$@" &
+  AC_LOCKED_HELD="$held_list" AC_LOCKED_AS="$as" AC_LOCKED_STARTED="" AC_LOCKED_RAN="" AC_LOCKED_QUIET_BUSY="" AC_LOCKED_FLOOR_GB="" ${guard[@]+"${guard[@]}"} "$@" &
   child=$!
   trap 'kill -INT "$child" 2>/dev/null; wait "$child"; release_held; exit 130' INT
   trap 'kill -TERM "$child" 2>/dev/null; wait "$child"; release_held; exit 143' TERM
@@ -274,7 +313,11 @@ slot_jobs() {
 }
 
 slot_holder() {
-  local file=$root/ac-$1.holder pid
+  local file=$root/ac-$1.holder dir=$root/ac-$1.lock pid
+  if recordless_age "$dir" "$file" >/dev/null; then
+    recordless_note "$dir"
+    return
+  fi
   [[ -s "$file" ]] || { echo free; return; }
   pid=$(awk '$1 == "pid" {print $2; exit}' "$file")
   if [[ -n "$pid" ]] && ! pid_alive "$pid"; then echo free; return; fi
@@ -312,16 +355,42 @@ if [[ $name == cargo ]]; then
     printf 'load %s on %s cores%s\n' "$(sysctl -n vm.loadavg 2>/dev/null | awk '{print $2}' || cut -d' ' -f1 /proc/loadavg)" "$(cpu_count)" "$owner_note"
     exit 0
   fi
+  floor=${AC_CARGO_FLOOR_GB:-15}
+  [[ "$floor" =~ ^[0-9]+$ ]] || { echo "locked: AC_CARGO_FLOOR_GB takes whole GiB, 0 turns the disk floor off" >&2; exit 64; }
+  if [[ "$floor" == 0 || -n "${CI:-}${ARDIA_DISK_GUARDED:-}" || ! -f "$(dirname "$0")/disk-guard.mjs" ]] || ! command -v node >/dev/null 2>&1; then floor=""; fi
   caller_started=${AC_LOCKED_STARTED:-}
   if [[ -n "${AC_LOCKED_CARGO_SLOT:-}" ]] && held_by_caller "$root/ac-$AC_LOCKED_CARGO_SLOT.lockf" >/dev/null; then
     [[ -n "$caller_started" ]] && : >"$caller_started"
     AC_LOCKED_STARTED="" exec "$@"
   fi
+  warm_seed_lib="$(dirname "$0")/../lib/warm-seed.sh"
+  [[ -f "$warm_seed_lib" ]] && . "$warm_seed_lib" && ardia_warm_prepare
+  cargo_path_lib="$(dirname "$0")/../lib/cargo-path.sh"
+  [[ -f "$cargo_path_lib" ]] && . "$cargo_path_lib" && ardia_cargo_on_path
   if [[ -z "${RUSTC_WRAPPER+set}" ]]; then
-    command -v cargo >/dev/null 2>&1 || { [[ -x "$HOME/.cargo/bin/cargo" ]] && export PATH="$HOME/.cargo/bin:$PATH"; }
     wrapper=$(PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"; command -v sccache 2>/dev/null || true)
-    [[ -n "$wrapper" ]] && export RUSTC_WRAPPER=$wrapper
+    [[ -n "$wrapper" ]] && export RUSTC_WRAPPER=$wrapper AC_LOCKED_WRAPPER_AUTO=1
   fi
+  slot_call=""
+  slot=""
+  stop_slot_call() {
+    local keeper inner
+    trap '' INT TERM HUP
+    for _ in {1..100}; do
+      [[ -n "$slot_call" ]] && kill -0 "$slot_call" 2>/dev/null || break
+      read -r inner keeper < <(awk '$1 == "keeper" { print $3, $4; exit }' "$root/ac-$slot.holder" 2>/dev/null)
+      if [[ "$inner" =~ ^[1-9][0-9]*$ && "$keeper" =~ ^[1-9][0-9]*$ && "$(ps -o ppid= -p "$keeper" 2>/dev/null | tr -d ' ')" == "$slot_call" ]]; then
+        kill -TERM "$inner" 2>/dev/null
+        wait "$slot_call"
+        break
+      fi
+      sleep 0.1
+    done
+    exit "$1"
+  }
+  trap 'stop_slot_call 130' INT
+  trap 'stop_slot_call 143' TERM
+  trap 'stop_slot_call 129' HUP
   marks=$(mktemp -d "${TMPDIR:-/tmp}/locked-cargo.XXXXXX") || exit 1
   trap 'rm -rf "$marks"' EXIT
   start=$(now)
@@ -341,9 +410,12 @@ if [[ $name == cargo ]]; then
         seen="$seen $slot:$recorded"
       fi
       rm -f "$marks/started"
-      AC_LOCKED_STARTED="$marks/started" AC_LOCKED_QUIET_BUSY=1 AC_LOCKED_CARGO_SLOT="$slot" \
-        CARGO_BUILD_JOBS="${entry#* }" "$0" "$slot" --wait 0 ${as:+--as "$as"} -- "$@"
+      AC_LOCKED_STARTED="$marks/started" AC_LOCKED_QUIET_BUSY=1 AC_LOCKED_CARGO_SLOT="$slot" AC_LOCKED_FLOOR_GB="$floor" \
+        CARGO_BUILD_JOBS="${entry#* }" "$0" "$slot" --wait 0 ${as:+--as "$as"} -- "$@" &
+      slot_call=$!
+      wait "$slot_call"
       status=$?
+      slot_call=""
       if [[ -e "$marks/started" ]]; then
         [[ -n "$caller_started" ]] && : >"$caller_started"
         exit $status
@@ -486,6 +558,10 @@ while ! mkdir "$legacy" 2>/dev/null; do
     rm -rf "$legacy"
     continue
   fi
+  if age=$(recordless_age "$legacy" "$holder") && ((age >= legacy_grace)) && rmdir "$legacy" 2>/dev/null; then
+    echo "locked: removed stale $legacy: it had no holder record for ${age}s, left by a holder killed before it recorded itself or after it cleared its record" >&2
+    continue
+  fi
   if [[ $(now) -ge $deadline ]]; then
     [[ -n "${AC_LOCKED_QUIET_BUSY:-}" ]] || echo "locked: $name lock still busy after ${wait}s; $(describe)" >&2
     exit 76
@@ -500,12 +576,18 @@ if [[ -n "$take" ]]; then
   exit 0
 fi
 
+recorded=0
+own_hold() { [[ "$(awk '$1 == "keeper" {print $3; exit}' "$holder" 2>/dev/null)" == "$$" ]]; }
 cleanup() {
-  rm -f "$holder"
+  if ((recorded)); then own_hold || return 0; fi
   rmdir "$legacy" 2>/dev/null
+  ((recorded)) && own_hold && rm -f "$holder"
 }
 trap cleanup EXIT
-record() { printf 'pid %s since %s%s in %s: %s\nkeeper %s %s %s\n' "$1" "$(date '+%H:%M:%S')" "${as:+ by $as}" "$PWD" "$cmd" "$1" "$$" "$PPID" >"$holder"; }
+record() {
+  printf 'pid %s since %s%s in %s: %s\nkeeper %s %s %s\n' "$1" "$(date '+%H:%M:%S')" "${as:+ by $as}" "$PWD" "$cmd" "$1" "$$" "$PPID" >"$holder"
+  recorded=1
+}
 cmd="$*"
 on_start=record
 if [[ ${#rw[@]} -gt 0 ]]; then set -- "${rw[@]}" "$(rw_timeout)" "$@"; fi

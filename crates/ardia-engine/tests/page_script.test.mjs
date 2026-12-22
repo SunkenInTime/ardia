@@ -182,6 +182,35 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     }
   }
 
+  class ToggleEvent extends Event {
+    constructor(type, init = {}) {
+      super(type, init);
+      this._newState = init.newState ?? "closed";
+      this._oldState = init.oldState ?? "closed";
+    }
+    get newState() {
+      return this._newState;
+    }
+    get oldState() {
+      return this._oldState;
+    }
+  }
+
+  class CSSStyleDeclaration {
+    constructor() {
+      this._props = new Map();
+    }
+    setProperty(name, value, priority = "") {
+      this._props.set(String(name), { value: String(value), priority: String(priority) });
+    }
+    getPropertyValue(name) {
+      return this._props.get(String(name))?.value ?? "";
+    }
+    getPropertyPriority(name) {
+      return this._props.get(String(name))?.priority ?? "";
+    }
+  }
+
   class DataTransfer {
     constructor(dropEffect = "none") {
       this._dropEffect = dropEffect;
@@ -202,12 +231,27 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   }
 
   class Node extends EventTarget {
-    constructor({ nodeType = 1, baseURI = "https://site.example/dir/page", parentElement = null } = {}) {
+    constructor({ nodeType = 1, baseURI = "https://site.example/dir/page", parentElement = null, children = [] } = {}) {
       super();
       this._nodeType = nodeType;
       this._baseURI = baseURI;
       this._parentElement = parentElement;
       this._connected = true;
+      this._children = [];
+      for (const child of children) this.appendChild(child);
+    }
+    appendChild(child) {
+      const prev = this._children[this._children.length - 1] ?? null;
+      if (prev) prev._nextSibling = child;
+      child._nextSibling = null;
+      this._children.push(child);
+      return child;
+    }
+    get firstChild() {
+      return this._children[0] ?? null;
+    }
+    get nextSibling() {
+      return this._nextSibling ?? null;
     }
     get nodeType() {
       return this._nodeType;
@@ -224,12 +268,16 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   }
 
   class Element extends Node {
-    constructor({ localName, namespaceURI = XHTML_NS, baseURI, attrs = {}, nsAttrs = {}, parentElement = null } = {}) {
+    constructor({ localName, namespaceURI = XHTML_NS, baseURI, attrs = {}, nsAttrs = {}, parentElement = null, shadowRoot = null } = {}) {
       super({ nodeType: 1, baseURI, parentElement });
       this._localName = localName;
       this._namespaceURI = namespaceURI;
       this._attrs = new Map(Object.entries(attrs));
       this._nsAttrs = new Map(Object.entries(nsAttrs));
+      this._shadowRoot = shadowRoot;
+    }
+    get shadowRoot() {
+      return this._shadowRoot;
     }
     get localName() {
       return this._localName;
@@ -266,6 +314,10 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     constructor(init = {}) {
       super(init);
       this._contentEditable = !!init.isContentEditable;
+      this._inlineStyle = new CSSStyleDeclaration();
+    }
+    get style() {
+      return this._inlineStyle;
     }
     get isContentEditable() {
       return this._contentEditable;
@@ -503,6 +555,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     MouseEvent,
     WheelEvent,
     PageTransitionEvent,
+    ToggleEvent,
+    CSSStyleDeclaration,
     DataTransfer,
     DragEvent,
     Node,
@@ -1270,6 +1324,107 @@ test("the playing element's volume rides along with now playing, and a page's ow
   }
 });
 
+function captionPage(overrides = {}) {
+  const env = loadPageScript({ top: false, overrides });
+  const target = (props) => Object.assign(new env.sandbox.EventTarget(), props);
+  const tracks = target({ items: [], [Symbol.iterator]() { return this.items.values(); } });
+  const video = target({ tagName: "VIDEO", textTracks: tracks });
+  const command = (action, session) => env.receive("media", JSON.stringify({ action: action + "PictureInPictureCaptions", session }));
+  const reports = () => env.messages.filter((m) => m.kind === "pipCaptions").map((m) => m.data);
+  return { env, target, tracks, video, command, reports };
+}
+
+test("PiP captions wait for the actual video, follow showing cues and detach on exit", () => {
+  const { env, target, tracks, video, command, reports } = captionPage();
+  const track = target({ kind: "subtitles", mode: "showing", activeCues: [{ getCueAsHTML: () => ({ textContent: "Hello" }) }, { text: "World" }] });
+  tracks.items.push(track, target({ kind: "metadata", mode: "showing", activeCues: [{ text: "private" }] }));
+  command("watch", "a");
+  assert.deepEqual(reports(), []);
+  env.document.pictureInPictureElement = video;
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("enterpictureinpicture", video));
+  track.dispatchEvent({ type: "cuechange" });
+  track.mode = "hidden";
+  tracks.dispatchEvent({ type: "change" });
+  const next = target({ kind: "captions", mode: "showing", activeCues: [{ text: "Bonjour" }] });
+  tracks.items.push(next);
+  tracks.dispatchEvent({ type: "addtrack" });
+  next.activeCues = [];
+  next.dispatchEvent({ type: "cuechange" });
+  assert.deepEqual(reports().map((m) => m.text), ["Hello\nWorld", "", "Bonjour", ""]);
+  command("watch", "b");
+  command("stop", "a");
+  next.activeCues = [{ text: "x".repeat(2000) }];
+  next.dispatchEvent({ type: "cuechange" });
+  assert.deepEqual(reports().at(-1), { session: "b", text: "x".repeat(1024) });
+  tracks.items.pop();
+  tracks.dispatchEvent({ type: "removetrack" });
+  video.dispatchEvent({ type: "leavepictureinpicture" });
+  tracks.items.push(next);
+  tracks.dispatchEvent({ type: "addtrack" });
+  assert.equal(reports().at(-1).text, "");
+});
+
+test("PiP caption handoff clears the previous video and follows only the new video's cues", () => {
+  const { env, target, tracks, video, command, reports } = captionPage();
+  const first = target({ kind: "subtitles", mode: "showing", activeCues: [{ text: "First" }] });
+  tracks.items.push(first);
+  env.document.pictureInPictureElement = video;
+  command("watch", "same");
+  env.document.pictureInPictureElement = null;
+  video.dispatchEvent({ type: "leavepictureinpicture" });
+  const second = target({ kind: "captions", mode: "showing", activeCues: [{ text: "Second" }] });
+  const replacement = target({ tagName: "VIDEO", textTracks: target({ [Symbol.iterator]: () => [second].values() }) });
+  env.document.pictureInPictureElement = replacement;
+  env.dispatchAlong([env.sandbox, env.document, replacement], mediaEvent("enterpictureinpicture", replacement));
+  first.dispatchEvent({ type: "cuechange" });
+  second.activeCues = [{ text: "Next" }];
+  second.dispatchEvent({ type: "cuechange" });
+  command("stop", "same");
+  env.document.pictureInPictureElement = video;
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("enterpictureinpicture", video));
+  assert.deepEqual(reports().map((m) => m.text), ["First", "", "Second", "Next"]);
+});
+
+test("YouTube PiP follows replacement lines in the video player, CC state and native cue priority", () => {
+  let observer;
+  class MutationObserver {
+    constructor(callback) {
+      this.callback = callback;
+    }
+    observe(root, options) {
+      observer = { root, options, mutate: this.callback };
+    }
+    disconnect() {
+      observer = null;
+    }
+  }
+  const { env, target, tracks, video, command, reports } = captionPage({ MutationObserver });
+  env.sandbox.location.hostname = "www.youtube.com";
+  let lines = ["one", "two"];
+  let off = false;
+  const player = {
+    querySelector: () => off ? {} : null,
+    querySelectorAll: (selector) => selector === "#ytp-caption-window-container .caption-visual-line" ? lines.map((textContent) => ({ textContent })) : [],
+  };
+  video.closest = () => player;
+  env.document.pictureInPictureElement = video;
+  command("watch", "yt");
+  assert.equal(observer.root, player);
+  const { options, mutate } = observer;
+  assert.ok(options.subtree && options.childList && options.characterData);
+  lines = ["trois"];
+  mutate();
+  off = true;
+  mutate();
+  off = false;
+  tracks.items.push(target({ kind: "captions", mode: "showing", activeCues: [{ text: "native" }] }));
+  tracks.dispatchEvent({ type: "addtrack" });
+  mutate();
+  command("stop", "yt");
+  assert.equal(observer, null);
+  assert.deepEqual(reports().map((m) => m.text), ["one two", "trois", "", "native"]);
+});
+
 test("the sidebar's volume command sets the playing element's volume and unmutes it, and refuses anything outside 0 to 1", () => {
   const env = loadPageScript({ overrides: { MediaStream: class MediaStream {} } });
   const video = playingVideo(env);
@@ -1370,6 +1525,13 @@ test("a video paused and hidden but kept on the page stays in the player as paus
 });
 
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];
+const TOP_FRAME_ONLY_LISTENERS = ["scroll", "transitionend", "resize"];
+
+test("the top frame does listen for scroll, transitionend and resize, so the subframe check below can fail", () => {
+  const env = loadPageScript({ idle: true });
+  const types = env.listenerTypes(env.sandbox);
+  for (const type of TOP_FRAME_ONLY_LISTENERS) assert.ok(types.includes(type), type);
+});
 
 test("a subframe runs none of the top frame's theme, scroll, selection or pinch work", () => {
   const env = loadPageScript({ top: false, idle: true });
@@ -1382,11 +1544,23 @@ test("a subframe runs none of the top frame's theme, scroll, selection or pinch 
   assert.deepEqual(env.pendingDelays().filter((ms) => ms >= 300), []);
   assert.equal(env.listenerTypes(env.document).includes("selectionchange"), false);
   assert.equal(env.listenerTypes(env.sandbox).includes("load"), false);
+  for (const target of [env.sandbox, env.document]) {
+    assert.deepEqual(env.listenerTypes(target).filter((type) => TOP_FRAME_ONLY_LISTENERS.includes(type)), []);
+  }
   env.flushTimers();
   env.runIdle();
   env.runFrames();
   assert.equal(env.layoutReads(), 0);
   assert.deepEqual(env.messages.filter((m) => TOP_FRAME_ONLY_MESSAGES.includes(m.kind)), []);
+});
+
+test("a subframe with login fields on adds only the key placement's scroll and resize listeners, never the theme's", () => {
+  const counts = (env, target) => Object.fromEntries(TOP_FRAME_ONLY_LISTENERS.map((type) => [type, env.listenerTypes(target).filter((t) => t === type).length]));
+  const env = loadPageScript({ top: false, idle: true });
+  env.receive("fieldProvider", JSON.stringify({ login: true, generation: 1 }));
+  env.flushTimers();
+  assert.deepEqual(counts(env, env.sandbox), { scroll: 1, transitionend: 0, resize: 1 });
+  assert.deepEqual(counts(env, env.document), { scroll: 0, transitionend: 0, resize: 0 });
 });
 
 test("the top frame reports its theme right after its first paint and watches the page for changes", () => {
@@ -2985,4 +3159,107 @@ test("a scripted click cancels a pending Linux site peek at window capture ahead
   const { click, peeks } = linuxSitePeekClick({ scripted: true });
   assert.equal(click.defaultPrevented, false);
   assert.deepEqual(peeks, []);
+});
+
+test("iCloud Passwords manual popovers disable page CSS transitions and animations before opening", () => {
+  const env = loadPageScript({ top: true });
+  const { Node, HTMLElement, ToggleEvent } = env.sandbox;
+  for (const id of ["pejdijmoenmkgeppbflobdenhhabjlaj", "mfbcdcnpokpoajjciilocoachedjkima"]) {
+    const iframe = new HTMLElement({
+      localName: "iframe",
+      attrs: { src: `chrome-extension://${id}/completion_list.html?username=&isDark=true` },
+    });
+    const shadowRoot = new Node({ nodeType: 11, children: [iframe] });
+    const host = new HTMLElement({
+      localName: "div",
+      attrs: { popover: "manual" },
+      shadowRoot,
+    });
+    const event = new ToggleEvent("beforetoggle", { target: host, newState: "open", isTrusted: true });
+    env.dispatchAlong([env.sandbox, env.document, host], event);
+    assert.equal(host.style.getPropertyValue("transition"), "none");
+    assert.equal(host.style.getPropertyPriority("transition"), "important");
+    assert.equal(host.style.getPropertyValue("animation"), "none");
+    assert.equal(host.style.getPropertyPriority("animation"), "important");
+  }
+});
+
+test("site popovers, spoofed iframes, closed toggles, and synthetic beforetoggle events stay untouched", () => {
+  const env = loadPageScript({ top: true });
+  const { Node, Element, HTMLElement, ToggleEvent } = env.sandbox;
+  const makeHost = ({ localName = "div", namespaceURI = XHTML_NS, popover = "manual", src = null, withShadow = true, extraLeading = 0 } = {}) => {
+    const children = [];
+    for (let i = 0; i < extraLeading; i++) children.push(new Node({ nodeType: 3 }));
+    if (src !== null) children.push(new HTMLElement({ localName: "iframe", attrs: { src } }));
+    const shadowRoot = withShadow ? new Node({ nodeType: 11, children }) : null;
+    const attrs = popover === null ? {} : { popover };
+    return namespaceURI === XHTML_NS
+      ? new HTMLElement({ localName, namespaceURI, attrs, shadowRoot })
+      : new Element({ localName, namespaceURI, attrs, shadowRoot });
+  };
+  const icloudSrc = "chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/completion_list.html?isDark=true";
+  const cases = [
+    [makeHost({ withShadow: false }), { newState: "open", isTrusted: true }],
+    [makeHost({ src: "https://evil.example/chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/completion_list.html" }), { newState: "open", isTrusted: true }],
+    [makeHost({ src: "chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/page_popup.html" }), { newState: "open", isTrusted: true }],
+    [makeHost({ src: "chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/completion_list.html.evil" }), { newState: "open", isTrusted: true }],
+    [makeHost({ src: "chrome-extension://otherextensionid0000000000000000/completion_list.html" }), { newState: "open", isTrusted: true }],
+    [makeHost({ popover: "auto", src: icloudSrc }), { newState: "open", isTrusted: true }],
+    [makeHost({ popover: null, src: icloudSrc }), { newState: "open", isTrusted: true }],
+    [makeHost({ localName: "section", src: icloudSrc }), { newState: "open", isTrusted: true }],
+    [makeHost({ namespaceURI: SVG_NS, src: icloudSrc }), { newState: "open", isTrusted: true }],
+    [makeHost({ src: icloudSrc }), { newState: "closed", isTrusted: true }],
+    [makeHost({ src: icloudSrc }), { newState: "open", isTrusted: false }],
+    [makeHost({ src: icloudSrc, extraLeading: 8 }), { newState: "open", isTrusted: true }],
+  ];
+  for (const [host, init] of cases) {
+    const event = new ToggleEvent("beforetoggle", { target: host, ...init });
+    env.dispatchAlong([env.sandbox, env.document, host], event);
+    if (host.style) {
+      assert.equal(host.style.getPropertyValue("transition"), "");
+      assert.equal(host.style.getPropertyValue("animation"), "");
+    }
+  }
+  const subframe = loadPageScript({ top: false });
+  assert.equal(subframe.listenerTypes(subframe.sandbox).includes("beforetoggle"), false);
+});
+
+test("iCloud Passwords popover transition guard survives hostile page prototype overrides", () => {
+  const env = loadPageScript({ top: true });
+  const { Node, HTMLElement, ToggleEvent } = env.sandbox;
+  vm.runInContext(
+    `
+    Element.prototype.getAttribute = () => "tampered";
+    Object.defineProperty(Element.prototype, "localName", { get: () => "span" });
+    Object.defineProperty(Element.prototype, "namespaceURI", { get: () => "urn:tampered" });
+    Object.defineProperty(Element.prototype, "shadowRoot", { get: () => null });
+    Object.defineProperty(Node.prototype, "nodeType", { get: () => 3 });
+    Object.defineProperty(Node.prototype, "firstChild", { get: () => null });
+    Object.defineProperty(Node.prototype, "nextSibling", { get: () => null });
+    Object.defineProperty(HTMLElement.prototype, "style", { get: () => null });
+    CSSStyleDeclaration.prototype.setProperty = () => { throw new Error("tampered"); };
+    Object.defineProperty(ToggleEvent.prototype, "newState", { get: () => "closed" });
+    Object.defineProperty(Event.prototype, "target", { get: () => null });
+    RegExp.prototype.exec = () => null;
+    RegExp.prototype.test = () => false;
+    `,
+    env.context,
+  );
+  const iframe = new HTMLElement({
+    localName: "iframe",
+    attrs: { src: "chrome-extension://pejdijmoenmkgeppbflobdenhhabjlaj/completion_list.html#anchor" },
+  });
+  const textNode = new Node({ nodeType: 3 });
+  const shadowRoot = new Node({ nodeType: 11, children: [textNode, iframe] });
+  const host = new HTMLElement({
+    localName: "div",
+    attrs: { popover: "MANUAL" },
+    shadowRoot,
+  });
+  const event = new ToggleEvent("beforetoggle", { target: host, newState: "open", isTrusted: true });
+  env.dispatchAlong([env.sandbox, env.document, host], event);
+  assert.equal(host._inlineStyle.getPropertyValue("transition"), "none");
+  assert.equal(host._inlineStyle.getPropertyPriority("transition"), "important");
+  assert.equal(host._inlineStyle.getPropertyValue("animation"), "none");
+  assert.equal(host._inlineStyle.getPropertyPriority("animation"), "important");
 });

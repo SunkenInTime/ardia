@@ -6,6 +6,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+static WATCH_REBUILD_STRESS: Mutex<()> = Mutex::new(());
+
 fn to_s(path: &Path) -> String {
     path.to_str().unwrap().to_owned()
 }
@@ -25,7 +27,6 @@ fn watch_channel(paths: &[PathBuf]) -> (FolderWatcher, mpsc::Receiver<Vec<String
     (watcher, rx, roots)
 }
 
-#[cfg(target_os = "linux")]
 fn changed_paths_channel(paths: &[PathBuf]) -> (FolderWatcher, mpsc::Receiver<Vec<String>>) {
     let (tx, rx) = mpsc::channel();
     let watcher = FolderWatcher::with_changed_paths(
@@ -53,7 +54,6 @@ fn expect_hit(rx: &mpsc::Receiver<Vec<String>>, roots: &[String], what: &str) {
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect(what), roots);
 }
 
-#[cfg(any(target_os = "linux", windows))]
 fn verify_live_write(
     watcher: &FolderWatcher,
     rx: &mpsc::Receiver<Vec<String>>,
@@ -92,12 +92,14 @@ fn a_watcher_whose_delivery_thread_died_is_not_live() {
 
 #[test]
 fn rescan_and_partial_registration_retry() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
     let (dir, first) = tmp_sub("plugins");
     let second = dir.path().join("themes");
     mkdir(&second);
     let (watcher, rx, roots) = watch_channel(&[first.clone(), second.clone()]);
     noticed(&watcher.shared, Ok(rescan_event()));
     expect_hit(&rx, &roots, "rescan");
+    drop(watcher);
 
     let roots = [first, second.clone()].map(|p| Root::new(to_s(&p)));
     fs::remove_dir(&second).unwrap();
@@ -126,7 +128,13 @@ fn a_missing_folder_watches_its_parent_alone_until_it_appears() {
     let (watcher, rx, roots) = watch_channel(std::slice::from_ref(&missing));
     {
         let state = watcher.shared.state.lock();
+        #[cfg(windows)]
         assert!(state.streams.contains(&config));
+        #[cfg(not(windows))]
+        {
+            assert!(state.watcher.is_none());
+            assert!(!inotify_masks(&config).is_empty());
+        }
         assert!(
             !state
                 .streams
@@ -182,6 +190,7 @@ fn a_missing_folder_watches_its_parent_alone_until_it_appears() {
 
 #[test]
 fn repeated_rescans_rebuild_the_watch_at_a_growing_gap() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
     let (_dir, folder) = tmp_sub("plugins");
     let (watcher, rx, roots) = watch_channel(std::slice::from_ref(&folder));
     let offset = held_clock(&watcher);
@@ -208,9 +217,10 @@ fn repeated_rescans_rebuild_the_watch_at_a_growing_gap() {
     verify_live_write(&watcher, &rx, &roots, &folder, "write after the storm");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 #[test]
 fn a_held_back_rescan_repairs_the_watch_at_its_deadline() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
     let (_dir, nested) = tmp_sub("plugins/nested");
     let nested = fs::canonicalize(nested).unwrap();
     let (watcher, rx) = changed_paths_channel(&[nested.parent().unwrap().to_path_buf()]);
@@ -231,9 +241,10 @@ fn a_held_back_rescan_repairs_the_watch_at_its_deadline() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 #[test]
 fn an_overdue_repair_runs_even_while_ordinary_writes_are_queued() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
     let (_dir, nested) = tmp_sub("plugins/nested");
     let nested = fs::canonicalize(nested).unwrap();
     let root = nested.parent().unwrap().to_path_buf();
@@ -316,13 +327,53 @@ fn an_overdue_repair_runs_even_while_ordinary_writes_are_queued() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
+fn inotify_masks(folder: &Path) -> Vec<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let inode = format!(" ino:{:x} ", fs::metadata(folder).unwrap().ino());
+    fs::read_dir("/proc/self/fdinfo")
+        .unwrap()
+        .flatten()
+        .filter_map(|fd| fs::read_to_string(fd.path()).ok())
+        .flat_map(|info| {
+            info.lines()
+                .filter(|line| line.starts_with("inotify ") && line.contains(&inode))
+                .filter_map(|line| {
+                    line.split_once(" mask:")?
+                        .1
+                        .split(' ')
+                        .next()
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>()
+        })
+        .map(|mask| u32::from_str_radix(&mask, 16).unwrap())
+        .collect()
+}
+
+#[cfg(not(windows))]
 #[test]
 fn a_shallow_watch_keeps_the_ancestors_of_a_deeper_root() {
     let (dir, _) = tmp_sub("a/b/c/d");
     let top = fs::canonicalize(dir.path()).unwrap().join("a");
     let leaf = top.join("b/c/d");
     let (_watcher, rx) = changed_paths_channel(&[top.join("missing"), leaf.clone()]);
+    let traffic =
+        (inotify::WatchMask::OPEN | inotify::WatchMask::MODIFY | inotify::WatchMask::CLOSE_WRITE)
+            .bits();
+    for ancestor in [top.clone(), top.join("b"), top.join("b/c")] {
+        let masks = inotify_masks(&ancestor);
+        assert!(
+            !masks.is_empty() && masks.iter().all(|mask| mask & traffic == 0),
+            "{} should ignore opens and writes: {masks:x?}",
+            ancestor.display()
+        );
+    }
+    assert!(
+        inotify_masks(&leaf)
+            .iter()
+            .any(|mask| mask & traffic == traffic)
+    );
     fs::write(top.join("sibling.json"), "{}").unwrap();
     fs::write(top.join("b/sibling.json"), "{}").unwrap();
     assert!(rx.recv_timeout(Duration::from_millis(250)).is_err());
@@ -336,17 +387,131 @@ fn a_shallow_watch_keeps_the_ancestors_of_a_deeper_root() {
     );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
+#[test]
+fn an_ancestor_relay_stops_at_startup_and_while_events_keep_coming() {
+    use super::platform::Ancestors;
+    let _guard = WATCH_REBUILD_STRESS.lock();
+    let wait = Duration::from_secs(10);
+    let ended = Err(mpsc::RecvTimeoutError::Disconnected);
+    let (dir, _) = tmp_sub("plugins");
+    let top = dir.path().to_path_buf();
+    let quiet = |path: PathBuf| streams::StreamWatch {
+        path,
+        mode: WatchMode::NonRecursive,
+        is_root: false,
+    };
+    let missing = quiet(top.join("missing"));
+    for _ in 0..64 {
+        let (running, end) = mpsc::channel::<()>();
+        let (relay, unwatched) =
+            Ancestors::watch(vec![missing.clone(), quiet(top.clone())], move |_| {
+                let _ = &running;
+            });
+        assert_eq!(unwatched, std::slice::from_ref(&missing));
+        drop(relay.unwrap());
+        assert_eq!(end.recv_timeout(wait), ended);
+    }
+
+    let (seen, events) = mpsc::channel();
+    let churn = top.join("churn");
+    let made = AtomicBool::new(false);
+    let (relay, _) = Ancestors::watch(vec![quiet(top.clone())], move |_| {
+        let _ = if made.fetch_xor(true, Ordering::Relaxed) {
+            fs::remove_dir(&churn)
+        } else {
+            fs::create_dir(&churn)
+        };
+        let _ = seen.send(());
+    });
+    let relay = relay.unwrap();
+    mkdir(top.join("first"));
+    for _ in 0..8 {
+        events.recv_timeout(wait).unwrap();
+    }
+    assert!(relay.live());
+    drop(relay);
+    let deadline = Instant::now() + wait;
+    while events.recv_timeout(wait) != ended {
+        assert!(Instant::now() < deadline, "the relay kept draining events");
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn an_unwatched_ancestor_is_not_live_and_the_same_roots_repair_it() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
+    let (dir, folder) = tmp_sub("config/plugins");
+    let config = dir.path().join("config");
+    let moved = dir.path().join("moved");
+    let other = dir.path().join("themes");
+    mkdir(&other);
+    let roots = vec![Root::new(&folder), Root::new(&other)];
+    fs::rename(&config, &moved).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let watcher = FolderWatcher::new(Box::new(move |hits| {
+        let _ = tx.send(hits);
+    }));
+    held_clock(&watcher);
+    let register = || {
+        FolderWatcher::set_roots(
+            &watcher.shared,
+            &mut watcher.shared.state.lock(),
+            roots.clone(),
+            false,
+        );
+    };
+    register();
+    {
+        let state = watcher.shared.state.lock();
+        assert_eq!(state.streams, std::slice::from_ref(&roots[1].stream));
+        assert_eq!(state.gaps, 2, "both the ancestor and the root went away");
+    }
+    assert!(!watcher.watching());
+    register();
+    let marker = PathBuf::from("restart-marker");
+    watcher.shared.state.lock().streams.push(marker.clone());
+    register();
+    assert!(watcher.shared.state.lock().streams.contains(&marker));
+    fs::rename(&moved, &config).unwrap();
+    let affected = [to_s(&folder)];
+    expect_hit(&rx, &affected, "return of the missing ancestor");
+    assert!(watcher.watching());
+    assert!(!watcher.shared.state.lock().streams.contains(&marker));
+    fs::rename(&config, &moved).unwrap();
+    expect_hit(&rx, &affected, "rename of the repaired ancestor");
+    drop(watcher);
+
+    let (_dir, folder) = tmp_sub("plugins");
+    let (watcher, _rx, roots) = watch_channel(&[folder]);
+    watcher
+        .shared
+        .state
+        .lock()
+        .ancestors
+        .as_ref()
+        .unwrap()
+        .fail();
+    assert!(!watcher.watching());
+    watcher.watch(roots);
+    assert!(watcher.watching());
+}
+
+#[cfg(not(windows))]
 #[test]
 fn a_partial_watch_retries_no_sooner_than_the_rescan_gap() {
+    let _guard = WATCH_REBUILD_STRESS.lock();
     let (dir, first) = tmp_sub("plugins");
     let broken = dir.path().join("themes");
     std::os::unix::fs::symlink(dir.path().join("nowhere"), &broken).unwrap();
     let watcher = FolderWatcher::new(Box::new(|_| {}));
     let offset = held_clock(&watcher);
     let paths = vec![first, broken];
+    let start = watcher.shared.clock.now();
+    let repair = || watcher.shared.state.lock().backoff.repair;
     watcher.watch_paths(paths.clone());
     assert!(!watcher.watching());
+    assert_eq!(repair(), Some(start + Duration::from_secs(1)));
     let marker = PathBuf::from("restart-marker");
     let restarted = || {
         let mut state = watcher.shared.state.lock();
@@ -374,11 +539,19 @@ fn a_partial_watch_retries_no_sooner_than_the_rescan_gap() {
     assert!(overflow());
     *offset.lock() = Duration::from_secs(3);
     assert!(ordinary_retry());
+    assert_eq!(repair(), Some(start + Duration::from_secs(7)));
     *offset.lock() = Duration::from_millis(3001);
     assert!(!ordinary_retry());
+    *offset.lock() = Duration::from_secs(7);
+    watcher.flush();
+    watcher.flush();
+    assert!(restarted());
+    assert_eq!(repair(), Some(start + Duration::from_secs(15)));
+    watcher.stop();
+    assert_eq!(repair(), None);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 #[test]
 fn an_overlapping_missing_root_keeps_recursive_coverage_under_its_parent() {
     let (dir, _) = tmp_sub("a/b");
@@ -492,12 +665,13 @@ fn windows_missing_casing_and_directory_replacement_keep_watch_live() {
     verify_live_write(&watcher, &rx, &roots, &folder, "replacement folder write");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 #[test]
 fn linux_non_utf8_rescan_failed_root_and_reanchoring() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
+    let _guard = WATCH_REBUILD_STRESS.lock();
     let dir = tempfile::tempdir().unwrap();
     let folder = dir
         .path()
@@ -515,6 +689,7 @@ fn linux_non_utf8_rescan_failed_root_and_reanchoring() {
         || rx.try_recv().is_ok(),
         "manifest change under non-UTF-8 folder",
     );
+    drop(watcher);
 
     let (dir, child) = tmp_sub("plugins/nested");
     let (watcher, rx, roots) = watch_channel(&[dir.path().join("plugins")]);
@@ -527,23 +702,36 @@ fn linux_non_utf8_rescan_failed_root_and_reanchoring() {
     expect_hit(&rx, &roots, "rescan");
     fs::write(child.join("plugin.json"), "{}").unwrap();
     expect_hit(&rx, &roots, "write under rearmed root");
+    drop(watcher);
 
     let (_dir, folder) = tmp_sub("plugins");
     let watched = to_s(&folder);
     let root = Root::new(watched.clone());
     fs::remove_dir(&folder).unwrap();
-    let watcher = FolderWatcher::new(Box::new(|_| {}));
+    let (tx, rx) = mpsc::channel();
+    let watcher = FolderWatcher::new(Box::new(move |hits| {
+        let _ = tx.send(hits);
+    }));
+    held_clock(&watcher);
     FolderWatcher::set_roots(
         &watcher.shared,
         &mut watcher.shared.state.lock(),
-        vec![root],
+        vec![root.clone()],
         false,
     );
-    assert!(watcher.shared.state.lock().watcher.is_some());
+    assert!(watcher.shared.state.lock().ancestors.is_some());
+    assert!(!inotify_masks(root.stream.parent().unwrap()).is_empty());
     assert!(!watcher.watching());
     mkdir(&folder);
+    expect_hit(
+        &rx,
+        std::slice::from_ref(&watched),
+        "the folder reappeared under its watched ancestor",
+    );
+    assert!(watcher.watching());
     watcher.watch(vec![watched]);
     assert!(watcher.watching());
+    drop(watcher);
 
     let (dir, folder) = tmp_sub("config/addons/plugins");
     let (watcher, rx, roots) = watch_channel(std::slice::from_ref(&folder));
@@ -554,6 +742,7 @@ fn linux_non_utf8_rescan_failed_root_and_reanchoring() {
     mkdir(&folder);
     expect_hit(&rx, &roots, "leaf replacement");
     verify_live_write(&watcher, &rx, &roots, &folder, "replacement leaf write");
+    drop(watcher);
 
     let (_dir, folder) = tmp_sub("plugins");
     let roots = vec![to_s(&folder)];
@@ -576,4 +765,104 @@ fn linux_non_utf8_rescan_failed_root_and_reanchoring() {
     resume.send(()).unwrap();
     expect_hit(&rx, &roots, "folder removal");
     verify_live_write(&watcher, &rx, &roots, &folder, "replacement folder write");
+}
+
+#[test]
+fn metadata_only_changes_never_wake_a_changed_paths_watcher() {
+    let (_dir, folder) = tmp_sub("Ardia Sync");
+    let folder = fs::canonicalize(folder).unwrap();
+    let (watcher, rx) = changed_paths_channel(std::slice::from_ref(&folder));
+    let file = folder.join("one.nns");
+    for metadata in [
+        notify::event::MetadataKind::Extended,
+        notify::event::MetadataKind::WriteTime,
+        notify::event::MetadataKind::Permissions,
+        notify::event::MetadataKind::Any,
+    ] {
+        noticed(
+            &watcher.shared,
+            Ok(
+                notify::Event::new(EventKind::Modify(ModifyKind::Metadata(metadata)))
+                    .add_path(file.clone()),
+            ),
+        );
+    }
+    watcher.flush();
+    let woke: Vec<String> = rx
+        .try_iter()
+        .flatten()
+        .filter(|hit| *hit == to_s(&file))
+        .collect();
+    assert!(woke.is_empty(), "metadata-only changes woke sync: {woke:?}");
+    noticed(
+        &watcher.shared,
+        Ok(notify::Event::new(EventKind::Modify(ModifyKind::Data(
+            notify::event::DataChange::Any,
+        )))
+        .add_path(file.clone())),
+    );
+    watcher.flush();
+    assert!(rx.try_iter().flatten().any(|hit| hit == to_s(&file)));
+}
+
+fn modified_without_detail(watcher: &FolderWatcher, path: &Path) {
+    noticed(
+        &watcher.shared,
+        Ok(notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.to_path_buf())),
+    );
+    watcher.flush();
+}
+
+fn woke_for(rx: &mpsc::Receiver<Vec<String>>, path: &Path) -> bool {
+    rx.try_iter().flatten().any(|hit| hit == to_s(path))
+}
+
+#[test]
+fn attribute_only_modifications_never_wake_a_changed_paths_watcher() {
+    let (_dir, folder) = tmp_sub("Ardia Sync");
+    let folder = fs::canonicalize(folder).unwrap();
+    let file = folder.join("one.nns");
+    fs::write(&file, b"first").unwrap();
+    let (watcher, rx) = changed_paths_channel(std::slice::from_ref(&folder));
+    modified_without_detail(&watcher, &file);
+    assert!(woke_for(&rx, &file), "an unseen path must wake sync");
+    let writable = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
+    for _ in 0..3 {
+        modified_without_detail(&watcher, &file);
+        modified_without_detail(&watcher, &folder);
+    }
+    assert!(!woke_for(&rx, &file), "an attribute-only change woke sync");
+    fs::set_permissions(&file, writable).unwrap();
+    fs::write(&file, b"second, longer write").unwrap();
+    modified_without_detail(&watcher, &file);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let woke = std::iter::from_fn(|| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()
+    })
+    .flatten()
+    .any(|hit| hit == to_s(&file));
+    assert!(woke, "a content write must wake sync");
+}
+
+#[test]
+fn seen_content_reports_unchanged_only_for_a_repeated_identity() {
+    let (_dir, folder) = tmp_sub("seen");
+    let file = folder.join("one.nns");
+    fs::write(&file, b"one").unwrap();
+    let mut seen = super::content::SeenContent::default();
+    let identity = || super::content::ContentIdentity::of(&file);
+    assert!(!seen.unchanged(&file, identity()));
+    assert!(seen.unchanged(&file, identity()));
+    fs::write(&file, b"one two").unwrap();
+    assert!(!seen.unchanged(&file, identity()));
+    assert!(seen.unchanged(&file, identity()));
+    seen.forget(&folder);
+    assert!(!seen.unchanged(&file, identity()));
+    fs::remove_file(&file).unwrap();
+    assert!(!seen.unchanged(&file, identity()));
+    assert!(!seen.unchanged(&file, identity()));
 }

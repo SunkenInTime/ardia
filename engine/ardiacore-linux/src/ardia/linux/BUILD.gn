@@ -45,6 +45,7 @@ source_set("page_agent") {
     ":page_messages",
     ":page_mojom",
     ":page_script",
+    "//ardia/desktop/renderer",
     "//base",
     "//chrome/common",
     "//content/public/renderer",
@@ -74,6 +75,7 @@ source_set("open_urls") {
   deps = [
     "//ardia/core:launch_switches",
     "//base",
+    "//content/public/browser",
     "//url",
   ]
 }
@@ -125,7 +127,10 @@ source_set("page_messages") {
     "ac_linux_page_messages.h",
     "ac_linux_page_operations.h",
   ]
-  deps = [ "//base" ]
+  deps = [
+    "//ardia/desktop:policies",
+    "//base",
+  ]
 }
 
 source_set("linux") {
@@ -210,6 +215,8 @@ source_set("linux") {
     "ac_linux_extension_shortcuts.h",
     "ac_linux_extension_views.cc",
     "ac_linux_extension_views.h",
+    "ac_linux_extension_windows.cc",
+    "ac_linux_extension_windows.h",
     "ac_linux_external_apps.cc",
     "ac_linux_extensions.cc",
     "ac_linux_extensions.h",
@@ -301,8 +308,6 @@ source_set("linux") {
     "ac_linux_profile_service.h",
     "ac_linux_profiles.cc",
     "ac_linux_profiles.h",
-    "ac_linux_search_engines.cc",
-    "ac_linux_search_engines.h",
     "ac_linux_security.cc",
     "ac_linux_security.h",
     "ac_linux_session.cc",
@@ -348,6 +353,7 @@ source_set("linux") {
     "ac_linux_password_field.h",
     "ac_linux_password_prompt.cc",
     "ac_linux_password_prompt.h",
+    "ac_linux_password_turn.h",
     "ac_linux_secret_text.cc",
     "ac_linux_secret_text.h",
     "ac_linux_self_update.cc",
@@ -442,6 +448,7 @@ source_set("linux") {
     "//chrome/browser/ui/select_file_policy",
     "//chrome/browser/ui/tab_contents",
     "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs:utils",
     "//chrome/browser/ui/views:window_sizer_linux",
     "//chrome/browser/ui/views/frame:browser_frame_view",
     "//chrome/common",

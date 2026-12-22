@@ -1,4 +1,5 @@
 import ArdiaCoreKit
+import ArdiaDesign
 import ArdiaSettings
 import ArdiaShell
 import Foundation
@@ -88,6 +89,7 @@ public final class LiveSettings: SettingsServices {
     var next: [SettingsKey: SettingsValue] = [:]
     for (key, core) in keys { next[key] = SettingsBridge.appValue(settings.get(key: core), for: key) }
     if next != values { values = next }
+    UserDefaults.standard.set(bool(.pageSummaries), forKey: SettingsKey.pageSummaries.rawValue)
   }
 
   public func value(_ key: SettingsKey) -> SettingsValue {
@@ -108,6 +110,7 @@ public final class LiveSettings: SettingsServices {
     case .searchEngine, .searchSuggestions: runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
     case .blockingAds, .blockingTrackers, .blockingCookieBanners: hooks.refreshBlocking()
     case .nightShade: hooks.nightShadeChanged()
+    case .pageSummaries: UserDefaults.standard.set(bool(.pageSummaries), forKey: SettingsKey.pageSummaries.rawValue)
     default: break
     }
   }
@@ -125,7 +128,7 @@ public final class LiveSettings: SettingsServices {
     let devices = (coordinator.view?.devices ?? []).filter { !$0.isCurrent }.map { device in
       SyncDeviceRow(
         id: device.id, name: device.name, kind: Self.kind(device),
-        lastSeen: device.lastSeen.map { Date(unixMilliseconds: $0).formatted(.relative(presentation: .named)) })
+        lastSeen: device.lastSeen.map { Date(unixMilliseconds: $0).formatted(.relative(presentation: .numeric, unitsStyle: .narrow)) })
     }
     return SyncSummary(
       isEnabled: coordinator.isEnabled,
@@ -180,7 +183,8 @@ public final class LiveSettings: SettingsServices {
   public var passwords: PasswordsState {
     PasswordsState(
       supported: true, enabled: vault.enabled, count: vault.count, offerToSave: vault.offerToSave, neverSaved: hooks.neverSavedCount(),
-      needsPasscode: vault.needsPasscode, lockUnavailable: false, saveFailed: vault.saveFailed, leftOnPhone: false)
+      needsPasscode: vault.needsPasscode || vault.keyProblem == .passcodeRequired, lockUnavailable: vault.keyProblem == .unavailable,
+      saveFailed: vault.saveFailed, leftOnPhone: false, needsPairing: vault.keyProblem == .keyLost)
   }
 
   private var selectedLists: [String] {
@@ -211,9 +215,22 @@ public final class LiveSettings: SettingsServices {
     return .ready
   }
 
+  func prepareRuleInputs() async -> [CoreFilterList] {
+    guard await runtime.openedClient() != nil else { return [] }
+    if keys.isEmpty { reload() }
+    await customLists.load()
+    return ruleInputs
+  }
+
   var ruleInputs: [CoreFilterList] {
     let selected = Set(selectedLists)
-    var inputs = bundledLists.filter(selected.contains).map { CoreFilterList(id: $0, source: .bundled) }
+    var inputs = BuiltInBlockRules.inputs(
+      bundled: bundledLists,
+      selected: selected,
+      adsEnabled: bool(.blockingAds),
+      trackersEnabled: bool(.blockingTrackers),
+      cookieBannersEnabled: bool(.blockingCookieBanners)
+    )
     for entry in customLists.entries where selected.contains(entry.id) {
       if let text = customLists.ruleTexts[entry.id] { inputs.append(CoreFilterList(id: entry.id, source: .filters(text: text))) }
     }
@@ -233,7 +250,26 @@ public final class LiveSettings: SettingsServices {
     return ""
   }
 
-  public var trustedHosts: [String] { SettingsBridge.hosts(raw(.blockingExemptHosts)) }
+  public var trustedHosts: [String] {
+    access(keyPath: \.trustedHosts)
+    return SettingsBridge.hosts(raw(.blockingExemptHosts))
+  }
+
+  @discardableResult public func setTrustedHosts(_ hosts: [String]) -> Bool {
+    let ok = withMutation(keyPath: \.trustedHosts) {
+      setRaw(.blockingExemptHosts, SettingsBridge.hostsValue(hosts))
+    }
+    if ok { hooks.refreshBlocking() }
+    return ok
+  }
+
+  public var siteEntries: [String: SiteEntry] { sites.sites }
+
+  public func updateSite(_ host: String, _ change: (inout SiteEntry) -> Void) {
+    let before = sites.entry(for: host, isPrivate: false)
+    sites.update(host, isPrivate: false, change)
+    if sites.entry(for: host, isPrivate: false).nightShade != before.nightShade { hooks.nightShadeChanged() }
+  }
 
   public var sitePermissions: [SitePermissionRow] {
     var byHost: [String: Set<SitePermissionKind>] = [:]
@@ -329,9 +365,7 @@ public final class LiveSettings: SettingsServices {
       hooks.refreshBlocking()
       return ok
     case .untrust(let host):
-      let ok = setRaw(.blockingExemptHosts, SettingsBridge.hostsValue(trustedHosts.filter { $0 != host }))
-      hooks.refreshBlocking()
-      return ok
+      return setTrustedHosts(trustedHosts.filter { $0 != host })
     case .setPasswordsEnabled(let on):
       return vault.setEnabled(on)
     case .setOfferToSave(let on):
@@ -408,6 +442,7 @@ public final class LiveSettings: SettingsServices {
     if !types.isEmpty {
       await WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: since ?? .distantPast)
     }
+    if choice.cache { ok = await FaviconLoader.shared.forget() && ok }
     return ok
   }
 }

@@ -12,7 +12,11 @@ struct DeckHeaderRow: View {
   var body: some View {
     GlassEffectContainer(spacing: GlassTokens.deckHeaderSpacing) {
       HStack(spacing: GlassTokens.deckHeaderSpacing) {
-        DeckSpaceSwitcher(deck: deck)
+        Color.clear
+          .frame(width: 1, height: 1)
+          .accessibilityElement()
+          .accessibilityLabel(incognito ? DeckCopy.incognito : DeckCopy.tabs)
+          .accessibilityAddTraits(.isHeader)
         Spacer(minLength: Spacing.tight)
         if deck.snapshot.syncOn {
           DeckIncognitoSwitch(deck: deck, size: HitTarget.minimum, action: onIncognito)
@@ -21,83 +25,6 @@ struct DeckHeaderRow: View {
       }
     }
     .incognitoGlassScheme(incognito)
-  }
-}
-
-struct DeckSpaceSwitcher: View {
-  let deck: DeckModel
-
-  @Environment(\.colorScheme) private var scheme
-  @Environment(\.glassClarity) private var clarity
-
-  var body: some View {
-    let spaces = deck.snapshot.spaces
-    if !deck.snapshot.syncOn || spaces.isEmpty {
-      Text(deck.side.isIncognito ? DeckCopy.incognito : DeckCopy.tabs)
-        .font(.body.weight(.semibold))
-        .foregroundStyle(.primary)
-        .accessibilityAddTraits(.isHeader)
-        .padding(.horizontal, Spacing.hairline)
-    } else if spaces.count == 1 || deck.side.isIncognito {
-      Label {
-        Text(deck.side.isIncognito ? DeckCopy.incognito : spaces[0].name)
-      } icon: {
-        if !deck.side.isIncognito { DeckSpaceGlyph(space: spaces[0]) }
-      }
-      .font(.body)
-      .labelStyle(.titleOnly)
-      .padding(.leading, 14)
-      .padding(.trailing, Spacing.page)
-      .frame(height: HitTarget.minimum)
-      .clarityGlass(clarity.glass, clarity: clarity, in: .capsule)
-      .accessibilityAddTraits(.isHeader)
-    } else {
-      Menu {
-        Picker("Space", selection: spaceBinding) {
-          ForEach(spaces) { space in
-            Label(space.name, systemImage: space.symbol ?? "square.stack").tag(space.id)
-          }
-        }
-      } label: {
-        HStack(spacing: 6) {
-          Text(deck.snapshot.currentSpace?.name ?? "")
-            .font(.body)
-            .foregroundStyle(.primary)
-          Image(systemName: "chevron.down")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(.secondary)
-        }
-        .padding(.leading, 14)
-        .padding(.trailing, Spacing.page)
-        .frame(height: HitTarget.minimum)
-        .contentShape(.capsule)
-        .clarityGlass(clarity.glass.interactive(), clarity: clarity, in: .capsule)
-      }
-      .menuOrder(.fixed)
-      .accessibilityLabel("Space, " + (deck.snapshot.currentSpace?.name ?? ""))
-      .accessibilityHint("Shows your Mac’s spaces.")
-    }
-  }
-
-  private var spaceBinding: Binding<String> {
-    Binding(
-      get: { deck.snapshot.currentSpace?.id ?? "" },
-      set: { id in
-        if let space = deck.snapshot.spaces.first(where: { $0.id == id }) { deck.selectSpace(space) }
-      }
-    )
-  }
-}
-
-struct DeckSpaceGlyph: View {
-  let space: DeckSpace
-
-  var body: some View {
-    if let emoji = space.emoji {
-      Text(emoji)
-    } else {
-      Image(systemName: space.symbol ?? "square.stack")
-    }
   }
 }
 
@@ -115,14 +42,15 @@ struct DeckMoreMenu: View {
     } label: {
       DeckGlassCircle(size: HitTarget.minimum, incognito: incognito, tint: nil) {
         Image(systemName: "ellipsis")
-          .font(.system(size: 16, weight: .medium))
-          .foregroundStyle(.primary)
+          .fixedFont(.init(size: 16, weight: .medium))
+          .dynamicTypeSize(.large)
+          .foregroundStyle(SemanticColor.text.scheme.style)
       }
     }
     .buttonStyle(.ardiaGlyphOnGlass)
     .menuIndicator(.hidden)
     .menuOrder(.fixed)
-    .tint(.primary)
+    .tint(SemanticColor.text.color)
     .roundMenuPreview()
     .accessibilityLabel("More")
   }
@@ -138,7 +66,8 @@ struct DeckIncognitoSwitch: View {
     let on = deck.side.isIncognito
     Button(action: action) {
       IncognitoEyes(isOpen: !on, size: 20)
-        .foregroundStyle(.primary)
+        .fontWeight(.medium)
+        .foregroundStyle(SemanticColor.text.scheme.style)
         .frame(width: size, height: size)
         .contentShape(.circle)
     }

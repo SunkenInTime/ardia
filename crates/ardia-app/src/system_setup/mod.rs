@@ -1,14 +1,6 @@
 use ardia_ui::{OnboardingSystem, OnboardingSystemChoice};
 
-#[cfg_attr(target_os = "linux", path = "linux.rs")]
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(windows, path = "windows.rs")]
-mod platform;
-
-pub use platform::*;
-
-#[cfg(any(target_os = "linux", windows))]
-pub mod background;
+pub use crate::platform::system_setup::*;
 
 pub const PROBE_URL: &str = "https://example.com";
 pub const DOCK_DOMAIN: &str = "com.apple.dock";
@@ -146,7 +138,7 @@ pub fn is_windows_default(http: Option<&str>, https: Option<&str>) -> bool {
         .all(|choice| choice.is_some_and(|id| id.eq_ignore_ascii_case(WINDOWS_PROG_ID)))
 }
 
-fn login_status_from_probe() -> LoginStatus {
+pub(crate) fn login_status_from_probe() -> LoginStatus {
     match crate::system_probe::login_item() {
         crate::system_probe::LoginItem::Enabled => LoginStatus::Enabled,
         crate::system_probe::LoginItem::RequiresApproval => LoginStatus::RequiresApproval,

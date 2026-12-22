@@ -54,6 +54,34 @@ enum RowStorage {
     StatefulDivs(PooledStatefulDivs),
 }
 
+impl crate::fast::layers::lists::RenderedRows for RowStorage {
+    fn len(&self) -> usize {
+        RowStorage::len(self)
+    }
+
+    fn root_view(&self, ix: usize) -> Option<crate::fast::layers::lists::RowView> {
+        match self {
+            Self::Any(items) => items
+                .get(ix)
+                .and_then(crate::fast::layers::lists::root_view),
+            Self::StatefulDivs(_) => None,
+        }
+    }
+
+    fn retain_rows(&mut self, keep: &mut dyn FnMut(usize) -> bool) {
+        let mut ix = 0;
+        let mut keep_next = || {
+            let kept = keep(ix);
+            ix += 1;
+            kept
+        };
+        match self {
+            Self::Any(items) => items.retain(|_| keep_next()),
+            Self::StatefulDivs(divs) => divs.retain(|_| keep_next()),
+        }
+    }
+}
+
 impl RowStorage {
     fn clear(&mut self) {
         match self {
@@ -467,11 +495,13 @@ fn prepaint_direct_div(
         window.with_absolute_element_offset(origin, |window| {
             window.element_id_stack.push(id);
             let bounds = window.layout_bounds(layout_id);
+            let parent_layout_id = window.replace_prepaint_layout_id(Some(layout_id));
             let node_id = window.next_frame.dispatch_tree.push_node();
             let hitbox_owner = window.hitbox_owners.push(None);
             let scope = crate::fast::layout_key::enter_prepaint_scope(window, fast_layout_key);
             let prepaint = div.prepaint(None, None, bounds, &mut request_layout, window, cx);
             crate::fast::layout_key::exit_prepaint_scope(window, scope);
+            window.replace_prepaint_layout_id(parent_layout_id);
             drop(hitbox_owner);
             window.next_frame.dispatch_tree.pop_node();
             let id_back = window.element_id_stack.pop().unwrap();
@@ -978,7 +1008,7 @@ impl Element for UniformList {
                 .compute_style(global_id, None, window, cx);
             (
                 style.border_widths.to_pixels(rem_size),
-                style.padding.to_pixels(bounds.size.into(), rem_size),
+                window.element_padding(),
             )
         };
 
@@ -1226,7 +1256,7 @@ impl Element for UniformList {
 
                     let visible_range = first_visible_element_ix
                         ..cmp::min(last_visible_element_ix, self.item_count);
-                    let fast_rows = crate::fast::layers::lists::begin_uniform_list(
+                    let mut fast_rows = crate::fast::layers::lists::begin_uniform_list(
                         window,
                         cx,
                         global_id,
@@ -1270,10 +1300,14 @@ impl Element for UniformList {
                             frame_state.items.reverse();
                         } else {
                             crate::fast::layers::lists::render_rows_into(
-                                &fast_rows,
+                                &mut fast_rows,
                                 visible_range.clone(),
                                 &mut frame_state.items,
-                                |range, out| self.render_items.call(range, window, cx, out),
+                                window,
+                                cx,
+                                |range, out, window, cx| {
+                                    self.render_items.call(range, window, cx, out)
+                                },
                             );
                         }
                     }

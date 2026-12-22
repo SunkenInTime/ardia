@@ -17,6 +17,24 @@ pub fn wanted_decorations(style: WindowButtons) -> WindowDecorations {
     }
 }
 
+thread_local! {
+    static SERVER_TITLEBAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn expects_server_titlebar(style: WindowButtons, backend: &str) -> bool {
+    backend == "X11" || wanted_decorations(style) == WindowDecorations::Server
+}
+
+pub(crate) fn sync_style(style: WindowButtons, cx: &gpui::App) -> bool {
+    let titled = expects_server_titlebar(style, cx.compositor_name());
+    let changed = SERVER_TITLEBAR.with(|cell| cell.replace(titled) != titled);
+    super::caption_buttons::set_style(style) || changed
+}
+
+pub(super) fn server_supplies_titlebar() -> bool {
+    SERVER_TITLEBAR.with(std::cell::Cell::get)
+}
+
 pub fn follow_decorations(style: WindowButtons, asked: &mut WindowDecorations, window: &Window) {
     let wanted = wanted_decorations(style);
     if wanted != *asked {
@@ -110,7 +128,8 @@ pub(super) fn slide_page(
         0.0
     };
     let inset = (clearance - crate::scale::px(layout.frame.inset)) * hidden;
-    if inset <= px(0.) || edge > layout.frame.card_left_at(1.0 - hidden, sidebar.w) + 0.01 {
+    let half_pixel = crate::scale::points(px(0.5 / window.scale_factor()));
+    if inset <= px(0.) || edge > layout.frame.card_left_at(1.0 - hidden, sidebar.w) + half_pixel {
         return page;
     }
     div()
@@ -173,4 +192,20 @@ fn edge_grip(edge: ResizeEdge, tiling: Tiling) -> AnyElement {
             cx.stop_propagation();
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn x11_server_fallback_keeps_its_titlebar_while_wayland_honors_in_app_buttons() {
+        for style in [WindowButtons::Native, WindowButtons::TrafficLights] {
+            assert!(expects_server_titlebar(style, "X11"));
+            assert!(!expects_server_titlebar(style, "Wayland"));
+        }
+        for backend in ["X11", "Wayland"] {
+            assert!(expects_server_titlebar(WindowButtons::Hidden, backend));
+        }
+    }
 }

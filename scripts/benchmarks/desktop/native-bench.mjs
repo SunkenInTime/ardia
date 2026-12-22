@@ -50,6 +50,13 @@
 //                                          Personal shown for --idle seconds with no DevTools session open, since a
 //                                          page being debugged keeps its profile loaded (alone, with its own seed).
 //                                          Compare two settings with --setting and --control-setting on the same app
+//                               coldprofiles  GPUI: a session of --profile-count profiles with --profile-tabs tabs each, none
+//                                          opened at launch; a cold lap swipes the sidebar forward through every profile
+//                                          (each swipe lands on one never shown), then a warm lap swipes back to Personal.
+//                                          Each swipe is timed to the landed profile's active page painting (cold) or
+//                                          being shown again (warm), pooled into p50/p90/slowest per lap. A missed swipe
+//                                          ends its lap; the warm lap starts from the profile really shown (alone, with its
+//                                          own seed). --launch-settle seconds after Personal paints before the first swipe
 //                               windows    8 new windows per run, alone
 //                               throttle   hidden animating tabs' rAF and timer rates
 //                               churn      leak check: open and close 10 tabs 5 times
@@ -68,10 +75,12 @@
 //                             the marker library). Instances stay muted; don't pass ARDIA_INSTANCE allowAudio.
 //     --control-env K=V       repeatable: extra environment for the control's instances only, so one app can be measured
 //                             against itself with, say, ARDIA_SWITCHES=freezeWatchOff=on
-//     --profile-count <n>     profiles phase: profiles in the session (default 4, at least 2)
+//     --profile-count <n>     profiles and coldprofiles phases: profiles in the session (default 4, coldprofiles 5; at
+//                             least 2)
+//     --profile-tabs <n>      coldprofiles phase: tabs in each profile (default 5)
 //     --profile-visits <n>    profiles phase: how many of the other profiles to open before idling (default: all; 0
 //                             leaves them as a launch finds them, to measure what launch loads)
-//     --setting K=V           profiles phase and --seed big, repeatable: a setting in the seeded session (the value is
+//     --setting K=V           profiles and coldprofiles phases and --seed big, repeatable: a setting in the seeded session (the value is
 //                             JSON, or a string), such as unloadProfilesAfter=5m; --control-setting K=V the same for
 //                             the control, so one app can be measured against itself with a setting changed
 //     --frames-n <n>          repetitions of each interaction per run in frames (default 8; framecounts uses at most 3)
@@ -165,6 +174,12 @@
 //   back to a profile → its page shown      profilesRun store switchProfile to the first other profile → its page's
 //                                                        visibilitychange + 2 rAFs when the page was kept, its first
 //                                                        contentful paint when it had to load again
+//   coldprofiles: swipe to an unopened      coldProfilesRun  a native sidebar swipe (control socket input) → the landed
+//     profile / back to an opened one,                       profile's active page's first contentful paint (its
+//     p50 / p90 / slowest                                    first rAF where a hidden instance reports none), or
+//                                                            its visibilitychange + 2 rAFs when it was kept (2 rAFs
+//                                                            once the swipe lands where a hidden instance sends no
+//                                                            visibilitychange); pooled over every run's laps
 //   ⌘T → …, keystroke → suggestions         journeyRun  newtabkey: acperf postkeys (CGEventPostToPid into this pid) → the app's field timing
 //                                                        (journeys.ts + ArdiaFieldTiming.mm; sharing on in the bench's data folder,
 //                                                        every non-local fetch answered by bench-offline.js so nothing is uploaded)
@@ -183,13 +198,14 @@ import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../l
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
 import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
-import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, waitForStartupComponents } from "./template-state.mjs";
+import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents } from "./template-state.mjs";
 import { parseSettings, profileSeed } from "./profile-seed.mjs";
+import { COLD_PROFILE_TABS, COLD_PROFILES_PHASE, NEXT_FRAMES_EXPRESSION, coldProfileCount, SWIPE_FORWARD_DX, SWIPE_PAINT_TIMEOUT_MS, SWIPE_SETTLE_MS, coldActiveMarker, coldProfileId, coldProfileIndex, coldProfilesProblems, coldProfilesSeed, pagePainted, percentiles, runLaps, swipeLatency } from "./cold-profiles.mjs";
 import { closeSample, countWindows, swipeStats } from "./vitals/invariants.mjs";
 import { frameTable, framesLibrary, framesRun } from "./frames-phase.mjs";
 import { LOADING_FIXTURE, summary } from "./native-summary.mjs";
-import { appIdentity, copyCachedTemplate, defaultCacheDir, fileSha256, keyProblems, lookupTemplate, sourceChanged, storePair, TEMPLATE_MAX_AGE_HOURS, templateKey, cachedAgeHours } from "./template-cache.mjs";
-import { sideLaunchEnv } from "./launch-env.mjs";
+import { appIdentity, copyCachedTemplate, defaultCacheDir, fileSha256, keyProblems, lookupTemplate, sourceChanged, storePair, TEMPLATE_MAX_AGE_HOURS, templateKey, cachedAgeHours, uboSeeded, uboVersion } from "./template-cache.mjs";
+import { sideLaunchEnv, startupTrace } from "./launch-env.mjs";
 import { premainOf } from "./premain.mjs";
 import { GpuiControl, gpuiOps, gpuiPhaseProblems, gpuiSeedSession, isGpuiApp, readyForGpui, socketPathProblem, writeGpuiAccess } from "./gpui-driver.mjs";
 
@@ -210,6 +226,7 @@ const { values: opt } = parseArgs({
     "energy-idle": { type: "string", default: "60" },
     "energy-video": { type: "string", default: "30" },
     idle: { type: "string", default: "60" },
+    "idle-one-tab": { type: "boolean" },
     "launch-settle": { type: "string", default: "30" },
     "close-settle": { type: "string", default: "30" },
     "template-cache": { type: "string" },
@@ -226,12 +243,15 @@ const { values: opt } = parseArgs({
     "control-env": { type: "string", multiple: true, default: [] },
     seed: { type: "string" },
     "seed-tabs": { type: "string", default: "200" },
+    "seed-plugin-journal": { type: "boolean" },
     "profile-count": { type: "string", default: "4" },
     "profile-visits": { type: "string" },
+    "profile-tabs": { type: "string", default: String(COLD_PROFILE_TABS) },
     setting: { type: "string", multiple: true, default: [] },
     "control-setting": { type: "string", multiple: true, default: [] },
     "fresh-copy": { type: "boolean" },
     "trace-startup": { type: "string" },
+    "sample-startup": { type: "boolean" },
     "page-port": { type: "string", default: "9476" },
     "journey-n": { type: "string", default: "10" },
     "frames-n": { type: "string", default: "8" },
@@ -512,6 +532,7 @@ class Instance {
     this.cdp = new Cdp(this.port);
     this.seq = 0;
     this.env = [];
+    this.traceArgs = [];
     this.tracked = new Map();
   }
   track() {
@@ -526,7 +547,7 @@ class Instance {
     this.track();
     if (!this.tracked.has(this.pid)) throw new Error(`pid ${this.pid} isn't running ${realpathSync(this.app)}`);
   }
-  async launch() {
+  async launch(onPid) {
     const exe = join(realpathSync(this.app), "Contents/MacOS", execFileSync("defaults", ["read", join(this.app, "Contents/Info.plist"), "CFBundleExecutable"], { encoding: "utf8" }).trim());
     const main = `^${exe.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}( |$)`;
     if (spawnSync("pgrep", ["-f", main]).status === 0) throw new Error("a bench instance is still running");
@@ -541,7 +562,7 @@ class Instance {
       ...(this.turns ? { AC_BENCH_TURNS: "1" } : {}),
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
     execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
-      "--args", "--mute-audio", ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
+      "--args", "--mute-audio", ...this.traceArgs, ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
     for (let i = 0; i < 400 && !this.pid; i++) {
       const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
       if (r.status === 0) this.pid = +r.stdout.trim().split("\n")[0];
@@ -549,6 +570,7 @@ class Instance {
     }
     if (!this.pid) throw new Error("the app didn't start");
     live.add(this);
+    onPid?.(this.pid);
     const w = acperf("waitwindow", String(this.pid), "60");
     this.windowAt = w.code === 0 ? +w.out : NaN;
     if (this.gpui) {
@@ -690,6 +712,20 @@ function writeBigSeed(side) {
     if (t.pinnedUrl) t.pinnedUrl = t.url;
   }
   for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), JSON.stringify(value));
+  if (opt["seed-plugin-journal"]) {
+    const plugins = join(dir, "PluginsV3");
+    mkdirSync(plugins, { recursive: true });
+    const entries = Array.from({ length: 10_000 }, (_, i) => JSON.stringify({
+      seq: i + 1, atMs: 1_700_000_000_000 + i, type: "changed",
+      payload: {
+        topics: ["tabs"], changedTabs: [session.tabs[i % session.tabs.length].id], removedTabs: [], changedWindows: [],
+        groupsChanged: false, splitsChanged: false, profilesChanged: false, settingsChanged: false,
+        historyChanged: false, bookmarksChanged: false, downloadsChanged: false, closedChanged: false,
+      },
+    }));
+    writeFileSync(join(plugins, "event-journal.jsonl"), entries.join("\n") + "\n");
+    side.results.meta.pluginJournalEntries = entries.length;
+  }
   log(`seeded the big session (${side.label}): ${session.tabs.length} tabs, ${files["history.json"].history.default.length} history entries`);
 }
 
@@ -700,6 +736,12 @@ async function makeTemplate(side) {
   if (only.has("profiles")) {
     writeFileSync(join(dir, "session.json"), JSON.stringify(profileSeed(base(), +opt["profile-count"], sideSettings(side))));
     writeFileSync(join(dir, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
+    return;
+  }
+  if (only.has(COLD_PROFILES_PHASE)) {
+    writeFileSync(join(dir, "session.json"), JSON.stringify(coldProfilesSeed(base(), +opt["profile-count"], +opt["profile-tabs"], sideSettings(side))));
+    writeFileSync(join(dir, "onboarding.json"), JSON.stringify({ version: 1, completedAt: 1 }));
+    readyForGpui(dir);
     return;
   }
   if (opt.seed) {
@@ -733,14 +775,14 @@ async function makeTemplate(side) {
     await app.quit();
   }
   for (const f of ["bench-cmd.js", "bench-result.json", "bench-boot.json", "bench-marks.jsonl"]) rmSync(join(dir, f), { force: true });
-  const record = { waitedSecs: { ubo: waited.ubo.secs, components: waited.components.secs }, uboSelfies: waited.ubo.selfies, sizes: templateSizes(dir), components: componentsState(dir).components };
+  const record = { uboVersion: uboVersion(side.app), uboSeeded: uboSeeded(side.app), waitedSecs: { ubo: waited.ubo.secs, components: waited.components.secs }, uboSelfies: waited.ubo.selfies, sizes: templateSizes(dir), components: componentsState(dir).components };
   useTemplateRecord(side, record, "made now");
 }
 
 const cachedChecks = () => ({ maxAgeHours: +opt["template-max-age"], componentsOf: (dir) => componentsState(dir).components });
 
 function templateCache(side) {
-  if (!(+opt["template-max-age"] > 0) || only.has("profiles") || opt.seed) return null;
+  if (!(+opt["template-max-age"] > 0) || only.has("profiles") || only.has(COLD_PROFILES_PHASE) || opt.seed) return null;
   if (opt.env.length || opt["control-env"].length) {
     log(`${side.label}: not caching its template (--env or --control-env changes what the template's launch ran with)`);
     return null;
@@ -761,7 +803,7 @@ function useTemplateRecord(side, record, how) {
   const problems = templateProblems(record);
   if (problems.length) throw new Error(`${side.label}'s template is off, so its runs would be skewed: ${problems.join("; ")} (${join(side.dir, "template.json")})`);
   const { uboStoreMB, uboBlobsMB } = record.sizes;
-  log(`${side.label}'s template (${how}): uBO store ${uboStoreMB.toFixed(1)} MB, blobs ${uboBlobsMB.toFixed(1)} MB; components ${Object.entries(record.components).map(([k, c]) => `${k} ${c.version}`).join(", ")}`);
+  log(`${side.label}'s template (${how}): uBO ${record.uboVersion ?? "version unknown"}, store ${uboStoreMB.toFixed(1)} MB, blobs ${uboBlobsMB.toFixed(1)} MB; components ${Object.entries(record.components).map(([k, c]) => `${k} ${c.version}`).join(", ")}`);
 }
 
 async function makeTemplates() {
@@ -790,6 +832,7 @@ async function makeTemplates() {
     if (cached.length && !stored.length) log("not caching these templates: the two sides don't match");
   }
   const records = sides.map((s) => s.templateRecord).filter(Boolean);
+  if (uboVersionsDiffer(records)) log(`the sides bundle different uBO versions (${records.map((r) => r.uboVersion).join(" vs ")}): not comparing their uBO store sizes, each side's own size check still applies`);
   const mismatch = jointProblems(records);
   if (mismatch.length) throw new Error(`the two sides' templates don't match: ${mismatch.join("; ")}`);
 }
@@ -815,10 +858,22 @@ async function launchRun(side, i) {
   const app = new Instance(copy ? { ...side, app: join(copy, "Ardia.app") } : side, freshDir(side, `launch-${i}`));
   const traceFile = join(app.dataDir, "startup-trace.json");
   if (opt["trace-startup"]) {
-    app.env.push(`ARDIA_INSTANCE=chromiumSwitches=--trace-startup=${opt["trace-startup"]} --trace-startup-file=${traceFile} --trace-startup-duration=4 --trace-startup-format=json`);
+    const trace = startupTrace(app.gpui, opt["trace-startup"], traceFile);
+    app.traceArgs = trace.args;
+    app.env.push(...trace.env);
   }
+  const sampleFile = join(side.dir, "traces", `launch-${i}.txt`);
+  let sampled;
+  if (opt["sample-startup"]) mkdirSync(dirname(sampleFile), { recursive: true });
   try {
-    await app.launch();
+    await app.launch((pid) => {
+      if (!opt["sample-startup"]) return;
+      sampled = new Promise((resolve) => {
+        const child = spawn("sample", [String(pid), "2", "1", "-mayDie", "-file", sampleFile], { stdio: "ignore" });
+        child.once("error", () => resolve(false));
+        child.once("close", (code) => resolve(code === 0));
+      });
+    });
     const page = await app.pageState("id=seed", 30_000, (s) => s.fcp);
     const contentMarks = () => {
       const marks = app.marks();
@@ -837,6 +892,10 @@ async function launchRun(side, i) {
       load: Math.round(loadavg()[0] * 10) / 10,
     };
     if (opt.seed) r.pageTargets = (await app.cdp.targets()).length;
+    if (sampled) {
+      if (!(await sampled)) throw new Error(`unable to sample ${side.label} startup`);
+      r.sample = sampleFile;
+    }
     if (opt["trace-startup"]) {
       const trace = await app.waitFile("startup-trace.json", 15_000, (v) => Array.isArray(v.traceEvents));
       if (trace) {
@@ -1178,6 +1237,58 @@ async function profilesRun(side, i) {
   }
 }
 
+async function landedOn(app, profile, timeoutMs) {
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(20)) if ((await gpuiOps.windowProfile(app.ctl)) === profile) return true;
+  return false;
+}
+
+async function nextFrames(app, target) {
+  const r = await app.cdp.send(target, "Runtime.evaluate", { expression: NEXT_FRAMES_EXPRESSION, awaitPromise: true, returnByValue: true }, SWIPE_PAINT_TIMEOUT_MS).catch(() => null);
+  return Number.isFinite(r?.result?.value) ? r.result.value : NaN;
+}
+
+async function timedSwipe(app, step, dx) {
+  const marker = coldActiveMarker(step.to);
+  const kept = await app.cdp.find(marker);
+  const at = Date.now();
+  await gpuiOps.swipeSidebar(app.ctl, step.forward ? dx : -dx);
+  if (!(await landedOn(app, coldProfileId(step.to), 3000)))
+    return { from: step.from, to: step.to, ms: NaN, loaded: null, via: null, landed: false, on: coldProfileIndex(await gpuiOps.windowProfile(app.ctl), +opt["profile-count"]) };
+  if (kept) {
+    const framed = await nextFrames(app, kept);
+    const page = await app.cdp.state(kept);
+    if (page) return { from: step.from, to: step.to, ...swipeLatency(page, at, framed), landed: true, on: step.to };
+  }
+  const page = await app.pageState(marker, SWIPE_PAINT_TIMEOUT_MS, (s) => Number.isFinite(swipeLatency(s, at).ms));
+  return { from: step.from, to: step.to, ...swipeLatency(page, at), landed: true, on: step.to };
+}
+
+async function coldProfilesRun(side, i) {
+  const app = new Instance(side, freshDir(side, `coldprofiles-${i}`));
+  const r = { profiles: +opt["profile-count"], tabs: +opt["profile-tabs"], dx: SWIPE_FORWARD_DX, cold: [], warm: [], load: 0 };
+  try {
+    await app.launch();
+    if (!(await app.pageState(coldActiveMarker(0), 30_000, pagePainted))) throw new Error("the Personal page didn't paint");
+    await sleep(+opt["launch-settle"] * 1000);
+    const laps = await runLaps(r.profiles, async (step, lap) => {
+      let swipe = await timedSwipe(app, step, r.dx);
+      if (!swipe.landed && swipe.on === 0 && lap === "cold" && step.from === 0) {
+        r.dx = -r.dx;
+        swipe = await timedSwipe(app, step, r.dx);
+      }
+      await sleep(SWIPE_SETTLE_MS);
+      return swipe;
+    });
+    Object.assign(r, laps);
+    r.load = Math.round(loadavg()[0] * 10) / 10;
+  } finally {
+    await app.done();
+  }
+  const brief = (lap) => { const p = percentiles(r[lap].map((s) => s.ms)); return `p50 ${p.p50.toFixed(0)} p90 ${p.p90.toFixed(0)} max ${p.max.toFixed(0)} ms (${p.n}/${r[lap].length})`; };
+  log(`${side.tag}coldprofiles ${i}: cold ${brief("cold")}, warm ${brief("warm")}`);
+  side.results.coldprofiles.push(r);
+}
+
 const SESSION_PARTS = ["idle", "memory", "switch", "newtab", "newwindow"];
 
 const QUICK = { switches: 8, swipes: 6, windows: 4, swipeWindowMs: 700 };
@@ -1331,6 +1442,11 @@ async function sessionRun(side, i, parts) {
     const seed = has("memory") ? await app.cdp.find("id=seed") : null;
     if (has("idle") || has("memory")) await sleep(+opt["launch-settle"] * 1000);
     if (has("idle")) r.idle.tabs1 = await idleWindow(app, secs);
+    if (opt["idle-one-tab"]) {
+      log(`${side.tag}session ${i}:`, JSON.stringify({ idle: r.idle }));
+      side.results.session.push(r);
+      return;
+    }
     if (has("memory")) r.memory.tabs1 = footprint(usage(app.pid)), r.heap.tabs1 = await jsHeap(app);
     await openTabs(app, 1, 10);
     if (has("memory")) {
@@ -1567,7 +1683,7 @@ const fail = (message) => {
 if (!opt.app) fail("usage: native-bench.mjs --app <Ardia.app> [--control <app>] [--out dir] [--only phases] … (--help)");
 const JOURNEY_PHASES = ["newtabkey", "navigate"];
 const FRAME_PHASES = ["frames", "framecounts"];
-const PHASES = ["energy", "quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", "windows", "throttle", "churn", "loading", "sample", "prepare"];
+const PHASES = ["energy", "quick", "launch", "session", ...SESSION_PARTS, ...JOURNEY_PHASES, ...FRAME_PHASES, "profiles", COLD_PROFILES_PHASE, "windows", "throttle", "churn", "loading", "sample", "prepare"];
 if (opt.quick) {
   if (!process.argv.some((a) => a === "--only" || a.startsWith("--only="))) opt.only = "launch,quick,energy";
   if (!process.argv.some((a) => a === "--launch-runs" || a.startsWith("--launch-runs="))) opt["launch-runs"] = "4";
@@ -1577,8 +1693,11 @@ const only = new Set(opt.only.split(",").map((p) => p.trim()).filter(Boolean));
 for (const p of only) if (!PHASES.includes(p)) fail(`--only: no phase "${p}"; phases: ${PHASES.join(", ")}`);
 if (only.has("frames") || only.has("framecounts")) opt.seed ??= "big";
 if (opt.seed && opt.seed !== "big") fail(`--seed: only "big" exists, got "${opt.seed}"`);
+if (opt["idle-one-tab"] && (!only.has("idle") || ![...only].every((p) => p === "idle" || p === "launch"))) fail("--idle-one-tab requires --only idle or --only launch,idle");
+if (opt["seed-plugin-journal"] && opt.seed !== "big") fail("--seed-plugin-journal requires --seed big");
 if (opt["fresh-copy"] && ![...only].every((p) => p === "launch" || p === "prepare")) fail("--fresh-copy works with --only launch");
 if (opt["trace-startup"] && ![...only].every((p) => p === "launch")) fail("--trace-startup works with --only launch");
+if (opt["sample-startup"] && ![...only].every((p) => p === "launch")) fail("--sample-startup works with --only launch");
 if (opt.seed && ![...only].every((p) => p === "launch" || p === "prepare" || JOURNEY_PHASES.includes(p) || FRAME_PHASES.includes(p))) fail("--seed big works with --only launch, newtabkey, navigate, frames and framecounts (the other phases measure a one-tab session)");
 for (const e of opt.env) if (!/^[A-Za-z_]\w*=/.test(e)) fail(`--env wants K=V, got "${e}"`);
 if (!(+opt.hold >= 0)) fail(`--hold wants seconds, got "${opt.hold}"`);
@@ -1586,7 +1705,9 @@ if (only.has("profiles")) {
   if (only.size !== 1 || opt.seed) fail("--only profiles runs alone, with its own seed");
   if (!Number.isSafeInteger(+opt["profile-count"]) || +opt["profile-count"] < 2) fail(`--profile-count wants a whole number of at least 2, got "${opt["profile-count"]}"`);
   if (opt["profile-visits"] !== undefined && !(Number.isSafeInteger(+opt["profile-visits"]) && +opt["profile-visits"] >= 0)) fail(`--profile-visits wants a whole number, got "${opt["profile-visits"]}"`);
-} else if ((opt.setting.length || opt["control-setting"].length) && !opt.seed) fail("--setting and --control-setting work with --only profiles and with --seed big");
+} else if ((opt.setting.length || opt["control-setting"].length) && !opt.seed && !only.has(COLD_PROFILES_PHASE)) fail("--setting and --control-setting work with --only profiles, --only coldprofiles and with --seed big");
+if (only.has(COLD_PROFILES_PHASE)) opt["profile-count"] = coldProfileCount(process.argv, opt["profile-count"]);
+for (const problem of coldProfilesProblems({ only, seed: opt.seed, profileCount: opt["profile-count"], profileTabs: opt["profile-tabs"] })) fail(problem);
 try {
   parseSettings([...opt.setting, ...opt["control-setting"]]);
 } catch (error) {
@@ -1599,7 +1720,7 @@ function makeSide(app, label, role) {
   const dir = join(opt.out, label);
   mkdirSync(dir, { recursive: true });
   return { role, label, tag: "", src: resolve(app), gpui: isGpuiApp(resolve(app)), dir, template: join(dir, "template"), app: null, bundle: null,
-    results: { meta: {}, profiles: [], launch: [], session: [], quick: [], energy: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
+    results: { meta: {}, profiles: [], coldprofiles: [], launch: [], session: [], quick: [], energy: [], windows: [], journeys: [], frames: [], throttle: [], loading: [], sample: [] } };
 }
 const candidate = makeSide(opt.app, opt.label ?? labelOf(opt.app), "candidate");
 let control = null;
@@ -1616,7 +1737,7 @@ for (const side of sides.filter((s) => s.gpui && !opt.seed)) {
   const problem = socketPathProblem(side.template);
   if (problem) fail(`${side.label}: ${problem}`);
 }
-for (const side of sides.filter((s) => !s.gpui)) if (only.has("quick")) fail(`${side.label}: the quick phase drives the GPUI app's control socket; ${side.label} isn't the GPUI app`);
+for (const side of sides.filter((s) => !s.gpui)) for (const phase of ["quick", COLD_PROFILES_PHASE]) if (only.has(phase)) fail(`${side.label}: the ${phase} phase drives the GPUI app's control socket; ${side.label} isn't the GPUI app`);
 
 const saveResults = () => {
   for (const side of sides) if (side.results.meta.app) writeFileSync(join(side.dir, "results.json"), JSON.stringify(side.results, null, 1));
@@ -1671,6 +1792,7 @@ try {
     process.exit(0);
   }
   if (only.has("profiles")) await interleaved(+opt.runs, profilesRun);
+  if (only.has(COLD_PROFILES_PHASE)) await interleaved(+opt.runs, coldProfilesRun);
   if (only.has("launch")) await interleaved(+opt["launch-runs"], launchRun);
   const parts = new Set(SESSION_PARTS.filter((p) => only.has("session") || only.has(p)));
   if (parts.size) await interleaved(+opt.runs, (side, i) => sessionRun(side, i, parts));

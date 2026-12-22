@@ -1,3 +1,4 @@
+use crate::restricted_port::{RESTRICTED_PORT, WEBKIT_ERROR_DOMAIN};
 use serde_json::{Value, json};
 
 pub const PAGE_ACTION_SCHEME: &str = "ardia-page";
@@ -31,7 +32,6 @@ pub const CERT_UNKNOWN_ROOT: i64 = -1203;
 pub const CERT_NOT_YET_VALID: i64 = -1204;
 pub const CLIENT_CERT_REJECTED: i64 = -1205;
 pub const CLIENT_CERT_REQUIRED: i64 = -1206;
-
 pub fn elided_prompt_text(text: &str) -> String {
     if text.chars().count() <= PROMPT_TEXT_LIMIT {
         return text.to_owned();
@@ -184,6 +184,13 @@ fn net_error(domain: &str, code: i64, host: &str, url: &str) -> NetError {
         code,
         suggestions,
     };
+    let moved = format!(
+        "The webpage at <strong>{}</strong> might be temporarily down or it may have moved permanently to a new web address.",
+        escape(url)
+    );
+    if domain == WEBKIT_ERROR_DOMAIN && code == RESTRICTED_PORT {
+        return made(unreachable, moved, "ERR_UNSAFE_PORT", None);
+    }
     if domain != NSURL_ERROR_DOMAIN {
         return made(
             broken,
@@ -271,15 +278,7 @@ fn net_error(domain: &str, code: i64, host: &str, url: &str) -> NetError {
             "ERR_UNKNOWN_URL_SCHEME",
             None,
         ),
-        _ => made(
-            unreachable,
-            format!(
-                "The webpage at <strong>{}</strong> might be temporarily down or it may have moved permanently to a new web address.",
-                escape(url)
-            ),
-            "ERR_FAILED",
-            None,
-        ),
+        _ => made(unreachable, moved, "ERR_FAILED", None),
     }
 }
 
@@ -789,7 +788,6 @@ pub struct ExternalApp<'a> {
     pub origin: Option<&'a str>,
     pub app: Option<&'a str>,
     pub app_path: Option<&'a str>,
-    pub icon: Option<&'a str>,
     pub rememberable: bool,
 }
 
@@ -822,7 +820,6 @@ pub fn external_app_request(request: &ExternalApp) -> Value {
         "origin": request.origin,
         "app": request.app,
         "appPath": request.app_path,
-        "icon": request.icon,
         "title": title,
         "message": message,
         "remember": remember,
@@ -994,7 +991,6 @@ mod tests {
             origin: Some("https://a.com"),
             app: Some("Mail"),
             app_path: Some("/System/Applications/Mail.app"),
-            icon: None,
             rememberable: true,
         });
         assert_eq!(request["title"], "Open “Mail”?");
@@ -1006,6 +1002,11 @@ mod tests {
             request["remember"],
             "Always allow https://a.com to open links of this type in Mail"
         );
+        assert_eq!(request["appPath"], "/System/Applications/Mail.app");
+        assert!(
+            request.get("icon").is_none(),
+            "the app draws the prompt icon from appPath on its icon worker"
+        );
         let none = external_app_request(&ExternalApp {
             id: "x",
             url: "zz:1",
@@ -1013,7 +1014,6 @@ mod tests {
             origin: None,
             app: None,
             app_path: None,
-            icon: None,
             rememberable: false,
         });
         assert_eq!(

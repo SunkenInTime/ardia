@@ -1,48 +1,60 @@
+use std::sync::{Arc, LazyLock};
+
+use objc2::rc::autoreleasepool;
+use objc2_core_graphics::CGImage;
+
+use super::super::picture_queue::{Drain, PICTURES_WAITING, PictureQueue};
 use super::*;
 
 pub fn load(tab: &TabId, url: &str) {
-    with_page(tab, |page| {
-        if !url.is_empty() && NSURL::URLWithString(&NSString::from_str(url)).is_some() {
-            cancel_dialogs(&page.delegate);
-        }
-        start_loading(&page.web, url);
+    if url.is_empty() || NSURL::URLWithString(&NSString::from_str(url)).is_none() {
+        return;
+    }
+    let armed = with_page(tab, |page| {
+        cancel_dialogs(&page.delegate);
+        (page.web.clone(), page.delegate.ivars().first_load.arm())
     });
+    if let Some((web, ticket)) = armed {
+        queue_navigation(tab.clone(), &web, ticket, url.to_owned());
+    }
 }
 
 pub fn go_back(tab: &TabId) {
-    with_page(tab, |page| unsafe {
-        if page.web.canGoBack() {
-            cancel_dialogs(&page.delegate);
-        }
-        page.web.goBack();
-    });
+    queue_page_step(tab, Step::Back, |page| unsafe { page.web.canGoBack() });
 }
 
 pub fn go_forward(tab: &TabId) {
-    with_page(tab, |page| unsafe {
-        if page.web.canGoForward() {
-            cancel_dialogs(&page.delegate);
-        }
-        page.web.goForward();
+    queue_page_step(tab, Step::Forward, |page| unsafe {
+        page.web.canGoForward()
     });
 }
 
 pub fn reload(tab: &TabId, ignore_cache: bool) {
-    with_page(tab, |page| unsafe {
-        cancel_dialogs(&page.delegate);
-        if reload_error(&page.delegate, &page.web) {
-            return;
-        }
-        if ignore_cache {
-            page.web.reloadFromOrigin();
-        } else {
-            page.web.reload();
-        }
+    let step = Step::Reload {
+        from_origin: ignore_cache,
+    };
+    queue_page_step(tab, step, |page| {
+        error_reload_waiting(&page.delegate) || !still_idle(&page.web)
     });
+}
+
+fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) {
+    let armed = with_page(tab, |page| {
+        if !wanted(page) {
+            return None;
+        }
+        cancel_dialogs(&page.delegate);
+        Some((page.web.clone(), page.delegate.ivars().first_load.arm()))
+    })
+    .flatten();
+    if let Some((web, ticket)) = armed {
+        queue_step(tab.clone(), &web, ticket, step);
+    }
 }
 
 pub fn stop(tab: &TabId) {
     with_page(tab, |page| {
+        page.delegate.ivars().first_load.disarm();
         unsafe { page.web.stopLoading() };
         reveal_initial_page(&page.web);
     });
@@ -306,11 +318,15 @@ pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
     }
     let slot = Cell::new(Some(done));
     let carried = crate::counted::carried();
+    let taken = tab.clone();
     let reply = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
         let _counting = carried.enter();
-        let bytes = unsafe { image.as_ref() }.and_then(picture_jpeg);
-        if let Some(done) = slot.take() {
-            done(bytes);
+        let Some(done) = slot.take() else {
+            return;
+        };
+        match unsafe { image.as_ref() }.and_then(snapshot_pixels) {
+            Some(pixels) => pictures().push(taken.clone(), pixels, done),
+            None => done(None),
         }
     });
     unsafe {
@@ -320,13 +336,53 @@ pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
     }
 }
 
-fn picture_jpeg(image: &NSImage) -> Option<Vec<u8>> {
-    let tiff = image.TIFFRepresentation()?;
-    let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
-    let jpeg = unsafe {
-        bitmap.representationUsingType_properties(NSBitmapImageFileType::JPEG, &NSDictionary::new())
-    }?;
-    Some(jpeg.to_vec())
+pub(super) fn forget_pictures(tab: &TabId) {
+    pictures().cancel(tab);
+}
+
+fn pictures() -> &'static Arc<PictureQueue<Retained<CGImage>>> {
+    static PICTURES: LazyLock<Arc<PictureQueue<Retained<CGImage>>>> = LazyLock::new(|| {
+        Arc::new(PictureQueue::new(
+            PICTURES_WAITING,
+            Box::new(jpeg_of),
+            Box::new(start_picture_worker),
+        ))
+    });
+    &PICTURES
+}
+
+fn start_picture_worker(drain: Drain) -> bool {
+    crate::counted::thread_under("webkit-tab-picture", crate::counted::token(), drain).is_ok()
+}
+
+fn snapshot_pixels(image: &NSImage) -> Option<Retained<CGImage>> {
+    let pixels =
+        unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+    let drawn = CGImage::width(Some(&pixels)) > 0 && CGImage::height(Some(&pixels)) > 0;
+    drawn.then_some(pixels)
+}
+
+fn jpeg_of(pixels: Retained<CGImage>) -> Option<Vec<u8>> {
+    autoreleasepool(|_| {
+        let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &pixels);
+        let jpeg = unsafe {
+            bitmap.representationUsingType_properties(
+                NSBitmapImageFileType::JPEG,
+                &NSDictionary::new(),
+            )
+        }?;
+        Some(jpeg.to_vec())
+    })
+}
+
+#[cfg(test)]
+pub(super) fn snapshot_pixels_for_test(image: &NSImage) -> Option<Retained<CGImage>> {
+    snapshot_pixels(image)
+}
+
+#[cfg(test)]
+pub(super) fn jpeg_of_for_test(pixels: Retained<CGImage>) -> Option<Vec<u8>> {
+    jpeg_of(pixels)
 }
 
 pub fn set_visible(tab: &TabId, visible: bool) {

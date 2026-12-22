@@ -10,9 +10,9 @@ pub mod links;
 pub mod oauth;
 pub mod outside;
 pub mod owner_check;
-#[cfg(windows)]
-mod owner_check_windows;
 pub mod pin_choices;
+#[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
+mod platform;
 pub mod policy;
 pub mod profile_sync;
 pub mod remote_tab;
@@ -29,11 +29,17 @@ mod crash_tests;
 #[cfg(test)]
 mod growth_invariants;
 #[cfg(test)]
+mod join_claims_tests;
+#[cfg(test)]
 mod phone_interop_tests;
+#[cfg(test)]
+mod pinned_home_tests;
 #[cfg(test)]
 mod rebase_tests;
 #[cfg(test)]
 mod settings_commit_tests;
+#[cfg(test)]
+mod skipped_profile_tests;
 #[cfg(test)]
 mod tests;
 
@@ -681,9 +687,9 @@ impl SyncEngine {
         let me = Arc::downgrade(self);
         let schedule = Arc::clone(&self.schedule);
         let wake = Arc::clone(&self.wake);
-        let spawned = std::thread::Builder::new()
-            .name("ardia-sync".into())
-            .spawn(move || run_loop(me, schedule, wake));
+        let spawned = std::thread::Builder::new().name("ardia-sync".into()).spawn(
+            ardia_platform::scheduling::background(move || run_loop(me, schedule, wake)),
+        );
         if let Err(problem) = spawned {
             log::warn!("[sync] the sync thread couldn't start: {problem}");
         }
@@ -1144,7 +1150,9 @@ impl SyncEngine {
         let me = self.clone();
         let spawned = std::thread::Builder::new()
             .name("ardia-sync-settings".into())
-            .spawn(move || me.drain_setting_edits());
+            .spawn(ardia_platform::scheduling::background(move || {
+                me.drain_setting_edits()
+            }));
         if let Err(problem) = spawned {
             log::warn!("[sync] the sync setting couldn't be saved in the background: {problem}");
             self.drain_setting_edits();

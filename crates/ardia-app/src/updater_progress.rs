@@ -332,8 +332,3 @@ impl ExtractThrottle {
         }
     }
 }
-
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-mod desktop;
-#[cfg(any(target_os = "linux", target_os = "windows", test))]
-pub(crate) use desktop::*;

@@ -25,9 +25,8 @@ internal class TabsSnapshotCache internal constructor(
         get() = synchronized(lock) { cachedTabs }
 
     fun current(): TabsSnapshot {
-        val revision = readRevision()
         val (snapshot, generation) = synchronized(lock) { cachedTabs to cacheGeneration }
-        if (snapshot != null && snapshot.privates.isEmpty() && snapshot.revision == revision) return snapshot
+        if (snapshot != null && snapshot.privates.isEmpty() && snapshot.revision == readRevision()) return snapshot
         val fresh = readSnapshot()
         synchronized(lock) {
             if (cacheGeneration == generation) cachedTabs = fresh
@@ -69,7 +68,8 @@ internal class TabsSnapshotCache internal constructor(
 
         internal fun applyDelta(change: TabsChange, cached: TabsSnapshot): TabsSnapshot? {
             val mutated = change.upserted.isNotEmpty() || change.removedIds.isNotEmpty() ||
-                change.endedPageIds.isNotEmpty() || change.clearArchived || change.opened != null
+                change.endedPageIds.isNotEmpty() || change.clearArchived || change.opened != null ||
+                change.spaces != null
             val expectedRevision = if (!mutated) cached.revision else if (cached.revision == ULong.MAX_VALUE) ULong.MAX_VALUE else cached.revision + 1uL
             if (change.revision != expectedRevision) return null
             val open = cached.open.toMutableList()
@@ -91,7 +91,7 @@ internal class TabsSnapshotCache internal constructor(
                 selectedId = change.selectedId,
                 archivedCount = change.archivedCount,
                 canReopen = change.canReopen,
-                spaces = cached.spaces,
+                spaces = change.spaces ?: cached.spaces,
             )
         }
 

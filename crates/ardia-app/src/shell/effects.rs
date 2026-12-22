@@ -1,4 +1,5 @@
 use ardia_ui::UiHost as _;
+use futures::future::{Either, select};
 use gpui::ClipboardItem;
 
 use super::{
@@ -7,13 +8,42 @@ use super::{
 };
 
 impl Shell {
+    fn request_focus(
+        &mut self,
+        window: ardia_state::WindowId,
+        token: Option<String>,
+        cx: &mut App,
+    ) {
+        let pending = self.pending_focus.take().filter(|(id, _)| id == &window);
+        let token = token.or_else(|| pending.and_then(|(_, token)| token));
+        let background = self.coordinator.config().background;
+        if let Some(handle) = self.coordinator.gpui_window(&window) {
+            if background {
+                let _ = handle.update(cx, |_, window, _| Self::restore_minimized(window));
+            } else {
+                Self::focus_window(handle, token.as_deref(), cx);
+            }
+        } else if !background
+            && self
+                .coordinator
+                .store()
+                .read(|state| state.windows.contains_key(&window))
+        {
+            self.pending_focus = Some((window, token));
+        }
+    }
+
     pub(super) fn apply(&mut self, effect: ShellEffect, cx: &mut App) {
         match effect {
             ShellEffect::OpenBrowserWindow { window, kind, host } => {
                 self.open_browser_window(window, kind, host, cx)
             }
             ShellEffect::CloseWindow { window } => {
-                if self.pending_focus.as_ref() == Some(&window) {
+                if self
+                    .pending_focus
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &window)
+                {
                     self.pending_focus = None;
                 }
                 if let Some(handle) = self.coordinator.gpui_window(&window) {
@@ -22,23 +52,9 @@ impl Shell {
                 self.coordinator.unregister_gpui_window(window);
                 crate::window_roles::restack_utilities(&self.coordinator, cx);
             }
-            ShellEffect::FocusWindow { window } => {
-                self.pending_focus = None;
-                let background = self.coordinator.config().background;
-                if let Some(handle) = self.coordinator.gpui_window(&window) {
-                    if background {
-                        let _ = handle.update(cx, |_, window, _| Self::restore_minimized(window));
-                    } else {
-                        Self::focus_window(handle, cx);
-                    }
-                } else if !background
-                    && self
-                        .coordinator
-                        .store()
-                        .read(|state| state.windows.contains_key(&window))
-                {
-                    self.pending_focus = Some(window);
-                }
+            ShellEffect::FocusWindow { window } => self.request_focus(window, None, cx),
+            ShellEffect::FocusWindowWithToken { window, token } => {
+                self.request_focus(window, Some(token), cx)
             }
             ShellEffect::DockReopened => self.coordinator.reopen(cx),
             ShellEffect::ActivateNotification { window, token } => {
@@ -59,6 +75,7 @@ impl Shell {
             ShellEffect::OpenOnboardingPicker => {
                 self.show_utility(UtilityWindowKind::Onboarding, false, cx)
             }
+            ShellEffect::IntroClosed { was_active } => self.intro_closed(was_active, cx),
             ShellEffect::UtilityCommand { kind, command } => {
                 if let Some(handle) = self.utility.get(&kind).copied() {
                     let ran = handle.update(cx, |_, window, cx| {
@@ -69,16 +86,16 @@ impl Shell {
                     }
                 }
             }
-            ShellEffect::OpenSettings(destination) => {
+            ShellEffect::OpenSettings {
+                destination,
+                activate,
+            } => {
                 if let Some(destination) = destination {
                     ardia_ui::settings::request(destination, cx);
                 }
-                self.open_utility(UtilityWindowKind::Settings, cx);
+                self.show_utility(UtilityWindowKind::Settings, activate, cx);
             }
-            #[cfg(not(target_os = "macos"))]
-            ShellEffect::ChooseSyncFolder { id, prompt } => {
-                self.choose_sync_folder(id, prompt, cx);
-            }
+            ShellEffect::Platform(effect) => effect.apply(self, cx),
             ShellEffect::ChoosePath { id, request } => {
                 if self.coordinator.pending_path_picker(id) {
                     let picker = request.picker();
@@ -111,40 +128,7 @@ impl Shell {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
-            #[cfg(target_os = "linux")]
-            ShellEffect::UpdateNotice(notice, carried) => {
-                self.show_update_notice(notice, carried, cx)
-            }
-            ShellEffect::Confirm(request) => {
-                let coordinator = self.coordinator.clone();
-                let shown = request
-                    .window
-                    .as_ref()
-                    .and_then(|window| self.coordinator.gpui_window(window))
-                    .or_else(|| cx.active_window());
-                let prompt = shown.and_then(|handle| {
-                    handle
-                        .update(cx, |_, window, cx| {
-                            request.prompt().show(window, cx, &request.title)
-                        })
-                        .ok()
-                });
-                let id = request.id;
-                let carried = crate::counted::carried();
-                match prompt {
-                    Some(prompt) => cx
-                        .spawn(async move |_| {
-                            let answered = prompt.await;
-                            let _counting = carried.enter();
-                            match answered {
-                                Ok(choice) => coordinator.answer_confirm(id, choice == 0),
-                                Err(_) => coordinator.unanswered_confirm(id),
-                            }
-                        })
-                        .detach(),
-                    None => coordinator.unanswered_confirm(id),
-                }
-            }
+            ShellEffect::Confirm(request) => self.ask_confirm(request, cx),
             ShellEffect::ConfirmCloseWithDownloads {
                 window,
                 request,
@@ -183,10 +167,11 @@ impl Shell {
             }
             ShellEffect::InstallMenu => self.menus.invalidate(),
             ShellEffect::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            ShellEffect::CopyImage(png) => cx.write_to_clipboard(ClipboardItem::new_image(
+                &gpui::Image::from_bytes(gpui::ImageFormat::Png, png),
+            )),
             ShellEffect::SyntheticInput { window, steps } => {
-                let found = if window.as_str() == ardia_ui::little_search::WINDOW_ID {
-                    self.little_search
-                } else if window.as_str() == crate::synthetic_input::IMPORT_WINDOW {
+                let found = if window.as_str() == crate::synthetic_input::IMPORT_WINDOW {
                     cx.windows().into_iter().find(|handle| {
                         handle
                             .downcast::<ardia_ui::import::ImportWindowView>()
@@ -211,7 +196,7 @@ impl Shell {
                             .is_some()
                     })
                 } else {
-                    self.coordinator.gpui_window(&window)
+                    self.browser_or_little_search(&window)
                 };
                 let Some(handle) = found else {
                     log::debug!("synthetic input for {window} has no GPUI window");
@@ -375,8 +360,6 @@ impl Shell {
             ShellEffect::DismissControlPeer { ask } => crate::control_doorbell::dismiss(ask, cx),
             ShellEffect::DisplayOptions(options) => options.apply(cx),
             ShellEffect::SystemReduceMotion(on) => cx.set_reduce_motion(on),
-            #[cfg(not(target_os = "macos"))]
-            ShellEffect::ApplyAppIcon => self.apply_app_icon(cx),
             ShellEffect::ScreenLocked => crate::screen_lock::locked(&self.coordinator, cx),
             ShellEffect::ToggleKeepOnTop { window } => {
                 let flipped = self.coordinator.gpui_window(&window).and_then(|handle| {
@@ -399,11 +382,30 @@ impl Shell {
             }
             ShellEffect::MinimizeAll => crate::app_commands::minimize_all(cx),
             ShellEffect::ArrangeInFront => crate::app_commands::arrange_in_front(cx),
-            ShellEffect::ToggleLittleSearch => self.toggle_little_search(cx),
-            ShellEffect::TrimMemory => cx.trim_memory(),
-            ShellEffect::ShowAbout => {
-                crate::app_commands::show_about_panel(self.coordinator.config().background)
+            ShellEffect::ToggleLittleSearch { activation } => {
+                self.toggle_little_search(activation.as_deref(), cx)
             }
+            ShellEffect::TrimMemory => {
+                let state = self.coordinator.store().snapshot();
+                let active_tabs: std::collections::HashSet<_> = state
+                    .windows
+                    .values()
+                    .filter_map(|window| window.active_tab().cloned())
+                    .collect();
+                let active_profiles: std::collections::HashSet<_> = state
+                    .windows
+                    .values()
+                    .map(|window| window.profile_id.clone())
+                    .collect();
+                let aggressive =
+                    crate::system_state::current_for(self.coordinator.config().force_low_power)
+                        .memory_pressure
+                        == crate::system_state::MemoryPressure::Critical;
+                cx.trim_memory();
+                ardia_ui::trim_memory_caches(aggressive, &active_tabs, &active_profiles);
+                self.coordinator.trim_cold_caches(aggressive);
+            }
+            ShellEffect::ShowAbout => crate::app_commands::show_about_panel(&self.coordinator),
             ShellEffect::Quit => match self.mode {
                 ShellMode::Hosted => match self.coordinator.engine() {
                     Some(engine) => {
@@ -417,5 +419,49 @@ impl Shell {
                 ShellMode::Standalone => cx.quit(),
             },
         }
+    }
+}
+
+impl Shell {
+    fn ask_confirm(&self, request: crate::webkit::tabs::ConfirmRequest, cx: &mut App) {
+        let id = request.id;
+        let coordinator = self.coordinator.clone();
+        if !coordinator.confirm_wanted(id) {
+            return coordinator.unanswered_confirm(id);
+        }
+        let shown = request
+            .window
+            .as_ref()
+            .and_then(|window| coordinator.gpui_window(window))
+            .or_else(|| cx.active_window());
+        let prompt = shown.and_then(|handle| {
+            handle
+                .update(cx, |_, window, cx| {
+                    let answer = request.prompt().show(window, cx, &request.title);
+                    (handle, answer, window.active_prompt_id())
+                })
+                .ok()
+        });
+        let Some((handle, prompt, drawn)) = prompt else {
+            return coordinator.unanswered_confirm(id);
+        };
+        let carried = crate::counted::carried();
+        cx.spawn(async move |cx| {
+            let unwanted = coordinator.confirm_unwanted(id);
+            let answered = select(prompt, unwanted).await;
+            let _counting = carried.enter();
+            match answered {
+                Either::Left((Ok(choice), _)) => coordinator.answer_confirm(id, choice == 0),
+                Either::Left((Err(_), _)) => coordinator.unanswered_confirm(id),
+                Either::Right(((), prompt)) => {
+                    drop(prompt);
+                    if let Some(drawn) = drawn {
+                        let _ = handle.update(cx, |_, window, cx| window.dismiss_prompt(drawn, cx));
+                    }
+                    coordinator.unanswered_confirm(id);
+                }
+            }
+        })
+        .detach();
     }
 }

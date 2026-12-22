@@ -58,7 +58,7 @@ fn top_app_sig(x: &Section) -> String {
     tiles_sig(&top_app_items(x))
 }
 
-fn is_parked_tile(p: &ParkedTab) -> bool {
+pub(super) fn is_parked_tile(p: &ParkedTab) -> bool {
     p.group_id.is_none() && p.snapshot.pin != Some(TabPin::Row)
 }
 
@@ -73,17 +73,13 @@ fn parked_tile_tab(p: &ParkedTab, profile: &ProfileId) -> Tab {
     );
     tab.title = snap.title.clone();
     tab.favicon = snap.favicon.clone();
+    tab.pinned_favicon = snap.pinned_favicon.clone();
     tab.pin = Some(snap.pin.clone().unwrap_or(TabPin::TILE));
     tab.custom_title = snap.custom_title.clone();
     tab.custom_icon = snap.custom_icon.clone();
     tab.tile_letters = snap.tile_letters.clone();
     tab.reopen_at_pinned_url = snap.reopen_at_pinned_url;
-    tab.pinned_url = Some(
-        snap.pinned_url
-            .clone()
-            .filter(|u| !u.is_empty())
-            .unwrap_or_else(|| snap.url.clone()),
-    );
+    tab.pinned_url = crate::tabs::pins::pin_home_address(snap.pinned_url.as_deref(), &snap.url);
     tab.pin_key = Some(p.id.clone());
     tab
 }
@@ -139,12 +135,11 @@ fn parked_entries(old: &[ParkedTab], tiles: &[Item], profile: &ProfileId) -> Vec
             let was = old.iter().find(|p| p.id == id && is_parked_tile(p));
             match was {
                 Some(was)
-                    if was
-                        .snapshot
-                        .pinned_url
-                        .clone()
-                        .filter(|u| !u.is_empty())
-                        .unwrap_or_else(|| was.snapshot.url.clone())
+                    if crate::tabs::pins::pin_home_address(
+                        was.snapshot.pinned_url.as_deref(),
+                        &was.snapshot.url,
+                    )
+                    .unwrap_or_default()
                         == home =>
                 {
                     let mut kept = was.clone();
@@ -154,6 +149,7 @@ fn parked_entries(old: &[ParkedTab], tiles: &[Item], profile: &ProfileId) -> Vec
                     kept.snapshot.tile_letters = tab.tile_letters.clone();
                     kept.snapshot.reopen_at_pinned_url = tab.reopen_at_pinned_url;
                     kept.snapshot.pinned_url = tab.pinned_url.clone();
+                    kept.snapshot.pinned_favicon = tab.pinned_favicon.clone();
                     kept
                 }
                 _ => {
@@ -406,9 +402,16 @@ impl Tx<'_> {
                     .or_else(|| edits.next())
             };
             let source = edit.as_ref().map(|(i, _, _)| *i);
-            let restore = self
-                .window_restore
-                .filter(|_| circle.iter().any(|p| restored.contains(p)));
+            let in_restored_window = |m: &Member| {
+                m.window
+                    .as_ref()
+                    .is_some_and(|w| !prev.windows.contains_key(w))
+            };
+            let restore = self.window_restore.filter(|mode| {
+                circle.iter().any(|p| restored.contains(p))
+                    || (matches!(mode, WindowRestore::History)
+                        && members.iter().any(in_restored_window))
+            });
             let receives = |i: usize| {
                 source.is_some()
                     || turned_on

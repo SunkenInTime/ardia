@@ -5,6 +5,8 @@ pub(super) use ardia_engine::linux::from_api;
 
 #[path = "host_loop.rs"]
 mod host_loop;
+#[path = "native_notices.rs"]
+mod native_notices;
 
 pub(super) type Host = Rc<host_loop::TableLoop>;
 
@@ -12,8 +14,12 @@ pub(crate) fn remember_wide_failure(_: &str) {}
 
 pub(super) fn attach(table: &ArdiaEngineApi) -> anyhow::Result<(gpui::Application, Host)> {
     let host = host_loop::TableLoop::from_table(table)?;
+    let native_wayland = gpui_platform::HostLoop::wayland_display(&*host).is_some();
+    if native_wayland {
+        ardia_app::boot::note_native_wayland_host();
+    }
     ardia_app::boot::note_linux_wayland_launch(
-        gpui_platform::HostLoop::wayland_display(&*host).is_some(),
+        native_wayland,
         std::env::args_os().any(|argument| argument == "--ardia-wayland-fell-back"),
     );
     ardia_engine::engine_api::set_wayland_shell_resolver(|surface| {
@@ -41,7 +47,7 @@ mod tests {
 
     use ardia_app::cli::{CliOutcome, parse};
 
-    use crate::launch::{check_profile_folder, launch_args};
+    use crate::platform::launch::{launch_args, shared_profile};
 
     fn retitled_by_chromium(typed: &[String]) -> Vec<OsString> {
         let title = typed.join(" ");
@@ -89,7 +95,7 @@ mod tests {
                 retitled_by_chromium(&typed),
             ));
             assert_eq!(config.chromium_data_dir(), earlier, "{extra:?}");
-            assert!(check_profile_folder(&config, earlier.to_str()).is_ok());
+            assert!(shared_profile(&config, earlier.to_str()).is_ok());
             assert_eq!(
                 config.open_urls.is_empty(),
                 !extra.contains(&"https://example.com/"),
@@ -99,6 +105,6 @@ mod tests {
         let mut typed = launcher;
         typed.push("--enable-logging".to_owned());
         let retitled = parsed(launch_args(None, retitled_by_chromium(&typed)));
-        assert!(check_profile_folder(&retitled, earlier.to_str()).is_err());
+        assert!(shared_profile(&retitled, earlier.to_str()).is_err());
     }
 }

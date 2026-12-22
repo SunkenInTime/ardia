@@ -1,6 +1,8 @@
 #include "ardia/core/ac_host_visibility.h"
 
+#include "ardia/core/ac_windowless_page.h"
 #include "ardia/win/host.h"
+#include "chrome/browser/ardia/ac_page_commands.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_user_data.h"
 
@@ -30,8 +32,12 @@ HostShown& StateOf(content::WebContents* contents) {
 }
 
 void NoteTabShownByHost(content::WebContents* contents, bool shown) {
-  if (contents) {
-    StateOf(contents).shown = shown;
+  if (!contents || ShownByHost(contents) == shown) {
+    return;
+  }
+  StateOf(contents).shown = shown;
+  if (shown) {
+    ardia::RefreshWebModalDialogs(contents);
   }
 }
 
@@ -60,5 +66,9 @@ bool InAutomationWindow(content::WebContents* contents) {
 }
 
 void StartHostVisibility() {}
+
+WindowlessPageTotals WindowlessPagesSoFar() {
+  return {};
+}
 
 }

@@ -201,6 +201,15 @@
   "synced": true
  },
  {
+  "key": "commandBarSwitchToTab",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "showSelectionSearch",
   "schema": {
    "type": "boolean"
@@ -516,6 +525,20 @@
   "synced": true
  },
  {
+  "key": "switchToExistingTab",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "off",
+    "sameWindow",
+    "everywhere"
+   ]
+  },
+  "default": "off",
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "popupsOpenAsTabs",
   "schema": {
    "type": "boolean"
@@ -693,6 +716,66 @@
    "type": "boolean"
   },
   "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionSize",
+  "schema": {
+   "type": "integer",
+   "minimum": 75,
+   "maximum": 140
+  },
+  "default": 100,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionOpacity",
+  "schema": {
+   "type": "integer",
+   "minimum": 0,
+   "maximum": 100
+  },
+  "default": 76,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionWeight",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "regular",
+    "medium",
+    "bold"
+   ]
+  },
+  "default": "medium",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionPosition",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "top",
+    "bottom"
+   ]
+  },
+  "default": "bottom",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "pipCaptionLines",
+  "schema": {
+   "type": "integer",
+   "minimum": 1,
+   "maximum": 3
+  },
+  "default": 2,
   "writable": true,
   "synced": true
  },
@@ -1164,6 +1247,16 @@
   "synced": false
  },
  {
+  "key": "cliRemoteControl",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": false,
+  "why": "cliRemoteControl is set with nothing: a program can't enable remote control on its own",
+  "synced": false
+ },
+ {
   "key": "showCliPill",
   "schema": {
    "type": "boolean"
@@ -1423,7 +1516,7 @@
   "key": "commandBarStart",
   "schema": {
    "type": "object",
-   "description": "What a new tab's command bar (⌘T) lists before you type. Set by plugins in config.json; there is no Settings row.",
+   "description": "What a new tab's command bar (⌘T) lists before you type.",
    "additionalProperties": false,
    "properties": {
     "openTabs": {
@@ -1432,11 +1525,11 @@
      "properties": {
       "hidePinned": {
        "type": "boolean",
-       "description": "Leave out pinned tabs (the sidebar's pinned rows)."
+       "description": "Leave out pinned tab rows when commandBarShowPinned is unset."
       },
       "hideTopApps": {
        "type": "boolean",
-       "description": "Leave out Top Apps (the pinned tiles)."
+       "description": "Leave out Top Apps (the pinned tiles) in Expanded."
       },
       "limit": {
        "type": "integer",
@@ -1451,6 +1544,33 @@
   "default": {},
   "writable": true,
   "synced": false
+ },
+ {
+  "key": "newTabCommandBar",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "expanded",
+    "compact"
+   ],
+   "description": "How the new tab command bar opens before you type."
+  },
+  "default": "expanded",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "commandBarShowPinned",
+  "schema": {
+   "type": [
+    "boolean",
+    "null"
+   ],
+   "description": "Show pinned tab rows before typing. Null follows commandBarStart or the layout default."
+  },
+  "default": null,
+  "writable": true,
+  "synced": true
  },
  {
   "key": "pressMotion",

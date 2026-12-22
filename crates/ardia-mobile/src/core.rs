@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::flight::{FlightSample, Timeline};
+use ardia_browsing_core::exit_clear::ExitClear;
+use ardia_flight_recorder::{ActionKind, EventKind};
+
 use ardia_mobile_store::bookmarks::Bookmark;
 use ardia_mobile_store::downloads::DownloadRecord;
 use ardia_mobile_store::history::{HistoryChange, HistoryRow, Visit, VisitCursor, VisitInput};
@@ -10,6 +14,8 @@ use ardia_mobile_store::rows::ArchiveCursor;
 use ardia_mobile_store::{
     Store, StoreEvent, Tab, TabAction, TabSpaces, TabsDeck, TabsOutcome, TabsSnapshot, now_ms,
 };
+
+use parking_lot::Mutex;
 
 use crate::cancel::CancelToken;
 use crate::delivery::Desk;
@@ -45,6 +51,7 @@ pub struct TabsChange {
     pub clear_archived: bool,
     pub archived_count: u64,
     pub can_reopen: bool,
+    pub spaces: Option<TabSpaces>,
 }
 
 impl From<TabsOutcome> for TabsChange {
@@ -60,6 +67,7 @@ impl From<TabsOutcome> for TabsChange {
             clear_archived: outcome.delta.clear_archived,
             archived_count: outcome.archived_count,
             can_reopen: outcome.can_reopen,
+            spaces: outcome.spaces,
         }
     }
 }
@@ -122,12 +130,14 @@ pub struct OutboxReport {
 }
 
 pub(crate) struct Inner {
+    flight: Timeline,
     pub(crate) spaces: SpaceBook,
     pub(crate) worker: Worker,
     pub(crate) store: Arc<Store>,
     pub(crate) hub: Arc<EventHub>,
     pub(crate) omnibox: Arc<OmniboxState>,
     pub(crate) desk: Desk,
+    pub(crate) exit_clear: Mutex<ExitClear>,
     legacy_expo_db: Option<PathBuf>,
 }
 
@@ -238,12 +248,14 @@ impl Core {
         log(LogLevel::Info, "core.open", None);
         let desk = Desk::new(Arc::clone(&store), Arc::clone(&hub), app_group_dir);
         let inner = Arc::new(Inner {
+            flight: Timeline::new(),
             spaces: SpaceBook::default(),
             worker,
             store,
             hub,
             omnibox: Arc::clone(&omnibox),
             desk,
+            exit_clear: Mutex::default(),
             legacy_expo_db,
         });
         omnibox.attach(&inner);
@@ -361,7 +373,13 @@ impl Core {
         self.inner.worker.run(move || Ok(store.checkpoint()?)).await
     }
 
+    #[must_use]
+    pub fn recent_flight_events(&self) -> Vec<FlightSample> {
+        self.inner.flight.recent()
+    }
+
     pub fn trim_memory(&self) {
+        self.inner.flight.note(EventKind::MemoryPressure, 1);
         self.inner.store.trim_memory();
         self.inner.omnibox.release();
     }
@@ -414,6 +432,7 @@ impl Tabs {
     }
 
     pub fn apply(&self, action: TabAction, now_ms: i64) -> CoreResult<TabsChange> {
+        self.inner.flight.tab(&action);
         Ok(self.inner.store.apply(action, now_ms)?.into())
     }
 
@@ -423,6 +442,9 @@ impl Tabs {
         commit: NavigationCommit,
     ) -> CoreResult<NavigationOutcome> {
         self.inner.worker.ensure_open()?;
+        self.inner
+            .flight
+            .note(EventKind::Action, ActionKind::Navigate as u16);
         Ok(self.inner.store.commit_navigation(commit)?)
     }
 

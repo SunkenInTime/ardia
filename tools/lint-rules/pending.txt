@@ -14,9 +14,8 @@ unscoped-test-counts crates/ardia-app/src/window_occlusion.rs moves to test_clie
 unscoped-test-counts crates/ardia-app/src/screen_capture/previews.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
 unscoped-test-counts crates/ardia-app/src/live/tests.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
 unscoped-test-counts crates/ardia-app/src/download_watch.rs moves to test_client::start_isolated with its counting threads carrying the scope (#5019)
-process-wide-mutable-static crates/ardia-app/src/app_icon_choice/desktop.rs prepared window icons shared by every window in the process
-process-wide-mutable-static crates/ardia-app/src/app_icon_choice/mod.rs decoded previews of the bundled app icons, read-only once loaded and the same for every coordinator
-process-wide-mutable-static crates/ardia-app/src/app_icons/mod.rs app icon paths and pids looked up from the system, one answer per Mac process
+process-wide-mutable-static crates/ardia-app/src/app_icon_choice/platform.rs prepared window icons shared by every window in the process
+process-wide-mutable-static crates/ardia-app/src/app_icons/mod.rs app icon paths looked up from the system, one answer per Mac process
 process-wide-mutable-static crates/ardia-app/src/automation_rules.rs rule run slots shared by every coordinator; per-coordinator, candidate for coordinator::Bridge
 process-wide-mutable-static crates/ardia-app/src/automations.rs app-link and recent-app registries and the connecting flag; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/bookmark_engine.rs bookmark files already read this run; per-coordinator, candidate for Bridge
@@ -47,7 +46,7 @@ process-wide-mutable-static crates/ardia-app/src/page_swipe/mod.rs page swipes i
 process-wide-mutable-static crates/ardia-app/src/plugins/official.rs verified official-plugin stamps by path, a disk-verification cache for the process
 process-wide-mutable-static crates/ardia-app/src/pointer_hold.rs pointer holds by window; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/ardia-app/src/power_up/mod.rs the power-up animation player and its rendering worker, one renderer per process
-process-wide-mutable-static crates/ardia-app/src/screen_capture/macos.rs screen-capture sources cached from the system
+process-wide-mutable-static crates/ardia-app/src/screen_capture/mod.rs screen-capture sources cached from the system
 process-wide-mutable-static crates/ardia-app/src/scripting/mac.rs the Apple Event command queue, one handler per process
 process-wide-mutable-static crates/ardia-app/src/scroll_zoom.rs the ⌘-scroll zoom in flight and tabs the user zoomed; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/ardia-app/src/scroll_zoom/macos.rs trackpad classification cached by system-wide HID sender ID across windows
@@ -58,6 +57,7 @@ process-wide-mutable-static crates/ardia-app/src/system_permissions/mod.rs wheth
 process-wide-mutable-static crates/ardia-app/src/tab_lifecycle.rs why a menu Sleep Tab was kept, for telemetry; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/telemetry/mod.rs the telemetry watch follower and its notice subscription for the running coordinator; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/telemetry_events.rs launch marks, hang, page-gone and main-work tallies of this process run, and a weak handle to the reporting coordinator
+process-wide-mutable-static crates/ardia-app/src/telemetry_events/suggest.rs search suggestion tallies of this process run, moved out of telemetry_events.rs
 process-wide-mutable-static crates/ardia-app/src/telemetry_snapshot.rs the latest state snapshot for the settings-snapshot event; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/text_services.rs the macOS text-services command channel, one services provider per process
 process-wide-mutable-static crates/ardia-app/src/linux_update_kind.rs the program an installed Linux update relaunches, read by the shutdown path on its own thread, one updater per process
@@ -68,7 +68,7 @@ process-wide-mutable-static crates/ardia-webkit/src/downloads/macos.rs WebKit do
 process-wide-mutable-static crates/ardia-webkit/src/file_panel.rs WebKit file-panel answerer hook installed once per process; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/logins.rs WebKit login book; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/webkit/media.rs WebKit media book; per-coordinator, candidate for Bridge
-process-wide-mutable-static crates/ardia-webkit/src/notification_hub.rs the notification responder and responses waiting for it, one notification-center delegate per process
+process-wide-mutable-static crates/ardia-webkit/src/notification_hub/macos.rs the notification responder and responses waiting for it, one notification-center delegate per process
 process-wide-mutable-static crates/ardia-app/src/webkit/notifications.rs WebKit notification book and a weak handle to its coordinator; candidate for Bridge
 process-wide-mutable-static crates/ardia-webkit/src/page_events.rs page events by tab; per-tab state, candidate for Bridge
 process-wide-mutable-static crates/ardia-webkit/src/retiring.rs WebKit pages being retired by tab; per-tab state, candidate for Bridge
@@ -81,15 +81,14 @@ process-wide-mutable-static crates/ardia-app/src/webkit/site_sync.rs WebKit site
 process-wide-mutable-static crates/ardia-app/src/webkit/swap.rs WebKit engine swaps in flight; per-tab state, candidate for Bridge
 process-wide-mutable-static crates/ardia-webkit/src/telemetry.rs WebKit telemetry tallies by consent period
 process-wide-mutable-static crates/ardia-app/src/webui_pages.rs the ardia:// page sampler; per-coordinator, candidate for Bridge
-process-wide-mutable-static crates/ardia-app/src/window_roles.rs ObjC accessibilitySubrole IMP swizzle table for NSWindow classes in the process; process-wide by nature
+process-wide-mutable-static crates/ardia-app/src/window_roles/macos.rs ObjC accessibilitySubrole IMP swizzle table for NSWindow classes in the process; process-wide by nature
 smol-timer crates/ardia-app/src/os_secrets/secret_service.rs bounds Secret Service calls on their blocking D-Bus executor, outside GPUI
 process-wide-mutable-static crates/ardia-app/src/system_setup/background.rs caches the operating system default browser state for all onboarding windows
 smol-timer crates/ardia-app/src/notifications_freedesktop.rs bounds D-Bus request time on the notification worker, outside GPUI
 smol-timer crates/ardia-app/src/sync_engine/actions/platform/linux_reauth.rs bounds Polkit D-Bus re-authentication on its blocking executor, outside GPUI
-silent-platform-answer crates/ardia-app/src/settings_services.rs Add Extension from a Link is a text prompt with no Windows or Linux dialog yet (#8231)
 no-pointer-address-map-key crates/ardia-webkit/src/page/macos/lifecycle.rs the plain-Escape set moves off raw web view addresses to an id the view owns (#8631)
 no-pointer-address-map-key crates/ardia-webkit/src/notification_workers/macos.rs worker delegates move off raw data store addresses to an id the store owns (#8631)
 process-wide-mutable-static crates/ardia-app/src/dev_hot_tokens/macos.rs one debug-only dev-tokens.json watcher per process
 process-wide-mutable-static crates/ardia-app/src/dev_hot_tokens/mod.rs the debug-only relay feeds the process-wide ardia_theme::dev_tokens store
 no-raw-color-literal crates/ardia-shell/src/style.rs the plugin class compiler maps the CSS keywords white and black and the shadow-* presets to fixed colors; they are plugin author vocabulary, not Ardia chrome, until shadow-* resolves through ardia_theme::tokens::shadow
-no-raw-duration crates/ardia-ui/src/sidebar/tile_transition.rs the pinned tile hand-off times its drain, fill and fades per cell; they move onto duration tokens once the hand-off curve is tuned against Dia captures
+no-clone-to-compare crates/ardia-ui/src/window/active_switch.rs same_apart_from_active moves to a field-by-field BrowserWindow compare (#12441)

@@ -59,10 +59,11 @@ fn fuzzy_score(q: &str, tokens: &[&str], name: &ActionName) -> f64 {
     }
     let mut score = if t.starts_with(q) { 200.0 } else { 0.0 };
     for token in tokens {
-        if let Some(i) = words
-            .iter()
-            .position(|w| plain[w.clone()].starts_with(token))
-        {
+        if let Some(i) = words.iter().position(|w| {
+            plain
+                .get(w.clone())
+                .is_some_and(|word| word.starts_with(token))
+        }) {
             score += 60.0 + token.len() as f64 * 4.0 - i as f64 * 2.0;
         } else if token.len() >= 3 && t.contains(token) {
             score += 25.0 + token.len() as f64;
@@ -102,7 +103,7 @@ pub(super) fn match_command_actions<'a>(
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    let mut hits: Vec<(&CommandAction, f64, bool)> = actions
+    let hits = actions
         .iter()
         .map(|action| (action, None))
         .chain(prepared.iter().map(|p| (&p.action, Some(&p.names))))
@@ -125,9 +126,6 @@ pub(super) fn match_command_actions<'a>(
                 })
                 .fold(f64::NEG_INFINITY, f64::max);
             (score > 0.0).then_some((action, score, exact))
-        })
-        .collect();
-    hits.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.total_cmp(&a.1)));
-    hits.truncate(limit);
-    hits
+        });
+    super::best_by_key(hits, limit, |hit| (!hit.2, super::Descending(hit.1)))
 }

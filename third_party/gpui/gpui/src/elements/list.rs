@@ -9,9 +9,9 @@
 
 use crate::{
     Along as _, AnyElement, App, AvailableSpace, Axis, Bounds, ContentMask, DispatchPhase, Edges,
-    Element, EntityId, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId,
-    Overflow, Pixels, Point, ScrollDelta, ScrollEvent, Size, Style, StyleRefinement, Styled,
-    Window, point, px, size,
+    Element, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, Overflow,
+    Pixels, Point, ScrollDelta, ScrollEvent, Size, Style, StyleRefinement, Styled, Window, point,
+    px, size,
 };
 use collections::VecDeque;
 use refineable::Refineable as _;
@@ -65,7 +65,7 @@ pub(crate) struct StateInner {
     pub(crate) last_padding: Option<Edges<Pixels>>,
     pub(crate) items: SumTree<ListItem>,
     pub(crate) scroll_anchor: Option<ScrollAnchor>,
-    alignment: ListAlignment,
+    pub(crate) alignment: ListAlignment,
     overdraw: Pixels,
     reset: bool,
     scroll_handler: Option<Box<dyn FnMut(&ListScrollEvent, &mut Window, &mut App)>>,
@@ -368,7 +368,7 @@ impl ListState {
             crate::fast::dependencies::StateVersion::bump(&state.version);
             state.reset = true;
             state.measuring_behavior.reset();
-            state.set_scroll_anchor(None);
+            state.set_scroll_anchor(None, crate::fast::layers::lists::Scroll::Jump);
             state.scrollbar_drag_start_height = None;
             state.items.summary().count
         };
@@ -600,7 +600,10 @@ impl ListState {
             offset_in_item: new_pixel_offset - cursor.start().height,
         };
         drop(cursor);
-        state.set_scroll_anchor(Some(scroll_top));
+        state.set_scroll_anchor(
+            Some(scroll_top),
+            crate::fast::layers::lists::Scroll::Continuous,
+        );
     }
 
     /// Scroll the list to the very end (past the last item).
@@ -613,10 +616,13 @@ impl ListState {
         let state = &mut *self.0.borrow_mut();
         crate::fast::layers::lists::note_scrolled_to_end(state);
         let item_count = state.items.summary().count;
-        state.set_scroll_anchor(Some(ListOffset {
-            item_ix: item_count,
-            offset_in_item: px(0.),
-        }));
+        state.set_scroll_anchor(
+            Some(ListOffset {
+                item_ix: item_count,
+                offset_in_item: px(0.),
+            }),
+            crate::fast::layers::lists::Scroll::Jump,
+        );
     }
 
     /// Set the follow mode for the list. In `Tail` mode, the list
@@ -638,10 +644,13 @@ impl ListState {
                 state.follow_state = FollowState::Tail { is_following: true };
                 if matches!(mode, FollowMode::Tail) {
                     let item_count = state.items.summary().count;
-                    state.set_scroll_anchor(Some(ListOffset {
-                        item_ix: item_count,
-                        offset_in_item: px(0.),
-                    }));
+                    state.set_scroll_anchor(
+                        Some(ListOffset {
+                            item_ix: item_count,
+                            offset_in_item: px(0.),
+                        }),
+                        crate::fast::layers::lists::Scroll::Jump,
+                    );
                 }
             }
         }
@@ -698,7 +707,7 @@ impl ListState {
         }
 
         crate::fast::dependencies::ListScrollStart::note_scrolled(scroll_start, state, &scroll_top);
-        state.set_scroll_anchor(Some(scroll_top));
+        state.set_scroll_anchor(Some(scroll_top), crate::fast::layers::lists::Scroll::Jump);
     }
 
     /// Scroll the list to the given item, such that the item is fully visible.
@@ -734,7 +743,7 @@ impl ListState {
             }
         }
 
-        state.set_scroll_anchor(Some(scroll_top));
+        state.set_scroll_anchor(Some(scroll_top), crate::fast::layers::lists::Scroll::Jump);
     }
 
     /// Get the bounds for the given item in window coordinates, if it's
@@ -881,10 +890,11 @@ impl ListState {
 impl StateInner {
     fn max_scroll_offset(&self) -> Pixels {
         let bounds = self.last_layout_bounds.unwrap_or_default();
+        let padding = self.last_padding.unwrap_or_default();
         let height = self
             .scrollbar_drag_start_height
             .unwrap_or_else(|| self.items.summary().height);
-        (height - bounds.size.height).max(px(0.))
+        (height + padding.top + padding.bottom - bounds.size.height).max(px(0.))
     }
 
     fn visible_range(
@@ -904,7 +914,7 @@ impl StateInner {
         scroll_top: &ListOffset,
         height: Pixels,
         delta: Point<Pixels>,
-        current_view: EntityId,
+        wheel: &crate::fast::layers::lists::ListWheel,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -922,7 +932,7 @@ impl StateInner {
             .min(scroll_max);
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
-            self.set_scroll_anchor(None);
+            self.set_scroll_anchor(None, crate::fast::layers::lists::Scroll::Continuous);
         } else {
             let (start, ..) =
                 self.items
@@ -931,7 +941,10 @@ impl StateInner {
                 item_ix: start.count,
                 offset_in_item: new_scroll_top - start.height,
             };
-            self.set_scroll_anchor(Some(scroll_top));
+            self.set_scroll_anchor(
+                Some(scroll_top),
+                crate::fast::layers::lists::Scroll::Continuous,
+            );
         }
 
         if delta.y > px(0.) {
@@ -955,8 +968,7 @@ impl StateInner {
             );
         }
 
-        crate::fast::layers::invalidate::note_list_scrolled(window, &self.version, current_view);
-        cx.notify(current_view);
+        wheel.notify(window, &self.version, cx);
     }
 
     pub(crate) fn logical_scroll_top(&self) -> ListOffset {
@@ -993,7 +1005,12 @@ impl StateInner {
         self.scroll_anchor.is_some_and(|anchor| anchor.provisional)
     }
 
-    pub(crate) fn set_scroll_anchor(&mut self, position: Option<ListOffset>) {
+    pub(crate) fn set_scroll_anchor(
+        &mut self,
+        position: Option<ListOffset>,
+        fast_scroll: crate::fast::layers::lists::Scroll,
+    ) {
+        crate::fast::layers::lists::note_scroll_anchor(self, position, fast_scroll);
         crate::fast::list_measure::forget_reveal(self);
         let Some(position) = position else {
             self.scroll_anchor = None;
@@ -1101,7 +1118,7 @@ impl StateInner {
                 item_ix: self.items.summary().count,
                 offset_in_item: px(0.),
             };
-            self.set_scroll_anchor(Some(scroll_top));
+            self.set_scroll_anchor(Some(scroll_top), crate::fast::layers::lists::Scroll::Jump);
         }
 
         let preserve_anchor = scroll_top.item_ix < self.items.summary().count;
@@ -1238,14 +1255,17 @@ impl StateInner {
                 match self.alignment {
                     ListAlignment::Top => {
                         scroll_top.offset_in_item = scroll_top.offset_in_item.max(px(0.));
-                        self.set_scroll_anchor(Some(scroll_top));
+                        self.set_scroll_anchor(
+                            Some(scroll_top),
+                            crate::fast::layers::lists::Scroll::Jump,
+                        );
                     }
                     ListAlignment::Bottom => {
                         scroll_top = ListOffset {
                             item_ix: cursor.start().0,
                             offset_in_item: rendered_height - available_height,
                         };
-                        self.set_scroll_anchor(None);
+                        self.set_scroll_anchor(None, crate::fast::layers::lists::Scroll::Jump);
                     }
                 };
             }
@@ -1490,18 +1510,11 @@ impl StateInner {
     // Scrollbar support
 
     fn set_offset_from_scrollbar(&mut self, point: Point<Pixels>) {
-        let Some(bounds) = self.last_layout_bounds else {
+        if self.last_layout_bounds.is_none() {
             return;
-        };
-        let height = bounds.size.height;
+        }
 
-        let padding = self.last_padding.unwrap_or_default();
-        // Scrollbar drag positions are computed from the content height
-        // captured at drag start, so map them back using the same height.
-        let content_height = self
-            .scrollbar_drag_start_height
-            .unwrap_or_else(|| self.items.summary().height);
-        let scroll_max = (content_height + padding.top + padding.bottom - height).max(px(0.));
+        let scroll_max = self.max_scroll_offset();
         let new_scroll_top = (-point.y).max(px(0.)).min(scroll_max);
 
         // If content grew during the drag, the frozen bottom is below the
@@ -1511,17 +1524,20 @@ impl StateInner {
         if dragged_to_end && matches!(self.follow_state, FollowState::Tail { .. }) {
             self.follow_state = FollowState::Tail { is_following: true };
             let item_count = self.items.summary().count;
-            self.set_scroll_anchor(Some(ListOffset {
-                item_ix: item_count,
-                offset_in_item: px(0.),
-            }));
+            self.set_scroll_anchor(
+                Some(ListOffset {
+                    item_ix: item_count,
+                    offset_in_item: px(0.),
+                }),
+                crate::fast::layers::lists::Scroll::Continuous,
+            );
             return;
         }
 
         self.follow_state.stop_following();
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max {
-            self.set_scroll_anchor(None);
+            self.set_scroll_anchor(None, crate::fast::layers::lists::Scroll::Continuous);
         } else {
             let (start, _, _) =
                 self.items
@@ -1531,7 +1547,10 @@ impl StateInner {
                 item_ix: start.count,
                 offset_in_item: new_scroll_top - start.height,
             };
-            self.set_scroll_anchor(Some(scroll_top));
+            self.set_scroll_anchor(
+                Some(scroll_top),
+                crate::fast::layers::lists::Scroll::Continuous,
+            );
         }
     }
 }
@@ -1590,11 +1609,7 @@ impl Element for List {
                         // we might just use the overdraw value as the available height to layout enough items.
                         state.overdraw
                     };
-                    let padding = content_insets(
-                        &style,
-                        state.last_layout_bounds.unwrap_or_default().size,
-                        window.current_rem_size(),
-                    );
+                    let padding = state.last_padding.unwrap_or_default();
 
                     let layout_response = state.layout_items(
                         None,
@@ -1657,12 +1672,9 @@ impl Element for List {
         state.reset = false;
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-        let mut padding = Edges::<crate::DefiniteLength>::zero();
-        padding.refine(&self.style.padding);
         let mut border = Edges::<crate::AbsoluteLength>::zero();
         border.refine(&self.style.border_widths);
-        let rem_size = window.current_rem_size();
-        let padding = padding.to_pixels(bounds.size.into(), rem_size) + border.to_pixels(rem_size);
+        let padding = window.element_padding() + border.to_pixels(window.current_rem_size());
 
         // If the width of the list or the list content insets have changed,
         // invalidate all cached item heights
@@ -1710,7 +1722,10 @@ impl Element for List {
             ) {
                 Ok(layout) => break layout,
                 Err(autoscroll_request) => {
-                    state.set_scroll_anchor(Some(autoscroll_request));
+                    state.set_scroll_anchor(
+                        Some(autoscroll_request),
+                        crate::fast::layers::lists::Scroll::Jump,
+                    );
                     autoscroll = false;
                 }
             }
@@ -1740,7 +1755,7 @@ impl Element for List {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let current_view = window.current_view();
+        let wheel = crate::fast::layers::lists::ListWheel::new(window);
 
         // Register the scroll listener before painting children so that, in
         // the bubble phase (which runs in reverse registration order),
@@ -1760,7 +1775,7 @@ impl Element for List {
                     &scroll_top,
                     height,
                     pixel_delta,
-                    current_view,
+                    &wheel,
                     window,
                     cx,
                 )
@@ -1780,13 +1795,6 @@ impl Element for List {
             crate::fast::layers::lists::end_paint_list(window, cx, &self.state);
         });
     }
-}
-
-fn content_insets(style: &Style, size: Size<Pixels>, rem_size: Pixels) -> Edges<Pixels> {
-    let padding = style.padding.to_pixels(size.into(), rem_size);
-    let border = style.border_widths.to_pixels(rem_size);
-
-    padding + border
 }
 
 impl Styled for List {

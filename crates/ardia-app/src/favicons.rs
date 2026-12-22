@@ -5,9 +5,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+use ardia_engine::recent::Recent;
 use ardia_theme::{IconPixels, IconTheme, classify_icon};
 use ardia_ui::primitives::favicon::{favicon_from_rgba, render_image_from_rgba};
 use gpui::{ImageFormat, RenderImage};
+
+mod cleanup;
+pub use cleanup::prune_disk;
 
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
 pub const MAX_ICON_SIDE: u32 = 1024;
@@ -261,16 +265,21 @@ pub enum IconRequest {
     Busy,
 }
 
+struct ReadyIcon {
+    url: Arc<str>,
+    entry: IconEntry,
+    colors: HashSet<[u8; 4]>,
+}
+
 #[derive(Default)]
 pub struct IconCache {
-    ready: HashMap<String, IconEntry>,
-    order: VecDeque<String>,
-    waiting: HashSet<String>,
-    failed: HashMap<String, Instant>,
+    ready: Recent<Arc<str>, ReadyIcon, MAX_CACHED_ICONS>,
+    waiting: HashMap<String, Option<ardia_state::ProfileId>>,
+    failed: Recent<Arc<str>, Instant, MAX_FAILED_ICONS>,
     fetching: usize,
     queued_fetches: VecDeque<crate::counted::Counted<(String, String)>>,
-    inked: HashMap<(String, [u8; 4]), (Arc<RenderImage>, u64)>,
-    inked_uses: u64,
+    memory_only: HashSet<String>,
+    inked: Recent<(Arc<str>, [u8; 4]), Arc<RenderImage>, MAX_INKED_ICONS>,
     revision: u64,
 }
 
@@ -280,36 +289,60 @@ impl IconCache {
     }
 
     pub fn get(&self, url: &str) -> Option<&IconEntry> {
-        self.ready.get(url)
+        self.ready.get(url).map(|ready| &ready.entry)
     }
 
     pub fn inked(&mut self, url: &str, color: [u8; 4]) -> Option<Arc<RenderImage>> {
-        self.inked_uses += 1;
-        let used = self.inked_uses;
-        let key = (url.to_owned(), color);
-        if let Some((found, last_used)) = self.inked.get_mut(&key) {
-            *last_used = used;
-            return Some(Arc::clone(found));
+        let key_url = self.ready.get(url).map(|ready| Arc::clone(&ready.url))?;
+        let key = (key_url, color);
+        let image = if let Some(found) = self.inked.remove(&key) {
+            found
+        } else {
+            let ready = self.ready.get_mut(url)?;
+            let mask = ready.entry.template.as_ref()?;
+            ready.colors.insert(color);
+            ink_image(mask, color)
+        };
+        if let Some(((old, color), _)) = self.inked.insert(key, Arc::clone(&image))
+            && let Some(ready) = self.ready.get_mut(&old)
+        {
+            ready.colors.remove(&color);
         }
-        let mask = self.ready.get(url)?.template.clone()?;
-        let image = ink_image(&mask, color);
-        while self.inked.len() >= MAX_INKED_ICONS {
-            let Some(least_recent) = self
-                .inked
-                .iter()
-                .min_by_key(|(_, (_, last_used))| *last_used)
-                .map(|(key, _)| key.clone())
-            else {
-                break;
-            };
-            self.inked.remove(&least_recent);
-        }
-        self.inked.insert(key, (Arc::clone(&image), used));
         Some(image)
     }
 
+    pub fn trim_cold(
+        &mut self,
+        active_urls: &HashSet<&str>,
+        keep_page_icon: impl Fn(&str) -> bool,
+    ) -> usize {
+        let mut evicted = Vec::new();
+        self.ready.retain(|key, ready| {
+            if active_urls.contains(key.as_ref())
+                || key.strip_prefix("page|").is_some_and(&keep_page_icon)
+            {
+                return true;
+            }
+            for &color in &ready.colors {
+                evicted.push((Arc::clone(key), color));
+            }
+            false
+        });
+        let removed = evicted.len();
+        for pair in evicted {
+            self.inked.remove(&pair);
+        }
+        removed
+    }
+
+    fn remove_variants(&mut self, url: Arc<str>, ready: ReadyIcon) {
+        for color in ready.colors {
+            self.inked.remove(&(url.clone(), color));
+        }
+    }
+
     pub fn status(&self, url: &str, now: Instant) -> Option<IconRequest> {
-        if self.waiting.contains(url) {
+        if self.waiting.contains_key(url) {
             return Some(IconRequest::Waiting);
         }
         self.failed
@@ -322,6 +355,23 @@ impl IconCache {
         if self.ready.contains_key(url) {
             return IconRequest::Waiting;
         }
+        self.reserve(url, now)
+    }
+
+    pub(crate) fn begin_refresh(
+        &mut self,
+        profile: &ardia_state::ProfileId,
+        url: &str,
+        now: Instant,
+    ) -> IconRequest {
+        if let Some(next) = self.waiting.get_mut(url) {
+            *next = Some(profile.clone());
+            return IconRequest::Waiting;
+        }
+        self.reserve(url, now)
+    }
+
+    fn reserve(&mut self, url: &str, now: Instant) -> IconRequest {
         if let Some(status) = self.status(url, now) {
             return status;
         }
@@ -329,7 +379,7 @@ impl IconCache {
             return IconRequest::Busy;
         }
         self.failed.remove(url);
-        self.waiting.insert(url.to_owned());
+        self.waiting.insert(url.to_owned(), None);
         IconRequest::Started
     }
 
@@ -354,44 +404,62 @@ impl IconCache {
 
     pub fn abandon(&mut self, url: &str) {
         self.waiting.remove(url);
+        self.memory_only.remove(url);
     }
 
-    pub fn settle(&mut self, url: &str, entry: Option<IconEntry>, now: Instant) {
-        self.waiting.remove(url);
+    pub(crate) fn keep_waiting_off_disk(&mut self) {
+        self.memory_only = self.waiting.keys().cloned().collect();
+    }
+
+    pub(crate) fn may_store(&self, url: &str) -> bool {
+        !self.memory_only.contains(url)
+    }
+
+    pub fn settle(
+        &mut self,
+        url: &str,
+        entry: Option<IconEntry>,
+        now: Instant,
+    ) -> Option<ardia_state::ProfileId> {
+        let refresh = self.waiting.remove(url).flatten();
+        if refresh.is_none() {
+            self.memory_only.remove(url);
+        }
         match entry {
             Some(entry) => {
                 self.revision = self.revision.wrapping_add(1);
                 self.failed.remove(url);
-                self.inked.retain(|(inked, _), _| inked != url);
-                if self.ready.insert(url.to_owned(), entry).is_none() {
-                    self.order.push_back(url.to_owned());
-                }
-                while self.order.len() > MAX_CACHED_ICONS {
-                    if let Some(oldest) = self.order.pop_front() {
-                        self.ready.remove(&oldest);
-                        self.inked.retain(|(url, _), _| *url != oldest);
-                    }
+                self.remove_ready(url);
+                let url_arc: Arc<str> = Arc::from(url);
+                let ready = ReadyIcon {
+                    url: Arc::clone(&url_arc),
+                    entry,
+                    colors: HashSet::new(),
+                };
+                if let Some((old, evicted)) = self.ready.insert(url_arc, ready) {
+                    self.remove_variants(old, evicted);
                 }
             }
+            None if refresh.is_some() => {}
             None => {
-                if self.failed.len() >= MAX_FAILED_ICONS {
-                    self.failed
-                        .retain(|_, at| now.saturating_duration_since(*at) < RETRY_FAILED_AFTER);
-                    if self.failed.len() >= MAX_FAILED_ICONS {
-                        self.failed.clear();
-                    }
-                }
-                self.failed.insert(url.to_owned(), now);
+                self.failed.insert(Arc::from(url), now);
             }
         }
+        refresh
+    }
+
+    pub(crate) fn forget_page_templates(&mut self, prefix: &str) {
+        self.ready.retain(|key, _| !key.starts_with(prefix));
+        self.inked.retain(|(key, _), _| !key.starts_with(prefix));
     }
 
     pub(crate) fn remove_ready(&mut self, url: &str) -> bool {
-        if self.ready.remove(url).is_none() {
+        let Some(ready) = self.ready.remove(url) else {
             return false;
+        };
+        if !ready.colors.is_empty() {
+            self.remove_variants(Arc::from(url), ready);
         }
-        self.order.retain(|cached| cached != url);
-        self.inked.retain(|(cached, _), _| cached != url);
         true
     }
 
@@ -437,42 +505,6 @@ pub fn read_cached(dir: &Path, url: &str, now: SystemTime) -> Option<Vec<u8>> {
     (!body.is_empty()).then(|| body.to_vec())
 }
 
-pub fn prune_disk(dir: &Path, budget: u64, now: SystemTime) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut icons: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_icon = path
-            .extension()
-            .is_some_and(|ext| ext == "icon" || ext == "partial");
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if !is_icon || !meta.is_file() {
-            continue;
-        }
-        let at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-        let expired = now.duration_since(at).unwrap_or(Duration::ZERO) >= DISK_ICON_TTL;
-        if expired {
-            let _ = std::fs::remove_file(&path);
-        } else {
-            icons.push((at, meta.len(), path));
-        }
-    }
-    let mut used: u64 = icons.iter().map(|(_, size, _)| size).sum();
-    icons.sort_by_key(|(at, _, _)| *at);
-    for (_, size, path) in icons {
-        if used <= budget {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            used = used.saturating_sub(size);
-        }
-    }
-}
-
 pub fn write_cached(dir: &Path, url: &str, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let name = disk_name(url);
@@ -489,6 +521,7 @@ pub fn write_cached(dir: &Path, url: &str, bytes: &[u8]) -> io::Result<()> {
 pub enum DiskJob {
     Load { url: String, profile: String },
     Store { url: String, bytes: Vec<u8> },
+    Decode { url: String, bytes: Vec<u8> },
 }
 
 #[derive(Debug)]
@@ -524,12 +557,17 @@ pub fn run_disk_job(dir: &Path, job: DiskJob) -> DiskResult {
             }
             DiskResult::Stored { url, entry }
         }
+        DiskJob::Decode { url, bytes } => DiskResult::Stored {
+            url,
+            entry: prepare(&bytes),
+        },
     }
 }
 
 enum DiskMessage {
     Job(DiskJob),
     Prune,
+    Clear(cleanup::DiskClear),
 }
 
 type DiskQueueSender = mpsc::SyncSender<crate::counted::Counted<DiskMessage>>;
@@ -632,8 +670,10 @@ impl DiskCache {
         let spawned = std::thread::Builder::new()
             .name("ardia-favicons".into())
             .spawn(move || {
+                ardia_platform::scheduling::ThreadRole::Utility.apply();
                 let mut stores = 0u32;
-                for message in inbox {
+                let held = std::cell::Cell::new(None);
+                for message in std::iter::from_fn(|| held.take().or_else(|| inbox.recv().ok())) {
                     message.run(|message| match message {
                         DiskMessage::Job(job) => {
                             let stored = matches!(job, DiskJob::Store { .. });
@@ -650,6 +690,9 @@ impl DiskCache {
                             if !worker_pruned.swap(true, Ordering::Relaxed) {
                                 prune_disk(&dir, DISK_ICON_BUDGET, SystemTime::now());
                             }
+                        }
+                        DiskMessage::Clear(first) => {
+                            held.set(cleanup::run_clears(&dir, first, &inbox));
                         }
                     });
                 }
@@ -742,6 +785,7 @@ impl DataIconThemes {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::cleanup::clear_disk;
     use super::*;
     use base64::Engine as _;
     use image::{ImageFormat, Rgba, RgbaImage};
@@ -995,6 +1039,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn live_refreshes_coalesce_behind_one_fetch_and_keep_the_last_good_image() {
+        let mut cache = IconCache::default();
+        let profile = ardia_state::ProfileId::default_profile();
+        let url = "https://chat.example/icon.png";
+        let now = Instant::now();
+        cache.settle(url, prepare(WHITE_MARK.as_bytes()), now);
+        let image = cache.get(url).unwrap().image.id;
+        assert_eq!(
+            cache.begin_refresh(&profile, url, now),
+            IconRequest::Started
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                cache.begin_refresh(&profile, url, now),
+                IconRequest::Waiting
+            );
+        }
+        assert_eq!(cache.settle(url, None, now), Some(profile));
+        assert_eq!(cache.get(url).unwrap().image.id, image);
+    }
+
+    #[test]
+    fn a_failed_fetch_allows_one_queued_refresh_before_backoff() {
+        let mut cache = IconCache::default();
+        let profile = ardia_state::ProfileId::default_profile();
+        let url = "https://chat.example/icon.png";
+        let now = Instant::now();
+        assert_eq!(cache.begin(url, now), IconRequest::Started);
+        assert_eq!(
+            cache.begin_refresh(&profile, url, now),
+            IconRequest::Waiting
+        );
+        let queued = cache.settle(url, None, now).unwrap();
+        assert_eq!(queued, profile);
+        assert_eq!(cache.begin_refresh(&queued, url, now), IconRequest::Started);
+        assert_eq!(cache.settle(url, None, now), None);
+        assert_eq!(
+            cache.begin_refresh(&profile, url, now),
+            IconRequest::FailedRecently
+        );
+    }
+
+    #[test]
     fn only_a_settled_icon_moves_the_revision() {
         let now = Instant::now();
         let mut cache = IconCache::default();
@@ -1102,16 +1189,6 @@ pub(crate) mod tests {
         );
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_avif_icon_decodes_like_the_engine_accepts_it() {
-        let avif = include_bytes!("../tests/fixtures/artwork-16x9.avif");
-        let entry = prepare(avif).expect("the engine hands AVIF icons over, so they must decode");
-        let (width, height) = decoded_side(&entry);
-        assert_eq!(width, ICON_RASTER_SIDE);
-        assert!(height < width);
-    }
-
     #[test]
     fn icons_reach_gpui_only_as_small_static_frames() {
         let outside = "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 16 16'><rect width='16' height='16' fill='#08f'/><image width='16' height='16' xlink:href='file:///etc/hosts'/></svg>";
@@ -1195,6 +1272,51 @@ pub(crate) mod tests {
             "the oldest go"
         );
         assert!(stray.exists(), "only icon files are touched");
+    }
+
+    #[test]
+    fn clearing_the_disk_cache_deletes_only_its_own_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Favicons");
+        assert!(
+            clear_disk(&folder, &HashSet::new()).is_ok(),
+            "a missing folder is clear"
+        );
+        let icon = disk_name("https://seen.example/i.png");
+        write_cached(&folder, "https://seen.example/i.png", b"icon").unwrap();
+        let partial = format!("{}.partial", disk_name("https://half.example/i.png"));
+        std::fs::write(folder.join(&partial), b"https://half.example/i.png").unwrap();
+        let strays = ["note.txt", "mine.icon", "0123456789abcdef.icon.bak"];
+        for stray in strays {
+            std::fs::write(folder.join(stray), b"not ours").unwrap();
+        }
+        let nested = folder.join(disk_name("https://folder.example/i.png"));
+        std::fs::create_dir(&nested).unwrap();
+        clear_disk(&folder, &HashSet::new()).unwrap();
+        assert!(!folder.join(icon).exists() && !folder.join(partial).exists());
+        assert!(strays.iter().all(|stray| folder.join(stray).exists()));
+        assert!(nested.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clearing_the_disk_cache_never_follows_links() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, elsewhere) = (dir.path().join("Favicons"), dir.path().join("elsewhere"));
+        let url = "https://linked.example/i.png";
+        write_cached(&elsewhere, url, b"icon").unwrap();
+        let target = elsewhere.join(disk_name(url));
+        std::fs::create_dir(&folder).unwrap();
+        let link = folder.join(disk_name(url));
+        symlink(&target, &link).unwrap();
+        clear_disk(&folder, &HashSet::new()).unwrap();
+        assert!(target.exists() && std::fs::symlink_metadata(&link).is_ok());
+
+        let linked_folder = dir.path().join("linked");
+        symlink(&elsewhere, &linked_folder).unwrap();
+        assert!(clear_disk(&linked_folder, &HashSet::new()).is_err());
+        assert!(target.exists(), "a linked folder is refused, not emptied");
     }
 
     #[test]
@@ -1315,6 +1437,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failed_icon_evicts_only_the_oldest_failure() {
+        let mut cache = IconCache::default();
+        let now = Instant::now();
+        for index in 0..=MAX_FAILED_ICONS {
+            cache.settle(&index.to_string(), None, now);
+        }
+        assert_eq!(cache.status("0", now), None);
+        assert_eq!(cache.status("1", now), Some(IconRequest::FailedRecently));
+        assert_eq!(cache.failed.len(), MAX_FAILED_ICONS);
+    }
+
+    #[test]
     fn inked_variants_evict_the_least_recently_used_past_the_cap() {
         let now = Instant::now();
         let mut cache = IconCache::default();
@@ -1336,8 +1470,11 @@ pub(crate) mod tests {
         }
         assert_eq!(cache.inked.len(), MAX_INKED_ICONS);
         assert!(Arc::ptr_eq(&kept, &cache.inked(url, ink(0)).unwrap()));
-        assert!(!cache.inked.contains_key(&(url.to_owned(), ink(1))));
+        assert!(!cache.inked.contains_key(&(Arc::from(url), ink(1))));
         assert!(!Arc::ptr_eq(&oldest, &cache.inked(url, ink(1)).unwrap()));
+        assert_eq!(cache.ready.get(url).unwrap().colors.len(), MAX_INKED_ICONS);
+        cache.remove_ready(url);
+        assert!(cache.inked.is_empty());
     }
 
     #[test]
@@ -1589,5 +1726,41 @@ pub(crate) mod tests {
                 black_box(white_glyph_image(&icons[i]).unwrap());
             }),
         );
+    }
+
+    #[test]
+    fn trim_cold_preserves_retained_page_icon_templates_and_evicts_stale_ones() {
+        let now = Instant::now();
+        let white_png = png(8, 8, |_, _| [255, 255, 255, 255]);
+        let active_entry = prepare(&white_png).expect("template favicon");
+        let cold_entry = prepare(&white_png).expect("template favicon");
+        let literal_entry = prepare(&white_png).expect("template favicon");
+
+        let mut cache = IconCache::default();
+        let kept_page_key = "default|https://active.example/";
+        let cold_page_key = "default|https://cold.example/";
+        let kept_inked_key = format!("page|{kept_page_key}");
+        let cold_inked_key = format!("page|{cold_page_key}");
+        let literal_url = "https://active.example/favicon.svg";
+
+        cache.settle(&kept_inked_key, Some(active_entry), now);
+        cache.settle(&cold_inked_key, Some(cold_entry), now);
+        cache.settle(literal_url, Some(literal_entry), now);
+
+        let color = [20, 40, 200, 255];
+        assert!(cache.inked(&kept_inked_key, color).is_some());
+        assert!(cache.inked(&cold_inked_key, color).is_some());
+
+        let active_urls: HashSet<&str> = HashSet::from([literal_url]);
+        let retained_page_icons: HashSet<&str> = HashSet::from([kept_page_key]);
+        cache.trim_cold(&active_urls, |page_key| {
+            retained_page_icons.contains(page_key)
+        });
+
+        assert!(cache.get(literal_url).is_some());
+        assert!(cache.get(&kept_inked_key).is_some());
+        assert!(cache.inked(&kept_inked_key, color).is_some());
+        assert!(cache.get(&cold_inked_key).is_none());
+        assert!(cache.inked(&cold_inked_key, color).is_none());
     }
 }

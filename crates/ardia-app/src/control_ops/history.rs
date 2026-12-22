@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ardia_engine::Services;
 use ardia_state::ProfileId;
@@ -26,9 +27,34 @@ struct HistoryPage {
 
 #[derive(Default)]
 struct Handles {
-    by_id: HashMap<String, (u64, HistoryPage)>,
-    by_page: HashMap<HistoryPage, String>,
-    next: u64,
+    by_id: HashMap<String, usize>,
+    by_page: HashMap<Arc<HistoryPage>, String>,
+    slots: Vec<Arc<HistoryPage>>,
+    next: usize,
+}
+
+impl Handles {
+    fn insert(&mut self, id: String, page: HistoryPage, limit: usize) {
+        if limit == 0 {
+            return;
+        }
+        let page = Arc::new(page);
+        if self.next == self.slots.len() {
+            self.slots.push(Arc::clone(&page));
+        } else {
+            let old = std::mem::replace(&mut self.slots[self.next], Arc::clone(&page));
+            if let Some(stale) = self.by_page.remove(&old) {
+                self.by_id.remove(&stale);
+            }
+        }
+        self.by_id.insert(id.clone(), self.next);
+        self.by_page.insert(page, id);
+        self.next = (self.next + 1) % limit;
+    }
+
+    fn page(&self, id: &str) -> Option<&HistoryPage> {
+        Some(&self.slots[*self.by_id.get(id)?])
+    }
 }
 
 static TABLES: PerScope<HashMap<u64, Handles>> = PerScope::new();
@@ -60,49 +86,24 @@ fn handle(connection: u64, page: HistoryPage) -> String {
                 break id;
             }
         };
-        table.next += 1;
-        table.by_id.insert(id.clone(), (table.next, page.clone()));
-        table.by_page.insert(page, id.clone());
-        if table.by_id.len() > MAX_HANDLES {
-            let oldest = table
-                .by_id
-                .iter()
-                .min_by_key(|(_, (at, _))| *at)
-                .map(|(id, _)| id.clone());
-            if let Some((_, stale)) = oldest.and_then(|id| table.by_id.remove(&id)) {
-                table.by_page.remove(&stale);
-            }
-        }
+        table.insert(id.clone(), page, MAX_HANDLES);
         id
     })
 }
 
 fn page_of(connection: u64, id: &str) -> Option<HistoryPage> {
-    TABLES.with(|tables| {
-        tables
-            .get(&connection)
-            .and_then(|t| t.by_id.get(id).map(|(_, page)| page.clone()))
-    })
+    TABLES.with(|tables| tables.get(&connection).and_then(|t| t.page(id).cloned()))
 }
 
 pub fn drop_handles(connection: u64) {
     TABLES.each(|tables| tables.remove(&connection));
 }
 
-#[derive(Clone)]
 struct Visited {
     url: String,
     title: String,
     visits: u64,
     last_visit: i64,
-}
-
-fn raw_rows(answer: &Value) -> Vec<Value> {
-    answer
-        .get("entries")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
 }
 
 fn visited(row: &Value) -> Option<Visited> {
@@ -135,57 +136,111 @@ fn visited(row: &Value) -> Option<Visited> {
     })
 }
 
-struct Read {
-    rows: Vec<Visited>,
-    scan_limited: bool,
-    web_total: Option<usize>,
+#[derive(Clone)]
+struct Search {
+    query: String,
+    since: Option<f64>,
+    until: Option<f64>,
+    offset: usize,
+    limit: usize,
 }
 
-async fn engine_web_pages(
-    engine: std::sync::Arc<dyn ardia_engine::BrowserEngine>,
-    dir: String,
-    count: usize,
-) -> Result<Read, String> {
-    let first = Services::new(engine.as_ref(), &dir)
-        .history()
-        .query(count as u32, 1)
-        .await
-        .map_err(|e| e.to_string())?;
-    let raw = raw_rows(&first);
-    let pages: Vec<Visited> = raw.iter().filter_map(visited).collect();
-    if raw.len() < count {
-        let total = pages.len();
-        return Ok(Read {
-            rows: pages,
-            scan_limited: false,
-            web_total: Some(total),
-        });
+struct Read {
+    rows: Vec<Visited>,
+    hit_count: usize,
+    reason: Option<&'static str>,
+    total: Option<usize>,
+}
+
+impl Search {
+    fn filtered(&self) -> bool {
+        !self.query.is_empty() || self.since.is_some() || self.until.is_some()
     }
-    if pages.len() >= count {
-        return Ok(Read {
-            rows: pages.into_iter().take(count).collect(),
-            scan_limited: false,
-            web_total: None,
-        });
+
+    fn count(&self) -> usize {
+        if self.filtered() {
+            HISTORY_SCAN + 1
+        } else {
+            (self.offset + self.limit + 1).min(HISTORY_SCAN + 1)
+        }
     }
-    let whole = Services::new(engine.as_ref(), &dir)
-        .history()
-        .query((MAX_RAW_HISTORY_ROWS + 1) as u32, 1)
-        .await
-        .map_err(|e| e.to_string())?;
-    let whole = raw_rows(&whole);
-    let ended = whole.len() <= MAX_RAW_HISTORY_ROWS;
-    let within: Vec<Visited> = whole
-        .iter()
-        .take(MAX_RAW_HISTORY_ROWS)
-        .filter_map(visited)
-        .collect();
-    let within_len = within.len();
-    Ok(Read {
-        rows: within.into_iter().take(count).collect(),
-        scan_limited: !ended && within_len < count,
-        web_total: ended.then_some(within_len),
-    })
+
+    fn select(&self, answer: &Value, requested: usize) -> Option<Read> {
+        let raw = answer
+            .get("entries")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let ended = raw.len() < requested;
+        let mut pages = 0;
+        let mut hit_count = 0;
+        let mut rows = Vec::new();
+        for row in raw.iter().take(MAX_RAW_HISTORY_ROWS).filter_map(visited) {
+            pages += 1;
+            if pages <= HISTORY_SCAN
+                && self.since.is_none_or(|s| row.last_visit as f64 >= s)
+                && self.until.is_none_or(|u| row.last_visit as f64 <= u)
+                && (self.query.is_empty()
+                    || row.title.to_lowercase().contains(&self.query)
+                    || row.url.to_lowercase().contains(&self.query))
+            {
+                if hit_count >= self.offset && rows.len() < self.limit {
+                    rows.push(row);
+                }
+                hit_count += 1;
+            }
+        }
+        let limited = !ended && pages < self.count();
+        if limited && requested <= MAX_RAW_HISTORY_ROWS {
+            return None;
+        }
+        let reason = if limited {
+            Some("scanLimit")
+        } else if pages > HISTORY_SCAN {
+            Some("window")
+        } else {
+            None
+        };
+        Some(Read {
+            rows,
+            hit_count,
+            reason,
+            total: (ended && pages <= HISTORY_SCAN).then_some(hit_count),
+        })
+    }
+
+    async fn read(
+        &self,
+        weak: &std::sync::Weak<AppCoordinator>,
+        engine: &dyn ardia_engine::BrowserEngine,
+        dir: &str,
+    ) -> Result<Read, String> {
+        let mut requested = self.count();
+        loop {
+            let raw = Services::new(engine, dir)
+                .history()
+                .query_raw(requested as u32, 1)
+                .await
+                .map_err(|e| e.to_string())?;
+            let Some(app) = weak.upgrade() else {
+                return Err(crate::ipc::LEFT_BEFORE_ANSWER.into());
+            };
+            let search = self.clone();
+            let result = crate::history_sync::history_worker(&app, move || {
+                ardia_engine::services::parse_service_reply(
+                    "ac_history_query",
+                    Some(&String::from_utf8_lossy(&raw)),
+                )
+                .map(|answer| search.select(&answer, requested))
+            })
+            .await
+            .and_then(|result| result)
+            .map_err(|e| e.to_string())?;
+            if let Some(read) = result {
+                return Ok(read);
+            }
+            requested = MAX_RAW_HISTORY_ROWS + 1;
+        }
+    }
 }
 
 fn still_answering(c: &AppCoordinator, connection: u64) -> bool {
@@ -208,17 +263,18 @@ fn search(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         .to_lowercase();
     let since = p.get("since").and_then(Value::as_f64);
     let until = p.get("until").and_then(Value::as_f64);
-    let filtered = !q.is_empty() || since.is_some() || until.is_some();
     let offset = p.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let limit = p.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
-    let read = if filtered {
-        HISTORY_SCAN + 1
-    } else {
-        (offset + limit + 1).min(HISTORY_SCAN + 1)
+    let search = Search {
+        query: q,
+        since,
+        until,
+        offset,
+        limit,
     };
     let weak = c.weak();
     c.spawn(async move {
-        let read = match engine_web_pages(engine, dir, read).await {
+        let read = match search.read(&weak, engine.as_ref(), &dir).await {
             Ok(read) => read,
             Err(problem) => return done(Err(failed(problem))),
         };
@@ -230,26 +286,8 @@ fn search(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
                 "The connection closed or control went off before the search finished, so it was dropped.",
             )));
         }
-        let scanned: Vec<&Visited> = read.rows.iter().take(HISTORY_SCAN).collect();
-        let hits: Vec<&Visited> = if filtered {
-            scanned
-                .into_iter()
-                .filter(|h| {
-                    since.is_none_or(|s| h.last_visit as f64 >= s)
-                        && until.is_none_or(|u| h.last_visit as f64 <= u)
-                        && (q.is_empty()
-                            || h.title.to_lowercase().contains(&q)
-                            || h.url.to_lowercase().contains(&q))
-                })
-                .collect()
-        } else {
-            scanned
-        };
-        let hit_count = hits.len();
-        let rows: Vec<Value> = hits
+        let rows: Vec<Value> = read.rows
             .iter()
-            .skip(offset)
-            .take(limit)
             .map(|h| {
                 let id = handle(
                     connection,
@@ -265,35 +303,18 @@ fn search(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         let mut shown = page(rows, &json!({ "offset": 0, "limit": limit }));
         let shown_len = shown["items"].as_array().map_or(0, Vec::len);
         let next = offset + shown_len;
-        shown["nextOffset"] = if next < hit_count {
+        shown["nextOffset"] = if next < read.hit_count {
             json!(next)
-        } else {
-            Value::Null
-        };
-        let reason = if read.scan_limited {
-            Some("scanLimit")
-        } else if read.rows.len() > HISTORY_SCAN || read.web_total.unwrap_or(0) > HISTORY_SCAN {
-            Some("window")
-        } else {
-            None
-        };
-        let complete = read.web_total.is_some_and(|t| t <= HISTORY_SCAN);
-        let total = if complete {
-            if filtered {
-                json!(hit_count)
-            } else {
-                json!(read.web_total)
-            }
         } else {
             Value::Null
         };
         let mut out = json!({
             "items": shown["items"],
-            "total": total,
+            "total": read.total,
             "nextOffset": shown["nextOffset"],
-            "truncated": reason.is_some(),
+            "truncated": read.reason.is_some(),
         });
-        if let Some(reason) = reason {
+        if let Some(reason) = read.reason {
             out["reason"] = json!(reason);
         }
         done(Ok(out));
@@ -324,13 +345,20 @@ fn delete_in_engine(c: &AppCoordinator, groups: Vec<(ProfileId, Vec<String>)>, d
             );
         }
     }
+    let me = c.weak();
     c.spawn(async move {
+        let mut kept = None;
         for reply in replies {
-            if let Err(problem) = reply.await {
-                return done(Err(failed(format!(
-                    "Ardia hid those pages, but the history database didn't delete them, so they may come back after a restart: {problem}"
-                ))));
-            }
+            kept = kept.or(reply.await.err());
+        }
+        let icons_cleared = AppCoordinator::unlisted_icons_cleared(me).await;
+        if let Some(problem) = kept {
+            return done(Err(failed(format!(
+                "Ardia hid those pages, but the history database didn't delete them, so they may come back after a restart: {problem}"
+            ))));
+        }
+        if !icons_cleared {
+            return done(Err(didnt("some of those pages' site icons are still on disk.")));
         }
         done(Ok(json!({ "ok": true })));
     });
@@ -472,6 +500,59 @@ mod tests {
         let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
             std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
         AppCoordinator::new(store, engine, crate::CoordinatorConfig::default())
+    }
+
+    #[test]
+    fn history_handles_evict_the_oldest_in_both_directions() {
+        let mut handles = Handles::default();
+        for id in ["a", "b", "c", "d", "e"] {
+            let page = HistoryPage {
+                url: id.to_owned(),
+                profile: ProfileId::new("profile"),
+                engine: String::new(),
+            };
+            handles.insert(id.to_owned(), page, 2);
+        }
+        assert_eq!(handles.slots.len(), 2);
+        assert_eq!(handles.by_id.len(), 2);
+        assert_eq!(handles.by_page.len(), 2);
+        for id in ["a", "b", "c"] {
+            assert!(handles.page(id).is_none());
+        }
+        for id in ["d", "e"] {
+            let page = handles.page(id).unwrap();
+            assert_eq!(page.url, id);
+            assert_eq!(handles.by_page[page], id);
+        }
+    }
+
+    #[test]
+    fn history_search_counts_web_rows_before_filtering_and_pages_after_filtering() {
+        let mut search = Search {
+            query: String::new(),
+            since: None,
+            until: None,
+            offset: 1,
+            limit: 1,
+        };
+        let first = json!({"entries":[{"u":"chrome://settings"}, {"u":"https://a.org"}, {"u":"https://b.org"}]});
+        assert!(search.select(&first, search.count()).is_none());
+        let all = json!({"entries":[
+            {"u":"chrome://settings"},
+            {"u":"https://a.org", "t":"skip", "v":[4]},
+            {"u":"https://b.org", "t":"Match", "v":[3]},
+            {"u":"https://match.org", "v":[2]},
+            {"u":"https://c.org", "t":"match", "v":[1]}
+        ]});
+        let page = search.select(&all, MAX_RAW_HISTORY_ROWS + 1).unwrap();
+        assert_eq!(page.total, Some(4));
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(page.rows[0].url, "https://b.org");
+        search.query = "match".into();
+        search.since = Some(2.0);
+        let page = search.select(&all, search.count()).unwrap();
+        assert_eq!(page.total, Some(2));
+        assert_eq!(page.rows[0].url, "https://match.org");
     }
 
     #[test]

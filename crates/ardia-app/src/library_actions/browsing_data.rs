@@ -23,16 +23,23 @@ impl AppCoordinator {
         if urls.is_empty() || profile.is_incognito() {
             return;
         }
-        let (Some(engine), Some(profile_dir)) = (self.engine(), self.service_profile_dir(profile))
-        else {
-            return;
-        };
-        let reply = Services::new(engine.as_ref(), &profile_dir)
-            .history()
-            .delete_urls(urls);
+        let target = self.engine().zip(self.service_profile_dir(profile));
+        let reply = target.map(|(engine, profile_dir)| {
+            Services::new(engine.as_ref(), &profile_dir)
+                .history()
+                .delete_urls(urls)
+        });
+        let me = self.weak();
         self.spawn_under(crate::counted::token(), async move {
-            if let Err(problem) = reply.await {
+            if let Some(reply) = reply
+                && let Err(problem) = reply.await
+            {
                 log::warn!("history pages weren't removed from the engine: {problem}");
+            }
+            if let Some(me) = me.upgrade() {
+                me.post_effect_under(crate::counted::token(), |after_delete| {
+                    drop(after_delete.clear_unlisted_icons());
+                });
             }
         });
     }
@@ -47,17 +54,24 @@ impl AppCoordinator {
             .profiles
             .get(&profile)
             .is_some_and(|owner| owner.container(&container).is_some());
+        let (answer, reply) = oneshot::channel();
         if !owned {
-            let (answer, reply) = oneshot::channel();
             let _ = answer.send(false);
             return reply;
         }
-        self.container_work(
+        let cleared = self.container_work(
             crate::idle_profiles::ContainerWork::Clear,
             crate::reconcile::canonical_profile_folder(&state, &profile),
             self.engine_profile(&profile),
             container,
-        )
+        );
+        let me = self.weak();
+        self.spawn(async move {
+            let data_cleared = cleared.await.unwrap_or(false);
+            let icons_cleared = Self::unlisted_icons_cleared(me).await;
+            let _ = answer.send(data_cleared && icons_cleared);
+        });
+        reply
     }
 
     pub fn clear_browsing_data_for(
@@ -79,6 +93,7 @@ impl AppCoordinator {
             return reply;
         }
         let carry_profile = self.store().snapshot().engine_profile(&profile);
+        let change = self.begin_site_change();
         let holds_carries = request.site_data || request.history;
         let carries_settled =
             holds_carries.then(|| crate::webkit::site_data::begin_site_data_clear(&carry_profile));
@@ -117,6 +132,7 @@ impl AppCoordinator {
         let consent = crate::counted::token();
         let webkit_profile = self.offers_webkit().then(|| carry_profile.clone());
         self.spawn_under(consent.clone(), async move {
+            let _change = change;
             let carries_drained = match carries_settled {
                 Some(settled) => settled.await,
                 None => true,
@@ -151,29 +167,22 @@ impl AppCoordinator {
                     1,
                 );
             }
-            if let Some(cleared) = cleared {
-                let ok = cleared.await;
-                if let Some(guard) = clear_guard.as_mut() {
-                    guard.finish(request.site_data, request.history);
-                }
-                ardia_telemetry::counts::add_for(
-                    consent.as_ref(),
-                    if ok.is_ok() && !held_back {
-                        "browsing_data_clears"
-                    } else {
-                        "browsing_data_clear_failures"
-                    },
-                    1,
-                );
-                if let Err(problem) = ok {
-                    log::warn!("browsing data wasn't cleared: {problem}");
-                    let _ = answer.send(false);
-                    return;
-                }
-            } else if let Some(guard) = clear_guard.as_mut() {
+            let engine_cleared = match cleared {
+                Some(cleared) => Some(
+                    cleared
+                        .await
+                        .inspect_err(|problem| {
+                            log::warn!("browsing data wasn't cleared: {problem}")
+                        })
+                        .is_ok(),
+                ),
+                None => None,
+            };
+            if let Some(guard) = clear_guard.as_mut() {
                 guard.finish(request.site_data, request.history);
             }
             if request.history
+                && engine_cleared != Some(false)
                 && let Some(me) = me.upgrade()
             {
                 me.dispatch_quietly(Action::ClearHistory {
@@ -182,7 +191,23 @@ impl AppCoordinator {
                     until: request.started_at,
                 });
             }
-            let _ = answer.send(!held_back);
+            let icons_cleared = match me.upgrade().map(|me| me.clear_stored_icons()) {
+                Some(cleared) => cleared.await.unwrap_or(false),
+                None => false,
+            };
+            let complete = engine_cleared != Some(false) && !held_back && icons_cleared;
+            if engine_cleared.is_some() {
+                ardia_telemetry::counts::add_for(
+                    consent.as_ref(),
+                    if complete {
+                        "browsing_data_clears"
+                    } else {
+                        "browsing_data_clear_failures"
+                    },
+                    1,
+                );
+            }
+            let _ = answer.send(complete);
         });
         reply
     }

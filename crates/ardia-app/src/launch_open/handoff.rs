@@ -117,10 +117,9 @@ impl Destination {
         if urls.is_empty() {
             if self.private {
                 self.progress
-                    .open_decided(app, true, None, None, WINDOWS_OPENED)?;
+                    .open_decided(app, true, None, None, &[WINDOWS_OPENED])?;
             } else {
-                app.open_home_window_now(None);
-                ardia_telemetry::counts::count(WINDOWS_OPENED);
+                app.open_launch_home()?;
             }
         }
         for (index, input) in urls.into_iter().enumerate() {
@@ -129,7 +128,13 @@ impl Destination {
             };
             let before = self.progress.links;
             self.progress
-                .decide_link(&app.weak(), self.private, url, WINDOWS_OPENED, connection)
+                .decide_link(
+                    &app.weak(),
+                    self.private,
+                    url,
+                    &[WINDOWS_OPENED],
+                    connection,
+                )
                 .await?;
             if self.progress.links > before {
                 accepted.push(index);

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use ardia_engine::{DownloadItem, EngineTabId, Services, TabInfo};
 use ardia_state::actions::Action;
-use ardia_state::downloads::Download;
+use ardia_state::downloads::{Download, DownloadList};
 use ardia_state::windows::{Popover, WindowKind};
 use ardia_state::{BrowserState, WindowId};
 use serde_json::Value;
@@ -75,6 +75,24 @@ pub fn downloads_panel_opens_for(
         return None;
     }
     Some((window.clone(), held))
+}
+
+pub fn downloads_shown(state: &BrowserState) -> std::collections::HashSet<(String, bool)> {
+    let mut shown = std::collections::HashSet::new();
+    for (id, window) in state.windows.iter() {
+        if window.chrome.popover == Some(Popover::Downloads) {
+            shown.insert((id.to_string(), false));
+        }
+        if state.active_tab(id.as_str()).is_some_and(|tab| {
+            matches!(
+                ardia_ui::InternalPage::of(&tab.url),
+                Some(ardia_ui::InternalPage::Downloads)
+            )
+        }) {
+            shown.insert((id.to_string(), true));
+        }
+    }
+    shown
 }
 
 pub fn closes_little_on_download(
@@ -152,10 +170,19 @@ impl AppCoordinator {
 
     fn engine_download_seen(&self, profile: Option<String>, item: DownloadItem, listed: bool) {
         crate::app_icon_choice::reclaim_dock_tile();
+        let engine_path = item.path.clone();
         let item = self.note_download_item(item);
+        let moved_by_mover = item.path != engine_path;
         let mut download = state_download(profile, &item);
         let before = self.store().snapshot();
         let shown = before.downloads.get(&item.id).cloned();
+        if let Some(saved) = shown
+            .as_ref()
+            .filter(|saved| keeps_saved_destination(saved, &download, moved_by_mover))
+        {
+            download.path.clone_from(&saved.path);
+            download.filename.clone_from(&saved.filename);
+        }
         let seen_before = shown.is_some() || before.downloads.has_ended(&item.id);
         self.open_if_done(&download, !listed && !seen_before);
         self.note_downloaded_file(shown.as_ref(), &mut download);
@@ -232,6 +259,7 @@ impl AppCoordinator {
 
     pub(crate) fn watch_engine_downloads(&self) {
         let state = self.store.snapshot();
+        self.relist_when_downloads_open(&state);
         let needs_check = {
             let bridge = self.bridge.lock();
             !bridge.downloads_relist_pending.is_empty()
@@ -264,6 +292,25 @@ impl AppCoordinator {
         }
     }
 
+    fn relist_when_downloads_open(&self, state: &BrowserState) {
+        let shown = downloads_shown(state);
+        let opened = {
+            let mut bridge = self.bridge.lock();
+            if bridge.downloads_watched.is_empty() {
+                return;
+            }
+            let opened = shown
+                .iter()
+                .any(|surface| !bridge.downloads_shown.contains(surface));
+            bridge.downloads_shown = shown;
+            opened
+        };
+        if opened {
+            ardia_telemetry::counts::count("downloads_relisted_on_open");
+            self.relist_engine_downloads();
+        }
+    }
+
     pub(crate) fn relist_engine_downloads(&self) {
         let mut bridge = self.bridge.lock();
         let watched = bridge.downloads_watched.clone();
@@ -285,6 +332,12 @@ impl AppCoordinator {
             if scratch {
                 keep_downloads_in(engine.as_ref(), &dir, data_dir.as_deref()).await;
             }
+            let Some(before) = me
+                .upgrade()
+                .map(|app| app.store().snapshot().downloads.clone())
+            else {
+                return;
+            };
             let answer = Services::new(engine.as_ref(), &dir)
                 .downloads()
                 .list()
@@ -294,12 +347,56 @@ impl AppCoordinator {
             };
             match answer {
                 Ok(answer) => {
-                    for item in listed_items(&answer).into_iter().rev() {
-                        if first || relisted_still_applies(&me.store().snapshot().downloads, &item)
+                    let after = me.store().snapshot().downloads.clone();
+                    let items = listed_items(&answer);
+                    let through = listed_through(&answer, &items);
+                    let listed_ids: std::collections::HashSet<String> =
+                        items.iter().map(|item| item.id.clone()).collect();
+                    let known: std::collections::HashMap<&str, &Download> = after
+                        .items()
+                        .iter()
+                        .filter(|_| !first)
+                        .map(|row| (row.id.as_str(), row))
+                        .collect();
+                    let (mut added, mut hidden) = (0, 0);
+                    for item in items.into_iter().rev() {
+                        let download = state_download(Some(dir.clone()), &item);
+                        if known
+                            .get(item.id.as_str())
+                            .is_some_and(|row| relisted_unchanged(row, &download))
                         {
-                            me.engine_download_listed(Some(dir.clone()), item);
+                            continue;
                         }
+                        if !std::sync::Arc::ptr_eq(&before, &after)
+                            && changed_during_list(&before, &after, &item.id)
+                        {
+                            continue;
+                        }
+                        let shown = me.store().snapshot().downloads.clone();
+                        if !shown.adopts_from_engine(&download) {
+                            hidden += 1;
+                            continue;
+                        }
+                        if !first && !relisted_still_applies(&shown, &item) {
+                            continue;
+                        }
+                        if shown.get(&item.id).is_none() {
+                            added += 1;
+                        }
+                        me.engine_download_listed(Some(dir.clone()), item);
                     }
+                    ardia_telemetry::counts::add("downloads_listed_from_engine_history", added);
+                    ardia_telemetry::counts::add("downloads_hidden_from_engine_history", hidden);
+                    if through.is_some() {
+                        me.retry_engine_removals(&dir, &listed_ids, &before);
+                    }
+                    me.dispatch_quietly(Action::NoteEngineDownloadsListed(
+                        ardia_state::downloads::EngineListing {
+                            profile: dir,
+                            through,
+                            heard: listed_ids.into_iter().collect(),
+                        },
+                    ));
                 }
                 Err(problem) => {
                     log::warn!("the engine's downloads weren't listed: {problem}");
@@ -318,14 +415,82 @@ impl AppCoordinator {
     }
 }
 
-fn relisted_still_applies(
-    downloads: &ardia_state::downloads::DownloadList,
-    item: &DownloadItem,
-) -> bool {
+impl AppCoordinator {
+    fn retry_engine_removals(
+        &self,
+        dir: &str,
+        listed: &std::collections::HashSet<String>,
+        asked: &DownloadList,
+    ) {
+        let folder = ardia_state::downloads::profile_folder_of(dir);
+        let snapshot = self.store().snapshot();
+        let (held, gone): (Vec<_>, Vec<_>) = snapshot
+            .downloads
+            .engine_removals()
+            .iter()
+            .filter(|(_, profile)| ardia_state::downloads::profile_folder_of(profile) == folder)
+            .map(|(id, profile)| (id.clone(), profile.clone()))
+            .partition(|(id, _)| listed.contains(id));
+        for (id, profile) in held {
+            self.remove_from_engine(&profile, &id);
+        }
+        let gone: Vec<_> = gone
+            .into_iter()
+            .filter(|(id, profile)| asked.engine_removals().get(id) == Some(profile))
+            .collect();
+        if !gone.is_empty() {
+            let ids = gone.into_iter().map(|(id, _)| id).collect();
+            self.dispatch_quietly(Action::ForgetEngineRemovals { ids });
+        }
+    }
+}
+
+pub fn listed_through(answer: &Value, items: &[DownloadItem]) -> Option<f64> {
+    if answer.get("historyLoaded").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    items
+        .iter()
+        .filter(|item| !item.off_the_record && item.state != "downloading")
+        .map(|item| item.start_time)
+        .filter(|start| start.is_finite() && *start > 0.0)
+        .reduce(f64::max)
+        .or(Some(0.0))
+}
+
+fn keeps_saved_destination(saved: &Download, listed: &Download, moved_by_mover: bool) -> bool {
+    !moved_by_mover
+        && !saved.is_active()
+        && !listed.is_active()
+        && !saved.path.is_empty()
+        && saved.path != listed.path
+}
+
+fn relisted_unchanged(row: &Download, listed: &Download) -> bool {
+    if row.is_active() || row.state != listed.state {
+        return false;
+    }
+    let mut same = listed.clone();
+    if keeps_saved_destination(row, listed, false) {
+        same.path.clone_from(&row.path);
+        same.filename.clone_from(&row.filename);
+    }
+    same.file.clone_from(&row.file);
+    same.extra.clone_from(&row.extra);
+    same == *row
+}
+
+fn changed_during_list(before: &DownloadList, after: &DownloadList, id: &str) -> bool {
+    before.get(id) != after.get(id)
+        || before.was_removed(id) != after.was_removed(id)
+        || before.has_ended(id) != after.has_ended(id)
+}
+
+fn relisted_still_applies(downloads: &DownloadList, item: &DownloadItem) -> bool {
     let listed_active = ardia_state::downloads::DownloadState::from_key(&item.state)
         == Some(ardia_state::downloads::DownloadState::Downloading);
     match downloads.get(&item.id) {
-        Some(row) => row.is_active() || !listed_active,
+        Some(row) => row.is_active() || !listed_active || downloads.restored_unheard(&item.id),
         None => !downloads.was_removed(&item.id) && !downloads.has_ended(&item.id),
     }
 }
@@ -541,6 +706,139 @@ mod tests {
             scratch_download_folder(true, None, Some(home), "/Users/someone/Downloads"),
             None
         );
+    }
+
+    #[test]
+    fn a_delayed_download_snapshot_cannot_undo_new_progress_or_completion() {
+        let mut before = DownloadList::default();
+        before.upsert(row("one", "", json!({})));
+        let mut after = before.clone();
+        after.upsert(row("one", "", json!({"received":1})));
+        after.end("two".into());
+        assert!(changed_during_list(&before, &after, "one"));
+        assert!(changed_during_list(&before, &after, "two"));
+        assert!(!changed_during_list(&before, &after, "three"));
+    }
+
+    #[test]
+    fn only_rows_that_ended_mark_how_far_the_engine_was_listed() {
+        let loaded = json!({ "historyLoaded": true, "downloads": [
+            { "id": "live", "state": "downloading", "startTime": 900.0 },
+            { "id": "done", "state": "finished", "startTime": 500.0 },
+            { "id": "gone", "state": "cancelled", "startTime": 700.0 },
+            { "id": "private", "state": "failed", "startTime": 800.0, "offTheRecord": true },
+        ] });
+        let items = listed_items(&loaded);
+        assert_eq!(listed_through(&loaded, &items), Some(700.0));
+        assert_eq!(
+            listed_through(&loaded, &items[..1]),
+            Some(0.0),
+            "a loaded history with nothing that ended marks the start of time"
+        );
+        assert_eq!(listed_through(&loaded, &[]), Some(0.0));
+    }
+
+    #[test]
+    fn an_ended_row_keeps_the_destination_it_was_moved_to() {
+        let row = |state: &str, path: &str| -> Download {
+            serde_json::from_value(
+                json!({ "id": "g", "url": "https://x.example/a", "filename": "a",
+                "path": path, "state": state, "received": 1.0, "total": 1.0 }),
+            )
+            .unwrap()
+        };
+        let moved = row("finished", "/home/me/Moved/a");
+        assert!(keeps_saved_destination(
+            &moved,
+            &row("finished", "/home/me/Downloads/a"),
+            false
+        ));
+        assert!(!keeps_saved_destination(
+            &moved,
+            &row("finished", "/home/me/Moved/a"),
+            false
+        ));
+        assert!(!keeps_saved_destination(
+            &moved,
+            &row("downloading", "/home/me/Downloads/a"),
+            false
+        ));
+        assert!(!keeps_saved_destination(
+            &row("downloading", "/home/me/Downloads/a.crdownload"),
+            &row("finished", "/home/me/Downloads/a"),
+            false
+        ));
+        assert!(!keeps_saved_destination(
+            &row("finished", ""),
+            &row("finished", "/home/me/Downloads/a"),
+            false
+        ));
+        assert!(
+            !keeps_saved_destination(&row("finished", "/home/me/Downloads/a"), &moved, true),
+            "a move the mover knows is newer than the saved path"
+        );
+    }
+
+    #[test]
+    fn a_relist_revives_a_saved_transfer_that_was_still_running() {
+        let saved = |state: &str| -> Download {
+            serde_json::from_value(json!({ "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+                "url": "https://x.example/a", "filename": "a", "path": "/home/me/Downloads/a",
+                "state": state, "received": 1.0, "total": 2.0 }))
+            .unwrap()
+        };
+        let running = listed_items(&json!({ "downloads": [
+            { "id": "3f2504e0-4f89-41d3-9a0c-0305e82c3301", "state": "downloading", "startTime": 5.0 },
+        ] }))
+        .remove(0);
+        let restored = DownloadList::from_saved(vec![saved("downloading")]);
+        assert!(relisted_still_applies(&restored, &running));
+        let loaded = DownloadList::from_saved(vec![saved("downloading").saved()]);
+        assert!(
+            relisted_still_applies(&loaded, &running),
+            "the loader writes a running row as failed, and the engine still says it runs"
+        );
+        let finished = saved("finished");
+        let mut moved = finished.clone();
+        moved.path = "/moved/kept.bin".into();
+        assert!(relisted_unchanged(&finished, &finished));
+        assert!(
+            relisted_unchanged(&moved, &finished),
+            "a file Ardia moved keeps its own path, so its row is unchanged"
+        );
+        assert!(!relisted_unchanged(&saved("failed"), &finished));
+        let active = saved("downloading");
+        assert!(!relisted_unchanged(&active, &active));
+        let mut seen = restored;
+        seen.upsert(saved("failed"));
+        assert!(
+            !relisted_still_applies(&seen, &running),
+            "once the engine reports it, it is no longer a placeholder"
+        );
+    }
+
+    #[test]
+    fn a_listing_marks_nothing_until_the_engine_says_its_history_loaded() {
+        let early = json!({ "downloads": [
+            { "id": "this-session", "state": "finished", "startTime": 200.0 },
+        ] });
+        let items = listed_items(&early);
+        assert_eq!(
+            listed_through(&early, &items),
+            None,
+            "an engine that doesn't say"
+        );
+        let mut loading = early;
+        loading["historyLoaded"] = json!(false);
+        assert_eq!(
+            listed_through(&loading, &items),
+            None,
+            "history still loading"
+        );
+        loading["historyLoaded"] = json!("true");
+        assert_eq!(listed_through(&loading, &items), None, "not a bool");
+        loading["historyLoaded"] = json!(true);
+        assert_eq!(listed_through(&loading, &items), Some(200.0));
     }
 
     #[test]

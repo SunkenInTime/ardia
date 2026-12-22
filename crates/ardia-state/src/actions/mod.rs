@@ -46,7 +46,9 @@ mod profile_ops;
 mod rearrange;
 mod reduce;
 mod reopen;
+mod settings_ops;
 mod shared_ungroup;
+mod shown_counts;
 mod split_ops;
 mod split_origins;
 mod sync_mark;
@@ -68,6 +70,7 @@ pub use pin_homes::{
     away_from_home, keeps_last_page, left_home, left_pinned_page, reopens_at_pinned_url,
     same_address,
 };
+use shown_counts::shown_change_counts;
 use top_app_mirror::WindowRestore;
 pub(crate) use window_ops::{HistoryPageLookup, parked_tab_snapshot_with};
 
@@ -105,6 +108,7 @@ pub struct Outcome {
     pub replacement_tabs: Vec<TabId>,
     pub bookmark: Option<BookmarkId>,
     pub ended_downloads: Vec<Download>,
+    pub removed_downloads: Vec<Download>,
     pub counts: Vec<(&'static str, u64)>,
     pub reopened: Option<Reopened>,
     pub reopened_tabs: Vec<(TabId, TabId)>,
@@ -481,6 +485,16 @@ impl<'a> Tx<'a> {
         }
     }
 
+    fn open_window(
+        &mut self,
+        kind: WindowKind,
+        profile: Option<ProfileId>,
+        url: Option<String>,
+        frame: Option<Frame>,
+    ) -> Result<WindowId, ActionError> {
+        self.open_window_with_focus(kind, profile, url, frame, true)
+    }
+
     fn run(&mut self, action: Action) -> Result<(), ActionError> {
         match action {
             Action::OpenWindow {
@@ -489,6 +503,9 @@ impl<'a> Tx<'a> {
                 url,
                 frame,
             } => self.open_window(kind, profile, url, frame).map(|_| ()),
+            Action::OpenBackgroundWindow { kind, profile, url } => self
+                .open_window_with_focus(kind, Some(profile), Some(url), None, false)
+                .map(|_| ()),
             Action::CloseWindow { window } => {
                 self.require_window(&window)?;
                 let kept = self.close_window(&window, true);
@@ -643,7 +660,7 @@ impl<'a> Tx<'a> {
                 .edit_tab(&tab, Topics::TABS, false, |t| {
                     t.live_item = live_item;
                     if let Some(home) = home {
-                        t.pinned_url = home.filter(|h| !h.is_empty());
+                        t.pinned_url = home.filter(|h| !crate::tabs::is_blank_address(h));
                     }
                 })
                 .map(|_| ()),
@@ -657,7 +674,7 @@ impl<'a> Tx<'a> {
                 .map(|_| ()),
             Action::SetSiteMuted { tab, muted } => self.set_site_muted(&tab, muted),
             Action::SetZoom { tab, zoom } => {
-                if !(zoom.is_finite() && (0.25..=5.0).contains(&zoom)) {
+                if !crate::zoom::in_range(zoom) {
                     return Err(ActionError::Invalid("zoom must be between 25% and 500%"));
                 }
                 self.edit_tab(&tab, Topics::TABS, false, |t| t.zoom = zoom)
@@ -872,6 +889,10 @@ impl<'a> Tx<'a> {
                 self.update_settings(&patch, from_sync);
                 Ok(())
             }
+            Action::ApplySyncedSettings {
+                patch,
+                choice_revisions,
+            } => self.apply_synced_settings(&patch, &choice_revisions),
             Action::InferSettings { patch } => {
                 self.write_settings(&patch, false, true);
                 Ok(())
@@ -912,6 +933,10 @@ impl<'a> Tx<'a> {
             Action::DismissToast { window, id } => self.dismiss_toast(window, id),
             Action::UpsertDownload { download } => self.upsert_download(download),
             Action::RemoveDownload { id } => self.remove_download(id),
+            Action::NoteEngineDownloadsListed(listing) => {
+                self.note_engine_downloads_listed(listing)
+            }
+            Action::ForgetEngineRemovals { ids } => self.forget_engine_removals(ids),
             Action::ClearDownloads { window } => self.clear_downloads(window),
             Action::RecordVisit {
                 profile,
@@ -1108,7 +1133,7 @@ impl BrowserState {
         plain: bool,
     ) -> Outcome {
         let next = self;
-        if crate::auto_clean_up::settle_changes(next, prev, now, plain) {
+        if crate::auto_clean_up::settle_changes(next, prev, now) {
             out.changes.note(Topics::CLOSED, false);
         }
         if let Some(groups) = crate::shown_tabs::settle_shown_tabs(next, prev) {
@@ -1122,6 +1147,11 @@ impl BrowserState {
         if let Some(settled) = peek::settle_stranded_peeks(next) {
             out.changes.note_settled(next, &settled);
             *next = settled;
+        }
+        for window in &out.changes.windows {
+            if changes::settle_selection(next, window) {
+                out.changes.topics = out.changes.topics | Topics::CHROME;
+            }
         }
         if changes::settle_cast_popovers(
             prev,
@@ -1145,41 +1175,6 @@ impl BrowserState {
         debug_assert_eq!(next.frozen_count, next.actual_frozen_count());
         out
     }
-}
-
-fn peeks_shown_again(next: &BrowserState, prev: &BrowserState) -> u64 {
-    if Arc::ptr_eq(&next.windows, &prev.windows) {
-        return 0;
-    }
-    next.windows
-        .keys()
-        .filter(|id| {
-            let Some(peek) = next.shown_peek(id.as_str()) else {
-                return false;
-            };
-            let held = prev
-                .windows
-                .get(*id)
-                .and_then(|w| w.chrome.peek.as_ref())
-                .is_some_and(|was| was.tab_id == peek.tab_id);
-            held && prev.shown_peek(id.as_str()).map(|p| &p.tab_id) != Some(&peek.tab_id)
-        })
-        .count() as u64
-}
-
-fn shown_change_counts(next: &BrowserState, prev: &BrowserState) -> Vec<(&'static str, u64)> {
-    let kept = if Arc::ptr_eq(&next.groups, &prev.groups) {
-        0
-    } else {
-        crate::shown_tabs::kept_tabs_added(&next.groups, &prev.groups)
-    };
-    [
-        ("group_tabs_kept", kept),
-        ("peeks_shown_again", peeks_shown_again(next, prev)),
-    ]
-    .into_iter()
-    .filter(|(_, by)| *by > 0)
-    .collect()
 }
 
 fn push_unique_tracked<T: Eq + std::hash::Hash + Clone>(

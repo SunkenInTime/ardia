@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
-import { NEW_TAB_KEYS, PAGE_TYPING_KEYS, TYPED_TEXT, focusedSwayView, parseArgs, runSmoke, tryConnectUnix, verifyWaylandChromeInput } from "./smoke-gpui.mjs";
-import { test } from "node:test";
-import { WTYPE_MODIFIER_KEYS, wtypeKeycodes, makeTempDir, alive, fakeSway, fakeSwaymsg, fakeWtype, swayTree, waylandApp, waylandOptions, failingWaylandSmoke, deafChromeOptions, typingDoneClock } from "./smoke-gpui-fixtures.mjs";
+import { NEW_TAB_KEYS, PAGE_TYPING_KEYS, TYPED_TEXT, focusedSwayView, parseArgs, runSmoke, tryConnectUnix, typingProblem, verifyPagesAfterLeavePage, verifyWaylandChromeInput } from "./smoke-gpui.mjs";
+import { describe, test } from "node:test";
+import { WTYPE_MODIFIER_KEYS, wtypeKeycodes, makeTempDir, alive, fakeSway, fakeSwaymsg, fakeWtype, swayTree, waylandApp, waylandOptions, failingWaylandSmoke, deafChromeOptions, toolClock, script } from "./smoke-gpui-fixtures.mjs";
 
+describe("isolated wayland input smoke scenarios", { concurrency: Math.min(4, availableParallelism()) }, () => {
 test("a nearest engine's input gap with no web page open is a warning, and the smoke goes on to the page", async (t) => {
   const dir = makeTempDir(t);
   const out = join(dir, "out");
@@ -21,6 +24,71 @@ test("a nearest engine's input gap with no web page open is a warning, and the s
 test("parseArgs takes --allow-chrome-input-gap", () => {
   assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out"]).allowChromeInputGap, false);
   assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--allow-chrome-input-gap"]).allowChromeInputGap, true);
+});
+
+function browserWithLeavePage({ blocked = [], staysOnKeptPage = false } = {}) {
+  const server = { url: "http://smoke/", leaveUrl: "http://leave/", log: [], events: (type, page) => server.log.filter((entry) => entry.type === type && entry.page === page) };
+  const tabs = [{ id: "kept", url: server.url }];
+  let active = "kept";
+  let armed = false;
+  let dialog = false;
+  let now = 0;
+  const report = (type, page) => server.log.push({ type, page: page === "kept" ? "" : page });
+  const reach = (type) => {
+    if (!(dialog && blocked.includes(type))) report(type, staysOnKeptPage && active === "after" ? "kept" : active);
+  };
+  return {
+    server,
+    clock: () => (now += 50),
+    exited: () => null,
+    stageTimeoutMs: 400,
+    locate: async () => ({ x: 1, y: 1 }),
+    click: async () => reach("click"),
+    wheel: async () => reach("wheel"),
+    keys: async (args) => {
+      if (args.includes("w")) {
+        tabs.splice(tabs.findIndex((tab) => tab.id === active), 1);
+        dialog = armed;
+        return;
+      }
+      reach("input");
+      if (active === "leaving") {
+        armed = true;
+        report("leaveArmed", active);
+      }
+    },
+    control: async (method, params) => {
+      if (method === "activate_tab") active = params.tab;
+      if (method !== "new_tab") return [...tabs];
+      active = new URL(params.url).searchParams.get("page");
+      tabs.push({ id: active, url: params.url });
+      report("ready", active);
+      return { tab: active };
+    },
+  };
+}
+
+test("pages that still take a click, a key and a wheel event after a leave page closed pass", async () => {
+  const results = [];
+  await verifyPagesAfterLeavePage({ ...browserWithLeavePage(), results });
+  assert.match(results.join("\n"), /^PASS  leave page: /);
+});
+
+for (const [type, what] of [["click", "a click"], ["input", "a key"], ["wheel", "a wheel event"]]) {
+  test(`pages that lose ${what} once a leave page closed fail`, async () => {
+    const results = [];
+    await assert.rejects(verifyPagesAfterLeavePage({ ...browserWithLeavePage({ blocked: [type] }), results }), new RegExp(`the page open before it to take ${what} after a page with a leave handler closed`));
+    assert.deepEqual(results, []);
+  });
+}
+
+test("input that keeps reaching the older page doesn't count for the new one", async () => {
+  await assert.rejects(verifyPagesAfterLeavePage({ ...browserWithLeavePage({ staysOnKeptPage: true }), results: [] }), /a page opened afterwards to take a click/);
+});
+
+test("parseArgs checks the leave page unless told not to", () => {
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out"]).leavePage, true);
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--no-leave-page"]).leavePage, false);
 });
 
 test("one click that reaches the page twice fails the Wayland smoke", async (t) => {
@@ -57,7 +125,43 @@ test("a click that never reaches the page fails the Wayland smoke", async (t) =>
 });
 
 test("a missing keyboard suffix still fails and releases the virtual keyboard", async (t) => {
-  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { dropTail: 2 }), keyboardClock: typingDoneClock(dir) }), /keyboard: timed out .*it holds 'ardiawayland'\)/);
+  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { dropTail: 2 }) }), /keyboard: timed out .*it holds 'ardiawayland'\)/);
+});
+
+test("a page wtype that never types fails the keyboard stage once its tool budget runs out, so a hung tool can't stall the smoke", async (t) => {
+  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { stallTyping: true }), toolBudgetMs: 3000 }), new RegExp(`keyboard: timed out after 2000 ms waiting for the page to see '${TYPED_TEXT}' typed \\(it holds ''\\)`));
+});
+
+test("the fixtures' stage clock leaves out a fake tool's start and work, counts its idle hold, caps what one run can leave out, and adds at most one step per read", async (t) => {
+  const dir = makeTempDir(t);
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const run = async (body, budgetMs) => {
+    const clock = toolClock(dir, { budgetMs, stepMs: Infinity });
+    script(join(dir, "grim"), body);
+    const before = clock();
+    const wall = performance.now();
+    const child = spawn(join(dir, "grim"), [], { stdio: "ignore" });
+    let closed = null;
+    child.once("close", () => {
+      closed = { counted: clock() - before, wall: performance.now() - wall };
+    });
+    for (const deadline = Date.now() + 30_000; !closed && Date.now() < deadline; ) {
+      clock();
+      await sleep(50);
+    }
+    assert.ok(closed, "the fake tool exited");
+    return closed;
+  };
+  const slowStart = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 60_000);
+  assert.ok(slowStart.wall >= 800 && slowStart.counted < 300, JSON.stringify(slowStart));
+  const idleHold = await run(`import { mkdirSync, writeFileSync } from "node:fs";\nmkdirSync(${JSON.stringify(join(dir, "tool-idle"))}, { recursive: true });\nwriteFileSync(${JSON.stringify(join(dir, "tool-idle"))} + "/" + process.pid, String(Date.now()));\nawait new Promise((resolve) => setTimeout(resolve, 800));\n`, 60_000);
+  assert.ok(idleHold.counted >= 700, JSON.stringify(idleHold));
+  const hung = await run("await new Promise((resolve) => setTimeout(resolve, 800));\n", 100);
+  assert.ok(hung.counted >= 600, JSON.stringify(hung));
+  const clock = toolClock(dir, { stepMs: 250 });
+  const before = clock();
+  for (const deadline = Date.now() + 600; Date.now() < deadline; ) await sleep(50);
+  assert.ok(clock() - before <= 250, "one read after a long starved gap counts one step at most");
 });
 
 test("text the page sees twice fails the Wayland smoke", async (t) => {
@@ -124,7 +228,7 @@ test("a key Ardia claims from the Ctrl+T wtype can only alias a modifier the pag
 test("a key Ardia still holds a claim on swallows the first page letter wtype types at that keycode, as on CI", async (t) => {
   await failingWaylandSmoke(t, (dir) => {
     writeFileSync(join(dir, "claimed-keycodes"), JSON.stringify([wtypeKeycodes(PAGE_TYPING_KEYS)[1].code]));
-    return { stageTimeoutMs: 400, keyboardClock: typingDoneClock(dir) };
+    return { stageTimeoutMs: 400 };
   }, new RegExp(`keyboard: timed out after 400 ms waiting for the page to see '${TYPED_TEXT}' typed \\(it holds '${TYPED_TEXT.slice(1)}'\\)`));
 });
 
@@ -179,13 +283,26 @@ test("sway focus alone never authorizes Ctrl+T, even when the virtual keyboard i
   writeFileSync(join(dir, "idle-keyboard"), "present");
   let now = 0;
   const results = [];
-  const tools = { swaymsg: fakeSwaymsg(dir), wtype: fakeWtype(dir), stageTimeoutMs: 2000, chromeClock: () => now };
+  const tools = { swaymsg: fakeSwaymsg(dir), wtype: fakeWtype(dir), stageTimeoutMs: 2000, clock: () => now };
   const keyboardReady = () => {
     now += 2000;
     return false;
   };
   await assert.rejects(verifyWaylandChromeInput({ sway, keyboardReady, listTabs: async () => [{}], exited: () => null, results, tools }), /GPUI.*keyboard.*2000 ms/);
   assert.equal(existsSync(join(dir, "wtype.log")), false);
+});
+
+test("a virtual keyboard hold that starts slower than the readiness deadline still lets GPUI take the keyboard before Ctrl+T", async (t) => {
+  const dir = makeTempDir(t);
+  const sway = { name: "wayland-1", runtimeDir: dir, ipc: join(dir, "sway-ipc.sock") };
+  const tools = { swaymsg: fakeSwaymsg(dir), wtype: fakeWtype(dir, { slowStartMs: 2100 }), stageTimeoutMs: 2000, clock: toolClock(dir) };
+  const hold = spawn(tools.wtype, ["-"], { stdio: ["pipe", "ignore", "ignore"] });
+  t.after(() => hold.stdin.end());
+  const results = [];
+  const listTabs = async () => (existsSync(join(dir, "chrome-keys")) ? [{}, {}] : [{}]);
+  await verifyWaylandChromeInput({ sway, keyboardReady: () => existsSync(join(dir, "idle-keyboard")), listTabs, exited: () => null, results, tools });
+  assert.ok(results.includes("PASS  chrome input: GPUI received modifiers on the focused Wayland keyboard"), results.join("\n"));
+  assert.ok(results.includes("PASS  chrome input: with no web page open, wtype typed Ctrl+T into Ardia and it opened a tab (1 -> 2)"), results.join("\n"));
 });
 
 test("Ctrl+T waits for GPUI and shares one deadline across tab polls without retyping", async (t) => {
@@ -208,7 +325,7 @@ test("Ctrl+T waits for GPUI and shares one deadline across tab polls without ret
     now += 1000;
     return budgets.length === 3 ? [{}, {}] : [{}];
   };
-  const tools = { swaymsg: fakeSwaymsg(dir), wtype: fakeWtype(dir), stageTimeoutMs: 3000, chromeClock: () => now };
+  const tools = { swaymsg: fakeSwaymsg(dir), wtype: fakeWtype(dir), stageTimeoutMs: 3000, clock: () => now };
   await verifyWaylandChromeInput({ sway, keyboardReady, listTabs, exited: () => null, results: [], tools });
   assert.deepEqual(budgets, [3000, 2000, 1000]);
   assert.equal(readFileSync(join(dir, "wtype.log"), "utf8").trim().split("\n").length, 1);
@@ -228,7 +345,7 @@ test("only the final list_tabs request's own deadline counts as a Ctrl+T input g
   const check = async (allowGap, error) => {
     let now = 0;
     const results = [];
-    const tools = { swaymsg: fakeSwaymsg(dir), wtype: fakeWtype(dir), stageTimeoutMs: 0.5, chromeClock: () => now };
+    const tools = { swaymsg: fakeSwaymsg(dir), wtype: fakeWtype(dir), stageTimeoutMs: 0.5, clock: () => now };
     const listTabs = async (budget) => {
       if (budget === undefined) return [{}];
       assert.equal(budget, 1);
@@ -245,4 +362,30 @@ test("only the final list_tabs request's own deadline counts as a Ctrl+T input g
     const error = Object.assign(new Error("control method list_tabs failed"), { code });
     await assert.rejects(check(true, error), (caught) => caught === error);
   }
+});
+
+test("keystrokes a slow software-rendered page folds into fewer input events still pass, since the field holds the text exactly once", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const procRoot = join(dir, "proc");
+  writeFileSync(join(waylandApp(dir, procRoot), "libwayland-client.so.0"), "so");
+  const res = await runSmoke(waylandOptions(dir, out, procRoot, { wtype: fakeWtype(dir, { coalesce: 3 }) }));
+  assert.equal(res.ok, true, res.results.join("\n"));
+  assert.ok(res.results.includes(`PASS  keyboard: wtype typed '${TYPED_TEXT}' through a virtual keyboard and the focused field holds it exactly once (5 input events)`), res.results.join("\n"));
+});
+
+test("one keystroke that fires two input events fails the Wayland smoke", async (t) => {
+  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { echoAt: 4 }) }), new RegExp(`keyboard: wtype typed '${TYPED_TEXT}', but input event 6 of 15 held 'ardia' after 'ardia', with no new character`));
+});
+
+test("typingProblem accepts any strictly growing run of prefixes that ends on the typed text and names the first event that breaks it", () => {
+  assert.equal(typingProblem(["a", "ab", "abc"], "abc"), null);
+  assert.equal(typingProblem(["ab", "abc"], "abc"), null);
+  assert.equal(typingProblem(["abc"], "abc"), null);
+  assert.equal(typingProblem([], "abc"), "wtype typed 'abc', but the last input event held ''");
+  assert.equal(typingProblem(["a", "ab"], "abc"), "wtype typed 'abc', but the last input event held 'ab'");
+  assert.equal(typingProblem(["a", "a", "abc"], "abc"), "wtype typed 'abc', but input event 2 of 3 held 'a' after 'a', with no new character");
+  assert.equal(typingProblem(["ab", "a", "abc"], "abc"), "wtype typed 'abc', but input event 2 of 3 held 'a' after 'ab', with no new character");
+  assert.equal(typingProblem(["a", "aa", "abc"], "abc"), "wtype typed 'abc', but input event 2 of 3 held 'aa'");
+});
 });

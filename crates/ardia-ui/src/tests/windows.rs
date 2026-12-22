@@ -595,7 +595,9 @@ fn settings_panes_controls_popups_and_history_work_end_to_end(cx: &mut TestAppCo
     s.reveal("appearance.theme");
     s.click("card:appearance.theme:dark");
     assert_eq!(s.cfg().appearance, Appearance::Dark);
-    s.clicks(&["settings-pane:Profiles", "preset:green"]);
+    s.click("settings-pane:Profiles");
+    s.reveal("profiles.themeColor");
+    s.click("preset:green");
     assert_eq!(s.first_profile().color.preset(), ProfileColor::Green);
 
     let mut s = Win::settings(cx);
@@ -720,6 +722,68 @@ fn settings_popups_pick_values_and_use_native_menus_when_available(cx: &mut Test
         s.host.set_menu_pick(Some(Some("soft".into())));
         s.click("popup:appearance.selectedTabGlow");
     }
+}
+
+#[gpui::test]
+fn compact_new_tab_is_configurable_entirely_from_appearance(cx: &mut TestAppContext) {
+    let mut settings = Win::settings_on(cx, "settings-pane:Appearance");
+    settings.reveal("appearance.newTabOpens");
+    assert!(
+        settings
+            .bounds("card:appearance.newTabCommandBar:compact")
+            .is_none()
+    );
+    assert!(settings.bounds("toggle:commandBarShowPinned").is_none());
+    settings.host.set_menu_pick(Some(Some("commandBar".into())));
+    settings.click("popup:appearance.newTabOpens");
+    assert_eq!(
+        settings.cfg().new_tab_opens(),
+        ardia_state::settings::NewTabOpens::CommandBar
+    );
+    assert!(
+        settings
+            .bounds("card:appearance.newTabCommandBar:compact")
+            .is_some()
+    );
+    assert!(settings.bounds("toggle:commandBarShowPinned").is_none());
+    settings.reveal("appearance.newTabCommandBar");
+    let compact_picture = settings
+        .bounds("card:appearance.newTabCommandBar:compact:picture")
+        .expect("Compact picture");
+    let expanded_picture = settings
+        .bounds("card:appearance.newTabCommandBar:expanded:picture")
+        .expect("Expanded picture");
+    let compact_panel = settings
+        .bounds("compact-preview-panel")
+        .expect("Compact illustration");
+    assert_eq!(compact_picture.size.height, expanded_picture.size.height);
+    assert!((compact_panel.center().x - compact_picture.center().x).abs() <= px(0.5));
+    assert!((compact_panel.center().y - compact_picture.center().y).abs() <= px(0.5));
+    settings.click("card:appearance.newTabCommandBar:compact");
+    assert_eq!(
+        settings.cfg().new_tab_command_bar,
+        ardia_state::settings::NewTabCommandBar::Compact,
+    );
+    assert!(settings.bounds("toggle:commandBarShowPinned").is_some());
+    settings.reveal("appearance.commandBarShowPinned");
+    settings.click("toggle:commandBarShowPinned");
+    assert_eq!(settings.cfg().command_bar_show_pinned, Some(true));
+    settings.click("toggle:commandBarShowPinned");
+    assert_eq!(settings.cfg().command_bar_show_pinned, Some(false));
+
+    settings.click("card:appearance.newTabCommandBar:expanded");
+    assert_eq!(settings.cfg().command_bar_show_pinned, None);
+    assert!(settings.cfg().command_bar_shows_pinned());
+    assert!(settings.bounds("toggle:commandBarShowPinned").is_none());
+    settings.click("card:appearance.newTabCommandBar:compact");
+    settings.host.set_menu_pick(Some(Some("page".into())));
+    settings.click("popup:appearance.newTabOpens");
+    assert!(
+        settings
+            .bounds("card:appearance.newTabCommandBar:compact")
+            .is_none()
+    );
+    assert!(settings.bounds("toggle:commandBarShowPinned").is_none());
 }
 
 #[gpui::test]
@@ -1386,9 +1450,7 @@ fn settings_no_results_wraps_inside_the_search_column(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn little_ardia_offers_keep_window_on_top_where_the_desktop_has_no_menu_bar(
-    cx: &mut TestAppContext,
-) {
+fn little_ardia_offers_keep_window_on_top_where_the_desktop_supports_it(cx: &mut TestAppContext) {
     let (mut w, little) = open_little(cx, |_| {});
     let offered = crate::window::offers_keep_on_top_button_on(Platform::current(), false);
     assert_eq!(w.has("little-keep-on-top"), offered);
@@ -2291,6 +2353,11 @@ fn onboarding_texture_menu(cx: &mut TestAppContext) -> Win<'_, OnboardingWindowV
         cx.notify();
     });
     o.settle();
+    super::settings_profiles::open_color_controls(&mut VisualTestContext::from_window(
+        o.handle.into(),
+        o.cx,
+    ));
+    o.click("theme-finish");
     o
 }
 
@@ -2357,6 +2424,12 @@ fn fitted_popup_arc_space_names_are_verbatim(cx: &mut TestAppContext) {
             from_sync: false,
         });
         s.update(|_, w, _| w.activate_a11y_for_tests());
+        s.reveal("profiles.themeColor");
+        super::settings_profiles::open_color_controls(&mut VisualTestContext::from_window(
+            s.handle.into(),
+            s.cx,
+        ));
+        s.click("theme-profile");
         s.click("theme-import-arc");
         assert!(s.has("menu-item:space"));
         let menu_label = |s: &mut Win<'_, SettingsWindowView>| {

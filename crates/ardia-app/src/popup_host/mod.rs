@@ -12,20 +12,13 @@ use futures::channel::mpsc::UnboundedReceiver;
 
 use crate::AppCoordinator;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(target_os = "windows")]
-mod windows;
-
 #[cfg(test)]
 mod conformance;
 #[cfg(test)]
 mod fake;
 
-type MenuAnswer = Box<dyn FnOnce(Option<String>) + Send>;
-type MenuBounds = Option<gpui::Bounds<gpui::Pixels>>;
+pub(crate) type MenuAnswer = Box<dyn FnOnce(Option<String>) + Send>;
+pub(crate) type MenuBounds = Option<gpui::Bounds<gpui::Pixels>>;
 
 pub trait PopupHostBridge: PopupPolicy {
     fn observe_menus(&self) {}
@@ -246,6 +239,7 @@ pub fn set_page_inert(app: &AppCoordinator, window: WindowId, inert: bool) {
             } else {
                 bridge.overlay_holds.windows.remove(&window);
             }
+            bridge.mirror_escape_facts(&window);
         }
         if inert {
             host.hold_page(app, &window);
@@ -259,6 +253,7 @@ pub fn forget_window(app: &AppCoordinator, window: &WindowId) {
     {
         let mut bridge = app.bridge.lock();
         bridge.overlay_holds.windows.remove(window);
+        bridge.mirror_escape_facts(window);
         bridge.page_presses.remove(window);
     }
     with_bridge(|host| host.forget_window(app, window));
@@ -349,7 +344,7 @@ impl AppCoordinator {
 }
 
 #[cfg(any(windows, test))]
-fn slot_distance(frame: Rect, point: (i32, i32), scale: f64) -> Option<f64> {
+pub(crate) fn slot_distance(frame: Rect, point: (i32, i32), scale: f64) -> Option<f64> {
     crate::page_overlays::distance_from_bottom(
         (f64::from(point.0), f64::from(point.1)),
         (frame.x, frame.y, frame.width, frame.height),

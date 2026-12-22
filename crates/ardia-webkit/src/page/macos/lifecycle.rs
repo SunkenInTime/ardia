@@ -87,35 +87,25 @@ pub fn any_web() -> Option<Retained<WKWebView>> {
     PAGES.with(|pages| pages.borrow().values().next().map(|page| page.web.clone()))
 }
 
-pub fn hold_worker_window(profile: &str, url: &str) -> Option<(String, Retained<WKWebView>)> {
-    let mtm = MainThreadMarker::new()?;
-    let configuration = configuration(mtm, profile, false);
-    let (held, web) = hold_popup(mtm, &configuration, profile)?;
-    start_loading(&web, url);
-    Some((held, web))
-}
-
 pub(super) fn handle_of(web: &WKWebView) -> NativeViewHandle {
     NativeViewHandle((web as *const WKWebView).cast_mut().cast::<c_void>())
 }
 
-fn still_idle(web: &WKWebView) -> bool {
+pub(super) fn still_idle(web: &WKWebView) -> bool {
     unsafe { web.URL().is_none() && !web.isLoading() }
 }
 
-pub(super) fn start_loading(web: &WKWebView, url: &str) {
+pub(super) fn start_loading(web: &WKWebView, url: &str) -> Option<Retained<WKNavigation>> {
     if url.is_empty() {
-        return;
+        return None;
     }
-    let Some(target) = NSURL::URLWithString(&NSString::from_str(url)) else {
-        return;
-    };
+    let target = NSURL::URLWithString(&NSString::from_str(url))?;
     unsafe {
         if target.isFileURL() {
             let folder: Retained<NSURL> = msg_send![&*target, URLByDeletingLastPathComponent];
-            web.loadFileURL_allowingReadAccessToURL(&target, &folder);
+            web.loadFileURL_allowingReadAccessToURL(&target, &folder)
         } else {
-            web.loadRequest(&NSURLRequest::requestWithURL(&target));
+            web.loadRequest(&NSURLRequest::requestWithURL(&target))
         }
     }
 }
@@ -164,7 +154,11 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
     if (zoom - spec.zoom).abs() > 0.001 {
         delegate.emit(WebKitEvent::Zoom(zoom));
     }
-    let restored = restore_history(&web, &delegate, &spec);
+    let plan = FirstLoad {
+        history: history_to_restore(&web, &spec),
+        url: spec.url.clone(),
+    };
+    let ticket = (!plan.url.is_empty()).then(|| delegate.ivars().first_load.arm());
     let handle = handle_of(&web);
     let first = Weak::from_retained(&web);
     PAGES.with(|pages| {
@@ -172,25 +166,107 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
             .borrow_mut()
             .insert(spec.tab.clone(), Page { web, delegate })
     });
-    if !restored {
-        let url = spec.url.clone();
+    if let Some(ticket) = ticket {
         let tab = spec.tab;
-        crate::content_rules::when_ready(
-            1.0,
-            Box::new(move || {
-                if let Some(first) = first.load()
-                    && still_idle(&first)
-                {
-                    if owns_view(&tab, &first) {
-                        start_loading(&first, &url);
-                    } else {
-                        ardia_telemetry::counts::count("webkit_first_loads_dropped_after_close");
-                    }
-                }
-            }),
+        begin_first_load(
+            ticket,
+            plan,
+            move || first.load().map(|web| OpeningPage { tab, web }),
+            |run| crate::content_rules::when_ready(1.0, run),
+            note_first_load,
         );
     }
     Some(handle)
+}
+
+pub(super) fn queue_navigation(tab: TabId, web: &Retained<WKWebView>, ticket: u64, url: String) {
+    let target = Weak::from_retained(web);
+    begin_navigation(
+        ticket,
+        url,
+        move || target.load().map(|web| OpeningPage { tab, web }),
+        |run| crate::content_rules::when_ready(1.0, run),
+        note_navigation,
+    );
+}
+
+pub(super) struct OpeningPage {
+    pub(super) tab: TabId,
+    pub(super) web: Retained<WKWebView>,
+}
+
+impl FirstLoadTarget for OpeningPage {
+    fn owned(&self) -> bool {
+        owns_view(&self.tab, &self.web)
+    }
+
+    fn armed(&self, ticket: u64) -> bool {
+        with_page(&self.tab, |page| {
+            page.delegate.ivars().first_load.holds(ticket)
+        })
+        .unwrap_or(false)
+    }
+
+    fn idle(&self) -> bool {
+        still_idle(&self.web)
+    }
+
+    fn disarm(&self) {
+        with_page(&self.tab, |page| page.delegate.ivars().first_load.disarm());
+    }
+
+    fn history_current(&self, generation: u64) -> bool {
+        profile_of(&self.tab).is_some_and(|profile| history_still_current(&profile, generation))
+    }
+
+    fn restore(&self, state: &[u8]) -> bool {
+        let restored = apply_history(&self.web, state);
+        if restored && let Some(delegate) = delegate_of(&self.tab) {
+            note_asked(&delegate, Some(committed_url(&self.web)));
+            note_restoring(&delegate);
+        }
+        restored
+    }
+
+    fn load(&self, url: &str) {
+        let sent = start_loading(&self.web, url);
+        if let Some(delegate) = delegate_of(&self.tab) {
+            note_asked(&delegate, sent.is_some().then(|| url.to_owned()));
+            note_sent(&delegate, sent);
+        }
+    }
+}
+
+fn note_first_load(outcome: FirstLoadOutcome) {
+    match outcome {
+        FirstLoadOutcome::Closed => {
+            ardia_telemetry::counts::count("webkit_first_loads_dropped_after_close");
+        }
+        FirstLoadOutcome::Superseded => {
+            ardia_telemetry::counts::count("webkit_first_loads_superseded");
+        }
+        FirstLoadOutcome::HistoryCleared => {
+            ardia_telemetry::counts::count("webkit_history_restores_cleared_while_waiting");
+        }
+        FirstLoadOutcome::Restored
+        | FirstLoadOutcome::RestoreFellBack
+        | FirstLoadOutcome::Loaded => {}
+    }
+}
+
+fn note_navigation(outcome: FirstLoadOutcome) {
+    match outcome {
+        FirstLoadOutcome::Closed => {
+            ardia_telemetry::counts::count("webkit_navigations_dropped_after_close");
+        }
+        FirstLoadOutcome::Superseded => {
+            ardia_telemetry::counts::count("webkit_navigations_superseded_while_waiting");
+        }
+        FirstLoadOutcome::Restored
+        | FirstLoadOutcome::RestoreFellBack
+        | FirstLoadOutcome::HistoryCleared
+        | FirstLoadOutcome::Loaded => {}
+    }
 }
 
 fn owns_view(tab: &TabId, web: &WKWebView) -> bool {
@@ -286,6 +362,7 @@ fn retire(page: Page) {
     for decision in page.delegate.ivars().held_decisions.take() {
         decision.cancel();
     }
+    page.delegate.ivars().first_load.close_page();
     answer_popup_decisions_of(&page.delegate);
     cancel_history_save(&page.delegate);
     save_history_now(&page.delegate);
@@ -417,6 +494,7 @@ pub fn committed_document(tab: &TabId) -> Option<(i32, String)> {
 }
 
 pub fn close(tab: &TabId) {
+    super::commands::forget_pictures(tab);
     if let Some(page) = PAGES.with(|pages| pages.borrow_mut().remove(tab)) {
         retire(page);
     }

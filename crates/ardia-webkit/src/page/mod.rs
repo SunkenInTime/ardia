@@ -4,20 +4,9 @@ use ardia_engine::Rgba;
 use ardia_state::TabId;
 use sha2::{Digest, Sha256};
 
-use super::WebKitSink;
+use crate::WebKitSink;
 
-#[cfg(any(target_os = "macos", test, feature = "test-hooks"))]
-mod paint;
-#[cfg_attr(target_os = "macos", path = "macos/mod.rs")]
-mod platform;
-
-#[cfg(any(target_os = "macos", test, feature = "test-hooks"))]
-pub use paint::PaintMark;
-#[cfg(target_os = "macos")]
-pub use platform::{
-    DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, any_web, current_url, drain_on_exit, hold_worker_window,
-    owner_of, page_under_press, set_host_zoom, store_for, web_of,
-};
+pub use platform::presentation::*;
 pub use platform::{
     adopt_held, capture_history, clear_browsing_data, close, close_main_pump,
     closed_before_adoption, committed_document, copy_history, count, document_count, drop_held,
@@ -25,14 +14,10 @@ pub use platform::{
     focus_fullscreen_window, forget_external_asks, generation, go_back, go_forward, has,
     held_count, held_in_store, history_save_scheduled, history_saved_by, hold_retiring, holds,
     is_held_in_fullscreen, is_in_fullscreen, keep_copied_history, live_tab_for, load, open,
-    open_blocked, page_frame, picture, popup_decisions_waiting, profile_of, recolor_backdrop,
-    release_retiring, reload, resolve_external, retiring_tabs, retiring_view, set_history_dir,
-    set_muted, set_visible, set_zoom, show_unpainted, shown_in_window, stop, stop_capture,
-    stop_finding, view, view_has_fullscreen_window, when_fullscreen_exits, zoom_step,
-};
-#[cfg(all(any(test, feature = "test-hooks"), target_os = "macos"))]
-pub use platform::{
-    has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
+    open_blocked, picture, popup_decisions_waiting, profile_of, recolor_backdrop, release_retiring,
+    reload, resolve_external, retiring_tabs, retiring_view, set_history_dir, set_muted,
+    set_visible, set_zoom, shown_in_window, stop, stop_capture, stop_finding, view,
+    view_has_fullscreen_window, when_fullscreen_exits, zoom_step,
 };
 
 pub static FRAUD_WARNINGS: std::sync::atomic::AtomicBool =
@@ -296,7 +281,7 @@ pub fn page_message(value: &serde_json::Value) -> Option<PageNote> {
                 icons
                     .iter()
                     .filter_map(|icon| icon.as_str())
-                    .filter(|icon| icon.starts_with("https://") || icon.starts_with("http://"))
+                    .filter(|icon| ardia_engine::bridge_event::is_favicon_link(icon))
                     .take(16)
                     .map(str::to_owned)
                     .collect(),
@@ -306,32 +291,14 @@ pub fn page_message(value: &serde_json::Value) -> Option<PageNote> {
     }
 }
 
-pub const PAGE_SCRIPT: &str = r#"(() => {
-  const post = (kind, data) => { try { window.webkit.messageHandlers.ardia.postMessage(JSON.stringify({ kind, data })); } catch (e) {} };
-  const icons = () => {
-    const out = [];
-    for (const link of document.querySelectorAll("link[rel]")) {
-      const rel = (link.getAttribute("rel") || "").toLowerCase().split(/\s+/);
-      if ((rel.includes("icon") || rel.includes("apple-touch-icon")) && link.href) out.push(link.href);
-    }
-    if (!out.length && /^https?:$/.test(location.protocol)) out.push(location.origin + "/favicon.ico");
-    return out;
-  };
-  let last = null;
-  let queued = false;
-  const send = () => {
-    queued = false;
-    const list = icons();
-    const key = list.join("\n");
-    if (key === last) return;
-    last = key;
-    post("icons", { icons: list });
-  };
-  const soon = () => { if (!queued) { queued = true; setTimeout(send, 50); } };
-  send();
-  addEventListener("load", soon); addEventListener("pageshow", (event) => { if (event.persisted) { last = null; soon(); } });
-  try { new MutationObserver(soon).observe(document.head || document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["href", "rel"] }); } catch (e) {}
-})();"#;
+pub const PAGE_SCRIPT: &str = concat!(
+    include_str!(
+        "../../../../engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
+    ),
+    r#"(url => window.webkit.messageHandlers.ardia.postMessage(JSON.stringify({
+      kind: "icons", data: { icons: url ? [url] : [] }
+    })), true);"#
+);
 
 pub const HIDE_PASSKEYS: &str = r#"(() => {
   try { delete window.PublicKeyCredential; } catch (e) {}

@@ -2,19 +2,10 @@ use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-#[cfg(any(test, target_os = "linux"))]
-mod linux_login;
 #[cfg(any(test, windows))]
-mod windows_login;
+pub(crate) mod windows_login;
 
-#[cfg(not(target_os = "macos"))]
-mod browser;
-#[cfg_attr(target_os = "linux", path = "linux.rs")]
-#[cfg_attr(target_os = "macos", path = "macos.rs")]
-#[cfg_attr(windows, path = "windows.rs")]
-mod platform;
-
-pub use platform::{
+pub use crate::platform::system_probe::{
     SETTINGS_CAN_CHANGE_SYSTEM, app_version, is_default_browser, login_item, login_item_supported,
     make_default_browser, set_open_at_login,
 };
@@ -213,7 +204,7 @@ pub fn login_item_isolated(scratch: bool, data_dir_env: Option<&OsStr>) -> bool 
     scratch || data_dir_env.is_some_and(|dir| !dir.is_empty())
 }
 
-fn is_login_item_isolated() -> bool {
+pub(crate) fn is_login_item_isolated() -> bool {
     login_item_isolated(
         SCRATCH_INSTANCE.load(Ordering::Relaxed),
         std::env::var_os(ardia_state::persistence::DATA_DIR_ENV).as_deref(),
@@ -265,3 +256,13 @@ pub fn reprobe_default_browser() -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub fn default_browser_probed() -> bool {
+    DEFAULT_BROWSER.known.lock().is_some()
+}
+
+#[cfg(test)]
+pub fn login_item_probed() -> bool {
+    LOGIN_ITEM.known.lock().is_some()
+}

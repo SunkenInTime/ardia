@@ -1,67 +1,22 @@
-#[cfg(target_os = "macos")]
-#[path = "acted_full_screen/macos.rs"]
-mod platform;
-#[cfg(not(target_os = "macos"))]
-#[path = "acted_full_screen/other.rs"]
-mod platform;
+#[cfg(not(kani))]
+pub use crate::platform::acted_full_screen::*;
 
-pub use platform::*;
+#[cfg(not(kani))]
+pub use ardia_state::window_fit::{Rect, on_screen};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Rect {
-    fn overlap(self, other: Rect) -> f64 {
-        let w = (self.x + self.w).min(other.x + other.w) - self.x.max(other.x);
-        let h = (self.y + self.h).min(other.y + other.h) - self.y.max(other.y);
-        if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
-    }
-}
-
-pub fn on_screen(frame: Rect, screens: &[Rect], target: usize, visible: Rect) -> Rect {
-    let w = frame.w.min(visible.w);
-    let h = frame.h.min(visible.h);
-    let mine = screens
-        .get(target)
-        .map_or(0.0, |screen| frame.overlap(*screen));
-    let holds_most = mine > 0.0
-        && screens
-            .iter()
-            .enumerate()
-            .all(|(index, screen)| index == target || frame.overlap(*screen) <= mine);
-    if holds_most {
-        Rect {
-            x: frame
-                .x
-                .clamp(visible.x, (visible.x + visible.w - w).max(visible.x)),
-            y: frame
-                .y
-                .clamp(visible.y, (visible.y + visible.h - h).max(visible.y)),
-            w,
-            h,
-        }
-    } else {
-        Rect {
-            x: (visible.x + (visible.w - w) / 2.0).round(),
-            y: (visible.y + (visible.h - h) / 2.0).round(),
-            w,
-            h,
-        }
-    }
-}
-
+#[cfg(not(kani))]
 pub use ardia_webkit::media::plausible_object;
 
+#[cfg(not(kani))]
+type WindowMap<T> = std::collections::HashMap<usize, T>;
+#[cfg(kani)]
+use super::WindowMap;
+
 pub struct WindowBook<Frame, Token> {
-    restore: std::collections::HashMap<usize, Frame>,
-    transitions: std::collections::HashMap<usize, std::rc::Rc<std::cell::Cell<u64>>>,
-    watchers: std::collections::HashMap<usize, Vec<Token>>,
-    opened: std::collections::HashMap<usize, u64>,
+    restore: WindowMap<Frame>,
+    transitions: WindowMap<std::rc::Rc<std::cell::Cell<u64>>>,
+    watchers: WindowMap<Vec<Token>>,
+    opened: WindowMap<u64>,
     next_ticket: u64,
 }
 
@@ -126,6 +81,43 @@ pub fn joined_behavior(behavior: usize) -> usize {
     (behavior & !(FULL_SCREEN_PRIMARY | FULL_SCREEN_NONE))
         | MOVE_TO_ACTIVE_SPACE
         | FULL_SCREEN_AUXILIARY
+}
+
+#[cfg(any(test, kani))]
+fn check_window_lifetime(reenter: bool, closed: bool) {
+    let mut book = WindowBook::<u8, u8>::default();
+    let first = book.ticket(1);
+    book.watch(1, vec![8]);
+    book.count_of(1).set(2);
+    book.save_restore(1, 7);
+    if reenter {
+        book.save_restore(1, 9);
+    }
+    if closed {
+        assert_eq!(book.forget(1), [8]);
+    }
+    assert_eq!(book.watched(1), !closed);
+    assert_eq!(book.count_of(1).get(), if closed { 0 } else { 2 });
+    let next = book.ticket(1);
+    assert_eq!(book.still_open(1, first), !closed);
+    assert!(book.still_open(1, next));
+    assert_eq!(book.take_restore(1), (!closed).then_some(7));
+    assert!(book.take_restore(1).is_none());
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn window_lifetime() {
+    check_window_lifetime(kani::any(), kani::any());
+}
+
+#[test]
+fn reentry_preserves_only_the_original_live_frame() {
+    for reenter in [false, true] {
+        for closed in [false, true] {
+            check_window_lifetime(reenter, closed);
+        }
+    }
 }
 
 #[cfg(test)]

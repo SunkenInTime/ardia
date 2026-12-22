@@ -105,8 +105,8 @@ fn launch_properties_bucket_and_bound_every_mark() {
         main: Some((
             t0 + 40,
             Some(Usage {
-                page_ins: 3,
-                block_reads: 4,
+                page_ins: Some(3),
+                block_reads: Some(4),
                 cpu_ms: 50,
             }),
         )),
@@ -350,30 +350,61 @@ fn top_apps_at_launch_reports_counts_and_the_merge_marker() {
 }
 
 #[test]
-#[cfg(target_os = "macos")]
-fn freeze_and_suggest_mappings_match_the_old_tables() {
-    assert_eq!(tabs_floor(0), 0);
-    assert_eq!(tabs_floor(24), 10);
-    assert_eq!(tabs_floor(2000), 1000);
-    assert_eq!(thermal_label(2), Some("serious"));
-    assert_eq!(thermal_label(9), None);
-    assert_eq!(suggest_outcome(200, false), 0);
-    assert_eq!(suggest_outcome(429, true), 1);
-    assert_eq!(suggest_outcome(500, false), 2);
-    assert!(running_image_uuid().is_some_and(|id| id.len() == 36));
+fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
+    let mut sampled = Map::from_iter([("signature".to_owned(), json!("sig_0123abcd"))]);
+    freeze_context(&mut sampled);
+    assert_eq!(sampled["signature"], "sig_0123abcd");
+    let mut unsampled = Map::new();
+    freeze_context(&mut unsampled);
+    assert_eq!(unsampled["signature"], "none_main");
+    let from_an_earlier_run = Map::from_iter([("$app_version".to_owned(), json!("0.0.1"))]);
+    let mut fields = from_an_earlier_run.clone();
+    freeze_context(&mut fields);
+    assert_eq!(
+        fields, from_an_earlier_run,
+        "this run's state isn't that run's"
+    );
 }
 
 #[test]
-fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
-    let mut sampled = Map::from_iter([
-        ("freeze_thread".to_owned(), json!("main")),
-        ("signature".to_owned(), json!("sig_0123abcd")),
-    ]);
-    freeze_context(&mut sampled);
-    assert_eq!(sampled["signature"], "sig_0123abcd");
-    let mut unsampled = Map::from_iter([("freeze_thread".to_owned(), json!("main"))]);
-    freeze_context(&mut unsampled);
-    assert_eq!(unsampled["signature"], "none_main");
+fn crashes_are_read_from_this_profile_alone_on_every_desktop_os() {
+    use ardia_platform::OsKind;
+    let dir = tempfile::tempdir().expect("dir");
+    let everyday = dir.path().join("everyday");
+    let scratch = dir.path().join("scratch");
+    let linux = scratch.join("Ardia Crash Reports");
+    let inherited = everyday.join("Ardia Crash Reports");
+    for (os, dump_location, folder) in [
+        (OsKind::Mac, None, None),
+        (OsKind::Linux, None, None),
+        (OsKind::Linux, Some(&inherited), None),
+        (OsKind::Linux, Some(&linux), Some(linux.clone())),
+        (OsKind::Windows, None, Some(scratch.join("Crashpad"))),
+        (OsKind::Windows, Some(&inherited), None),
+    ] {
+        assert_eq!(
+            crash_database(os, &scratch, dump_location.map(std::path::PathBuf::as_path)),
+            folder,
+            "{os:?} {dump_location:?}"
+        );
+    }
+}
+
+#[test]
+fn every_wait_and_cause_a_freeze_can_send_is_a_plain_word_the_field_notes_list() {
+    let notes = &ardia_telemetry::schema::port_fields().port_only;
+    let listed = |field: &str, value: &str| {
+        value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            && notes[field]
+                .split([' ', ',', ';', ':'])
+                .any(|word| word == value)
+    };
+    for wait in ardia_profile::WaitKind::ALL {
+        assert!(listed("app_freeze.wait", wait.name()), "{}", wait.name());
+    }
+    for cause in ardia_profile::cause_names() {
+        assert!(listed("app_freeze.cause", cause), "{cause}");
+    }
 }
 
 #[test]
@@ -408,6 +439,83 @@ fn an_ended_freeze_ahead_of_a_live_one_never_holds_it_behind_the_main_threads_lo
 }
 
 #[test]
+fn a_failed_suggestion_says_why_from_a_fixed_list() {
+    use super::SuggestFailure as Why;
+    assert_eq!(suggest_outcome(200, 0, false), SuggestOutcome::Answered);
+    assert_eq!(suggest_outcome(429, 0, true), SuggestOutcome::Blocked);
+    for (status, net_error, why) in [
+        (0, -106, Why::Offline),
+        (0, -21, Why::Offline),
+        (0, -105, Why::Dns),
+        (0, -7, Why::Timeout),
+        (0, -118, Why::Timeout),
+        (0, -101, Why::Connection),
+        (0, -201, Why::Tls),
+        (0, -20, Why::Blocked),
+        (302, 0, Why::Redirect),
+        (0, -303, Why::Redirect),
+        (0, -310, Why::Redirect),
+        (0, -311, Why::Redirect),
+        (200, -101, Why::Connection),
+        (200, -7, Why::Timeout),
+        (404, 0, Why::Refused),
+        (503, -100, Why::Server),
+        (0, 0, Why::Other),
+        (0, i64::MIN, Why::Other),
+    ] {
+        assert_eq!(
+            suggest_outcome(status, net_error, false),
+            SuggestOutcome::Failed(why),
+            "{status} {net_error}"
+        );
+    }
+    let notes = &ardia_telemetry::schema::port_fields().port_only;
+    let note = &notes["perf_omnibox.search_suggest_failure"];
+    for (index, why) in Why::ALL.into_iter().enumerate() {
+        assert_eq!(why as usize, index);
+        assert!(
+            note.split([' ', ',', ';', ':'])
+                .any(|word| word == why.name()),
+            "{}",
+            why.name()
+        );
+    }
+}
+
+#[test]
+fn the_commonest_suggestion_failure_is_sent_only_with_sharing_on_and_only_after_one() {
+    let started = crate::telemetry::test_client::start(true);
+    let consent = crate::counted::token();
+    let failed = |status, net_error| suggest_outcome(status, net_error, false);
+    note_search_suggest(SuggestOutcome::Answered, consent.as_ref());
+    let quiet = take_search_suggests(consent.as_ref());
+    assert_eq!(quiet["search_suggest_ok"], 1);
+    assert!(!quiet.contains_key("search_suggest_failure"));
+    assert!(!quiet.contains_key("search_suggest_throttled"));
+    for _ in 0..2 {
+        note_search_suggest(SuggestOutcome::Throttled, consent.as_ref());
+    }
+    let held_back = take_search_suggests(consent.as_ref());
+    assert_eq!(held_back["search_suggest_throttled"], 2);
+    assert_eq!(held_back["search_suggest_failed"], 0);
+    assert!(!held_back.contains_key("search_suggest_failure"));
+    for (status, net_error) in [(0, -106), (503, 0), (503, 0)] {
+        note_search_suggest(failed(status, net_error), consent.as_ref());
+    }
+    let sent = take_search_suggests(consent.as_ref());
+    assert_eq!(sent["search_suggest_failed"], 3);
+    assert_eq!(sent["search_suggest_failure"], "server");
+    drop(started);
+
+    let _off = crate::telemetry::test_client::start(false);
+    let none = crate::counted::token();
+    note_search_suggest(failed(0, -106), none.as_ref());
+    let kept = take_search_suggests(none.as_ref());
+    assert_eq!(kept["search_suggest_failed"], 0);
+    assert!(!kept.contains_key("search_suggest_failure"));
+}
+
+#[test]
 fn small_mappings_match_the_old_tables() {
     assert_eq!(
         chip_name("Intel(R) Core(TM) i9-13900H @ 2.60GHz"),
@@ -432,12 +540,6 @@ fn small_mappings_match_the_old_tables() {
 fn hardware_props_omits_videotoolbox_decode_probes() {
     let props = hardware_props();
     assert!(props.contains_key("chip"));
-    #[cfg(target_os = "macos")]
-    {
-        assert!(props.contains_key("gpu"));
-        assert!(props.contains_key("displays"));
-        assert!(props.contains_key("max_scale"));
-    }
     for removed in [
         "hw_decode_av1",
         "hw_decode_vp9",
@@ -445,5 +547,172 @@ fn hardware_props_omits_videotoolbox_decode_probes() {
         "hw_decode_h264",
     ] {
         assert!(!props.contains_key(removed), "unexpected {removed}");
+    }
+}
+
+const ADAPTER_FED_FIELDS: [(&str, &[&str]); 4] = [
+    ("perf_memory", &["browser_cpu_pct", "browser_wakeups_per_s"]),
+    (
+        "perf_launch",
+        &[
+            "main_ms",
+            "premain_ms",
+            "premain_offcpu_ms",
+            "main_page_ins",
+            "main_block_reads",
+            "main_cpu_ms",
+            "engine_page_ins",
+            "engine_block_reads",
+            "engine_cpu_ms",
+            "load_1m",
+        ],
+    ),
+    ("app_launched", &["chip", "displays"]),
+    ("perf_freeze", &["thermal", "memory_pressure"]),
+];
+
+fn burn_cpu_for(at_least: Duration) {
+    let started = std::time::Instant::now();
+    let mut spin = 0u64;
+    while started.elapsed() < at_least {
+        spin = std::hint::black_box(spin.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
+    }
+}
+
+fn adapter_fed_props() -> BTreeMap<&'static str, Map<String, Value>> {
+    let first = WorkSample {
+        at: 0,
+        work: platform::process_work().expect("this process's CPU time"),
+    };
+    burn_cpu_for(Duration::from_millis(30));
+    let second = WorkSample {
+        at: MIN_WORK_WINDOW_MS,
+        work: platform::process_work().expect("this process's CPU time"),
+    };
+    let now = now_ms();
+    let t0 = now - 1_000;
+    let main_at = crate::premain::process_start_ms().map_or(t0 - 1, |_| now);
+    let usage = resource_usage();
+    let premain = crate::premain::sample(usage.map(|u| u.cpu_ms)).map(|sample| Premain {
+        wall_ms: 1_000,
+        cpu_ms: sample.cpu_ms.map(|cpu| cpu.min(999)),
+    });
+    let launch = launch_properties(&LaunchInput {
+        t0,
+        premain,
+        main: Some((main_at, usage)),
+        engine: Some((now, resource_usage())),
+        first_window: None,
+        tabs: 0,
+        windows: 0,
+        history: 0,
+        oldest_visit: None,
+        boot_time: None,
+        session: session(),
+        load_1m: load_average(),
+        launched_hidden: true,
+        update_prewarm: None,
+    });
+    let freeze = Map::from_iter([
+        ("thermal".to_owned(), json!(platform::thermal_state())),
+        ("memory_pressure".to_owned(), json!(memory_pressure())),
+    ]);
+    BTreeMap::from([
+        ("perf_memory", work_fields(work_share(first, second))),
+        ("perf_launch", launch),
+        ("app_launched", hardware_props()),
+        ("perf_freeze", freeze),
+    ])
+}
+
+#[test]
+fn every_desktop_os_fills_each_adapter_fed_field_or_names_why_it_cannot() {
+    let os = ardia_telemetry::context::platform_os_type();
+    if !ardia_telemetry::schema::DESKTOP_OS_TYPES.contains(&os) {
+        return;
+    }
+    let props = adapter_fed_props();
+    let mut wrong = Vec::new();
+    for (event, fields) in ADAPTER_FED_FIELDS {
+        for field in fields {
+            let empty = props[event].get(*field).is_none_or(Value::is_null);
+            let gap = ardia_telemetry::schema::os_gap(event, field, os);
+            match (empty, gap) {
+                (true, None) => wrong.push(format!(
+                    "{event}.{field} is empty on {os}: fill it through a platform adapter or list it in crates/ardia-telemetry/os-gaps.json"
+                )),
+                (false, Some(_)) => wrong.push(format!(
+                    "{event}.{field} is sent on {os} now: drop its {os} entry from crates/ardia-telemetry/os-gaps.json"
+                )),
+                _ => {}
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(
+        props["perf_memory"]["browser_cpu_pct"]
+            .as_f64()
+            .is_some_and(|pct| pct >= 0.0)
+    );
+}
+
+#[test]
+fn the_cross_os_gap_list_names_only_fields_the_shared_builders_send() {
+    let gaps = ardia_telemetry::schema::os_gaps();
+    let checked: std::collections::BTreeSet<String> = ADAPTER_FED_FIELDS
+        .iter()
+        .flat_map(|(event, fields)| fields.iter().map(move |f| format!("{event}.{f}")))
+        .collect();
+    let launch_marks = crate::launch_journey::launch_mark_properties(
+        &crate::launch_journey::LaunchJourney::default(),
+        0,
+        None,
+        None,
+        |at| at,
+    );
+    let freeze = ardia_profile::report::freeze_event(
+        &ardia_profile::Hang {
+            samples: Some(1),
+            leaf_samples: Some(1),
+            stack: ardia_profile::Stack::from_frames(&[ardia_profile::Frame {
+                image: ardia_profile::Image::Ardia,
+                offset: 1,
+            }]),
+            load: ardia_profile::Load {
+                page_ins: Some(1),
+                ..ardia_profile::Load::default()
+            },
+            ..ardia_profile::Hang::default()
+        },
+        Duration::from_secs(60),
+    );
+    for key in gaps.fields.keys() {
+        let (event, field) = key.split_once('.').expect("event.field");
+        let built = checked.contains(key)
+            || (event == "app_freeze" && freeze.contains_key(field))
+            || (event == "perf_launch"
+                && (launch_properties(&LaunchInput {
+                    t0: 0,
+                    premain: None,
+                    main: None,
+                    engine: None,
+                    first_window: None,
+                    tabs: 0,
+                    windows: 0,
+                    history: 0,
+                    oldest_visit: None,
+                    boot_time: None,
+                    session: session(),
+                    load_1m: None,
+                    launched_hidden: false,
+                    update_prewarm: None,
+                })
+                .contains_key(field)
+                    || launch_marks.contains_key(field)))
+            || gaps.adapters.values().flatten().any(|k| k == key);
+        assert!(
+            built,
+            "{key} is in os-gaps.json but no shared builder sends it"
+        );
     }
 }
