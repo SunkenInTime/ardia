@@ -315,7 +315,8 @@ apply.sh also has two hooks for idle wakeups:
 `TabHoverCardImages` off; `AlignWakeUps` and
 `ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true` on; `--disable-stack-profiler`),
 applied by `InitializeLinuxLaunchConfig` and both Windows entry points (`AddLaunchSwitches` and
-`BeforeWebUIChromeMain`) through mergers that leave an explicit opposite switch alone. Linux keeps its
+`BeforeWebUIChromeMain`) through mergers that leave an explicit opposite feature switch alone. The hosted Windows shell
+turns `SettingsGlowupJourneys` off whatever the command line says (#2326). Linux keeps its
 unconditional `DevToolsAcceptDebuggingConnections` disable ahead of that call so Chromium's approval
 mode never replaces the CLI control server. `DeferSpellcheckInitialization` stays macOS-only because
 Chromium 159 defines it under `BUILDFLAG(IS_MAC)`. `test_every_macos_launch_default_reaches_linux_and_windows`

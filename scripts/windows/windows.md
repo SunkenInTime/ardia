@@ -91,10 +91,11 @@ The bullets below that name the React Native app describe what it did, for an up
 
 - Features the engine turns off at launch (`AddLaunchSwitches` and `BeforeWebUIChromeMain` in
   `scripts/windows/engine/src/ardia/win/main.cc`): `CalculateNativeWinOcclusion` is appended unconditionally to
-  `--disable-features`, while `SettingsGlowupJourneys` (engine `windows-engine-20261117-9`, #2326),
-  `DevToolsAcceptDebuggingConnections` (#11702) and the other cross-platform quiet launch defaults come from
+  `--disable-features`, and so is `SettingsGlowupJourneys` in the hosted shell (engine `windows-engine-20261117-9`,
+  #2326). `DevToolsAcceptDebuggingConnections` (#11702) and the other cross-platform quiet launch defaults come from
   `engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_launch_policy.h` via `AddDefaultDisabledFeatures` and
-  `AddDefaultEnabledFeatures`, so an explicit opposite switch still wins. `SettingsGlowupJourneys`
+  `AddDefaultEnabledFeatures`, so an explicit opposite feature switch still wins; `BeforeWebUIChromeMain` takes
+  `SettingsGlowupJourneys` from there too. `SettingsGlowupJourneys`
   feeds Chrome's own guided tours, which Ardia never shows, and its chrome://settings handlers CHECK for a tracked
   browser view in the tab's window, which a hidden page window doesn't have. The Mac turns it off too (#2289). The
   `engine settings:` self-checks change a search engine, a site permission, the theme and browsing data through
