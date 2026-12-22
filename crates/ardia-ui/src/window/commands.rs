@@ -17,6 +17,7 @@ use crate::popovers::menu_items::link_text;
 use crate::settings::SettingsDestination;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
+use crate::window::torn_off;
 
 fn is_web_page(url: &str) -> bool {
     let lower = url.trim_start().to_ascii_lowercase();
@@ -531,9 +532,10 @@ impl BrowserWindowView {
         {
             return;
         }
+        let (origin, scale) = (window.bounds().origin, crate::scale::current());
         let frame = source
             .frame
-            .map(|frame| torn_off_frame(frame, at, crate::scale::current()));
+            .map(|frame| torn_off::frame(frame, origin, at, scale));
         self.host.dispatch(Action::TearOffTabs { tabs, frame });
         self.on_store(ardia_state::Topics::ALL, window, cx);
     }
@@ -1747,47 +1749,5 @@ impl BrowserWindowView {
             OpenPlan::NavigateIn(_) => self.open_input(kind.page().url(), false, window, cx),
             OpenPlan::NewTab => self.open_input(kind.page().url(), true, window, cx),
         }
-    }
-}
-
-pub const TORN_OFF_GRAB: (f64, f64) = (90.0, 70.0);
-
-pub fn torn_off_frame(
-    from: ardia_state::model::Frame,
-    at: (f32, f32),
-    scale: f32,
-) -> ardia_state::model::Frame {
-    let scale = f64::from(scale);
-    let x = from.x + f64::from(at.0) * scale;
-    let y = from.y + from.height - f64::from(at.1) * scale;
-    ardia_state::model::Frame::new(
-        (x - TORN_OFF_GRAB.0 * scale).round(),
-        (y - from.height + TORN_OFF_GRAB.1 * scale).round(),
-        from.width,
-        from.height,
-    )
-}
-
-#[cfg(test)]
-mod torn_off_tests {
-    use super::*;
-    use ardia_state::model::Frame;
-
-    #[test]
-    fn a_tab_dropped_outside_opens_a_window_whose_grab_offsets_are_root_points_at_the_scale() {
-        let from = Frame::new(5000.0, 0.0, 1000.0, 800.0);
-        assert_eq!(
-            torn_off_frame(from, (700.0, 100.0), 1.5),
-            Frame::new(
-                5000.0 + 1050.0 - 135.0,
-                800.0 - 150.0 - 800.0 + 105.0,
-                1000.0,
-                800.0
-            )
-        );
-        assert_eq!(
-            torn_off_frame(Frame::new(100.0, 200.0, 1000.0, 800.0), (40.0, 60.0), 1.0),
-            Frame::new(50.0, 210.0, 1000.0, 800.0)
-        );
     }
 }
