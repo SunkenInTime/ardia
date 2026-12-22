@@ -4,7 +4,6 @@ import re
 import runpy
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from support import SOURCE, DESKTOP_SOURCE, REPO
@@ -15,6 +14,8 @@ MACOS_ONLY_LAUNCH_FEATURES = {
     'AsyncLiveResize': 'macOS NSWindow live resize only',
     'MacAppCodeSignClone': 'macOS code signature clone only',
     'MacOcclusionForceShutoff': 'macOS occlusion only',
+    'TimerSlackMac': 'macOS timers only',
+    'PwaNavigationCapturing': 'macOS opens links in installed apps itself (#10038)',
     'HoldCompositorWhileOccluded': 'patched only in the mac series',
     'SuppressFullscreenFromUnfocusedView': 'macOS key window full screen only',
     'DeferSpellcheckInitialization': 'BUILDFLAG(IS_MAC) only in Chromium 159 (chrome/common/chrome_features.cc:191)',
@@ -584,9 +585,7 @@ class LaunchSwitchTests(unittest.TestCase):
                            cwd=cls.root, check=True, text=True, input="""
 #[path = "."]
 mod platform {
-    #[cfg_attr(target_os = "macos", path = "launch/macos.rs")]
-    #[cfg_attr(windows, path = "launch/windows.rs")]
-    #[cfg_attr(not(any(target_os = "macos", windows)), path = "launch/platform.rs")]
+    #[path = "launch/macos.rs"]
     pub(crate) mod launch;
 }
 mod launch;
@@ -609,25 +608,39 @@ fn main() {
         return {platform: output.splitlines() for platform, output in outputs.items()}
 
     def test_every_macos_launch_default_reaches_linux_and_windows(self):
-        def names(switches, list_name):
+        def features(switches, list_name):
             prefix = f'--{list_name}='
             entries = [entry for switch in switches if switch.startswith(prefix)
                        for entry in switch[len(prefix):].split(',')]
-            return {entry.lstrip('*').split('<')[0].split(':')[0].split('.')[0].strip() for entry in entries}
+            return {entry.lstrip('*').split('<')[0].split(':')[0].split('.')[0].strip(): entry for entry in entries}
+
+        def names(switches, list_name):
+            return set(features(switches, list_name))
 
         outputs = self.launcher_outputs()
+        for platform, switches in outputs.items():
+            with self.subTest(platform=platform, conflict=True):
+                self.assertEqual(names(switches, 'disable-features') & names(switches, 'enable-features'), set())
         mac = outputs.pop('macOS')
         for list_name in ('disable-features', 'enable-features'):
             expected = names(mac, list_name) - set(MACOS_ONLY_LAUNCH_FEATURES)
             for platform, switches in outputs.items():
                 with self.subTest(platform=platform, list=list_name):
-                    self.assertEqual(sorted(expected - names(switches, list_name)), [])
+                    wanted, found = features(mac, list_name), features(switches, list_name)
+                    self.assertEqual({name: found.get(name) for name in expected}, {name: wanted[name] for name in expected})
         for platform, switches in outputs.items():
             with self.subTest(platform=platform):
                 self.assertEqual(switches.count('--disable-stack-profiler'), 1)
         stale = [name for name in MACOS_ONLY_LAUNCH_FEATURES
                  if name not in names(mac, 'disable-features') | names(mac, 'enable-features')]
         self.assertEqual(stale, [])
+
+    def test_hosted_windows_never_loads_the_settings_page_that_needs_a_tracked_window(self):
+        for name in ('SettingsGlowupJourneys', 'SettingsGlowupJourneys<Trial'):
+            switches = self.launcher_outputs(f'--enable-features={name}')['Windows Hosted']
+            disabled = [s for s in switches if s.startswith('--disable-features=')]
+            self.assertEqual(len(disabled), 1)
+            self.assertEqual(disabled[0].split('=', 1)[1].split(',').count('SettingsGlowupJourneys'), 1)
 
     def test_launch_defaults_yield_to_an_explicit_opposite_switch(self):
         outputs = self.launcher_outputs(
@@ -692,11 +705,7 @@ fn main() {
                     self.assertNotIn('--single-process', switches)
                     self.assertEqual([s for s in switches if s.startswith('--js-flags=')], ['--js-flags=' + js])
                     enabled = [f for s in switches if s.startswith('--enable-features=') for f in s.split('=', 1)[1].split(',')]
-                    canvas = (
-                        platform in ('Linux', 'Windows Hosted', 'Windows WebUI')
-                        or (platform == 'macOS' and sys.platform in ('darwin', 'win32'))
-                    )
-                    self.assertEqual(enabled.count('Canvas2dDeferredFlush'), int(canvas))
+                    self.assertEqual(enabled.count('Canvas2dDeferredFlush'), 1)
                     self.assertNotIn('ProcessPerSiteUpToMainFrameThreshold',
                                      [re.split(r'[<:.]', f.lstrip('*'), maxsplit=1)[0] for f in enabled])
                     lists = [s.split('=', 1)[1] for s in switches if s.startswith('--disable-features=')]

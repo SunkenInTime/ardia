@@ -142,7 +142,7 @@ jobs:
           launch check-inputs-test python3 scripts/windows/engine/check_inputs_test.py
           launch api-v2-test python3 scripts/windows/engine/api_v2_test.py
           launch desktop-parity-test python3 scripts/windows/engine/desktop_parity_test.py
-          launch launch-memory-test bash -c 'cd engine/ardiacore-linux/tests && python3 -m unittest test_launch_switches.LaunchSwitchTests.test_desktop_memory_policy_matches_across_browser_launchers'
+          launch launch-memory-test bash -c 'cd engine/ardiacore-linux/tests && python3 -m unittest -k test_desktop_memory_policy_matches -k test_every_macos_launch_default -k test_hosted_windows_never_loads -k test_launch_defaults_yield test_launch_switches'
           launch prebuilt-test python3 scripts/windows/engine/prebuilt_test.py
           launch check-inputs python3 scripts/windows/engine/check_inputs.py
           launch series-win-test python3 scripts/windows/engine/series_win_test.py
