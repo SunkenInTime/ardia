@@ -232,7 +232,12 @@ pub fn utility_native(window: &mut gpui::Window) -> Option<NativeWindowHandle> {
         .map(|native| NativeWindowHandle(native.cast()))
 }
 
-pub fn remember_utility_frame(window: &mut gpui::Window, kind: UtilityWindowKind) {
+pub fn remember_utility_frame(
+    window: &mut gpui::Window,
+    kind: UtilityWindowKind,
+    _: Option<&std::path::Path>,
+    _: &mut gpui::App,
+) {
     if let Some(native) = crate::host_window::backend::ns_window_ptr(window) {
         restore_and_watch_aux(native, kind);
     }

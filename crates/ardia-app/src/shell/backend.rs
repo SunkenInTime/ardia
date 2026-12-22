@@ -24,7 +24,11 @@ pub(crate) trait ShellBackend {
     }
     fn dismiss_quit_question(_: u64) {}
 
-    fn utility_placement(_: UtilityWindowKind) -> Option<ardia_ui::UtilityPlacement> {
+    fn utility_placement(
+        _: UtilityWindowKind,
+        _: Option<&std::path::Path>,
+        _: &App,
+    ) -> Option<ardia_ui::UtilityPlacement> {
         None
     }
 
