@@ -16,6 +16,7 @@ mod bookmarks_page;
 mod browser;
 mod capture;
 mod capture_blocks;
+mod carried_tab;
 mod chrome_geometry;
 mod close_tab_entry;
 mod closed_tab_page_focus;

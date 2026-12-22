@@ -88,6 +88,7 @@ impl FoldedHead {
     }
 }
 
+mod carried_tab;
 mod cross_window;
 mod drop_hooks;
 mod edge_glow;
@@ -97,6 +98,7 @@ mod row_spots;
 #[cfg(test)]
 mod table_reuse_tests;
 mod window_tables;
+pub use carried_tab::{carried_tab, is_out};
 pub use cross_window::track_cross_window;
 mod tile_landing;
 use drop_hooks::{drop_event, in_a_group};
@@ -4270,25 +4272,6 @@ impl GhostLook {
     }
 }
 
-impl Drop for GhostView {
-    fn drop(&mut self) {
-        let Some(state) = take_drag(&self.ghost.window) else {
-            return;
-        };
-        let sidebar_px = with_window(&self.ghost.window, |s| s.sidebar_px);
-        let inside = match (state.grip.pointer, sidebar_px) {
-            (Some(pointer), Some((left, width))) => {
-                let x = f32::from(pointer.x);
-                x >= left && x <= left + width
-            }
-            _ => false,
-        };
-        if inside {
-            settle_after(&self.ghost.window, &state.tab, &state, true, None);
-        }
-    }
-}
-
 impl Ghost {
     pub fn landing_shift(&self) -> (f32, f32) {
         match self.chip {
@@ -4559,6 +4542,9 @@ impl Render for GhostView {
             tile: look.tile.value(now),
         });
         with_drag(&ghost.window, |s| s.grip.face = face);
+        if is_out(&ghost.window) {
+            return div();
+        }
         if page_hover.is_over() {
             let shown = self.card.progress(now).filter(|_| !page_hover.is_target());
             return div().children(shown.map(|progress| {

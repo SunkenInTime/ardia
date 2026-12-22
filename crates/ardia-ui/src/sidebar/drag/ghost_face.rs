@@ -340,3 +340,22 @@ fn ghost_count(ghost: &Ghost) -> AnyElement {
         )
         .into_any_element()
 }
+
+impl Drop for GhostView {
+    fn drop(&mut self) {
+        let Some(state) = take_drag(&self.ghost.window) else {
+            return;
+        };
+        let sidebar_px = with_window(&self.ghost.window, |s| s.sidebar_px);
+        let inside = match (state.grip.pointer, sidebar_px) {
+            (Some(pointer), Some((left, width))) => {
+                let x = f32::from(pointer.x);
+                x >= left && x <= left + width
+            }
+            _ => false,
+        };
+        if inside {
+            settle_after(&self.ghost.window, &state.tab, &state, true, None);
+        }
+    }
+}

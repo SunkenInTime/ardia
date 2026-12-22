@@ -2807,7 +2807,8 @@ impl Render for DockGhost {
         window: &mut gpui::Window,
         _: &mut gpui::Context<Self>,
     ) -> impl IntoElement {
-        let hidden = crate::sidebar::dock_drag::ghost_hidden(&self.window);
+        let hidden = crate::sidebar::dock_drag::ghost_hidden(&self.window)
+            || crate::sidebar::drag::is_out(&self.window);
         if crate::sidebar::dock_drag::active(&self.window) {
             window.request_animation_frame();
         }

@@ -6387,6 +6387,7 @@ impl BrowserWindowView {
                 crate::window::layout::frame_drag_rects(&layout, window_full, page_full),
             ))
             .child(chrome_root)
+            .children(crate::sidebar::drag::carried_tab(&chrome, window, cx))
             .when(!crate::window::viewports::idle(self.gpui_window), |this| {
                 this.child(crate::window::viewports::sweep())
             });
