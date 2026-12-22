@@ -404,8 +404,9 @@ fn taken_for(
         return None;
     }
     match cx.update_window(window, |_, window, cx| {
+        let plugins_listen = ardia_ui::keybindings::plugins::has_live_bindings(cx);
         if let Some(keystroke) = keystroke {
-            if ardia_ui::keybindings::plugins::has_live_bindings(cx) {
+            if plugins_listen {
                 watch_keyboard_loss(target);
             }
             let event = gpui::KeyDownEvent {
@@ -424,7 +425,9 @@ fn taken_for(
                 reserved_command_for(&keystroke, &contexts, cx)?;
             }
         } else if !dismiss {
-            window.dispatch_event(gpui::PlatformInput::KeySequenceInterrupted, cx);
+            if plugins_listen {
+                window.dispatch_event(gpui::PlatformInput::KeySequenceInterrupted, cx);
+            }
             return None;
         }
         Some((window.focused(cx), false))
@@ -1025,6 +1028,36 @@ mod tests {
             assert_eq!(runs.get(), usize::from(finishes));
         }
         unsafe { ActivateKeyboardLayout(layout_before, 0) };
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn composed_text_in_a_hosted_page_reaches_ardia_only_for_plugin_shortcuts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        let interruptions = std::rc::Rc::new(Cell::new(0));
+        let seen = std::rc::Rc::clone(&interruptions);
+        let _seen = cx
+            .update_window(handle, |_, window, _| {
+                window.on_key_sequence_interrupted(move |_, _| seen.set(seen.get() + 1))
+            })
+            .expect("the window is open");
+
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, VK_PROCESSKEY, true),
+            ardia.page
+        );
+        assert_eq!(interruptions.get(), 0);
+
+        let _plugin = plugin_runs(&["ctrl-shift-x t"], handle, cx);
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, VK_PROCESSKEY, true),
+            ardia.page
+        );
+        assert_eq!(interruptions.get(), 1);
         forget(handle);
     }
 
