@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { channelOf, feedFacts, parsedItems, preflight, versionSettings } from "./preflight.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 import "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -62,7 +62,7 @@ const LIVE = feed([
 ]);
 
 function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0", notes = "---\ndate: 2026-11-22\nheadline: A test release.\n---\n\n- A fix.\n", plistVersion = "@VERSION@", plistBuild = "@BUILD@" } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "ac-preflight-"));
+  const dir = testFolder("ac-preflight-");
   pluginFixture(dir, version);
   const marketing = versions ?? [version];
   writeFileSync(
@@ -391,7 +391,7 @@ function preflightStep() {
 }
 
 function runPreflightStep({ ghStub, sleepStub, waitBudget = 0, waitInterval, dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", scheduledRuns = "", shepherdRuns = "", nonCommitRuns = {}, runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates", history = () => ({ head: "0".repeat(40), tested: "" }), mainPages = (tested) => [tested] }) {
-  const dir = mkdtempSync(join(tmpdir(), "ac-preflight-step-"));
+  const dir = testFolder("ac-preflight-step-");
   const { head: sha, tested: testedMain } = history(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);

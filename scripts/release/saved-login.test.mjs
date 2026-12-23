@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const scripts = fileURLToPath(new URL("../../.agents/skills/release/scripts/", import.meta.url));
 const { commandLineProblem, judgeLogin, loginOf, madeUpLogin, resultLine, scrubbed, signatureProblem, tryLogin } = await import(join(scripts, "lib/saved-login.mjs"));
@@ -46,7 +46,7 @@ test("the login is tried before a new tab hides its page, where the form would s
 });
 
 test("both scripts refuse an app that isn't signed ad hoc before they start it", { skip: process.platform !== "darwin" && "needs a Mac" }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "saved-login-"));
+  const dir = testFolder("saved-login-");
   const app = join(dir, "Ardia.app");
   mkdirSync(join(app, "Contents"), { recursive: true });
   writeFileSync(join(app, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.ardia.browser.unsigned</string></dict></plist>`);

@@ -15,6 +15,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
+@Suppress("UNCHECKED_CAST")
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [ShadowWebViewFeature::class])
 class ShownPageStaysLoadedTest {
@@ -123,6 +124,34 @@ class ShownPageStaysLoadedTest {
         for (index in 1..5) open("behind$index", inBackground = true)
         engine.discardBackgroundPages()
         assertTrue(source.isLive && peek.isLive)
+    }
+
+    @Test
+    fun aBackgroundCallStaysLoadedUntilItsDocumentEnds() {
+        engine.enterFront()
+        val call = open("call")
+        engine.inUse.captureGranted("call")
+        for (id in listOf("second", "third", "fourth", "fifth")) open(id)
+        engine.discardBackgroundPages()
+        assertTrue(call.isLive)
+        engine.inUse.captureEnded("call")
+        engine.discardBackgroundPages()
+        assertFalse(call.isLive)
+    }
+
+    @Test
+    fun aBackgroundPageMakingSoundStaysLoadedHoweverShortTheSoundIs() {
+        engine.enterFront()
+        val rain = open("rain")
+        val sound = WebViewPage::class.java.getDeclaredField("sound").apply { isAccessible = true }.get(rain) as PageSound<Any>
+        val frame = Any()
+        sound.heard(PageSound.PREFIX + "1", frame)
+        for (id in listOf("second", "third", "fourth", "fifth")) open(id)
+        engine.discardBackgroundPages()
+        assertTrue(rain.isLive)
+        sound.forget(frame)
+        engine.discardBackgroundPages()
+        assertFalse(rain.isLive)
     }
 
     @Test

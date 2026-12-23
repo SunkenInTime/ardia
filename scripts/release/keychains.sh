@@ -43,7 +43,7 @@ isolate_keychain() {
 restore_keychains() {
   local file="$1" default saved now wanted line
   local -a list=()
-  [ -f "$file" ] || return 0
+  [ -s "$file" ] || { echo "error: no saved keychain settings at $file, so nothing was restored" >&2; return 1; }
   saved="$(cat "$file")" || return 1
   default="$(printf '%s\n' "$saved" | head -1)"
   while IFS= read -r line; do

@@ -3798,7 +3798,7 @@ impl BrowserWindowView {
         if window.is_window_active()
             && !self.panel.is_open()
             && self.natives.holds_focus(window, cx)
-            && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
+            && let Some(tab) = self.page_focus_target().map(|tab| tab.id.clone())
         {
             self.focus_engine_page(tab, FocusRestore::None, window, cx);
         }

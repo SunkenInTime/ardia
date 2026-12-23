@@ -160,6 +160,7 @@ fn boot(engine: Arc<dyn BrowserEngine>, config: &LaunchConfig) -> anyhow::Result
     });
     let mut kept = once_owned();
     kept.extend(native_messaging);
+    kept.extend(platform::save_before_the_session_ends(&coordinator));
     Ok(Booted {
         coordinator,
         wakes,

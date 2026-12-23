@@ -13,6 +13,9 @@ use super::official_update_tests::{
 use super::programs_tests::{Bench, bench, enable};
 use crate::plugins::official::{Download, FetchFailure, Limits};
 
+#[path = "command_line_stays_on_tests.rs"]
+mod command_line_stays_on_tests;
+
 fn version() -> &'static str {
     crate::cli::app_version()
 }

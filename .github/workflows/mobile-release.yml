@@ -36,7 +36,7 @@ permissions:
 
 jobs:
   ios:
-    if: inputs.platforms == 'both' || inputs.platforms == 'ios'
+    if: ${{ contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) && (inputs.platforms == 'both' || inputs.platforms == 'ios') }}
     uses: ./.github/workflows/ios-release.yml
     with:
       mode: ${{ inputs.dry_run && 'dry-run' || (inputs.channel == 'stable' && inputs.ios_build != '' && 'app-store' || 'upload') }}
@@ -46,7 +46,7 @@ jobs:
     secrets: inherit
 
   android:
-    if: inputs.platforms == 'both' || inputs.platforms == 'android'
+    if: ${{ contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) && (inputs.platforms == 'both' || inputs.platforms == 'android') }}
     permissions:
       contents: write
     uses: ./.github/workflows/android-release.yml

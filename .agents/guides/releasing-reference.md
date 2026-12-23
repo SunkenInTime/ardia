@@ -611,8 +611,8 @@ password, fails (`lib/saved-login.mjs`). `--gpui` tries the first profile's pass
 opens a new tab: a hidden tab's login form stays empty until that tab is in front. Both checks stop
 before they save or read a password when the copy isn't signed ad hoc or the engine doesn't confirm
 `--use-mock-keychain`. **The mock keychain doesn't prove the real one:** whether the updated app may still open the real
-`Ardia Safe Storage` item (its signature and access rights) is checked only by `signed-carryover.sh`, with a cookie, and
-only from a React Native build. Both run as test copies (bundle id `com.ardia.browser.carryover`, signed ad hoc) in
+`Ardia Safe Storage` item (its signature and access rights) is checked only by `signed-carryover.sh`, with a cookie and
+under a test bundle id. `carryover.sh` and its GPUI checks run as test copies (bundle id `com.ardia.browser.carryover`, signed ad hoc) in
 a fake home (`HOME` and `CFFIXED_USER_HOME`), so the real app's data, defaults and keychain are never touched.
 `carryover.sh <previous app> <new app> --back` (not part of `gpui-smoke.sh`) checks going back on the same setup: the previous build,
 then the new one adding a second session, then the previous one again must show both sessions' data without crashing
@@ -722,11 +722,16 @@ with the newest nightly, a stable with the newest stable. A React Native release
   engine, the GPUI-era tab, cookie and localStorage included. `signed-carryover.sh` (CI only, since it makes a
   throwaway keychain the default) repeats it on the real keychain: both apps re-signed with the Developer ID identity
   under one test bundle id and started as installed copies, the React Native app creates the Ardia Safe Storage item
-  and stores a cookie under it, and the GPUI app must decrypt it, send it back to the local server and ask the local update feed. Once the build it
+  and stores a cookie under it, and the GPUI app must decrypt it, send it back to the local server and ask the local update feed. It refuses a runner
+  GitHub doesn't host and any Mac with a real Ardia on it, and in CI a refusal fails. Once the build it
   replaces and the newest stable are both the GPUI app, `carryover.sh --gpui-update` runs too: that build starts on two tabs, with a second profile's window beside them, and saves a persistent and a session cookie and
   localStorage in its active tab, plus a made-up login in each of two profiles; this one restores that tab, reads them, fills in both passwords and adds its own cookies; that build again restores
   it and reads everything back, each keeping every tab in `session.json` and the persistent cookies in the engine
-  profile (`gpui-update-carryover.mjs`, the same fake home and test bundle id), and neither crashes.
+  profile (`gpui-update-carryover.mjs`, the same fake home and test bundle id), and neither crashes. `signed-carryover.sh`
+  then runs from that build too, after the React Native one because both change the runner's keychain list. It proves that
+  this build still gets its key from the keychain item the previous one made, under a test bundle id and a test signature,
+  not from the item of someone who already uses Ardia. It only reports for now: `signed_update_must_pass` at the top of
+  `gpui-smoke.sh` becomes `1` once it has passed in a real nightly's dry run.
 - **A React Native release while the newest nightly is the GPUI app (the way back):** the same identity checks the
   other way, the GPUI app's Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it.
 - **Neither:** nothing to check.

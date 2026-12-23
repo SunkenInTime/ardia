@@ -3264,6 +3264,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "memmap2",
  "notify-rust",
  "oo7",
  "open",

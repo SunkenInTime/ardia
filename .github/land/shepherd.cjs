@@ -38,7 +38,7 @@ const CACHES_WORKFLOW = "caches.yml";
 const CACHE_USAGE_ROUTE = "GET /repos/{owner}/{repo}/actions/cache/usage";
 const CACHE_DISPATCH_BYTES = 7.5e9;
 const FLAKY_PATH = path.join(__dirname, "flaky.json");
-const TEAM_PATH = path.join(__dirname, "..", "TEAM.td");
+const OWNER_PATH = path.join(__dirname, "..", "OWNER.td");
 
 const PR_FIELDS = `
   number title url updatedAt isDraft isCrossRepository headRefName headRefOid mergeable state ${gate.FACT_FIELDS}
@@ -137,7 +137,7 @@ function parseTeam(text) {
 }
 
 function loadTeam() {
-  return parseTeam(fs.readFileSync(TEAM_PATH, "utf8"));
+  return parseTeam(fs.readFileSync(OWNER_PATH, "utf8"));
 }
 
 function validateFlaky(entries, now = Date.now()) {

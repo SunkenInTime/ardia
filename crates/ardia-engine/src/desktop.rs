@@ -63,6 +63,7 @@ pub type Sink = Arc<dyn Fn(&str, HostPayload<'_>) + Send + Sync>;
 pub type Questions = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 
 pub const MAX_HOST_EVENT_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_DEVTOOLS_EVENT_BYTES: usize = 16 * 1024 * 1024 + 64 * 1024;
 pub const MAX_PROMPT_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_OFFER_EVENT_BYTES: usize = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -93,13 +94,16 @@ fn length_within(text: *const c_char, limit: usize) -> Option<usize> {
     (0..=limit).find(|&at| unsafe { *bytes.add(at) } == 0)
 }
 
+fn limit_for(topic: &str) -> usize {
+    match topic {
+        "tab.opened" => MAX_OFFER_EVENT_BYTES,
+        "engine" | "cliDevTools" => MAX_DEVTOOLS_EVENT_BYTES,
+        _ => MAX_HOST_EVENT_BYTES,
+    }
+}
+
 fn admits(topic: &str, json: &[u8]) -> bool {
-    let limit = if topic == "tab.opened" {
-        MAX_OFFER_EVENT_BYTES
-    } else {
-        MAX_HOST_EVENT_BYTES
-    };
-    json.len() <= limit
+    json.len() <= limit_for(topic)
 }
 
 pub trait DesktopTransport: Send + Sync + 'static {
@@ -259,13 +263,10 @@ unsafe extern "C" fn desktop_event(
         if json.is_null() {
             return sink(&topic, HostPayload::Json("{}"));
         }
-        let Some(length) = length_within(json, MAX_HOST_EVENT_BYTES) else {
+        let Some(length) = length_within(json, limit_for(&topic)) else {
             return sink(&topic, HostPayload::TooLarge);
         };
         let bytes = unsafe { std::slice::from_raw_parts(json.cast::<u8>(), length) };
-        if !admits(&topic, bytes) {
-            return sink(&topic, HostPayload::TooLarge);
-        }
         sink(&topic, HostPayload::Json(&String::from_utf8_lossy(bytes)));
     }));
 }
@@ -1067,7 +1068,13 @@ impl DesktopShared {
     fn deliver(&self, topic: &str, payload: HostPayload<'_>) {
         let json = match payload {
             HostPayload::Json(json) if admits(topic, json.as_bytes()) => json,
-            _ => return self.reject("an event over its wire size limit"),
+            _ => {
+                self.reject("an event over its wire size limit");
+                if matches!(topic, "engine" | "cliDevTools") {
+                    self.bus.record_loss(1, false);
+                }
+                return;
+            }
         };
         match topic {
             "tab" => self.deliver_tab(json),
@@ -1079,15 +1086,21 @@ impl DesktopShared {
             "bridge" => self.deliver_bridge(json),
             "relaunch" => self.deliver_relaunch(json),
             "engine" => {
-                let payload: Value = serde_json::from_str(json).unwrap_or(Value::Null);
-                let inner = payload
+                let mut envelope: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+                let inner = envelope
                     .get("topic")
                     .and_then(Value::as_str)
-                    .unwrap_or_default();
+                    .unwrap_or_default()
+                    .to_owned();
+                if inner != "cliDevTools" && json.len() > MAX_HOST_EVENT_BYTES {
+                    return self.reject("an event over its wire size limit");
+                }
                 if !inner.is_empty() {
-                    let body = payload.get("payload").cloned().unwrap_or_else(|| json!({}));
-                    self.bus
-                        .publish(abi::decode_service_event(inner, &body.to_string()));
+                    let body = envelope
+                        .get_mut("payload")
+                        .map(Value::take)
+                        .unwrap_or_else(|| json!({}));
+                    self.bus.publish(abi::decode_service_value(&inner, body));
                 }
             }
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
@@ -7111,6 +7124,71 @@ mod tests {
         assert_eq!(length_within(bounded.as_ptr().cast(), 15), None);
     }
 
+    fn engine_with_table_sink() -> DesktopEngine<ApiTransport> {
+        let good = table(
+            ARDIA_ENGINE_API_VERSION,
+            std::mem::size_of::<ArdiaEngineApi>() as u32,
+            Some(table_host),
+        );
+        let transport = unsafe { ApiTransport::new(good, EngineBackend::Linux) }.unwrap();
+        DesktopEngine::new(transport).unwrap()
+    }
+
+    #[test]
+    fn large_devtools_events_arrive_intact_wrapped_and_direct() {
+        let payload = json!({
+            "session": 7,
+            "method": "Tracing.dataCollected",
+            "params": { "blob": "x".repeat(5 * 1024 * 1024) }
+        });
+        let direct = payload.to_string();
+        let wrapped = format!(r#"{{"topic":"cliDevTools","payload":{direct}}}"#);
+        let _attached = ATTACHING.lock();
+        let engine = engine_with_table_sink();
+        let events = engine.subscribe();
+        for (topic, wire) in [("engine", wrapped), ("cliDevTools", direct)] {
+            table_emit(topic, &wire, None);
+            assert!(matches!(
+                events.drain().as_slice(),
+                [EngineEvent::Service(service)]
+                    if service.topic_kind() == ServiceTopic::CliDevTools && service.payload == payload
+            ));
+        }
+        assert_eq!(engine.rejected_host_input(), 0);
+    }
+
+    #[test]
+    fn other_engine_services_keep_the_host_event_limit() {
+        let wrapped = json!({
+            "topic": "history.changed",
+            "payload": { "blob": "x".repeat(5 * 1024 * 1024) }
+        });
+        let _attached = ATTACHING.lock();
+        let engine = engine_with_table_sink();
+        let events = engine.subscribe();
+        table_emit("engine", &wrapped.to_string(), None);
+        assert_eq!(engine.rejected_host_input(), 1);
+        assert!(events.drain().is_empty());
+    }
+
+    #[test]
+    fn oversized_devtools_events_report_transport_loss() {
+        let oversized = "x".repeat(MAX_DEVTOOLS_EVENT_BYTES + 1);
+        let _attached = ATTACHING.lock();
+        let engine = engine_with_table_sink();
+        let events = engine.subscribe();
+        let loss = EngineEvent::EventsDropped {
+            count: 1,
+            resync: false,
+        };
+        table_emit("engine", &oversized, None);
+        assert_eq!(engine.rejected_host_input(), 1);
+        assert_eq!(events.drain(), std::slice::from_ref(&loss));
+        engine.deliver("cliDevTools", &oversized);
+        assert_eq!(engine.rejected_host_input(), 2);
+        assert_eq!(events.drain(), [loss]);
+    }
+
     #[test]
     fn oversized_prompts_and_offers_from_the_engine_are_dropped() {
         let prompt = format!(
@@ -7118,13 +7196,7 @@ mod tests {
             "x".repeat(MAX_PROMPT_EVENT_BYTES)
         );
         let _attached = ATTACHING.lock();
-        let good = table(
-            ARDIA_ENGINE_API_VERSION,
-            std::mem::size_of::<ArdiaEngineApi>() as u32,
-            Some(table_host),
-        );
-        let transport = unsafe { ApiTransport::new(good, EngineBackend::Linux) }.unwrap();
-        let engine = DesktopEngine::new(transport).unwrap();
+        let engine = engine_with_table_sink();
         let events = engine.subscribe();
         table_emit("bridge", &prompt, None);
         table_emit(

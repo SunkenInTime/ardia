@@ -38,6 +38,9 @@ impl BrowserWindowView {
                     }
                     return;
                 }
+                if window.keys_are_elsewhere() {
+                    return;
+                }
                 let took = host.focus_page(tab);
                 if let (FocusRestore::WebKit(consent), Some(took)) = (restore, took) {
                     let outcome = if took {

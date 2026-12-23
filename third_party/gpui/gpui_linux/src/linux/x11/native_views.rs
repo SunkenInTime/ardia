@@ -1452,6 +1452,12 @@ impl X11NativeViews {
         ancestors
     }
 
+    pub(crate) fn keys_are_elsewhere(&self) -> bool {
+        let held = self.input_focus_ancestors();
+        let nobody = [x11rb::NONE, u32::from(xproto::InputFocus::POINTER_ROOT)];
+        held.first().is_some_and(|focus| !nobody.contains(focus)) && !held.contains(&self.window)
+    }
+
     fn input_focus_is_in_a_view(&self) -> bool {
         let ancestors = self.input_focus_ancestors();
         self.views
@@ -1465,7 +1471,9 @@ impl X11NativeViews {
         match id {
             Some(id) => {
                 self.view_may_return.set(true);
-                self.focus_view(id);
+                if !self.keys_are_elsewhere() {
+                    self.focus_view(id);
+                }
             }
             None => {
                 self.note_view_with_keys(None);

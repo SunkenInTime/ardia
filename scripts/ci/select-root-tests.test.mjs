@@ -132,14 +132,18 @@ test("every root test lands exactly once with balanced work including shard one'
     assert.deepEqual(partitionFiles(files.toReversed(), 4, penalty), buckets);
     const weights = buckets.map((bucket, index) => bucket.files.reduce((sum, file) => sum + fileWeight(file), index === 0 ? penalty : 0));
     assert.ok(Math.max(...weights) - Math.min(...weights) <= 1, weights.join(", "));
-    assert.ok(!buckets[0].files.includes("scripts/agent/run.test.mjs"));
+    assert.ok(!buckets[0].files.includes("scripts/release/signed-carryover.test.mjs"));
     if (expected === 12) {
       const slowest = files.toSorted((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b)).slice(0, 4);
       for (const bucket of buckets) assert.ok(slowest.includes(bucket.files[0]));
-      for (const file of ["scripts/agent/run.test.mjs", "scripts/linux/crash-report-test.test.mjs", "scripts/ci/workflow-paths.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs"]) {
+      for (const file of ["scripts/release/signed-carryover.test.mjs", "scripts/agent/run.test.mjs", "scripts/linux/crash-report-test.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs"]) {
         assert.ok(slowest.includes(file), file);
       }
       assert.ok(fileWeight("scripts/agent/film-flow-windows.test.mjs") >= 30);
+      assert.notEqual(
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/release/signed-carryover.test.mjs")),
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/agent/run.test.mjs")),
+      );
       assert.notEqual(
         buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/crash-report-test.test.mjs")),
         buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/smoke-gpui-wayland.test.mjs")),

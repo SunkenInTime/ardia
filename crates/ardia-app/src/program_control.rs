@@ -101,6 +101,7 @@ pub struct ControlWrites {
     queue: VecDeque<Queued>,
     latest_request: u64,
     slow_start_retries: u8,
+    restore: restore::Restore,
 }
 
 impl ControlWrites {
@@ -109,6 +110,7 @@ impl ControlWrites {
             return false;
         }
         let first = self.applied_on.replace(on).is_none();
+        self.restore.committed(on, first);
         self.slow_start_retries = 0;
         self.latest_request += 1;
         self.queue.push_back(Queued {
@@ -583,34 +585,6 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn restore_migrated_control(&self) -> Result<(), String> {
-        self.restore_control(None)
-    }
-
-    fn restore_control(&self, request: Option<u64>) -> Result<(), String> {
-        if !self.program_control_on() {
-            let writes = self.bridge.lock().program_control.writes();
-            self.store()
-                .dispatch_if(
-                    ardia_state::Action::InferSettings {
-                        patch: ardia_state::settings::SettingsPatch::new().set(CONTROL_KEY, true),
-                    },
-                    |state| {
-                        !state.settings.cli_control
-                            && !state.settings_meta.chosen_here(CONTROL_KEY)
-                            && request.is_none_or(|id| writes.lock().latest_request == id)
-                    },
-                )
-                .map_err(|problem| problem.to_string())?;
-        }
-        if self.program_control_on() {
-            self.sync_control_server();
-        } else {
-            log::info!("Command Line: control is off. Turn on Command Line in Settings › Plugins.");
-        }
-        Ok(())
-    }
-
     pub(crate) fn watch_control_writes(&self) {
         let writes = self.bridge.lock().program_control.writes();
         self.store().on_commit(move |state| {
@@ -763,6 +737,7 @@ impl AppCoordinator {
             };
             self.send_control(&engine, send);
         }
+        self.ask_before_restoring(&engine);
     }
 
     pub(crate) fn send_control(
@@ -821,8 +796,11 @@ impl AppCoordinator {
     }
 }
 
+#[path = "program_control_restore.rs"]
+mod restore;
 #[path = "program_control_stops.rs"]
 mod stops;
+pub(crate) use restore::remote_debugging_on;
 
 #[cfg(test)]
 #[path = "program_control_recovery.rs"]

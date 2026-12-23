@@ -33,8 +33,24 @@
   "mkdir-lock": {
     "scripts/agent/locked": 1
   },
-  "mktemp-cd": {
-    ".agents/skills/release/scripts/signed-carryover.sh": 1
+  "mktemp-cd": {},
+  "test-folder": {
+    "scripts/release/artifact-entry-fetch.test.mjs": 6,
+    "scripts/release/clean-checkout.test.mjs": 2,
+    "scripts/release/feed-sh.test.mjs": 2,
+    "scripts/release/gpui-premain-dylibs.test.mjs": 2,
+    "scripts/release/intel-workflow.test.mjs": 9,
+    "scripts/release/nightly-gate.test.mjs": 1,
+    "scripts/release/package.test.mjs": 1,
+    "scripts/release/promote-source.test.mjs": 2,
+    "scripts/release/publish.test.mjs": 1,
+    "scripts/release/quick-profiles.test.mjs": 2,
+    "scripts/release/site-version.test.mjs": 1,
+    "scripts/release/swift-shims.test.mjs": 1,
+    "scripts/release/update-tap.test.mjs": 1,
+    "scripts/release/windows-feed-check.test.mjs": 1,
+    "scripts/release/windows-feeds.test.mjs": 1,
+    "scripts/release/work-folders.test.mjs": 1
   },
   "expiring-skip": {}
 }

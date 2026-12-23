@@ -10,6 +10,7 @@
 // declare for that suite, so a proof hidden behind a cfg, or in a module nothing includes, can't go unnoticed.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesses.mjs";
@@ -209,40 +210,111 @@ export function judge(expected, results) {
   return problems;
 }
 
-function stream(command, args, options) {
+function stream(command, args, options, { buffer = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
-    const keep = (target) => (chunk) => {
+    const chunks = [];
+    const keep = (target, kind) => (chunk) => {
       output += chunk;
-      target.write(chunk);
+      if (buffer) chunks.push([kind, chunk]);
+      else target.write(chunk);
     };
-    child.stdout.setEncoding("utf8").on("data", keep(process.stdout));
-    child.stderr.setEncoding("utf8").on("data", keep(process.stderr));
+    child.stdout.setEncoding("utf8").on("data", keep(process.stdout, "stdout"));
+    child.stderr.setEncoding("utf8").on("data", keep(process.stderr, "stderr"));
     child.on("error", reject);
-    child.on("close", (code) => resolve({ code, output }));
+    child.on("close", (code) => resolve({ code, output, chunks }));
   });
 }
 
-async function runSuite(name, { harness, summary }, root = REPO) {
+function flushBuffered(chunks) {
+  for (const [kind, chunk] of chunks) {
+    (kind === "stderr" ? process.stderr : process.stdout).write(chunk);
+  }
+}
+
+function suiteTargetKey(suite, name) {
+  return suite ? posix.normalize(suite.targetDir ?? `target/kani/${suite.name}`) : `missing:${name}`;
+}
+
+async function runSuite(name, { harness, summary, buffer = false }, root = REPO) {
   const suite = readRegistry(root).suites.find((candidate) => candidate.name === name);
-  if (!suite) throw new Error(`no suite called ${name}`);
+  if (!suite) return { summaryMarkdown: "", error: `no suite called ${name}` };
   const { harnesses, divided } = suiteHarnesses(suite, root);
   const declared = harnesses.map((found) => found.name);
   const expected = harness ? declared.filter((found) => found.includes(harness)) : declared;
-  if (!expected.length) throw new Error(`${name} has no proof matching ${harness}`);
+  if (!expected.length) return { summaryMarkdown: "", error: `${name} has no proof matching ${harness}` };
   const { command, args, env, cwd } = kaniCommand(suite, { harness, exact: divided ? expected : undefined });
-  const { code, output } = await stream(command, args, { cwd: join(root, cwd), env: { ...process.env, ...env } });
+  const { code, output, chunks } = await stream(command, args, { cwd: join(root, cwd), env: { ...process.env, ...env } }, { buffer });
+  if (buffer) flushBuffered(chunks);
   const results = parseResults(output);
   const problems = judge(expected, results);
   if (code !== 0 && !problems.length) problems.push(`${command} exited ${code}`);
+  let summaryMarkdown = "";
   if (summary) {
     const slowest = [...results].sort((a, b) => (b.seconds ?? 0) - (a.seconds ?? 0));
     const rows = slowest.map((result) => `| ${result.name} | ${result.ok ? "proved" : "**failed**"} | ${result.seconds?.toFixed(1) ?? "?"} s |`);
-    appendFileSync(summary, [`### Kani: ${name}`, "", "| Proof | Result | Solver |", "| - | - | - |", ...rows, "", ...problems.map((problem) => `- ${problem}`), ""].join("\n"));
+    summaryMarkdown = [`### Kani: ${name}`, "", "| Proof | Result | Solver |", "| - | - | - |", ...rows, "", ...problems.map((problem) => `- ${problem}`), ""].join("\n");
   }
-  if (problems.length) throw new Error(`${name}: ${problems.length} problem(s)\n${problems.map((problem) => `  ${problem}`).join("\n")}`);
+  if (problems.length) {
+    return { summaryMarkdown, error: `${name}: ${problems.length} problem(s)\n${problems.map((problem) => `  ${problem}`).join("\n")}` };
+  }
   console.log(`${name}: ${results.length} proofs verified`);
+  return { summaryMarkdown, error: null };
+}
+
+export async function runSuites(
+  names,
+  options = {},
+  root = REPO,
+  { runner = runSuite, concurrency = Math.max(1, Math.min(4, availableParallelism())) } = {},
+) {
+  const suites = new Map(readRegistry(root).suites.map((suite) => [suite.name, suite]));
+  const limit = Math.max(1, Math.min(concurrency, names.length));
+  const buffer = limit > 1;
+  const pending = names.map((name, index) => ({
+    index,
+    name,
+    targetKey: suiteTargetKey(suites.get(name), name),
+  }));
+  const summaries = new Array(names.length).fill("");
+  const failures = new Array(names.length).fill(null);
+  const inUseTargets = new Set();
+  const active = new Set();
+
+  const launch = (item) => {
+    inUseTargets.add(item.targetKey);
+    const task = Promise.resolve()
+      .then(() => runner(item.name, { ...options, buffer }, root))
+      .then((outcome) => {
+        if (outcome?.summaryMarkdown) summaries[item.index] = outcome.summaryMarkdown;
+        if (outcome?.error) failures[item.index] = outcome.error;
+      })
+      .catch((error) => {
+        failures[item.index] = error instanceof Error ? error.message : String(error);
+      })
+      .finally(() => {
+        inUseTargets.delete(item.targetKey);
+        active.delete(task);
+      });
+    active.add(task);
+  };
+
+  while (pending.length || active.size) {
+    while (active.size < limit) {
+      const next = pending.findIndex((item) => !inUseTargets.has(item.targetKey));
+      if (next < 0) break;
+      launch(pending.splice(next, 1)[0]);
+    }
+    if (active.size) await Promise.race(active);
+  }
+
+  if (options.summary) {
+    const combined = summaries.filter(Boolean).join("");
+    if (combined) appendFileSync(options.summary, combined);
+  }
+  const errors = failures.filter(Boolean);
+  if (errors.length) throw new Error(errors.join("\n"));
 }
 
 function option(args, name) {
@@ -264,11 +336,7 @@ export async function main([mode, ...args], root = REPO) {
     console.log(JSON.stringify(ciJobs(suites)));
   } else if (mode === "run" && args[0]) {
     const named = args.slice(0, args.findIndex((arg) => arg.startsWith("--")) >>> 0);
-    const failures = [];
-    for (const name of named) {
-      await runSuite(name, { harness: option(args, "--harness"), summary: option(args, "--summary") }, root).catch((error) => failures.push(error.message));
-    }
-    if (failures.length) throw new Error(failures.join("\n"));
+    await runSuites(named, { harness: option(args, "--harness"), summary: option(args, "--summary") }, root);
   } else {
     const help = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
     console.log(help.slice(0, help.findIndex((line) => !line.startsWith("//"))).map((line) => line.replace(/^\/\/ ?/, "")).join("\n"));

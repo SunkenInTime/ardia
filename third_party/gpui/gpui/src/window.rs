@@ -5409,6 +5409,11 @@ impl Window {
         self.active.get()
     }
 
+    #[allow(missing_docs)]
+    pub fn keys_are_elsewhere(&self) -> bool {
+        self.platform_window.keys_are_elsewhere()
+    }
+
     /// Returns whether this window is considered to be the window
     /// that currently owns the mouse cursor.
     /// On mac, this is equivalent to `is_window_active`.

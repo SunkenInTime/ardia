@@ -15,7 +15,7 @@ use crate::msg::Msg;
 use crate::primitives::tokens::{Curve, Tween, duration};
 use crate::sidebar::motion_clock;
 use crate::window::layout::Rect;
-use crate::window::page_overlays::{HistoryDirection, HistoryItem, NavigationStep, history_items};
+use crate::window::page_overlays::{HistoryDirection, NavigationStep, history_items};
 
 mod render;
 
@@ -33,7 +33,6 @@ pub const LIST_PAD: f32 = space::M;
 pub const LIST_FAVICON: f32 = ardia_theme::layout::sidebar::ROW_FAVICON;
 pub const LIST_IDLE: Duration = duration::SLOWER;
 pub const SWIPE_DISMISS_SETTLE: Duration = Duration::from_millis(120);
-pub const LIST_MAX: usize = 15;
 pub const SNAPPY: Spring = Spring::SPLIT_SIZE;
 pub const PILL_SPRING: Spring = Spring::PILL;
 
@@ -157,17 +156,12 @@ pub fn list_top(height: f32, count: usize, selected: usize) -> f32 {
     height / 2.0 - LIST_ROW / 2.0 - LIST_PAD - rows_above_selected(count, selected) * LIST_ROW
 }
 
-pub fn list_fit(height: f32) -> usize {
-    (((height / 2.0 + LIST_ROW / 2.0 - LIST_PAD - 8.0) / LIST_ROW).floor() as usize).max(2)
-}
-
 pub fn swipe_items(
     steps: &[NavigationStep],
     direction: HistoryDirection,
     back_to_new_tab: bool,
 ) -> Vec<SwipeItem> {
-    let items: Vec<HistoryItem> = history_items(steps, direction, LIST_MAX);
-    let mut out: Vec<SwipeItem> = items
+    let mut out: Vec<SwipeItem> = history_items(steps, direction, steps.len())
         .into_iter()
         .map(|item| SwipeItem {
             title: item.title,
@@ -175,7 +169,7 @@ pub fn swipe_items(
             offset: Some(item.offset),
         })
         .collect();
-    if direction == HistoryDirection::Back && back_to_new_tab && out.len() < LIST_MAX {
+    if direction == HistoryDirection::Back && back_to_new_tab {
         out.push(SwipeItem {
             title: "New Tab".into(),
             url: String::new(),
@@ -469,9 +463,7 @@ impl SwipeOverlay {
         {
             return;
         }
-        let fit = list_fit(self.height);
-        let list: Vec<SwipeItem> = self.items.iter().take(fit).cloned().collect();
-        let count = list.len();
+        let count = self.items.len();
         self.list_y = self.last_dy;
         out.haptics.push(SwipeHaptic::Generic);
         self.pill = Sprung::at(rows_above_selected(count, 0) * LIST_ROW);
@@ -486,7 +478,7 @@ impl SwipeOverlay {
         self.list.retarget(1.0, duration::slow(), Curve::Fade, now);
         self.folding = None;
         if let Some(shown) = self.shown.as_mut() {
-            shown.list = Some(list);
+            shown.list = Some(self.items.clone());
             shown.selected = 0;
         }
         ardia_telemetry::counts::count("swipe_history_list_opens");
@@ -825,8 +817,6 @@ mod tests {
         assert!(list_selection(400.0, 3).1 > 0.0);
         assert!(list_selection(-60.0, 3).1 < 0.0);
         assert!(list_selection(-6000.0, 3).1 > -LIST_ROW / 2.0);
-        assert_eq!(list_fit(100.0), 2);
-        assert_eq!(list_fit(800.0), 10);
         assert_eq!(list_top(800.0, 1, 0), 400.0 - 19.0 - 8.0);
     }
 
@@ -886,6 +876,50 @@ mod tests {
         );
         assert_eq!(out.commit, Some((TabId::new("t"), SwipeCommit::Offset(-3))));
         assert_eq!(out.list_open, Some(false));
+    }
+
+    #[test]
+    fn a_long_swipe_list_keeps_every_destination_and_centres_the_selected_page() {
+        let steps: Vec<_> = (0..=50)
+            .map(|i| NavigationStep {
+                url: format!("https://e.com/{i}"),
+                title: format!("Page {i}"),
+                current: i == 25,
+            })
+            .collect();
+        let now = Instant::now();
+        let open = now + LIST_IDLE;
+        let settled = open + Duration::from_secs(1);
+        for direction in [HistoryDirection::Back, HistoryDirection::Forward] {
+            let mut o = SwipeOverlay::default();
+            let items = |direction| swipe_items(&steps, direction, true);
+            let event = |phase, rows: f32| PageSwipe {
+                direction,
+                ..swipe(phase, 90.0, rows * SWIPE_UNIT)
+            };
+            o.on_swipe(&event(SwipePhase::Began, 0.0), 800.0, items, now);
+            o.tick(open);
+            o.on_swipe(&event(SwipePhase::Changed, 30.0), 800.0, items, open);
+            let shown = o.shown().unwrap();
+            let rows = shown.list.as_ref().unwrap();
+            let new_tab = direction == HistoryDirection::Back;
+            assert_eq!(rows.len(), 25 + usize::from(new_tab));
+            assert_eq!(shown.selected, rows.len() - 1);
+            assert_eq!(rows[shown.selected].offset.is_none(), new_tab);
+
+            o.on_swipe(&event(SwipePhase::Changed, 24.0), 800.0, items, open);
+            let frame = o.frames(PANE_W, settled)[0];
+            let above = if new_tab { LIST_ROW } else { 0.0 };
+            assert_eq!(frame.top + LIST_PAD + above + LIST_ROW / 2.0, 400.0);
+            let clip = shadow_clip(frame.left, frame.top, frame.w, frame.h, PANE_W, 800.0).unwrap();
+            assert_eq!(clip.y + clip.h, 800.0);
+            let out = o.on_swipe(&event(SwipePhase::Ended, 24.0), 800.0, items, settled);
+            let offset = 25 * direction.step();
+            assert_eq!(
+                out.commit,
+                Some((TabId::new("t"), SwipeCommit::Offset(offset)))
+            );
+        }
     }
 
     #[test]

@@ -116,7 +116,7 @@ impl AppCoordinator {
         match event {
             EngineEvent::RendererGone { tab, status, code } => {
                 super::note_still_running();
-                if self.is_shutting_down() || self.engine_is_quitting() {
+                if self.pages_end_with_the_app() || self.engine_is_quitting() {
                     return;
                 }
                 let consent = crate::counted::token();

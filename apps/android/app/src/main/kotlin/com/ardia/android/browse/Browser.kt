@@ -576,9 +576,7 @@ class Browser(
     }
 
     fun restoreArchived(id: String) {
-        store.apply(TabAction.RestoreArchived(id))
-        showTab(id)
-        archiveState.value = false
+        scope.launch { ArchiveRestore(store, archiveState, ::showTab).restore(id) }
     }
 
     fun deleteArchived(ids: List<String>) {

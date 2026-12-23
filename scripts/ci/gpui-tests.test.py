@@ -18,6 +18,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import scratch_git  # noqa: E402, F401
+
 spec = importlib.util.spec_from_file_location("gpui_tests", Path(__file__).with_name("gpui-tests.py"))
 gpui = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gpui)

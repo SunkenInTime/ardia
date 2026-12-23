@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { closedPath, refusedHere } from "../lib/closed-path.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
 
@@ -20,7 +20,7 @@ const portOf = (server) =>
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const smoke = join(root, ".claude/skills/release/scripts/gpui-smoke.sh");
 const onMac = process.platform === "darwin";
-const dir = mkdtempSync(join(tmpdir(), "gpui-smoke-test-"));
+const dir = testFolder("gpui-smoke-test-");
 let ed25519 = "";
 let publicKey = "";
 let keyFile = "";
@@ -276,6 +276,7 @@ test("a GPUI stable after a GPUI stable updates from it, carries its data GPUI t
     "PLAN  carryover.sh 0.2.51(gpui) 0.2.52(gpui) --gpui-update",
     "PLAN  carryover.sh 0.2.50(react-native) 0.2.52(gpui) --gpui",
     "PLAN  signed-carryover.sh 0.2.50(react-native) 0.2.52(gpui)",
+    "PLAN  signed-carryover.sh 0.2.51(gpui) 0.2.52(gpui)",
   ]);
 });
 
@@ -319,8 +320,10 @@ test("a GPUI nightly once stable is the GPUI app carries the newest nightly's da
   const result = plan(release("0.2.52-nightly.2", "gpui", { build: "154" }), "0.2.52-nightly.2", feed);
   assert.match(result.stdout, /the newest nightly and the newest stable are GPUI builds: data also comes from the newest nightly, 0\.2\.52-nightly\.1/, result.stdout + result.stderr);
   assert.match(result.stdout, /INFO {2}no React Native build among the published stables/);
-  assert.deepEqual(planLines(result.stdout).at(-1), "PLAN  carryover.sh 0.2.52-nightly.1(gpui) 0.2.52-nightly.2(gpui) --gpui-update");
-  assert.ok(!planLines(result.stdout).some((line) => line.includes("signed-carryover")));
+  assert.deepEqual(planLines(result.stdout).slice(-2), [
+    "PLAN  carryover.sh 0.2.52-nightly.1(gpui) 0.2.52-nightly.2(gpui) --gpui-update",
+    "PLAN  signed-carryover.sh 0.2.52-nightly.1(gpui) 0.2.52-nightly.2(gpui)",
+  ]);
 });
 
 test("a GPUI nightly while the newest nightly is still React Native carries data from that nightly, as before", { skip: !onMac && "needs a Mac" }, () => {
@@ -359,6 +362,7 @@ test("a GPUI nightly after GPUI stables carries GPUI data from the nightly and R
     "PLAN  carryover.sh 0.2.52-nightly.1(gpui) 0.2.52-nightly.2(gpui) --gpui-update",
     "PLAN  carryover.sh 0.2.50(react-native) 0.2.52-nightly.2(gpui) --gpui",
     "PLAN  signed-carryover.sh 0.2.50(react-native) 0.2.52-nightly.2(gpui)",
+    "PLAN  signed-carryover.sh 0.2.52-nightly.1(gpui) 0.2.52-nightly.2(gpui)",
   ]);
   assert.ok(!planLines(result.stdout).some((line) => line.startsWith("PLAN  update-test.sh 0.2.50")), result.stdout);
 });
@@ -395,7 +399,29 @@ test("without GPUI_SMOKE_PLAN each check runs the real tool with the smoke's own
     "carryover.sh 0.2.50 0.2.52 --gpui tmp=smoke name=",
     "carryover.sh 0.2.51 0.2.52 --gpui-update tmp=smoke name=",
     "signed-carryover.sh 0.2.50 0.2.52 tmp=smoke name=",
+    "signed-carryover.sh 0.2.51 0.2.52 tmp=smoke name=",
   ]);
+  const signed = calls.filter((call) => call.startsWith("signed-carryover.sh"));
+  assert.match(signed[0], /0\.2\.50 /, "the React Native check goes first, so the other one can't disturb it");
+
+  const smoke = join(tools, "gpui-smoke.sh");
+  const source = readFileSync(smoke, "utf8");
+  assert.equal(source.match(/^signed_update_must_pass=[01]$/gm)?.length, 1, "one line turns the check on");
+  const judged = (mustPass, failing) => {
+    writeFileSync(smoke, source.replace(/^signed_update_must_pass=[01]$/m, `signed_update_must_pass=${mustPass}`));
+    writeFileSync(join(tools, "signed-carryover.sh"), `#!/bin/bash\nold="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$1/Contents/Info.plist")"\necho "INFO  $old restores to [\${SIGNED_CARRY_RESTORE-unset}]"\n[ "$old" != "${failing}" ] || { echo "FAIL  the key of $old"; exit 1; }\necho "PASS  the key of $old"\n`);
+    return spawnSync("bash", [smoke, release("0.2.52", "gpui", { channel: "stable", build: "160" }), "0.2.52"], { encoding: "utf8", env: { ...process.env, GPUI_SMOKE_FEED: feed, GPUI_SMOKE_PLAN: "", GPUI_SMOKE_SCOPE: "carryover", UPDATE_TEST_INSTALLED_NAME: "", SIGNED_CARRY_RESTORE: "/the/workflow's/list" }, timeout: 120_000 });
+  };
+  const reported = judged(0, "0.2.51");
+  assert.equal(reported.status, 0, reported.stdout + reported.stderr);
+  assert.match(reported.stdout, /^FAIL {2}the key of 0\.2\.51\nINFO {2}REPORT ONLY: .*doesn't stop this release/m);
+  assert.match(reported.stdout, /INFO {2}0\.2\.50 restores to \[\]/, "the React Native check hands the identity on to the next one");
+  const required = judged(1, "0.2.51");
+  assert.equal(required.status, 1, required.stdout + required.stderr);
+  assert.doesNotMatch(required.stdout, /REPORT ONLY/);
+  const reactNative = judged(0, "0.2.50");
+  assert.equal(reactNative.status, 1, "the React Native check always stops a release");
+  assert.match(reactNative.stdout, /^PASS {2}the key of 0\.2\.51$/m);
 });
 
 test("the React Native stable is found however many GPUI stables came after it", { skip: !onMac && "needs a Mac" }, () => {
@@ -405,10 +431,11 @@ test("the React Native stable is found however many GPUI stables came after it",
   const result = plan(release("0.2.58", "gpui", { channel: "stable", build: "180" }), "0.2.58", feed);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /React Native data comes from the newest React Native stable the feed still offers, 0\.2\.50/);
-  assert.deepEqual(planLines(result.stdout).slice(-3), [
+  assert.deepEqual(planLines(result.stdout).slice(-4), [
     "PLAN  carryover.sh 0.2.57(gpui) 0.2.58(gpui) --gpui-update",
     "PLAN  carryover.sh 0.2.50(react-native) 0.2.58(gpui) --gpui",
     "PLAN  signed-carryover.sh 0.2.50(react-native) 0.2.58(gpui)",
+    "PLAN  signed-carryover.sh 0.2.57(gpui) 0.2.58(gpui)",
   ]);
 });
 
@@ -417,7 +444,7 @@ test("the early signed copy and final update together cover every stable and nig
   const feed = publishedFeed("split", [gpuiNightly, { version: "0.2.51", build: 152, channel: "stable", kind: "gpui" }, rnStable]);
   for (const [channel, version] of [["stable", "0.2.60"], ["nightly", "0.2.60-nightly.1"]]) {
     const dist = release(version, "gpui", { channel, build: "170" });
-    const early = mkdtempSync(join(dir, "early-"));
+    const early = testFolder("early-", dir);
     copyFileSync(join(dist, "Ardia-" + version + ".zip"), join(early, "notarize.zip"));
     const full = plan(dist, version, feed);
     const carry = plan(early, version, feed, "carryover");

@@ -128,7 +128,7 @@ class ScriptletReviewTest {
             val file = File(directory.file, "ublock-filters.bin")
             CompiledListFile.write(file, FilterParser.parse(rule, "ublock-filters"), 1, 2)
             val bytes = file.readBytes()
-            for (earlier in listOf(5, 6, 7, 8)) {
+            for (earlier in listOf(5, 6, 7, 8, 9)) {
                 val payload = bytes.copyOf(bytes.size - 8)
                 java.nio.ByteBuffer.wrap(payload).putInt(4, earlier)
                 val crc = java.util.zip.CRC32().apply { update(payload) }.value

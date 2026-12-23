@@ -121,6 +121,9 @@ Storage
   history data must be added to `LiveServices.forgetStoredBrowsing`.
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
+- At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
+  keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
+  again too, with Connect still on screen in case it never can be.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
@@ -208,6 +211,8 @@ UI
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
+- A link to an archived tab still restores it in one step on the main thread, with `fetch_archived_waiting` (#14632).
+  Moving the read to a worker needs a reliable way to tell that the person has moved on (#14666).
 - Archive Inactive Tabs is saved but never runs (#13832). Its default has to become Never (#11137) before it does.
 - Keep Playing in the Background defaults on. WebKit owns audio playback under the app's `audio` background mode.
   Leave the native audio session to voice search and Talk to Me. Setting its category to playback did not prevent

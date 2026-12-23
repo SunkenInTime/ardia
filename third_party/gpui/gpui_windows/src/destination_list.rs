@@ -4,7 +4,7 @@ use itertools::Itertools;
 use smallvec::SmallVec;
 use windows::{
     Win32::{
-        Foundation::PROPERTYKEY,
+        Foundation::{E_ACCESSDENIED, PROPERTYKEY},
         Globalization::u_strlen,
         System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, StructuredStorage::PROPVARIANT},
         UI::{
@@ -66,10 +66,20 @@ pub(crate) fn update_jump_list(
     dock_menus: &[(SharedString, SharedString)],
 ) -> anyhow::Result<Vec<SmallVec<[PathBuf; 2]>>> {
     let (list, removed) = create_destination_list()?;
-    add_recent_folders(&list, recent_workspaces, removed.as_ref())?;
-    add_dock_menu(&list, dock_menus)?;
-    unsafe { list.CommitList() }?;
+    fill_destination_list(&list, recent_workspaces, dock_menus, &removed)?;
     Ok(removed)
+}
+
+fn fill_destination_list(
+    list: &ICustomDestinationList,
+    recent_workspaces: &[SmallVec<[PathBuf; 2]>],
+    dock_menus: &[(SharedString, SharedString)],
+    removed: &Vec<SmallVec<[PathBuf; 2]>>,
+) -> anyhow::Result<()> {
+    add_recent_folders(list, recent_workspaces, removed)?;
+    add_dock_menu(list, dock_menus)?;
+    unsafe { list.CommitList() }?;
+    Ok(())
 }
 
 // Copied from:
@@ -176,7 +186,12 @@ fn add_recent_folders(
         }
 
         if tasks.GetCount().unwrap_or(0) > 0 {
-            list.AppendCategory(&HSTRING::from("Recent Folders"), &tasks)?;
+            match list.AppendCategory(&HSTRING::from("Recent Folders"), &tasks) {
+                Err(error) if error.code() == E_ACCESSDENIED => {
+                    log::debug!("Windows doesn't allow recent folders in the jump list: {error}");
+                }
+                result => result?,
+            }
         }
         Ok(())
     }
@@ -203,5 +218,105 @@ fn create_shell_link(
         store.Commit()?;
 
         Ok(link)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, ffi::c_void, rc::Rc};
+
+    use smallvec::smallvec;
+    use windows::{
+        Win32::{
+            Foundation::{E_FAIL, E_NOTIMPL},
+            System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+            UI::Shell::{ICustomDestinationList_Impl, KNOWNDESTCATEGORY},
+        },
+        core::{HRESULT, PCWSTR, Ref, Result, implement},
+    };
+
+    use super::*;
+
+    #[implement(ICustomDestinationList)]
+    struct RefusingList {
+        error: HRESULT,
+        accepted: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl ICustomDestinationList_Impl for RefusingList_Impl {
+        fn AppendCategory(&self, _: &PCWSTR, _: Ref<IObjectArray>) -> Result<()> {
+            Err(self.error.into())
+        }
+
+        fn AddUserTasks(&self, tasks: Ref<IObjectArray>) -> Result<()> {
+            let count = unsafe { tasks.ok()?.GetCount()? };
+            self.accepted.borrow_mut().push(format!("{count} tasks"));
+            Ok(())
+        }
+
+        fn CommitList(&self) -> Result<()> {
+            self.accepted.borrow_mut().push("commit".into());
+            Ok(())
+        }
+
+        fn SetAppID(&self, _: &PCWSTR) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn BeginList(&self, _: *mut u32, _: *const GUID, _: *mut *mut c_void) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn AppendKnownCategory(&self, _: KNOWNDESTCATEGORY) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn GetRemovedDestinations(&self, _: *const GUID, _: *mut *mut c_void) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn DeleteList(&self, _: &PCWSTR) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+
+        fn AbortList(&self) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    fn fill_refusing_list(error: HRESULT) -> (anyhow::Result<()>, Vec<String>) {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .unwrap();
+        let accepted = Rc::new(RefCell::new(Vec::new()));
+        let result = {
+            let list = RefusingList {
+                error,
+                accepted: accepted.clone(),
+            }
+            .into();
+            fill_destination_list(
+                &list,
+                &[smallvec![PathBuf::from(r"C:\code\project")]],
+                &[("New Window".into(), "Opens a new window".into())],
+                &Vec::new(),
+            )
+        };
+        unsafe { CoUninitialize() };
+        (result, accepted.take())
+    }
+
+    #[test]
+    fn dock_menu_is_kept_when_recent_items_are_turned_off() {
+        let (result, accepted) = fill_refusing_list(E_ACCESSDENIED);
+        result.unwrap();
+        assert_eq!(accepted, ["1 tasks", "commit"]);
+    }
+
+    #[test]
+    fn other_category_errors_are_reported() {
+        let (result, accepted) = fill_refusing_list(E_FAIL);
+        assert!(result.is_err());
+        assert!(accepted.is_empty(), "{accepted:?}");
     }
 }

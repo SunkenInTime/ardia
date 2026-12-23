@@ -59,6 +59,7 @@ env:
 
 jobs:
   preflight:
+    if: ${{ contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:
@@ -1554,6 +1555,7 @@ jobs:
           sdk=$(scripts/release/sparkle.sh)
           echo "SPARKLE_SDK=$sdk" >> "$GITHUB_ENV"
       - &save-keychains
+        id: save-keychains
         name: The keychain search list, before any import
         run: |
           . scripts/release/keychains.sh
@@ -1573,7 +1575,7 @@ jobs:
           GPUI_SMOKE_ZIP_CACHE: ${{ runner.temp }}/smoke-zips
         run: .claude/skills/release/scripts/gpui-smoke.sh "$RUNNER_TEMP/release" "$VERSION" 2>&1 | tee "$RUNNER_TEMP/gpui-smoke.log"
       - &restore-keychains
-        if: always()
+        if: ${{ always() && steps.save-keychains.outcome == 'success' }}
         name: The keychain search list as it was before the smoke
         run: |
           . scripts/release/keychains.sh

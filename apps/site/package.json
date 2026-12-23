@@ -22,7 +22,7 @@
     "@astrojs/check": "^0.9.12",
     "sharp": "^0.35.4",
     "subset-font": "^2.9.0",
-    "tsrs": "7.1.0-beta.tsrs4",
+    "tsrs": "7.1.0",
     "typescript": "^5.9.3"
   }
 }

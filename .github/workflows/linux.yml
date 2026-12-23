@@ -868,7 +868,7 @@ jobs:
             wayland_pid=$!
           fi
           if [ "$CPU" = x64 ] && [ "$LANE" = deb ]; then
-            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
+            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu --logout &
             smoke_deb_pid=$!
             timed deb deb timeout -k 1m 15m scripts/linux/deb-install-test.sh "$deb_pkg" &
             deb_pid=$!
@@ -1501,7 +1501,7 @@ jobs:
               touch "$logs/wayland.skipped"
               run_smoke=false
             else
-              smoke_args+=(--wayland --record --out "$RUNNER_TEMP/smoke-gpui-wayland")
+              smoke_args+=(--wayland --record --logout --out "$RUNNER_TEMP/smoke-gpui-wayland")
               if [ "$ENGINE_EXACT" != true ]; then
                 smoke_args+=(--allow-chrome-input-gap --no-leave-page)
               fi

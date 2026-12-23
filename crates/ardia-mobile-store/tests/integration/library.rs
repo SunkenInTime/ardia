@@ -191,8 +191,15 @@ fn closed_tabs_list_newest_first_and_reopen_last_or_any() {
     assert_eq!(closed, [c.clone(), b.clone(), a.clone()]);
     assert_eq!(store.recently_closed(1).len(), 1);
 
+    assert!(store.fetch_archived(&b).unwrap());
     store
-        .apply(TabAction::RestoreArchived { id: b }, 13)
+        .apply(
+            TabAction::RestoreArchived {
+                id: b,
+                selecting: true,
+            },
+            13,
+        )
         .unwrap();
     let closed: Vec<String> = store
         .recently_closed(10)

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 
 use ardia_engine::{EngineEvent, TabCommand};
 use ardia_state::{TabId, WindowId};
@@ -98,7 +97,7 @@ impl AppCoordinator {
         let Some(tab) = event.tab().and_then(|tab| self.state_tab(tab)) else {
             return;
         };
-        let quitting = self.shutting_down.load(Ordering::Relaxed);
+        let quitting = self.pages_end_with_the_app();
         let from_bottom = match event {
             EngineEvent::StatusText { text, .. } if !text.is_empty() => {
                 crate::popup_host::with_bridge(|host| host.pointer_from_bottom(self, &tab))

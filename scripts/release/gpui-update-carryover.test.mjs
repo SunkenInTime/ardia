@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { testFolder } from "../lib/test-folder.mjs";
 
 process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
 
@@ -67,7 +67,7 @@ test("carryover.sh --gpui-update runs create on the previous build, read on the 
 });
 
 function stubbedCarryover(fail = "") {
-  const dir = mkdtempSync(join(tmpdir(), "gpui-update-wiring-"));
+  const dir = testFolder("gpui-update-wiring-");
   const app = (name, version) => {
     const contents = join(dir, name, "Ardia.app", "Contents");
     mkdirSync(contents, { recursive: true });

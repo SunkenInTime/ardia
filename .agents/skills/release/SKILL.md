@@ -271,7 +271,7 @@ It compares the release with the newest published build of its own channel (the 
   stable the feed still offers, each stable's Info.plist read with range requests (`shipped-engine.py --app-kind`) so
   only that one is downloaded (two profiles of tabs, a pin, cookies, localStorage, passwords;
   the GPUI app, started without `ARDIA_DATA_DIR`, keeps a backup, restores and reads them, then the React Native build
-  reads every item back) and `signed-carryover.sh` on the real keychain (CI only); a stable also has that React Native
+  reads every item back) and `signed-carryover.sh` on the real keychain (CI only; from the previous GPUI build it only reports for now); a stable also has that React Native
   stable's Sparkle update a copy of it, since its users can skip a release. Once the build it replaces and the newest
   stable are both the GPUI app, `carryover.sh --gpui-update` too (the previous GPUI build saves cookies and localStorage
   in a two-tab session, this one restores it, reads them and adds its own, the previous one restores it and reads them

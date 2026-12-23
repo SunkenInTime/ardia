@@ -1573,6 +1573,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_focused_native_view(&self, _id: Option<crate::NativeViewId>) {}
 
     fn leave_keys_to_pointer(&self, _leaves: bool) {}
+
+    fn keys_are_elsewhere(&self) -> bool {
+        false
+    }
+
     /// Registers the callback that decides whether a mouse event at a
     /// position belongs to a native view instead of the window's content.
     fn on_hit_test_native_view(

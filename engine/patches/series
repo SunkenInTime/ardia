@@ -197,6 +197,7 @@ chromium chromium-html-fastpath-character-references.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
 chromium chromium-regexp-interpreter-fallback.patch
 chromium chromium-console-flood-limit.patch
+chromium chromium-split-view-needs-new-active-tab.patch
 
 layer engine/chromium
 layer engine/ardiacore mac

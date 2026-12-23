@@ -185,6 +185,7 @@ pub struct AppCoordinator {
     pub(crate) first_window_tabs_shown: AtomicBool,
     pub(crate) first_window_hold_since: Mutex<Option<std::time::Instant>>,
     pub(crate) shutting_down: Arc<AtomicBool>,
+    pub(crate) session_ending: AtomicBool,
     pub(crate) quit_attempt: Mutex<Option<QuitAttempt>>,
     download_quit_holds: Mutex<HashMap<u64, DownloadQuitHold>>,
     pub(crate) system_quit: Mutex<crate::system_quit::SystemQuit>,
@@ -316,6 +317,7 @@ impl AppCoordinator {
             first_window_tabs_shown: AtomicBool::new(false),
             first_window_hold_since: Mutex::new(None),
             shutting_down,
+            session_ending: AtomicBool::new(false),
             quit_attempt: Mutex::new(None),
             download_quit_holds: Mutex::new(HashMap::new()),
             system_quit: Mutex::new(crate::system_quit::SystemQuit::default()),
@@ -428,6 +430,10 @@ impl AppCoordinator {
 
     pub fn is_shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn pages_end_with_the_app(&self) -> bool {
+        self.is_shutting_down() || self.session_ending.load(Ordering::Acquire)
     }
 
     pub fn set_clock(&self, reading: impl Fn() -> std::time::Instant + Send + Sync + 'static) {

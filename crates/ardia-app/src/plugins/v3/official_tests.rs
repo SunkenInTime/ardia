@@ -314,9 +314,15 @@ pub fn migration_app(bench: &mut Bench) -> Arc<crate::coordinator::AppCoordinato
     let (store, _) =
         ardia_state::BrowserStore::open(ardia_state::DataDir::new(&bench.data), Default::default())
             .unwrap();
+    let engine = ardia_engine::MockBrowserEngine::started();
+    engine.set_service_handler("ac_cli_control", |_, args| {
+        let on = args.get("on").and_then(serde_json::Value::as_bool) == Some(true);
+        let state = if on { "on" } else { "off" };
+        Ok(serde_json::json!({ "state": state, "connections": 0, "generation": 1 }))
+    });
     let app = crate::coordinator::AppCoordinator::new(
         Arc::new(store),
-        Arc::new(ardia_engine::MockBrowserEngine::started()),
+        Arc::new(engine),
         crate::CoordinatorConfig::default(),
     );
     let catalog = bench.manager.official_catalog();
@@ -424,6 +430,7 @@ fn command_line_updates_restore_an_automatic_off_but_respect_stop() {
             version
         );
         assert!(bench.manager.is_running("cli"));
+        settle(&bench.manager);
         assert_eq!(app.program_control_on(), !stopped);
     }
     app.retire_plugins_v3();

@@ -380,3 +380,28 @@ fn a_sign_out_takes_the_start_off_the_launch_guards_count_until_it_is_cancelled(
         "a late worker wrote after the end"
     );
 }
+
+#[test]
+fn pages_that_go_down_with_the_session_are_not_shown_as_crashed() {
+    for ending in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let mock = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(Arc::new(store), mock, CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let page = ardia_engine::EngineTabId::from_raw(4_711).unwrap();
+        let tab = ardia_state::TabId::new("dies-with-the-session");
+        app.bridge.lock().tabs.insert(tab.clone(), page);
+        app.session_ending
+            .store(ending, std::sync::atomic::Ordering::Release);
+        app.note_page_overlay(&EngineEvent::RendererGone {
+            tab: page,
+            status: "killed".into(),
+            code: 15,
+        });
+        let shown = app.bridge.lock().page_overlays.overlay(&tab).gone;
+        assert_eq!(shown.is_some(), !ending);
+    }
+}

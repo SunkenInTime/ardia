@@ -319,7 +319,8 @@ public final class LiveDeckSource: DeckSource {
   }
 
   public func restoreClosed(id: String) -> Bool {
-    finish(run(.restoreArchived(id: id)))
+    guard (try? runtime.client?.tabs.fetchArchivedWaiting(id: id)) != nil else { return false }
+    return finish(run(.restoreArchived(id: id, selecting: true)))
   }
 
   @discardableResult

@@ -14,6 +14,7 @@ import { failed as failedFeatures, freePort, markdown as featuresMarkdown, runFe
 import { blockerSeedProblems } from "../ubo/seed.mjs";
 import { stillStarting as isTransientStartupTimeout, statusReady } from "../lib/control-start.mjs";
 import { checkLaunchWork, skipReason } from "./launch-work.mjs";
+import { browserProcess, verifyLogoutSaves } from "./smoke-logout.mjs";
 
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
@@ -92,6 +93,8 @@ Options:
                          compositing desktop as on GNOME, KDE and XWayland and hosted pages take the frame-hint path;
                          the launch fails if no compositor comes up or the one it started goes away
   --no-features          skip the packaged feature checks (scripts/verify-packaged-features.mjs)
+  --logout               end Ardia with SIGTERM, as a logout does, right after opening a tab, instead of with quit, and
+                         check that the tab is saved and the session marked as ended
   --no-menu              skip the X11 sidebar menu, command bar and extension popup checks
   --features-known ID    report feature check ID as a known gap on top of its KNOWN_GAPS (repeatable)
   -h, --help             show this help`;
@@ -123,6 +126,7 @@ export function parseArgs(argv) {
     leavePage: true,
     features: true,
     menu: true,
+    logout: false,
     featuresKnown: [],
     record: false,
     help: false,
@@ -155,6 +159,7 @@ export function parseArgs(argv) {
     else if (flag === "--record") options.record = true;
     else if (flag === "--no-features") options.features = false;
     else if (flag === "--no-menu") options.menu = false;
+    else if (flag === "--logout") options.logout = true;
     else if (flag === "--features-known") options.featuresKnown.push(value());
     else if (flag === "-h" || flag === "--help") options.help = true;
     else throw new Error(`unknown argument ${flag}`);
@@ -2851,18 +2856,30 @@ export async function runSmoke(options) {
 
     await settleRecording(true);
 
-    quitSent = true;
-    const quit = await client.request(reqId, "quit", {});
-    if (quit?.quitting !== true) throw new Error(`quit did not return quitting=true: ${JSON.stringify(quit)}`);
-    client.close();
-    client = null;
-    const exitDeadline = Date.now() + 30_000;
-    while (!exitInfo && Date.now() < exitDeadline) {
-      await waitTick(200);
+    if (options.logout) {
+      const browser = browserIn(layout.runtime) ?? join(layout.runtime, BUILT_BROWSER);
+      await verifyLogoutSaves({
+        dataDir,
+        url: new URL("/logout", server.url).href,
+        openTab: (url) => extensionStage.control("new_tab", { url }),
+        main: () => browserProcess({ pids: family ? family.pids() : [], browser }),
+        exited: () => exitInfo,
+        results,
+      });
+    } else {
+      quitSent = true;
+      const quit = await client.request(reqId, "quit", {});
+      if (quit?.quitting !== true) throw new Error(`quit did not return quitting=true: ${JSON.stringify(quit)}`);
+      client.close();
+      client = null;
+      const exitDeadline = Date.now() + 30_000;
+      while (!exitInfo && Date.now() < exitDeadline) {
+        await waitTick(200);
+      }
+      if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
+      if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
+      results.push("PASS  quit -> exited cleanly with code 0");
     }
-    if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
-    if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
-    results.push("PASS  quit -> exited cleanly with code 0");
 
     const launchLog = join(dataDir, "logs/launch.log");
     if (existsSync(launchLog)) {

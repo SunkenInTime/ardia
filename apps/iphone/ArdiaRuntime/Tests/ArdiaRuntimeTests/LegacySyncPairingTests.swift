@@ -60,7 +60,7 @@ struct LegacySyncPairingTests {
     #expect(pairing.ghosts == [Self.retiringId])
     #expect(pairing.folderIdentity == LegacySyncPairing.expoIdentity(scope: picked, subfolder: "Ardia Sync"))
     #expect(pairing.folderIdentity.hasSuffix("/Ardia%20Sync/"))
-    #expect(SyncPairingStore(directory: sync).load() == pairing)
+    #expect(try SyncPairingStore(directory: sync).load() == pairing)
     #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
   }
 
@@ -113,7 +113,7 @@ struct LegacySyncPairingTests {
     try writeExpo(try expoMeta())
     #expect(migrate { _ throws(KeychainProblem) in throw .unavailable } == .later)
     #expect(FileManager.default.fileExists(atPath: sync.appending(path: LegacySyncPairing.expoFile).path(percentEncoded: false)))
-    #expect(SyncPairingStore(directory: sync).load() == nil)
+    #expect(try SyncPairingStore(directory: sync).load() == nil)
     #expect(LegacySyncPairing.retiring(directory: sync).isEmpty)
   }
 
@@ -122,7 +122,7 @@ struct LegacySyncPairingTests {
     defer { scratch.remove() }
     try writeExpo(try expoMeta(retiring: Self.retiringId))
     #expect(migrate { _ throws(KeychainProblem) in throw .missing } == .lost(retiring: [Self.deviceId, Self.retiringId]))
-    #expect(SyncPairingStore(directory: sync).load() == nil)
+    #expect(try SyncPairingStore(directory: sync).load() == nil)
     #expect(LegacySyncPairing.retiring(directory: sync) == [Self.deviceId, Self.retiringId])
     #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
     LegacySyncPairing.clearRetiring(directory: sync)
@@ -147,7 +147,7 @@ struct LegacySyncPairingTests {
     default: try writeExpo("{\"deviceId\":")
     }
     #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
-    #expect(SyncPairingStore(directory: sync).load() == nil)
+    #expect(try SyncPairingStore(directory: sync).load() == nil)
   }
 
   @Test("A pairing.json written before subfolders existed still loads")
@@ -158,7 +158,7 @@ struct LegacySyncPairingTests {
       "folderIdentity":"abc","chainSeen":false,"ghosts":[]}
       """
     try Data(json.utf8).write(to: sync.appending(path: "pairing.json"))
-    let pairing = try #require(SyncPairingStore(directory: sync).load())
+    let pairing = try #require(try SyncPairingStore(directory: sync).load())
     #expect(pairing.folderSubfolder == nil)
     #expect(pairing.expoSeen == nil)
     #expect(!LegacySyncPairing.expoChanged(since: pairing.expoSeen, directory: sync))
@@ -175,7 +175,7 @@ struct LegacySyncPairingTests {
     }
     #expect(outcome == .lost(retiring: [Self.deviceId, Self.retiringId]))
     #expect(asked.isEmpty)
-    #expect(SyncPairingStore(directory: sync).load() == nil)
+    #expect(try SyncPairingStore(directory: sync).load() == nil)
   }
 
   @Test("A stop the Expo app never finished is carried over so the device still retires")
@@ -195,7 +195,7 @@ struct LegacySyncPairingTests {
     #expect(stopped.deviceId == Self.retiringId)
     #expect(stopped.folderSubfolder == "Ardia Sync")
     #expect(SyncStopping.load(directory: sync)?.pending == stopped)
-    #expect(SyncPairingStore(directory: sync).load() == nil)
+    #expect(try SyncPairingStore(directory: sync).load() == nil)
     #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
   }
 

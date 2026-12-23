@@ -2,6 +2,7 @@ use std::any::Any;
 
 use crate::cli::LaunchConfig;
 pub(crate) use crate::control_peer::remember_own_executable;
+pub(crate) use crate::platform::session_end::save_first as save_before_the_session_ends;
 
 pub(crate) const ENGINE_READS_ENV_DATA_DIR: bool = false;
 

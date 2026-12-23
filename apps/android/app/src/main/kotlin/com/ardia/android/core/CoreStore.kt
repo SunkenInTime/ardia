@@ -198,6 +198,14 @@ class CoreStore internal constructor(
         null
     }
 
+    suspend fun fetchArchived(id: String): Boolean = try {
+        tabs.fetchArchived(id)
+        true
+    } catch (error: CoreException) {
+        Log.w(TAG, "tabs.fetchArchived failed: $error")
+        false
+    }
+
     private fun publishSnapshot(next: TabsSnapshot) {
         snapshotState.update { current ->
             if (next.revision < current.revision || next == current) current else next

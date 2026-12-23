@@ -1905,11 +1905,7 @@ impl AppCoordinator {
         use ardia_engine::EngineEvent;
         match event {
             EngineEvent::RendererGone { tab, status, code } => {
-                if self
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    || !wanted("tab.crashed")
-                {
+                if self.pages_end_with_the_app() || !wanted("tab.crashed") {
                     return;
                 }
                 if let Some(state_tab) = self.state_tab(*tab) {

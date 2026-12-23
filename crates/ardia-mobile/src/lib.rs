@@ -204,4 +204,6 @@ mod exit_clear_tests;
 #[cfg(test)]
 mod library_tests;
 #[cfg(test)]
+mod main_thread_tests;
+#[cfg(test)]
 mod tests;

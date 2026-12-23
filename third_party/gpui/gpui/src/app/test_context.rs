@@ -692,6 +692,11 @@ impl TestAppContext {
     }
 
     #[allow(missing_docs)]
+    pub fn set_keys_elsewhere(&self, window: AnyWindowHandle, elsewhere: bool) {
+        self.test_window(window).set_keys_elsewhere(elsewhere);
+    }
+
+    #[allow(missing_docs)]
     pub fn simulate_display_frame(&self, window: AnyWindowHandle) {
         self.test_window(window)
             .simulate_frame_request(crate::RequestFrameOptions {

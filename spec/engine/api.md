@@ -657,8 +657,13 @@ changes:
 - A numeric `tab` or `window` the engine sends itself is ignored, so an engine-side id never names an app tab.
 - A 64-bit field that isn't a number or a decimal string, or a typed payload that doesn't decode, drops the event
   ([Names on the wire](#names-on-the-wire)).
-- **Size.** No event payload, on any topic, is over `MAX_HOST_EVENT_BYTES` (4 MiB). The sink trampoline scans at most
-  that many bytes for the terminating NUL; a longer payload is dropped there, before it is copied or parsed.
+- **Size.** Most event payloads are capped at `MAX_HOST_EVENT_BYTES` (4 MiB). `cliDevTools` events (direct or
+  wrapped in an `engine` envelope) are admitted up to `MAX_DEVTOOLS_EVENT_BYTES` (16 MiB plus 64 KiB envelope
+  headroom) to match the engine's inspection event cap; other `engine` service topics still enforce
+  `MAX_HOST_EVENT_BYTES`. The sink trampoline scans at most the topic's limit for the terminating NUL; a longer
+  payload is dropped there before it is copied or parsed, and dropping an oversized `engine` or `cliDevTools` event
+  records a transport loss (`EventsDropped { count: 1, resync: false }`) so DevTools sessions mark their output
+  truncated.
 - **Prompts.** A prompt-carrying event (`permissionRequest`, `extensionInstallPrompt`, `deviceChooser`,
   `castDialog`, `passwordPrompt`, `autofillPrompt`, `externalApp`, `confirmCloseWithDownloads`) over
   `MAX_PROMPT_EVENT_BYTES` (64 KiB) is dropped, and so is a `tab.opened` offer over `MAX_OFFER_EVENT_BYTES`

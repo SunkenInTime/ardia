@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use ardia_browsing_core::duplicates::{DuplicateCandidate, duplicate_ids};
 use ardia_browsing_core::tab_lifecycle::{TabCommand, TabScope};
 
-use super::{AutoArchiveInterval, Delta, Tab, TabsData};
+use super::{AutoArchiveInterval, Delta, Tab, TabsData, most_recent};
 
 impl TabsData {
     pub fn archive_tabs(&mut self, ids: &[String], undoable: bool, now: i64, delta: &mut Delta) {
@@ -132,6 +132,27 @@ impl TabsData {
             )
             .reopened
             .is_empty()
+    }
+
+    pub fn restore_behind(&mut self, archived: Tab, now: i64, delta: &mut Delta) -> bool {
+        let id = archived.id.clone();
+        let selected = self.selected_id.clone();
+        let space = self.spaces.current.clone();
+        let next_launch = selected
+            .iter()
+            .find_map(|id| self.open.iter().find(|tab| &tab.id == id))
+            .or_else(|| most_recent(self.open.iter()))
+            .map(|tab| tab.id.clone());
+        if !self.restore_archived(archived, now, delta) {
+            return false;
+        }
+        self.selected_id = selected;
+        self.spaces.current = space;
+        if let Some(shown) = next_launch {
+            self.touch(&id, now.saturating_sub(1), delta);
+            self.touch(&shown, now, delta);
+        }
+        true
     }
 
     pub fn run_auto_archive(
