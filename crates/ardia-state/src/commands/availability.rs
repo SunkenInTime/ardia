@@ -76,7 +76,6 @@ mod tests {
             Capture,
             CaptureVisiblePage,
             ToggleJavaScriptFromAppleEvents,
-            TogglePageEngine,
             Hide,
             HideOthers,
             ShowAll,
@@ -92,6 +91,7 @@ mod tests {
                 .copied()
                 .filter(|command| !platform.is_mac() && mac_only.contains(command))
                 .chain((platform == Platform::Linux).then_some(Share))
+                .chain((platform == Platform::Linux).then_some(TogglePageEngine))
                 .chain(VIDEO_TOUR_URL.is_none().then_some(VideoTour))
                 .collect();
             expected.sort_by_key(|command| *command as usize);

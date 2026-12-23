@@ -2201,10 +2201,13 @@ mod tests {
                     assert!(!listed, "{platform:?} offers {}", command.id());
                 }
             }
-            for id in ["togglePageEngine", "toggleJavaScriptFromAppleEvents"] {
+            for (id, offered) in [
+                ("togglePageEngine", platform != Platform::Linux),
+                ("toggleJavaScriptFromAppleEvents", platform.is_mac()),
+            ] {
                 assert_eq!(
                     actions.iter().any(|a| a.id == id),
-                    platform.is_mac(),
+                    offered,
                     "{platform:?} {id}"
                 );
             }

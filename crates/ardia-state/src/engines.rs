@@ -43,7 +43,7 @@ pub const PROTECTED_VIDEO_SITES: &[&str] = &[
     "unext.jp",
 ];
 
-pub fn second_engine_name() -> &'static str {
+pub const fn second_engine_name() -> &'static str {
     if ardia_platform::OsKind::current().is_windows() {
         "Edge"
     } else {
@@ -458,12 +458,21 @@ pub fn engine_mode_footer(
         return "Switching…".into();
     }
     match mode {
-        EngineMode::Chromium => "Opens every page in Chromium (no FairPlay video).".into(),
-        EngineMode::Webkit => "Opens pages in WebKit (no extensions).".into(),
+        EngineMode::Chromium => {
+            if ardia_platform::OsKind::current().is_windows() {
+                "Opens every page in Chromium (no protected video).".into()
+            } else {
+                "Opens every page in Chromium (no FairPlay video).".into()
+            }
+        }
+        EngineMode::Webkit => format!("Opens pages in {} (no extensions).", second_engine_name()),
         EngineMode::Automatic => {
             let opens = format!("Most pages open in {}.", engine_name(default_engine));
             if streaming_in_webkit && default_engine == PageEngine::Chromium {
-                format!("{opens} Streaming sites open in WebKit to play protected video.")
+                format!(
+                    "{opens} Streaming sites open in {} to play protected video.",
+                    second_engine_name()
+                )
             } else {
                 opens
             }
@@ -523,7 +532,10 @@ pub fn streaming_sites_description(shown: usize) -> String {
     } else {
         String::new()
     };
-    format!("{listed}{more} open in WebKit, which plays their protected video.")
+    format!(
+        "{listed}{more} open in {}, which plays their protected video.",
+        second_engine_name()
+    )
 }
 
 #[cfg(test)]
@@ -643,21 +655,28 @@ mod tests {
 
     #[test]
     fn footer_copy_matches_the_old_app() {
+        let named = |text: &str| text.replace("WebKit", second_engine_name());
         assert_eq!(
             engine_mode_footer(EngineMode::Automatic, false, PageEngine::Chromium, true),
-            "Most pages open in Chromium. Streaming sites open in WebKit to play protected video."
+            named(
+                "Most pages open in Chromium. Streaming sites open in WebKit to play protected video."
+            )
         );
         assert_eq!(
             engine_mode_footer(EngineMode::Automatic, false, PageEngine::Webkit, true),
-            "Most pages open in WebKit."
+            named("Most pages open in WebKit.")
         );
         assert_eq!(
             engine_mode_footer(EngineMode::Chromium, false, PageEngine::Chromium, true),
-            "Opens every page in Chromium (no FairPlay video)."
+            if ardia_platform::OsKind::current().is_windows() {
+                "Opens every page in Chromium (no protected video)."
+            } else {
+                "Opens every page in Chromium (no FairPlay video)."
+            }
         );
         assert_eq!(
             engine_mode_footer(EngineMode::Webkit, false, PageEngine::Webkit, true),
-            "Opens pages in WebKit (no extensions)."
+            named("Opens pages in WebKit (no extensions).")
         );
         assert_eq!(
             engine_mode_footer(EngineMode::Webkit, true, PageEngine::Webkit, true),
@@ -665,7 +684,9 @@ mod tests {
         );
         assert_eq!(
             streaming_sites_description(5),
-            "netflix.com, disneyplus.com, max.com, hbomax.com, primevideo.com and 28 more open in WebKit, which plays their protected video."
+            named(
+                "netflix.com, disneyplus.com, max.com, hbomax.com, primevideo.com and 28 more open in WebKit, which plays their protected video."
+            )
         );
     }
 

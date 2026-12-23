@@ -407,6 +407,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("content_rules/user_filters.rs pending", "data"),
     ("webkit/logins.rs pending", "no-telemetry"),
     ("webkit/page/macos/mod.rs HELD", "data"),
+    ("webkit/page/windows/mod.rs HELD", "data"),
     ("webkit/page/macos/mod.rs held_decisions", "no-telemetry"),
     ("webkit/page_safety.rs PENDING_EXTERNAL", "no-telemetry"),
     ("webkit/permissions.rs pending", "per-event"),

@@ -64,7 +64,7 @@ fn site_controls_offer_the_engine_choice(cx: &mut TestAppContext) {
         vec![
             ("Default (Chromium)".to_owned(), true),
             ("Chromium".to_owned(), false),
-            ("WebKit".to_owned(), false)
+            (ardia_state::engines::second_engine_name().to_owned(), false)
         ]
     );
     send(
@@ -101,7 +101,16 @@ fn streaming_sites_say_recommended_and_webkit_hides_site_settings(cx: &mut TestA
         let listed = state.tab(tab.as_str()).cloned().expect("tab");
         crate::site::menus::engine_titles(&state, &listed)
     });
-    assert_eq!(titles[0], ("Recommended (WebKit)".to_owned(), true));
+    assert_eq!(
+        titles[0],
+        (
+            format!(
+                "Recommended ({})",
+                ardia_state::engines::second_engine_name()
+            ),
+            true
+        )
+    );
     send(&browser, cx, Msg::TogglePopover(Popover::SiteControls));
     let more = browser.pick_from_menu(cx, "site-more", None);
     assert!(!more.iter().any(|item| item.id == "site-settings"));
@@ -132,7 +141,10 @@ fn site_controls_reset_to_the_parent_rule_before_the_streaming_list(cx: &mut Tes
     );
     let titles = choices(cx);
     assert_eq!(titles[0], ("Default (Chromium)".to_owned(), false));
-    assert_eq!(titles[2], ("WebKit".to_owned(), true));
+    assert_eq!(
+        titles[2],
+        (ardia_state::engines::second_engine_name().to_owned(), true)
+    );
 }
 
 #[gpui::test]

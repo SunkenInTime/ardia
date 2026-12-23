@@ -640,7 +640,14 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(Command::ToggleMute, "Mute Tab")
         .symbol("speaker.slash")
         .page(),
-    spec(Command::TogglePageEngine, "Open Page in WebKit"),
+    spec(
+        Command::TogglePageEngine,
+        if ardia_platform::OsKind::current().is_windows() {
+            "Open Page in Edge"
+        } else {
+            "Open Page in WebKit"
+        },
+    ),
     spec(Command::ToggleReader, "Show Reader")
         .bar("Toggle Reading Mode")
         .symbol("doc.plaintext")

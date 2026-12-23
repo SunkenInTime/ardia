@@ -635,9 +635,18 @@ pub fn engine_offer_prompt(
         PromptBody {
             icons: vec!["play.circle.fill", "safari"],
             image: None,
-            title: format!("Play {} in WebKit?", offer.host).into(),
+            title: format!(
+                "Play {} in {}?",
+                offer.host,
+                ardia_state::engines::second_engine_name()
+            )
+            .into(),
             message: Some(
-                "This site's protected video doesn't play in Chromium. It plays in WebKit.".into(),
+                format!(
+                    "This site's protected video doesn't play in Chromium. It plays in {}.",
+                    ardia_state::engines::second_engine_name()
+                )
+                .into(),
             ),
             detail,
             buttons: vec![
@@ -660,7 +669,7 @@ pub fn engine_offer_prompt(
                 pill(
                     c,
                     "engine-offer-open",
-                    "Open in WebKit",
+                    format!("Open in {}", ardia_state::engines::second_engine_name()),
                     true,
                     parts::emit_click(
                         c,

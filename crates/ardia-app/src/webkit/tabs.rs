@@ -260,8 +260,9 @@ pub const OPEN_SETTINGS: &str = ardia_ui::popovers::toast::ENGINE_VIDEO_SETTINGS
 
 pub fn chromium_mode_toast(site: &str) -> String {
     format!(
-        "Protected video won't play in Chromium\n{} plays in WebKit. Set Engine to Automatic or WebKit in Settings.",
-        engines::host_label(site)
+        "Protected video won't play in Chromium\n{} plays in {second}. Set Engine to Automatic or {second} in Settings.",
+        engines::host_label(site),
+        second = engines::second_engine_name()
     )
 }
 
@@ -2854,21 +2855,23 @@ mod tests {
 
     #[test]
     fn copy_matches_the_old_app() {
+        let named = |text: &str| text.replace("WebKit", engines::second_engine_name());
         fn strs((a, b, c): &(String, String, String)) -> (&str, &str, &str) {
             (a.as_str(), b.as_str(), c.as_str())
         }
         assert_eq!(
             confirm_for_back(PageEngine::Webkit).1,
-            "It opens in WebKit, so changes you made on this page may not be saved."
+            named("It opens in WebKit, so changes you made on this page may not be saved.")
         );
-        let msg = "Protected video won't play in Chromium\nnetflix.com plays in WebKit.";
-        assert!(chromium_mode_toast("https://www.netflix.com").starts_with(msg));
+        let msg = named("Protected video won't play in Chromium\nnetflix.com plays in WebKit.");
+        assert!(chromium_mode_toast("https://www.netflix.com").starts_with(&msg));
         assert_eq!(
             strs(&confirm_for_switch(PageEngine::Webkit)),
             (
-                "Open this page in WebKit?",
-                "The page reloads in WebKit, so changes you made on it may not be saved.",
-                "Open in WebKit"
+                named("Open this page in WebKit?").as_str(),
+                named("The page reloads in WebKit, so changes you made on it may not be saved.")
+                    .as_str(),
+                named("Open in WebKit").as_str()
             )
         );
         assert_eq!(

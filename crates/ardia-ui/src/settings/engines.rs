@@ -38,7 +38,10 @@ pub const STREAMING_ICON_BOX: f32 = 20.0;
 pub const MODES: [(EngineMode, &str); 3] = [
     (EngineMode::Automatic, "Automatic"),
     (EngineMode::Chromium, "Chromium"),
-    (EngineMode::Webkit, "WebKit"),
+    (
+        EngineMode::Webkit,
+        ardia_state::engines::second_engine_name(),
+    ),
 ];
 
 pub const ENGINES: [PageEngine; 2] = [PageEngine::Chromium, PageEngine::Webkit];
@@ -819,21 +822,24 @@ mod tests {
 
     #[test]
     fn about_engines_explains_the_chosen_mode_and_the_rules_that_outrank_it() {
+        let named = |text: &str| text.replace("WebKit", ardia_state::engines::second_engine_name());
         let mut settings = Settings::default();
         assert_eq!(
             mode_explanation(EngineMode::Automatic, &settings),
-            "Most pages open in Chromium. Streaming sites open in WebKit to play protected video. Rules you add for a site come first."
+            named(
+                "Most pages open in Chromium. Streaming sites open in WebKit to play protected video. Rules you add for a site come first."
+            )
         );
         settings.engine_mode = EngineMode::Chromium;
         settings.page_engine = PageEngine::Webkit;
         assert_eq!(
             mode_explanation(EngineMode::Automatic, &settings),
-            "Most pages open in WebKit. Rules you add for a site come first.",
+            named("Most pages open in WebKit. Rules you add for a site come first."),
             "a switch to Automatic still in flight names the engine Automatic will use"
         );
         assert_eq!(
             mode_explanation(EngineMode::Webkit, &settings),
-            "Opens pages in WebKit (no extensions).",
+            named("Opens pages in WebKit (no extensions)."),
             "site rules only apply in Automatic"
         );
         assert!(about_engines_description(EngineMode::Automatic).contains("Automatic"));
@@ -916,7 +922,10 @@ mod tests {
                 .into_iter()
                 .map(|(_, t)| t)
                 .collect::<Vec<_>>(),
-            ["Chromium (recommended)", "WebKit"]
+            [
+                "Chromium (recommended)",
+                ardia_state::engines::second_engine_name()
+            ]
         );
         let access = |status| PasskeyAccess {
             entitled: true,

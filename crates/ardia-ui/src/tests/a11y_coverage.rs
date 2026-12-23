@@ -437,7 +437,11 @@ const OLD: &[Old] = &[
         "{`Opens in ${ENGINE_NAMES[mark]}`}",
         S::Engine,
         Role::Group,
-        Exactly("Opens in WebKit"),
+        Exactly(if cfg!(windows) {
+            "Opens in Edge"
+        } else {
+            "Opens in WebKit"
+        }),
     ),
     old(
         "sidebar/TabRow.tsx",

@@ -100,6 +100,7 @@ fn the_engine_tooltip_tracks_the_mode_and_only_switching_is_inline(cx: &mut Test
     assert_eq!(
         footer(cx),
         "Most pages open in Chromium. Streaming sites open in WebKit to play protected video."
+            .replace("WebKit", ardia_state::engines::second_engine_name())
     );
     handle
         .update(cx, |_, window, _| window.activate_a11y_for_tests())
@@ -282,7 +283,11 @@ fn the_tab_menu_and_command_toggle_the_page_engine(cx: &mut TestAppContext) {
     let listed = state.tab(tab.as_str()).expect("tab").clone();
     assert_eq!(
         ardia_state::engines::tab_menu_engine_item(&state, &listed).as_deref(),
-        Some("Open in WebKit")
+        Some(
+            "Open in WebKit"
+                .replace("WebKit", ardia_state::engines::second_engine_name())
+                .as_str()
+        )
     );
     browser.update(cx, |view, window, cx| {
         crate::platform::set(crate::platform::Platform::Mac, cx);
