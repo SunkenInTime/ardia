@@ -5,6 +5,8 @@ $windows = Split-Path -Parent $PSScriptRoot
 
 $folder = Join-Path $env:LOCALAPPDATA "Programs\Ardia"
 $staging = Join-Path $folder "Ardia.update"
+$ready = Join-Path $staging "ready"
+$list = Join-Path $ready "ardia-ready-files.txt"
 $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{47A92F18-32B0-4548-A1EF-72C217FE1836}_is1"
 foreach ($item in "Ardia", "Ardia WebUI") {
   if ((Get-Item -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -ErrorAction SilentlyContinue).Property -contains $item) { throw "the login item '$item' exists, and the uninstaller in this test could remove it" }
@@ -24,7 +26,7 @@ function New-Setup([string]$name, [string[]]$files, [string]$script, [string[]]$
   foreach ($file in $files) {
     $path = Join-Path $source $file
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
-    $text = [System.Text.Encoding]::ASCII.GetBytes("$(if ($name -eq "old") { "old" } else { "new" }) $file")
+    $text = [System.Text.Encoding]::ASCII.GetBytes("$(if ($name -in "old", "late") { $name } else { "new" }) $file")
     $library = if ($file -in "ArdiaApp.dll", "chrome.dll") { [System.IO.File]::ReadAllBytes((Join-Path $env:SystemRoot "System32\version.dll")) } else { [byte[]]::new(0) }
     [System.IO.File]::WriteAllBytes($path, [byte[]]($library + $text))
   }
@@ -69,14 +71,32 @@ function Get-With([hashtable]$files, [string]$name) {
   return $more
 }
 
-function Assert-Same([hashtable]$expected, [string]$what) {
-  $found = Get-Installed
+function Assert-Same([hashtable]$expected, [string]$what, [hashtable]$found = (Get-Installed)) {
   $wrong = @(@($expected.Keys) + @($found.Keys) | Sort-Object -Unique | Where-Object { $expected[$_] -ne $found[$_] })
   if ($wrong.Count) { throw "$what`: these files differ: $($wrong -join ', ')`n$(Get-Said)" }
 }
 
 function Assert-Equal($found, $expected, [string]$what) {
   if ($found -ne $expected) { throw "$what is '$found', expected '$expected'`n$(Get-Said)" }
+}
+
+function Assert-Prepared([string]$setup, [hashtable]$installed, [string]$cpu, [string]$what) {
+  Remove-Item -LiteralPath (Join-Path $folder "reopened.txt"), "$setup.blocked" -ErrorAction SilentlyContinue
+  $registered = Get-ItemPropertyValue -LiteralPath $entry -Name DisplayVersion
+  Assert-Equal (Invoke-Setup $setup "/relaunch=1", "/prepare=1") 7 "the exit code of $what"
+  $found = Get-Installed
+  foreach ($name in @($found.Keys | Where-Object { $_ -like "Ardia.update\ready\*" })) { $found.Remove($name) }
+  Assert-Same $installed $what $found
+  Assert-Equal (Get-ItemPropertyValue -LiteralPath $entry -Name DisplayVersion) $registered "the registered version after $what"
+  if ((Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -or (Test-Path -LiteralPath "$setup.blocked")) { throw "$what opens Ardia or leaves a note" }
+  $stamp = if (Test-Path -LiteralPath $list) { @(Get-Content -LiteralPath $list)[0] } else { "" }
+  Assert-Equal $stamp $(if ($cpu) { "2 $cpu" } else { "" }) "the version unpacked by $what"
+}
+
+function Get-FileId([string]$path) {
+  $id = "$(& fsutil.exe file queryFileID $path)"
+  if ($LASTEXITCODE -ne 0) { throw "no file ID for ${path}: $id" }
+  return $id
 }
 
 function Start-Holder([string]$name, [string]$starts, [int]$seconds) {
@@ -115,6 +135,7 @@ function Wait-Reopened([string]$what) {
   $deadline = (Get-Date).AddSeconds(30)
   while (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
   if (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt"))) { throw "Ardia doesn't open again after $what`n$(Get-Said)" }
+  Remove-Item -LiteralPath (Join-Path $folder "reopened.txt")
 }
 
 function Remove-Install {
@@ -184,6 +205,19 @@ end;
   if ($script.Split($keeps).Count -ne 2) { throw "Ardia.iss doesn't keep the old files exactly once" }
   $unkept = New-Setup "unkept" $after $script.Replace($keeps, "    OldKept := KeepOldFiles(Names) and (Names.Count < 0);")
 
+  $codes = "1260, 4551,"
+  if ($script.Split($codes).Count -ne 2) { throw "Ardia.iss doesn't list the app-control errors exactly once" }
+  $blocked = New-Setup "blocked" $after $script.Replace($codes, "1260, 193,")
+  $unpacks = "  if UnpackedAndScanned(Unpacked)"
+  if ($script.Split($unpacks).Count -ne 2) { throw "Ardia.iss doesn't unpack ahead exactly once" }
+  $late = New-Setup "late" $after $script.Replace($unpacks, "  SaveStringToFile(ExpandConstant('{src}\late.txt'), '', False);`r`n  while not FileExists(ExpandConstant('{src}\go.txt')) do Sleep(50);`r`n$unpacks")
+
+  $takes = "  if not InterruptedSwapUndone or not ReadyFilesTakenOrGone then"
+  if ($script.Split($takes).Count -ne 2) { throw "Ardia.iss doesn't take the unpacked files exactly once" }
+  $twice = New-Setup "twice" $after $script.Replace($takes, $takes.Replace(" then", " or not InterruptedSwapUndone or not ReadyFilesTakenOrGone then"))
+
+  Assert-Equal (Invoke-Setup $new "/relaunch=1", "/prepare=1") 7 "unpacking ahead without an install"
+  if (Test-Path -LiteralPath $folder) { throw "unpacking ahead without an install leaves $folder" }
   Assert-Equal (Invoke-Setup $needy) 7 "a first install without enough space"
   $said = [System.IO.File]::ReadAllText($log)
   if (-not $said.Contains("free disk space to install, but only") -or $said.Contains("current version") -or (Get-Installed).Count) { throw "a first install without enough space says or leaves the wrong thing" }
@@ -204,13 +238,82 @@ end;
   Write-Host "swap: a first install and an update are complete, and uninstalling leaves nothing"
 
   Reset-ToOld
+  Assert-Prepared $new $was "new" "unpacking ahead"
+  $unpacked = Get-FileId (Join-Path $ready "chrome.dll")
+  Assert-Prepared $new $was "new" "unpacking ahead again"
+  Assert-Equal (Get-FileId (Join-Path $ready "chrome.dll")) $unpacked "the file after unpacking ahead again"
+  $held = [System.IO.File]::Open((Join-Path $folder "chrome.dll"), "Open", "Read", "Read")
+  try { $code = Invoke-Setup $new "/NOCLOSEAPPLICATIONS", "/relaunch=1" } finally { $held.Dispose() }
+  Assert-Equal $code 7 "an update while Ardia still runs"
+  Wait-Reopened "an update while its file is in use"
+  Assert-Equal (Get-FileId (Join-Path $ready "chrome.dll")) $unpacked "the unpacked file after an update while Ardia still runs"
+  Assert-Equal (Invoke-Setup $new) 0 "an update that was unpacked ahead"
+  Assert-Same $wanted "an update that was unpacked ahead"
+  Assert-Equal (Get-FileId (Join-Path $folder "chrome.dll")) $unpacked "the file installed by an update that was unpacked ahead"
+  Assert-Equal (Get-ItemPropertyValue -LiteralPath $entry -Name DisplayVersion) "2" "the registered version after an update that was unpacked ahead"
+  Assert-Prepared $new $wanted "" "unpacking the installed version ahead"
+  if (Test-Path -LiteralPath $staging) { throw "an update that was unpacked ahead leaves $staging" }
+  Remove-Install
+  if (Test-Path -LiteralPath $folder) { throw "uninstalling after an update that was unpacked ahead leaves $((Get-Installed).Keys -join ', ')" }
+  Write-Host "swap: unpacking ahead changes nothing, and the update after it uses those files and is complete"
+
+  $damages = [ordered]@{
+    "a file of another size" = { [System.IO.File]::AppendAllText((Join-Path $ready "resources.pak"), "x") }
+    "a program with one other byte" = { $bytes = [System.IO.File]::ReadAllBytes((Join-Path $ready "chrome.dll")); $bytes[-1] = $bytes[-1] -bxor 1; [System.IO.File]::WriteAllBytes((Join-Path $ready "chrome.dll"), $bytes) }
+    "a missing file" = { Remove-Item -LiteralPath (Join-Path $ready "locales\added.pak") }
+    "a file too many" = { [System.IO.File]::WriteAllText((Join-Path $ready "more.txt"), "x") }
+    "no list" = { Remove-Item -LiteralPath $list }
+    "files of another build" = { Assert-Prepared $paused $was "paused" "unpacking another build ahead" }
+    "a link in its place" = { Move-Item -LiteralPath $ready -Destination (Join-Path $scratch "elsewhere"); New-Item -ItemType Junction -Path $ready -Target (Join-Path $scratch "elsewhere") | Out-Null }
+  }
+  foreach ($damage in $damages.Keys) {
+    Reset-ToOld
+    Assert-Prepared $new $was "new" "unpacking ahead"
+    & $damages[$damage]
+    Assert-Equal (Invoke-Setup $new) 0 "an update with $damage"
+    Assert-Same $wanted "an update with $damage"
+    if (-not [System.IO.File]::ReadAllText($log).Contains("so everything is unpacked") -or (Test-Path -LiteralPath $staging)) { throw "an update with $damage uses the unpacked files or leaves $staging`n$(Get-Said)" }
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $scratch "elsewhere\chrome.dll"))) { throw "clearing a link deleted the files behind it" }
+  Write-Host "swap: a damaged, incomplete, linked or other copy leads to a full install"
+
+  Reset-ToOld
+  Assert-Prepared $twice $was "twice" "unpacking ahead"
+  Assert-Equal (Invoke-Setup $twice) 0 "an update that prepares to install twice"
+  Assert-Same $wanted "an update that prepares to install twice"
+  Write-Host "swap: a setup that goes back and on again still installs the complete new version"
+
+  Reset-ToOld
+  Assert-Prepared $new $was "new" "unpacking ahead"
+  $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
+  try { $code = Invoke-Setup $new } finally { $held.Dispose() }
+  Assert-Equal $code 4 "an update that was unpacked ahead while resources.pak is in use"
+  Assert-Same $was "an update that was unpacked ahead while resources.pak is in use"
+  Assert-Prepared $new $was "new" "unpacking ahead"
+  Assert-Prepared $needy $was "" "unpacking ahead without enough space"
+  Assert-Prepared $blocked $was "" "unpacking blocked files ahead"
+  if (Test-Path -LiteralPath $staging) { throw "unpacking ahead without a result leaves $staging" }
+  $setup = Start-Process -FilePath $late -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1", "/prepare=1" -PassThru
+  $null = $setup.Handle
+  $deadline = (Get-Date).AddSeconds(60)
+  while (-not (Test-Path -LiteralPath (Join-Path $scratch "late.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+  try { $code = Invoke-Setup $new } finally { [System.IO.File]::WriteAllText((Join-Path $scratch "go.txt"), "") }
+  Assert-Equal $code 0 "an update while another setup unpacks ahead"
+  $setup.WaitForExit()
+  Assert-Equal $setup.ExitCode 7 "unpacking ahead while another setup installs"
+  Assert-Same $wanted "an update while another setup unpacks ahead"
+  if (Test-Path -LiteralPath $staging) { throw "unpacking ahead too late leaves $staging" }
+  Reset-ToOld
+  Assert-Prepared $new $was "new" "unpacking ahead"
+  Remove-Install
+  if (Test-Path -LiteralPath $folder) { throw "uninstalling with an unpacked update leaves $((Get-Installed).Keys -join ', ')" }
+  Write-Host "swap: a skipped or late copy leaves nothing, and neither does uninstalling with one that waits"
+
+  Reset-ToOld
   Assert-Equal (Invoke-Setup $needy "/NOCLOSEAPPLICATIONS", "/relaunch=1") 7 "a silent update without enough space"
   Assert-Equal ([System.IO.File]::ReadAllText("$needy.blocked")) "-1" "the note for the next start"
   Assert-Same $was "a silent update without enough space"
-  $reopened = Join-Path $folder "reopened.txt"
-  $deadline = (Get-Date).AddSeconds(30)
-  while (-not (Test-Path -LiteralPath $reopened) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-  if (-not (Test-Path -LiteralPath $reopened)) { throw "Ardia doesn't open again after a silent update without enough space" }
+  Wait-Reopened "a silent update without enough space"
   Write-Host "swap: a silent update without enough space changes nothing, leaves a note and opens Ardia again"
 
   $pending = { (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager" -ErrorAction SilentlyContinue).PendingFileRenameOperations -match [regex]::Escape($folder) }
@@ -226,6 +329,7 @@ end;
 
   Assert-Equal (Invoke-Setup $killed) 9 "the killed setup's exit code"
   $mixed = Get-Installed
+  Assert-Prepared $new $mixed "" "unpacking ahead after a killed setup"
   if ($mixed["chrome.dll"] -ne $wanted["chrome.dll"] -or $mixed["Ardia.build.json"] -ne $was["Ardia.build.json"]) { throw "the setup wasn't killed in the middle of the swap" }
   Assert-Equal (Invoke-Setup $needy) 7 "a setup without enough space"
   if (-not [System.IO.File]::ReadAllText($log).Contains("Your current version of Ardia is untouched")) { throw "an update without enough space doesn't say that the old version is untouched" }

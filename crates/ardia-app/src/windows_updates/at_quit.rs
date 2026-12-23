@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -40,11 +39,11 @@ pub(crate) fn answer_within<T: Send + 'static>(
 }
 
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn start_or_retry<T>(
+fn start_or_retry(
     gave_up: &AtomicBool,
     ways: [u32; 2],
-    mut start: impl FnMut(u32) -> std::io::Result<T>,
-) -> std::io::Result<T> {
+    mut start: impl FnMut(u32) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let [first, second] = ways;
     start(first).or_else(|refused| {
         if gave_up.load(Ordering::Acquire) {
@@ -126,41 +125,26 @@ pub fn session_ending() -> bool {
 }
 
 #[cfg(windows)]
-pub(super) fn spawn_installer(
-    path: &Path,
-    args: &[&str],
-    in_background: bool,
-    gave_up: &AtomicBool,
-) -> std::io::Result<Child> {
+pub(super) fn spawn_installer(path: &Path, gave_up: &AtomicBool) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    use windows_sys::Win32::System::Threading::{
-        BELOW_NORMAL_PRIORITY_CLASS, CREATE_BREAKAWAY_FROM_JOB,
-    };
-    let priority = if in_background {
-        BELOW_NORMAL_PRIORITY_CLASS
-    } else {
-        0
-    };
+    use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
     let start = |flags: u32| {
         Command::new(path)
-            .args(args)
+            .args(INSTALLER_ARGS)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .creation_flags(flags | priority)
+            .creation_flags(flags)
             .spawn()
     };
-    start_or_retry(gave_up, [CREATE_BREAKAWAY_FROM_JOB, 0], start)
+    start_or_retry(gave_up, [CREATE_BREAKAWAY_FROM_JOB, 0], |flags| {
+        start(flags).map(drop)
+    })
 }
 
 #[cfg(not(windows))]
-pub(super) fn spawn_installer(
-    _path: &Path,
-    _args: &[&str],
-    _in_background: bool,
-    _gave_up: &AtomicBool,
-) -> std::io::Result<Child> {
+pub(super) fn spawn_installer(_path: &Path, _gave_up: &AtomicBool) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "the Windows installer runs only on Windows",
@@ -180,7 +164,7 @@ mod tests {
             let mut tries = Vec::new();
             let _ = start_or_retry(gave_up, [1, 2], |way| {
                 tries.push(way);
-                Err::<(), _>(std::io::Error::other("refused"))
+                Err(std::io::Error::other("refused"))
             });
             let _ = tell.send(tries);
         });

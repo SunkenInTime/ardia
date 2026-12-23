@@ -65,7 +65,13 @@ move the folder, until that quit is committed on the channel the file was verifi
 /relaunch=1`, before the profile writers drain. A quit that ends without quitting (the engine's `quitCancelled` too, which `main.cc` sends when a page
 or download keeps Chromium from closing), any other quit or a channel switch drops it. Every packaged build ships the
 engine `prebuilt.json` pins, which sends `quitCancelled`, so the installer never starts before Chromium has agreed to
-quit. An installer Windows refuses to start leaves a note in the update settings, and the next launch says so in a
+quit. Once the file is verified, the update worker also runs it once per build with `/prepare=1`, below normal priority, while
+Ardia is still open, so quitting only leaves the swap (#14383). `/prepare=1` always goes with `/relaunch=1`: a setup that
+doesn't know it then waits for Ardia and stops, and never closes it. This one runs in a job object that ends with Ardia
+(`plugins/after_update/os.rs`), and the worker ends it when Windows shuts down or after 5 minutes: Inno Setup refuses to end
+for a shutdown, so Windows would stop at "Closing 1 app" until everything is unpacked. An ended setup leaves its files, so its
+temporary folder is `Updates\unpack`, which is deleted before and after each run.
+An installer Windows refuses to start leaves a note in the update settings, and the next launch says so in a
 toast. It never starts while
 Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s for Ardia to exit, stops without changing
 anything when it is still running or another program keeps its files from being replaced, and otherwise installs and
@@ -86,10 +92,24 @@ has a second name, so setup asks whether a program uses the two libraries, befor
 both are replaced; otherwise a running Ardia would start new pages with the other engine. It tries for 5 s to replace a file in
 use. If it can't go on, it puts the old files back for up to 60 s and ends with an error. Ardia opens again only when the old
 version is complete. A setup killed during the swap is undone by the next one, not yet by Ardia itself (#14753).
+`/prepare=1` changes nothing in the installed version, never closes or opens Ardia and always ends with code 7. It unpacks
+everything to setup's temporary folder, writes it to the disk, maps every `.exe` and `.dll` as code, so Windows Defender scans
+them now, and runs the app-control check, which skips a blocked version without a note. Then it writes `ardia-ready-files.txt`
+(the version and CPU, and the size and name of each file) and renames the whole folder to `Ardia.update\ready`, so a killed
+one never looks complete. The next setup renames it to `Ardia.update\new` before it reads the list, and goes on as if it had
+unpacked the files itself. If the list isn't for its version, or a file is missing, extra, a link or another size, it deletes
+the folder and unpacks everything. The same happens when `Ardia.exe`, `ArdiaApp.dll`, `chrome_elf.dll` or `chrome.dll` doesn't
+have the SHA-256 that was compiled into setup. Windows computes it (`BCryptHash`), because these are about 516 MB and Inno
+Setup only has a plain Pascal version. Nothing is unpacked ahead when a swap is unfinished, the disk is too full, the new
+files are blocked, or the temporary folder is on another disk than Ardia, where a rename can't work. No lock keeps two setups
+apart: after its rename, `/prepare=1` deletes its copy if `Ardia.build.json` changed since it began, because the swap replaces
+that file last and clears `Ardia.update` after it. The icon has its own block in the archive (`solidbreak`), because a setup
+that uses `ready` still unpacks it to start the swap. Inno Setup doesn't count files it didn't copy, so `make-installer.ps1`
+passes the installed size.
 Inno Setup only knows the files under `Ardia.update`, so `make-installer.ps1` writes the uninstaller's list of the real ones
 (`Write-UninstallList`). A refused swap ends a silent setup through an exception in the source name of a last, missing file: an
 `Abort` in `AfterInstall` is caught by Inno Setup, which then reports success, and a real last file would make it unpack the
-whole archive again. An update needs free space for every file of the new version, checked before anything changes.
+whole archive again. An update needs free space for every file of the new version, checked before anything changes, unless they are unpacked already.
 An app-control block, found by setup or when Windows
 refuses the installer, is noted as `Updates\Ardia-Setup-<build>.exe.blocked` with the Windows error in it (-1 for
 files setup can't unpack), and the next

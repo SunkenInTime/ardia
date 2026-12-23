@@ -24,10 +24,10 @@ mod at_quit;
 mod blocks;
 mod settings;
 
+use at_quit::spawn_installer;
 pub use at_quit::{
     HeldAtQuit, QuitInstall, held_at_quit, install_after_saving, reopens_after, session_ending,
 };
-use at_quit::{INSTALLER_ARGS, spawn_installer};
 pub(crate) use at_quit::{START_LIMIT, answer_within};
 pub use blocks::{
     blocked_notice, install_failure_notice, reopen_after_refused_install, take_blocked_note,
@@ -544,20 +544,14 @@ impl Held {
     }
 
     fn run(self, gave_up: &AtomicBool) -> Result<(), Failure> {
-        let started = spawn_installer(&self.run_path, &INSTALLER_ARGS, false, gave_up);
+        let started = spawn_installer(&self.run_path, gave_up);
         drop(self.file);
         drop(self.folder);
-        started.map(drop).map_err(|error| launch_failure(&error))
+        started.map_err(|error| launch_failure(&error))
     }
 }
 
-struct Verified {
-    folder: File,
-    file: File,
-    run_path: PathBuf,
-}
-
-fn open_verified(ready: &Ready) -> Result<Verified, Failure> {
+fn open_verified(ready: &Ready) -> Result<(File, File, PathBuf), Failure> {
     let parent = ready.path.parent().ok_or(Failure::Checksum)?;
     let folder = open_folder_held(parent).map_err(|_| Failure::Checksum)?;
     if !plain_folder(&folder) {
@@ -568,19 +562,11 @@ fn open_verified(ready: &Ready) -> Result<Verified, Failure> {
         return Err(Failure::Checksum);
     }
     let run_path = child_of(&folder, &file, &ready.path).ok_or(Failure::Checksum)?;
-    Ok(Verified {
-        folder,
-        file,
-        run_path,
-    })
+    Ok((folder, file, run_path))
 }
 
 pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
-    let Verified {
-        folder,
-        file,
-        run_path,
-    } = open_verified(ready)?;
+    let (folder, file, run_path) = open_verified(ready)?;
     Ok(Held {
         folder,
         file,
