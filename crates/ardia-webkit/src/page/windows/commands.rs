@@ -4,9 +4,9 @@ use std::rc::Rc;
 use ardia_engine::NativeWindowHandle;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, CapturePreviewCompletedHandler,
-    ClearBrowsingDataCompletedHandler, FindActiveMatchIndexChangedEventHandler,
-    FindMatchCountChangedEventHandler, FindStartCompletedHandler,
+    CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
+    FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
+    FindStartCompletedHandler,
 };
 use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -17,8 +17,6 @@ use super::{
     Evaluated, NativeViewHandle, Pictured, TabId, WebKitEvent, default_zoom, evaluate_body,
     live_of, next_zoom, page_of, runtime,
 };
-
-const WORLD: &str = "ardia";
 
 pub fn load(tab: &TabId, url: &str) {
     if let Some(page) = page_of(tab) {
@@ -201,26 +199,7 @@ pub(crate) fn protocol(
     arguments: &serde_json::Value,
     done: impl FnOnce(Option<serde_json::Value>) + 'static,
 ) {
-    let slot = Rc::new(RefCell::new(Some(done)));
-    let answer = slot.clone();
-    let asked = unsafe {
-        web.CallDevToolsProtocolMethod(
-            &HSTRING::from(method),
-            &HSTRING::from(arguments.to_string()),
-            &CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |result, reply| {
-                let reply = result.ok().and_then(|()| serde_json::from_str(&reply).ok());
-                if let Some(done) = answer.borrow_mut().take() {
-                    done(reply);
-                }
-                Ok(())
-            })),
-        )
-    };
-    if asked.is_err()
-        && let Some(done) = slot.borrow_mut().take()
-    {
-        done(None);
-    }
+    super::bridge::ask(web, None, method, arguments, done);
 }
 
 pub fn evaluate(tab: &TabId, script: &str, done: Evaluated) {
@@ -228,55 +207,11 @@ pub fn evaluate(tab: &TabId, script: &str, done: Evaluated) {
         return done(None);
     };
     let carried = crate::counted::carried();
-    let done: Evaluated = Box::new(move |answer| {
+    let code = format!("(async () => {{ {} }})()", evaluate_body(script));
+    super::bridge::evaluate_main(&live.web, code, move |value| {
         let _counting = carried.enter();
-        done(answer);
+        done(value.and_then(|value| value.as_str().map(str::to_owned)));
     });
-    let expression = format!("(async () => {{ {} }})()", evaluate_body(script));
-    let web = live.web.clone();
-    protocol(
-        &live.web,
-        "Page.getFrameTree",
-        &serde_json::json!({}),
-        move |tree| {
-            let frame = tree.and_then(|tree| {
-                tree.pointer("/frameTree/frame/id")?
-                    .as_str()
-                    .map(str::to_owned)
-            });
-            let Some(frame) = frame else {
-                return done(None);
-            };
-            let next = web.clone();
-            protocol(
-                &web,
-                "Page.createIsolatedWorld",
-                &serde_json::json!({ "frameId": frame, "worldName": WORLD }),
-                move |world| {
-                    let Some(context) =
-                        world.and_then(|world| world.get("executionContextId")?.as_i64())
-                    else {
-                        return done(None);
-                    };
-                    protocol(
-                        &next,
-                        "Runtime.evaluate",
-                        &serde_json::json!({
-                            "expression": expression,
-                            "contextId": context,
-                            "awaitPromise": true,
-                            "returnByValue": true,
-                        }),
-                        move |reply| {
-                            done(reply.and_then(|reply| {
-                                reply.pointer("/result/value")?.as_str().map(str::to_owned)
-                            }));
-                        },
-                    );
-                },
-            );
-        },
-    );
 }
 
 fn read(stream: &IStream) -> Option<Vec<u8>> {

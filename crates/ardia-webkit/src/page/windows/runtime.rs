@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler,
 };
 use windows::Win32::Foundation::HWND;
 use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR};
@@ -78,11 +79,17 @@ fn start() {
             settle(result.ok().and(environment));
             Ok(())
         }));
+    let options = CoreWebView2EnvironmentOptions::default();
+    unsafe {
+        options.set_are_browser_extensions_enabled(true);
+        options.set_is_custom_crash_reporting_enabled(true);
+    }
+    let options: ICoreWebView2EnvironmentOptions = options.into();
     let asked = unsafe {
         CreateCoreWebView2EnvironmentWithOptions(
             PCWSTR::null(),
             &HSTRING::from(folder.as_path()),
-            None,
+            &options,
             &answered,
         )
     };
@@ -119,7 +126,7 @@ fn when_ready(ready: WhenReady) {
     }
 }
 
-pub(super) fn with_environment<T>(run: impl FnOnce(&ICoreWebView2Environment) -> T) -> Option<T> {
+pub(crate) fn with_environment<T>(run: impl FnOnce(&ICoreWebView2Environment) -> T) -> Option<T> {
     let environment = RUNTIME.with_borrow(|runtime| match &runtime.environment {
         Environment::Ready(environment) => Some(environment.clone()),
         _ => None,
@@ -183,7 +190,8 @@ fn settings(web: &ICoreWebView2) {
         return;
     };
     unsafe {
-        let _ = settings.SetIsStatusBarEnabled(false);
+        let _ = settings.SetIsWebMessageEnabled(false);
+        let _ = settings.SetAreHostObjectsAllowed(false);
         if let Ok(settings) = settings.cast::<ICoreWebView2Settings3>() {
             let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false);
         }
@@ -233,6 +241,78 @@ pub(crate) fn web_for_profile(profile: &str, private: bool, run: WhenWeb) {
         let _ = unsafe { live.controller.SetIsVisible(false) };
         window::close_later(host, owned, private, live.clone());
         run(Some(live.web));
+    });
+}
+
+pub(crate) fn open_webs(profile: &str, private: bool) -> Vec<ICoreWebView2> {
+    super::PAGES.with_borrow(|pages| {
+        pages
+            .values()
+            .filter(|page| page.profile == profile && page.private == private)
+            .filter_map(|page| page.live())
+            .map(|live| live.web)
+            .collect()
+    })
+}
+
+pub(crate) fn blocker_page(
+    profile: &str,
+    address: &str,
+    code: String,
+    done: impl FnOnce(Option<String>) + 'static,
+) {
+    let Some(host) = window::create() else {
+        return done(None);
+    };
+    let address = HSTRING::from(address);
+    controller(host, profile, false, move |live| {
+        let Some(live) = live else {
+            window::destroy(host);
+            return done(None);
+        };
+        let slot = std::rc::Rc::new(RefCell::new(Some((code, done, live.clone()))));
+        let ready = slot.clone();
+        let mut token = 0i64;
+        let loaded =
+            webview2_com::NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                let taken = ready.borrow_mut().take();
+                let Some((code, done, live)) = taken else {
+                    return Ok(());
+                };
+                let web = live.web.clone();
+                super::bridge::ask(
+                    &web,
+                    None,
+                    "Runtime.evaluate",
+                    &serde_json::json!({
+                        "expression": code,
+                        "awaitPromise": true,
+                        "returnByValue": true,
+                    }),
+                    move |reply| {
+                        let answer = reply.and_then(|reply| {
+                            reply.pointer("/result/value")?.as_str().map(str::to_owned)
+                        });
+                        done(answer);
+                        let _ = unsafe { live.controller.Close() };
+                        window::destroy(host);
+                    },
+                );
+                Ok(())
+            }));
+        let asked = unsafe {
+            let _ = live.controller.SetIsVisible(false);
+            live.web
+                .add_NavigationCompleted(&loaded, &mut token)
+                .and_then(|()| live.web.Navigate(&address))
+        };
+        if asked.is_err() {
+            let taken = slot.borrow_mut().take();
+            if let Some((_, done, _)) = taken {
+                done(None);
+            }
+            window::destroy(host);
+        }
     });
 }
 

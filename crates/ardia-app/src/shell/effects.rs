@@ -187,6 +187,28 @@ impl Shell {
                     });
                 }
             }
+            ShellEffect::WebPageMenu {
+                window,
+                tab,
+                menu,
+                slot,
+                at,
+            } => {
+                let shown = self
+                    .coordinator
+                    .gpui_window(&window)
+                    .and_then(|handle| handle.downcast::<ardia_ui::BrowserWindowView>())
+                    .and_then(|browser| {
+                        browser
+                            .update(cx, |view, window, cx| {
+                                view.show_web_page_menu(tab, menu, slot, at, window, cx)
+                            })
+                            .ok()
+                    });
+                if shown != Some(true) {
+                    ardia_ui::UiHost::web_page_menu_closed(self.coordinator.as_ref(), menu);
+                }
+            }
             ShellEffect::InstallMenu => self.menus.invalidate(),
             ShellEffect::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             ShellEffect::CopyImage(png) => cx.write_to_clipboard(ClipboardItem::new_image(

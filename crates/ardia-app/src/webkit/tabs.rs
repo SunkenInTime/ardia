@@ -924,6 +924,7 @@ impl AppCoordinator {
             }
             WebKitEvent::Crashed => self.apply_webkit_crash(&listed),
             WebKitEvent::Menu(command) => self.on_webkit_menu(&listed, command),
+            WebKitEvent::MenuAsked(ask) => self.webkit_menu_asked(&listed, *ask),
             WebKitEvent::UnclaimedEscape => {
                 self.handle_unclaimed_escape_in_window(listed.window_id.clone());
             }

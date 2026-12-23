@@ -5,6 +5,7 @@ param(
   [string]$UpdateVerify = "",
   [string]$UboDir = "",
   [switch]$NoUboSeed,
+  [string]$EdgeBlockerDir = "",
   [switch]$TestBuild,
   [switch]$Shippable,
   [string]$LauncherName = "",
@@ -149,6 +150,11 @@ if ($uboSource) {
   if (Test-Path -LiteralPath $uboSettings -PathType Container) {
     Copy-TreeFast $uboSettings (Join-Path $extensionsDir "ublock-lite-settings")
   }
+  if (-not $EdgeBlockerDir) {
+    $edgeBlockerCache = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { Join-Path $repository "target" }
+    $EdgeBlockerDir = & (Join-Path $PSScriptRoot "edge-blocker.ps1") -Cache (Join-Path $edgeBlockerCache "edge-blocker")
+  }
+  Copy-TreeFast (Resolve-Folder $EdgeBlockerDir "the ad blocker for Edge pages" "manifest.json") (Join-Path $extensionsDir "ubol")
 }
 
 $launcherPath = Join-Path $outRoot $LauncherName

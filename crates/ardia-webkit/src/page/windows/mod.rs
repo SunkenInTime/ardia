@@ -19,23 +19,35 @@ use crate::{WebKitEvent, WebKitNavigation, WebKitSink, next_zoom};
 #[path = "../paint.rs"]
 mod paint;
 
+mod asks;
+pub(crate) mod bridge;
 mod commands;
 mod events;
+mod jobs;
+mod menu;
 mod place;
 mod runtime;
 mod window;
 
+pub use asks::{forget_external_asks, resolve_external};
 pub use commands::*;
 pub use place::{is_in_fullscreen, shown_in_window};
 
 pub(super) mod presentation {
+    pub(crate) use super::bridge;
     pub(crate) use super::commands::protocol;
+    pub(crate) use super::jobs::{after, off_the_main_thread};
+    pub use super::menu::{
+        Pick, action_command, answer_menu, native_command, offers, responder_command,
+    };
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::paint::PaintMark;
     pub use super::place::{Placed, place};
     pub use super::runtime::available;
+    pub(crate) use super::runtime::{blocker_page, open_webs, with_environment as reached};
     pub(crate) use super::runtime::{used_before, web_for_profile};
     pub use super::window::{PAGE_WINDOW_CLASS, route_keys_with};
+    pub(crate) use super::{address, loading};
     pub use super::{page_frame, show_unpainted};
 }
 
@@ -73,6 +85,11 @@ struct Page {
     giving_focus: Cell<bool>,
     navigation_queued: Cell<bool>,
     navigation_asked: Cell<u64>,
+    broken_certificate: Cell<bool>,
+    mixed: Cell<bool>,
+    certificate: RefCell<Option<serde_json::Value>>,
+    prepared: Cell<bool>,
+    when_prepared: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
 
 use place::Placed;
@@ -137,6 +154,11 @@ impl Page {
             giving_focus: Cell::new(false),
             navigation_queued: Cell::new(false),
             navigation_asked: Cell::new(0),
+            broken_certificate: Cell::new(false),
+            mixed: Cell::new(false),
+            certificate: RefCell::default(),
+            prepared: Cell::new(false),
+            when_prepared: RefCell::default(),
         });
         window::remember(&page);
         Some(page)
@@ -202,11 +224,36 @@ impl Page {
         unsafe {
             let _ = live.controller.SetIsVisible(shown);
         }
-        if let Some(url) = self.wanted.borrow_mut().take() {
-            self.navigate(&url);
-        }
         if self.focus_wanted.replace(false) {
             self.give_focus();
+        }
+    }
+
+    fn channel_ready(self: &Rc<Self>) {
+        let Some(live) = self.live() else {
+            return;
+        };
+        let me = Rc::downgrade(self);
+        crate::platform::content_rules::prepare(
+            &self.profile,
+            self.private,
+            &live.web,
+            Box::new(move || {
+                if let Some(page) = me.upgrade().filter(|page| !page.closed.get()) {
+                    page.may_load();
+                }
+            }),
+        );
+    }
+
+    fn may_load(self: &Rc<Self>) {
+        self.prepared.set(true);
+        let wanted = self.wanted.borrow_mut().take();
+        if let Some(url) = wanted {
+            self.navigate(&url);
+        }
+        for then in self.when_prepared.take() {
+            then();
         }
     }
 
@@ -214,7 +261,7 @@ impl Page {
         if url.is_empty() {
             return;
         }
-        let Some(live) = self.live() else {
+        let Some(live) = self.live().filter(|_| self.prepared.get()) else {
             *self.wanted.borrow_mut() = Some(url.to_owned());
             self.start();
             return;
@@ -387,6 +434,10 @@ pub fn close(tab: &TabId) {
     }
     BLOCKED.with_borrow_mut(|asks| asks.retain(|_, (from, _)| from != tab));
     crate::page_events::forget_security(tab);
+    menu::forget(tab);
+    asks::forget_external_asks(tab);
+    bridge::forget_frames(tab);
+    crate::permissions::drop_tab(tab);
 }
 
 pub fn view(_: &TabId) -> Option<NativeViewHandle> {
@@ -420,6 +471,15 @@ pub fn recolor_backdrop(tab: &TabId, color: Rgba) {
     {
         page.apply_backdrop();
     }
+}
+
+pub(crate) fn address(tab: &TabId) -> Option<String> {
+    let url = page_of(tab)?.source();
+    (!url.is_empty()).then_some(url)
+}
+
+pub(crate) fn loading(tab: &TabId) -> bool {
+    page_of(tab).is_some_and(|page| page.loading.get())
 }
 
 pub fn generation(tab: &TabId) -> Option<u64> {
@@ -470,11 +530,11 @@ pub fn popup_decisions_waiting() -> usize {
     0
 }
 
-pub fn open_blocked(tab: &TabId, id: &str, allow: bool) -> bool {
+pub fn open_blocked(tab: &TabId, id: &str, _: bool) -> bool {
     let Some((from, url)) = BLOCKED.with_borrow_mut(|asks| asks.remove(id)) else {
         return false;
     };
-    if from != *tab || !allow {
+    if from != *tab {
         return false;
     }
     let Some(page) = page_of(tab) else {
@@ -486,10 +546,6 @@ pub fn open_blocked(tab: &TabId, id: &str, allow: bool) -> bool {
     });
     true
 }
-
-pub fn resolve_external(_: &str, _: bool, _: bool) {}
-
-pub fn forget_external_asks(_: &TabId) {}
 
 pub fn set_history_dir(dir: Option<PathBuf>) {
     runtime::set_folder(dir);

@@ -32,6 +32,7 @@ fn subject(target: &MenuTarget) -> Subject<'_> {
         | MenuTarget::DownloadsButton
         | MenuTarget::Site(SiteMenu::AddExtension) => Subject::Window,
         MenuTarget::Page(tab)
+        | MenuTarget::WebPage { tab, menu: _ }
         | MenuTarget::Tab(tab)
         | MenuTarget::Reload(tab)
         | MenuTarget::UrlBar(tab, _)

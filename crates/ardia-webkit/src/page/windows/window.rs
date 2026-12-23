@@ -24,6 +24,8 @@ pub const PAGE_WINDOW_CLASS: &str = "ArdiaEdgePage";
 const CLASS: PCWSTR = w!("ArdiaEdgePage");
 const TELL_NAVIGATION: u32 = WM_APP + 1;
 const CLOSE_HELPER: u32 = WM_APP + 2;
+pub(super) const FIRST_TIMER: usize = 0x10000;
+pub(super) const JOB_DONE: u32 = WM_APP + 3;
 const PARKED_AT: i32 = -32000;
 
 struct Helper {
@@ -222,10 +224,18 @@ unsafe extern "system" fn procedure(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        JOB_DONE => {
+            super::jobs::settle();
+            return LRESULT(0);
+        }
         TELL_NAVIGATION => {
             if let Some(page) = page_in(host) {
                 page.tell_navigation();
             }
+            return LRESULT(0);
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 >= FIRST_TIMER => {
+            super::jobs::rang(wparam.0);
             return LRESULT(0);
         }
         windows::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam.0 == CLOSE_HELPER as usize => {

@@ -35,7 +35,7 @@ use crate::host::{HostCommand, UiHost};
 use crate::host_data::{HostLink, HostTopics};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
-use crate::msg::{Emit, FindMsg, Msg, RenameTarget};
+use crate::msg::{Emit, FindMsg, MenuTarget, Msg, RenameTarget};
 use crate::ntp::new_tab_page;
 use crate::omnibox::{CommandPanel, PanelRequest};
 use crate::popovers::cast::cast_popover;
@@ -1713,6 +1713,14 @@ impl BrowserWindowView {
                 }
                 if menu.is_some() {
                     self.menu_overlay_active = true;
+                }
+                if let Some((MenuTarget::WebPage { menu: open, .. }, _)) = &self.ui.menu
+                    && !matches!(&menu, Some((MenuTarget::WebPage { menu, .. }, _)) if menu == open)
+                {
+                    self.host.web_page_menu_closed(*open);
+                }
+                if matches!(&menu, Some((MenuTarget::WebPage { .. }, _))) {
+                    self.host.take_keyboard_from_page(window.window_handle());
                 }
                 self.ui.menu = menu;
                 cx.notify();
@@ -6665,6 +6673,14 @@ impl BrowserWindowView {
             .when_some(menu, |this, (target, at)| {
                 this.child(context_menu_cached(&chrome, &state, &target, at))
             })
+            .when_some(
+                self.host.page_suggestions(&self.window_id),
+                |this, shown| {
+                    this.child(crate::popovers::web_page::page_suggestions(
+                        &chrome, &shown, window,
+                    ))
+                },
+            )
             .when_some(toasts(&chrome, page, &self.toast_stack), |this, toasts| {
                 this.child(
                     deferred(crate::chrome_surfaces::toasts(&chrome, toasts)).with_priority(2),

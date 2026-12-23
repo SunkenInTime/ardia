@@ -4,6 +4,10 @@ use gpui::{Pixels, Point};
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
     Page(TabId),
+    WebPage {
+        tab: TabId,
+        menu: u64,
+    },
     App,
     SidebarOverflow,
     StripOverflow,

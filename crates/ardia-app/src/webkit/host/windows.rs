@@ -52,3 +52,6 @@ impl AppCoordinator {
         place(owner, &wanted);
     }
 }
+
+#[path = "edge_menu.rs"]
+mod menu;

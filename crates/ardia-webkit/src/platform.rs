@@ -1,6 +1,8 @@
-#[path = "content_rules/platform.rs"]
+#[cfg_attr(windows, path = "content_rules/windows.rs")]
+#[cfg_attr(not(windows), path = "content_rules/platform.rs")]
 pub(crate) mod content_rules;
-#[path = "downloads/platform.rs"]
+#[cfg_attr(windows, path = "downloads/windows.rs")]
+#[cfg_attr(not(windows), path = "downloads/platform.rs")]
 pub(crate) mod downloads;
 #[path = "dropdown.rs"]
 pub mod dropdown;
@@ -22,7 +24,8 @@ pub(crate) mod notification_workers;
 pub(crate) mod page_file;
 #[path = "platform/passkeys.rs"]
 pub(crate) mod passkeys;
-#[path = "services/platform.rs"]
+#[cfg_attr(windows, path = "services/windows.rs")]
+#[cfg_attr(not(windows), path = "services/platform.rs")]
 pub(crate) mod services;
 #[path = "site_settings.rs"]
 pub mod site_settings;

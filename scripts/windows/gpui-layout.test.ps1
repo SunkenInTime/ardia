@@ -23,6 +23,8 @@ function New-ValidLayout([string]$Path) {
   }
   [System.IO.File]::WriteAllText((Join-Path $Path "Resources\Extensions\ublock\manifest.json"), "{}")
   [System.IO.File]::WriteAllText((Join-Path $Path "Resources\Extensions\ublock.fingerprint"), "abc`n")
+  New-Item -ItemType Directory -Force -Path (Join-Path $Path "Resources\Extensions\ubol") | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $Path "Resources\Extensions\ubol\manifest.json"), "{}")
   return $Path
 }
 

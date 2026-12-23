@@ -1,22 +1,21 @@
 use std::rc::{Rc, Weak};
 
 use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+use webview2_com::DownloadStartingEventHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
-    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
-    DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, FaviconChangedEventHandler,
-    FocusChangedEventHandler, HistoryChangedEventHandler,
+    AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler,
+    ContentLoadingEventHandler, DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler,
+    FaviconChangedEventHandler, FocusChangedEventHandler, HistoryChangedEventHandler,
     IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
-    ZoomFactorChangedEventHandler,
+    SourceChangedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
-use windows::core::{HSTRING, Interface as _};
+use windows::core::Interface as _;
 
 use super::{
     BLOCKED, Disposition, HELD, Live, Page, PageNote, WebKitEvent, WebKitNavigation, disposition,
@@ -24,7 +23,6 @@ use super::{
 };
 use crate::page_events::PageEvent;
 
-const PAGE_SCRIPT: &str = include_str!("../../../assets/edge/page.js");
 const STARTED: f64 = 0.1;
 const LOADING_CONTENT: f64 = 0.5;
 const READ: f64 = 0.8;
@@ -40,6 +38,45 @@ pub(super) fn connect(page: &Rc<Page>, live: &Live) {
     if let Err(problem) = unsafe { listen(page, live) } {
         log::warn!("a page in Edge can't report everything it does: {problem}");
     }
+    for listened in unsafe {
+        [
+            super::menu::listen(page, &live.web),
+            super::asks::listen(page, &live.web),
+            listen_downloads(page, &live.web),
+        ]
+    } {
+        if let Err(problem) = listened {
+            log::warn!("a page in Edge can't ask Ardia everything: {problem}");
+        }
+    }
+    let me = Rc::downgrade(page);
+    let opened = super::bridge::connect(page, &live.web, move || {
+        if let Some(page) = me.upgrade().filter(|page| !page.closed.get()) {
+            page.channel_ready();
+        }
+    });
+    if let Err(problem) = opened {
+        log::warn!("a page in Edge has no script channel: {problem}");
+        page.channel_ready();
+    }
+}
+
+unsafe fn listen_downloads(page: &Rc<Page>, web: &ICoreWebView2) -> windows::core::Result<()> {
+    let me = Rc::downgrade(page);
+    let mut token = 0i64;
+    unsafe {
+        web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(move |_, args| {
+                match (me.upgrade(), args) {
+                    (Some(page), Some(args)) => {
+                        crate::platform::downloads::adopt(&args, &page.profile, page.private)
+                    }
+                    _ => Ok(()),
+                }
+            })),
+            &mut token,
+        )
+    }
 }
 
 unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
@@ -47,19 +84,6 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
     let web = &live.web;
     let controller = &live.controller;
     unsafe {
-        web.AddScriptToExecuteOnDocumentCreated(
-            &HSTRING::from(PAGE_SCRIPT),
-            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
-        )?;
-        let me = Rc::downgrade(page);
-        web.add_WebMessageReceived(
-            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else { return Ok(()) };
-                let message = text(|out| args.TryGetWebMessageAsString(out));
-                with(&me, |page| page.heard(&message))
-            })),
-            &mut token,
-        )?;
         let me = Rc::downgrade(page);
         web.add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
@@ -272,28 +296,25 @@ fn held_down(key: VIRTUAL_KEY) -> bool {
 }
 
 impl Page {
-    fn heard(&self, message: &str) {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(message) else {
-            return;
-        };
-        match value.get("kind").and_then(serde_json::Value::as_str) {
-            Some("press") => return self.emit(WebKitEvent::PersonInput),
-            Some("key") => {
-                if let Some(key) = value.get("data").and_then(unclaimed_key) {
+    pub(super) fn took(&self, kind: &str, data: &serde_json::Value, main: bool) -> bool {
+        match kind {
+            "press" => self.emit(WebKitEvent::PersonInput),
+            "key" => {
+                if let Some(key) = unclaimed_key(data) {
                     self.emit(WebKitEvent::UnclaimedKey(key));
                 }
-                return;
             }
-            _ => {}
-        }
-        match page_message(&value) {
-            Some(PageNote::Theme(theme)) => {
-                *self.theme.borrow_mut() = theme.map(|theme| theme.color);
-                self.queue_navigation();
+            "theme" if main => {
+                let told = serde_json::json!({ "kind": kind, "data": data });
+                if let Some(PageNote::Theme(theme)) = page_message(&told) {
+                    *self.theme.borrow_mut() = theme.map(|theme| theme.color);
+                    self.queue_navigation();
+                }
             }
-            Some(PageNote::Icons(icons)) => self.emit(WebKitEvent::Icons(icons)),
-            None => {}
+            "theme" | "icons" => {}
+            _ => return false,
         }
+        true
     }
 
     fn committed_document(&self) {
@@ -306,6 +327,7 @@ impl Page {
             finished_pending: true,
         });
         self.emit(WebKitEvent::Progress(LOADING_CONTENT));
+        self.tell_security();
         self.queue_navigation();
     }
 
@@ -443,10 +465,14 @@ impl Page {
                 return then(None);
             };
             page.starting.set(false);
-            if let Some(live) = live.clone() {
-                page.went_live(live);
-            }
-            then(live);
+            let Some(live) = live else {
+                return then(None);
+            };
+            page.when_prepared.borrow_mut().push(Box::new({
+                let live = live.clone();
+                move || then(Some(live))
+            }));
+            page.went_live(live);
         });
     }
 }

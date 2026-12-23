@@ -59,6 +59,13 @@ pub enum ShellEffect {
         attempt: u64,
     },
     PluginPageMenu(TabId),
+    WebPageMenu {
+        window: WindowId,
+        tab: TabId,
+        menu: u64,
+        slot: ardia_engine::Rect,
+        at: (f64, f64),
+    },
     InstallMenu,
     Copy(String),
     CopyImage(Vec<u8>),

@@ -828,6 +828,7 @@ jobs:
             /scripts/windows/engine/inputs/Ardia.ico
             /scripts/windows/windows-update.pem
             /crates/ardia-app/resources/ubo.sh
+            /crates/ardia-app/resources/ubol-webkit.sh
             /crates/ardia-app/resources/extensions/ublock-lite-settings/
             /scripts/ubo/
       - uses: ./.github/actions/tune-runner

@@ -1062,6 +1062,25 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
 
     fn take_keyboard_from_page(&self, _window: AnyWindowHandle) {}
 
+    fn web_page_menu(&self, _menu: u64) -> Vec<crate::popovers::context_menu::MenuEntry> {
+        Vec::new()
+    }
+
+    fn pick_web_page_menu(&self, _menu: u64, _item: usize) {}
+
+    fn web_page_menu_closed(&self, _menu: u64) {}
+
+    fn page_suggestions(
+        &self,
+        _window: &WindowId,
+    ) -> Option<crate::popovers::web_page::PageSuggestions> {
+        None
+    }
+
+    fn pick_page_suggestion(&self, _index: usize) {}
+
+    fn hover_page_suggestion(&self, _index: usize) {}
+
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         let _ = tab_id;
         None

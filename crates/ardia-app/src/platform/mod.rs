@@ -196,7 +196,8 @@ pub(crate) mod window_present;
 #[path = "../window_roles.rs"]
 pub mod window_roles;
 
-#[path = "../webkit/suggestions.rs"]
+#[cfg_attr(windows, path = "../webkit/suggestions/windows.rs")]
+#[cfg_attr(not(windows), path = "../webkit/suggestions.rs")]
 pub(crate) mod suggestions;
 
 pub(crate) mod webkit {

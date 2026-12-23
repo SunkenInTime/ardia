@@ -102,6 +102,7 @@ pub enum WebKitEvent {
     Unsaved(bool),
     Message(services::PageMessage),
     Menu(context_menu::MenuCommand),
+    MenuAsked(Box<context_menu::MenuAsk>),
     UnclaimedEscape,
     UnclaimedKey(ardia_engine::KeyEvent),
     PersonInput,

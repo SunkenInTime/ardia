@@ -227,6 +227,33 @@ impl UiHost for AppCoordinator {
         self.tracks_page_slots() && !self.engine_serves_page_views()
     }
 
+    fn web_page_menu(&self, menu: u64) -> Vec<ardia_ui::popovers::context_menu::MenuEntry> {
+        self.web_page_menu_entries(menu)
+    }
+
+    fn pick_web_page_menu(&self, menu: u64, item: usize) {
+        self.pick_from_web_page_menu(menu, item);
+    }
+
+    fn web_page_menu_closed(&self, menu: u64) {
+        self.close_web_page_menu(menu);
+    }
+
+    fn page_suggestions(
+        &self,
+        window: &WindowId,
+    ) -> Option<ardia_ui::popovers::web_page::PageSuggestions> {
+        self.shown_page_suggestions(window)
+    }
+
+    fn pick_page_suggestion(&self, index: usize) {
+        self.pick_shown_suggestion(index);
+    }
+
+    fn hover_page_suggestion(&self, index: usize) {
+        self.hover_shown_suggestion(index);
+    }
+
     fn page_slots(
         &self,
         window: WindowId,

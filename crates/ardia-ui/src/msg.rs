@@ -233,6 +233,10 @@ pub enum Msg {
     Live(ardia_state::live::LiveCommand),
     Calendar(crate::live::CalendarCommand),
     Report(crate::report::state::ReportCommand),
+    WebPageMenu {
+        menu: u64,
+        item: usize,
+    },
     Noop,
 }
 
@@ -278,6 +282,7 @@ impl Msg {
     ) -> Option<Msg> {
         match self {
             Msg::Count(field) => ardia_telemetry::counts::count(field),
+            Msg::WebPageMenu { menu, item } => host.pick_web_page_menu(menu, item),
             Msg::CountBy(field, by) => ardia_telemetry::counts::add(field, by),
             Msg::Store(action) => {
                 if matches!(action, Action::MovePane { .. }) {

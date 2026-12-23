@@ -408,6 +408,7 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
     let (state, window) = (c.state, c.window);
     Some(match target {
         MenuTarget::Page(_) => Vec::new(),
+        MenuTarget::WebPage { menu, .. } => crate::popovers::web_page::web_page_entries(c, *menu),
         MenuTarget::Tab(tab) => {
             let targets = state
                 .tab(tab.as_str())
@@ -780,7 +781,10 @@ pub(crate) use slots::customized;
 use slots::placed_menu;
 
 pub fn takes_keyboard_focus(target: &MenuTarget) -> bool {
-    matches!(target, MenuTarget::App | MenuTarget::PaneToolbar(_))
+    matches!(
+        target,
+        MenuTarget::App | MenuTarget::PaneToolbar(_) | MenuTarget::WebPage { .. }
+    )
 }
 
 struct CachedMenu {
@@ -861,6 +865,7 @@ fn reads_outside_state(target: &MenuTarget) -> bool {
     matches!(
         target,
         MenuTarget::Site(_)
+            | MenuTarget::WebPage { .. }
             | MenuTarget::PaneToolbar(_)
             | MenuTarget::CastSource(_)
             | MenuTarget::CastRoutes
