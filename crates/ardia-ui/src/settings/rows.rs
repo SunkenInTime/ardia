@@ -4,6 +4,7 @@ mod link_options;
 use crate::host::ProfileFlagKind as Flag;
 use crate::host::UtilityWindowKind;
 use crate::primitives::icons::Icon;
+use ardia_state::engines::second_engine_words;
 use ardia_state::settings::{OnLaunch, Settings};
 
 #[cfg(test)]
@@ -453,7 +454,11 @@ pub const CONTROL_PILL_LINE: &str =
 const NEEDS_SIDEBAR: &str = "Use vertical tabs to change this";
 const NEEDS_CALENDAR: &str = "Allow calendar access to use this";
 const NEEDS_AUTOMATIC: &str = "Set Engine to Automatic in General to use this";
-const NEEDS_WEBKIT: &str = "Set Engine to Automatic or WebKit in General to use this";
+pub const SECOND_ENGINE_PAGES: &str = second_engine_words("WebKit pages", "Edge pages");
+const NEEDS_WEBKIT: &str = second_engine_words(
+    "Set Engine to Automatic or WebKit in General to use this",
+    "Set Engine to Automatic or Edge in General to use this",
+);
 
 pub const ASK_BEFORE: Options = &[
     ("warnBeforeQuitting", "Quitting with ⌘Q"),
@@ -698,7 +703,7 @@ pub const ROWS: &[Row] = &[
         .says("Ardia asks before doing any of these.")
         .keys("quit confirm cmd q last window exit warn before quitting close window warn before closing a window with multiple tabs close tab warn before closing last tab in a profile close group folder accidentally warn before closing a tab group warn before moving tabs between profiles warn last tab move tab"),
     row("general.engineMode", General, "Web engine", "Engine", Control::Custom(C::EngineMode))
-        .keys("engine mode only just chromium only webkit only safari automatic always webkit limitations limitations not supported unsupported passkeys security keys picture in picture client hints midi casting chromecast chrome.debugger webrequest removeparam about engines how automatic works")
+        .keys("microsoft edge webview engine mode only just chromium only webkit only safari automatic always webkit limitations limitations not supported unsupported passkeys security keys picture in picture client hints midi casting chromecast chrome.debugger webrequest removeparam about engines how automatic works")
         .when(When::WebKitOffered, ""),
     row("general.searchControlled", General, "Search", "An extension is controlling this setting", Control::Custom(C::SearchControlled))
         .says("To change your default search engine, disable the extension or manage its settings.")
@@ -1238,14 +1243,14 @@ pub const ROWS: &[Row] = &[
         .keys("cpu processor energy power battery busy background tabs high cpu fan hot sleep tab keep running"),
     row("advanced.pageEngine", Advanced, "Web engine", "Default engine in Automatic mode", Control::Custom(C::PageEngine))
         .says("Unless a website rule says otherwise.")
-        .keys("open pages in engine webkit chromium safari drm netflix fairplay widevine reset recommended use recommended default")
+        .keys("microsoft edge webview open pages in engine webkit chromium safari drm netflix fairplay widevine reset recommended use recommended default")
         .when(When::AutomaticEngine, NEEDS_AUTOMATIC),
     row("advanced.websiteEngines", Advanced, "Web engine", "Engine per site", Control::Custom(C::WebsiteEngines))
         .says("Sites that always open in a chosen engine.")
         .keys("opens in site engine rule webkit chromium website rules drm netflix disney hbo max prime video hulu spotify apple tv apple music fairplay widevine streaming tencent video v.qq.com audible audiobooks canal+ canalplus mycanal youtube tv tv.youtube.com osn+ osnplus anghami u-next unext open streaming sites in webkit")
         .when(When::AutomaticEngine, NEEDS_AUTOMATIC),
-    row("advanced.offerWebKitForProtectedVideo", Advanced, "Web engine", "Offer WebKit when a video won't play", Toggle("offerWebKitForProtectedVideo"))
-        .says("When a Chromium page can't play protected video, Ardia offers to open it in WebKit.")
+    row("advanced.offerWebKitForProtectedVideo", Advanced, "Web engine", second_engine_words("Offer WebKit when a video won't play", "Offer Edge when a video won't play"), Toggle("offerWebKitForProtectedVideo"))
+        .says(second_engine_words("When a Chromium page can't play protected video, Ardia offers to open it in WebKit.", "When a Chromium page can't play protected video, Ardia offers to open it in Edge."))
         .keys("drm protected video prompt open in webkit fairplay streaming stay on page drm prompt")
         .when(When::AutomaticEngine, NEEDS_AUTOMATIC),
     row("advanced.engineSwitchKeepsPage", Advanced, "Switching engines", "Keep the page on screen while it switches", Toggle("engineSwitchKeepsPage"))
@@ -1260,12 +1265,12 @@ pub const ROWS: &[Row] = &[
         .explains("Copies cookies to the other engine when switching.")
         .keys("bring sign-ins cookies site data sign in logged out local storage session switch engine separate sign-ins saved data stay signed in")
         .when(When::WebKitOffered, ""),
-    row("advanced.webKitFraudWarnings", Advanced, "WebKit pages", "Warn about fraudulent websites", Toggle("webKitFraudWarnings"))
-        .says("WebKit pages warn before a deceptive site opens.")
+    row("advanced.webKitFraudWarnings", Advanced, SECOND_ENGINE_PAGES, "Warn about fraudulent websites", Toggle("webKitFraudWarnings"))
+        .says(second_engine_words("WebKit pages warn before a deceptive site opens.", "Edge pages warn before a deceptive site opens."))
         .keys("safe browsing phishing malware fraud deceptive security warning google tencent safe browsing lists addresses")
         .when(When::WebKitInUse, NEEDS_WEBKIT),
-    row("advanced.enginesDiffer", Advanced, "WebKit pages", "How engines differ", Link(Act::Command("settings:sub:engines:differ")))
-        .says("Sign-ins, passkeys, and what WebKit pages can't do.")
+    row("advanced.enginesDiffer", Advanced, SECOND_ENGINE_PAGES, "How engines differ", Link(Act::Command("settings:sub:engines:differ")))
+        .says(second_engine_words("Sign-ins, passkeys, and what WebKit pages can't do.", "Sign-ins, passkeys, and what Edge pages can't do."))
         .keys("cookies site data sign in logged out separate sign-ins extensions ad blocker ublock content blocker passkey webauthn icloud keychain passwords app security key passkeys widevine streaming webkit limitations limitations not supported unsupported passkeys security keys picture in picture client hints midi casting chromecast chrome.debugger webrequest removeparam about engines how automatic works")
         .when(When::WebKitInUse, NEEDS_WEBKIT),
     row("advanced.programControl", Advanced, "Automation", "Let programs control Ardia", Toggle("cliControl"))

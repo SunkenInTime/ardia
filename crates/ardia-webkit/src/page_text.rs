@@ -798,7 +798,8 @@ pub fn external_app_request(request: &ExternalApp) -> Value {
     );
     let message = if request.app.is_none() {
         format!(
-            "Your Mac doesn’t have an app for “{}:” links.",
+            "Your {} doesn’t have an app for “{}:” links.",
+            ardia_state::engines::second_engine_words("Mac", "PC"),
             request.scheme
         )
     } else {
@@ -1018,7 +1019,10 @@ mod tests {
         });
         assert_eq!(
             none["message"],
-            "Your Mac doesn’t have an app for “zz:” links."
+            format!(
+                "Your {} doesn’t have an app for “zz:” links.",
+                ardia_state::engines::second_engine_words("Mac", "PC")
+            )
         );
         assert_eq!(
             origin_of("https://a.com/x?y").as_deref(),

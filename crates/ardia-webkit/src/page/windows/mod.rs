@@ -23,6 +23,7 @@ mod asks;
 pub(crate) mod bridge;
 mod commands;
 mod events;
+mod floating;
 mod jobs;
 mod menu;
 mod place;
@@ -85,6 +86,7 @@ struct Page {
     giving_focus: Cell<bool>,
     navigation_queued: Cell<bool>,
     navigation_asked: Cell<u64>,
+    floating_asked: Cell<Option<floating::Asked>>,
     broken_certificate: Cell<bool>,
     mixed: Cell<bool>,
     certificate: RefCell<Option<serde_json::Value>>,
@@ -154,6 +156,7 @@ impl Page {
             giving_focus: Cell::new(false),
             navigation_queued: Cell::new(false),
             navigation_asked: Cell::new(0),
+            floating_asked: Cell::new(None),
             broken_certificate: Cell::new(false),
             mixed: Cell::new(false),
             certificate: RefCell::default(),
@@ -377,6 +380,7 @@ impl Page {
         for waiter in self.exit_waiters.take() {
             waiter();
         }
+        floating::opener_closed(self.host);
         window::retire(self.host, live);
     }
 }

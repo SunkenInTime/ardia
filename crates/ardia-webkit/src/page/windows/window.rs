@@ -270,7 +270,12 @@ unsafe extern "system" fn procedure(
                 return LRESULT(1);
             }
         }
-        WM_CLOSE => return LRESULT(0),
+        WM_CLOSE => {
+            if let Some(page) = page_in(host).filter(|page| super::floating::is(page)) {
+                super::floating::leave(&page);
+            }
+            return LRESULT(0);
+        }
         WM_NCDESTROY => {
             let _ = WINDOWS.try_with(|windows| {
                 if let Ok(mut windows) = windows.try_borrow_mut() {

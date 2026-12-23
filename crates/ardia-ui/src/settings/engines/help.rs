@@ -19,9 +19,15 @@ pub fn mode_explanation(mode: EngineMode, settings: &Settings) -> String {
 
 pub fn about_engines_description(mode: EngineMode) -> &'static str {
     if mode == EngineMode::Automatic {
-        "How Automatic picks an engine, and what WebKit pages can't do."
+        crate::i18n::t(second_engine_words(
+            "How Automatic picks an engine, and what WebKit pages can't do.",
+            "How Automatic picks an engine, and what Edge pages can't do.",
+        ))
     } else {
-        crate::i18n::t("What WebKit pages can't do.")
+        crate::i18n::t(second_engine_words(
+            "What WebKit pages can't do.",
+            "What Edge pages can't do.",
+        ))
     }
 }
 
@@ -66,9 +72,10 @@ pub fn differ_sheet(view: &SettingsWindowView) -> AnyElement {
         .on_dismiss(view.emit.dismiss(close_msg()))
         .child(dialog_title(
             "How engines differ",
-            Some(SharedString::new_static(
+            Some(SharedString::new_static(second_engine_words(
                 "Every page opens in Chromium or WebKit. Here's what changes between them.",
-            )),
+                "Every page opens in Chromium or Edge. Here's what changes between them.",
+            ))),
             None,
             &p,
         ))

@@ -21,7 +21,8 @@ use crate::page::{blocker_page, off_the_main_thread, open_webs, reached};
 const FOLDER: &str = "ubol";
 const RECORD: &str = "blocker.json";
 const CONFIGURE: &str = include_str!("../../assets/edge/blocker.js");
-const FIRST_PAGE_WAIT_MS: u32 = 4000;
+const KNOWN_BLOCKER_WAIT_MS: u32 = 250;
+const NEW_BLOCKER_WAIT_MS: u32 = 0;
 
 type Then = Box<dyn FnOnce()>;
 
@@ -283,6 +284,7 @@ fn fingerprint(wanted: &Value) -> String {
 }
 
 fn finish(profile: &str) {
+    log::debug!("Edge's ad blocker is ready");
     let waiting = with(|blocker| {
         blocker.ready.insert(profile.to_owned());
         blocker.waiting.remove(profile).unwrap_or_default()
@@ -296,11 +298,18 @@ pub(crate) fn prepare(profile: &str, private: bool, web: &ICoreWebView2, then: T
     let (profile, web) = (profile.to_owned(), web.clone());
     when_loaded(Box::new(move || {
         if private {
-            guard_private(&web, then);
+            guard_with_hosts(&web, None, then);
         } else {
             prepare_profile(profile, web, then);
         }
     }));
+}
+
+fn run_once(slot: &RefCell<Option<Then>>) {
+    let then = slot.borrow_mut().take();
+    if let Some(then) = then {
+        then();
+    }
 }
 
 fn prepare_profile(profile: String, web: ICoreWebView2, then: Then) {
@@ -312,24 +321,24 @@ fn prepare_profile(profile: String, web: ICoreWebView2, then: Then) {
     }
     let slot = Rc::new(RefCell::new(Some(then)));
     let late = slot.clone();
-    let once = move |slot: &Rc<RefCell<Option<Then>>>| {
-        let then = slot.borrow_mut().take();
-        if let Some(then) = then {
-            then();
-        }
-    };
-    let first = with(|blocker| {
+    let (first, installed) = with(|blocker| {
         let waiting = blocker.waiting.entry(profile.clone()).or_default();
-        waiting.push(Box::new(move || once(&slot)));
-        waiting.len() == 1
+        waiting.push(Box::new(move || run_once(&slot)));
+        (waiting.len() == 1, blocker.installed.contains_key(&profile))
     });
-    crate::page::after(FIRST_PAGE_WAIT_MS, move || {
-        let then = late.borrow_mut().take();
-        if let Some(then) = then {
-            log::info!("a page in Edge opened before its ad blocker was ready");
-            ardia_telemetry::counts::count("edge_pages_before_their_blocker");
-            then();
+    let wait = if installed {
+        KNOWN_BLOCKER_WAIT_MS
+    } else {
+        NEW_BLOCKER_WAIT_MS
+    };
+    let (guarded, owner) = (web.clone(), profile.clone());
+    crate::page::after(wait, move || {
+        if late.borrow().is_none() {
+            return;
         }
+        log::info!("a page in Edge opened before its ad blocker was ready");
+        ardia_telemetry::counts::count("edge_pages_before_their_blocker");
+        guard_with_hosts(&guarded, Some(owner), Box::new(move || run_once(&late)));
     });
     if !first {
         return;
@@ -342,6 +351,7 @@ fn prepare_profile(profile: String, web: ICoreWebView2, then: Then) {
         log::info!("this Edge can't run an ad blocker in its web view");
         return finish(&profile);
     };
+    log::debug!("looking for Edge's ad blocker");
     find(store, profile, folder);
 }
 
@@ -469,6 +479,7 @@ fn configure(profile: String, id: String, folder: String, new: bool) {
     if settled {
         return finish(&profile);
     }
+    log::debug!("Edge's ad blocker is taking its settings, new {new}");
     let code = format!("({CONFIGURE})({wanted})");
     let page = format!("chrome-extension://{id}/dashboard.html");
     blocker_page(&profile.clone(), &page, code, move |answer| {
@@ -557,7 +568,7 @@ fn refuses(hosts: &HashSet<String>, page: &str, request: &str) -> bool {
         && !host_trusted(page)
 }
 
-fn guard_private(web: &ICoreWebView2, then: Then) {
+fn guard_with_hosts(web: &ICoreWebView2, until_ready: Option<String>, then: Then) {
     let lists = with(|blocker| wanted_rulesets(blocker.bundled.as_deref(), &blocker.settings));
     let known = with(|blocker| {
         (blocker.hosts_for == lists)
@@ -566,7 +577,7 @@ fn guard_private(web: &ICoreWebView2, then: Then) {
     });
     let folder = with(|blocker| blocker.folder.clone());
     if let Some(hosts) = known {
-        watch_requests(web, hosts);
+        watch_requests(web, hosts, until_ready);
         return then();
     }
     let Some(folder) = folder else {
@@ -575,7 +586,7 @@ fn guard_private(web: &ICoreWebView2, then: Then) {
     let web = web.clone();
     let asked = lists.clone();
     off_the_main_thread(
-        "edge-private-blocker",
+        "edge-host-blocker",
         move || plain_hosts(&folder, &asked),
         move |hosts| {
             let hosts = Rc::new(hosts.unwrap_or_default());
@@ -583,13 +594,32 @@ fn guard_private(web: &ICoreWebView2, then: Then) {
                 blocker.hosts = Some(hosts.clone());
                 blocker.hosts_for = lists;
             });
-            watch_requests(&web, hosts);
+            watch_requests(&web, hosts, until_ready);
             then();
         },
     );
 }
 
-fn watch_requests(web: &ICoreWebView2, hosts: Rc<HashSet<String>>) {
+fn stop_watching(web: &ICoreWebView2, token: i64) {
+    let _ = unsafe { web.remove_WebResourceRequested(token) };
+    if let Ok(all) = web.cast::<ICoreWebView2_22>() {
+        let _ = unsafe {
+            all.RemoveWebResourceRequestedFilterWithRequestSourceKinds(
+                w!("*"),
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )
+        };
+    }
+}
+
+fn watch_requests(web: &ICoreWebView2, hosts: Rc<HashSet<String>>, until_ready: Option<String>) {
+    if until_ready
+        .as_ref()
+        .is_some_and(|profile| with(|blocker| blocker.ready.contains(profile)))
+    {
+        return;
+    }
     let watched = web.cast::<ICoreWebView2_22>().and_then(|all| unsafe {
         all.AddWebResourceRequestedFilterWithRequestSourceKinds(
             w!("*"),
@@ -598,7 +628,7 @@ fn watch_requests(web: &ICoreWebView2, hosts: Rc<HashSet<String>>) {
         )
     });
     if let Err(problem) = watched {
-        log::info!("private pages in Edge open without an ad blocker: {problem}");
+        log::info!("this page in Edge opens without an ad blocker: {problem}");
         return;
     }
     let mut token = 0i64;
@@ -631,6 +661,16 @@ fn watch_requests(web: &ICoreWebView2, hosts: Rc<HashSet<String>>) {
             &mut token,
         )
     };
+    if let Some(profile) = until_ready {
+        let web = web.clone();
+        with(|blocker| {
+            blocker
+                .waiting
+                .entry(profile)
+                .or_default()
+                .push(Box::new(move || stop_watching(&web, token)));
+        });
+    }
 }
 
 #[cfg(test)]

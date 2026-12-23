@@ -43,11 +43,19 @@ pub const PROTECTED_VIDEO_SITES: &[&str] = &[
     "unext.jp",
 ];
 
+pub const fn second_engine_is_edge() -> bool {
+    ardia_platform::OsKind::current().is_windows()
+}
+
 pub const fn second_engine_name() -> &'static str {
-    if ardia_platform::OsKind::current().is_windows() {
-        "Edge"
+    second_engine_words("WebKit", "Edge")
+}
+
+pub const fn second_engine_words(webkit: &'static str, edge: &'static str) -> &'static str {
+    if second_engine_is_edge() {
+        edge
     } else {
-        "WebKit"
+        webkit
     }
 }
 

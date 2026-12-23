@@ -19,6 +19,9 @@ impl Host for Adapter {
     }
 }
 
+pub(crate) const SECOND_ENGINE_OWNS_FULL_SCREEN: bool = true;
+pub(crate) const READS_SIGN_INS_WITHOUT_A_PAGE: bool = false;
+
 pub(crate) fn second_engine_ready(backend: ardia_engine::EngineBackend) -> bool {
     backend == ardia_engine::EngineBackend::Mac
 }

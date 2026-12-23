@@ -6,6 +6,10 @@
     capture: true,
     passive: true,
   });
+  document.addEventListener("ardia:floating-window", (event) => {
+    const [width, height] = String(event.detail).split("x").map(Number);
+    post("floatingWindow", { width, height });
+  });
   addEventListener("keydown", (event) => {
     const command = event.ctrlKey || event.altKey || event.metaKey;
     const func = event.keyCode >= 112 && event.keyCode <= 135;

@@ -189,7 +189,13 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
         let me = Rc::downgrade(page);
         web.add_WindowCloseRequested(
             &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-                with(&me, |page| page.emit(WebKitEvent::WindowClose))
+                with(&me, |page| {
+                    if super::floating::is(page) {
+                        super::floating::close(page);
+                    } else {
+                        page.emit(WebKitEvent::WindowClose);
+                    }
+                })
             })),
             &mut token,
         )?;
@@ -256,7 +262,8 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
                 };
                 let mut taken = false;
                 with(&me, |page| {
-                    taken = window::key_taken(page.host, message, key as usize, detail as isize)
+                    taken = !super::floating::is(page)
+                        && window::key_taken(page.host, message, key as usize, detail as isize)
                 })?;
                 if taken {
                     args.SetHandled(true)?;
@@ -311,6 +318,9 @@ impl Page {
                     self.queue_navigation();
                 }
             }
+            "floatingWindow" => self
+                .floating_asked
+                .set(Some(super::floating::Asked::from(data))),
             "theme" | "icons" => {}
             _ => return false,
         }
@@ -403,6 +413,9 @@ impl Page {
             sized,
         );
         unsafe { args.SetHandled(true) }?;
+        if let Some(size) = self.floats(&url) {
+            return self.open_floating(args, size);
+        }
         if popup_blocked(wanted, flag(|out| unsafe { args.IsUserInitiated(out) })) {
             let id = uuid::Uuid::new_v4().to_string();
             let origin =
@@ -455,7 +468,7 @@ impl Page {
         Ok(())
     }
 
-    fn when_live(self: &Rc<Self>, then: impl FnOnce(Option<Live>) + 'static) {
+    pub(super) fn when_live(self: &Rc<Self>, then: impl FnOnce(Option<Live>) + 'static) {
         let page = Rc::downgrade(self);
         self.starting.set(true);
         super::runtime::controller(self.host, &self.profile, self.private, move |live| {

@@ -22,7 +22,8 @@ pub mod notification_hub;
 pub(crate) mod notification_workers;
 #[path = "page_file/platform.rs"]
 pub(crate) mod page_file;
-#[path = "platform/passkeys.rs"]
+#[cfg_attr(windows, path = "platform/passkeys_windows.rs")]
+#[cfg_attr(not(windows), path = "platform/passkeys.rs")]
 pub(crate) mod passkeys;
 #[cfg_attr(windows, path = "services/windows.rs")]
 #[cfg_attr(not(windows), path = "services/platform.rs")]

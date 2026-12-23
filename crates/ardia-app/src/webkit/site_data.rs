@@ -17,6 +17,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 mod chromium_proof;
+mod reading_page;
 
 use super::site_sync::WebKitStoreBinding;
 use super::telemetry::{self, SiteDataCarry, SiteDataChromiumWrites, SiteDataSkip};
@@ -877,8 +878,18 @@ impl AppCoordinator {
             .take(MAX_READ_DOMAINS)
             .collect();
         let origins = origins.to_vec();
+        let hidden = (super::host::READS_SIGN_INS_WITHOUT_A_PAGE && pages.is_empty())
+            .then(|| (self.weak(), profile.to_owned()));
         async move {
             let began = Instant::now();
+            let mut pages = pages;
+            let reading = match hidden {
+                Some((app, profile)) if !wanted.is_empty() => {
+                    reading_page::open(app, &profile).await
+                }
+                _ => None,
+            };
+            pages.extend(reading.as_ref().map(|page| page.tab));
             let mut read: Option<(EngineTabId, Vec<PageCookie>)> = None;
             for page in &pages {
                 if !still() {
@@ -910,6 +921,14 @@ impl AppCoordinator {
                     began.elapsed().as_secs_f64() * 1000.0,
                 );
             }
+            if reading.is_some() {
+                log::debug!(
+                    "sign-ins read from a hidden page in {:?}: {}",
+                    began.elapsed(),
+                    read.is_some()
+                );
+            }
+            drop(reading);
             let (page, cookies) = read?;
             let mut storage = BTreeMap::new();
             if let Some(dir) = dir {

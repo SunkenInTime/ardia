@@ -78,7 +78,8 @@ impl Preferences {
             page.pane() == row.pane
                 && (page.title() == row.section
                     || (*page == Self::WebEngine
-                        && matches!(row.section, "Switching engines" | "WebKit pages")))
+                        && (row.section == "Switching engines"
+                            || row.section == crate::settings::rows::SECOND_ENGINE_PAGES)))
         })
     }
 

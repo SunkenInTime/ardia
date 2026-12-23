@@ -101,7 +101,7 @@ impl AppCoordinator {
                 Purpose::Offscreen => {
                     engine.window_command(window, WindowCommand::SetAutomation { on: true })
                 }
-                Purpose::Blocker => Ok(()),
+                Purpose::Blocker | Purpose::SignIns => Ok(()),
             });
         if let Err(problem) = configure {
             drop(reservation);

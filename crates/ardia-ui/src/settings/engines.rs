@@ -3,7 +3,8 @@ use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
 use ardia_state::engines::{
     RECOMMENDED_ENGINE, default_engine, engine_mode_footer, engine_name, rule_site_from_input,
-    site_label, streaming_sites_description, with_website_engine,
+    second_engine_is_edge, second_engine_words, site_label, streaming_sites_description,
+    with_website_engine,
 };
 use ardia_state::model::PageEngine;
 use ardia_state::settings::{EngineMode, Settings, SettingsPatch};
@@ -23,8 +24,10 @@ use crate::settings::subpages::{self, COMMAND, Sheet};
 pub const PREFIX: &str = "engines:";
 pub const ABOUT_ENGINES_TITLE: &str = "About Engines";
 pub const PASSKEYS_WAITING: &str = "WebKit pages can't use passkeys until Apple grants Ardia its browser passkey entitlement. Sign in with a passkey in Chromium meanwhile.";
-pub const PASSKEYS_AUTHORIZED: &str =
-    "Websites can use the passkeys saved on this Mac, in WebKit and Chromium pages.";
+pub const PASSKEYS_AUTHORIZED: &str = second_engine_words(
+    "Websites can use the passkeys saved on this Mac, in WebKit and Chromium pages.",
+    "Websites can use passkeys through Windows Hello, in Edge and Chromium pages.",
+);
 pub const RULE_ERROR: &str = "Enter a website address, like netflix.com.";
 pub const RULE_SUBTITLE: &str = "Rules cover the site and its subdomains on the same scheme and port. The most specific rule wins.";
 pub const SHOWN_STREAMING_SITES: usize = 5;
@@ -64,7 +67,7 @@ pub const PASSKEYS: Limit = Limit {
     detail: "No passkeys or security keys",
 };
 
-pub const WEBKIT_LIMITS: [LimitGroup; 3] = [
+const WEBKIT_LIMITS: [LimitGroup; 3] = [
     LimitGroup {
         title: "WebKit Pages",
         limits: &[
@@ -106,8 +109,51 @@ pub const WEBKIT_LIMITS: [LimitGroup; 3] = [
     },
 ];
 
-pub fn shown_limits(passkeys_work: bool, blocking_off: bool) -> Vec<(&'static str, Vec<Limit>)> {
+const EDGE_LIMITS: [LimitGroup; 3] = [
+    LimitGroup {
+        title: "Edge Pages",
+        limits: &[
+            Limit {
+                label: "Client Hints",
+                detail: "Sites see Microsoft Edge's browser details",
+            },
+            Limit {
+                label: "Casting",
+                detail: "Not supported",
+            },
+            Limit {
+                label: "Offline Data",
+                detail: "Kept per engine, so some apps sign out",
+            },
+        ],
+        only_while_blocking: false,
+    },
+    LimitGroup {
+        title: "Edge Extensions",
+        limits: &[Limit {
+            label: "Extensions",
+            detail: "Not supported",
+        }],
+        only_while_blocking: false,
+    },
+    LimitGroup {
+        title: "Edge Ad Blocking",
+        limits: &[Limit {
+            label: "Private Windows",
+            detail: "Blocks known ad sites only",
+        }],
+        only_while_blocking: true,
+    },
+];
+
+pub const ENGINE_LIMITS: [LimitGroup; 3] = if second_engine_is_edge() {
+    EDGE_LIMITS
+} else {
     WEBKIT_LIMITS
+};
+
+pub fn shown_limits(passkeys_work: bool, blocking_off: bool) -> Vec<(&'static str, Vec<Limit>)> {
+    ENGINE_LIMITS
         .iter()
         .filter(|group| !(group.only_while_blocking && blocking_off))
         .map(|group| {
