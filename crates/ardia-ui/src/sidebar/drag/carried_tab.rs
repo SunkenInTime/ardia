@@ -57,12 +57,10 @@ pub fn is_out(window: &str) -> bool {
 }
 
 pub fn carried_tab(c: &Chrome, win: &Window, cx: &App) -> Option<AnyElement> {
-    if !cx.has_active_drag() {
-        return None;
-    }
+    let grab = cx.active_drag_cursor_offset()?;
     let id = carried_out(&c.window.id)?;
     let window = c.window.id.as_str();
-    let (held, grab) = with_drag(window, |s| (s.grip.ghost.clone(), Some(s.grip.grab)));
+    let held = with_drag(window, |s| s.grip.ghost.clone());
     let ghost = match held {
         Some(ghost) => ghost,
         None => {
@@ -90,7 +88,6 @@ pub fn carried_tab(c: &Chrome, win: &Window, cx: &App) -> Option<AnyElement> {
             row_look::chrome_radius(),
         )
     };
-    let grab = grab.unwrap_or_else(|| point(px(w / 2.0), px(h / 2.0)));
     let pointer = win.mouse_position();
     let face = div()
         .debug_selector(|| "carried-tab".into())

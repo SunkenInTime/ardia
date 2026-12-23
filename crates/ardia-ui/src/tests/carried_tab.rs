@@ -28,7 +28,7 @@ fn carry(
         visual.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
         browser.redraw(cx);
     };
-    let start = from.center();
+    let start = from.origin + point(px(34.), px(10.));
     browser
         .visual(cx)
         .simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
@@ -39,7 +39,11 @@ fn carry(
         None,
         "inside its own window the usual ghost is enough"
     );
-    let mut seen = Vec::new();
+    let grab = browser
+        .handle
+        .update(cx, |_, _, cx| cx.active_drag_cursor_offset())
+        .expect("the window is open")
+        .expect("the tab is being dragged");
     for stop in stops {
         step(cx, stop);
         let drawn = browser.drawn(cx, CARRIED);
@@ -52,12 +56,12 @@ fn carry(
             drawn.contains(&stop),
             "the tab is under the pointer at {stop:?}, not at {drawn:?}"
         );
-        seen.push(drawn.origin - stop);
+        assert_eq!(
+            stop - drawn.origin,
+            grab,
+            "the preview keeps its grab point"
+        );
     }
-    assert_eq!(
-        seen[0], seen[1],
-        "the tab keeps its place under the pointer"
-    );
     step(cx, start);
     assert_eq!(browser.bounds(cx, CARRIED), None);
     step(cx, stops[0]);
