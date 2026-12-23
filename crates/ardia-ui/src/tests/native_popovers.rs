@@ -384,6 +384,7 @@ fn the_native_downloads_popover_opens_without_waiting_for_the_disk_and_updates_w
             staging: None,
             start_time: Some(1_000.0),
             file: Some(identity),
+            tab: None,
             extra: Default::default(),
         },
     );

@@ -42,6 +42,7 @@ fn download(id: &str, path: &Path, state: DownloadState, start_time: f64) -> Dow
         staging: None,
         start_time: Some(start_time),
         file: None,
+        tab: None,
         extra: Default::default(),
     }
 }

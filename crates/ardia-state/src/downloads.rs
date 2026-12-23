@@ -108,6 +108,8 @@ pub struct Download {
         deserialize_with = "json::lenient_option"
     )]
     pub file: Option<FileIdentity>,
+    #[serde(skip)]
+    pub tab: Option<i32>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -171,6 +173,7 @@ impl Download {
             staging,
             start_time,
             file,
+            tab,
             extra,
         } = next;
         self.state == DownloadState::Downloading
@@ -189,6 +192,7 @@ impl Download {
             && self.staging == *staging
             && self.start_time == *start_time
             && self.file == *file
+            && self.tab == *tab
             && self.extra == *extra
     }
 

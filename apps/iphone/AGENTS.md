@@ -279,6 +279,7 @@ Security (every external input is untrusted)
   is blocked everywhere.
 - An unsigned `ardia://open` is external input. Unsigned links downgrade voice and Incognito to a plain search and
   never auto-submit, and cannot restore an archived tab or read the outbox. Private tabs refuse the `ardia:` scheme.
+  Plain search links always open a regular search and replace an open Incognito search with a new one.
 - Widget and intent links carry `sig`, an HMAC-SHA256 over host, path and query with the app group key
   `link-signing-key`. The old bare `key=` file is deleted on load, so links signed with it count as unsigned.
 - Widget titles, hosts and site icons are `privacySensitive`, so the Lock Screen and StandBy redact them while the

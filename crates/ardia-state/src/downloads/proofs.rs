@@ -19,6 +19,7 @@ fn active(id: &str, received: f64, total: f64) -> Download {
         staging: None,
         start_time: None,
         file: None,
+        tab: None,
         extra: Fields::new(),
     }
 }

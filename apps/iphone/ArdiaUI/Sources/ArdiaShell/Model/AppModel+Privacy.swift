@@ -12,6 +12,10 @@ extension AppModel {
   }
 
   public func hidesPrivateContent(in phase: ScenePhase) -> Bool {
-    phase != .active && (isShowingPrivate || isClosingPrivateCover)
+    phase != .active && (isShowingPrivate || isClosingPrivateCover || isPrivateDeckBehindDetour)
+  }
+
+  private var isPrivateDeckBehindDetour: Bool {
+    shell.surface == .deck && modeBeforeDetour == true
   }
 }

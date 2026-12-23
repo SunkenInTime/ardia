@@ -127,6 +127,25 @@ struct DeepLinkRoutingTests {
     #expect(!model.isIncognito)
   }
 
+  @Test(arguments: [
+    "ardiarust://search", "ardiarust://search?sig=secret", "ardiarust://search?q=swift", "ardiarust://search?q=swift&sig=secret",
+    "ardiarust://voice", "ardiarust://voice?sig=secret", "ardiarust://incognito",
+  ])
+  func `a plain search replaces an open incognito search and keeps an open regular one`(text: String) throws {
+    let routing = DeepLinkRoutingTests(report: OutboxReport(), searches: false)
+    let model = routing.model
+    model.canSearchByVoice = { false }
+    try routing.open("ardiarust://incognito?sig=secret")
+    let incognitoEpoch = model.searchEpoch
+    try routing.open(text)
+    #expect(model.shell.search?.incognito == false)
+    #expect(!model.isIncognito)
+    #expect(model.searchEpoch != incognitoEpoch)
+    let regularEpoch = model.searchEpoch
+    try routing.open(text)
+    #expect(model.searchEpoch == regularEpoch)
+  }
+
   @Test func `an open link closes what covers the page`() throws {
     model.send(.present(.library(.history)))
     model.send(.present(.archive))

@@ -341,6 +341,7 @@ impl H {
             staging: None,
             start_time: None,
             file: None,
+            tab: None,
             extra: Default::default(),
         });
         self.act(cx, Action::UpsertDownload { download });

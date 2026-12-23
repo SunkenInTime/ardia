@@ -443,6 +443,7 @@ fn seed_downloads_for_all_profiles(host: &MockUiHost) {
                 staging: None,
                 start_time: None,
                 file: None,
+                tab: None,
                 extra: Default::default(),
             }),
         });

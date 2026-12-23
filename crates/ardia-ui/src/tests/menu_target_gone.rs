@@ -114,6 +114,7 @@ fn a_download_menu_closes_when_its_download_is_removed(cx: &mut TestAppContext) 
             staging: None,
             start_time: None,
             file: None,
+            tab: None,
             extra: Default::default(),
         },
     );
