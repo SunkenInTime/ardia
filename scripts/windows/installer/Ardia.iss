@@ -53,8 +53,8 @@ Source: "{#KeptList}"; DestName: "kept-files.txt"; Flags: dontcopy
 #endif
 Source: "{#Source}\Ardia.exe"; Flags: dontcopy
 Source: "{#Source}\ArdiaApp.dll"; Flags: dontcopy
-Source: "{#Source}\chrome_elf.dll"; Flags: dontcopy
 Source: "{#Source}\chrome.dll"; Flags: dontcopy
+Source: "{#Source}\chrome_elf.dll"; Flags: dontcopy
 Source: "{#Source}\*"; DestDir: "{code:NewFilesFolder}"; Flags: recursesubdirs createallsubdirs ignoreversion
 #ifdef ShellManifest
 Source: "{#ShellManifest}"; DestDir: "{code:NewFilesFolder}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
@@ -124,6 +124,12 @@ function SetFileInformationByHandle(Handle: Cardinal; InformationClass: Integer;
   external 'SetFileInformationByHandle@kernel32.dll stdcall';
 function CreateHardLink(NewName, ExistingName: String; Security: Cardinal): Boolean;
   external 'CreateHardLinkW@kernel32.dll stdcall';
+function MapViewOfFile(Mapping, Access, OffsetHigh, OffsetLow, Size: Cardinal): Cardinal;
+  external 'MapViewOfFile@kernel32.dll stdcall';
+function UnmapViewOfFile(Address: Cardinal): Boolean;
+  external 'UnmapViewOfFile@kernel32.dll stdcall';
+function CompareMemory(First, Second, Size: Cardinal): Cardinal;
+  external 'RtlCompareMemory@ntdll.dll stdcall';
 function MoveFileEx(ExistingName, NewName: String; Flags: Cardinal): Boolean;
   external 'MoveFileExW@kernel32.dll stdcall';
 function FlushFileBuffers(Handle: Cardinal): Boolean;
@@ -245,7 +251,7 @@ var
   I: Integer;
 begin
   Result := 0;
-  Names := ['Ardia.exe', 'ArdiaApp.dll', 'chrome_elf.dll', 'chrome.dll'];
+  Names := ['Ardia.exe', 'ArdiaApp.dll', 'chrome.dll', 'chrome_elf.dll'];
   try
     for I := 0 to GetArrayLength(Names) - 1 do
     begin
@@ -426,17 +432,40 @@ begin
   end;
 end;
 
+function MappedFile(Path: String): Cardinal;
+var
+  Handle, Section: Cardinal;
+begin
+  Result := 0;
+  Handle := CreateFile(Path, $80000000, 7, 0, 3, $80, 0);
+  if Handle = $FFFFFFFF then Exit;
+  Section := CreateFileMapping(Handle, 0, 2, 0, 0, 0);
+  if Section <> 0 then
+  begin
+    Result := MapViewOfFile(Section, 4, 0, 0, 0);
+    CloseHandle(Section);
+  end;
+  CloseHandle(Handle);
+end;
+
 function SameFile(First, Second: String): Boolean;
 var
   FirstSize, SecondSize: Int64;
+  FirstView, SecondView: Cardinal;
 begin
   Result := False;
-  if not FileSize64(First, FirstSize) or not FileSize64(Second, SecondSize) or (FirstSize <> SecondSize) or (FirstSize > 1048576) then Exit;
-  try
-    Result := GetSHA256OfFile(First) = GetSHA256OfFile(Second);
-  except
-    Log('Update: ' + Second + ' could not be compared, so it counts as changed: ' + GetExceptionMessage);
+  if not FileSize64(First, FirstSize) or not FileSize64(Second, SecondSize) or (FirstSize <> SecondSize) then Exit;
+  Result := FirstSize = 0;
+  if Result then Exit;
+  FirstView := MappedFile(First);
+  if FirstView = 0 then Exit;
+  SecondView := MappedFile(Second);
+  if SecondView <> 0 then
+  begin
+    Result := CompareMemory(FirstView, SecondView, FirstSize) = FirstSize;
+    UnmapViewOfFile(SecondView);
   end;
+  UnmapViewOfFile(FirstView);
 end;
 
 procedure LeaveOutUnchanged(Names: TStringList);
