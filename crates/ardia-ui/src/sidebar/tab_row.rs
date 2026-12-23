@@ -872,10 +872,10 @@ fn attach_row_drag_with(
         let props = source.snapshot();
         let c = props.chrome().ink();
         let mut ghost = Ghost::new(&c, &tab, DragKind::Row, drag::row_ghost_width(&c), tile);
+        ghost.count = begin_drops.moving_with(&id).len().max(1);
         drag::begin(&key, &id, DragKind::Row, &begin_drops, grab, &ghost);
         hover_card::dismiss(&key, window, cx);
         window.refresh();
-        ghost.count = begin_drops.moving_with(&id).len().max(1);
         ghost.card = ghost.card.snapped(window);
         cx.new(|_| ghost.view())
     })

@@ -21,6 +21,7 @@ fn carry(
     cx: &mut TestAppContext,
     from: Bounds<Pixels>,
     stops: [Point<Pixels>; 2],
+    multiple: bool,
 ) {
     let step = |cx: &mut TestAppContext, at: Point<Pixels>| {
         let mut visual = browser.visual(cx);
@@ -42,6 +43,11 @@ fn carry(
     for stop in stops {
         step(cx, stop);
         let drawn = browser.drawn(cx, CARRIED);
+        assert_eq!(
+            browser.bounds(cx, "drag-ghost-count").is_some(),
+            multiple,
+            "the preview shows a count only for multiple tabs at {stop:?}"
+        );
         assert!(
             drawn.contains(&stop),
             "the tab is under the pointer at {stop:?}, not at {drawn:?}"
@@ -87,7 +93,28 @@ fn a_sidebar_tab_stays_visible_when_it_is_dragged_out_of_its_window(cx: &mut Tes
     with_room(&browser, cx);
     let row = browser.drawn(cx, tab_selector("tab-row", &tab));
     let stops = outside(&browser, cx);
-    carry(&browser, cx, row, stops);
+    carry(&browser, cx, row, stops, false);
+}
+
+#[gpui::test]
+fn the_selected_tab_count_follows_the_drag_over_the_page_and_outside(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.host.enable_page_slots();
+    browser.new_tab(cx, "https://stays.test/");
+    let first = browser.new_tab(cx, "https://first.test/");
+    let second = browser.new_tab(cx, "https://second.test/");
+    browser.select_tabs(cx, vec![first.clone(), second]);
+    browser.settle_rows(cx);
+    with_room(&browser, cx);
+    let from = browser.drawn(cx, tab_selector("tab-row", &first));
+    let page = browser
+        .handle
+        .update(cx, |_, window, _| {
+            Bounds::new(Point::default(), window.viewport_size()).center()
+        })
+        .expect("the window is open");
+    let [right, _] = outside(&browser, cx);
+    carry(&browser, cx, from, [page, right], true);
 }
 
 #[gpui::test]
@@ -99,7 +126,7 @@ fn a_strip_tab_stays_visible_when_it_is_dragged_out_of_its_window(cx: &mut TestA
     with_room(&browser, cx);
     let chip = browser.drawn(cx, tab_selector("strip-tab", &tab));
     let stops = outside(&browser, cx);
-    carry(&browser, cx, chip, stops);
+    carry(&browser, cx, chip, stops, false);
 }
 
 #[gpui::test]
