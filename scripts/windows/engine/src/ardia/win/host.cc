@@ -25,6 +25,7 @@
 #include "ardia/win/frame_view.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/main.h"
+#include "ardia/win/page_keyboard.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/private_sessions.h"
 #include "ardia/win/profile_ops.h"
@@ -343,6 +344,9 @@ LRESULT CALLBACK PageProcedure(HWND window,
   if (message == WM_WINDOWPOSCHANGED && l_param) {
     Host::Get()->PageMoved(window,
                            *reinterpret_cast<const WINDOWPOS*>(l_param));
+  }
+  if (message == WM_SETFOCUS) {
+    Host::Get()->PageWindowFocused(window);
   }
   if (message == WM_NCDESTROY) {
     Host::Get()->PageDestroyed(window);
@@ -1956,6 +1960,24 @@ void Host::PageMoved(HWND window, const WINDOWPOS& change) {
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(&Host::PutBack, weak_factory_.GetWeakPtr(), window));
+}
+
+void Host::PageWindowFocused(HWND window) {
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(&Host::CheckPageKeyboard,
+                                weak_factory_.GetWeakPtr(), window));
+}
+
+void Host::CheckPageKeyboard(HWND window) {
+  if (::GetFocus() != window) {
+    return;
+  }
+  for (const auto& [browser, hosted] : hosted_) {
+    if (!hosted.shown.empty() && WindowOf(browser) == window) {
+      TellPageItHasTheKeyboard(Find(hosted.shown));
+      return;
+    }
+  }
 }
 
 void Host::PageDestroyed(HWND window) {

@@ -80,6 +80,7 @@ class Host : public TabStripModelObserver,
   bool HandOverWindowCommand(HWND window, WPARAM command, LPARAM point);
   void HoldPagePlace(HWND window, WINDOWPOS& change);
   void PageMoved(HWND window, const WINDOWPOS& change);
+  void PageWindowFocused(HWND window);
   void PageDestroyed(HWND window);
   bool OpenAsOffer(BrowserWindowInterface* browser,
                    WindowOpenDisposition disposition,
@@ -185,6 +186,7 @@ class Host : public TabStripModelObserver,
                     bool follow,
                     bool background);
   void ApplyWantedKeyboard(HWND parent);
+  void CheckPageKeyboard(HWND window);
   std::string KeyboardPage() const;
   void CloseSparePages();
   void CloseBrowser(Browser* browser);
