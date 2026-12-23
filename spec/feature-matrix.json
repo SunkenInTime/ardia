@@ -590,43 +590,31 @@
     },
     "engineMode": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "engineSwitchAsksAboutUnsavedWork": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "engineSwitchCarriesSiteData": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "engineSwitchKeepsPage": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "tracked:#2505",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "extendWebsiteColor": {
       "macos": "implemented",
@@ -879,13 +867,10 @@
     },
     "offerWebKitForProtectedVideo": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "omniboxProviders": {
       "macos": "implemented",
@@ -921,13 +906,10 @@
     },
     "pageEngine": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "pageFrame": {
       "macos": "implemented",
@@ -1074,13 +1056,10 @@
     },
     "protectedVideoInWebKit": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "readerFont": {
       "macos": "implemented",
@@ -1489,23 +1468,17 @@
     },
     "webKitFraudWarnings": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "websiteEngines": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-dual-engine",
-      "android": "desktop-only:desktop-dual-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-dual-engine"
     },
     "windowButtons": {
       "macos": "not-applicable:macos-draws-its-own-window-buttons",
@@ -2511,13 +2484,10 @@
     },
     "togglePageEngine": {
       "macos": "implemented",
-      "windows": "not-applicable:webkit-engine-is-macos-only",
+      "windows": "implemented",
       "linux": "not-applicable:webkit-engine-is-macos-only",
       "iphone": "desktop-only:desktop-devtools-and-engine",
-      "android": "desktop-only:desktop-devtools-and-engine",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_WEBKIT"
-      ]
+      "android": "desktop-only:desktop-devtools-and-engine"
     },
     "togglePin": {
       "macos": "implemented",
