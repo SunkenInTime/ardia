@@ -153,6 +153,7 @@ impl Toast {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowChrome {
     pub engine_window: Option<String>,
+    pub frame_from_drop: bool,
     pub sidebar_peeking: bool,
     pub pager_offset: f32,
     pub selection: Vec<TabId>,
@@ -179,6 +180,7 @@ impl WindowChrome {
     pub fn eq_ignoring_command_bar(&self, other: &WindowChrome) -> bool {
         let WindowChrome {
             engine_window,
+            frame_from_drop,
             sidebar_peeking,
             pager_offset,
             selection,
@@ -195,6 +197,7 @@ impl WindowChrome {
             strip_returns,
         } = self;
         *engine_window == other.engine_window
+            && *frame_from_drop == other.frame_from_drop
             && *sidebar_peeking == other.sidebar_peeking
             && *pager_offset == other.pager_offset
             && *selection == other.selection
@@ -501,6 +504,7 @@ mod tests {
             with("engine_window", |w| {
                 w.chrome.engine_window = Some("e".into())
             }),
+            with("frame_from_drop", |w| w.chrome.frame_from_drop = true),
             with("sidebar_peeking", |w| w.chrome.sidebar_peeking = true),
             with("pager_offset", |w| w.chrome.pager_offset = 0.5),
             with("pager_offset_nan", |w| w.chrome.pager_offset = f32::NAN),

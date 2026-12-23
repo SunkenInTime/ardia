@@ -189,6 +189,7 @@ impl Tx<'_> {
                 w.restored_frame = w.frame;
             }
             w.frame = frame;
+            w.chrome.frame_from_drop = false;
             w.maximized = maximized;
         })?;
         if let Some(frame) = frame.filter(|_| little && resized && !fitted) {
@@ -1069,10 +1070,11 @@ impl Tx<'_> {
             None,
             frame,
         )?;
-        if let Some(on) = source.auto_hide_tabs {
-            if let Some(w) = self.window_mut(&id) {
-                w.auto_hide_tabs = Some(on);
-            }
+        if let Some(w) = self.window_mut(&id) {
+            w.chrome.frame_from_drop = frame.is_some();
+            w.auto_hide_tabs = source.auto_hide_tabs;
+        }
+        if source.auto_hide_tabs.is_some() {
             self.out.counts.push(("torn_off_windows_kept_auto_hide", 1));
         }
         let blank: Vec<TabId> = self.s.windows[&id]

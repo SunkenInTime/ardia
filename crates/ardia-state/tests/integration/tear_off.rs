@@ -26,6 +26,8 @@ fn torn_off_tabs_open_in_a_new_window_at_the_frame_asked_for() {
     assert_ne!(made, source);
     assert_eq!(w.state.windows[&made].kind, WindowKind::Main);
     assert_eq!(w.state.windows[&made].frame, Some(frame));
+    assert!(w.state.windows[&made].chrome.frame_from_drop);
+    assert!(!w.state.windows[&source].chrome.frame_from_drop);
     assert_eq!(
         w.urls(&made),
         ["https://b.com/", "https://c.com/"],
@@ -39,6 +41,13 @@ fn torn_off_tabs_open_in_a_new_window_at_the_frame_asked_for() {
     );
     assert!(w.urls(&source).contains(&"https://a.com/".to_owned()));
     assert_eq!(w.active(&source), tabs[0], "the source shows a tab it kept");
+    w.act(Action::SetWindowFrame {
+        window: made.clone(),
+        frame: Some(frame),
+        maximized: false,
+        fitted: false,
+    });
+    assert!(!w.state.windows[&made].chrome.frame_from_drop);
     check_invariants(&w.state);
 }
 
@@ -59,6 +68,7 @@ fn a_torn_off_window_keeps_its_source_windows_auto_hide_choice() {
             frame: None,
         });
         let made = out.window.clone().unwrap();
+        assert!(!w.state.windows[&made].chrome.frame_from_drop);
         assert_eq!(w.state.windows[&made].auto_hide_tabs, chosen, "{chosen:?}");
         assert_eq!(
             counted(&out.counts, "torn_off_windows_kept_auto_hide"),

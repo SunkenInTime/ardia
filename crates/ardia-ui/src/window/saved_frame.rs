@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,11 +52,26 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
     };
     if saved.frame.is_some() {
         let displays = cx.displays();
-        let (mut shapes, primary) = display_shapes(&displays, cx);
-        use_workspace_origins(&mut shapes);
-        if let Some((index, fitted)) = fit_on_displays(fit_rect(bounds), &shapes, primary) {
+        let shapes = displays
+            .iter()
+            .map(|display| Display {
+                bounds: fit_rect(display.bounds()),
+                visible: fit_rect(display.visible_bounds()),
+            })
+            .collect();
+        let primary = cx.primary_display().map(|primary| primary.id());
+        let primary = displays
+            .iter()
+            .position(|display| Some(display.id()) == primary);
+        if let Some(fitted) = fit_opening(
+            options,
+            fit_rect(bounds),
+            saved.chrome.frame_from_drop,
+            shapes,
+            primary,
+            |index| displays[index].id(),
+        ) {
             bounds = pixel_bounds(fitted);
-            options.display_id = Some(displays[index].id());
         }
     }
     options.window_bounds = Some(if saved.maximized {
@@ -67,51 +81,26 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
     });
 }
 
-pub(super) fn placement_for_drop(screen: Frame, cx: &App) -> Frame {
-    let rect = Rect {
-        x: screen.x,
-        y: screen.y,
-        w: screen.width,
-        h: screen.height,
-    };
-    let (shapes, primary) = display_shapes(&cx.displays(), cx);
-    let Some((_, fitted)) = fit_drop(rect, &shapes, primary) else {
-        return screen;
-    };
-    Frame::new(fitted.x, fitted.y, fitted.w, fitted.h)
-}
-
-fn display_shapes(
-    displays: &[Rc<dyn gpui::PlatformDisplay>],
-    cx: &App,
-) -> (Vec<Display>, Option<usize>) {
-    let shapes = displays
-        .iter()
-        .map(|display| Display {
-            bounds: fit_rect(display.bounds()),
-            visible: fit_rect(display.visible_bounds()),
-        })
-        .collect();
-    let primary = cx.primary_display().map(|primary| primary.id());
-    let primary = displays
-        .iter()
-        .position(|display| Some(display.id()) == primary);
-    (shapes, primary)
-}
-
-fn use_workspace_origins(displays: &mut [Display]) {
-    for display in displays {
-        display.visible.x = display.bounds.x;
-        display.visible.y = display.bounds.y;
+fn fit_opening(
+    options: &mut WindowOptions,
+    frame: Rect,
+    from_drop: bool,
+    mut displays: Vec<Display>,
+    primary: Option<usize>,
+    display_id: impl FnOnce(usize) -> gpui::DisplayId,
+) -> Option<Rect> {
+    if !from_drop {
+        for display in &mut displays {
+            display.visible.x = display.bounds.x;
+            display.visible.y = display.bounds.y;
+        }
     }
-}
-
-fn fit_drop(frame: Rect, displays: &[Display], primary: Option<usize>) -> Option<(usize, Rect)> {
-    let (index, mut fitted) = fit_on_displays(frame, displays, primary)?;
+    let (index, mut fitted) = fit_on_displays(frame, &displays, primary)?;
+    options.display_id = Some(display_id(index));
     let display = displays[index];
     fitted.x -= display.visible.x - display.bounds.x;
     fitted.y -= display.visible.y - display.bounds.y;
-    Some((index, fitted))
+    Some(fitted)
 }
 
 fn fit_rect(bounds: Bounds<Pixels>) -> Rect {
@@ -147,12 +136,22 @@ fn placement(bounds: WindowBounds) -> Option<(Frame, bool)> {
 
 pub fn watch(
     host: Arc<dyn UiHost>,
-    id: WindowId,
+    saved: &BrowserWindow,
     window: &mut Window,
     cx: &mut Context<BrowserWindowView>,
 ) {
     let mut timer: Option<Task<()>> = None;
+    let id = saved.id.clone();
     let mut last = placement(window.window_bounds());
+    if saved.chrome.frame_from_drop
+        && let Some(placed) = last
+    {
+        note(&host, &id, placed);
+        let id = id.clone();
+        cx.defer(move |_| {
+            flush(&id);
+        });
+    }
     cx.observe_window_bounds(window, move |_, window, cx| {
         if !window.is_visible() {
             return;
@@ -209,14 +208,86 @@ mod tests {
     use ardia_state::ProfileId;
     use gpui::TestAppContext;
 
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    fn opening(frame: Rect, drop: bool, displays: &[Display]) -> Option<(usize, Rect)> {
+        let mut options = WindowOptions::default();
+        let fitted = fit_opening(&mut options, frame, drop, displays.to_vec(), Some(0), |i| {
+            gpui::DisplayId::new(i as u64)
+        })?;
+        Some((
+            u64::from(options.display_id.expect("selected display")) as usize,
+            fitted,
+        ))
+    }
+
+    #[test]
+    fn a_drop_keeps_its_display_when_fitting_makes_logical_screens_overlap_equally() {
+        let left = rect(0., 0., 2560., 1440.);
+        let right = rect(1920., 384., 1920., 1080.);
+        let screens = [
+            Display {
+                bounds: left,
+                visible: Rect { h: 1408., ..left },
+            },
+            Display {
+                bounds: right,
+                visible: Rect { h: 1056., ..right },
+            },
+        ];
+        let drop = rect(1940., 1300., 600., 500.);
+        let fitted = Rect { y: 940., ..drop };
+        assert_eq!(fitted.overlap(left), fitted.overlap(right));
+        assert_eq!(opening(drop, true, &screens), Some((1, fitted)));
+        assert_eq!(
+            opening(drop, true, &[screens[1], screens[0]]),
+            Some((0, fitted))
+        );
+    }
+
+    #[gpui::test]
+    fn a_torn_off_window_saves_its_fitted_placement_without_a_resize(cx: &mut TestAppContext) {
+        let browser = crate::tests::support::Browser::open(cx);
+        let tab = browser.new_tab(cx, "https://drop.test/");
+        let drop = Frame::new(9000., 6000., 860., 510.);
+        let id = browser
+            .host
+            .store()
+            .dispatch(Action::TearOffTabs {
+                tabs: vec![tab],
+                frame: Some(drop),
+            })
+            .expect("tear off")
+            .window
+            .expect("new window");
+        assert!(browser.state().windows[&id].chrome.frame_from_drop);
+        let target = crate::OpenWindowTarget {
+            window_id: id.clone(),
+            ..Default::default()
+        };
+        cx.update(|cx| crate::open_browser_window(browser.host.clone(), target, cx))
+            .expect("open");
+        cx.run_until_parked();
+        let state = browser.state();
+        let saved = &state.windows[&id];
+        if APP_SAVES_FRAMES {
+            assert!(!saved.chrome.frame_from_drop);
+            assert!(
+                saved
+                    .frame
+                    .is_some_and(|frame| frame.x < 9000. && frame.y < 6000.)
+            );
+            assert!(!flush(&id));
+        } else {
+            assert_eq!(saved.frame, Some(drop));
+        }
+    }
+
     #[test]
     fn a_drop_and_restore_apply_the_target_monitors_work_area_offset_once() {
-        let screen = |x, y| Rect {
-            x,
-            y,
-            w: 1600.,
-            h: 1000.,
-        };
+        let screen = |x, y| rect(x, y, 1600., 1000.);
         let primary = Display {
             bounds: screen(0., 0.),
             visible: screen(0., 0.),
@@ -231,37 +302,23 @@ mod tests {
             ] {
                 let target = Display {
                     bounds: screen(x, y),
-                    visible: Rect {
-                        x: x + left,
-                        y: y + top,
-                        w: 1600. - left - right,
-                        h: 1000. - top - bottom,
-                    },
+                    visible: rect(
+                        x + left,
+                        y + top,
+                        1600. - left - right,
+                        1000. - top - bottom,
+                    ),
                 };
                 let screens = [primary, target];
-                let mut workspaces = screens;
-                use_workspace_origins(&mut workspaces);
                 for (dx, dy) in [(0., 0.), (5., 8.), (180., 120.)] {
-                    let drop = Rect {
-                        x: target.visible.x + dx,
-                        y: target.visible.y + dy,
-                        w: 1000.,
-                        h: 700.,
-                    };
-                    let saved = Rect {
-                        x: x + dx,
-                        y: y + dy,
-                        ..drop
-                    };
-                    assert_eq!(fit_drop(drop, &screens, Some(0)), Some((1, saved)));
-                    assert_eq!(
-                        fit_on_displays(saved, &workspaces, Some(0)),
-                        Some((1, saved))
-                    );
+                    let drop = rect(target.visible.x + dx, target.visible.y + dy, 1000., 700.);
+                    let saved = rect(x + dx, y + dy, drop.w, drop.h);
+                    assert_eq!(opening(drop, true, &screens), Some((1, saved)));
+                    assert_eq!(opening(saved, false, &screens), Some((1, saved)));
                 }
             }
         }
-        assert_eq!(fit_drop(screen(0., 0.), &[], None), None);
+        assert_eq!(opening(screen(0., 0.), true, &[]), None);
     }
 
     fn bounds() -> Bounds<gpui::Pixels> {
