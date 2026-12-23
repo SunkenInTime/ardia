@@ -241,11 +241,16 @@ end;
   }
   $setup = Start-Process -FilePath $paused -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOCLOSEAPPLICATIONS" -PassThru
   $null = $setup.Handle
-  $deadline = (Get-Date).AddSeconds(60)
-  while (-not (Test-Path -LiteralPath (Join-Path $staging "paused.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
-  if (-not (Test-Path -LiteralPath (Join-Path $staging "paused.txt"))) { throw "the setup didn't stop in the middle of the swap" }
-  $holder = Start-Holder "chrome.dll" "loaded" 20
-  Wait-Holding
+  try {
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not (Test-Path -LiteralPath (Join-Path $staging "paused.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+    if (-not (Test-Path -LiteralPath (Join-Path $staging "paused.txt"))) { throw "the setup didn't stop in the middle of the swap" }
+    $holder = Start-Holder "chrome.dll" "loaded" 20
+    Wait-Holding
+  } catch {
+    & taskkill.exe /PID $setup.Id /T /F 2>&1 | Out-Null
+    throw
+  }
   $setup.WaitForExit()
   Assert-Equal $setup.ExitCode 4 "an update when a program loads the old chrome.dll in the middle of the swap"
   Assert-Same $was "an update when a program loads the old chrome.dll in the middle of the swap"
