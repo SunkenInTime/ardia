@@ -20,6 +20,11 @@ impl PageHost for AppCoordinator {
     }
 }
 
+#[cfg_attr(windows, path = "windows.rs")]
+#[cfg_attr(not(windows), path = "one_engine.rs")]
+mod second;
+pub(crate) use second::second_engine_ready;
+
 pub(crate) fn post_plugin_scripts(_: &Weak<AppCoordinator>, _: &str, _: WebKitPlan) {}
 
 pub(crate) fn post_plugin_frame(_: &Weak<AppCoordinator>, _: &str, _: Value) {}

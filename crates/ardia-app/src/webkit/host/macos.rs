@@ -19,6 +19,19 @@ impl Host for Adapter {
     }
 }
 
+pub(crate) fn second_engine_ready(backend: ardia_engine::EngineBackend) -> bool {
+    backend == ardia_engine::EngineBackend::Mac
+}
+
+impl AppCoordinator {
+    pub(crate) fn place_webkit_pages(
+        &self,
+        _: &ardia_state::WindowId,
+        _: ardia_engine::EngineWindowId,
+    ) {
+    }
+}
+
 impl PageHost for AppCoordinator {
     fn capture(&self, profile: String, origin: String, id: u64) {
         capture(self, profile, origin, id);

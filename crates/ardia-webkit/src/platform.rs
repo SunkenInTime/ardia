@@ -52,6 +52,7 @@ pub mod page {
     mod first_load;
     #[cfg(test)]
     mod picture_queue;
+    #[cfg_attr(windows, path = "windows/mod.rs")]
     mod platform;
 
     include!("page/mod.rs");

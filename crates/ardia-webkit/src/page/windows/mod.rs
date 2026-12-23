@@ -1,0 +1,504 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use ardia_engine::{NativeViewHandle, PageHole, Rect};
+use ardia_state::TabId;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::take_pwstr;
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::core::{BOOL, HSTRING, Interface as _, PWSTR};
+
+use super::{
+    Disposition, Evaluated, PageNote, PageSpec, PathBuf, Pictured, Rgba, default_zoom, disposition,
+    evaluate_body, page_message, popup_blocked, private_base, store_identifier, uuid_string,
+};
+use crate::{WebKitEvent, WebKitNavigation, WebKitSink, next_zoom};
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[path = "../paint.rs"]
+mod paint;
+
+mod commands;
+mod events;
+mod place;
+mod runtime;
+mod window;
+
+pub use commands::*;
+pub use place::{is_in_fullscreen, shown_in_window};
+
+pub(super) mod presentation {
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub use super::paint::PaintMark;
+    pub use super::place::{Placed, place};
+    pub use super::runtime::{available, web_for_profile};
+    pub use super::window::{PAGE_WINDOW_CLASS, route_keys_with};
+    pub use super::{page_frame, show_unpainted};
+}
+
+#[derive(Clone)]
+struct Live {
+    controller: ICoreWebView2Controller,
+    web: ICoreWebView2,
+}
+
+struct Page {
+    host: HWND,
+    profile: String,
+    private: bool,
+    tab: RefCell<Option<TabId>>,
+    sink: RefCell<Option<WebKitSink>>,
+    generation: Cell<u64>,
+    live: RefCell<Option<Live>>,
+    starting: Cell<bool>,
+    closed: Cell<bool>,
+    wanted: RefCell<Option<String>>,
+    provisional: RefCell<Option<String>>,
+    committed: RefCell<String>,
+    loading: Cell<bool>,
+    documents: Cell<i32>,
+    theme: RefCell<Option<String>>,
+    zoom: Cell<f64>,
+    muted: Cell<bool>,
+    backdrop: Cell<Option<Rgba>>,
+    fullscreen: Cell<bool>,
+    exit_waiters: RefCell<Vec<Box<dyn FnOnce() + Send>>>,
+    finding: RefCell<String>,
+    placed: RefCell<Option<Placed>>,
+    owner: Cell<isize>,
+    focus_wanted: Cell<bool>,
+    giving_focus: Cell<bool>,
+    navigation_queued: Cell<bool>,
+}
+
+use place::Placed;
+
+thread_local! {
+    static PAGES: RefCell<HashMap<TabId, Rc<Page>>> = RefCell::default();
+    static HELD: RefCell<HashMap<String, Rc<Page>>> = RefCell::default();
+    static BLOCKED: RefCell<HashMap<String, (TabId, String)>> = RefCell::default();
+}
+
+fn text(read: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
+    let mut value = PWSTR::null();
+    match read(&mut value) {
+        Ok(()) => take_pwstr(value),
+        Err(_) => String::new(),
+    }
+}
+
+fn flag(read: impl FnOnce(*mut BOOL) -> windows::core::Result<()>) -> bool {
+    let mut value = BOOL(0);
+    read(&mut value).is_ok() && value.as_bool()
+}
+
+fn page_of(tab: &TabId) -> Option<Rc<Page>> {
+    PAGES.with_borrow(|pages| pages.get(tab).cloned())
+}
+
+fn live_of(tab: &TabId) -> Option<(Rc<Page>, Live)> {
+    let page = page_of(tab)?;
+    let live = page.live()?;
+    Some((page, live))
+}
+
+impl Page {
+    fn new(profile: String, private: bool, zoom: f64, muted: bool) -> Option<Rc<Self>> {
+        let host = window::create()?;
+        let page = Rc::new(Self {
+            host,
+            profile,
+            private,
+            tab: RefCell::default(),
+            sink: RefCell::default(),
+            generation: Cell::new(0),
+            live: RefCell::default(),
+            starting: Cell::new(false),
+            closed: Cell::new(false),
+            wanted: RefCell::default(),
+            provisional: RefCell::default(),
+            committed: RefCell::default(),
+            loading: Cell::new(false),
+            documents: Cell::new(0),
+            theme: RefCell::default(),
+            zoom: Cell::new(zoom),
+            muted: Cell::new(muted),
+            backdrop: Cell::new(None),
+            fullscreen: Cell::new(false),
+            exit_waiters: RefCell::default(),
+            finding: RefCell::default(),
+            placed: RefCell::default(),
+            owner: Cell::new(0),
+            focus_wanted: Cell::new(false),
+            giving_focus: Cell::new(false),
+            navigation_queued: Cell::new(false),
+        });
+        window::remember(&page);
+        Some(page)
+    }
+
+    fn take_spec(&self, spec: &PageSpec) {
+        *self.tab.borrow_mut() = Some(spec.tab.clone());
+        *self.sink.borrow_mut() = Some(spec.sink.clone());
+        self.generation.set(spec.generation);
+        self.zoom.set(spec.zoom);
+        self.muted.set(spec.muted);
+        self.backdrop.set(spec.backdrop);
+    }
+
+    fn live(&self) -> Option<Live> {
+        self.live.borrow().clone()
+    }
+
+    fn emit(&self, event: WebKitEvent) {
+        let tab = self.tab.borrow().clone();
+        let sink = self.sink.borrow().clone();
+        if let (Some(tab), Some(sink)) = (tab, sink) {
+            sink(tab, event);
+        }
+    }
+
+    fn source(&self) -> String {
+        self.live()
+            .map(|live| text(|out| unsafe { live.web.Source(out) }))
+            .unwrap_or_default()
+    }
+
+    fn start(self: &Rc<Self>) {
+        if self.closed.get() || self.live.borrow().is_some() || self.starting.replace(true) {
+            return;
+        }
+        let page = Rc::downgrade(self);
+        runtime::controller(self.host, &self.profile, self.private, move |live| {
+            let Some(page) = page.upgrade().filter(|page| !page.closed.get()) else {
+                if let Some(live) = live {
+                    let _ = unsafe { live.controller.Close() };
+                }
+                return;
+            };
+            page.starting.set(false);
+            match live {
+                Some(live) => page.went_live(live),
+                None => page.emit(WebKitEvent::Crashed),
+            }
+        });
+    }
+
+    fn went_live(self: &Rc<Self>, live: Live) {
+        events::connect(self, &live);
+        *self.live.borrow_mut() = Some(live.clone());
+        self.apply_backdrop();
+        unsafe {
+            let _ = live.controller.SetZoomFactor(self.zoom.get());
+        }
+        self.apply_mute();
+        self.fit();
+        let shown = self.placed.borrow().is_some();
+        unsafe {
+            let _ = live.controller.SetIsVisible(shown);
+        }
+        if let Some(url) = self.wanted.borrow_mut().take() {
+            self.navigate(&url);
+        }
+        if self.focus_wanted.replace(false) {
+            self.give_focus();
+        }
+    }
+
+    fn navigate(self: &Rc<Self>, url: &str) {
+        if url.is_empty() {
+            return;
+        }
+        let Some(live) = self.live() else {
+            *self.wanted.borrow_mut() = Some(url.to_owned());
+            self.start();
+            return;
+        };
+        let started = unsafe { live.web.Navigate(&HSTRING::from(url)) };
+        if let Err(problem) = started {
+            log::debug!("a page in Edge couldn't start loading: {problem}");
+            self.emit(WebKitEvent::PendingLoadEnded);
+        }
+    }
+
+    fn fit(&self) {
+        let Some(live) = self.live() else {
+            return;
+        };
+        let (width, height) = window::client_size(self.host);
+        unsafe {
+            let _ = live.controller.SetBounds(RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            });
+        }
+    }
+
+    fn apply_mute(&self) {
+        if let Some(web) = self
+            .live()
+            .and_then(|live| live.web.cast::<ICoreWebView2_8>().ok())
+        {
+            let _ = unsafe { web.SetIsMuted(self.muted.get()) };
+        }
+    }
+
+    fn apply_backdrop(&self) {
+        let (Some(color), Some(live)) = (self.backdrop.get(), self.live()) else {
+            return;
+        };
+        if let Ok(controller) = live.controller.cast::<ICoreWebView2Controller2>() {
+            let channel = |value: f64| (value * 255.0).round().clamp(0.0, 255.0) as u8;
+            let _ = unsafe {
+                controller.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: channel(color.r),
+                    G: channel(color.g),
+                    B: channel(color.b),
+                })
+            };
+        }
+    }
+
+    fn give_focus(&self) -> bool {
+        let Some(live) = self.live() else {
+            self.focus_wanted.set(true);
+            return true;
+        };
+        self.giving_focus.set(true);
+        let given = unsafe {
+            live.controller
+                .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+        }
+        .is_ok();
+        if !given {
+            self.giving_focus.set(false);
+        }
+        given
+    }
+
+    fn close(&self) {
+        if self.closed.replace(true) {
+            return;
+        }
+        if let Some(live) = self.live.borrow_mut().take() {
+            let _ = unsafe { live.controller.Close() };
+        }
+        for waiter in self.exit_waiters.take() {
+            waiter();
+        }
+        window::destroy(self.host);
+    }
+}
+
+pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
+    if let Some(page) = page_of(&spec.tab) {
+        return Some(NativeViewHandle(page.host.0));
+    }
+    let page = Page::new(spec.profile.clone(), spec.private, spec.zoom, spec.muted)?;
+    page.take_spec(&spec);
+    *page.wanted.borrow_mut() = Some(spec.url.clone()).filter(|url| !url.is_empty());
+    let handle = NativeViewHandle(page.host.0);
+    PAGES.with_borrow_mut(|pages| pages.insert(spec.tab.clone(), page.clone()));
+    page.start();
+    Some(handle)
+}
+
+pub fn adopt_held(held: &str, spec: PageSpec) -> Option<NativeViewHandle> {
+    let page = HELD.with_borrow_mut(|pages| pages.remove(held))?;
+    page.take_spec(&spec);
+    page.apply_backdrop();
+    page.apply_mute();
+    PAGES.with_borrow_mut(|pages| pages.insert(spec.tab.clone(), page.clone()));
+    page.queue_navigation();
+    Some(NativeViewHandle(page.host.0))
+}
+
+pub fn drop_held(held: &str) {
+    if let Some(page) = HELD.with_borrow_mut(|pages| pages.remove(held)) {
+        page.close();
+    }
+}
+
+pub fn holds(held: &str) -> bool {
+    HELD.with_borrow(|pages| pages.contains_key(held))
+}
+
+pub fn held_in_store(held: &str, profile: &str, private: bool) -> bool {
+    HELD.with_borrow(|pages| {
+        pages
+            .get(held)
+            .is_some_and(|page| page.profile == profile && page.private == private)
+    })
+}
+
+pub fn held_count() -> usize {
+    HELD.with_borrow(HashMap::len)
+}
+
+pub fn closed_before_adoption(held: &str) -> bool {
+    !holds(held)
+}
+
+pub fn has(tab: &TabId) -> bool {
+    PAGES.with_borrow(|pages| pages.contains_key(tab))
+}
+
+pub fn count() -> usize {
+    PAGES.with_borrow(HashMap::len)
+}
+
+pub fn close(tab: &TabId) {
+    let page = PAGES.with_borrow_mut(|pages| pages.remove(tab));
+    if let Some(page) = page {
+        page.close();
+    }
+    BLOCKED.with_borrow_mut(|asks| asks.retain(|_, (from, _)| from != tab));
+    crate::page_events::forget_security(tab);
+}
+
+pub fn view(_: &TabId) -> Option<NativeViewHandle> {
+    None
+}
+
+pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
+    close(tab);
+    None
+}
+
+pub fn retiring_view(_: &TabId) -> Option<NativeViewHandle> {
+    None
+}
+
+pub fn retiring_tabs() -> Vec<TabId> {
+    Vec::new()
+}
+
+pub fn release_retiring(_: &TabId) {}
+
+pub fn show_unpainted(_: &TabId) {}
+
+pub fn page_frame(_: &TabId) -> Option<ardia_engine::PageFrame> {
+    None
+}
+
+pub fn recolor_backdrop(tab: &TabId, color: Rgba) {
+    if let Some(page) = page_of(tab)
+        && page.backdrop.replace(Some(color)) != Some(color)
+    {
+        page.apply_backdrop();
+    }
+}
+
+pub fn generation(tab: &TabId) -> Option<u64> {
+    page_of(tab).map(|page| page.generation.get())
+}
+
+pub fn profile_of(tab: &TabId) -> Option<String> {
+    page_of(tab).map(|page| page.profile.clone())
+}
+
+pub fn document_count(tab: &TabId) -> i32 {
+    page_of(tab).map_or(0, |page| page.documents.get())
+}
+
+pub fn committed_document(tab: &TabId) -> Option<(i32, String)> {
+    let page = page_of(tab)?;
+    let count = page.documents.get();
+    let origin = crate::site_settings::origin_of(&page.committed.borrow())?;
+    (count > 0).then_some((count, origin))
+}
+
+pub fn live_tab_for(profile: &str, origin: Option<&str>) -> Option<(TabId, WebKitSink)> {
+    PAGES.with_borrow(|pages| {
+        pages.iter().find_map(|(tab, page)| {
+            let here = crate::site_settings::origin_of(&page.committed.borrow());
+            let fits = page.profile == profile
+                && origin.is_none_or(|origin| here.as_deref() == Some(origin));
+            let sink = page.sink.borrow().clone()?;
+            fits.then(|| (tab.clone(), sink))
+        })
+    })
+}
+
+pub fn end_private_session(base_profile: &str) {
+    let ended: Vec<TabId> = PAGES.with_borrow(|pages| {
+        pages
+            .iter()
+            .filter(|(_, page)| page.private && private_base(&page.profile) == base_profile)
+            .map(|(tab, _)| tab.clone())
+            .collect()
+    });
+    for tab in ended {
+        close(&tab);
+    }
+}
+
+pub fn popup_decisions_waiting() -> usize {
+    0
+}
+
+pub fn open_blocked(tab: &TabId, id: &str, allow: bool) -> bool {
+    let Some((from, url)) = BLOCKED.with_borrow_mut(|asks| asks.remove(id)) else {
+        return false;
+    };
+    if from != *tab || !allow {
+        return false;
+    }
+    let Some(page) = page_of(tab) else {
+        return false;
+    };
+    page.emit(WebKitEvent::OpenUrl {
+        url,
+        background: false,
+    });
+    true
+}
+
+pub fn resolve_external(_: &str, _: bool, _: bool) {}
+
+pub fn forget_external_asks(_: &TabId) {}
+
+pub fn set_history_dir(dir: Option<PathBuf>) {
+    runtime::set_folder(dir);
+}
+
+pub fn flush_history() {}
+
+pub fn capture_history() {}
+
+pub fn copy_history(_: &TabId, _: &TabId, _: &str) {}
+
+pub fn keep_copied_history(_: impl Fn(&TabId) -> bool) {}
+
+pub fn close_main_pump() {
+    let pages: Vec<Rc<Page>> = PAGES
+        .with_borrow_mut(std::mem::take)
+        .into_values()
+        .chain(HELD.with_borrow_mut(std::mem::take).into_values())
+        .collect();
+    for page in pages {
+        page.close();
+    }
+    runtime::close();
+}
+
+pub fn history_save_scheduled(_: &TabId) -> bool {
+    false
+}
+
+pub fn history_saved_by(_: std::time::Instant) -> ardia_state::settled::Settled {
+    ardia_state::settled::Settled::DONE
+}
+
+pub(super) fn apply_fraud_warnings(on: bool) {
+    let pages: Vec<Rc<Page>> = PAGES.with_borrow(|pages| pages.values().cloned().collect());
+    for live in pages.iter().filter_map(|page| page.live()) {
+        runtime::set_fraud_warnings(&live.web, on);
+    }
+}
+
+pub(super) fn follow_default_zoom(_: f64) {}

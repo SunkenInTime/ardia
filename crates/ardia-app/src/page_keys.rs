@@ -19,6 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
 const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
+const EDGE_PAGE_CLASS: &str = ardia_webkit::page::PAGE_WINDOW_CLASS;
 const MODIFIERS: [u16; 5] = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
 static DEVTOOLS_FOCUS: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| unsafe {
     RegisterWindowMessageW(windows_sys::w!("Ardia.DockedDevToolsFocused"))
@@ -281,6 +282,9 @@ fn hosted_page_owner(target: HWND) -> Option<isize> {
     }
     let root = unsafe { GetAncestor(target, GA_ROOT) };
     let class = class_of(target);
+    if !root.is_null() && class_of(root) == EDGE_PAGE_CLASS {
+        return enabled_owner(root);
+    }
     let page_view = class == PAGE_CLASS;
     let page_window = root == target && class.starts_with(PAGE_WINDOW_CLASS_PREFIX);
     if !page_view && !page_window {
@@ -289,11 +293,23 @@ fn hosted_page_owner(target: HWND) -> Option<isize> {
     if root.is_null() || !class_of(root).starts_with(PAGE_WINDOW_CLASS_PREFIX) {
         return None;
     }
-    let owner = unsafe { GetWindow(root, GW_OWNER) };
+    enabled_owner(root)
+}
+
+fn enabled_owner(page: HWND) -> Option<isize> {
+    let owner = unsafe { GetWindow(page, GW_OWNER) };
     if owner.is_null() || unsafe { IsWindowEnabled(owner) } == 0 {
         return None;
     }
     Some(owner as isize)
+}
+
+pub(crate) fn key_pressed_in_edge(page: isize, message: u32, key: usize, detail: isize) -> bool {
+    let (Route::Redirect(owner) | Route::CopyTo(owner)) = route(message, page as HWND, key, detail)
+    else {
+        return false;
+    };
+    unsafe { PostMessageW(owner as HWND, message, key, detail) != 0 }
 }
 
 fn docked_devtools_focused(target: HWND) -> bool {

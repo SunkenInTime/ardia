@@ -43,10 +43,18 @@ pub const PROTECTED_VIDEO_SITES: &[&str] = &[
     "unext.jp",
 ];
 
+pub fn second_engine_name() -> &'static str {
+    if ardia_platform::OsKind::current().is_windows() {
+        "Edge"
+    } else {
+        "WebKit"
+    }
+}
+
 pub fn engine_name(engine: PageEngine) -> &'static str {
     match engine {
         PageEngine::Chromium => "Chromium",
-        PageEngine::Webkit => "WebKit",
+        PageEngine::Webkit => second_engine_name(),
     }
 }
 
@@ -68,7 +76,7 @@ pub fn mode_name(mode: EngineMode) -> &'static str {
     match mode {
         EngineMode::Automatic => "Automatic",
         EngineMode::Chromium => "Chromium",
-        EngineMode::Webkit => "WebKit",
+        EngineMode::Webkit => second_engine_name(),
     }
 }
 
@@ -422,6 +430,8 @@ pub fn toggle_title(state: &BrowserState, tab_id: Option<&str>) -> (&'static str
     (
         if webkit {
             "Open Page in Chromium"
+        } else if ardia_platform::OsKind::current().is_windows() {
+            "Open Page in Edge"
         } else {
             "Open Page in WebKit"
         },

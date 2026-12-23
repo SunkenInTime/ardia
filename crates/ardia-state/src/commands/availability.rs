@@ -16,7 +16,7 @@ impl Availability {
         use Command::*;
         match command {
             Hide | HideOthers | ShowAll => Self::MacOnly("Hiding apps works only on macOS"),
-            TogglePageEngine => Self::MacOnly("Opening pages in WebKit works only on macOS"),
+            TogglePageEngine => Self::NotOnLinux("Linux has no second engine to open pages in"),
             ToggleJavaScriptFromAppleEvents => Self::MacOnly("Apple Events exist only on macOS"),
             Capture | CaptureVisiblePage => {
                 Self::MacOnly("Capturing what a page shows works only on macOS for now")

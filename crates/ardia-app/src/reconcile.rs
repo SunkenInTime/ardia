@@ -1312,6 +1312,7 @@ impl AppCoordinator {
         let app_owned = engine.app_owns_windows();
         if app_owned {
             self.reconcile_page_slots(&window.id, engine_window, &live, engine.as_ref());
+            self.place_webkit_pages(&window.id, engine_window);
         }
         let active = window
             .active_tab()

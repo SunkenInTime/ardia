@@ -124,8 +124,9 @@ unsafe extern "system" fn find_page(hwnd: HWND, data: LPARAM) -> i32 {
     }
     let mut class = [0u16; 64];
     let length = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    search.found = String::from_utf16_lossy(&class[..length.max(0) as usize])
-        .starts_with("Chrome_WidgetWin_")
+    let class = String::from_utf16_lossy(&class[..length.max(0) as usize]);
+    search.found = (class.starts_with("Chrome_WidgetWin_")
+        || class == ardia_webkit::page::PAGE_WINDOW_CLASS)
         && unsafe { GetWindowRgnBox(hwnd, &mut bounds) != NULLREGION };
     i32::from(!search.found)
 }

@@ -1,0 +1,423 @@
+use std::rc::{Rc, Weak};
+
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    ContainsFullScreenElementChangedEventHandler, ContentLoadingEventHandler,
+    DOMContentLoadedEventHandler, DocumentTitleChangedEventHandler, FaviconChangedEventHandler,
+    FocusChangedEventHandler, HistoryChangedEventHandler,
+    IsDocumentPlayingAudioChangedEventHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    SourceChangedEventHandler, WebMessageReceivedEventHandler, WindowCloseRequestedEventHandler,
+    ZoomFactorChangedEventHandler,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MBUTTON, VK_SHIFT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
+use windows::core::{HSTRING, Interface as _};
+
+use super::{
+    BLOCKED, Disposition, HELD, Live, Page, PageNote, WebKitEvent, WebKitNavigation, disposition,
+    flag, page_message, popup_blocked, text, window,
+};
+use crate::page_events::PageEvent;
+
+const PAGE_SCRIPT: &str = include_str!("../../../assets/edge/page.js");
+const STARTED: f64 = 0.1;
+const LOADING_CONTENT: f64 = 0.5;
+const READ: f64 = 0.8;
+
+fn with(page: &Weak<Page>, run: impl FnOnce(&Rc<Page>)) -> windows::core::Result<()> {
+    if let Some(page) = page.upgrade().filter(|page| !page.closed.get()) {
+        run(&page);
+    }
+    Ok(())
+}
+
+pub(super) fn connect(page: &Rc<Page>, live: &Live) {
+    if let Err(problem) = unsafe { listen(page, live) } {
+        log::warn!("a page in Edge can't report everything it does: {problem}");
+    }
+}
+
+unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
+    let mut token = 0i64;
+    let web = &live.web;
+    let controller = &live.controller;
+    unsafe {
+        web.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(PAGE_SCRIPT),
+            &AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| Ok(()))),
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let message = text(|out| args.TryGetWebMessageAsString(out));
+                with(&me, |page| page.heard(&message))
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let url = text(|out| args.Uri(out));
+                with(&me, |page| {
+                    *page.provisional.borrow_mut() = Some(url);
+                    page.loading.set(true);
+                    page.emit(WebKitEvent::Progress(STARTED));
+                    page.queue_navigation();
+                })
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                with(&me, |page| page.committed_document())
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |_, _| {
+                with(&me, |page| {
+                    *page.committed.borrow_mut() = page.source();
+                    page.queue_navigation();
+                })
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |_, _| {
+                with(&me, |page| page.queue_navigation())
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_DocumentTitleChanged(
+            &DocumentTitleChangedEventHandler::create(Box::new(move |_, _| {
+                with(&me, |page| page.queue_navigation())
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+                with(&me, |page| {
+                    page.provisional.borrow_mut().take();
+                    page.loading.set(false);
+                    page.emit(WebKitEvent::Progress(1.0));
+                    page.emit(WebKitEvent::PendingLoadEnded);
+                    page.queue_navigation();
+                })
+            })),
+            &mut token,
+        )?;
+        if let Ok(web) = web.cast::<ICoreWebView2_2>() {
+            let me = Rc::downgrade(page);
+            web.add_DOMContentLoaded(
+                &DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                    with(&me, |page| page.emit(WebKitEvent::Progress(READ)))
+                })),
+                &mut token,
+            )?;
+        }
+        if let Ok(web) = web.cast::<ICoreWebView2_8>() {
+            let me = Rc::downgrade(page);
+            web.add_IsDocumentPlayingAudioChanged(
+                &IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |web, _| {
+                    let audible = web
+                        .and_then(|web| web.cast::<ICoreWebView2_8>().ok())
+                        .is_some_and(|web| flag(|out| web.IsDocumentPlayingAudio(out)));
+                    with(&me, |page| page.emit(WebKitEvent::Media { audible }))
+                })),
+                &mut token,
+            )?;
+        }
+        if let Ok(web) = web.cast::<ICoreWebView2_15>() {
+            let me = Rc::downgrade(page);
+            web.add_FaviconChanged(
+                &FaviconChangedEventHandler::create(Box::new(move |web, _| {
+                    let icon = web
+                        .and_then(|web| web.cast::<ICoreWebView2_15>().ok())
+                        .map(|web| text(|out| web.FaviconUri(out)))
+                        .filter(|icon| ardia_engine::bridge_event::is_favicon_link(icon));
+                    with(&me, |page| {
+                        page.emit(WebKitEvent::Icons(icon.into_iter().collect()))
+                    })
+                })),
+                &mut token,
+            )?;
+        }
+        let me = Rc::downgrade(page);
+        web.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |web, _| {
+                let on = web.is_some_and(|web| flag(|out| web.ContainsFullScreenElement(out)));
+                with(&me, |page| page.full_screen_became(on))
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                with(&me, |page| page.emit(WebKitEvent::WindowClose))
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(args) = args {
+                    args.ProcessFailedKind(&mut kind)?;
+                }
+                with(&me, |page| page.process_failed(kind))
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        web.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut answered = Ok(());
+                with(&me, |page| answered = page.window_asked(&args))?;
+                answered
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        controller.add_ZoomFactorChanged(
+            &ZoomFactorChangedEventHandler::create(Box::new(move |controller, _| {
+                let mut zoom = 1.0;
+                if let Some(controller) = controller {
+                    controller.ZoomFactor(&mut zoom)?;
+                }
+                with(&me, |page| {
+                    if (page.zoom.replace(zoom) - zoom).abs() > 0.001 {
+                        page.emit(WebKitEvent::Zoom(zoom));
+                    }
+                })
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        controller.add_GotFocus(
+            &FocusChangedEventHandler::create(Box::new(move |_, _| {
+                with(&me, |page| {
+                    page.giving_focus.set(false);
+                })
+            })),
+            &mut token,
+        )?;
+        let me = Rc::downgrade(page);
+        controller.add_AcceleratorKeyPressed(
+            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                let mut key = 0u32;
+                let mut detail = 0i32;
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut key)?;
+                args.KeyEventLParam(&mut detail)?;
+                let message = match kind {
+                    COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN => WM_KEYDOWN,
+                    COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP => WM_KEYUP,
+                    COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN => WM_SYSKEYDOWN,
+                    _ => WM_SYSKEYUP,
+                };
+                let mut taken = false;
+                with(&me, |page| {
+                    taken = window::key_taken(page.host, message, key as usize, detail as isize)
+                })?;
+                if taken {
+                    args.SetHandled(true)?;
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    Ok(())
+}
+
+fn held_down(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
+}
+
+impl Page {
+    fn heard(&self, message: &str) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(message) else {
+            return;
+        };
+        if value.get("kind").and_then(serde_json::Value::as_str) == Some("press") {
+            self.emit(WebKitEvent::PersonInput);
+            return;
+        }
+        match page_message(&value) {
+            Some(PageNote::Theme(theme)) => {
+                *self.theme.borrow_mut() = theme.map(|theme| theme.color);
+                self.queue_navigation();
+            }
+            Some(PageNote::Icons(icons)) => self.emit(WebKitEvent::Icons(icons)),
+            None => {}
+        }
+    }
+
+    fn committed_document(&self) {
+        let url = self.source();
+        *self.committed.borrow_mut() = url.clone();
+        self.theme.borrow_mut().take();
+        self.documents.set(self.documents.get().saturating_add(1));
+        self.emit(WebKitEvent::Committed {
+            url,
+            finished_pending: true,
+        });
+        self.emit(WebKitEvent::Progress(LOADING_CONTENT));
+        self.queue_navigation();
+    }
+
+    pub(super) fn queue_navigation(&self) {
+        if !self.navigation_queued.replace(true) && !window::tell_navigation_soon(self.host) {
+            self.tell_navigation();
+        }
+    }
+
+    pub(super) fn tell_navigation(&self) {
+        self.navigation_queued.set(false);
+        let Some(live) = self.live() else {
+            return;
+        };
+        let committed = self.committed.borrow().clone();
+        let url = self
+            .provisional
+            .borrow()
+            .clone()
+            .filter(|url| !url.is_empty())
+            .unwrap_or_else(|| committed.clone());
+        self.emit(WebKitEvent::Navigation(WebKitNavigation {
+            url,
+            committed_url: committed,
+            title: text(|out| unsafe { live.web.DocumentTitle(out) }),
+            can_go_back: flag(|out| unsafe { live.web.CanGoBack(out) }),
+            can_go_forward: flag(|out| unsafe { live.web.CanGoForward(out) }),
+            loading: self.loading.get(),
+            theme_color: self.theme.borrow().clone(),
+        }));
+    }
+
+    fn full_screen_became(&self, on: bool) {
+        if self.fullscreen.replace(on) != on {
+            self.emit(WebKitEvent::Fullscreen(on));
+        }
+        if !on {
+            for waiter in self.exit_waiters.take() {
+                waiter();
+            }
+        }
+    }
+
+    fn process_failed(&self, kind: COREWEBVIEW2_PROCESS_FAILED_KIND) {
+        match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                let url = self.committed.borrow().clone();
+                self.live.borrow_mut().take();
+                *self.wanted.borrow_mut() = Some(url).filter(|url| !url.is_empty());
+                self.emit(WebKitEvent::Crashed);
+            }
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                self.emit(WebKitEvent::Crashed);
+            }
+            _ => log::info!("a helper process of a page in Edge ended"),
+        }
+    }
+
+    fn window_asked(
+        self: &Rc<Self>,
+        args: &ICoreWebView2NewWindowRequestedEventArgs,
+    ) -> windows::core::Result<()> {
+        let url = text(|out| unsafe { args.Uri(out) });
+        let sized = unsafe { args.WindowFeatures() }.is_ok_and(|features| {
+            flag(|out| unsafe { features.HasSize(out) })
+                || flag(|out| unsafe { features.HasPosition(out) })
+        });
+        let wanted = disposition(
+            held_down(VK_CONTROL),
+            held_down(VK_SHIFT),
+            held_down(VK_MBUTTON),
+            sized,
+        );
+        unsafe { args.SetHandled(true) }?;
+        if popup_blocked(wanted, flag(|out| unsafe { args.IsUserInitiated(out) })) {
+            let id = uuid::Uuid::new_v4().to_string();
+            let origin =
+                crate::site_settings::origin_of(&self.committed.borrow()).unwrap_or_default();
+            if let Some(tab) = self.tab.borrow().clone() {
+                BLOCKED.with_borrow_mut(|asks| asks.insert(id.clone(), (tab, url.clone())));
+            }
+            self.emit(WebKitEvent::Page(PageEvent::PopupBlocked {
+                id,
+                url,
+                origin,
+            }));
+            return Ok(());
+        }
+        if wanted == Disposition::Background {
+            self.emit(WebKitEvent::OpenUrl {
+                url,
+                background: true,
+            });
+            return Ok(());
+        }
+        let Some(popup) = Page::new(
+            self.profile.clone(),
+            self.private,
+            self.zoom.get(),
+            self.muted.get(),
+        ) else {
+            return Ok(());
+        };
+        popup.backdrop.set(self.backdrop.get());
+        let held = uuid::Uuid::new_v4().to_string();
+        HELD.with_borrow_mut(|pages| pages.insert(held.clone(), popup.clone()));
+        let later = unsafe { args.GetDeferral() }?;
+        let args = args.clone();
+        let opener = Rc::downgrade(self);
+        popup.when_live(move |live| {
+            if let Some(live) = live {
+                let _ = unsafe { args.SetNewWindow(&live.web) };
+            }
+            let _ = unsafe { later.Complete() };
+            match opener.upgrade().filter(|opener| !opener.closed.get()) {
+                Some(opener) => opener.emit(WebKitEvent::OpenPopup {
+                    held,
+                    url,
+                    background: false,
+                }),
+                None => super::drop_held(&held),
+            }
+        });
+        Ok(())
+    }
+
+    fn when_live(self: &Rc<Self>, then: impl FnOnce(Option<Live>) + 'static) {
+        let page = Rc::downgrade(self);
+        self.starting.set(true);
+        super::runtime::controller(self.host, &self.profile, self.private, move |live| {
+            let Some(page) = page.upgrade().filter(|page| !page.closed.get()) else {
+                if let Some(live) = live {
+                    let _ = unsafe { live.controller.Close() };
+                }
+                return then(None);
+            };
+            page.starting.set(false);
+            if let Some(live) = live.clone() {
+                page.went_live(live);
+            }
+            then(live);
+        });
+    }
+}
