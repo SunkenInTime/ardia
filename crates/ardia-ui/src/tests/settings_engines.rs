@@ -122,7 +122,11 @@ fn the_engine_tooltip_tracks_the_mode_and_only_switching_is_inline(cx: &mut Test
     set(&host, cx, "engineMode", json!("chromium"));
     assert_eq!(
         footer(cx),
-        "Opens every page in Chromium (no FairPlay video)."
+        if cfg!(windows) {
+            "Opens every page in Chromium (no protected video)."
+        } else {
+            "Opens every page in Chromium (no FairPlay video)."
+        }
     );
     send(cx, handle, "settings:sub:engines:mode:webkit");
     assert!(host.calls().contains(&HostCall::PageEngine(
