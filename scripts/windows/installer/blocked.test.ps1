@@ -49,7 +49,7 @@ end;
   $cases = @(
     @{ Name = "a file Windows won't map"; Code = 193; Script = $script },
     @{ Name = "a file Windows won't open"; Code = 80; Script = (Edit-Once $script $open $open.Replace("0, 3,", "0, 1,")) },
-    @{ Name = "a file setup can't unpack"; Code = -1; Script = (Edit-Once $script "'ArdiaApp.dll', 'chrome.dll'" "'missing.dll', 'chrome.dll'") },
+    @{ Name = "a file setup can't unpack"; Code = -1; Script = (Edit-Once $script "'ArdiaApp.dll', 'chrome_elf.dll'" "'missing.dll', 'chrome_elf.dll'") },
     @{ Name = "a block while Windows shuts down"; Code = 193; Script = (Edit-Once $script 'GetSystemMetrics($2000)' 'GetSystemMetrics(0)'); StaysClosed = $true }
   )
   foreach ($case in $cases) {

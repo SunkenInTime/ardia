@@ -53,8 +53,8 @@ Source: "{#KeptList}"; DestName: "kept-files.txt"; Flags: dontcopy
 #endif
 Source: "{#Source}\Ardia.exe"; Flags: dontcopy
 Source: "{#Source}\ArdiaApp.dll"; Flags: dontcopy
-Source: "{#Source}\chrome.dll"; Flags: dontcopy
 Source: "{#Source}\chrome_elf.dll"; Flags: dontcopy
+Source: "{#Source}\chrome.dll"; Flags: dontcopy
 Source: "{#Source}\*"; DestDir: "{code:NewFilesFolder}"; Flags: recursesubdirs createallsubdirs ignoreversion
 #ifdef ShellManifest
 Source: "{#ShellManifest}"; DestDir: "{code:NewFilesFolder}"; DestName: "ardia-{#Shell}-files.txt"; Flags: ignoreversion
@@ -251,7 +251,7 @@ var
   I: Integer;
 begin
   Result := 0;
-  Names := ['Ardia.exe', 'ArdiaApp.dll', 'chrome.dll', 'chrome_elf.dll'];
+  Names := ['Ardia.exe', 'ArdiaApp.dll', 'chrome_elf.dll', 'chrome.dll'];
   try
     for I := 0 to GetArrayLength(Names) - 1 do
     begin
@@ -312,6 +312,7 @@ begin
 end;
 
 const
+  Replace = $1;
   ReplaceAndWait = $1 or $8;
   InUseText = 'Ardia is still running, or another program is using its files, so this update was not installed. Quit Ardia and update again.';
   DiskText = 'Setup could not check the new files, so nothing was installed or changed. Make sure this PC has free disk space, then run this installer again.';
@@ -402,10 +403,10 @@ end;
 
 function MovedAsideAndReplaced(Source, Target, Busy: String): Boolean;
 begin
-  Result := MoveFileEx(Target, Busy, ReplaceAndWait);
+  Result := MoveFileEx(Target, Busy, Replace);
   if not Result then Exit;
-  Result := MoveFileEx(Source, Target, ReplaceAndWait);
-  if not Result then MoveFileEx(Busy, Target, ReplaceAndWait);
+  Result := MoveFileEx(Source, Target, Replace);
+  if not Result then MoveFileEx(Busy, Target, Replace);
 end;
 
 function ReplacedBefore(Source, Target, Busy: String; Deadline: Int64): Boolean;
@@ -415,7 +416,7 @@ begin
   Waited := False;
   repeat
     if Waited then Sleep(250);
-    Result := MoveFileEx(Source, Target, ReplaceAndWait);
+    Result := MoveFileEx(Source, Target, Replace);
     if not Result and (Busy <> '') then Result := MovedAsideAndReplaced(Source, Target, Busy);
     if Result and Waited then Log('Update: ' + Target + ' was in use for a moment');
     Waited := True;
@@ -424,11 +425,11 @@ end;
 
 function RemovedBefore(Path, Busy: String; Deadline: Int64): Boolean;
 begin
-  Result := not FileExists(Path) or DeleteFile(Path) or MoveFileEx(Path, Busy, ReplaceAndWait);
+  Result := not FileExists(Path) or DeleteFile(Path) or MoveFileEx(Path, Busy, Replace);
   while not Result and (GetTickCount64 < Deadline) do
   begin
     Sleep(250);
-    Result := DeleteFile(Path) or MoveFileEx(Path, Busy, ReplaceAndWait);
+    Result := DeleteFile(Path) or MoveFileEx(Path, Busy, Replace);
   end;
 end;
 
@@ -640,6 +641,7 @@ begin
     if Done then
     begin
       Log('Update: all ' + IntToStr(Replaced) + ' new files are in place');
+      if Replaced > 0 then WrittenToDisk(ExpandConstant('{app}\') + Names[Replaced - 1]);
       SaveStringToFile(StagingFolder + '\done.txt', '', False);
       StagingCleared;
       Exit;
