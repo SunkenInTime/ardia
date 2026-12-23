@@ -1326,6 +1326,9 @@ impl X11Client {
                     self.0.borrow_mut().xdnd_state.retrieved = true;
                 }
             }
+            Event::ReparentNotify(event) => {
+                self.get_window(event.window)?.reparented(event.parent);
+            }
             Event::ConfigureNotify(event) => {
                 let bounds = Bounds {
                     origin: Point {
@@ -1339,7 +1342,7 @@ impl X11Client {
                 };
                 let window = self.get_window(event.window)?;
                 window
-                    .set_bounds(bounds)
+                    .set_bounds(bounds, event.response_type & 0x80 != 0)
                     .context("X11: Failed to set window bounds")
                     .log_err();
             }
@@ -1356,11 +1359,12 @@ impl X11Client {
                     handle_visibility_changed(self.0.borrow_mut(), event.window);
                 }
             }
-            Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {
+            Event::XinputFocusIn(event) => {
                 self.get_window(event.event)?
                     .native_views
-                    .move_keys_off_window();
+                    .move_keys_off_window(event.time);
             }
+            Event::FocusIn(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusOut(event) if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let Some(window) = self.get_window(event.event) else {
@@ -1379,7 +1383,6 @@ impl X11Client {
                 }
                 drop(state);
                 self.enable_ime();
-                window.native_views.move_keys_off_window();
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;

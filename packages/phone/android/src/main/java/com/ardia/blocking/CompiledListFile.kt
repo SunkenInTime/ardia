@@ -15,7 +15,7 @@ import java.util.zip.CheckedOutputStream
 import kotlinx.coroutines.CancellationException
 
 internal object CompiledListFile {
-    const val FORMAT = 9
+    const val FORMAT = 10
     private const val MAGIC = 0x41524442
     private const val MAX_FILE_BYTES = 96L * 1024 * 1024
     private const val MAX_TEXT_BYTES = 1 shl 20

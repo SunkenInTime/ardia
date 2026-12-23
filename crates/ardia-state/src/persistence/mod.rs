@@ -4,6 +4,8 @@ mod locked;
 pub mod migrations;
 pub mod pin_guard;
 pub mod session;
+#[cfg(test)]
+pub(crate) mod test_support;
 pub(crate) mod written;
 
 #[cfg(unix)]
@@ -26,7 +28,6 @@ mod directory_sync;
 #[path = "sync_folder.rs"]
 mod directory_sync;
 
-use directory_sync::sync_dir;
 use platform::private_new_file;
 use rename::rename_no_replace;
 use serde_json::Value;
@@ -199,7 +200,44 @@ fn plain_name(name: &str) -> Result<&str, PersistError> {
 }
 
 fn keep_aside_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    test_support::refuse_from(test_support::Refused::Links)?;
     fs::hard_link(from, to)
+}
+
+fn keep_aside_rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    test_support::refuse_from(test_support::Refused::LinksAndNewNames)?;
+    rename_no_replace(from, to)
+}
+
+fn sync_file(file: &fs::File, _path: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if test_support::file_synced(_path) {
+        return Ok(());
+    }
+    file.sync_all()
+}
+
+fn sync_dir(root: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if test_support::folder_synced() {
+        return Ok(());
+    }
+    directory_sync::sync_dir(root)
+}
+
+fn publish(
+    from: &Path,
+    to: &Path,
+    place: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    #[cfg(test)]
+    test_support::reached();
+    place(from, to)?;
+    #[cfg(test)]
+    test_support::published(from, to);
+    Ok(())
 }
 
 impl DataDir {
@@ -272,7 +310,7 @@ impl DataDir {
         let staged = (|| {
             let mut file = private_new_file().open(&temp)?;
             file.write_all(bytes)?;
-            file.sync_all()
+            sync_file(&file, &temp)
         })()
         .map_err(PersistError::from);
         #[cfg(any(test, feature = "test-hooks"))]
@@ -281,7 +319,7 @@ impl DataDir {
             self.fence.commit(|| {
                 #[cfg(any(test, feature = "test-hooks"))]
                 pause_here(&PAUSE_AFTER_ADMISSION, &self.root);
-                fs::rename(&temp, &target)?;
+                publish(&temp, &target, |from, to| fs::rename(from, to))?;
                 sync_dir(&self.root)?;
                 Ok(())
             })
@@ -303,7 +341,7 @@ impl DataDir {
         L: Fn(&Path, &Path) -> io::Result<()>,
         R: Fn(&Path, &Path) -> io::Result<()>,
     {
-        self.fence.commit(|| match link(temp, target) {
+        self.fence.commit(|| match publish(temp, target, link) {
             Ok(()) => {
                 if let Err(e) = sync_dir(&self.root) {
                     let _ = fs::remove_file(target);
@@ -312,7 +350,7 @@ impl DataDir {
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(_) => match rename_excl(temp, target) {
+            Err(_) => match publish(temp, target, rename_excl) {
                 Ok(()) => {
                     if let Err(e) = sync_dir(&self.root) {
                         let _ = fs::remove_file(target);
@@ -328,7 +366,7 @@ impl DataDir {
 
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn create_new(&self, name: &str, bytes: &[u8]) -> Result<bool, PersistError> {
-        self.create_new_with(name, bytes, &keep_aside_link, &rename_no_replace)
+        self.create_new_with(name, bytes, &keep_aside_link, &keep_aside_rename)
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
@@ -354,7 +392,7 @@ impl DataDir {
         let staged = (|| {
             let mut file = private_new_file().open(&temp)?;
             file.write_all(bytes)?;
-            file.sync_all()
+            sync_file(&file, &temp)
         })()
         .map_err(PersistError::from);
         if let Err(e) = staged {
@@ -378,7 +416,7 @@ impl DataDir {
                     };
                     let write = (|| {
                         file.write_all(bytes)?;
-                        file.sync_all()?;
+                        sync_file(&file, &target)?;
                         drop(file);
                         sync_dir(&self.root)
                     })();
@@ -395,7 +433,7 @@ impl DataDir {
 
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn keep_aside(&self, name: &str, now: i64) -> Result<Option<String>, PersistError> {
-        self.keep_aside_with(name, now, keep_aside_link, rename_no_replace)
+        self.keep_aside_with(name, now, keep_aside_link, keep_aside_rename)
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
@@ -422,7 +460,7 @@ impl DataDir {
         let staged = (|| {
             let mut copy = private_new_file().open(&temp)?;
             io::copy(&mut source, &mut copy)?;
-            copy.sync_all()
+            sync_file(&copy, &temp)
         })()
         .map_err(PersistError::from);
         if let Err(e) = staged {
@@ -443,6 +481,8 @@ impl DataDir {
                             ) =>
                         {
                             self.fence.commit(|| {
+                                #[cfg(test)]
+                                test_support::refuse_from(test_support::Refused::KeepingAside)?;
                                 let mut copy = match private_new_file().open(&target) {
                                     Ok(file) => file,
                                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -453,7 +493,7 @@ impl DataDir {
                                 let write = (|| {
                                     let mut staged = fs::File::open(&temp)?;
                                     io::copy(&mut staged, &mut copy)?;
-                                    copy.sync_all()?;
+                                    sync_file(&copy, &target)?;
                                     drop(copy);
                                     sync_dir(&self.root)
                                 })();

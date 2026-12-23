@@ -20,10 +20,6 @@ crates/ardia-app/src/automation_rules.rs::refresh from change_approvals hooks_fi
 crates/ardia-app/src/automation_rules.rs::refresh from with_rules hooks_file finds the hooks file with the same few metadata calls as stamp_of; the fix for #13392 moves it
 crates/ardia-app/src/automation_rules.rs::stamp_of from change_approvals metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
 crates/ardia-app/src/automation_rules.rs::stamp_of from refresh_from metadata the hooks and approvals files when a link is decided or a rule changes; the fix for #13392 moves it
-crates/ardia-app/src/automations.rs::recent_link_apps from crates/ardia-app/src/coordinator/ui_host.rs::recent_source_apps load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
-crates/ardia-app/src/automations.rs::recent_link_apps from main load_recent_apps+metadata the list of link senders, read again only after it changed, while Settings shows it (#13194)
-crates/ardia-app/src/bookmark_actions.rs::export_bookmarks_of from crates/ardia-app/src/coordinator/ui_host.rs::export_bookmarks write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
-crates/ardia-app/src/bookmark_actions.rs::export_bookmarks_of from main write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
 crates/ardia-app/src/calendar/source.rs::raw from calendars read the calendar fixture, which only test instances use
 crates/ardia-app/src/calendar/source.rs::raw from events read the calendar fixture, which only test instances use
 crates/ardia-app/src/close_warnings/dialog_test.rs::test_answer from crates/ardia-app/src/close_warnings.rs::ask_dismissable_warning read_to_string+remove_file+rename+write the scripted answer file exists only in scratch test instances that set the test key
@@ -211,7 +207,6 @@ crates/ardia-app/src/plugins/v3/staging.rs::write_atomic from crates/ardia-app/s
 crates/ardia-app/src/plugins/v3/suspension.rs::load from crates/ardia-app/src/plugins/v3/pillars_shared.rs::new read_regular_capped user script records read at launch (#13501)
 crates/ardia-app/src/premain/linux.rs::linux_process_times_us from process_start_us read_lossy /proc answers from memory, not from a disk
 crates/ardia-app/src/recorder/macos.rs::make_writer from begin remove_file removes Ardia's own scratch file when a recording starts, beside the writer AppKit needs on the main thread (#13501)
-crates/ardia-app/src/remote_control_host/store.rs::load_store from ensure_loaded read read once per launch, when program control is turned on (#13194)
 crates/ardia-app/src/report.rs::ensure_draft_dir from finish_trace create_dir_all+is_dir draft files of the problem report, when it opens, previews, records or closes (#13501)
 crates/ardia-app/src/report.rs::ensure_draft_dir from plan_recording create_dir_all+is_dir draft files of the problem report, when it opens, previews, records or closes (#13501)
 crates/ardia-app/src/report.rs::files_of from files metadata*2 draft files of the problem report, when it opens, previews, records or closes (#13501)
@@ -228,9 +223,6 @@ crates/ardia-app/src/saved_history.rs::restore_saved_history from crates/ardia-a
 crates/ardia-app/src/saved_history.rs::restore_saved_history from finish_reopen_restore metadata the saved Back history when a tab's page is made; the fix for #13392 removes it for new tabs
 crates/ardia-app/src/saved_history.rs::restore_saved_history from main metadata the saved Back history when a tab's page is made; the fix for #13392 removes it for new tabs
 crates/ardia-app/src/saved_history.rs::retire_history_file from retire_saved_history remove_file+rename+symlink_metadata renames or deletes one saved history file after its tab came back under a new id (#13501)
-crates/ardia-app/src/settings_services.rs::export_bookmarks_for_settings from main write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
-crates/ardia-app/src/settings_services.rs::export_bookmarks_for_settings from run_settings_call write writes the bookmarks to the file the person picked, which can be on a network share (#13194)
-crates/ardia-app/src/settings_services.rs::import_passwords_csv from run_settings_call read_to_string reads the CSV the person picked, which can be on a network share (#13194)
 crates/ardia-app/src/shared_folders/storage.rs::save_folders from crates/ardia-app/src/shared_folders/bindings.rs::save replace saves the shared folder list with a disk flush when one is removed (#13501)
 crates/ardia-app/src/system_probe/linux.rs::is_flatpak from login_item_supported exists one check for /.flatpak-info, cached for the whole run
 crates/ardia-app/src/system_probe/linux.rs::is_flatpak from set_open_at_login exists one check for /.flatpak-info, cached for the whole run
@@ -238,12 +230,10 @@ crates/ardia-app/src/system_probe/linux_login.rs::create_temp_autostart_file fro
 crates/ardia-app/src/system_probe/linux_login.rs::is_executable_file from linux_login_executable metadata*2 writes the login entry with a disk flush when the person changes the setting (#13501)
 crates/ardia-app/src/system_probe/linux_login.rs::is_executable_file from linux_set_open_at_login_in metadata*2 writes the login entry with a disk flush when the person changes the setting (#13501)
 crates/ardia-app/src/system_probe/linux_login.rs::linux_set_open_at_login_in from crates/ardia-app/src/system_probe/linux.rs::set_open_at_login canonicalize+create_dir_all+remove_file*3+rename+sync_all+write_all writes the login entry with a disk flush when the person changes the setting (#13501)
-crates/ardia-app/src/system_state/linux.rs::attribute from number read_lossy only when Linux offers no change notices; asks the battery driver and the memory files, how long the driver takes is unknown (#13501)
-crates/ardia-app/src/system_state/linux.rs::attribute from power_state read_lossy only when Linux offers no change notices; asks the battery driver and the memory files, how long the driver takes is unknown (#13501)
-crates/ardia-app/src/system_state/linux.rs::power_state from read read_dir only when Linux offers no change notices; asks the battery driver and the memory files, how long the driver takes is unknown (#13501)
-crates/ardia-app/src/system_state/linux.rs::read from crates/ardia-app/src/system_state/mod.rs::current_for_hub read_lossy*2 only when Linux offers no change notices; asks the battery driver and the memory files, how long the driver takes is unknown (#13501)
-crates/ardia-app/src/system_state/linux/psi.rs::own_pressure_files from sampled_psi_pressure read_lossy only when Linux offers no change notices; asks the battery driver and the memory files, how long the driver takes is unknown (#13501)
-crates/ardia-app/src/system_state/linux/psi.rs::sampled_psi_pressure from psi_pressure read_lossy only when Linux offers no change notices; asks the battery driver and the memory files, how long the driver takes is unknown (#13501)
+crates/ardia-app/src/system_state/linux.rs::read_memory_now from crates/ardia-app/src/system_state/mod.rs::current_for_hub read_lossy /proc answers from memory, not from a disk
+crates/ardia-app/src/system_state/linux.rs::read_memory_now from crates/ardia-app/src/system_state/mod.rs::global read_lossy /proc answers from memory, not from a disk
+crates/ardia-app/src/system_state/linux/psi.rs::own_pressure_files from sampled_psi_pressure read_lossy the kernel's memory pressure files answer from memory, not from a disk
+crates/ardia-app/src/system_state/linux/psi.rs::sampled_psi_pressure from psi_pressure read_lossy the kernel's memory pressure files answer from memory, not from a disk
 crates/ardia-app/src/webkit/notifications.rs::settle from post_web remove_file removes a notification's temporary icon (#13501)
 crates/ardia-content-rules/src/lib.rs::read_settings from crates/ardia-webkit/src/content_rules/mac.rs::load_settings read one small WebKit settings file or folder, once per run (#13501)
 crates/ardia-import-readers/src/platform/macos/safari.rs::has_access from crates/ardia-import-readers/src/platform/macos/mod.rs::safari_has_access exists+open one check that Safari's folder can be read, while importing (#13501)

@@ -60,6 +60,7 @@ use crate::primitives::{controls::NavigationCapsule, list::ListRow};
 use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;
+use crate::window::caption_buttons;
 
 pub const TITLEBAR: f32 = 52.0;
 pub const NAV_WIDTH: f32 = 208.;
@@ -2764,13 +2765,13 @@ impl SettingsWindowView {
                 this.child(panes::rename_sheet(self))
             })
             .children(containers::sheet(self))
-            .children(crate::window::caption_buttons::caption_buttons(
+            .children(caption_buttons::caption_buttons(
                 ardia_theme::layout::lights::SETTINGS_CENTER,
                 &p,
-                crate::window::caption_buttons::platform(),
-                window.is_maximized(),
-                crate::window::caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
-                crate::window::caption_buttons::removes_the_window(),
+                caption_buttons::platform(),
+                caption_buttons::maximized_for_buttons(caption_buttons::platform(), window),
+                caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
+                caption_buttons::removes_the_window(),
             ))
             .children(subpages::sheet(self, cx))
             .children(sync_sheets::sheet(self, cx))

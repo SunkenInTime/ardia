@@ -80,11 +80,19 @@ import com.ardia.design.ArdiaSymbols
 import com.ardia.design.Corners
 import com.ardia.design.LocalReduceMotion
 import com.ardia.mobile.Tab
+import com.ardia.mobile.cleanUrl
+import com.ardia.mobile.markdownLink
 import kotlinx.coroutines.launch
 
-fun copyLink(context: Context, url: String, isPrivate: Boolean = false) {
+fun cleanLink(url: String, clean: (String) -> String = ::cleanUrl): String = runCatching { clean(url) }.getOrDefault(url)
+
+fun cleanSharedTitle(title: String): String = if (title.trim().any(Char::isWhitespace)) title else cleanLink(title.trim())
+
+fun cleanLinkAsMarkdown(url: String, title: String, format: (String, String) -> String = ::markdownLink): String = runCatching { format(title, url) }.getOrDefault(url)
+
+fun copyLink(context: Context, url: String, isPrivate: Boolean = false, markdownTitle: String? = null) {
     val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
-    val clip = ClipData.newPlainText("Link", url)
+    val clip = ClipData.newPlainText("Link", if (markdownTitle == null) cleanLink(url) else cleanLinkAsMarkdown(url, markdownTitle))
     if (isPrivate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = PersistableBundle().apply {
             putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
@@ -96,8 +104,8 @@ fun copyLink(context: Context, url: String, isPrivate: Boolean = false) {
 fun shareLink(context: Context, url: String, title: String?) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, url)
-        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, cleanLink(url))
+        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, cleanSharedTitle(title))
     }
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
@@ -214,6 +222,12 @@ fun PageMenuSheet(browser: Browser, tab: Tab, page: Page?) {
                     }
                 }
                 MenuGroup {
+                    item {
+                        MenuRow(ArdiaSymbols.docOnDoc, PageMenuWords.COPY_MARKDOWN) {
+                            copyLink(context, url, tab.isPrivate, markdownTitle = state.title)
+                            feedback = "Link Copied"
+                        }
+                    }
                     item { MenuRow(ArdiaSymbols.plus, if (tab.isPrivate) "New Incognito Tab" else "New Tab") { dismiss { browser.newTabLike(tab) } } }
                     if (!tab.isPrivate) item { MenuRow(ArdiaSymbols.eyes, "New Incognito Tab") { dismiss(browser::newIncognitoTab) } }
                     if (page != null && TranslationConsent.offered(url)) {
@@ -442,6 +456,12 @@ fun LinkMenuSheet(browser: Browser, menu: LinkMenu) {
                         MenuRow(ArdiaSymbols.squareAndArrowUp, "Share Link") {
                             browser.dismissLinkMenu()
                             shareLink(context, link, null)
+                        }
+                    }
+                    item {
+                        MenuRow(ArdiaSymbols.arrowDownCircleFill, "Download Linked File") {
+                            browser.dismissLinkMenu()
+                            browser.pageOf(menu.tabId)?.download(link)
                         }
                     }
                 }

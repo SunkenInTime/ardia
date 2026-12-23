@@ -1,0 +1,76 @@
+---
+import Wordmark from "../../assets/sponsors/coderabbit.svg";
+
+const lines = [
+  { indent: 0, words: [34, 58] },
+  { indent: 14, words: [46, 22, 30] },
+  { indent: 14, words: [26, 64], flagged: true },
+  { indent: 28, words: [52, 18] },
+  { indent: 14, words: [38, 40] },
+  { indent: 0, words: [18] },
+];
+---
+
+<svg viewBox="0 0 600 260" preserveAspectRatio="xMidYMid slice" aria-hidden="true" data-sponsor-art="coderabbit">
+  <rect width="600" height="260" fill="#121014" />
+  <Wordmark x="40" y="103" width="296" height="54" />
+  <g transform="translate(396 58)">
+    <rect width="260" height="226" rx="14" fill="#1d191f" stroke="#3a3239" />
+    <rect class="scan" y="1" width="260" height="24" fill="#ff570a" opacity="0" />
+    {lines.map(({ indent, words, flagged }, row) => (
+      <g transform={`translate(0 ${20 + row * 24})`}>
+        {flagged && (
+          <>
+            <rect class="flag" x="1" y="-8" width="259" height="24" fill="#ff570a" opacity=".2" />
+            <rect class="flag" x="1" y="-8" width="3" height="24" fill="#ff570a" />
+          </>
+        )}
+        {words.map((width, i) => (
+          <rect
+            class:list={{ flag: flagged }}
+            x={24 + indent + words.slice(0, i).reduce((sum, word) => sum + word + 8, 0)}
+            width={width}
+            height="8"
+            rx="4"
+            fill={flagged ? "#ff8a52" : "#5b5059"}
+          />
+        ))}
+      </g>
+    ))}
+    <g class="verdict" transform-origin="166 72">
+      <circle cx="166" cy="72" r="15" fill="#25e2a8" />
+      <path d="M159 72.500l5 5 9-10" fill="none" stroke="#121014" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    </g>
+  </g>
+</svg>
+
+<style>
+  .flag {
+    transition: fill 180ms ease-out;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-play] .scan {
+      animation: scan 520ms cubic-bezier(0.4, 0, 0.3, 1);
+    }
+    [data-play] .flag {
+      animation: resolve 900ms ease-out;
+    }
+    [data-play] .verdict {
+      animation: approve 900ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+  @keyframes scan {
+    0% { transform: none; opacity: 0; }
+    15%, 80% { opacity: 0.34; }
+    100% { transform: translateY(176px); opacity: 0; }
+  }
+  @keyframes resolve {
+    0%, 30% { fill: #ff570a; }
+    50%, 100% { fill: #25e2a8; }
+  }
+  @keyframes approve {
+    0%, 38% { transform: scale(0); }
+    60% { transform: scale(1.12); }
+    76%, 100% { transform: none; }
+  }
+</style>

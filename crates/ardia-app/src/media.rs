@@ -44,6 +44,7 @@ pub struct MediaState {
     pub frames: HashMap<TabId, FrameReports>,
     pub waking: HashMap<TabId, Wake>,
     pub pip_kinds: HashMap<TabId, PipKind>,
+    pip_asked_to_close: HashSet<TabId>,
     pub waiting_for_wake: HashSet<TabId>,
     pub auto_pip_applied: Option<bool>,
     pub video_upscaling_applied: Option<bool>,
@@ -326,15 +327,17 @@ impl AppCoordinator {
     }
 
     pub(crate) fn reset_page_media(&self, tab: &TabId) {
-        let had = self
-            .bridge
-            .lock()
-            .media
-            .frames
-            .get_mut(tab)
-            .is_some_and(FrameReports::reset);
+        let (had, pip) = {
+            let mut bridge = self.bridge.lock();
+            let media = &mut bridge.media;
+            let had = media.frames.get_mut(tab).is_some_and(FrameReports::reset);
+            (had, media.pip_asked_to_close.remove(tab))
+        };
         if had {
             self.set_now_playing(tab, None);
+        }
+        if pip {
+            self.show_tab_uses();
         }
     }
 
@@ -347,7 +350,7 @@ impl AppCoordinator {
             media.autoplay_blocked_at.remove(tab);
             media.full_screen_refused_at.remove(tab);
             media.pip_kinds.remove(tab);
-            let pip = media.book.pip_open.contains(tab);
+            let pip = media.pip_asked_to_close.remove(tab) || media.book.pip_open.contains(tab);
             let card = media.book.forget(tab);
             let capture = bridge
                 .tab_runtime
@@ -689,11 +692,7 @@ impl AppCoordinator {
             TabCommand::ExitPictureInPicture
         };
         self.with_media_tab(&tab, exit);
-        let changed = {
-            let mut bridge = self.bridge.lock();
-            bridge.media.pip_kinds.remove(&tab);
-            bridge.media.book.set_pip(&tab, false)
-        };
+        let changed = self.bridge.lock().media.ask_pip_to_close(&tab);
         if changed {
             self.show_tab_uses();
             self.wake_lifecycle();

@@ -80,6 +80,8 @@ pub mod full_screen_menu_bar;
 pub mod global_hotkey;
 pub mod gpu_access;
 pub mod handoff;
+#[cfg(test)]
+mod held_clock_tests;
 mod held_windows;
 pub mod hidden_frames;
 #[path = "hidden_pages/mod.rs"]
@@ -198,8 +200,6 @@ pub mod reader;
 pub mod reconcile;
 pub mod recorder;
 mod relaunch;
-pub mod remote_control;
-mod remote_control_host;
 pub mod report;
 pub mod report_draft;
 pub mod report_local;

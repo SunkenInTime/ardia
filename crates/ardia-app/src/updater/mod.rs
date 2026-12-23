@@ -17,8 +17,8 @@ mod staging;
 
 pub use channel::*;
 pub use pending::*;
-use schedule::arm_tick;
-pub use schedule::scheduled_tick;
+use schedule::{arm_tick, deferred_start};
+pub use schedule::{prepare_start_with, scheduled_tick};
 pub use staging::*;
 use staging::{FEED, read_feed_for};
 
@@ -168,14 +168,17 @@ fn schedule_deferred_start(isolated: bool, background: bool) -> Option<u64> {
     }
     let generation = bump_start_generation();
     platform::later(SPARKLE_START_DELAY, move || {
-        deferred_start_if(generation, isolated, background, retries_stopped());
+        deferred_start(generation, isolated, background);
     });
     Some(generation)
 }
 
+fn deferred_start_due(generation: u64, stopped: bool) -> bool {
+    !stopped && START_GENERATION.with(|current| current.get()) == generation && !updater_running()
+}
+
 fn deferred_start_if(generation: u64, isolated: bool, background: bool, stopped: bool) -> bool {
-    if stopped || START_GENERATION.with(|current| current.get()) != generation || updater_running()
-    {
+    if !deferred_start_due(generation, stopped) {
         return false;
     }
     with(isolated, background, |_| ());
@@ -340,11 +343,12 @@ impl Updater {
             .and_then(|feed| accepted_test_feed(&feed, runs_as_test_copy()))
     }
 
+    fn configured_for(isolated: bool) -> bool {
+        (!isolated || Self::feed_override().is_some()) && build_configured()
+    }
+
     fn configured_by_bundle(&self) -> bool {
-        if self.isolated && Self::feed_override().is_none() {
-            return false;
-        }
-        build_configured()
+        Self::configured_for(self.isolated)
     }
 
     pub fn configured(&self) -> bool {

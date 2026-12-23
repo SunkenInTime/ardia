@@ -1,0 +1,121 @@
+---
+interface Props {
+  installer?: boolean;
+}
+const { installer = false } = Astro.props;
+---
+
+<span class="download-face">
+  <span class="ready">
+    <svg class="arrow" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M10 2V14 M4 8L10 14L16 8 M3 18C4 18 5 18 6 18C7 18 9 18 10 18C11 18 13 18 14 18C15 18 16 18 17 18" />
+    </svg>
+    <span class="caption">
+      <span>Download{installer && <span class="pending" aria-hidden="true">ing</span>}</span>
+      <span class="edition" hidden>Nightly</span>
+    </span>
+  </span>
+</span>
+
+<style>
+  .download-face {
+    flex: 1;
+    align-self: stretch;
+    position: relative;
+    display: grid;
+    place-items: center;
+    margin: var(--download-inset, var(--button-inset) 0);
+    padding-inline: var(--download-padding, 0px);
+    border-radius: var(--download-radius);
+    background: var(--download-fill) var(--download-texture) center / var(--button-texture-size);
+    background-blend-mode: soft-light;
+    pointer-events: none;
+  }
+  :global([data-build-cta]:hover) .download-face {
+    background-color: var(--download-hover);
+  }
+  .ready {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--button-gap);
+  }
+  .pending {
+    position: absolute;
+    left: 100%;
+    top: 0;
+    visibility: hidden;
+    opacity: 0;
+    transform: translateY(3px);
+    transition: opacity var(--control-motion), transform var(--control-motion), visibility var(--control-motion);
+  }
+  :global([data-build-cta][aria-busy="true"]) .caption {
+    transform: translateX(-.5em) scale(.91);
+  }
+  :global([data-build-cta][aria-busy="true"]) .pending {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+  }
+  .arrow {
+    display: var(--download-arrow, block);
+    flex: none;
+  }
+  .caption {
+    position: relative;
+    display: grid;
+    text-align: start;
+    transform-origin: left;
+    line-height: 1.1;
+  }
+  .edition {
+    display: block;
+    position: absolute;
+    inset: 100% 0 auto;
+    font-size: var(--t-label);
+    font-weight: 540;
+    line-height: 1;
+    letter-spacing: .015em;
+    visibility: hidden;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: transform var(--download-duration) var(--ease-out), opacity var(--control-motion), visibility var(--control-motion);
+  }
+  :global(:root[data-nightly]) .arrow { transform: scale(1.25); }
+  :global(:root[data-nightly] [data-build-cta]:not([aria-busy="true"])) .caption { transform: translateY(-.35rem); }
+  :global(:root[data-nightly] [data-build-cta]:not([aria-busy="true"])) .edition {
+    visibility: visible;
+    opacity: 1;
+    transform: none;
+  }
+  :global([data-build-cta][aria-busy="true"]) .arrow {
+    transform: translateX(-.35em);
+  }
+  :global([data-build-cta][aria-busy="true"]) .arrow path {
+    d: path("M10 18V18 M10 18L10 18L10 18 M4.343 4.343C2.843 5.844 2 7.878 2 10C2 14.418 5.582 18 10 18C14.418 18 18 14.418 18 10C18 7.878 17.157 5.844 15.657 4.343");
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .download-face {
+      transition: transform var(--download-press), background-color var(--download-duration) ease;
+    }
+    :global([data-build-cta]:active) .download-face {
+      transform: scale(.95);
+      transition: transform 65ms var(--ease-out), background-color var(--control-motion);
+    }
+    .arrow, .caption {
+      transition: transform var(--download-duration) var(--ease-out), opacity var(--control-motion);
+    }
+    .arrow path {
+      transform-origin: center;
+      transition: d 200ms var(--ease-out);
+    }
+    @supports (d: path("M0 0")) {
+      :global([data-build-cta][aria-busy="true"]) .arrow path {
+        animation: spin 800ms linear 200ms infinite;
+      }
+    }
+  }
+  @keyframes spin {
+    to { transform: rotate(1turn); }
+  }
+</style>

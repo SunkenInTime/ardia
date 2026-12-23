@@ -74,7 +74,7 @@ pub(super) fn then_answer(app: &AppCoordinator, id: u64) {
     }
 }
 
-fn save_everything_by(app: &AppCoordinator, deadline: Instant) -> bool {
+pub(crate) fn save_everything_by(app: &AppCoordinator, deadline: Instant) -> bool {
     let left = || deadline.saturating_duration_since(Instant::now());
     app.store.flush_before_quit(left());
     app.flush_all_deferred_visits();

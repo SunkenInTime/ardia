@@ -353,6 +353,12 @@ function recorded(file, list) {
   return list;
 }
 
+export function verdict(baseline, { added, gone }) {
+  const title = `Main-thread waits (${baseline.split("/").pop().replace(/^baseline-|\.txt$/g, "")})`;
+  if (added.length || gone.length) return `::warning title=${title}::${added.length} new and ${gone.length} gone. This job's log names them`;
+  return `::notice title=${title}::clean, the same waits as the baseline`;
+}
+
 function check({ files, baseline, write }) {
   if (write) return writeBaseline({ files, baseline });
   const [file] = files;
@@ -365,6 +371,7 @@ function check({ files, baseline, write }) {
   }
   for (const line of gone) console.log(`GONE  take this line out of ${baseline}: ${line}`);
   console.log(`${list.size} kinds of wait, ${added.length} new, ${gone.length} gone, ${unseen.length} waits for our own threads not seen this time`);
+  console.log(verdict(baseline, { added, gone }));
   return added.length || gone.length ? 1 : 0;
 }
 

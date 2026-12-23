@@ -118,6 +118,12 @@ class DesktopHostParityTests(unittest.TestCase):
             self.assertNotIn(op, self.shared['engine'], f'{op} moved into the shared handler; drop its gap entry')
             self.assertGreaterEqual(len(reason), 20)
 
+    def test_windows_sets_the_split_view_preference_before_it_makes_a_window(self):
+        page = body(self.win_host, r'Browser\* Host::NewPage\(')
+        self.assertLess(page.index('SetBoolean(prefs::kSplitViewDragAndDropEnabled, false)'),
+                        page.index('core_.CreateHostedBrowser('))
+        self.assertEqual(self.win_host.count('CreateHostedBrowser('), 1)
+
     def test_windows_wires_every_hook_linux_wires(self):
         self.assertIn('DispatchDesktopEngineOp(op, args, EngineOpHooks())', self.linux_dispatch('Engine'))
         linux_engine = assigned_hooks(body(self.linux, r'DesktopEngineOpHooks EngineOpHooks\(\)'))

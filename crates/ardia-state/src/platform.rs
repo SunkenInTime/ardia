@@ -65,7 +65,7 @@ impl PlatformCapabilities {
     }
 
     pub const fn app_saves_frames(self) -> bool {
-        matches!(self.0, Platform::Windows)
+        !self.0.is_mac()
     }
 
     pub const fn app_handles_undo_redo(self) -> bool {
@@ -162,6 +162,7 @@ mod tests {
     #[test]
     fn platform_profiles_capture_each_os_contract() {
         let mac = PlatformProfile::for_os(Platform::Mac);
+        assert!(!mac.capabilities.app_saves_frames());
         assert!(mac.capabilities.tab_containers());
         assert!(mac.capabilities.webkit_engine_option());
         assert!(mac.capabilities.copy_screenshot());
@@ -206,7 +207,7 @@ mod tests {
         assert!(!linux.capabilities.safari_import_tile());
         assert!(linux.capabilities.async_import_refresh());
         assert!(!linux.capabilities.updater_explains_not_set_up());
-        assert!(!linux.capabilities.app_saves_frames());
+        assert!(linux.capabilities.app_saves_frames());
         assert_eq!(linux.chrome.chrome_background, ChromeBackground::Opaque);
         assert_eq!(linux.chrome.floating_kind, FloatingWindowKind::Floating);
         assert!(linux.chrome.inline_delete_profile_dialog);

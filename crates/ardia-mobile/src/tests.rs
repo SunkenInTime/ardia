@@ -232,7 +232,7 @@ async fn settings_round_trip_and_reject_bad_values() {
     let settings = core.settings();
     assert_eq!(
         settings.get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
     settings
         .set(
@@ -295,8 +295,47 @@ fn external_urls_are_gated_without_leaking_them_in_errors() {
 }
 
 #[test]
+fn a_copied_or_shared_link_loses_only_its_trackers() {
+    for (link, copied) in [
+        (
+            "https://shop.example/item?id=7&utm_source=mail&fbclid=x#reviews",
+            "https://shop.example/item?id=7#reviews",
+        ),
+        (
+            "https://youtu.be/abc?si=tracker&t=42",
+            "https://youtu.be/abc?t=42",
+        ),
+        ("http://a.example/?gclid=1", "http://a.example/"),
+        (
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+        ),
+        (
+            "mailto:a@b.example?utm_source=mail",
+            "mailto:a@b.example?utm_source=mail",
+        ),
+        (
+            "file:///tmp/a.pdf?utm_source=mail",
+            "file:///tmp/a.pdf?utm_source=mail",
+        ),
+        ("not a link?utm_source=mail", "not a link?utm_source=mail"),
+        ("", ""),
+    ] {
+        assert_eq!(clean_url(link.into()), copied);
+    }
+}
+
+#[test]
 fn the_core_version_is_the_crate_version() {
     assert_eq!(core_version(), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn a_page_copied_as_markdown_puts_the_title_before_the_address() {
+    assert_eq!(
+        markdown_link("Shop".into(), "https://e.example/a?utm_source=mail".into()),
+        "[Shop](https://e.example/a)"
+    );
 }
 
 #[test]

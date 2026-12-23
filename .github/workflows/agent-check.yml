@@ -22,10 +22,10 @@ on:
         type: string
         default: ""
       runner:
-        description: ubuntu (GitHub ubuntu-24.04), macos (GitHub macos-26), macos-15 (GitHub macos-15), windows (GitHub windows-latest, x64) or windows-arm (GitHub windows-11-arm, Arm64)
+        description: ubuntu (Blacksmith Ubuntu 24.04), macos (Blacksmith macOS 27), macos-26 and macos-15 (GitHub's Macs, five at a time for the whole org, so they can queue), windows (GitHub windows-latest, x64) or windows-arm (GitHub windows-11-arm, Arm64)
         required: false
         type: choice
-        options: [macos, macos-15, ubuntu, windows, windows-arm]
+        options: [macos, macos-26, macos-15, ubuntu, windows, windows-arm]
         default: macos
       downloads:
         description: Artifacts of this repository's other runs, as RUN_ID/NAME separated by single spaces, put in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts
@@ -39,7 +39,7 @@ permissions:
 jobs:
   run:
     name: Command
-    runs-on: ${{ inputs.runner == 'ubuntu' && 'ubuntu-24.04' || inputs.runner == 'windows' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-15' && 'macos-15' || 'macos-26' }}
+    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'windows' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-6vcpu-macos-27' }}
     timeout-minutes: 120
     permissions:
       actions: read
@@ -50,6 +50,7 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: ${{ inputs.runner == 'macos' && '-C link-arg=-Wl,-no_deduplicate' || '' }}
       AGENT_SHA: ${{ inputs.sha }}
       AGENT_NONCE: ${{ inputs.nonce }}
       AGENT_COMMAND: ${{ inputs.command }}
@@ -112,7 +113,7 @@ jobs:
             echo "legacy_main=$PREFIX-$XCODE-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: runner.os != 'Windows' && inputs.runner != 'macos-15'
+        if: runner.os != 'Windows' && inputs.runner != 'macos-26' && inputs.runner != 'macos-15'
         with:
           path: |
             ~/.cargo/registry/index

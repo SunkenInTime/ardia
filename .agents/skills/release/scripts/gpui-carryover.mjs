@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { launch, listenerPids, sleep } from "../../../../scripts/lib/instance.mjs";
-import { judgeLogin, keychainProblem, loginOf, resultLine, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
+import { judgeLogin, keychainProblem, loginOf, loginSteps, resultLine, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
 
 const [app, home, port, origin, createdFile, out, usedFile] = process.argv.slice(2);
 if (!usedFile) {
@@ -149,6 +149,7 @@ for (const profile of triedProfiles) {
   const login = savedLogins[profile];
   const problem = judgeLogin({ stored: stored.includes(login?.username), ...tried[profile] }, login);
   line(!problem, `the GPUI app fills in the password the previous build saved in the ${profile} profile`, problem);
+  console.log(`INFO  the GPUI app, ${profile} login: ${loginSteps(tried[profile])}`);
 }
 if (!triedProfiles.includes("Work")) console.log("INFO  the Work profile's password is NOT TESTED here: its tab isn't loaded at launch, so only its saved login was looked for");
 const cookies = engineProfiles.flatMap((dir) => sqlite(path.join(engine, dir, "Cookies"), "select name from cookies").map((name) => `${dir} ${name}`));

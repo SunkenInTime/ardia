@@ -62,10 +62,12 @@
 #include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_delegate.h"
+#include "chrome/common/pref_names.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_entry.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
+#include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/navigation_controller.h"
@@ -1636,6 +1638,7 @@ bool Host::Fits(const Hosted& hosted, HWND parent,
 }
 
 Browser* Host::NewPage(HWND parent, Profile* profile) {
+  profile->GetPrefs()->SetBoolean(prefs::kSplitViewDragAndDropEnabled, false);
   Browser* browser = core_.CreateHostedBrowser(profile, nullptr);
   if (!browser) {
     return nullptr;

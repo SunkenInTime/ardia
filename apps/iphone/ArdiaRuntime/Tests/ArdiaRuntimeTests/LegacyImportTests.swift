@@ -155,7 +155,7 @@ struct LegacyImportTests {
       return
     }
     #expect(tabs == 1)
-    #expect(LegacyExpoShares.settled(in: scratch.paths.data) == [try #require(UUID(uuidString: closed))])
+    #expect(try LegacyExpoShares.settled(in: scratch.paths.data) == [try #require(UUID(uuidString: closed))])
     runtime.setLegacyShares(system: scratch.paths.appGroupSystem, ledger: scratch.paths.legacySharesLedger)
     _ = try await runtime.ingestOutboxReport()
     #expect(Set(runtime.tabsSnapshot().tabs.map(\.url)) == ["https://kept.example/", "https://pending.example/"])

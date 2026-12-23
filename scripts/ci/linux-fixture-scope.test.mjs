@@ -178,8 +178,8 @@ function fullRunner(t) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
   };
-  const probe = (name, seconds) => `import os, time, unittest\nclass T(unittest.TestCase):\n    def test_probe(self):\n        with open(os.environ["FIXTURE_PROBE"], "a") as log:\n            log.write(f"start ${name} {time.time()}\\n")\n        time.sleep(${seconds})\n        with open(os.environ["FIXTURE_PROBE"], "a") as log:\n            log.write(f"end ${name} {time.time()}\\n")\n`;
-  put("engine/chromium/src/chrome/browser/ardia/tests/test_chromium.py", probe("chromium", 1.5));
+  const probe = (name, seconds, meets = "") => `import os, time, unittest\nclass T(unittest.TestCase):\n    def test_probe(self):\n        with open(os.environ["FIXTURE_PROBE"], "a") as log:\n            log.write(f"start ${name} {time.time()}\\n")\n        if "${meets}" and os.environ.get("FIXTURE_MEET") == "1":\n            deadline = time.monotonic() + 60\n            while "start ${meets} " not in open(os.environ["FIXTURE_PROBE"]).read():\n                self.assertLess(time.monotonic(), deadline, "${meets} never started beside ${name}")\n                time.sleep(0.02)\n        else:\n            time.sleep(${seconds})\n        with open(os.environ["FIXTURE_PROBE"], "a") as log:\n            log.write(f"end ${name} {time.time()}\\n")\n`;
+  put("engine/chromium/src/chrome/browser/ardia/tests/test_chromium.py", probe("chromium", 1.5, "module"));
   put("engine/ardiacore-linux/tests/test_module.py", probe("module", 0.3));
   put("engine/ardiacore-linux/tests/test_broken.py", "import os, unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        self.assertNotEqual(os.environ.get('FIXTURE_BREAK'), '1')\n");
   put("engine/ardiacore-linux/tests/test_vanish.py", "import os, signal, subprocess, unittest\nclass T(unittest.TestCase):\n    def test_it(self):\n        if os.environ.get('FIXTURE_VANISH') == '1':\n            wrapper = int(subprocess.check_output(['ps', '-o', 'ppid=', '-p', str(os.getppid())]).strip())\n            os.kill(wrapper, signal.SIGKILL)\n");
@@ -191,7 +191,7 @@ function fullRunner(t) {
     const probe = join(root, `probe-${(runs += 1)}.log`);
     const run = spawnSync("bash", [join(root, "scripts/engine/linux-fixtures.sh"), "--jobs", String(jobs), "--logs", join(root, `logs-${runs}`)], {
       encoding: "utf8",
-      env: { ...process.env, FIXTURE_PROBE: probe, ...env },
+      env: { ...process.env, FIXTURE_PROBE: probe, FIXTURE_MEET: "", ...env },
     });
     const times = {};
     for (const line of (run.status === null ? "" : readFileSync(probe, "utf8")).trim().split("\n").filter(Boolean)) {
@@ -207,7 +207,7 @@ test("linux-fixtures.sh runs the Chromium suite and the ardiacore-linux modules 
   const serial = run(1);
   assert.equal(serial.status, 0, serial.stdout + serial.stderr);
   assert.ok(serial.times["module.start"] >= serial.times["chromium.end"], `--jobs 1 starts no module while the Chromium suite runs: ${JSON.stringify(serial.times)}`);
-  const together = run(2);
+  const together = run(2, { FIXTURE_MEET: "1" });
   assert.equal(together.status, 0, together.stdout + together.stderr);
   assert.ok(together.times["module.start"] < together.times["chromium.end"], `--jobs 2 runs a module beside the Chromium suite: ${JSON.stringify(together.times)}`);
   for (const name of ["chromium-ardia-tests", "patches-build-tests", "ardiacore-desktop-tests", "ardiacore-linux-bootstrap"]) {
@@ -373,17 +373,33 @@ test("all five Linux fixture shards partition the full task list and preserve un
   assert.ok(shards.every((rows) => rows.length));
   const imports = shards.filter((rows) => rows.some((row) => row.includes(" test_import.")));
   assert.equal(imports.length, 2);
-  assert.ok(!imports.flat().some((row) => / test_document_close\./.test(row)));
+  const heavyImport = shards.find((rows) => rows.some((row) => row.includes(" test_import.FormatTests.test_nested_bookmark_html")));
+  assert.ok(heavyImport && !heavyImport.some((row) => / test_(document_close|hand_off|page_host_join)\./.test(row)));
+  const shardOf = (marker) => {
+    const idx = shards.findIndex((rows) => rows.some((row) => row.includes(marker)));
+    assert.notEqual(idx, -1, `missing fixture marker: ${marker}`);
+    return idx;
+  };
   const heaviest = [
     "test_page_reads_hit_probes_clicks_and_settles_take_their_fast_paths",
+    " test_hand_off.",
     " test_page_host_join.",
-    "test_screenshot_som_ref_crop_and_hash_under_sanitizers",
-    "test_mojo_snapshot_and_hit_probe_parity_and_fallback",
+    " test_import.FormatTests.test_nested_bookmark_html",
   ];
-  const heaviestShards = new Set(
-    heaviest.map((marker) => shards.findIndex((rows) => rows.some((row) => row.includes(marker)))),
-  );
+  const heaviestShards = new Set(heaviest.map(shardOf));
   assert.equal(heaviestShards.size, heaviest.length, "top four heaviest fixtures stay on distinct shards");
+  assert.notEqual(
+    shardOf("test_screenshot_fast_paths_compile_and_pass_under_sanitizers"),
+    shardOf("test_mojo_snapshot_and_hit_probe_parity_and_fallback"),
+    "test_screenshot_fast_paths and test_mojo_snapshot stay on distinct shards",
+  );
+  assert.notEqual(
+    shardOf("test_page_reads_hit_probes_clicks_and_settles_take_their_fast_paths"),
+    shardOf("test_atomic_act_settle_observe_under_sanitizers"),
+    "test_page_reads and test_atomic_act stay on distinct shards",
+  );
+  assert.ok(!shards.at(-1).some((row) => row.includes(" test_page_host_join.")), "toolchain shard does not also carry test_page_host_join");
+  assert.ok(!shards.at(-1).some((row) => row.includes(" test_hand_off.")), "toolchain shard does not also carry test_hand_off");
   assert.ok(!shards.at(-1).some((row) => row.includes(" test_document_close.")), "toolchain shard does not also carry test_document_close");
   assert.ok(!shards.at(-1).some((row) => row.includes(" test_desktop_layer.RulesetHoldTests")), "toolchain shard does not also carry RulesetHoldTests");
   assert.ok(shards.at(-1).some((row) => row.includes(" test_sync.")));

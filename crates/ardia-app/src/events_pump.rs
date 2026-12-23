@@ -26,6 +26,7 @@ use ardia_ui::UiHost;
 use ardia_ui::host_data::HostTopics;
 
 mod activation;
+mod app_links;
 mod downloads;
 mod new_tab_home;
 mod recovery;
@@ -521,6 +522,7 @@ impl AppCoordinator {
             self.note_page_overlay(&event);
             self.note_media_event(&event);
             self.note_share_event(&event);
+            self.track_strips(&event);
             self.note_translate_event(&event);
             self.note_blocker_event(&event);
             self.shelve_blocked_link_peek(&event);
@@ -1286,17 +1288,7 @@ impl AppCoordinator {
             }
             EngineEvent::WindowCloseCancelled { window } => self.on_close_cancelled(window),
             EngineEvent::WindowCanTakeTabs { .. } => self.mark_dirty(),
-            EngineEvent::ShowRequested { window, active } => {
-                let Some(window) = self.state_window(window) else {
-                    return;
-                };
-                let awaited = self.bridge.lock().engine_made_unshown.remove(&window);
-                if !awaited {
-                    ardia_telemetry::counts::count("show_requests_kept_focus");
-                } else if active {
-                    self.effect(ShellEffect::FocusWindow { window });
-                }
-            }
+            EngineEvent::ShowRequested { window, active } => self.on_show_requested(window, active),
             EngineEvent::PopupBlocked { tab, popup } => {
                 if let Some(tab) = self.state_tab(tab) {
                     let window = self.window_of(&tab);

@@ -788,6 +788,11 @@ pub trait PlatformDisplay: Debug {
         self.bounds()
     }
 
+    #[allow(missing_docs)]
+    fn monitor_bounds(&self) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
+        vec![(self.bounds(), self.visible_bounds())]
+    }
+
     /// Get the default bounds for this display to place a window
     fn default_bounds(&self) -> Bounds<Pixels> {
         let bounds = self.bounds();
@@ -1443,6 +1448,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
     fn is_maximized(&self) -> bool;
     fn window_bounds(&self) -> WindowBounds;
+    #[allow(missing_docs)]
+    fn confirm_window_bounds(&self) {}
     fn content_size(&self) -> Size<Pixels>;
     /// Returns the visible viewport in logical pixels relative to the content origin.
     ///
@@ -1540,7 +1547,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// outside of any window update.
     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
+    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    }
     fn on_close(&self, callback: Box<dyn FnOnce()>);
 
     #[allow(missing_docs)]
@@ -1577,6 +1585,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn keys_are_elsewhere(&self) -> bool {
         false
     }
+
+    fn tell_window_manager_focus_moved(&self) {}
 
     /// Registers the callback that decides whether a mouse event at a
     /// position belongs to a native view instead of the window's content.
@@ -3159,6 +3169,9 @@ pub struct WindowOptions {
     /// - `Some(WindowBounds)`: Open a window with corresponding state and its restore size.
     pub window_bounds: Option<WindowBounds>,
 
+    #[allow(missing_docs)]
+    pub restore_position: bool,
+
     /// The titlebar configuration of the window
     pub titlebar: Option<TitlebarOptions>,
 
@@ -3263,6 +3276,7 @@ pub struct WindowOptions {
 #[allow(missing_docs)]
 pub struct WindowParams {
     pub bounds: Bounds<Pixels>,
+    pub restore_position: bool,
 
     /// The titlebar configuration of the window
     #[cfg_attr(feature = "wayland", allow(dead_code))]
@@ -3392,6 +3406,7 @@ impl Default for WindowOptions {
     fn default() -> Self {
         Self {
             window_bounds: None,
+            restore_position: false,
             titlebar: Some(TitlebarOptions {
                 title: Default::default(),
                 appears_transparent: Default::default(),

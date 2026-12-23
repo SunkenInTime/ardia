@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -36,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -99,11 +101,20 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
-internal data class SearchRows<T>(val query: String, val local: List<T>, val merged: List<T>? = null) {
+internal data class SearchRows<T>(val query: String, val local: List<T>, val merged: List<T>? = null, val held: List<T> = emptyList()) {
     fun shown(text: String, incognito: Boolean): List<T> = when {
-        query != text -> emptyList()
+        text.isBlank() -> emptyList()
         incognito -> local
-        else -> merged ?: local
+        else -> merged ?: (local + held)
+    }
+
+    fun followedBy(query: String, items: List<T>, key: (T) -> String): SearchRows<T> {
+        val fresh = items.mapTo(HashSet(), key)
+        val previous = local.mapTo(HashSet(), key)
+        val web = merged ?: held
+        val room = (merged ?: (local + held)).size - items.size
+        val kept = if (web.isEmpty()) emptyList() else web.filter { key(it) !in previous } + local
+        return SearchRows(query, items, held = kept.filter { key(it) !in fresh }.take(room.coerceAtLeast(0)))
     }
 }
 
@@ -162,6 +173,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
     val anchor = remember(session.serial) { anchors.rect(session.origin) }
     val anchored = anchor != null && !reduceMotion
     val fieldBounds = remember(session.serial) { mutableStateOf<Rect?>(null) }
+    val fieldAtStart = remember(session.serial) { mutableStateOf<Rect?>(null) }
     val stageOrigin = remember { mutableStateOf(Offset.Zero) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(session.serial, closing) {
@@ -179,7 +191,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
     BackHandler(onBack = dismiss)
     fun showLocal(query: String, items: List<Suggestion>, completion: String): Boolean {
         if (!address.complete(query, completion)) return false
-        results = SearchRows(query, items)
+        results = results?.followedBy(query, items) { it.rowKey() } ?: SearchRows(query, items)
         offered = runCatching { browser.store.omnibox.offeredSearchScope(query, address.completion) }.getOrNull()
         return true
     }
@@ -227,6 +239,8 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                 if (remote.queries.isNotEmpty() || remote.sites.isNotEmpty()) {
                     val merged = browser.store.suggest(query, options(browser, selected?.id, selected?.url, address.preventInline, remote), token)
                     results?.takeIf { it.query == query }?.let { results = it.copy(merged = merged.items) }
+                } else {
+                    results?.takeIf { it.query == query }?.let { results = it.copy(held = emptyList()) }
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -234,6 +248,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
             throw cancelled
         } catch (error: Exception) {
             token.cancel()
+            results = results?.takeIf { it.query == query }?.copy(held = emptyList())
         }
     }
     val submit = { text: String ->
@@ -250,7 +265,8 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                 drawRect(scheme.scrim, alpha = SearchMorph.scrimAlpha(t))
                 drawContent()
                 if (anchored && t < 1f) {
-                    val frame = SearchMorph.morphFrame(anchor, fieldBounds.value ?: anchor, t)
+                    val field = fieldBounds.value ?: anchor
+                    val frame = if (closing) SearchMorph.morphFrame(anchor, field, t) else SearchMorph.openingFrame(anchor, fieldAtStart.value ?: field, field, t)
                     drawRoundRect(
                         color = scheme.surfaceContainerHigh,
                         topLeft = frame.topLeft - stageOrigin.value,
@@ -266,8 +282,8 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .graphicsLayer {
-                    translationY = if (reduceMotion) 0f else SearchMorph.riseOffset(progress.value, size.height)
-                    alpha = progress.value.coerceIn(0f, 1f)
+                    translationY = if (reduceMotion || (anchored && !closing)) 0f else SearchMorph.riseOffset(progress.value, size.height)
+                    alpha = if (reduceMotion || closing) progress.value.coerceIn(0f, 1f) else SearchMorph.panelAlpha(progress.value)
                 }
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
@@ -313,27 +329,27 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
                     )
                 }
-                LazyColumn(
+                SuggestionList(
+                    query = results?.query,
+                    rows = rows,
+                    key = { it.rowKey() },
                     modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 340.dp).padding(horizontal = Spacing.page),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.micro),
-                ) {
-                    itemsIndexed(rows, key = { _, row -> row.rowKey() }) { index, row ->
-                        SuggestionRow(
-                            row = row,
-                            shape = segmentShape(index, rows.size),
-                            onActivate = {
-                                when (row) {
-                                    is Suggestion.Page -> row.tabId?.let(browser::switchToTab) ?: browser.go(row.url, TabOrigin.TYPED)
-                                    is Suggestion.Search -> browser.go(row.url, TabOrigin.SEARCH)
-                                    is Suggestion.Calc -> browser.go(row.url, TabOrigin.SEARCH)
-                                }
-                            },
-                            onRefine = { text ->
-                                address.replace(text)
-                                warm(text)
-                            },
-                        )
-                    }
+                ) { index, row ->
+                    SuggestionRow(
+                        row = row,
+                        shape = segmentShape(index, rows.size),
+                        onActivate = {
+                            when (row) {
+                                is Suggestion.Page -> row.tabId?.let(browser::switchToTab) ?: browser.go(row.url, TabOrigin.TYPED)
+                                is Suggestion.Search -> browser.go(row.url, TabOrigin.SEARCH)
+                                is Suggestion.Calc -> browser.go(row.url, TabOrigin.SEARCH)
+                            }
+                        },
+                        onRefine = { text ->
+                            address.replace(text)
+                            warm(text)
+                        },
+                    )
                 }
                 offered?.takeIf { searchScope == null }?.let { offer ->
                     OfferedScopeChip(offer, onEnter = { enterScope(offer) }, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
@@ -343,7 +359,10 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .fillMaxWidth()
                         .height(Bar.field)
-                        .onGloballyPositioned { fieldBounds.value = it.rootRect() }
+                        .onGloballyPositioned {
+                            fieldBounds.value = it.rootRect()
+                            if (fieldAtStart.value == null) fieldAtStart.value = fieldBounds.value
+                        }
                         .graphicsLayer { alpha = SearchMorph.fieldAlpha(anchored, progress.value) }
                         .clip(CircleShape)
                         .background(scheme.surfaceContainerHigh)
@@ -402,6 +421,22 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun <T> SuggestionList(query: String?, rows: List<T>, key: (T) -> String, modifier: Modifier = Modifier, row: @Composable (Int, T) -> Unit) {
+    val list = rememberLazyListState()
+    DisposableEffect(query) {
+        list.requestScrollToItem(0)
+        onDispose { }
+    }
+    DisposableEffect(rows.firstOrNull()?.let(key)) {
+        if (!list.canScrollBackward) list.requestScrollToItem(0)
+        onDispose { }
+    }
+    LazyColumn(modifier, list, verticalArrangement = Arrangement.spacedBy(Spacing.micro)) {
+        itemsIndexed(rows, key = { _, item -> key(item) }) { index, item -> row(index, item) }
     }
 }
 

@@ -201,9 +201,10 @@ def sample_workflow(wf, sample_pr, sample_main, exclude_prefix="", need_kinds=No
         for run, jobs in fetched:
             if run["id"] not in ids:
                 continue
-            run_cancelled = run.get("conclusion") == "cancelled"
             for job in jobs:
                 if job["conclusion"] == "skipped":
+                    continue
+                if not job.get("runner_id") or not (job.get("steps") or ()):
                     continue
                 label = runner_label(job)
                 if not label:
@@ -217,7 +218,7 @@ def sample_workflow(wf, sample_pr, sample_main, exclude_prefix="", need_kinds=No
                 bucket["count"] += 1
                 bucket["mins"].append(mins)
                 bucket["secs"].append(secs)
-                if run_cancelled or job["conclusion"] == "cancelled":
+                if job["conclusion"] == "cancelled":
                     bucket["cancelled"] += mins
         total_cost = 0.0
         canc_cost = 0.0

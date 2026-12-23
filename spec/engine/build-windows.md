@@ -517,6 +517,8 @@ a Windows build needs.
 | `chromium-viz-compositor-hang-watchdog.patch` | applies | OS-neutral | Shared; the Windows GPU process runs the same viz compositor thread and `GpuWatchdog`, so it crashes and restarts on a compositor hang as on macOS and Linux, and skips the crash while a debugger is attached as `GpuWatchdog` does (#11744) |
 | `chromium-regexp-interpreter-fallback.patch` | applies | OS-neutral | Shared; the same V8 regexp code runs on Windows x64 and arm64, so a full code area sends new regular expressions to the interpreter there too (#13719) |
 | `chromium-console-flood-limit.patch` | applies | OS-neutral | Shared; Blink's console messages take the same path on Windows, so the same limit protects the main process there (#14103) |
+| `chromium-split-view-needs-new-active-tab.patch` | applies | OS-neutral | Shared; the Windows host keeps such a new tab in the background until the app shows it |
+| `chromium-page-storage-open-retry.patch` | applies | OS-neutral | Shared; the same database holds localStorage on Windows, where a scanner can hold one of its files for a moment (#14633) |
 
 The plan (`series_win.py`) applies the shared patches marked "applies" in series order, followed by the
 [Windows-only patches](#windows-only-patches) in `series-win`. `test_patch_docs.py` fails when a

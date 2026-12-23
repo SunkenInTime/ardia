@@ -17,8 +17,8 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PresentationHealth, PromptButton, PromptLevel, RequestFrameOptions, ScrollPhase, SharedString,
-    Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
+    Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowParams, WindowVisibility, point, px, size,
 };
 
 use core_foundation::base::{CFRelease, CFTypeRef};
@@ -3564,9 +3564,6 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().close_callback = Some(callback);
     }
 
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
-    }
-
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().appearance_changed_callback = Some(callback);
     }
@@ -3722,10 +3719,15 @@ impl PlatformWindow for MacWindow {
             return false;
         }
         let stalled_with = renderer_health::stall_flags(&lock);
+        let unparked = lock.unpark_drawables();
         lock.exit_gesture_mode();
         lock.deferred_presents.invalidate_geometry();
         lock.renderer.release_chrome_surfaces();
         lock.frame_demand.request();
+        if unparked {
+            lock.last_frame_at = std::time::Instant::now();
+        }
+        let schedules_commit = unparked && lock.commit_request.request();
         lock.stop_display_link();
         lock.start_display_link(&self.0);
         let armed = lock.frame_source_running() || lock.commit_request.is_pending();
@@ -3733,6 +3735,14 @@ impl PlatformWindow for MacWindow {
             lock.stalled_with = stalled_with;
             lock.stall_recoveries += 1;
             lock.debug_stall.recovered();
+        }
+        drop(lock);
+        if schedules_commit {
+            schedule_commit_display(&self.0);
+        }
+        if unparked {
+            schedule_traffic_light_layout(&self.0);
+            report_visibility(&self.0);
         }
         armed
     }

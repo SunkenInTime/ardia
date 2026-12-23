@@ -117,10 +117,35 @@ import UniformTypeIdentifiers
     for host in hosts { #expect(await loader.load(for: "https://\(host)/page", isPrivate: false) != nil) }
     await loader.dropUnlisted { nil }
     #expect(await files.data(for: "gone.example") != nil)
-    await loader.dropUnlisted { ["https://LISTED.example", "http://port.example:8080"] }
+    await loader.dropUnlisted { (sites: ["https://LISTED.example", "http://port.example:8080"], icons: []) }
     #expect(await files.data(for: "listed.example") == picture)
     #expect(await files.data(for: "port.example") == picture)
     #expect(await files.data(for: "gone.example") == nil)
+    #expect(await loader.forget())
+  }
+
+  @Test func appsOnASharedHostHaveTheirOwnIcons() async throws {
+    let folder = Self.scratch()
+    let (document, sheet) = ("https://docs.example/document/d/1", "https://docs.example/spreadsheets/d/1")
+    let icons = [document: "https://images.example/document.ico", sheet: "https://images.example/sheet.ico"]
+    let web = Web([
+      "https://images.example/document.ico": try Self.picture(side: 32), "https://images.example/sheet.ico": try Self.picture(side: 48),
+      "https://news.example/favicon.ico": try Self.picture(side: 16),
+    ])
+    let files = FaviconFiles(folder: folder)
+    let loader = FaviconLoader(files: files, fetch: web.fetch)
+    loader.appIcon = { icons[$0] }
+    #expect(await loader.load(for: document, isPrivate: false)?.width == 32)
+    #expect(await loader.load(for: sheet, isPrivate: false)?.width == 48)
+    #expect(await loader.load(for: "https://news.example/", isPrivate: false)?.width == 16)
+    #expect(web.asked.withLock { $0 } == [
+      "https://images.example/document.ico", "https://images.example/sheet.ico",
+      "https://news.example/apple-touch-icon.png", "https://news.example/favicon.ico",
+    ])
+    await loader.dropUnlisted { (sites: ["https://news.example"], icons: ["https://images.example/document.ico"]) }
+    #expect(await files.data(for: "https://images.example/document.ico") != nil)
+    #expect(await files.data(for: "https://images.example/sheet.ico") == nil)
+    #expect(await files.data(for: "news.example") != nil)
     #expect(await loader.forget())
   }
 
@@ -150,7 +175,7 @@ import UniformTypeIdentifiers
     await loader.dropUnlisted {
       opened = await loading(sites[2])
       releaseNow.finish()
-      return [sites[0]]
+      return (sites: [sites[0]], icons: [])
     }
     #expect(await listed.value != nil)
     #expect(await gone.value == nil)

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { closedPath, refusedHere } from "../lib/closed-path.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
 
@@ -20,7 +20,7 @@ const portOf = (server) =>
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const smoke = join(root, ".claude/skills/release/scripts/gpui-smoke.sh");
 const onMac = process.platform === "darwin";
-const dir = mkdtempSync(join(tmpdir(), "gpui-smoke-test-"));
+const dir = testFolder("gpui-smoke-test-");
 let ed25519 = "";
 let publicKey = "";
 let keyFile = "";
@@ -444,7 +444,7 @@ test("the early signed copy and final update together cover every stable and nig
   const feed = publishedFeed("split", [gpuiNightly, { version: "0.2.51", build: 152, channel: "stable", kind: "gpui" }, rnStable]);
   for (const [channel, version] of [["stable", "0.2.60"], ["nightly", "0.2.60-nightly.1"]]) {
     const dist = release(version, "gpui", { channel, build: "170" });
-    const early = mkdtempSync(join(dir, "early-"));
+    const early = testFolder("early-", dir);
     copyFileSync(join(dist, "Ardia-" + version + ".zip"), join(early, "notarize.zip"));
     const full = plan(dist, version, feed);
     const carry = plan(early, version, feed, "carryover");

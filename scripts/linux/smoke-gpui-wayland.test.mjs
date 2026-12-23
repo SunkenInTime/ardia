@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { inflateSync } from "node:zlib";
 import { EXTENSION_SETTINGS, LOAD_EXTENSION_SWITCH, siteControlsPoint, FIELD_BOX, FULL_SCREEN_KEYS, GRAIN_MIN_TEXTURE, NEW_TAB_KEYS, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, captureBacktrace, checkWaylandMappings, displayLaunch, encodePng, findPage, grainLook, pageBackAt, holdVirtualPointer, menuBoxOverPage, pageShare, ESCAPE_KEYS, latestViewport, fillsOutput, libwaylandPaths, parseArgs, sameViewport, parsePpm, runSmoke, sidebarGrainBox, startSway, swayConfig, swayEnv, swayViewState, fullScreenTrail, texture } from "./smoke-gpui.mjs";
 import { describe, test } from "node:test";
-import { EXTENSION_UI, makeTempDir, alive, OUTPUT, PAGE_RECT, FIELD_RECT, script, fakeSway, fakeSwaymsg, fakeWtype, fakeGrim, waylandApp, waylandOptions, withEnv, failingWaylandSmoke, deafChromeOptions } from "./smoke-gpui-fixtures.mjs";
+import { EXTENSION_UI, makeTempDir, alive, OUTPUT, PAGE_RECT, FIELD_RECT, script, fakeSway, fakeSwaymsg, fakeWtype, fakeGrim, waylandApp, waylandOptions, withEnv, failingWaylandSmoke, deafChromeOptions, bouncedClock } from "./smoke-gpui-fixtures.mjs";
 
 test("parseArgs takes --wayland", () => {
   assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out"]).wayland, false);
@@ -552,7 +552,7 @@ test("a full-screen page that stays at its windowed size fails the Wayland smoke
 });
 
 test("a page that enters full screen and drops out before filling the output fails with the compositor's state and the page's event trail", async (t) => {
-  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { fullScreen: "bounced" }) }), /full screen: timed out after 2000 ms waiting for the full-screen page to fill the 1280x1024 output: the page is out of full screen and its viewport is 1000x900 \(sway holds Ardia's window out of full screen \(fullscreen_mode 0\) at 1280x1024, focused; page events: viewport 1000x900 -> fullscreen true@1200ms -> fullscreen false@1450ms\)/);
+  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { fullScreen: "bounced" }), stageClock: bouncedClock(dir) }), /full screen: timed out after 2000 ms waiting for the full-screen page to fill the 1280x1024 output: the page is out of full screen and its viewport is 1000x900 \(sway holds Ardia's window out of full screen \(fullscreen_mode 0\) at 1280x1024, focused; page events: viewport 1000x900 -> fullscreen true@1200ms -> fullscreen false@1450ms\)/);
 });
 
 test("fullScreenTrail orders full-screen changes and viewports by the page's sequence", () => {

@@ -155,7 +155,8 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
         delegate.emit(WebKitEvent::Zoom(zoom));
     }
     let plan = FirstLoad {
-        history: history_to_restore(&web, &spec),
+        history: history_to_restore(&web, &spec)
+            .filter(|_| spec.history == crate::page::OpeningHistory::Saved),
         url: spec.url.clone(),
     };
     let ticket = (!plan.url.is_empty()).then(|| delegate.ivars().first_load.arm());
@@ -224,6 +225,7 @@ impl FirstLoadTarget for OpeningPage {
         if restored && let Some(delegate) = delegate_of(&self.tab) {
             note_asked(&delegate, Some(committed_url(&self.web)));
             note_restoring(&delegate);
+            delegate.emit(WebKitEvent::HistoryRestored(pages_before(&self.tab)));
         }
         restored
     }

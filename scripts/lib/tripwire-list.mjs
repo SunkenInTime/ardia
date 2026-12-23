@@ -75,8 +75,12 @@ const holds = (rule, wait) =>
 
 export const whyLeftOut = (wait) => leftOut.find((rule) => holds(rule, wait))?.why;
 
+const renderer = /^<?gpui_wgpu::/;
+
 export function lineOf(wait) {
-  return [wait.service ?? serviceOf(wait), wait.kind, siteOf(wait.stack)].join("\t");
+  const service = wait.service ?? serviceOf(wait);
+  const site = siteOf(wait.stack);
+  return [service, wait.kind, service === "own thread" && renderer.test(site) ? site.split(" < ")[0] : site].join("\t");
 }
 
 export function listOf(waits) {

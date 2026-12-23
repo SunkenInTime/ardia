@@ -1,0 +1,285 @@
+---
+import ModelName from "./ModelName.astro";
+import ToolName from "./ToolName.astro";
+import Cli from "../../assets/protocols/cli.svg";
+import Mcp from "../../assets/protocols/mcp.svg";
+import { liveTasks, matchups } from "../../data/matchups";
+
+const dotSize = 10000;
+const protocolIcons = { MCP: Mcp, CLI: Cli };
+const cards = matchups.map((matchup) => ({ ...matchup, ProtocolIcon: protocolIcons[matchup.protocol] }));
+---
+
+<div class="pair" data-matchups>
+  {cards.map(({ protocol, ProtocolIcon, shortModel, brand, tools }) => (
+    <article class="card panel" data-matchup>
+      <header>
+        <h3><ProtocolIcon width="20" height="20" aria-hidden="true" />{protocol}</h3>
+        <ModelName brand={brand} model={shortModel} />
+      </header>
+      {tools.map((tool) => (
+        <section class:list={["tool", { us: tool.tool === "ardia" }]} aria-label={tool.name}>
+          <h4><ToolName tool={tool.tool} name={tool.name} /></h4>
+          <p class="metric tasks">
+            <span class="count"><b data-count={tool.passes}>{tool.passes}</b> of {liveTasks} finished</span>
+            <span class="pips" aria-hidden="true">
+              {Array.from({ length: liveTasks }, (_, n) => <i class:list={{ on: n < tool.passes }} style={`--n:${n}`} />)}
+            </span>
+          </p>
+          <p class="metric small score">
+            <svg class="ring" viewBox="0 0 44 44" aria-hidden="true">
+              <circle cx="22" cy="22" r="18" />
+              <circle class="on" cx="22" cy="22" r="18" pathLength="100" style={`--score:${tool.score}`} />
+            </svg>
+            <b>{tool.scoreText}</b>
+            <span>Average score</span>
+          </p>
+          <p class="metric small tokens">
+            <span class="dots" aria-hidden="true">
+              {Array.from({ length: Math.round(tool.tokens / dotSize) }, (_, n) => <i style={`--n:${n}`} />)}
+            </span>
+            <b>{tool.tokensText}</b>
+            <span>Tokens per finished task</span>
+          </p>
+        </section>
+      ))}
+    </article>
+  ))}
+</div>
+
+<script>
+  import "../../scripts/tactile";
+
+  const cards = [...document.querySelectorAll<HTMLElement>("[data-matchup]")];
+  const pair = document.querySelector<HTMLElement>("[data-matchups]");
+  const step = 42;
+
+  const play = (card: HTMLElement) => {
+    card.removeAttribute("data-waiting");
+    const counts = [...card.querySelectorAll<HTMLElement>("[data-count]")].map((node) => ({ node, end: Number(node.dataset.count) }));
+    const start = performance.now();
+    const tick = (now: number) => {
+      const done = Math.max(0, Math.floor((now - start) / step) + 1);
+      for (const { node, end } of counts) node.textContent = String(Math.min(end, done));
+      if (counts.some(({ end }) => done < end)) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+
+  if (pair && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    pair.style.setProperty("--step", `${step}ms`);
+    const seen = new IntersectionObserver(
+      (entries) => {
+        for (const { isIntersecting, target } of entries) {
+          if (!isIntersecting) continue;
+          seen.unobserve(target);
+          play(target as HTMLElement);
+        }
+      },
+      { rootMargin: "0px 0px -30% 0px" },
+    );
+    for (const card of cards) {
+      if (card.getBoundingClientRect().bottom <= 0) continue;
+      card.setAttribute("data-waiting", "");
+      for (const node of card.querySelectorAll<HTMLElement>("[data-count]")) node.textContent = "0";
+      seen.observe(card);
+    }
+  }
+</script>
+
+<style>
+  .pair {
+    --beat: var(--ardia-space-medium);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--ardia-space-large);
+  }
+  .panel {
+    padding: calc(2 * var(--beat));
+    gap: calc(2 * var(--beat));
+  }
+  header {
+    height: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ardia-space-page);
+    font-size: 0.9rem;
+    color: var(--ink-2);
+  }
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: var(--ardia-space-tight);
+    font-size: 1.5rem;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  h3 :global(svg) {
+    flex: none;
+  }
+  .tool {
+    --fill: var(--muted-bar);
+    position: relative;
+    display: grid;
+    grid-template-columns: 1fr 1.35fr;
+    gap: var(--beat) var(--ardia-space-page);
+  }
+  .us {
+    --fill: var(--brand);
+  }
+  h4 {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    height: 28px;
+    margin: 0;
+    pointer-events: none;
+  }
+  .metric {
+    margin: 0;
+  }
+  .tasks {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: var(--beat);
+  }
+  .count {
+    display: flex;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 5px;
+    height: 28px;
+    line-height: 28px;
+    color: var(--ink-2);
+    font-size: 0.9rem;
+    white-space: nowrap;
+  }
+  .count b {
+    color: var(--ink);
+    font-size: 2.25rem;
+    letter-spacing: -0.04em;
+  }
+  .pips {
+    display: grid;
+    grid-template-columns: repeat(25, minmax(0, 1fr));
+    gap: 4px;
+    user-select: none;
+  }
+  .pips i {
+    transform-origin: bottom;
+    height: 28px;
+    border-radius: 4px;
+    background: var(--control-wash);
+  }
+  .pips .on::after {
+    content: "";
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--fill);
+    transition: opacity 120ms linear, transform 300ms var(--ease-out);
+    transition-delay: calc(var(--n) * var(--step, 0ms));
+  }
+  .small {
+    display: grid;
+    grid-template-columns: 44px 1fr;
+    column-gap: var(--ardia-space-small);
+    align-items: center;
+    min-height: 44px;
+  }
+  .small > :first-child {
+    grid-row: 1 / span 2;
+  }
+  .small b {
+    align-self: end;
+    font-size: 1.15rem;
+    line-height: 1.2;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .small > :last-child {
+    align-self: start;
+    font-size: 0.8rem;
+    line-height: 1.3;
+    color: var(--ink-2);
+  }
+  .ring {
+    width: 44px;
+    height: 44px;
+    rotate: -90deg;
+    fill: none;
+    stroke: var(--control-wash);
+    stroke-width: 7;
+  }
+  .ring .on {
+    stroke: var(--fill);
+    stroke-dasharray: var(--score) 100;
+    transition: stroke-dasharray 900ms var(--ease-out) 240ms;
+  }
+  .dots {
+    display: grid;
+    grid-template-columns: repeat(5, 6px);
+    grid-auto-rows: 6px;
+    gap: 3.5px;
+    align-content: center;
+    height: 44px;
+  }
+  .dots i {
+    border-radius: 50%;
+    background: var(--fill);
+    transition: opacity 120ms linear, transform 260ms var(--ease-out);
+    transition-delay: calc(240ms + var(--n) * var(--step, 0ms));
+  }
+  [data-waiting] :is(.pips .on::after, .dots i, .ring .on) {
+    transition: none;
+  }
+  [data-waiting] .pips .on::after {
+    opacity: 0;
+    transform: scaleY(0.4);
+    transition: none;
+  }
+  [data-waiting] .dots i {
+    opacity: 0;
+    transform: scale(0.5);
+  }
+  [data-waiting] .ring .on {
+    stroke-dasharray: 0 100;
+    opacity: 0;
+  }
+  @media (max-width: 880px) {
+    .pair {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 480px) {
+    .pair {
+      --beat: var(--ardia-space-small);
+    }
+    .pips {
+      gap: 3px;
+    }
+    .pips i {
+      border-radius: 3px;
+    }
+    .count {
+      font-size: 0.8rem;
+    }
+    .tool {
+      --tool-size: 0.88rem;
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 350px) {
+    .tool {
+      --tool-size: 0.74rem;
+    }
+    .count b {
+      font-size: 1.8rem;
+    }
+  }
+</style>

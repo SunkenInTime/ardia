@@ -311,6 +311,9 @@ impl ConfigTheme {
         let mut problems = Vec::new();
         let mut settings = None;
         let named = self.named(&mut problems, &mut settings);
+        if self.stopped() {
+            return false;
+        }
         if let Some(doc) = &settings {
             problems.extend(self.read_settings(doc));
         }

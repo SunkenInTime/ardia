@@ -1,7 +1,8 @@
 //! Small fixes to upstream behavior, each too small for a topic of its own.
 //! One file per scenario.
 
-pub(crate) mod frame_stall;
+#[allow(missing_docs)]
+pub mod frame_stall;
 pub(crate) mod idle_frame_power;
 #[cfg(feature = "profiler")]
 pub(crate) mod nested_task_timing;

@@ -262,6 +262,10 @@ pub(super) fn preview_page_fill(dark: bool) -> Hsla {
     }
 }
 
+pub(super) fn preview_window_fill(dark: bool) -> Hsla {
+    preview_page_fill(dark).blend(hsla(ardia_theme::tokens::roles(dark).toolbar_hover))
+}
+
 fn modes(emit: &Emit, target: &ThemeTarget, p: &Palette) -> Option<AnyElement> {
     if target.follows_app {
         return None;

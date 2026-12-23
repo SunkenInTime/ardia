@@ -22,6 +22,7 @@ use std::{
 
 pub(crate) struct TestWindowState {
     pub(crate) bounds: Bounds<Pixels>,
+    pub(crate) unconfirmed_bounds: Option<WindowBounds>,
     pub(crate) deep_color: bool,
     pub(crate) kind: crate::WindowKind,
     pub(crate) handle: AnyWindowHandle,
@@ -149,6 +150,7 @@ impl TestWindow {
         let deep_color = false;
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
+            unconfirmed_bounds: None,
             deep_color,
             kind: params.kind.clone(),
             display,
@@ -696,7 +698,14 @@ impl PlatformWindow for TestWindow {
     }
 
     fn window_bounds(&self) -> WindowBounds {
-        WindowBounds::Windowed(self.bounds())
+        let state = self.0.lock();
+        state
+            .unconfirmed_bounds
+            .unwrap_or(WindowBounds::Windowed(state.bounds))
+    }
+
+    fn confirm_window_bounds(&self) {
+        self.0.lock().unconfirmed_bounds = None;
     }
 
     fn is_maximized(&self) -> bool {

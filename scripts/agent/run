@@ -2,7 +2,7 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|macos-15|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     [--runner macos|macos-26|macos-15|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
 #                     -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
@@ -16,15 +16,16 @@
 # scripts/agent/run. For another Mac or CI the working tree (tracked changes and new files that aren't ignored,
 # secrets-like names and files over 5 MB left out) is committed as a snapshot. For CI it is pushed to
 # agent-check/<nonce>, and the Agent check workflow (.github/workflows/agent-check.yml, dispatched on main so the
-# workflow is main's) runs the command from the repository root on GitHub's macos-26. That run restores the Cargo cache
+# workflow is main's) runs the command from the repository root on Blacksmith's macOS 27. That run restores the Cargo cache
 # the GPUI workflow saved on main for the same runner, never writes one, and deletes the branch when it ends. To reuse
 # that cache it builds tests with the GPUI jobs' test profile: no debug info, so backtraces carry no line numbers.
 #   --local          never go to CI or another Mac: wait for a slot here up to --wait (default 500 with --local), even
 #                    on battery or a short disk.
 #   --ci             go straight to CI.
-#   --runner ubuntu  run it on GitHub's ubuntu-24.04 instead; this always goes to CI and can't take --local.
-#   --runner macos-15  run it on GitHub's oldest free Mac, to try something on an older macOS; always on CI, without the
-#                    Cargo cache, which was built on macOS 26.
+#   --runner ubuntu  run it on Blacksmith's Ubuntu 24.04 instead; this always goes to CI and can't take --local.
+#   --runner macos-26|macos-15  run it on GitHub's Mac with that macOS, to try something on an older one; always on CI,
+#                    without the Cargo cache, which was built on macOS 27. GitHub runs five Macs at a time for the whole
+#                    org, so these can queue.
 #   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
 #                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
 #                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
@@ -113,11 +114,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  macos-15 | ubuntu | windows | windows-arm)
+  macos-26 | macos-15 | ubuntu | windows | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, macos-15, ubuntu, windows or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-26, macos-15, ubuntu, windows or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"
@@ -495,10 +496,16 @@ SLOT
     rm -f "$run/chunk"
   }
   end=$((SECONDS + timeout))
+  ticks=0
   while [ ! -e "$run/status" ] && [ "$SECONDS" -lt "$end" ]; do
     pump
     [ "$(ps -o ppid= -p $$ | tr -d ' ')" = 1 ] && exit 0
-    sleep 1
+    if [ "$ticks" -lt 20 ]; then
+      sleep 0.05
+      ticks=$((ticks + 1))
+    else
+      sleep 1
+    fi
   done
   if [ -e "$run/status" ]; then
     pump

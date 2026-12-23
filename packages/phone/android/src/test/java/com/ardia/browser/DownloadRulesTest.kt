@@ -361,6 +361,13 @@ class DownloadRulesTest {
     }
 
     @Test
+    fun aTypeThatOnlySaysBinaryNeverRenamesTheFile() {
+        for (binary in listOf("application/octet-stream", "Application/Octet-Stream; charset=binary", "binary/octet-stream", "application/force-download")) assertNull(DownloadRules.namingType(binary))
+        assertEquals("video/mp4", DownloadRules.namingType("video/mp4"))
+        assertNull(DownloadRules.namingType(null))
+    }
+
+    @Test
     fun linkDownloadsAreNamedFromTheResponseOrTheAddress() {
         val none: (String) -> String? = { null }
         assertEquals("Marine_ecosystem.html", DownloadRules.linkName("https://en.m.wikipedia.org/wiki/Marine_ecosystem", null, "text/html; charset=UTF-8", none))

@@ -2200,6 +2200,7 @@
       const protectedSystem = /^com\.(widevine\.alpha|microsoft\.playready|apple\.fps)/;
       const test = matchesPattern;
       const then = Promise.prototype.then;
+      const { defineProperty, getOwnPropertyDescriptor, getPrototypeOf } = Object;
       const GRACE_MS = 5000;
       const KEYS_GRACE_MS = 2000;
       const MEDIA_ERR_DECODE = 3;
@@ -2232,7 +2233,12 @@
         return found;
       };
       const shadowMedia = () => shadowMediaIn(document, 0, []);
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()].some(progressed);
+      const pageMedia = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()];
+      const anyProgressed = () => pageMedia().some(progressed);
+      const NETWORK_LOADING = 2;
+      const loadingFile = (m) => m.networkState === NETWORK_LOADING && !!m.currentSrc && !m.currentSrc.startsWith("blob:");
+      const frameShown = () => innerWidth > 1 && innerHeight > 1;
+      const keysHoldItBack = (stage) => stage !== "createMediaKeys" || (frameShown() && !pageMedia().some(loadingFile));
       const after = (ms, fn) => setTimeout(guard(fn), ms);
       let pendingOffer = 0;
       let pendingOfferAddress = "";
@@ -2257,7 +2263,7 @@
         pendingOfferAddress = location.href;
         pendingOffer = after(GRACE_MS, () => {
           pendingOffer = 0;
-          if (location.href === pendingOfferAddress && !anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
+          if (location.href === pendingOfferAddress && !anyProgressed() && keysHoldItBack(refusedStage || stage)) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
         });
       };
       const watchedShadowMedia = new WeakSet();
@@ -2277,13 +2283,13 @@
       };
       const isVideo = (m) => m.localName === "video";
       const showsPlayer = guard(() => {
-        if (!(innerWidth > 1 && innerHeight > 1)) return false;
+        if (!frameShown()) return false;
         return [...document.querySelectorAll("video"), ...shadowMedia().filter(isVideo)].some(shownVideo);
       });
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
         after(GRACE_MS, () => {
-          if (refused && stalled(m)) needsProtectedPlayback(refused, refusedStage);
+          if (refused && stalled(m) && keysHoldItBack(refusedStage)) needsProtectedPlayback(refused, refusedStage);
         });
       const onAttempt = (m) => {
         if (attempted.size >= 16) attempted.delete(attempted.values().next().value);
@@ -2329,14 +2335,17 @@
           refusedAddress = location.href;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated || (stage === "createMediaKeys" && isTop && showsPlayer())) armOffer(keySystem, stage);
+        if (stage === "createMediaKeys" ? (isTop || activated) && showsPlayer() : activated) armOffer(keySystem, stage);
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);
         const keySystem = args[0];
         if (!drmSent && typeof keySystem === "string" && apply(test, protectedSystem, [keySystem])) {
           const activated = !!(navigator.userActivation && navigator.userActivation.isActive);
-          const remember = guard((access) => activated && access && typeof access === "object" && grantedOnActivation.add(access));
+          const remember = guard((access) => {
+            watchKeys(access);
+            if (activated) grantedOnActivation.add(access);
+          });
           apply(then, result, [remember, () => onRefused(keySystem, activated, "access")]);
         }
         return result;
@@ -2345,10 +2354,13 @@
         ...Object.getOwnPropertyDescriptor(NavigatorType.prototype, "requestMediaKeySystemAccess"),
         value: wrapped,
       });
-      const AccessType = window.MediaKeySystemAccess;
-      const createKeys = AccessType && AccessType.prototype.createMediaKeys;
-      const keySystemOf = AccessType && Object.getOwnPropertyDescriptor(AccessType.prototype, "keySystem");
-      if (typeof createKeys === "function" && keySystemOf && typeof keySystemOf.get === "function") {
+      let watchingKeys = false;
+      const watchKeys = guard((access) => {
+        if (watchingKeys) return;
+        watchingKeys = true;
+        const accessProto = getPrototypeOf(access);
+        const createKeys = accessProto.createMediaKeys;
+        const keySystemOf = getOwnPropertyDescriptor(accessProto, "keySystem");
         const keySystemFrom = guard((access) => apply(keySystemOf.get, access, []));
         const wrappedCreate = asNative(createKeys, (target, self, args) => {
           const result = apply(target, self, args);
@@ -2362,15 +2374,15 @@
           }
           return result;
         });
-        Object.defineProperty(AccessType.prototype, "createMediaKeys", {
-          ...Object.getOwnPropertyDescriptor(AccessType.prototype, "createMediaKeys"),
+        defineProperty(accessProto, "createMediaKeys", {
+          ...getOwnPropertyDescriptor(accessProto, "createMediaKeys"),
           value: wrappedCreate,
         });
         const KeysType = window.MediaKeys;
         const SessionType = window.MediaKeySession;
         const createSession = KeysType && KeysType.prototype.createSession;
         const updateSession = SessionType && SessionType.prototype.update;
-        const keyStatusesOf = SessionType && Object.getOwnPropertyDescriptor(SessionType.prototype, "keyStatuses");
+        const keyStatusesOf = SessionType && getOwnPropertyDescriptor(SessionType.prototype, "keyStatuses");
         const StatusMap = window.MediaKeyStatusMap;
         const eachStatus = StatusMap && StatusMap.prototype.forEach;
         const listenOn = window.EventTarget && window.EventTarget.prototype.addEventListener;
@@ -2402,16 +2414,16 @@
             if (!drmSent && protectedSessions.has(self)) apply(then, result, [null, guard(() => onSessionFailed(self, "licence"))]);
             return result;
           });
-          Object.defineProperty(KeysType.prototype, "createSession", {
-            ...Object.getOwnPropertyDescriptor(KeysType.prototype, "createSession"),
+          defineProperty(KeysType.prototype, "createSession", {
+            ...getOwnPropertyDescriptor(KeysType.prototype, "createSession"),
             value: wrappedSession,
           });
-          Object.defineProperty(SessionType.prototype, "update", {
-            ...Object.getOwnPropertyDescriptor(SessionType.prototype, "update"),
+          defineProperty(SessionType.prototype, "update", {
+            ...getOwnPropertyDescriptor(SessionType.prototype, "update"),
             value: wrappedUpdate,
           });
         }
-      }
+      });
     }
   } catch (e) {}
 

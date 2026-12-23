@@ -138,6 +138,16 @@ struct LicensesPage: View {
           LabeledContent(credit.0, value: credit.1)
         }
       }
+      if let phonon = try? RustCrateNotices.phonon.get() {
+        let title = String(localized: "Talk to Me’s Engine")
+        Section {
+          NavigationLink {
+            RustCrateNoticesPage(title: title, footer: String(localized: "Talk to Me’s engine is built from these Rust libraries. Tap one to read its license."), notices: phonon)
+          } label: {
+            LabeledContent(title, value: phonon.crates.count.formatted())
+          }
+        }
+      }
     }
     .settingsChrome(SettingsPage.licenses.title)
   }

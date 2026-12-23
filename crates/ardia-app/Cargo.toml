@@ -15,6 +15,7 @@ name = "ardia"
 path = "src/main.rs"
 test = false
 bench = false
+required-features = ["bin"]
 
 [dependencies]
 ardia-dev-dylib = { workspace = true, optional = true }
@@ -83,6 +84,7 @@ objc2-core-media = { version = "0.3.2", default-features = false, features = ["s
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString", "CFCGTypes"] }
 
 [features]
+bin = []
 test-build = []
 attached-harness = ["gpui_platform/x11"]
 hot-reload = ["gpui/hot-reload"]

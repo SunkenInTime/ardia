@@ -123,6 +123,21 @@ touch "$out/libardia_app_host.so"
         self.assertIn('strip=none', (self.root / 'cargo-env').read_text())
         self.assertIn(f'app_symbols.py split {built} {built.parent / "shipped"}', (self.root / 'python3-calls').read_text())
 
+    def test_skip_symbols_returns_built_library_without_invoking_app_symbols(self):
+        executable(self.root / 'cargo', '''
+echo "rustflags=$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS strip=$CARGO_PROFILE_CI_PACKAGE_STRIP" > "$XDG_CACHE_HOME/cargo-env"
+out="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/ci-package"
+mkdir -p "$out"
+touch "$out/libardia_app_host.so"
+''')
+        result = self.build('x64', FAST_CI='1', ARDIA_SKIP_SYMBOLS='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        built = self.root / 'target/x86_64-unknown-linux-gnu/ci-package/libardia_app_host.so'
+        self.assertEqual(result.stdout.strip(), str(built))
+        self.assertIn('-C link-arg=-Wl,--build-id=sha1', (self.root / 'cargo-env').read_text())
+        self.assertIn('strip=none', (self.root / 'cargo-env').read_text())
+        self.assertFalse((self.root / 'python3-calls').exists())
+
     def test_zigbuild_links_a_build_id_too(self):
         executable(self.binary, '''
 if [ "$1" = --version ]; then echo 'cargo-zigbuild 0.24.1'; exit 0; fi

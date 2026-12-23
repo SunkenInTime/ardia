@@ -174,7 +174,7 @@ impl AppCoordinator {
                 }
                 Ok(Ok(None)) | Err(_) => return,
             };
-            let written = std::fs::write(&path, html.as_bytes());
+            let written = crate::path_picker::write_picked(path.clone(), html).await;
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
                 if written.is_ok() {
@@ -197,7 +197,7 @@ impl AppCoordinator {
                 path.to_string_lossy()
             );
             let (kind, message, action, icon) = match written {
-                Ok(()) => (
+                Ok(_) => (
                     ToastKind::Info,
                     format!("Bookmarks exported\n{name}"),
                     Some(reveal),

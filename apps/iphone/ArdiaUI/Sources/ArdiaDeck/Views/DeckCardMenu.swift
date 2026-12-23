@@ -19,7 +19,7 @@ enum DeckCardMenu {
   private static func linkItems(for tab: DeckTab, url: URL, snapshot: DeckSnapshot, actions: DeckCardActions, share: @escaping (URL) -> Void) -> [UIMenuElement] {
     var items: [UIMenuElement] = [
       UIAction(title: String(localized: "Copy Link"), image: UIImage(systemName: "link")) { _ in actions.copy(tab) },
-      UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) { _ in share(url) },
+      UIAction(title: String(localized: "Share"), image: UIImage(systemName: "square.and.arrow.up")) { _ in share(actions.cleanLink(url)) },
     ]
     if snapshot.syncOn, !tab.isPrivate, !tab.isPinned || snapshot.canUnpin {
       items.append(UIAction(
@@ -63,8 +63,8 @@ enum DeckCardMenu {
 }
 
 enum DeckPasteboard {
-  static func copy(_ url: String, isPrivate: Bool) {
-    if let link = URL(string: url) { LinkPasteboard.copy(link, isPrivate: isPrivate) }
+  static func copy(_ url: String, isPrivate: Bool, core: any CoreServices) {
+    if let link = URL(string: url) { LinkPasteboard.copy(core.cleanLink(link), isPrivate: isPrivate) }
   }
 }
 #endif

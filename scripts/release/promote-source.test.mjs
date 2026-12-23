@@ -211,6 +211,10 @@ test("expired artifacts don't count", () => {
   assert.match(readFileSync(script, "utf8"), /--jq '\.artifacts\[\] \| select\(\.expired == false\) \| \.name'/);
 });
 
+const ownerLogin = readFileSync(join(root, ".github/OWNER.td"), "utf8")
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .find((line) => line && !line.startsWith("#"));
 const statusFunctions = /\b(always|cancelled|failure|success)\(\)/;
 const evaluate = (name, context) => {
   const job = jobs[name];
@@ -219,14 +223,21 @@ const evaluate = (name, context) => {
   const implicitSuccess = !statusFunctions.test(raw);
   if (implicitSuccess && !needs.every((need) => context.results[need] === "success")) return false;
   if (!raw) return true;
+  const actor = context.github?.actor ?? ownerLogin;
+  const triggeringActor = context.github?.triggering_actor ?? actor;
   const js = raw
     .replace(/needs\.([a-z0-9-]+)\.result/g, (_, need) => JSON.stringify(context.results[need] ?? ""))
     .replace(/needs\.([a-z0-9-]+)\.outputs\.([a-z_]+)/g, (_, need, output) => JSON.stringify(context.outputs[need]?.[output] ?? ""))
     .replace(/inputs\.([a-z_]+)/g, (_, input) => JSON.stringify(context.inputs[input]))
+    .replace(/github\.triggering_actor/g, JSON.stringify(triggeringActor))
+    .replace(/github\.actor/g, JSON.stringify(actor))
     .replace(/!cancelled\(\)/g, "true");
-  return Boolean(new Function("contains", `return (${js});`)((haystack, needle) => String(haystack).includes(needle)));
+  return Boolean(new Function("contains", "fromJSON", `return (${js});`)(
+    (haystack, needle) => (Array.isArray(haystack) ? haystack.includes(needle) : String(haystack).includes(needle)),
+    (value) => JSON.parse(value),
+  ));
 };
-const simulate = (inputs, preflightOutputs, engine = "true") => {
+const simulate = (inputs, preflightOutputs, engine = "true", github = undefined) => {
   const pending = new Set(Object.keys(jobs));
   const results = {};
   const outputs = { preflight: preflightOutputs, "intel-build": { engine }, "intel-sign-package": { engine } };
@@ -234,7 +245,7 @@ const simulate = (inputs, preflightOutputs, engine = "true") => {
     const ready = [...pending].find((name) => [jobs[name].needs ?? []].flat().every((need) => need in results));
     assert.ok(ready, "release.yml's needs graph has a cycle");
     pending.delete(ready);
-    results[ready] = evaluate(ready, { inputs, results, outputs }) ? "success" : "skipped";
+    results[ready] = evaluate(ready, { inputs, results, outputs, github }) ? "success" : "skipped";
     if (ready === "publish") outputs.publish = { primary_outcome: results.publish };
   }
   return results;
@@ -382,4 +393,17 @@ test("the tag step tags a promoted commit the shallow checkout lacks", (t) => {
   const result = spawnSync("bash", ["-c", tag.run], { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, VERSION: "0.2.52", TAG_SHA: built } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(origin, "rev-parse", "v0.2.52^{commit}"), built);
+});
+
+test("non-owner actors and reruns skip preflight and every downstream release job", () => {
+  const inputs = { version: "0.2.53", dry_run: false, linux: true, windows: true, iphone: true };
+  for (const github of [
+    { actor: "shivamhwp", triggering_actor: "shivamhwp" },
+    { actor: ownerLogin, triggering_actor: "shivamhwp" },
+    { actor: "shivamhwp", triggering_actor: ownerLogin },
+  ]) {
+    const results = simulate(inputs, promotedOutputs, "true", github);
+    const ran = Object.entries(results).filter(([, state]) => state === "success").map(([name]) => name);
+    assert.deepEqual(ran, [], `expected zero jobs for ${JSON.stringify(github)}`);
+  }
 });

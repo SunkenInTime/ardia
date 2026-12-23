@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const scripts = fileURLToPath(new URL("../../.agents/skills/release/scripts/", import.meta.url));
-const { commandLineProblem, judgeLogin, loginOf, madeUpLogin, resultLine, scrubbed, signatureProblem, tryLogin } = await import(join(scripts, "lib/saved-login.mjs"));
+const { commandLineProblem, judgeLogin, loginOf, loginSteps, madeUpLogin, resultLine, scrubbed, signatureProblem, tryLogin } = await import(join(scripts, "lib/saved-login.mjs"));
 const saved = { url: "http://127.0.0.1:9/page1.html", username: "carry-1", password: "made-up-1" };
 
 test("only the saved password itself passes, and every other outcome says plainly what is wrong", () => {
@@ -16,7 +16,10 @@ test("only the saved password itself passes, and every other outcome says plainl
     [{ stored: true, filled: { username: "carry-1", password: "other" } }, /there, but it gave back a different password/],
     [{ stored: true, filled: { username: "someone", password: "made-up-1" } }, /another username/],
     [{ stored: true, filled: null, listed: false }, /there, but its password can't be read/],
-    [{ stored: true, filled: null, listed: true }, /isn't proven readable/],
+    [{ stored: true, filled: null, listed: true }, /stayed empty, so its password isn't proven readable/],
+    [{ stored: true, filled: null, seen: { filled: 300 }, listed: true }, /was filled, but its page was never painted.*isn't proven readable/],
+    [{ stored: true, filled: null, seen: { filled: 300, painted: 700 }, listed: true }, /was filled, but the click .* never arrived/],
+    [{ stored: true, filled: null, seen: { filled: 300, painted: 700, clicked: 720 } }, /was filled and clicked, but the page couldn't read it, so its password wasn't read/],
     [{ stored: true, filled: null }, /its password wasn't read/],
     [{ stored: false, filled: null }, /is gone/],
     [{ stored: true, untested: "NOT TESTED: the login page isn't open" }, /^NOT TESTED/],
@@ -37,7 +40,7 @@ test("nothing starts without an ad hoc signature, and nothing is saved or read w
   }
 });
 
-test("the login is tried before a new tab hides its page, where the form would stay empty", () => {
+test("the login is tried before a new tab hides its page, where no click could reach the form", () => {
   const source = readFileSync(join(scripts, "gpui-carryover.mjs"), "utf8");
   const [login, newTab] = ["await tryLogin(instance", "Target.createTarget"].map((step) => source.indexOf(step));
   assert.ok(login > 0 && newTab > login, `login step at ${login}, new tab at ${newTab}`);
@@ -46,7 +49,7 @@ test("the login is tried before a new tab hides its page, where the form would s
 });
 
 test("both scripts refuse an app that isn't signed ad hoc before they start it", { skip: process.platform !== "darwin" && "needs a Mac" }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "saved-login-"));
+  const dir = testFolder("saved-login-");
   const app = join(dir, "Ardia.app");
   mkdirSync(join(app, "Contents"), { recursive: true });
   writeFileSync(join(app, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.ardia.browser.unsigned</string></dict></plist>`);
@@ -74,14 +77,17 @@ test("a password never reaches a printed line", () => {
   for (const unread of ["alice undefined", "alice", "", undefined]) assert.equal(loginOf(unread), null);
 });
 
-function pretendBuild({ keeps = (password) => password, readable = true, open = true }) {
+function pretendBuild({ keeps = (password) => password, readable = true, open = true, blankLooks = 0 }) {
   let entry = { username: saved.username, password: keeps(saved.password) };
   let at = saved.url;
   let stale = false;
+  let looksLeft = 0;
+  let watched = false;
+  let clicked = false;
   const seen = [];
   const page = {
     close() {},
-    async send(method, params) { seen.push(method); if (method === "Page.navigate") at = params.url; if (method === "Page.reload") setTimeout(() => (stale = false), 150); },
+    async send(method, params) { seen.push(method); if (method === "Page.navigate") at = params.url; if (method === "Page.reload") { setTimeout(() => (stale = false), 150); looksLeft = blankLooks; clicked = false; } if (method === "Input.dispatchMouseEvent" && !stale && looksLeft <= 0) clicked = true; },
     async eval(expression) {
       if (expression.includes("addPassword(")) { entry = { username: saved.username, password: keeps(saved.password) }; return true; }
       if (expression.includes("getCredentialGroups")) return readable;
@@ -89,7 +95,11 @@ function pretendBuild({ keeps = (password) => password, readable = true, open = 
       if (expression.includes("location.href")) return at === saved.url;
       if (expression === "globalThis.beforeReload = true") return (stale = true);
       if (expression.includes(":autofill")) return readable && !stale;
-      return seen.includes("Input.dispatchMouseEvent") && !stale ? entry : { username: "", password: "" };
+      if (expression.includes("first-contentful-paint")) return looksLeft-- <= 0;
+      if (expression.includes("addEventListener(\"mousedown\"")) return void (watched = true);
+      if (expression === "globalThis.clickArrived === true") return watched && clicked;
+      if (expression.includes("visibilityState")) return "complete, visible, with the login form";
+      return clicked && !stale ? entry : { username: "", password: "" };
     },
   };
   return { seen, address: () => at, instance: { page: async (match) => { if (open && match({ url: at })) return page; throw new Error("no page"); } } };
@@ -99,7 +109,25 @@ test("a build that saves and fills the login passes, and leaves the tab on its p
   const build = pretendBuild({});
   const tried = await tryLogin(build.instance, saved, { save: true });
   assert.equal(judgeLogin({ stored: true, ...tried }, saved), null);
+  assert.match(loginSteps(tried), /^filled after \d+ ms, painted after \d+ ms, clicked after \d+ ms, read after \d+ ms$/);
   assert.equal(build.address(), saved.url);
+});
+
+test("a page that is painted late is clicked only once it can take a click (#14955)", async () => {
+  const build = pretendBuild({ blankLooks: 3 });
+  const tried = await tryLogin(build.instance, saved);
+  assert.equal(judgeLogin({ stored: true, ...tried }, saved), null, loginSteps(tried));
+  assert.equal(build.seen.filter((method) => method === "Input.dispatchMouseEvent").length, 2, "one click");
+});
+
+test("a filled form that can't be read isn't called empty, and the steps say where it stopped", async () => {
+  const unpainted = await tryLogin(pretendBuild({ blankLooks: Infinity }).instance, saved, { waitMs: 400 });
+  assert.match(judgeLogin({ stored: true, ...unpainted }, saved), /was filled, but its page was never painted/);
+  assert.match(loginSteps(unpainted), /^filled after \d+ ms, not painted, not clicked, not read; the page: complete, visible, with the login form$/);
+  const empty = await tryLogin(pretendBuild({ readable: false }).instance, saved, { waitMs: 300 });
+  assert.match(loginSteps(empty), /^not filled, not painted, not clicked, not read; the page: /);
+  assert.equal(loginSteps({ untested: "NOT TESTED: x" }), "no step was reached");
+  assert.equal(loginSteps(undefined), "no step was reached");
 });
 
 test("a build that gives back another password fails, and one whose login page isn't open is not tested", async () => {

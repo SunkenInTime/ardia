@@ -19,7 +19,7 @@ pub(crate) struct SidebarEdge {
     pub(crate) peek: EdgePeek,
     sent: Option<SidebarEdgeWatch>,
     sink: SidebarEdgeSink,
-    timer: Option<Task<()>>,
+    pub(super) timer: Option<Task<()>>,
     full_screen_peek_at: Option<Instant>,
     pub(crate) empty: EmptyWindowPeek,
     _events: Task<()>,
@@ -71,6 +71,7 @@ pub(crate) struct EmptyWindowPeek {
     seen: Option<bool>,
     pub(crate) shown: bool,
     asked: bool,
+    pub(super) pressed_away: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +190,11 @@ impl BrowserWindowView {
         self.sidebar_edge.peek.pointer_at_edge()
             || self.ui.peek_hover
             || self.sidebar_edge.empty.shown
-            || (self.panel.is_open() && self.panel.variant == crate::omnibox::Variant::Dropdown)
+            || self.sidebar_peek_in_use(window)
+    }
+
+    pub(super) fn sidebar_peek_in_use(&self, window: &Window) -> bool {
+        (self.panel.is_open() && self.panel.variant == crate::omnibox::Variant::Dropdown)
             || crate::sidebar::hover_card::pointer_on_card(
                 self.window_id.as_str(),
                 window.mouse_position(),
@@ -506,6 +511,7 @@ impl BrowserWindowView {
             self.sidebar_edge.peek.strip_over,
             !self.sidebar_edge.peek.arm.armed || self.sidebar_edge.peek.dwelling(),
             over_page,
+            self.sidebar_edge.empty.shown && holding,
         ))
     }
 

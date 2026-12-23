@@ -1,6 +1,7 @@
 import ArdiaCoreKit
 import ArdiaSettings
 import ArdiaShell
+import ArdiaWeb
 import Foundation
 
 nonisolated enum SettingsBridge {
@@ -33,6 +34,40 @@ nonisolated enum SettingsBridge {
     case (_, .number(let number)): return number.isFinite ? .number(number) : nil
     case (_, .text(let text)): return .text(text)
     case (_, .unset): return .unset
+    }
+  }
+
+  static let oldTalkToMeNames: [SettingsKey: String] = [
+    .talkToMe: "ArdiaTalkToMeOn", .talkToMeVoice: "ArdiaTalkToMeVoice", .talkToMeSpeed: "ArdiaTalkToMeSpeed",
+  ]
+
+  @MainActor static func carryTalkToMe(_ settings: MobileSettings, defaults: UserDefaults) {
+    for entry in settings.all() {
+      guard let key = SettingsKey(rawValue: entry.name), let name = oldTalkToMeNames[key], let old = defaults.object(forKey: name) else { continue }
+      if entry.isExplicit {
+        defaults.removeObject(forKey: name)
+      } else if let value = usableTalkToMe(old, for: key) {
+        try? settings.set(key: entry.key, value: value)
+      }
+    }
+  }
+
+  @MainActor private static func usableTalkToMe(_ old: Any, for key: SettingsKey) -> SettingValue? {
+    switch key {
+    case .talkToMe: (old as? Bool).map(SettingValue.bool)
+    case .talkToMeVoice: (old as? String).flatMap { name in TalkToMe.voices.contains { $0.id == name } ? .text(name) : nil }
+    case .talkToMeSpeed: (old as? Double).flatMap { TalkToMe.speeds.contains($0) ? .number($0) : nil }
+    default: nil
+    }
+  }
+
+  static func updateOldTalkToMe(_ key: SettingsKey, to value: SettingsValue, defaults: UserDefaults) {
+    guard let name = oldTalkToMeNames[key], defaults.object(forKey: name) != nil else { return }
+    switch value {
+    case .bool(let flag): defaults.set(flag, forKey: name)
+    case .number(let number): defaults.set(number, forKey: name)
+    case .text(let text): defaults.set(text, forKey: name)
+    case .unset: defaults.removeObject(forKey: name)
     }
   }
 

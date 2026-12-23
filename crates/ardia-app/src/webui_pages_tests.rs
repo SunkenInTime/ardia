@@ -37,6 +37,10 @@ fn the_active_settings_window_pane_reaches_native_crash_context(cx: &mut TestApp
     .expect("History opens");
     app.set_waker(|| {});
     app.start();
+    assert!(
+        !crate::calendar::watches(&store),
+        "the calendar's thread would wake this test's window at any moment"
+    );
     app.pump();
     assert_eq!(
         webui_pages::active_page(&store.snapshot()).as_deref(),

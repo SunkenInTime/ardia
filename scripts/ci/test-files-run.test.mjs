@@ -44,7 +44,7 @@ test("a workflow, script or Cargo target runs every standalone C++, Python, Node
 });
 
 test("a new Node test outside the folders CI runs is reported, and one inside them isn't", () => {
-  const added = ["apps/relay/lib/new.test.mjs", "infra/new/test/new.test.ts", "scripts/new.test.sh"];
+  const added = ["apps/new/lib/new.test.mjs", "infra/new/test/new.test.ts", "scripts/new.test.sh"];
   const inside = ["scripts/new.test.mjs", "packages/core/src/new.test.ts", "packages/sync/src/new.test.ts", "apps/vault/test/new.test.ts", "packages/phone/android/scripts/new.test.mjs"];
   const read = (path) => ([...added, ...inside].includes(path) ? "" : repo.read(path));
   assert.deepEqual(newOrphans({ ...repo, read, fixtureTasks: () => fixtureTasks, files: new Set([...repo.files, ...added, ...inside]) }), added);

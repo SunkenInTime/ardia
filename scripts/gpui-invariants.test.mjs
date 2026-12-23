@@ -564,6 +564,8 @@ test("Linux hands a window move to the window manager only after a held drag pas
   const waylandHeld = block(wayland, /fn start_held_window_move\(&self\) \{([\s\S]*?)\n    \}/, "WaylandWindow::start_held_window_move");
   assert.match(waylandHeld, /self\.0\.begin_window_move\(client\.held_window_move_press\(\)\);/);
   assert.match(waylandClient, /state\.fast_move_press = Some\(serial\);/);
+  const waylandMoveStart = block(waylandClient, /fn window_move_start\(&self\) -> WindowMoveStart \{([\s\S]*?)\n    \}/, "WaylandClientStatePtr::window_move_start");
+  assert.match(waylandMoveStart, /if state\.lifting_touch \{\s*return WindowMoveStart::Deferred;\s*\}\s*match state\.fast_move_gate\.request\(\)/, "a tap presses the title bar only once its touch is over, so it must never start a move (#14791)");
   assert.match(waylandClient, /if let Some\(press\) = start_move \{\s*window\.begin_window_move\(Some\(press\)\);\s*\}/);
   assert.doesNotMatch(waylandClient, /\} else \{\s*state\.fast_move_gate\.released\(\);/, "another button's press must not drop a held left drag's pending move");
 });
@@ -901,8 +903,10 @@ test("macOS chrome moves only with its rendered scene and ready drawable", () =>
   }
   assert.doesNotMatch(body(metal, "draw"), /restore_queues|setContents/, "direct submits must never expose the previous queue");
   assert.doesNotMatch(body(metal, "set_purgeable_volatile"), /restore_queues/, "idle parking must retain the visible IOSurface");
-  assert.match(body(metal, "set_drawable_size"), /if clear_layers \{\s*self\.chrome_surfaces\.drop_spares\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
-  for (const name of ["set_drawable_size", "drop_spares"]) assert.doesNotMatch(body(metal, name), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
+  assert.match(body(metal, "set_drawable_size"), /if clear_layers && self\.is_apple_gpu \{\s*self\.chrome_surfaces\.drop_spares\(\);\s*\} else if clear_layers \{\s*self\.release_chrome_surfaces\(\);\s*\}\s*self\.set_purgeable_volatile\(\)/);
+  assert.equal(production(read(metal)).match(/\.restore_queues\(\)/g).length, 1, "only release_chrome_surfaces goes back to the queue");
+  assert.match(body(metal, "release_chrome_surfaces"), /restore_queues\(\);\s*self\.sync_transaction_mode\(\);/, "and it tells the layer");
+  assert.doesNotMatch(body(metal, "drop_spares"), /restore_queues|setContents/, "a hidden window must keep its current chrome, not the queue's old picture (#14235)");
   assert.match(body(metal, "observable_drawable"), /TransactionFrame::Chrome\(_\) => None/);
   assert.match(production(read(metal)), /\(!self\.uses_chrome_surfaces\(\)\)\.then_some\(drawable\)/);
   assert.match(body(metal, "draw"), /self\.observe_display_time\(&drawable\)/);
@@ -1504,6 +1508,18 @@ test("hosted input waits for events without fixed sleeps", () => {
   assert.ok(!fixed, `use pump_until to wait for the event, found ${fixed?.[0]}`);
   assert.match(route, /set_focused_native_view\(None\);[^}]*\bpump_until\([^;]*control_states\(\)/,
     "wait for the modifier callback after GPUI takes focus");
+});
+
+test("hosted input never presses a key whose name depends on the Mac's keyboard layout", () => {
+  const source = withoutComments(read("crates/ardia-app/tests/macos_harnesses/hosted_input.rs"));
+  const letters = matches(source, /\bkeystroke\s*\.\s*key\s*(?:\.\s*as_str\s*\(\s*\)\s*)?[!=]=\s*("(?:\\.|[^"\\])")/g);
+  assert.deepEqual(letters, [], "GPUI names letters from the host layout; compare with a named key such as space or enter");
+  const code = maskLiterals(source).replace(/\bfn\s+CGEventCreateKeyboardEvent\b/g, "");
+  const presses = [...code.matchAll(/\bCGEventCreateKeyboardEvent\b(?:\s*\(\s*[^,]*,\s*([^,]*?)\s*,)?/g)].map((match) => match[1]);
+  assert.deepEqual(presses, ["key as u16"],
+    "the host layout translates a CGEvent's key code; press through key_event_with_modifiers with explicit characters");
+  assert.deepEqual(matches(code, /\benum\s+FixedKey\s*\{([^}]*)\}/g).map((keys) => keys.replace(/\s+/g, "")), ["Tab=48,Control=59,"],
+    "a FixedKey is one every layout has in the same place");
 });
 
 test("macOS harness pages never pace the steps a test waits on with a repeating page timer", () => {
@@ -2659,6 +2675,26 @@ test("the corner plate rule rejects the raw page-top anchors it targets", () => 
   assert.deepEqual(rawPageTopLines("let edge = top_below_corner_plate(plate, left, width, page.y);\nedge + FIND_TOP"), []);
   assert.deepEqual(rawPageTopLines("page.y + page.h - space::S"), []);
   assert.deepEqual(rawPageTopLines("#[cfg(test)]\nmod tests {\n    fn probe() { page.y + 130.0; }\n}\n"), []);
+});
+
+const silentCaretQueries = (source) => {
+  const text = maskLiterals(production(source));
+  const bodies = [...text.matchAll(/\bfn bounds_for_range\b/g)].map(({ index }) => functionBody(text.slice(index), "bounds_for_range") ?? "");
+  return bodies.filter((body) => /\?|\bNone\b/.test(body)).map(() => "bounds_for_range");
+};
+
+test("an input field always tells the input method where its caret is, even before it has painted text", () => {
+  const offenders = [ui, app].flatMap(rust).flatMap((path) => silentCaretQueries(read(path)).map((name) => `${path}::${name}`));
+  assert.deepEqual(offenders, [], "answer bounds_for_range with a rectangle at the field's edge while no text is laid out, so the candidate window never falls back to the screen's corner (#9966)");
+});
+
+test("the caret query rule rejects a field that gives up before it has laid out text", () => {
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    let line = self.viewport.layout()?;\n    Some(line.bounds())\n}"), ["bounds_for_range"]);
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    if empty { return None; }\n    Some(bounds)\n}"), ["bounds_for_range"]);
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    let Some(line) = self.viewport.layout() else {\n        return Some(edge);\n    };\n    Some(line.bounds())\n}"), []);
+  assert.deepEqual(silentCaretQueries("fn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    Some(edge)\n}\n\nfn bounds_for_range(&mut self) -> Option<Bounds<Pixels>> {\n    None\n}"), ["bounds_for_range"]);
+  assert.deepEqual(silentCaretQueries("fn other(&mut self) -> Option<u8> {\n    self.layout()?\n}"), []);
+  assert.deepEqual(silentCaretQueries("#[cfg(test)]\nmod tests {\n    fn bounds_for_range() -> Option<u8> { None }\n}"), []);
 });
 
 function unbudgetedRows(source, horizontalByDefault = false) {
@@ -4326,7 +4362,65 @@ function occludingHoverCardBodies(source) {
   return [...code.matchAll(/\b(?:glass_panel|popover|(?:popover|command|control|sheet|solid)_panel)\s*\(|\.\s*occlude\s*\(/g)].map((m) => m[0].replace(/\s+/g, ""));
 }
 
-test("hover card bodies never occlude the hover_card shell that dismisses them on leave", () => {
+function resolvedHoverPalette(body, at, palette) {
+  const local = /^&?\s*(\w+)\s*\.\s*p$/.exec(palette);
+  let look;
+  if (local) {
+    const binding = [...body.slice(0, at).matchAll(letHeads)]
+      .findLast((head) => head[1] === local[1] && enclosingBlock(body, head.index)[1] > at);
+    if (!binding || /^let\s+mut\b/.test(binding[0])) return false;
+    look = valueAt(body, binding.index + binding[0].length);
+  } else {
+    look = /^&\s*([\s\S]+?)\s*\.\s*p$/.exec(palette)?.[1];
+  }
+  const call = /^(?:\w+::)*hover_card_look\s*\(/.exec(look);
+  return !!call && closingParen(look, call[0].length - 1) === look.length - 1;
+}
+
+function hoverCardPalettes(name, body) {
+  const palettes = [];
+  for (const match of body.matchAll(/\b(TabHoverCard::(?:new|of_page)|action_face)\s*\(/g)) {
+    const action = match[1] === "action_face";
+    if (action && name !== "chrome_action_face") continue;
+    const args = topLevelArgs(expressionAt(body, match.index + match[0].length - 1));
+    const palette = args[action ? 1 : 4];
+    palettes.push({ action, palette, resolved: resolvedHoverPalette(body, match.index, palette) });
+  }
+  return palettes;
+}
+
+test("hover card palettes reject unrelated resolver calls and shadowed looks", () => {
+  const resolved = (body) => hoverCardPalettes("chrome_action_face", body).map((call) => call.resolved);
+  const bind = "let look = peek_backdrop::hover_card_look(c.look);";
+  assert.deepEqual(resolved(bind + "TabHoverCard::new(tab, icon, size, full, c.p)"), [false]);
+  assert.deepEqual(resolved(bind + "TabHoverCard::of_page(CardPage { url, title }, icon, size, full, &c.look.p)"), [false]);
+  assert.deepEqual(resolved(bind + "action_face(key, &c.look.p, label)"), [false]);
+  assert.deepEqual(resolved(bind + "action_face(key, &look.p, label); let look = c.look; action_face(key, &look.p, label)"), [true, false]);
+});
+
+test("hover card bodies match their backdrop and never occlude the shell that dismisses them on leave", () => {
+  let tabCards = 0;
+  let actionFaces = 0;
+  let liveCards = 0;
+  for (const path of rust(ui)) {
+    const source = production(read(path));
+    if (!source.includes("TabHoverCard") && !source.includes("CardContext") && !source.includes("chrome_action_face")) continue;
+    for (const { name, body } of fnBodies(maskLiterals(source))) {
+      for (const { action, palette, resolved } of hoverCardPalettes(name, body)) {
+        if (action) actionFaces++;
+        else tabCards++;
+        assert.ok(resolved, `${path}#${name} must pass the hover_card_look palette, got ${palette} (#11576)`);
+      }
+      if (!/\battach_(?:card|panel)\s*\(/.test(body)) continue;
+      for (const [context] of body.matchAll(/\bCardContext\s*\{[^{}]*\}/g)) {
+        liveCards++;
+        assert.match(context, /\bp\s*:\s*&(?:\w+::)*hover_card_look\s*\([^)]*\)\.p\b/, `${path}#${name} must resolve live item text against the card backdrop (#11576)`);
+      }
+    }
+  }
+  assert.ok(tabCards > 0, "expected a TabHoverCard constructor");
+  assert.ok(actionFaces > 0, "expected chrome_action_face to call action_face");
+  assert.ok(liveCards > 0, "expected a live hover card context");
   const groupPanel = read(`${ui}/sidebar/group_list/panel.rs`);
   assert.deepEqual(
     occludingHoverCardBodies(groupPanel),
@@ -4711,6 +4805,24 @@ test("native popovers receive the shared style fields and use role-based corners
     const code = withoutComments(read(path));
     assert.doesNotMatch(code, fixedCorner, path + " must resolve positive corners through PopoverStyle");
   }
+});
+
+test("native popovers grow under their arrow only where macOS grows the content with them", () => {
+  const swift = "crates/ardia-app/swift/popovers";
+  const controls = withoutComments(read(swift + "/Controls.swift"));
+  const popovers = withoutComments(read(swift + "/Popovers.swift"));
+  assert.match(
+    controls,
+    /static var fillsUnderArrow: Bool \{\s*if #available\(macOS 26\.0, \*\) \{ return true \}\s*return false\s*\}/,
+    "below macOS 26 a full-size popover is wider and taller than its content, which then sits in the lower left corner",
+  );
+  assert.match(
+    controls,
+    /static func fill\(glass: Bool\) -> NSColor \{\s*usesGlass\(glass\) \? \.clear : \.windowBackgroundColor\s*\}/,
+    "without glass a popover keeps its own background on every macOS",
+  );
+  const uses = matches(popovers + controls, /hasFullSizeContent\s*=\s*([^\s}]+)/g);
+  assert.deepEqual(uses, ["PopoverContent.fillsUnderArrow"], "fillsUnderArrow alone decides about full-size popovers");
 });
 
 test("badge corners count conditional activation on the same element only", () => {
@@ -5338,6 +5450,11 @@ test("quit hands the theme's folder watcher over instead of waiting for it", () 
   assert.doesNotMatch(theme, /\bwatcher\.(?:stop|flush)\(\)/, "stop() waits for the change being handled, so use FolderWatcher::stop_by with a deadline");
 });
 
+test("a theme that stops being watched while config.json is read hands its settings to nobody (#14341)", () => {
+  const body = functionBody(production(read(`${app}/config_theme.rs`)), "reconcile_held") ?? "";
+  assert.match(body, /\bself\.named\([^;]*\);\s*if self\.stopped\(\) \{\s*return false;\s*\}[\s\S]*\bself\.read_settings\(/, "reconcile_held looks at stopped() again between named() and read_settings()");
+});
+
 test("folder_watch only attaches RecursiveMode::Recursive through streams::watches on existing roots", () => {
   const recursiveSites = rust(app).filter((path) => /\bRecursiveMode::Recursive\b/.test(production(read(path))));
   assert.deepEqual(
@@ -5699,6 +5816,55 @@ test("sync retention windows handle the full range of millisecond clocks", () =>
   }
 });
 
+const appliesToMac = (target) => {
+  let value = target.replace(/^'?cfg\(|\)'?$/g, "").replace(/(\w+)(?:\s*=\s*"([^"]*)")?(?!\s*\(|\w)/g, (_, key, wanted) => {
+    const mac = { target_os: "macos", target_family: "unix", target_vendor: "apple", target_arch: "aarch64" };
+    return key === "unix" || (key in mac && mac[key] === wanted) ? "1" : "0";
+  });
+  for (let before; before !== value;) {
+    before = value;
+    value = value.replace(/(any|all|not)\(([01,\s]*)\)/g, (_, rule, args) => {
+      const values = args.match(/[01]/g) ?? [];
+      return Number(rule === "any" ? values.includes("1") : rule === "all" ? !values.includes("0") : values[0] === "0");
+    });
+  }
+  assert.match(value, /^[01]$/, `cannot read the target ${target}`);
+  return value === "1";
+};
+
+const requestedFeatures = (manifest) => manifest.split(/^(?=\[)/m).flatMap((table) => {
+  const [, target, kind, only] = table.match(/^\[(?:target\.(.+)\.)?((?:dev-|build-)?dependencies)(?:\.([\w-]+))?\]/) ?? [];
+  if (!kind || (target && !appliesToMac(target))) return [];
+  const declared = only ? table.replace(/^features(?=\s*=)/m, `${only}.features`) : table;
+  return [...declared.matchAll(/^(ardia-[\w-]+)(?:\.features\s*=|\s*=\s*\{[^}]*?features\s*=)\s*\[([^\]]*)\]/gm)]
+    .flatMap(([, dependency, features]) => quoted(features).map((feature) => ({ dev: kind === "dev-dependencies", key: `${dependency}/${feature}` })));
+});
+
+const testOnlyFeaturesMissing = (manifests, shared) => {
+  const requests = Object.entries(manifests).flatMap(([crate, text]) => requestedFeatures(text).map((request) => ({ crate, ...request })));
+  const known = new Set([...requests.filter(({ dev }) => !dev), ...requestedFeatures(shared)].map(({ key }) => key));
+  return requests.filter(({ key }) => !known.has(key)).map(({ crate, key }) => `${crate}: ${key}`).sort();
+};
+
+test("a feature one crate's tests turn on for another is in ardia-test-features, so a focused build reuses the warm snapshot", () => {
+  const shared = "crates/ardia-test-features/Cargo.toml";
+  const crates = readdirSync(join(root, "crates")).map((name) => `crates/${name}/Cargo.toml`).filter((path) => path !== shared && existsSync(join(root, path)));
+  const manifests = Object.fromEntries(crates.map((path) => [path, read(path)]));
+  assert.ok(requestedFeatures(manifests["crates/ardia-app/Cargo.toml"]).some(({ dev }) => dev), "the scan reads test features");
+  assert.deepEqual(testOnlyFeaturesMissing(manifests, read(shared)), [], `add these to the dev-dependencies that ${shared} has for macOS`);
+  const inline = 'ardia-b = { workspace = true, features = ["probe"] }\n';
+  const probe = `[dependencies]\nardia-b.workspace = true\n\n[dev-dependencies]\n${inline}`;
+  for (const form of [probe, '[dev-dependencies]\nardia-b.workspace = true\nardia-b.features = ["probe"]\n', '[dev-dependencies.ardia-b]\nworkspace = true\nfeatures = ["probe"]\n']) {
+    assert.deepEqual(testOnlyFeaturesMissing({ a: form }, ""), ["a: ardia-b/probe"], form);
+  }
+  for (const [target, covered] of [["windows", false], ['not(target_os = "macos")', false], ['any(target_os = "macos", windows)', true], ['all(unix, not(target_os = "linux"))', true]]) {
+    const table = `[target.'cfg(${target})'.dev-dependencies]\n${inline}`;
+    assert.deepEqual(testOnlyFeaturesMissing({ a: probe }, table), covered ? [] : ["a: ardia-b/probe"], `ardia-test-features under ${target}`);
+    assert.deepEqual(testOnlyFeaturesMissing({ a: table }, ""), covered ? ["a: ardia-b/probe"] : [], `a crate's tests under ${target}`);
+  }
+  assert.deepEqual(testOnlyFeaturesMissing({ a: probe, c: `[dependencies]\n${inline}` }, ""), []);
+});
+
 test("ardia-webkit does not depend on ardia-import-readers", () => {
   const manifest = read("crates/ardia-webkit/Cargo.toml");
   assert.doesNotMatch(manifest, /\bardia-import-readers\b/, "crates/ardia-webkit/Cargo.toml must depend on ardia-fs directly, not ardia-import-readers");
@@ -5824,6 +5990,38 @@ test("the hosted keyboard check rejects each way a window can drop typing or los
   assert.equal(broken("observers", "this.host.window_activation_changed();\n                crate::keybindings", "crate::keybindings", "browser").length, 1);
 });
 
+const powerReadProblems = (files) => [...files].flatMap(([path, text]) => {
+  const source = production(text).split("#[cfg(test)]\n#[test]")[0];
+  if (path === "crates/ardia-app/src/system_state/mod.rs") {
+    const uses = source.match(/\bplatform::read\b/g) ?? [];
+    const queued = source.includes("hub.start_with(platform::start_notifications, platform::read);");
+    const onWorker = /thread_under\("ardia-power-read", counting, move \|\| \{\s*ardia_platform::scheduling::ThreadRole::Utility\.apply\(\);\s*self\.read_power_while_asked\(\);/.test(source)
+      && (source.match(/\bread_power_while_asked\(/g) ?? []).length === 2;
+    const callers = source.match(/\.refresh_with\(/g) ?? [];
+    return uses.length === 1 && queued && onWorker && callers.length === 1 ? [] : [`${path}: only the worker start_with spawns may read the power state`];
+  }
+  const bare = path.startsWith("crates/ardia-app/src/system_state/")
+    ? (path.endsWith("/macos.rs") ? source.replace(/refresh_with\(read\)/g, "") : source).match(/(?<!fn )\bread(?:\(\)|\))/g)
+    : source.match(/\bsystem_state::(?:platform::)?read\b/g);
+  return (bare ?? []).map((use) => `${path}: ${use} can wait for the battery driver on the caller's thread; use system_state::current_for`);
+});
+
+test("only a worker asks the battery driver for the power state", () => {
+  const files = new Map(rust("crates/ardia-app/src").map((path) => [path.replaceAll("\\", "/"), read(path)]));
+  assert.ok(files.has("crates/ardia-app/src/system_state/mod.rs"));
+  assert.deepEqual(powerReadProblems(files), []);
+  const broken = (path, from, to) => {
+    const text = files.get(path);
+    assert.ok(text.includes(from), `${path} has ${from}`);
+    return powerReadProblems(new Map([[path, text.replace(from, to)]]));
+  };
+  assert.equal(broken("crates/ardia-app/src/system_state/mod.rs", "WatchHub::new(read_memory_now())", "WatchHub::new(platform::read())").length, 1);
+  assert.equal(broken("crates/ardia-app/src/system_state/mod.rs", "let notified = register();", "let notified = register();\n            self.refresh_with(&reader);").length, 1);
+  assert.equal(broken("crates/ardia-app/src/system_state/windows.rs", "arm_memory_wait(wait, read_memory_pressure_only())", "arm_memory_wait(wait, read().memory_pressure)").length, 1);
+  assert.equal(broken("crates/ardia-app/src/system_state/windows.rs", "hub.ask_for_power();", "hub.refresh_with(read);").length, 1);
+  assert.equal(broken("crates/ardia-app/src/telemetry_events.rs", "crate::system_state::current_for(false)", "crate::system_state::read()").length, 1);
+});
+
 test("every parking queue the watchdog ages holds an ardia_profile gate for each waiter", () => {
   const holds = [
     ["crates/ardia-ui/src/omnibox/index.rs", "OmniboxIndex", /pending\.held\.get_or_insert_with\(\|\| hold\(Gate::OmniboxIndex\)\);/],
@@ -5850,6 +6048,30 @@ test("the freeze watcher counts awake time, never the raw clock", () => {
     assert.deepEqual(raw(text), [], `${path} uses record::turn_now_ns, which leaves out time the machine slept`);
     assert.equal(raw(text.replace("turn_now_ns()", "now_ns()")).length, 1);
   }
+});
+
+const rawTimingProblems = (record, frames, cadence) => {
+  const problems = [...production(record).matchAll(/SPANS\[[^\]]+\]\.record\((\w+)\)/g)].filter(([, length]) => length !== "awake").map(([use]) => use);
+  for (const awake of ["let us = awake_between_ns(ns_at(start), ns_at(end)) / 1_000;", "let us = awake_between_ns(started, end_ns) / 1_000;", "offer_culprit(Culprit::Span(span), awake.as_micros() as u64);"]) {
+    if (!production(record).includes(awake)) problems.push(`record.rs no longer has ${awake}`);
+  }
+  if (!/let frame_counted =\s*slept_ns == 0 &&/.test(production(frames))) problems.push("record_frame counts a frame the machine slept in");
+  if (!/if slept_between_ns\(at_ns, stamp\) != 0 \{\s*\*stream = Stream::default\(\);\s*return;/.test(production(cadence))) problems.push("submit_frame keeps a frame the machine slept in");
+  return problems;
+};
+
+test("span, key, command and frame timings leave out the time the machine slept", () => {
+  const dir = "crates/ardia-profile/src/record";
+  const sources = [`${dir}.rs`, `${dir}/frames.rs`, `${dir}/cadence.rs`].map(read);
+  assert.deepEqual(rawTimingProblems(...sources), []);
+  const broken = (index, from, to) => {
+    assert.ok(sources[index].includes(from), from);
+    return rawTimingProblems(...sources.map((text, at) => (at === index ? text.replace(from, to) : text))).length;
+  };
+  assert.equal(broken(0, "SPANS[span as usize].record(awake)", "SPANS[span as usize].record(elapsed)"), 1);
+  assert.equal(broken(0, "let us = awake_between_ns(started, end_ns) / 1_000;", "let us = end_ns.saturating_sub(started) / 1_000;"), 1);
+  assert.equal(broken(1, "slept_ns == 0 && ", ""), 1);
+  assert.equal(broken(2, "slept_between_ns(at_ns, stamp) != 0", "false"), 1);
 });
 
 test("private windows register dead-click watching, not only regular ones", () => {
@@ -6192,6 +6414,28 @@ test("a Windows window releases its AccessKit adapter as WM_DESTROY begins", () 
     .replace("pub(crate) struct A11yActivationHandler {", "pub(crate) struct KeptAdapter {\n    adapter: accesskit_windows::Adapter,\n}\n\npub(crate) struct A11yActivationHandler {"))), assert.AssertionError);
 });
 
+function checkLostDeviceReleasedBeforeRebuild(source) {
+  const platform = production(source("third_party/gpui/gpui_windows/src/platform.rs"));
+  assert.match(platform, /Worker::release_device\(&mut fast_worker\);\s*if let Err\(err\) = handle_gpu_device_lost\(/,
+    "the VSync worker must drop its removal registration, and the lost device with it, before the windows are rebuilt");
+  assert.match(functionBody(platform, "handle_device_lost") ?? "", /drop\(current\);\s*crate::fast::device_recovery::release_lost_device\(self, directx_devices\);/,
+    "every window must release the lost device before the first one is rebuilt, or CreateSwapChainForHwnd keeps failing with E_ACCESSDENIED (#14796)");
+  const recovery = functionBody(platform, "handle_gpu_device_lost") ?? "";
+  const released = recovery.search(/SendMessageW\(\s*platform_window,\s*WM_GPUI_GPU_DEVICE_LOST/);
+  const rebuilt = recovery.search(/SendMessageW\(\s*window\.as_raw\(\),\s*WM_GPUI_GPU_DEVICE_LOST/);
+  assert.ok(released >= 0 && released < rebuilt, "the platform window must hear of a lost device before the windows do");
+}
+
+test("every Windows window releases a lost Direct3D device before any is rebuilt (#14796)", () => {
+  checkLostDeviceReleasedBeforeRebuild(read);
+  for (const line of [
+    "crate::fast::device_recovery::release_lost_device(self, directx_devices);",
+    "crate::fast::frame_schedule::Worker::release_device(&mut fast_worker);",
+  ]) {
+    assert.throws(() => checkLostDeviceReleasedBeforeRebuild((path) => read(path).replace(line, "")), assert.AssertionError);
+  }
+});
+
 test("every DirectWrite glyph run is placed by its bidi level, so right-to-left text runs from its end (#12818)", () => {
   const renderers = execFileSync("git", ["ls-files", "*.rs"], { cwd: root, encoding: "utf8" })
     .split("\n")
@@ -6269,6 +6513,36 @@ test("promised files and bare images reach both GPUI's hosted view and the page'
   const gpuiImages = quoted(gpui.split("const IMAGE_DRAG_TYPES")[1]?.split("];")[0] ?? "");
   const engineImages = matches(engineTypes, /@"([^"]+)"/g);
   assert.deepEqual(gpuiImages, engineImages, "GPUI forwards every image type the web view takes");
+});
+
+function checkSparkleLoadsOffMain(source) {
+  const file = (name) => production(source(`${app}/updater/${name}.rs`));
+  const [shared, schedule, macos] = ["mod", "schedule", "macos"].map(file);
+  assert.match(functionBody(macos, "after_launch"), /super::prepare_start_with\(Sparkle::available\);/, "macOS loads the framework before the deferred start");
+  assert.match(functionBody(macos, "available"), /Self::framework_classes\(\)\.is_some\(\)/);
+  assert.equal(matches(macos, /(framework_classes)\(\)/g).length, 3, "only available and start load the framework");
+  assert.match(functionBody(shared, "schedule_deferred_start"), /later\(SPARKLE_START_DELAY, move \|\| \{\s*deferred_start\(generation, isolated, background\);\s*\}\)/);
+  assert.match(functionBody(schedule, "deferred_start"), /prepare_then\(\s*prepare,\s*on_worker,/, "the preparation gets a worker");
+  assert.match(functionBody(schedule, "on_worker"), /^\{\s*crate::counted::thread_under\([^;]*, job\)\s*\}$/, "at normal priority, since the main thread can end up waiting for it");
+  const start = functionBody(shared, "start_for");
+  assert.match(start, /platform::after_launch\([\s\S]*schedule_deferred_start\(/, "the preparation is set before the start is scheduled");
+  assert.doesNotMatch(start, /(?<![.\w])with\(|backend_available|Sparkle::/, "launch itself never reaches the framework");
+}
+
+test("the start after launch loads Sparkle on a worker, never on the main thread (#13638)", () => {
+  checkSparkleLoadsOffMain(read);
+  for (const [name, now, back] of [
+    ["macos", "super::prepare_start_with(Sparkle::available);", ""],
+    ["mod", "deferred_start(generation, isolated, background);", "deferred_start_if(generation, isolated, background, retries_stopped());"],
+    ["mod", "schedule_deferred_start(scratch, background);", "with(scratch, background, |_| ());"],
+    ["mod", "platform::after_launch(coordinator);", ""],
+    ["schedule", "crate::counted::thread_under(", "crate::counted::utility_under("],
+    ["schedule", "        on_worker,\n", "        |job| Ok(job()),\n"],
+  ]) {
+    const path = `${app}/updater/${name}.rs`;
+    assert.ok(read(path).includes(now), `${name}: ${now}`);
+    assert.throws(() => checkSparkleLoadsOffMain((asked) => asked === path ? read(asked).replace(now, back) : read(asked)), assert.AssertionError, now);
+  }
 });
 
 test("every sync cycle drains what Cocoa hands back to the sync thread (#13720)", () => {
@@ -6433,6 +6707,23 @@ test("finding an X11 screen never waits for the X server", () => {
   assert.match(functionBody(display, "refresh_interval"), /randr_get_screen_resources_current/);
 });
 
+test("the window manager hears of every X11 focus move, so its next focus request isn't too old", () => {
+  const folder = "third_party/gpui/gpui_linux/src/linux/x11";
+  const views = production(read(`${folder}/native_views.rs`));
+  const others = ["client", "window", "clipboard", "xim_handler"].map((name) => production(read(`${folder}/${name}.rs`)));
+  const moves = (text) => (text.match(/\bset_input_focus\(/g) ?? []).length;
+  assert.deepEqual([moves(views), ...others.map(moves)], [1, 0, 0, 0, 0], "only X11NativeViews::move_focus sets the X focus");
+  assert.match(functionBody(views, "move_focus"), /set_input_focus\([\s\S]*self\.tell_window_manager_focus_moved\(\);/);
+  assert.match(functionBody(views, "tell_window_manager_focus_moved"), /PropMode::APPEND[\s\S]*self\.focus_moved/);
+  assert.match(others[0], /Event::XinputFocusIn\(event\) => \{[^}]*\.move_keys_off_window\(event\.time\);/, "an answer to the window's focus carries that event's time");
+  assert.equal((others[0].match(/move_keys_off_window\(/g) ?? []).length, 1);
+  const silent = (text) => (text.match(/\.focus_page\(/g) ?? []).length - (text.match(/\.focus_page\([^;]*;\s*window\.tell_window_manager_focus_moved\(\);/g) ?? []).length;
+  assert.equal(silent("host.focus_page(tab);\nwindow.tell_window_manager_focus_moved();\nlet took = host.focus_page(tab);\n"), 1);
+  const callers = rust(ui).filter((path) => /\.focus_page\(/.test(production(read(path))));
+  assert.ok(callers.length >= 3, `expected the browser window and Little Ardia to ask the engine for a page's focus, found ${callers}`);
+  assert.deepEqual(callers.filter((path) => silent(production(read(path))) > 0), [], "the engine moves the X focus on a connection of its own, so tell the window manager after each request");
+});
+
 test("X11 pointer icons are read from disk by a worker, never inside mouse handling or drawing", () => {
   const folder = "third_party/gpui/gpui_linux/src/linux/x11";
   const client = read(`${folder}/client.rs`);
@@ -6450,17 +6741,17 @@ test("X11 pointer icons are read from disk by a worker, never inside mouse handl
   assert.doesNotMatch(functionBody(client, "show_cursor"), /check_reply|\.reply\(|\.check\(/);
 });
 
-const writesStateUnchecked = /\bstore(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
+const writesStateUnchecked = /\b(?:\w+_)?store(?:\(\))?\s*\.\s*replace(?:_settled)?\s*\(/g;
 
 test("shipped code changes the browser state from the state it read, never over a newer one (#14053)", () => {
   const found = [state, sync, app, ui].flatMap((dir) => rust(dir))
     .filter((path) => !/(?:regressions|_invariants)\.rs$/.test(path))
     .flatMap((path) => (production(read(path)).match(writesStateUnchecked) ?? []).map(() => path));
   assert.deepEqual(found, [], "use BrowserStore::edit: replace and replace_settled drop whatever changed since the read");
-  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);"]) {
+  for (const call of ["self.store.replace(next);", "c.store().replace(next);", "store\n    .replace_settled(next);", "self.browser_store.replace(next);", "c.browser_store().replace_settled(next);"]) {
     assert.equal(call.match(writesStateUnchecked)?.length, 1, call);
   }
-  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)"]) {
+  for (const call of ["store.edit(|state| None)", "store.replace_settled_if_current(&base, next)", "name.replace(a, b)", "restore.replace(a, b)"]) {
     assert.equal(call.match(writesStateUnchecked), null, call);
   }
 });
@@ -6492,4 +6783,23 @@ test("the app renames the very file in which Windows' launch guard counts starts
   assert.ok(counted, "launch_guard.cc names no file for its count");
   assert.equal(app.match(/UNFINISHED_STARTS: &str = "([^"]+)"/)?.[1], counted);
   assert.match(guard, /int ReadUnfinishedStarts\([^)]*\) \{\s*FILE\* file = nullptr;\s*if \(_wfopen_s\(&file, path\.c_str\(\), L"rb"\) != 0 \|\| !file\) \{\s*return 0;/);
+});
+
+test("every promisor stdin blob fetch disables negotiation and blob filtering", () => {
+  const fetchStdin = /(?:["']fetch["'][\s\S]{0,240}["']--stdin["']|\bgit\b[^\n]*\bfetch\b[^\n]*--stdin)/g;
+  const sites = [...files("engine", (path) => /\.(?:[cm]?js|py|sh)$/.test(path)), ...files("scripts", (path) => /\.(?:[cm]?js|py|sh)$/.test(path))]
+    .filter((path) => path !== "scripts/gpui-invariants.test.mjs");
+  const matched = [];
+  for (const path of sites) {
+    const text = read(path);
+    for (const hit of text.matchAll(fetchStdin)) {
+      matched.push(path);
+      const window = text.slice(Math.max(0, hit.index - 120), hit.index + hit[0].length + 40);
+      assert.ok(window.includes("fetch.negotiationAlgorithm=noop"), `${path} must set fetch.negotiationAlgorithm=noop`);
+      assert.ok(window.includes("--no-filter"), `${path} must pass --no-filter when fetching promisor blobs`);
+      assert.ok(!window.includes("--filter=blob:none"), `${path} must not pass --filter=blob:none when fetching promisor blobs`);
+    }
+  }
+  assert.ok(matched.includes("engine/engine-key.test.mjs"), matched.join(", "));
+  assert.ok(matched.includes("scripts/ci/gpui-plan.py"), matched.join(", "));
 });

@@ -6,12 +6,12 @@ use crate::{Store, StoreResult, Tab, check_id};
 #[derive(Default)]
 pub(crate) struct FetchedTabs {
     tabs: HashMap<String, Tab>,
-    deletions: u64,
+    changes: u64,
 }
 
 struct ReadTab {
     found: Option<Tab>,
-    deletions: u64,
+    changes: u64,
 }
 
 impl Store {
@@ -19,21 +19,21 @@ impl Store {
         check_id(id)?;
         loop {
             let read = self.read_archived(id)?;
-            if let Some(kept) = self.keep_unless_deleted(read) {
+            if let Some(kept) = self.keep_unless_changed(read) {
                 return Ok(kept);
             }
         }
     }
 
     fn read_archived(&self, id: &str) -> StoreResult<ReadTab> {
-        let deletions = self.fetched.lock().deletions;
+        let changes = self.fetched.lock().changes;
         let found = self.archived_from_db(id)?;
-        Ok(ReadTab { found, deletions })
+        Ok(ReadTab { found, changes })
     }
 
-    fn keep_unless_deleted(&self, read: ReadTab) -> Option<bool> {
+    fn keep_unless_changed(&self, read: ReadTab) -> Option<bool> {
         let mut fetched = self.fetched.lock();
-        if fetched.deletions != read.deletions {
+        if fetched.changes != read.changes {
             return None;
         }
         let kept = read.found.is_some();
@@ -48,17 +48,23 @@ impl Store {
     }
 
     pub(crate) fn forget_fetched(&self, delta: &Delta) {
-        if !delta.clear_archived && delta.remove.is_empty() {
+        let closed = delta.put.iter().filter(|tab| tab.archived_at_ms.is_some());
+        let gone: Vec<&String> = delta
+            .remove
+            .iter()
+            .chain(closed.map(|tab| &tab.id))
+            .collect();
+        if !delta.clear_archived && gone.is_empty() {
             return;
         }
         let mut fetched = self.fetched.lock();
         if delta.clear_archived {
             fetched.tabs.clear();
         }
-        for id in &delta.remove {
+        for id in gone {
             fetched.tabs.remove(id);
         }
-        fetched.deletions = fetched.deletions.wrapping_add(1);
+        fetched.changes = fetched.changes.wrapping_add(1);
     }
 }
 
@@ -67,7 +73,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::{OpenRequest, TabAction, TabOrigin};
+    use crate::{OpenRequest, TabAction, TabOrigin, TabPatch};
 
     #[test]
     fn deleting_one_archived_tab_keeps_another_that_was_fetched() {
@@ -100,6 +106,37 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_closed_again_after_the_read_comes_back_as_it_was_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), true, Arc::new(|_| {})).unwrap();
+        let request = OpenRequest::new("https://older.example/", TabOrigin::Typed);
+        let opened = store.apply(TabAction::Open { request }, 1).unwrap();
+        let id = opened.opened.unwrap().id;
+        store.apply(TabAction::Close { id: id.clone() }, 2).unwrap();
+        let read = store.read_archived(&id).unwrap();
+        assert!(store.fetch_archived(&id).unwrap());
+
+        store.apply(TabAction::ReopenLastClosed, 3).unwrap();
+        let patch = TabPatch {
+            url: Some("https://newer.example/".to_owned()),
+            ..TabPatch::default()
+        };
+        let update = TabAction::Update {
+            id: id.clone(),
+            patch,
+        };
+        store.apply(update, 4).unwrap();
+        store.apply(TabAction::Close { id: id.clone() }, 5).unwrap();
+
+        assert!(store.take_fetched(&id).is_none());
+        assert_eq!(store.keep_unless_changed(read), None);
+        assert!(store.fetch_archived(&id).unwrap());
+        let newest = store.take_fetched(&id).unwrap();
+        assert_eq!(newest.url, "https://newer.example/");
+        store.close().unwrap();
+    }
+
+    #[test]
     fn a_tab_deleted_between_the_read_and_the_restore_is_not_kept() {
         for deleting in ["this tab", "the archive", "everything", "nothing"] {
             let dir = tempfile::tempdir().unwrap();
@@ -126,7 +163,7 @@ mod tests {
             if let Some(deletion) = deletion {
                 store.apply(deletion, 3).unwrap();
             }
-            let kept = store.keep_unless_deleted(read);
+            let kept = store.keep_unless_changed(read);
             assert_eq!(kept, (!deleted).then_some(true), "{deleting}");
             assert_eq!(store.fetch_archived(&id).unwrap(), !deleted, "{deleting}");
             assert_eq!(store.take_fetched(&id).is_some(), !deleted, "{deleting}");

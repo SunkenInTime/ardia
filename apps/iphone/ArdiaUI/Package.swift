@@ -41,8 +41,12 @@ let coreTargets: [Target] = [
   .target(name: "ArdiaIntegration", dependencies: ["ArdiaDesign", "ArdiaShell", "ArdiaSystem"], swiftSettings: strict),
 ]
 
+let featureResources: [String: [Resource]] = [
+  "ArdiaSettings": [.process("Resources")],
+]
+
 let featureTargets: [Target] = features.map {
-  .target(name: $0, dependencies: ["ArdiaDesign", "ArdiaShell"] + featureDependencies[$0, default: []], swiftSettings: strict)
+  .target(name: $0, dependencies: ["ArdiaDesign", "ArdiaShell"] + featureDependencies[$0, default: []], resources: featureResources[$0], swiftSettings: strict)
 }
 
 let testTargets: [Target] = [

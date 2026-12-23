@@ -14,7 +14,7 @@ pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(1);
 pub(crate) const LONGEST_RETRY: Duration = Duration::from_secs(30);
 pub(crate) const REFUSALS_BEFORE_QUIT: u32 = 3;
 
-fn retry_after(refusals: u32) -> Duration {
+pub fn retry_after(refusals: u32) -> Duration {
     RETRY_AFTER
         .saturating_mul(1 << refusals.saturating_sub(1).min(5))
         .min(LONGEST_RETRY)

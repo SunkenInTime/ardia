@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import { cfgHolds, declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesses.mjs";
-import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, suiteHarnesses, trackedFiles } from "./kani.mjs";
+import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, suiteHarnesses, trackedFiles } from "./kani.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -292,4 +292,106 @@ test("each suite builds one command, and only its own scope", () => {
     assert.equal(command, suite.file ? "kani" : "cargo");
     assert.ok(args.includes("--target-dir"));
   }
+  const byName = new Map(readRegistry().suites.map((suite) => [suite.name, suite]));
+  assert.equal(byName.get("state").jobs, 4);
+  assert.equal(byName.get("desktop-transitions").jobs, 4);
+  assert.equal(byName.get("sync-core").jobs, 4);
+  assert.equal(byName.get("profile").jobs, 2);
+});
+
+test("runSuites runs distinct targetDirs in parallel, serializes shared targetDirs, and keeps summary order deterministic", async (t) => {
+  const root = tree(t, {
+    [REGISTRY]: JSON.stringify({
+      suites: [
+        { name: "slow-a", file: "a.rs" },
+        { name: "shared-1", file: "s1.rs", targetDir: "target/kani/shared" },
+        { name: "shared-2", file: "s2.rs", targetDir: "target/kani/shared" },
+        { name: "fast-b", file: "b.rs" },
+      ],
+    }),
+  });
+  const summaryPath = join(root, "summary.md");
+  const gates = Object.fromEntries(
+    ["slow-a", "shared-1", "shared-2", "fast-b"].map((name) => {
+      let release;
+      const promise = new Promise((resolve) => {
+        release = resolve;
+      });
+      return [name, { promise, release }];
+    }),
+  );
+  const started = [];
+  let active = 0;
+  let maxActive = 0;
+  let sharedActive = 0;
+  let maxSharedActive = 0;
+  const flush = () => new Promise((resolve) => setImmediate(resolve));
+  const run = runSuites(
+    ["slow-a", "shared-1", "shared-2", "fast-b"],
+    { summary: summaryPath },
+    root,
+    {
+      concurrency: 3,
+      runner: async (name, opts) => {
+        assert.equal(opts.buffer, true);
+        started.push(name);
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        if (name.startsWith("shared-")) {
+          sharedActive += 1;
+          maxSharedActive = Math.max(maxSharedActive, sharedActive);
+        }
+        await gates[name].promise;
+        if (name.startsWith("shared-")) sharedActive -= 1;
+        active -= 1;
+        return { summaryMarkdown: `### Kani: ${name}\n`, error: null };
+      },
+    },
+  );
+  await flush();
+  assert.deepEqual(started, ["slow-a", "shared-1", "fast-b"]);
+  gates["fast-b"].release();
+  await flush();
+  assert.deepEqual(started, ["slow-a", "shared-1", "fast-b"]);
+  gates["shared-1"].release();
+  await flush();
+  assert.deepEqual(started, ["slow-a", "shared-1", "fast-b", "shared-2"]);
+  gates["shared-2"].release();
+  gates["slow-a"].release();
+  await run;
+  assert.equal(maxActive, 3);
+  assert.equal(maxSharedActive, 1);
+  assert.equal(
+    readFileSync(summaryPath, "utf8"),
+    "### Kani: slow-a\n### Kani: shared-1\n### Kani: shared-2\n### Kani: fast-b\n",
+  );
+});
+
+test("runSuites writes summaries and collects all failures in suite order", async (t) => {
+  const root = tree(t, {
+    [REGISTRY]: JSON.stringify({
+      suites: [
+        { name: "first", file: "a.rs" },
+        { name: "second", file: "b.rs" },
+      ],
+    }),
+  });
+  const summaryPath = join(root, "summary.md");
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const run = runSuites(["first", "second"], { summary: summaryPath }, root, {
+    concurrency: 2,
+    runner: async (name) => {
+      if (name === "first") {
+        await firstGate;
+        return { summaryMarkdown: "### first\n", error: "first failed" };
+      }
+      releaseFirst();
+      return { summaryMarkdown: "### second\n", error: "second failed" };
+    },
+  });
+  await assert.rejects(run, /^Error: first failed\nsecond failed$/);
+  assert.equal(readFileSync(summaryPath, "utf8"), "### first\n### second\n");
 });

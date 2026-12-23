@@ -164,6 +164,7 @@ nonisolated public enum PageMenuAction: Hashable, Sendable {
   case reader
   case find
   case copyLink
+  case copyLinkAsMarkdown
   case share
   case popOutVideo
   case summarize

@@ -743,11 +743,12 @@ test("the bundle declares the floor it is built for, and the Swift shim targets 
   assert.ok(atLeast(version(floor), [10, 14, 4]), `${floor} is below 10.14.4, where the SDK starts naming the OS Swift runtime /usr/lib/swift`);
 });
 
-test("an Apple Silicon build is unchanged: no --target, no rustup, binaries from target/release", onMac, (t) => {
+test("an Apple Silicon build is unchanged: no --target, no rustup, builds bin ardia with feature bin, binaries from target/release", onMac, (t) => {
   for (const env of [{}, { ARDIA_ARCH: "arm64" }]) {
     const result = planBuild(t, { ARDIA_HOST_ARCH: "arm64", ...env });
     assert.equal(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stdout, /--target|rustup/);
+    assert.match(result.stdout, / cargo build -p ardia-app --bin ardia --features bin /);
     assert.match(result.stdout, /\+ cp \S*\/target\/release\/ardia \S*\/Contents\/MacOS\/ardia/);
   }
 });

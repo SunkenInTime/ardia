@@ -7,7 +7,7 @@ nonisolated public enum ArchiveInterval: String, CaseIterable, Hashable, Sendabl
   case week
   case never
 
-  public static let `default` = ArchiveInterval.day
+  public static let `default` = ArchiveInterval.never
 
   public var id: String { rawValue }
 

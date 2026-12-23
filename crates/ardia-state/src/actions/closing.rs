@@ -297,7 +297,7 @@ impl Tx<'_> {
         self.closed_entry_at(tab, batch, small, index, profile_index)
     }
 
-    fn closed_entry_at(
+    pub(super) fn closed_entry_at(
         &self,
         tab: &Tab,
         batch: Option<&str>,
@@ -321,7 +321,7 @@ impl Tx<'_> {
             id: self.ids.entry("ct"),
             tab: tab.snapshot(),
             tab_id: Some(tab.id.clone()),
-            restore_from: tab.page.pending_restore().map(str::to_owned),
+            restore_from: self.saved_history_of(tab),
             close_batch: batch.map(str::to_owned),
             window_id: tab.window_id.clone(),
             index,

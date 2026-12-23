@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -297,6 +298,35 @@ test("in a Flatpak zypak exposes the Widevine CDM folder of the Chromium profile
   assert.equal(widevine([], { appLibrary: false }), "widevine ROOT/home/.config/ardia/WidevineCdm");
   assert.equal(widevine(["--", "--data-dir=ROOT/positional"]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");
   assert.equal(widevine([], { env: { ZYPAK_EXPOSE_WIDEVINE_PATH: "ROOT/own/WidevineCdm" } }), "widevine ROOT/own/WidevineCdm");
+});
+
+test("a sandbox refusal lets only AppImage web links reach a running browser in hand-off-only mode", (t) => {
+  const blocked = {
+    appLibrary: true,
+    namespaces: false,
+    env: { APPIMAGE: "ROOT/Ardia.AppImage", APPDIR: "ROOT" },
+    setup(root) {
+      const data = join(root, "data/ardia-gpui");
+      mkdirSync(data, { recursive: true });
+      const server = createServer().listen(join(data, "ArdiaControl.sock"));
+      t.after(() => server.close());
+      executable(join(root, "lib/ardia/ardia"), 'printf "browser %s\n" "$@"\n: --ardia-hand-off-only');
+    },
+  };
+  const links = ["HTTPS://example.org/?a=1&b=2", "hTtP://example.org/Two", "https://example.org/"];
+  const expected = ["browser --ardia-hand-off-only", ...links.map((url) => "browser " + url)];
+  assert.deepEqual(launch(t, links, blocked), expected);
+  assert.deepEqual(launch(t, ["--", ...links], blocked), expected);
+  for (const args of [[], ["--"], ["file:///tmp/doc"], ["FiLe:///tmp/doc"], ["--incognito", ...links], [...links, "--new-window"], ["--", "--no-sandbox"]]) {
+    assert.deepEqual(launch(t, args, { ...blocked, status: 1 }), [""]);
+  }
+  const oldEngine = (root) => {
+    blocked.setup(root);
+    executable(join(root, "lib/ardia/ardia"), "echo old-engine");
+  };
+  for (const change of [{ setup: null }, { env: {} }, { appLibrary: false }, { setup: oldEngine }]) {
+    assert.deepEqual(launch(t, links, { ...blocked, ...change, status: 1 }), [""]);
+  }
 });
 
 test("outside a Flatpak cobalt is never used, and without a sandbox the launch is refused", (t) => {

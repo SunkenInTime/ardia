@@ -119,13 +119,13 @@ pub struct Look {
 impl Look {
     pub fn settings(p: &Palette) -> Look {
         Look {
-            window: p.canvas().blend(p.control),
-            bar: p.row_selected,
-            page: p.control,
+            window: super::theme_section::preview_window_fill(p.dark),
+            bar: hsla(ardia_theme::tokens::roles(p.dark).row_selected),
+            page: super::theme_section::preview_page_fill(p.dark),
             field: None,
             accent: Some(p.form_accent),
             edge: None,
-            closed: Some(p.icon_disabled),
+            closed: Some(hsla(ardia_theme::tokens::roles(p.dark).icon_disabled)),
         }
     }
 
@@ -624,7 +624,7 @@ pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
                 } else {
                     crate::primitives::glass::GlassState::Rest
                 };
-                tile_div.child(crate::primitives::glass::control_glass_on_surface(
+                tile_div.child(crate::primitives::glass::visible_control_glass_on_surface(
                     look,
                     TILE_RADIUS,
                     state,

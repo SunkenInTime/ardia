@@ -404,12 +404,13 @@ pub fn shutdown_saving_choices_by(
     }
     let built_in_time =
         cold_start_finished_by(cold_start.as_deref(), choices_by.min(deadline), false).finished;
-    let (mut choices_saved, mut unretried_error) = {
+    let mut choices_saved = {
         let _serial = drain_save.lock();
         let held = take_choices(coordinator);
         let saved = save_choices_then(coordinator, held, true);
+        let first = at_quit::ChoiceSaves::first(&saved);
         restore_choices(coordinator, saved.remaining);
-        (saved.ok, saved.unretried_error)
+        first
     };
     super::folder_watch::SyncFolderWatch::stop(folder_watcher);
     let cold_start_settled = if built_in_time {
@@ -420,18 +421,17 @@ pub fn shutdown_saving_choices_by(
             let _serial = drain_save.lock();
             let pending = take_choices(coordinator);
             let saved = save_choices_then(coordinator, pending, true);
+            choices_saved = choices_saved.then(&saved);
             restore_choices(coordinator, saved.remaining);
-            unretried_error |= saved.unretried_error;
-            choices_saved = !unretried_error && saved.ok;
         }
         late
     };
     let folders =
         shared_folders(coordinator).map_or(Settled::DONE, |shared| shared.stop_by(deadline));
     let engine = running(coordinator).map_or(Settled::DONE, |engine| engine.shutdown_by(deadline));
-    let tried_again_later =
-        !unretried_error && !coordinator.bridge.lock().sync_init.choices.is_empty();
-    Settled::of(true, choices_saved || tried_again_later)
+    let came_back = !coordinator.bridge.lock().sync_init.choices.is_empty();
+    choices_saved
+        .settled(came_back)
         .and(cold_start_settled)
         .and(folders)
         .and(engine)

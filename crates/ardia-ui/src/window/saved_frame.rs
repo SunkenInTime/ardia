@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,22 +52,35 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
     let Some(WindowBounds::Windowed(mut bounds)) = options.window_bounds else {
         return;
     };
-    if saved.frame.is_some() {
-        let displays = cx.displays();
-        let shapes: Vec<Display> = displays
-            .iter()
-            .map(|display| Display {
-                bounds: fit_rect(display.bounds()),
-                visible: fit_rect(display.visible_bounds()),
+    let has_frame = saved.frame.as_ref().is_some_and(Frame::is_valid);
+    if has_frame && cx.compositor_name() == super::WAYLAND_COMPOSITOR {
+        bounds.origin = Default::default();
+    } else if has_frame {
+        let (ids, shapes): (Vec<_>, Vec<_>) = cx
+            .displays()
+            .into_iter()
+            .flat_map(|display| {
+                let id = display.id();
+                display
+                    .monitor_bounds()
+                    .into_iter()
+                    .map(move |(monitor, visible)| {
+                        (
+                            id,
+                            Display {
+                                bounds: fit_rect(monitor),
+                                visible: fit_rect(visible),
+                            },
+                        )
+                    })
             })
-            .collect();
+            .unzip();
         let primary = cx.primary_display().map(|primary| primary.id());
-        let primary = displays
-            .iter()
-            .position(|display| Some(display.id()) == primary);
+        let primary = ids.iter().position(|id| Some(*id) == primary);
         if let Some((index, fitted)) = fit_on_displays(fit_rect(bounds), &shapes, primary) {
             bounds = pixel_bounds(fitted);
-            options.display_id = Some(displays[index].id());
+            options.display_id = Some(ids[index]);
+            options.restore_position = true;
         }
     }
     options.window_bounds = Some(if saved.maximized {
@@ -106,6 +121,54 @@ fn placement(bounds: WindowBounds) -> Option<(Frame, bool)> {
     Some((frame, maximized))
 }
 
+fn observed_placement(
+    bounds: WindowBounds,
+    last: Option<(Frame, bool)>,
+    x11: bool,
+) -> Option<(Frame, bool)> {
+    match bounds {
+        WindowBounds::Fullscreen(normal) if x11 && matches!(last, Some((_, false))) => {
+            placement(WindowBounds::Windowed(normal))
+        }
+        _ => placement(bounds),
+    }
+}
+
+fn note_change(
+    host: &Arc<dyn UiHost>,
+    id: &WindowId,
+    last: &Cell<Option<(Frame, bool)>>,
+    bounds: WindowBounds,
+    x11: bool,
+) -> bool {
+    let Some(placed) = observed_placement(bounds, last.get(), x11) else {
+        return false;
+    };
+    if last.replace(Some(placed)) == Some(placed) {
+        return false;
+    }
+    note(host, id, placed);
+    true
+}
+
+#[derive(Default)]
+struct Observation {
+    last: Cell<Option<(Frame, bool)>>,
+    pending: Cell<Option<(Bounds<Pixels>, WindowBounds)>>,
+}
+
+impl Observation {
+    fn observe(&self, host: &Arc<dyn UiHost>, id: &WindowId, window: &Window, x11: bool) -> bool {
+        let bounds = window.window_bounds();
+        let geometry_changed = x11 && {
+            let geometry = (window.bounds(), bounds);
+            self.pending.replace(Some(geometry)) != Some(geometry)
+        };
+        let changed = window.is_visible() && note_change(host, id, &self.last, bounds, x11);
+        changed || geometry_changed
+    }
+}
+
 pub fn watch(
     host: Arc<dyn UiHost>,
     id: WindowId,
@@ -113,26 +176,46 @@ pub fn watch(
     cx: &mut Context<BrowserWindowView>,
 ) {
     let mut timer: Option<Task<()>> = None;
-    let mut last = placement(window.window_bounds());
+    let observation = Rc::new(Observation::default());
+    observation.last.set(placement(window.window_bounds()));
+    let x11 = cx.compositor_name() == super::X11_COMPOSITOR;
     cx.observe_window_bounds(window, move |_, window, cx| {
-        if !window.is_visible() {
+        if !observation.observe(&host, &id, window, x11) {
             return;
         }
-        let Some(placed) = placement(window.window_bounds()) else {
-            return;
-        };
-        if last.replace(placed) == Some(placed) {
-            return;
-        }
-        note(&host, &id, placed);
-        let id = id.clone();
-        let save_later = cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(SAVE_DEBOUNCE).await;
-            flush(&id);
-        });
-        drop(timer.replace(save_later));
+        drop(timer.replace(schedule_save(
+            Arc::clone(&host),
+            id.clone(),
+            Rc::clone(&observation),
+            x11,
+            window,
+            cx,
+        )));
     })
     .detach();
+}
+
+fn schedule_save(
+    host: Arc<dyn UiHost>,
+    id: WindowId,
+    observation: Rc<Observation>,
+    x11: bool,
+    window: &mut Window,
+    cx: &mut Context<BrowserWindowView>,
+) -> Task<()> {
+    cx.spawn_in(window, async move |view, cx| {
+        cx.background_executor().timer(SAVE_DEBOUNCE).await;
+        if x11 {
+            observation.pending.take();
+            let _ = view.update_in(cx, |_, window, _| {
+                window.confirm_window_bounds();
+                if window.is_visible() {
+                    note_change(&host, &id, &observation.last, window.window_bounds(), true);
+                }
+            });
+        }
+        flush(&id);
+    })
 }
 
 fn note(host: &Arc<dyn UiHost>, id: &WindowId, placed: (Frame, bool)) {
@@ -188,6 +271,24 @@ mod tests {
         assert_eq!(placement(WindowBounds::Fullscreen(bounds())), None);
     }
 
+    #[test]
+    fn fullscreen_corrects_an_early_x11_resize_and_preserves_a_previous_maximize() {
+        let fullscreen = WindowBounds::Fullscreen(bounds());
+        let early = Frame::new(0., 0., 1920., 1080.);
+        assert_eq!(
+            observed_placement(fullscreen, Some((early, false)), true),
+            placement(WindowBounds::Windowed(bounds()))
+        );
+        assert_eq!(
+            observed_placement(fullscreen, Some((early, true)), true),
+            None
+        );
+        assert_eq!(
+            observed_placement(fullscreen, Some((early, false)), false),
+            None
+        );
+    }
+
     #[gpui::test]
     fn a_window_saved_maximized_opens_maximized_on_its_display(cx: &mut TestAppContext) {
         let mut saved = BrowserWindow::new(
@@ -196,14 +297,21 @@ mod tests {
             ProfileId::default_profile(),
             0,
         );
-        saved.frame = placement(WindowBounds::Windowed(bounds())).map(|(frame, _)| frame);
-        saved.maximized = true;
+
         let mut options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds())),
             ..WindowOptions::default()
         };
         cx.update(|cx| {
+            for frame in [None, Some(Frame::default())] {
+                saved.frame = frame;
+                restore(&mut options, &saved, cx);
+                assert!(!options.restore_position);
+            }
+            saved.frame = placement(WindowBounds::Windowed(bounds())).map(|(frame, _)| frame);
+            saved.maximized = true;
             restore(&mut options, &saved, cx);
+            assert!(options.restore_position);
             assert_eq!(
                 options.display_id,
                 cx.primary_display().map(|display| display.id())
@@ -233,6 +341,7 @@ mod tests {
             };
             cx.update(|cx| {
                 restore(&mut options, &saved, cx);
+                assert!(options.restore_position);
                 let primary = cx.primary_display().expect("a display");
                 assert_eq!(options.display_id, Some(primary.id()));
                 let placed = options.window_bounds.expect("placed").get_bounds();
@@ -250,6 +359,76 @@ mod tests {
                 matches!(options.window_bounds, Some(WindowBounds::Maximized(_))),
                 maximized
             );
+        }
+    }
+
+    #[gpui::test]
+    fn the_last_resize_survives_a_restart_even_when_quitting_immediately(cx: &mut TestAppContext) {
+        if !APP_SAVES_FRAMES {
+            return;
+        }
+        let mut browser = crate::tests::support::Browser::open(cx);
+        for (quit_now, width) in [(false, 1064.), (true, 1136.)] {
+            let wanted = size(px(width), px(684.));
+            for dimensions in [size(px(1024.), px(650.)), wanted] {
+                cx.simulate_window_resize(browser.handle.into(), dimensions);
+                cx.run_until_parked();
+            }
+            if quit_now {
+                flush_all();
+            } else {
+                cx.executor().advance_clock(SAVE_DEBOUNCE);
+                cx.run_until_parked();
+            }
+            browser = browser.reopened(cx);
+            let reopened = browser.update(cx, |_, window, _| window.bounds().size);
+            assert_eq!(reopened, wanted);
+            assert!(!flush(&browser.window));
+        }
+    }
+
+    #[gpui::test]
+    fn a_confirmed_restore_replaces_the_pending_frame_before_flush(cx: &mut TestAppContext) {
+        let browser = crate::tests::support::Browser::open(cx);
+        let host: Arc<dyn UiHost> = browser.host.clone();
+        let pending = WindowBounds::Windowed(bounds());
+        let live = browser.update(cx, |_, window, _| WindowBounds::Windowed(window.bounds()));
+        assert_ne!(pending, live);
+        for (x11, initial) in [(false, pending), (true, pending), (true, live)] {
+            let observation = Rc::new(Observation::default());
+            cx.simulate_unconfirmed_window_bounds(browser.handle.into(), initial);
+            let _timer = browser.update(cx, |_, window, cx| {
+                let observed = window.window_bounds();
+                assert_eq!(observed, initial);
+                assert!(observation.observe(&host, &browser.window, window, x11));
+                assert!(!observation.observe(&host, &browser.window, window, x11));
+                schedule_save(
+                    Arc::clone(&host),
+                    browser.window.clone(),
+                    Rc::clone(&observation),
+                    x11,
+                    window,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            cx.executor().advance_clock(SAVE_DEBOUNCE);
+            cx.run_until_parked();
+            assert!(!flush(&browser.window));
+            let expected = placement(if x11 { live } else { pending }).expect("windowed");
+            let state = browser.state();
+            let saved = state.window(browser.window.as_str()).expect("open");
+            assert_eq!(
+                (saved.frame, saved.maximized),
+                (Some(expected.0), expected.1)
+            );
+            assert_eq!(observation.last.get(), Some(expected));
+            browser.update(cx, |_, window, _| {
+                assert_eq!(
+                    observation.observe(&host, &browser.window, window, x11),
+                    x11
+                );
+            });
         }
     }
 

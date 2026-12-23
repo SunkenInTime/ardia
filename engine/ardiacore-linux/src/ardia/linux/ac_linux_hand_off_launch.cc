@@ -158,6 +158,13 @@ void SetLinuxHandOffLaunch(std::string data_dir, std::vector<std::string> launch
           command.HasSwitch("open-in-background"));
 }
 
+int HandOffWebLinksOnly() {
+  const auto result = linux_hand_off::HandOffWebLinksOnly(Launch().data_dir, Launch().argv,
+                                                         std::move(Launch().activation), linux_hand_off::SystemPacer());
+  Report(result);
+  return result.verdict == linux_hand_off::Verdict::kHandedOff ? 0 : CHROME_RESULT_CODE_PROFILE_IN_USE;
+}
+
 int ClaimArdiaEngine(const base::FilePath& user_data_dir) {
   linux_hand_off::EngineLock& lock = EngineLock();
   const std::string profile_dir = user_data_dir.value();

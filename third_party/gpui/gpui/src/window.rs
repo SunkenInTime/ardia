@@ -411,6 +411,10 @@ thread_local! {
     static MOUSE_DOWN_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
+fn note_mouse_down() {
+    MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+}
+
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressMark {
@@ -3173,6 +3177,7 @@ impl Window {
     ) -> Result<Self> {
         let WindowOptions {
             window_bounds,
+            restore_position,
             titlebar,
             focus,
             show,
@@ -3227,6 +3232,7 @@ impl Window {
             handle,
             WindowParams {
                 bounds: window_bounds.get_bounds(),
+                restore_position,
                 titlebar,
                 kind,
                 is_movable,
@@ -4717,6 +4723,11 @@ impl Window {
         self.platform_window.window_bounds()
     }
 
+    #[allow(missing_docs)]
+    pub fn confirm_window_bounds(&self) {
+        self.platform_window.confirm_window_bounds();
+    }
+
     pub(crate) fn last_window_bounds(&self) -> WindowBounds {
         self.last_window_bounds
     }
@@ -5412,6 +5423,11 @@ impl Window {
     #[allow(missing_docs)]
     pub fn keys_are_elsewhere(&self) -> bool {
         self.platform_window.keys_are_elsewhere()
+    }
+
+    #[allow(missing_docs)]
+    pub fn tell_window_manager_focus_moved(&self) {
+        self.platform_window.tell_window_manager_focus_moved();
     }
 
     /// Returns whether this window is considered to be the window
@@ -10469,7 +10485,7 @@ impl Window {
     #[profiling::function]
     fn dispatch_scoped_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         if matches!(event, PlatformInput::MouseDown(_)) {
-            MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+            note_mouse_down();
         }
         if let Some(result) = crate::fast::beyond_window::outside_press::dispatch(self, &event, cx)
         {
@@ -10885,6 +10901,7 @@ impl Window {
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
+                note_mouse_down();
                 self.track_pointer(up.position);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&down, cx);

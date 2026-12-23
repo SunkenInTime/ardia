@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use ardia_omnibox::safety::{clean_title, is_clean_id, is_clean_url};
+use ardia_omnibox::url::same_page;
 
 use crate::{
     Delta, IncomingTab, LONGEST_TAB_STATE, OpenRequest, SharedTab, Store, StoreError, StoreEvent,
@@ -268,9 +269,12 @@ impl Store {
         };
         let (outcome, tab_changed, is_private, space_id) = {
             let mut data = self.tabs.write();
+            let stays = data
+                .find(&commit.tab_id)
+                .is_some_and(|tab| same_page(&tab.url, &commit.url));
             let patch = TabPatch {
                 url: Some(commit.url.clone()),
-                title: (!commit.title.is_empty()).then(|| commit.title.clone()),
+                title: (!stays || !commit.title.is_empty()).then(|| commit.title.clone()),
                 favicon_url: commit.favicon_url.clone(),
                 ..TabPatch::default()
             };

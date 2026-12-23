@@ -8,6 +8,11 @@
   --ardia-space-medium: 20px;
   --ardia-space-large: 24px;
   --ardia-space-section: 32px;
+  --ardia-layout-content: 1200px;
+  --ardia-layout-gutter: clamp(24px, 7.5vw, 96px);
+  --ardia-layout-section: clamp(40px, 3.75vw, 48px);
+  --ardia-layout-section-head: clamp(20px, 1.875vw, 24px);
+  --ardia-layout-section-stack: 12px;
   --ardia-form-accent-light: #007AFF;
   --ardia-form-accent-dark: #0A84FF;
   --ardia-destructive-light: #FF3B30;

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
-import { NEW_TAB_KEYS, PAGE_TYPING_KEYS, TYPED_TEXT, focusedSwayView, parseArgs, runSmoke, tryConnectUnix, typingProblem, verifyPagesAfterLeavePage, verifyWaylandChromeInput } from "./smoke-gpui.mjs";
+import { CLOSE_TAB_KEYS, NEW_TAB_KEYS, PAGE_TYPING_KEYS, TYPED_TEXT, TYPE_KEYS, focusedSwayView, parseArgs, runSmoke, tryConnectUnix, typingProblem, verifyPagesAfterLeavePage, verifyWaylandChromeInput } from "./smoke-gpui.mjs";
 import { describe, test } from "node:test";
 import { endGroup } from "../lib/end-group.mjs";
 import { WTYPE_MODIFIER_KEYS, wtypeKeycodes, makeTempDir, alive, fakeSway, fakeSwaymsg, fakeWtype, swayTree, waylandApp, waylandOptions, failingWaylandSmoke, deafChromeOptions, toolClock, script } from "./smoke-gpui-fixtures.mjs";
@@ -224,6 +224,16 @@ test("a key Ardia claims from the Ctrl+T wtype can only alias a modifier the pag
     assert.ok(!aliased || modifiers.has(aliased.name), `Ctrl+T's '${key.name}' (keycode ${key.code}) would swallow the page's first '${aliased?.name}'`);
   }
   assert.deepEqual(page.map((key) => key.name).join(""), `Shift_L${TYPED_TEXT}`);
+});
+
+test("a key Ardia claims from the Ctrl+T or Ctrl+W wtype can only alias a modifier the leave-page check's wtype presses before its letter", () => {
+  const modifiers = new Set(WTYPE_MODIFIER_KEYS);
+  const letters = (args) => wtypeKeycodes(args).filter((key) => !modifiers.has(key.name));
+  assert.deepEqual(letters(CLOSE_TAB_KEYS), [{ name: "w", code: 2 }]);
+  const claimed = [...letters(NEW_TAB_KEYS), ...letters(CLOSE_TAB_KEYS)].map((key) => key.code);
+  const typed = letters(TYPE_KEYS);
+  assert.deepEqual(typed.map((key) => key.name), ["a"]);
+  assert.ok(!claimed.includes(typed[0].code), `the check's 'a' has keycode ${typed[0].code}, which a claim on Ctrl+T or Ctrl+W (keycodes ${claimed.join(", ")}) would swallow`);
 });
 
 test("a key Ardia still holds a claim on swallows the first page letter wtype types at that keycode, as on CI", async (t) => {

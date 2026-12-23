@@ -1444,7 +1444,10 @@ impl LittleArdiaWindowView {
             ardia_theme::layout::lights::LITTLE_ARDIA_CENTER,
             &p,
             crate::window::caption_buttons::platform(),
-            window.is_maximized(),
+            crate::window::caption_buttons::maximized_for_buttons(
+                crate::window::caption_buttons::platform(),
+                window,
+            ),
             crate::window::caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
             {
                 let host = Arc::clone(&self.host);

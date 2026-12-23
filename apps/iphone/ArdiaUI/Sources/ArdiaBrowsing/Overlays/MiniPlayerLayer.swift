@@ -52,6 +52,7 @@ public struct MiniPlayerLayer: View {
   @Environment(\.mediaPreferences) private var mediaPreferences
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.screenSpace) private var screenSpace
 
   @State private var floating: WebTab?
   private let session: WebSession
@@ -71,6 +72,7 @@ public struct MiniPlayerLayer: View {
           width: proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing,
           height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
         ),
+        hinge: screenSpace.hinge,
         safeLeading: proxy.safeAreaInsets.leading,
         safeTrailing: proxy.safeAreaInsets.trailing,
         safeBottom: proxy.safeAreaInsets.bottom,

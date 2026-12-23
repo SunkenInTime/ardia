@@ -44,7 +44,7 @@ use windows::{
 use crate::*;
 use gpui::*;
 
-struct TrackedWindow {
+pub(crate) struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
     fast_frame_request: Arc<crate::fast::frame_schedule::FrameRequest>,
@@ -54,7 +54,7 @@ struct TrackedWindow {
 }
 
 impl TrackedWindow {
-    fn as_raw(&self) -> HWND {
+    pub(crate) fn as_raw(&self) -> HWND {
         self.handle.as_raw()
     }
 }
@@ -133,7 +133,7 @@ pub(crate) struct WindowsPlatformInner {
     host_quit: RefCell<Option<HostQuit>>,
     attached_quit: Cell<AttachedQuit>,
     launched: Cell<bool>,
-    raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
+    pub(crate) raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
     pub(crate) validation_number: usize,
     main_receiver: PriorityQueueReceiver<RunnableVariant>,
@@ -515,8 +515,11 @@ impl WindowsPlatform {
                             is_shown_and_not_minimized,
                         )
                     });
-                    let signal_source =
-                        crate::fast::frame_schedule::next(&vsync_provider, shown_demand);
+                    let signal_source = crate::fast::frame_schedule::next(
+                        &fast_worker,
+                        &vsync_provider,
+                        shown_demand,
+                    );
                     let signal_at = PlatformFrameSignal::capture(scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -524,6 +527,7 @@ impl WindowsPlatform {
                     if check_device_lost(&directx_device.device)
                         || invalidate_devices.fetch_and(false, Ordering::Acquire)
                     {
+                        crate::fast::frame_schedule::Worker::release_device(&mut fast_worker);
                         if let Err(err) = handle_gpu_device_lost(
                             &mut directx_device,
                             platform_window.as_raw(),
@@ -1764,6 +1768,8 @@ impl WindowsPlatformInner {
         if current.is_some() {
             *current = Some(directx_devices.clone());
         }
+        drop(current);
+        crate::fast::device_recovery::release_lost_device(self, directx_devices);
 
         Some(0)
     }

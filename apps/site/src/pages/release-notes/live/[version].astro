@@ -1,0 +1,32 @@
+---
+import type { GetStaticPaths } from "astro";
+import { base } from "../../../data/site";
+import { hasLiveNotes, liveStops } from "../../../data/live";
+import { releasePath, releases, type Release } from "../../../data/releaseNotes";
+import LivePage from "../../../components/live/LivePage.astro";
+
+export const getStaticPaths = (async () =>
+  (await releases())
+    .filter(({ version }) => hasLiveNotes(version))
+    .map((release) => ({ params: { version: release.version }, props: { release } }))) satisfies GetStaticPaths;
+
+interface Props {
+  release: Release;
+}
+const { release } = Astro.props;
+const stops = liveStops(release.version, release.notes);
+const total = stops.reduce((sum, stop) => sum + stop.count, 0);
+---
+
+<LivePage
+  title={`Ardia ${release.version}, live in the browser`}
+  description={`Scroll through all ${total} notes for Ardia ${release.version} in the browser itself.`}
+  heading={`${release.version}, live.`}
+  stops={stops}
+  counted
+>
+  All {total} notes, shown in the browser. Scroll to go from before to after, click around in it any time, or <a
+    class="link"
+    href={`${base}/${releasePath(release.version)}`}>read them as text</a
+  >.
+</LivePage>

@@ -12,8 +12,9 @@ class AdaptiveLayoutTest {
     fun searchSuggestionsAndTabGridLeaveRoomForSearchFieldsAboveTheKeyboard() {
         val ui = File("src/main/kotlin/com/ardia/android/ui")
         val sheet = ui.resolve("SearchSheet.kt").readText()
-        val suggestions = sheet.substringBefore("itemsIndexed(rows,", "").substringAfterLast("LazyColumn(", "")
+        val suggestions = sheet.substringAfter("SuggestionList(", "").substringBefore("{ index, row ->", "")
         assertTrue("Suggestions must yield space to the field", ".weight(1f, fill = false)" in suggestions)
+        assertTrue("The list must take the space it is given", "LazyColumn(modifier," in sheet)
 
         val deck = ui.resolve("TabDeck.kt").readText()
         val declaration = "val imeAboveNavigation = WindowInsets.ime.exclude(WindowInsets.navigationBars)"

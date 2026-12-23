@@ -185,16 +185,3 @@ async fn a_tab_restored_with_nothing_else_open_is_what_the_next_launch_shows() {
     assert_eq!(core.tabs().snapshot().selected_id, Some(id));
     core.close().await.unwrap();
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restore_in_one_step_reads_the_tab_first_and_shows_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let (core, id) = core_with_an_archived_tab(dir.path()).await;
-    let tabs = core.tabs();
-    assert!(tabs.fetch_archived_waiting(id.clone()).unwrap());
-    let restored = tabs.apply(restore(&id, true), 4).unwrap();
-    assert_eq!(restored.reopened_ids, std::slice::from_ref(&id));
-    assert_eq!(restored.selected_id, Some(id.clone()));
-    assert!(!tabs.fetch_archived_waiting(id).unwrap());
-    core.close().await.unwrap();
-}

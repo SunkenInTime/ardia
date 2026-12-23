@@ -1041,46 +1041,60 @@ fn a_late_answer_never_touches_another_card_editor(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_late_password_answer_never_touches_another_editor(cx: &mut TestAppContext) {
-    for close in ["sheetClose", "pwCancelEdit"] {
-        for answer in [Ok(json!({})), Err("late".to_owned())] {
-            let (host, handle, profile) = open_unlocked_password_sheet(cx);
-            host.set_settings_value(
-                SettingsQuery::Passwords(profile),
-                json!({"passwords": [
-                    {"origin": "https://github.com", "username": "ada"},
-                    {"origin": "https://example.com", "username": "grace"},
-                ]}),
-            );
-            for _ in 0..2 {
-                host.reply_to_settings("RevealPassword", json!({"password": "made-up"}));
-            }
-            send(cx, handle, "settings:sub:password:0");
-            send(cx, handle, "settings:sub:pwEdit");
-            host.hold_settings();
-            send(cx, handle, "settings:sub:sheetSave");
-            send(cx, handle, &format!("settings:sub:{close}"));
-            assert!(handle.read_view(cx, |view, _| view.sub.sheet.is_none()));
-            send(cx, handle, "settings:sub:password:1");
-            host.answer_held_settings(1, Ok(json!({"password": "made-up"})));
-            cx.run_until_parked();
-            send(cx, handle, "settings:sub:pwEdit");
-            type_a_name(cx, handle, "grace hopper");
-            host.answer_held_settings(0, answer);
-            cx.run_until_parked();
-            let open = handle.read_view(cx, |view, cx| match &view.sub.sheet {
-                Some(Sheet::Password { saved, error, .. }) => Some((
-                    saved.username.clone(),
-                    error.is_some(),
-                    view.sub.fields[0].read(cx).text().to_string(),
-                )),
-                _ => None,
-            });
-            assert_eq!(
-                open,
-                Some(("grace".to_owned(), false, "grace hopper".to_owned())),
-                "{close}"
-            );
+    for answer in [Ok(json!({})), Err("late".to_owned())] {
+        let (host, handle, profile) = open_unlocked_password_sheet(cx);
+        host.set_settings_value(
+            SettingsQuery::Passwords(profile),
+            json!({"passwords": [
+                {"origin": "https://github.com", "username": "ada"},
+                {"origin": "https://example.com", "username": "grace"},
+            ]}),
+        );
+        for _ in 0..2 {
+            host.reply_to_settings("RevealPassword", json!({"password": "made-up"}));
         }
+        send(cx, handle, "settings:sub:password:0");
+        send(cx, handle, "settings:sub:pwEdit");
+        host.hold_settings();
+        send(cx, handle, "settings:sub:sheetSave");
+        send(cx, handle, "settings:sub:pwCancelEdit");
+        let kept = handle.read_view(cx, |view, cx| match &view.sub.sheet {
+            Some(Sheet::Password { editing, busy, .. }) => Some((
+                *editing,
+                *busy,
+                view.sub
+                    .fields
+                    .iter()
+                    .map(|field| field.read(cx).text().to_string())
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        });
+        assert_eq!(
+            kept,
+            Some((true, true, vec!["ada".to_owned(), "made-up".to_owned()]))
+        );
+        send(cx, handle, "settings:sub:sheetClose");
+        assert!(handle.read_view(cx, |view, _| view.sub.sheet.is_none()));
+        send(cx, handle, "settings:sub:password:1");
+        host.answer_held_settings(1, Ok(json!({"password": "made-up"})));
+        cx.run_until_parked();
+        send(cx, handle, "settings:sub:pwEdit");
+        type_a_name(cx, handle, "grace hopper");
+        host.answer_held_settings(0, answer);
+        cx.run_until_parked();
+        let open = handle.read_view(cx, |view, cx| match &view.sub.sheet {
+            Some(Sheet::Password { saved, error, .. }) => Some((
+                saved.username.clone(),
+                error.is_some(),
+                view.sub.fields[0].read(cx).text().to_string(),
+            )),
+            _ => None,
+        });
+        assert_eq!(
+            open,
+            Some(("grace".to_owned(), false, "grace hopper".to_owned()))
+        );
     }
 }
 

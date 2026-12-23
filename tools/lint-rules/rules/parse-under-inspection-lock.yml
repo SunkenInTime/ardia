@@ -1,0 +1,23 @@
+id: parse-under-inspection-lock
+language: rust
+severity: error
+message: "The events pump needs this lock for every DevTools event. Only move events out inside with_inspecting (HeldEvents::take), and read them after it returns."
+files:
+  - crates/ardia-app/src/control_ops/devtools.rs
+  - crates/ardia-app/src/control_ops/devtools/**/*.rs
+rule:
+  all:
+    - kind: call_expression
+      any:
+        - has:
+            field: function
+            regex: '^(serde_json::from_\w+|parsed|([\w:]+::)?block_on)$'
+        - has:
+            field: function
+            regex: '\.(read|read_with|parse|join|recv)$'
+    - inside:
+        stopBy: end
+        kind: call_expression
+        has:
+          field: function
+          regex: '^([\w:]+::)?with_inspecting$'

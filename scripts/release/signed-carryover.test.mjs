@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir, userInfo } from "node:os";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism, hostname, userInfo } from "node:os";
 import { basename, join } from "node:path";
-import test from "node:test";
+import test, { describe } from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const skill = ".agents/skills/release/scripts";
@@ -118,8 +119,12 @@ function ciTimeout(dir) {
   assert.match(readFileSync(join(dir, "bin/timeout"), "utf8"), /^#!\/usr\/bin\/env python3/);
 }
 const made = [];
+function withSigns(dir, signs) {
+  const script = join(dir, "repo", skill, "signed-carryover.sh");
+  writeFileSync(script, readFileSync(script, "utf8").replace(/^github_signs=".*"$/m, `github_signs="${signs.join(" ")}"`));
+}
 function setUp({ old = "gpui", item = false, hasTimeout = Boolean(realPath("timeout")) } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "signed-carry-"));
+  const dir = testFolder("signed-carry-");
   made.push(dir);
   const repo = join(dir, "repo");
   mkdirSync(join(repo, skill, "lib"), { recursive: true });
@@ -152,22 +157,50 @@ function setUp({ old = "gpui", item = false, hasTimeout = Boolean(realPath("time
 }
 
 const ci = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted", SMOKE_REAL_IDENTITY: "1", SMOKE_SIGNING_IDENTITY: "A".repeat(40) };
-const environment = (dir, name, env) => {
-  const clean = { ...process.env };
+const concurrency = Math.min(6, Math.max(4, availableParallelism()));
+const environment = (dir, name, env, base = process.env) => {
+  const clean = { ...base };
   for (const key of ["GITHUB_ACTIONS", "RUNNER_ENVIRONMENT", "SMOKE_REAL_IDENTITY", "SMOKE_SIGNING_IDENTITY", "SMOKE_ADHOC_FALLBACK", "SIGNED_CARRY_RESTORE", "SIGNED_CARRY_TEST_HOST"]) delete clean[key];
   return { ...clean, PATH: join(dir, "bin"), HOME: join(dir, "home"), TMPDIR: dir, STAND_IN: dir, CASE: name, OPEN_UNTIL_SEEN_SECONDS: "3", OPEN_UNTIL_ALSO_ASKED_SECONDS: "2", EXPLAIN_LAUNCH_SYSTEM_LOG: "0", ARDIA_LSREGISTER: join(dir, "no-lsregister"), ...env };
 };
-function carry(name, { env = ci, prepare = () => {}, timeout = 60_000, ...options } = {}) {
+function runBash(args, { env, timeout = 60_000 }) {
+  return new Promise((resolve, reject) => {
+    const child = spawn("bash", args, { env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, "SIGKILL"); } catch {}
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, timeout);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status: timedOut ? null : status, stdout, stderr });
+    });
+  });
+}
+async function carry(name, { env = ci, prepare = () => {}, timeout = 60_000, ...options } = {}) {
   const at = setUp(options);
   prepare(at.dir);
   onlyStandIns(at.dir);
-  const run = spawnSync("bash", at.args, { encoding: "utf8", timeout, env: environment(at.dir, name, env) });
+  const run = await runBash(at.args, { timeout, env: environment(at.dir, name, env) });
   return { ...at, code: run.status, out: run.stdout, all: run.stdout + run.stderr };
 }
 const restored = ({ state }, message) => assert.deepEqual({ default: state().default, list: state().list }, original, message);
 
-test("between two GPUI builds, the cookie comes back and the output says what that proves", allowed, () => {
-  const run = carry("good");
+describe("signed-carryover", { concurrency }, () => {
+test("between two GPUI builds, the cookie comes back and the output says what that proves", allowed, async () => {
+  const run = await carry("good");
   assert.equal(run.code, 0, run.all);
   assert.equal(run.out.match(/^PASS/gm).length, 6, run.all);
   assert.match(run.out, /PASS {2}the new GPUI build, signed like it, decrypted the cookie with the same keychain item and sent it/);
@@ -178,8 +211,8 @@ test("between two GPUI builds, the cookie comes back and the output says what th
   restored(run);
 });
 
-test("from the React Native app everything stays as it was", allowed, () => {
-  const run = carry("good", { old: "react-native" });
+test("from the React Native app everything stays as it was", allowed, async () => {
+  const run = await carry("good", { old: "react-native" });
   assert.equal(run.code, 0, run.all);
   assert.deepEqual(run.out.match(/^PASS {2}[^(\n]*/gm).map((line) => line.trim()), [
     "PASS  the React Native app, signed, loaded the page that sets the cookie",
@@ -196,8 +229,8 @@ test("from the React Native app everything stays as it was", allowed, () => {
 });
 
 for (const [old, before, now] of [["gpui", "the previous GPUI build", "the new GPUI build"], ["react-native", "the React Native app", "the GPUI app"]]) {
-  test(`from ${before}, a restored tab can't fetch a lost cookie again`, allowed, () => {
-    const run = carry("restoredlost", { old });
+  test(`from ${before}, a restored tab can't fetch a lost cookie again`, allowed, async () => {
+    const run = await carry("restoredlost", { old });
     assert.equal(run.code, 1, run.all);
     assert.deepEqual(run.out.match(/^FAIL.*/gm), [`FAIL  ${now}, signed like it, decrypted the cookie with the same keychain item and sent it  (/check cookie=)`], run.all);
     assert.ok(run.out.includes(`INFO  ${now} asked for /set again and got no cookie there: /set cookie= (no cookie given: the old app has ended)\n`), run.all);
@@ -205,16 +238,17 @@ for (const [old, before, now] of [["gpui", "the previous GPUI build", "the new G
     restored(run);
   });
 
-  test(`from ${before}, a restored tab with its cookies intact passes`, allowed, () => {
-    const run = carry("restored", { old });
+  test(`from ${before}, a restored tab with its cookies intact passes`, allowed, async () => {
+    const run = await carry("restored", { old });
     assert.equal(run.code, 0, run.all);
     const cookie = /decrypted the cookie.*\/check cookie=signed_carry=([0-9a-f]{16})\)/.exec(run.out)?.[1];
     assert.ok(run.out.includes(`INFO  ${now} asked for /set again and got no cookie there: /set cookie=signed_carry=${cookie} (no cookie given: the old app has ended)\n`), run.all);
     restored(run);
   });
 
-  test(`from ${before}, the cookie is a new random one each time, and the output says when /set wasn't asked for again`, allowed, () => {
-    const [one, two] = [carry("good", { old }), carry("good", { old })].map((run) => {
+  test(`from ${before}, the cookie is a new random one each time, and the output says when /set wasn't asked for again`, allowed, async () => {
+    const runs = await Promise.all([carry("good", { old }), carry("good", { old })]);
+    const [one, two] = runs.map((run) => {
       assert.equal(run.code, 0, run.all);
       assert.ok(run.out.includes(`INFO  ${now} didn't ask for /set again\n`), run.all);
       return /\/check cookie=signed_carry=([0-9a-f]{16})\)/.exec(run.out)?.[1];
@@ -222,15 +256,15 @@ for (const [old, before, now] of [["gpui", "the previous GPUI build", "the new G
     assert.ok(one && two && one !== two, `${one} ${two}`);
   });
 
-  test(`from ${before}, one request without the cookie is enough to fail`, allowed, () => {
-    const run = carry("later", { old });
+  test(`from ${before}, one request without the cookie is enough to fail`, allowed, async () => {
+    const run = await carry("later", { old });
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, /^FAIL {2}.*decrypted the cookie.*\(\/check cookie=\)$/m);
     restored(run);
   });
 
-  test(`an old app that is still running stops the check, from ${before}`, allowed, () => {
-    const run = carry("twice", { old });
+  test(`an old app that is still running stops the check, from ${before}`, allowed, async () => {
+    const run = await carry("twice", { old });
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, new RegExp(`^FAIL {2}${before} is still running, so it could answer for the new app: process \\d+$`, "m"));
     assert.equal(run.state().opened.length, 1, "the new app was started");
@@ -239,8 +273,8 @@ for (const [old, before, now] of [["gpui", "the previous GPUI build", "the new G
 }
 
 for (const [name, problem] of [["nocookie", /FAIL {2}the new GPUI build.*\(\/check cookie=\)/], ["othercookie", /FAIL {2}the new GPUI build.*signed_carry=0123/], ["noitem", /FAIL {2}it created the Ardia Safe Storage item/]]) {
-  test(`it fails and puts the keychains back when the case is ${name}`, allowed, () => {
-    const run = carry(name);
+  test(`it fails and puts the keychains back when the case is ${name}`, allowed, async () => {
+    const run = await carry(name);
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, problem);
     assert.doesNotMatch(run.out, /this proves/);
@@ -248,18 +282,18 @@ for (const [name, problem] of [["nocookie", /FAIL {2}the new GPUI build.*\(\/che
   });
 }
 
-test("without the keychain item it claims only that the cookie came back", allowed, () => {
-  for (const old of ["gpui", "react-native"]) {
-    const run = carry("noitem", { old });
+test("without the keychain item it claims only that the cookie came back", allowed, async () => {
+  const runs = await Promise.all(["gpui", "react-native"].map((old) => carry("noitem", { old })));
+  for (const run of runs) {
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, /PASS {2}the (new GPUI build|GPUI app), signed like it, decrypted the cookie and sent it/);
     assert.doesNotMatch(run.out, /same keychain item/);
   }
 });
 
-test("a new build that never asks its feed fails in both directions, even though the old one asked", allowed, () => {
+test("a new build that never asks its feed fails in both directions, even though the old one asked", allowed, async () => {
   for (const old of ["gpui", "react-native"]) {
-    const run = carry("nofeed", { old });
+    const run = await carry("nofeed", { old });
     assert.equal(run.code, 1, run.all);
     assert.deepEqual(run.out.match(/^FAIL.*/gm), [`FAIL  the ${old === "gpui" ? "new GPUI build" : "GPUI app"} asked the local feed for updates, not the real one`], run.all);
     assert.doesNotMatch(run.out, /this proves/);
@@ -267,9 +301,9 @@ test("a new build that never asks its feed fails in both directions, even though
   }
 });
 
-test("an old app that never asks its feed fails in both directions, even though the new one asked", allowed, () => {
+test("an old app that never asks its feed fails in both directions, even though the new one asked", allowed, async () => {
   for (const old of ["gpui", "react-native"]) {
-    const run = carry("oldnofeed", { old });
+    const run = await carry("oldnofeed", { old });
     assert.equal(run.code, 1, run.all);
     assert.deepEqual(run.out.match(/^FAIL.*/gm), [`FAIL  the ${old === "gpui" ? "previous GPUI build" : "React Native app"} asked the local feed for updates, not the real one`], run.all);
     assert.doesNotMatch(run.out, /this proves/);
@@ -277,16 +311,16 @@ test("an old app that never asks its feed fails in both directions, even though 
   }
 });
 
-test("a failure halfway still puts the keychains back", allowed, () => {
-  const run = carry("halfway");
+test("a failure halfway still puts the keychains back", allowed, async () => {
+  const run = await carry("halfway");
   assert.notEqual(run.code, 0, run.all);
   assert.match(run.out, /FAIL {2}the carry-over on the real keychain stopped at line \d+: codesign .*"\$work\/quit"/);
   assert.ok(run.state().calls.includes("create-keychain"), String(run.state().calls));
   restored(run);
 });
 
-test("a restore that fails is a failure and names the keychains to set back", allowed, () => {
-  const run = carry("stuck");
+test("a restore that fails is a failure and names the keychains to set back", allowed, async () => {
+  const run = await carry("stuck");
   assert.equal(run.code, 1, run.all);
   assert.match(run.out, /PASS {2}the new GPUI build, signed like it, decrypted/);
   assert.match(run.out, /FAIL {2}the keychains weren't put back as they were/);
@@ -397,31 +431,31 @@ function leftAlone(run) {
   for (const step of [`security default-keychain -d user -s "${original.default}"`, `security list-keychains -d user -s "${original.list[0]}" "${original.list[1]}"`, `pkill -KILL -f "^`, `security delete-keychain "${run.state().default}"`, `rm -rf "${data}"`, "defaults delete com.ardia.browser.signedcarry"]) assert.ok(run.out.includes(step), `${step} is missing in ${run.out}`);
 }
 
-test("a test app that can't be killed is reported with its process number, and everything is left for it to end", allowed, () => {
-  const run = carry("good", { prepare: (dir) => inCleanUp(dir, "echo 999999; exit 0") });
+test("a test app that can't be killed is reported with its process number, and everything is left for it to end", allowed, async () => {
+  const run = await carry("good", { prepare: (dir) => inCleanUp(dir, "echo 999999; exit 0") });
   assert.match(run.out, /FAIL {2}a test app is still running and could reach the keychains: process 999999$/m);
   leftAlone(run);
 });
 
 for (const [how, instead] of [["fails", "exit 3"], ["hangs", "exec sleep 60"]]) {
-  test(`when the list of processes ${how} in the clean-up, nothing is put back or deleted, and it says what is left to do`, allowed, () => {
-    const run = carry("good", { prepare: (dir) => inCleanUp(dir, instead) });
+  test(`when the list of processes ${how} in the clean-up, nothing is put back or deleted, and it says what is left to do`, allowed, async () => {
+    const run = await carry("good", { prepare: (dir) => inCleanUp(dir, instead) });
     assert.match(run.out, /PASS {2}the new GPUI build, signed like it, decrypted/);
     assert.match(run.out, /^FAIL {2}the list of running processes couldn't be read, so a test app could still be running and reach the keychains$/m);
     leftAlone(run);
   });
 }
 
-test("when the list of processes can't be read, the new app isn't started after the old one", allowed, () => {
-  const run = carry("good", { prepare: (dir) => program(dir, "pgrep", "#!/bin/sh\nexit 3\n") });
+test("when the list of processes can't be read, the new app isn't started after the old one", allowed, async () => {
+  const run = await carry("good", { prepare: (dir) => program(dir, "pgrep", "#!/bin/sh\nexit 3\n") });
   assert.match(run.out, /^FAIL {2}the list of running processes couldn't be read, so the previous GPUI build could still be running and answer for the new app$/m);
   assert.equal(run.state().opened.length, 1, "the new app was started");
   leftAlone(run);
 });
 
-test("without a work folder of its own it changes nothing", allowed, () => {
+test("without a work folder of its own it changes nothing", allowed, async () => {
   for (const answer of ["exit 1", "echo", "mkdir -p \"$TMPDIR/other\"; echo \"$TMPDIR/other\""]) {
-    const run = carry("good", { prepare: (dir) => program(dir, "mktemp", `#!/bin/sh\n${answer}\n`) });
+    const run = await carry("good", { prepare: (dir) => program(dir, "mktemp", `#!/bin/sh\n${answer}\n`) });
     assert.notEqual(run.code, 0, run.all);
     assert.ok(run.state().calls.every((call) => call === "find-generic-password"), String(run.state().calls));
     assert.ok(existsSync(run.script));
@@ -429,17 +463,17 @@ test("without a work folder of its own it changes nothing", allowed, () => {
   }
 });
 
-test("a local server that ignores the request to stop is killed instead of waited for", allowed, () => {
+test("a local server that ignores the request to stop is killed instead of waited for", allowed, async () => {
   const stubborn = (dir) => program(dir, "python3", `#!/bin/sh\ntrap '' TERM\nexec "${pythonPath}" "$@"\n`);
-  const run = carry("good", { prepare: stubborn, timeout: 40_000 });
+  const run = await carry("good", { prepare: stubborn, timeout: 40_000 });
   assert.equal(run.code, 0, run.all);
   cleanedUp(run);
 });
 
 for (const [which, prepare] of [["the timeout this machine has", () => {}], ["the timeout CI installs when there is none", ciTimeout]]) {
-  test(`a security command that hangs in the clean-up is killed and reported, with ${which}`, allowed, () => {
+  test(`a security command that hangs in the clean-up is killed and reported, with ${which}`, allowed, async () => {
     const began = Date.now();
-    const run = carry("frozen", { prepare, env: { ...ci, SIGNED_CARRY_SECURITY_SECONDS: "2" } });
+    const run = await carry("frozen", { prepare, env: { ...ci, SIGNED_CARRY_SECURITY_SECONDS: "2" } });
     assert.ok(Date.now() - began < 30_000, `${Date.now() - began} ms`);
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, /PASS {2}the new GPUI build, signed like it, decrypted/);
@@ -451,8 +485,8 @@ for (const [which, prepare] of [["the timeout this machine has", () => {}], ["th
   });
 }
 
-test("on a Mac without timeout, the one CI installs can be set up twice", allowed, () => {
-  const run = carry("good", { hasTimeout: false, prepare: ciTimeout });
+test("on a Mac without timeout, the one CI installs can be set up twice", allowed, async () => {
+  const run = await carry("good", { hasTimeout: false, prepare: ciTimeout });
   assert.equal(run.code, 0, run.all);
   assert.match(readFileSync(join(run.dir, "bin/timeout"), "utf8"), /^#!\/usr\/bin\/env python3/);
 });
@@ -468,30 +502,25 @@ test("the tests refuse a machine nobody named, a wrong name and a claim to be CI
   assert.equal(refusal({ env: { SIGNED_CARRY_TEST_HOST: "instabox-lubeman-1" }, host: "instabox-lubeman-1", user: "admin", signs: false }), false);
 });
 
-function withSigns(dir, signs) {
-  const script = join(dir, "repo", skill, "signed-carryover.sh");
-  writeFileSync(script, readFileSync(script, "utf8").replace(/^github_signs=".*"$/m, `github_signs="${signs.join(" ")}"`));
-}
-
-test("any one file of a GitHub runner is enough, but only for the user runner", allowed, () => {
+test("any one file of a GitHub runner is enough, but only for the user runner", allowed, async () => {
   assert.ok(githubSigns.filter((sign) => sign.startsWith("/Users/runner/") || sign.startsWith("/opt/hca/")).length > 1, "a nightly must not depend on one path");
-  for (const present of [0, 1, 2]) {
-    const run = carry("good", { prepare: (dir) => {
-      withSigns(dir, ["/no/a", "/no/b", "/no/c"].map((sign, n) => (n === present ? join(dir, "state.json") : sign)));
-    } });
+  const runs = await Promise.all([0, 1, 2].map((present) => carry("good", { prepare: (dir) => {
+    withSigns(dir, ["/no/a", "/no/b", "/no/c"].map((sign, n) => (n === present ? join(dir, "state.json") : sign)));
+  } })));
+  for (const run of runs) {
     assert.equal(run.code, 0, run.all);
     restored(run);
   }
 });
 
-test("the script refuses a machine that only claims to be CI, before it calls or makes anything", allowed, () => {
+test("the script refuses a machine that only claims to be CI, before it calls or makes anything", allowed, async () => {
   const elsewhere = (user) => (dir) => {
     program(dir, "id", `#!/bin/sh\necho ${user}\n`);
     if (user === "runner") withSigns(dir, ["/no/such-folder", "/no/such-file"]);
   };
   const noSigns = /none of the files of a GitHub runner is here: \/no\/such-folder \/no\/such-file\)/;
   for (const [named, user, missing] of [["", "someone", /the user is someone, not runner\)/], [thisHost, "someone", /the user is someone, not runner\)/], ["", "runner", noSigns], [thisHost, "runner", noSigns]]) {
-    const run = carry("good", { prepare: elsewhere(user), env: { ...ci, SIGNED_CARRY_TEST_HOST: named } });
+    const run = await carry("good", { prepare: elsewhere(user), env: { ...ci, SIGNED_CARRY_TEST_HOST: named } });
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, /^FAIL {2}the carry-over on the real keychain wasn't tested \(GITHUB_ACTIONS is set, but this isn't a GitHub runner: /);
     assert.match(run.out, missing);
@@ -507,12 +536,12 @@ function withRealTools(dir, tools) {
   return reached;
 }
 
-test("a Mac named as the test Mac, with real tools on its search path, is refused before any of them is called", allowed, () => {
+test("a Mac named as the test Mac, with real tools on its search path, is refused before any of them is called", allowed, async () => {
   const at = setUp();
   const reached = withRealTools(at.dir, standIns);
   program(at.dir, "id", "#!/bin/sh\necho someone\n");
   program(at.dir, "hostname", `#!/bin/sh\necho ${thisHost}\n`);
-  const run = spawnSync("bash", at.args, { encoding: "utf8", timeout: 60_000, env: environment(at.dir, "good", { ...ci, SIGNED_CARRY_TEST_HOST: thisHost }) });
+  const run = await runBash(at.args, { timeout: 60_000, env: environment(at.dir, "good", { ...ci, SIGNED_CARRY_TEST_HOST: thisHost }) });
   assert.ok(!existsSync(reached), existsSync(reached) && readFileSync(reached, "utf8"));
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.match(run.stdout, /wasn't tested \(GITHUB_ACTIONS is set, but this isn't a GitHub runner: the user is someone, not runner\)/);
@@ -520,25 +549,22 @@ test("a Mac named as the test Mac, with real tools on its search path, is refuse
 });
 
 for (const tool of standIns) {
-  test(`one real ${tool} among the stand-ins keeps the tests from starting the script`, allowed, () => {
+  test(`one real ${tool} among the stand-ins keeps the tests from starting the script`, allowed, async () => {
     let reached = "";
-    assert.throws(() => carry("good", { prepare: (dir) => { reached = withRealTools(dir, [tool]); } }), new RegExp(`not started: ${tool} isn't a stand-in`));
+    await assert.rejects(() => carry("good", { prepare: (dir) => { reached = withRealTools(dir, [tool]); } }), new RegExp(`not started: ${tool} isn't a stand-in`));
     assert.ok(reached && !existsSync(reached), "the real tool was called");
   });
 }
 
 for (const tool of standIns) {
-  test(`without its stand-in for ${tool} the script fails and never reaches a real one`, allowed, () => {
+  test(`without its stand-in for ${tool} the script fails and never reaches a real one`, allowed, async () => {
     const at = setUp();
     const reached = join(at.dir, "reached");
     mkdirSync(join(at.dir, "real"));
     writeFileSync(join(at.dir, "real", tool), `#!/bin/sh\necho "$0 $*" >> "${reached}"\n`, { mode: 0o755 });
     rmSync(join(at.dir, "bin", tool));
-    const before = process.env.PATH;
-    process.env.PATH = `${join(at.dir, "real")}:${before}`;
-    const env = environment(at.dir, "good", ci);
-    process.env.PATH = before;
-    const run = spawnSync("bash", at.args, { encoding: "utf8", timeout: 60_000, env });
+    const env = environment(at.dir, "good", ci, { ...process.env, PATH: `${join(at.dir, "real")}:${process.env.PATH}` });
+    const run = await runBash(at.args, { timeout: 60_000, env });
     assert.equal(run.status, 1, run.stdout + run.stderr);
     assert.match(run.stdout, new RegExp(`wasn't tested \\(no ${tool} on the search path\\)`));
     assert.ok(!existsSync(reached), "the marker in the real tool's place was called");
@@ -550,14 +576,18 @@ for (const tool of standIns) {
 const infoOf = (version) => readFileSync(join(root, "scripts/release/fixtures", `info-${version}.plist`));
 const asBinary = (plist) => spawnSync(pythonPath, ["-c", "import plistlib, sys; sys.stdout.buffer.write(plistlib.dumps(plistlib.loads(sys.stdin.buffer.read()), fmt=plistlib.FMT_BINARY))"], { input: plist }).stdout;
 
-test("the published apps' own Info.plist files, as text and as binary, pick the right direction", allowed, () => {
+test("the published apps' own Info.plist files, as text and as binary, pick the right direction", allowed, async () => {
+  const cases = [];
   for (const [old, says] of [["0.2.50", "from the React Native app 0.2.50 to the GPUI app 0.2.53-nightly.7"], ["0.2.53-nightly.7", "from the previous GPUI build 0.2.53-nightly.7 to the new GPUI build 0.2.53-nightly.7"]]) for (const format of [(plist) => plist, asBinary]) {
     const prepare = (dir) => {
       writeFileSync(join(dir, "before/Ardia.app/Contents/Info.plist"), format(infoOf(old)));
       writeFileSync(join(dir, "after/Ardia.app/Contents/Info.plist"), format(infoOf("0.2.53-nightly.7")));
     };
     assert.equal(format(infoOf(old)).subarray(0, 6).toString() === "bplist", format === asBinary);
-    const run = carry("good", { prepare });
+    cases.push({ old, says, promise: carry("good", { prepare }) });
+  }
+  for (const { old, says, promise } of cases) {
+    const run = await promise;
     assert.equal(run.code, 0, run.all);
     assert.ok(run.out.includes(`INFO  ${says}\n`), run.all);
     assert.equal(/backup of the React Native documents/.test(run.out), old === "0.2.50");
@@ -565,7 +595,7 @@ test("the published apps' own Info.plist files, as text and as binary, pick the 
   }
 });
 
-test("an app that doesn't say clearly which one it is fails instead of picking a direction", allowed, () => {
+test("an app that doesn't say clearly which one it is fails instead of picking a direction", allowed, async () => {
   const text = infoOf("0.2.53-nightly.7").toString();
   const mark = /\s*<key>ArdiaMacApp<\/key>\s*<string>gpui<\/string>/;
   assert.match(text, mark);
@@ -577,7 +607,7 @@ test("an app that doesn't say clearly which one it is fails instead of picking a
     ["after", infoOf("0.2.50"), /the new app 0\.2\.50 is the React Native app/],
   ]) {
     const file = (dir) => join(dir, where, "Ardia.app/Contents/Info.plist");
-    const run = carry("good", { prepare: (dir) => (plist === null ? rmSync(file(dir)) : writeFileSync(file(dir), plist)) });
+    const run = await carry("good", { prepare: (dir) => (plist === null ? rmSync(file(dir)) : writeFileSync(file(dir), plist)) });
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, reason);
     assert.ok(run.state().calls.every((call) => call === "find-generic-password"), String(run.state().calls));
@@ -597,16 +627,16 @@ test("neither the script nor what it loads calls a tool by its full path", () =>
   assert.deepEqual([...readFileSync(join(root, loaded[0]), "utf8").matchAll(/^\. "([^"]+)"$/gm)].map(([, file]) => file), ["$here/lib/harness.sh", "$harness_root/scripts/release/keychains.sh"]);
 });
 
-test("on a person's Mac it skips with its reason and never asks the keychain anything", allowed, () => {
+test("on a person's Mac it skips with its reason and never asks the keychain anything", allowed, async () => {
   for (const env of [{}, { SMOKE_REAL_IDENTITY: "1", RUNNER_ENVIRONMENT: "github-hosted" }]) {
-    const run = carry("good", { env });
+    const run = await carry("good", { env });
     assert.equal(run.code, 0, run.all);
     assert.match(run.out, /^SKIP {2}the carry-over on the real keychain \(CI only/);
     assert.deepEqual(run.state().calls, []);
   }
 });
 
-test("in CI a refusal fails before any keychain is changed", allowed, () => {
+test("in CI a refusal fails before any keychain is changed", allowed, async () => {
   const realApp = (dir) => mkdirSync(join(dir, "Applications/Ardia.app"), { recursive: true });
   const realData = (dir) => mkdirSync(join(dir, "home/Library/Application Support/com.ardia.browser"), { recursive: true });
   for (const [reason, options] of [
@@ -616,7 +646,7 @@ test("in CI a refusal fails before any keychain is changed", allowed, () => {
     [/has a real Ardia: .*com\.ardia\.browser/, { prepare: realData }],
     [/has a real Ardia: its Ardia Safe Storage keychain item/, { item: true }],
   ]) for (const old of ["gpui", "react-native"]) {
-    const run = carry("good", { ...options, old });
+    const run = await carry("good", { ...options, old });
     assert.equal(run.code, 1, run.all);
     assert.match(run.out, /^FAIL {2}the carry-over on the real keychain wasn't tested/);
     assert.match(run.out, reason);
@@ -626,13 +656,13 @@ test("in CI a refusal fails before any keychain is changed", allowed, () => {
   }
 });
 
-test("without a team's certificate the check between two GPUI builds fails, and the React Native one still skips", allowed, () => {
+test("without a team's certificate the check between two GPUI builds fails, and the React Native one still skips", allowed, async () => {
   const env = { ...ci, SMOKE_SIGNING_IDENTITY: "", SMOKE_ADHOC_FALLBACK: "1" };
-  const gpui = carry("good", { env });
+  const [gpui, reactNative] = await Promise.all([carry("good", { env }), carry("good", { env, old: "react-native" })]);
   assert.equal(gpui.code, 1, gpui.all);
   assert.match(gpui.out, /FAIL {2}the carry-over between two GPUI builds on the real keychain wasn't tested \(no Apple identity/);
-  const reactNative = carry("good", { env, old: "react-native" });
   assert.equal(reactNative.code, 0, reactNative.all);
   assert.match(reactNative.out, /SKIP {2}the carry-over on the real keychain: it needs copies signed/);
   for (const run of [gpui, reactNative]) restored(run);
+});
 });

@@ -82,28 +82,59 @@ export function listsLogin(instance, url, username) {
   return onPasswordPage(instance, url, (page) => page.eval(listed)).catch(() => null);
 }
 
+const MARKED = `!globalThis.beforeReload && document.readyState === "complete" && !!${PASSWORD_FIELD}?.matches(":autofill")`;
+const PAINTED = `performance.getEntriesByType("paint").some((entry) => entry.name === "first-contentful-paint")`;
+const WATCH_CLICKS = `addEventListener("mousedown", () => { globalThis.clickArrived = true; }, true)`;
+const SHOWN = `[document.readyState, document.visibilityState, ${PASSWORD_FIELD} ? "with the login form" : "without a login form"].join(", ")`;
+
 export const filledLogin = (instance, url, waitMs = FORM_WAIT_MS) => tabAt(instance, url, async (page) => {
+  const began = Date.now();
+  const seen = {};
+  const reached = async (step, waited, expression) => {
+    if (!(await within(waited, () => page.eval(expression)))) return false;
+    seen[step] = Date.now() - began;
+    return true;
+  };
+  let login = null;
   await page.eval("globalThis.beforeReload = true");
   await page.send("Page.reload");
-  if (!(await within(waitMs, () => page.eval(`!globalThis.beforeReload && document.readyState === "complete" && !!${PASSWORD_FIELD}?.matches(":autofill")`)))) return null;
-  for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: 20, y: 20, button: "left", clickCount: 1 });
-  return within(5_000, async () => {
-    const filled = await page.eval(`({ username: document.querySelector("[name=username]").value, password: ${PASSWORD_FIELD}.value })`);
-    return filled.password ? filled : null;
-  });
+  if ((await reached("filled", waitMs, MARKED)) && (await reached("painted", waitMs, PAINTED))) {
+    await page.eval(WATCH_CLICKS);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x: 20, y: 20, button: "left", clickCount: 1 });
+    if (await reached("clicked", 5_000, "globalThis.clickArrived === true")) login = await within(5_000, async () => {
+      const read = await page.eval(`({ username: document.querySelector("[name=username]").value, password: ${PASSWORD_FIELD}.value })`);
+      return read.password ? read : null;
+    });
+  }
+  if (login) seen.read = Date.now() - began;
+  else seen.page = (await page.eval(SHOWN).catch(() => null)) ?? "no answer";
+  return { login, seen };
 });
 
 export async function tryLogin(instance, login, { save = false, waitMs } = {}) {
   try {
     if (save) await saveLogin(instance, login.url, login);
-    const filled = await filledLogin(instance, login.url, waitMs);
-    return { filled, listed: filled ? null : await listsLogin(instance, login.url, login.username) };
+    const { login: filled, seen } = await filledLogin(instance, login.url, waitMs);
+    return { filled, seen, listed: filled ? null : await listsLogin(instance, login.url, login.username) };
   } catch (error) {
     return { untested: `NOT TESTED: ${error.message}` };
   }
 }
 
-export function judgeLogin({ stored, filled, listed = null, untested = null }, wanted) {
+export function loginSteps({ seen } = {}) {
+  if (!seen) return "no step was reached";
+  const steps = ["filled", "painted", "clicked", "read"].map((step) => (seen[step] === undefined ? `not ${step}` : `${step} after ${seen[step]} ms`));
+  return `${steps.join(", ")}${seen.page ? `; the page: ${seen.page}` : ""}`;
+}
+
+function unreadReason(seen) {
+  if (seen?.filled === undefined) return "but the login form stayed empty";
+  if (seen.painted === undefined) return "and the login form was filled, but its page was never painted, so no click could reach it";
+  if (seen.clicked === undefined) return "and the login form was filled, but the click that lets a page read it never arrived";
+  return "and the login form was filled and clicked, but the page couldn't read it";
+}
+
+export function judgeLogin({ stored, filled, seen, listed = null, untested = null }, wanted) {
   if (!wanted) return "NOT TESTED: there is no saved login from the previous build to compare with";
   if (untested) return untested;
   if (filled) {
@@ -112,8 +143,8 @@ export function judgeLogin({ stored, filled, listed = null, untested = null }, w
   }
   if (!stored) return "the saved login is gone";
   if (listed === false) return "the saved login is there, but its password can't be read";
-  if (listed) return "the saved login is there and listed, but the login form stayed empty, so its password isn't proven readable";
-  return "the saved login is there, but the login form stayed empty, so its password wasn't read";
+  if (listed) return `the saved login is there and listed, ${unreadReason(seen)}, so its password isn't proven readable`;
+  return `the saved login is there, ${unreadReason(seen)}, so its password wasn't read`;
 }
 
 export function storedUsernames(engine, profiles, origin) {

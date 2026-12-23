@@ -6,7 +6,10 @@ use crate::splits::{SplitSlot, SplitView};
 use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+mod cleared;
 mod whole_closes;
+
+pub use cleared::ClearedTabs;
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
@@ -724,20 +727,6 @@ impl ParkedPins {
                     })
         })
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClearedTabs {
-    pub window_id: WindowId,
-    pub profile_id: ProfileId,
-    pub entries: Vec<ClosedTab>,
-    pub closed_entry_ids: Vec<EntryId>,
-    pub tab_order: Vec<TabId>,
-    pub groups: Vec<TabGroup>,
-    pub splits: Vec<SplitView>,
-    pub selected: Option<TabId>,
-    pub fingerprint: u64,
-    pub cleared_at: Millis,
 }
 
 pub fn window_fingerprint(

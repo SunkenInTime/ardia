@@ -19,6 +19,13 @@ pub fn load(tab: &TabId, url: &str) {
     }
 }
 
+pub fn pages_before(tab: &TabId) -> Vec<String> {
+    let web = with_page(tab, |page| page.web.clone());
+    web.map(|web| unsafe { web.backForwardList().backList() })
+        .map(|list| list.iter().map(|item| item_url(&item)).collect())
+        .unwrap_or_default()
+}
+
 pub fn go_back(tab: &TabId) {
     queue_page_step(tab, Step::Back, |page| unsafe { page.web.canGoBack() });
 }

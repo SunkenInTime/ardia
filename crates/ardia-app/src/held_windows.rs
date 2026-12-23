@@ -131,6 +131,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn dispatch_to_store(&self, action: Action) -> Result<Outcome, ActionError> {
+        self.forget_pages_deleted_by(&action);
         if !self.holds_windows() {
             return self.commit_action(action);
         }

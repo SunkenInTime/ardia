@@ -107,6 +107,9 @@ struct ScreenLayoutTests {
     b = a
     b.divisions = [CGRect(x: 0, y: 1, width: 2, height: 3)]
     #expect(a != b)
+    b = a
+    b.occlusions = [CGRect(x: 382, y: 0, width: 84, height: 174)]
+    #expect(a != b)
   }
 
   @Test func `only wide and split are Duo layouts`() {

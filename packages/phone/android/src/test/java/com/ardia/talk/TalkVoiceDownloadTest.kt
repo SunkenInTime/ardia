@@ -11,6 +11,7 @@ import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.util.Collections
@@ -365,7 +366,10 @@ class TalkVoiceDownloadTest {
         val firstFolder = download { ok(pack) }.fetch().use { it.folder }
         assertEquals(firstFolder, TalkVoiceFolder.staged(store, pinned))
 
-        File(firstFolder, "model.q8.gguf").writeBytes("x".repeat(contents.getValue("model.q8.gguf").length).toByteArray())
+        val model = File(firstFolder, "model.q8.gguf")
+        val later = FileTime.fromMillis(model.lastModified() + 5_000)
+        model.writeBytes("x".repeat(contents.getValue("model.q8.gguf").length).toByteArray())
+        Files.setLastModifiedTime(model.toPath(), later)
         assertNull(TalkVoiceFolder.staged(store, pinned))
         assertFalse(firstFolder.exists())
 

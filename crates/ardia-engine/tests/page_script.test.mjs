@@ -9,6 +9,8 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
 
+const LATE_SECURE_OBJECTS = ["MediaKeySystemAccess", "MediaKeys", "MediaKeySession", "MediaKeyStatusMap", "Notification", "ServiceWorkerRegistration"];
+
 function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
@@ -25,6 +27,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   const openCalls = [];
   let drmReject = null;
   let keysReject = null;
+  let keysAnswer = null;
   let pageMedia = [];
   let pageHosts = [];
 
@@ -451,6 +454,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return this._keySystem;
     }
     createMediaKeys() {
+      if (keysAnswer) return keysAnswer;
       if (keysReject) return Promise.reject(keysReject);
       return Promise.resolve(new MediaKeys());
     }
@@ -571,10 +575,6 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     UIEvent,
     Navigator,
     DOMException,
-    MediaKeySystemAccess,
-    MediaKeys,
-    MediaKeySession,
-    MediaKeyStatusMap,
     URL: PageURL,
     MutationObserver,
     isSecureContext: false,
@@ -618,12 +618,18 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   sandbox.parent = sandbox.top;
   sandbox.self = sandbox;
 
+  const readTooEarly = new Set();
+  const lateNames = LATE_SECURE_OBJECTS.filter((name) => !(name in sandbox));
+  for (const name of lateNames) Object.defineProperty(sandbox, name, { get: () => void readTooEarly.add(name), configurable: true });
+
   const context = vm.createContext(sandbox);
   contextGlobal = vm.runInContext("globalThis", context);
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
   });
+  for (const name of lateNames) delete sandbox[name];
+  Object.assign(sandbox, { MediaKeySystemAccess, MediaKeys, MediaKeySession, MediaKeyStatusMap });
 
   const runFrames = () => {
     for (const fn of frames.splice(0)) fn(nowMs);
@@ -690,6 +696,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     frames,
     observed,
     pendingDelays,
+    readTooEarly,
     listenerTypes,
     dispatchAlong,
     layoutReads: () => layoutReads,
@@ -705,6 +712,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     setKeysReject: (error) => {
       keysReject = error;
+    },
+    setKeysAnswer: (answer) => {
+      keysAnswer = answer;
     },
     setPageMedia: (media) => {
       pageMedia = media;
@@ -1139,6 +1149,141 @@ test("a shadow-root video playing cancels the offer a click armed in a subframe"
   assert.equal(graceTimers(env), 0);
   env.flushTimers();
   assert.deepEqual(drmReports(env), []);
+});
+
+test("asking for Widevine without creating keys stays quiet, clicked or not", async () => {
+  for (const clicked of [true, false]) {
+    const env = loadPageScript();
+    env.setPageMedia([shownVideo(env)]);
+    env.setUserActive(clicked);
+    await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+    env.flushTimers();
+    assert.deepEqual(drmReports(env), [], `clicked: ${clicked}`);
+  }
+});
+
+test("keys that are created stay quiet", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  const access = await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  assert.ok(await access.createMediaKeys());
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("keys refused after a click stay quiet on a page without a video and in a hidden frame", async () => {
+  const videoless = loadPageScript();
+  await refuseKeys(videoless, "com.widevine.alpha", 1, { clicked: true });
+  videoless.flushTimers();
+  assert.deepEqual(drmReports(videoless), []);
+
+  const hidden = loadPageScript({ top: false, viewport: { width: 0, height: 0 } });
+  hidden.setPageMedia([shownVideo(hidden)]);
+  await refuseKeys(hidden, "com.widevine.alpha", 1, { clicked: true });
+  hidden.flushTimers();
+  assert.deepEqual(drmReports(hidden), []);
+});
+
+const pressPlay = (env, video, fields = {}) => {
+  Object.assign(video, { _paused: false, ended: false, ...fields });
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("play", video));
+};
+
+test("a stalled video offers after refused keys, but not in a hidden frame", async () => {
+  for (const [viewport, wanted] of [[{ width: 640, height: 360 }, 1], [{ width: 0, height: 0 }, 0]]) {
+    const env = loadPageScript({ top: false, viewport });
+    const video = shownVideo(env);
+    env.setPageMedia([video]);
+    await refuseWidevineKeys(env);
+    pressPlay(env, video);
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, `${viewport.width} px wide`);
+  }
+});
+
+test("an ordinary file that loads slowly after refused keys stays quiet, a stream that needs them offers", async () => {
+  for (const [currentSrc, wanted] of [["https://site.example/clip.mp4", 0], ["blob:https://site.example/1", 1]]) {
+    const env = loadPageScript();
+    const video = shownVideo(env);
+    env.setPageMedia([video]);
+    await refuseWidevineKeys(env);
+    pressPlay(env, video, { networkState: 2, currentSrc });
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, currentSrc);
+  }
+});
+
+test("an ordinary file that loads slowly inside an open shadow root stays quiet too", async () => {
+  for (const [currentSrc, wanted] of [["https://site.example/clip.mp4", 0], ["blob:https://site.example/1", 1]]) {
+    const env = loadPageScript();
+    const video = Object.assign(shownVideo(env), { networkState: 2, currentSrc });
+    env.setPageHosts([shadowHostOf([video])]);
+    await refuseWidevineKeys(env);
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, currentSrc);
+  }
+});
+
+test("a page reports refused keys once", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  await refuseKeys(env, "com.widevine.alpha", 2, { clicked: true });
+  env.flushTimers();
+  assert.equal(drmReports(env).length, 1);
+});
+
+const keyMethods = (env) => [
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeySystemAccess.prototype, "createMediaKeys"),
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeys.prototype, "createSession"),
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeySession.prototype, "update"),
+];
+
+test("a page that never asks for protected playback keeps the browser's own key methods", async () => {
+  const env = loadPageScript();
+  const before = keyMethods(env);
+  env.flushTimers();
+  await env.navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{}]);
+  assert.deepEqual(keyMethods(env), before);
+});
+
+test("a page that replaces the object functions doesn't see or stop the watching of refused keys", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  vm.runInContext(
+    `globalThis.seen = []; for (const name of ["defineProperty", "getOwnPropertyDescriptor", "getPrototypeOf"]) Object[name] = () => { seen.push(name); throw new Error(name); };`,
+    env.context,
+  );
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  assert.equal(env.sandbox.seen.length, 0);
+  assert.equal(drmReports(env).length, 1);
+});
+
+test("the watched key methods look and answer like the browser's own", async () => {
+  const env = loadPageScript();
+  const before = keyMethods(env);
+  const error = new Error("CDM Factory creation failed.");
+  const asked = env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  const watchedByThen = asked.then(() => keyMethods(env)[0].value !== before[0].value);
+  const access = await asked;
+  assert.equal(await watchedByThen, true);
+  keyMethods(env).forEach(({ value, ...flags }, i) => {
+    const { value: native, ...nativeFlags } = before[i];
+    assert.deepEqual(flags, nativeFlags);
+    assert.equal(value.name, native.name);
+    assert.equal(value.length, native.length);
+    assert.match(Function.prototype.toString.call(value), /\[native code\]/);
+  });
+  const answer = Promise.reject(error);
+  env.setKeysAnswer(answer);
+  assert.equal(access.createMediaKeys(), answer);
+  await assert.rejects(answer, error);
+});
+
+test("the script reads no object at start that a secure page only gets later, except ones it asks for again", () => {
+  assert.deepEqual([...loadPageScript().readTooEarly], ["Notification"]);
 });
 
 test("a Widevine probe refused without a click stays quiet", async () => {

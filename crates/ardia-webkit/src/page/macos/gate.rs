@@ -68,7 +68,7 @@ impl StepTarget for OpeningPage {
     }
 }
 
-fn item_url(item: &objc2_web_kit::WKBackForwardListItem) -> String {
+pub(super) fn item_url(item: &objc2_web_kit::WKBackForwardListItem) -> String {
     unsafe { item.URL() }
         .absoluteString()
         .map(|url| url.to_string())

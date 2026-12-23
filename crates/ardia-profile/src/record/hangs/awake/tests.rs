@@ -1,3 +1,5 @@
+mod timings;
+
 use std::sync::{MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -316,4 +318,26 @@ fn the_unmeasured_tail_leaves_out_only_the_sleep_after_the_last_work() {
             }
         }
     });
+}
+
+#[test]
+fn a_sleep_inside_a_stretch_never_adds_to_it_at_any_edge() {
+    let edges = [
+        0,
+        1,
+        CLOCK_NOISE_NS - 1,
+        CLOCK_NOISE_NS,
+        CLOCK_NOISE_NS + 1,
+        HOUR_NS,
+        u64::MAX - 1,
+        u64::MAX,
+    ];
+    for awake in edges {
+        for slept in edges {
+            for noise in edges {
+                check_sleep_inside(awake, slept, noise);
+            }
+        }
+    }
+    assert_eq!(slept_inside_ns(SECOND_NS, HOUR_NS), 0);
 }

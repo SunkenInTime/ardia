@@ -3323,17 +3323,14 @@ impl EntityInputHandler for TextInput {
                 origin + point(right, start.y + wrapped.line_height()),
             ));
         }
-        let line = self.viewport.layout()?;
+        let Some(line) = self.viewport.layout() else {
+            return Some(Bounds::new(bounds.origin, size(px(0.), bounds.size.height)));
+        };
         let range = self.range_from_utf16(&range_utf16);
+        let x = |at| bounds.left() + line.x_for_index(self.shown_offset(at)) - self.viewport.x;
         Some(Bounds::from_corners(
-            point(
-                bounds.left() + line.x_for_index(self.shown_offset(range.start)) - self.viewport.x,
-                bounds.top(),
-            ),
-            point(
-                bounds.left() + line.x_for_index(self.shown_offset(range.end)) - self.viewport.x,
-                bounds.bottom(),
-            ),
+            point(x(range.start), bounds.top()),
+            point(x(range.end), bounds.bottom()),
         ))
     }
 
@@ -7145,6 +7142,110 @@ mod tests {
         });
         assert!(!taken);
         assert_eq!(text_of(&input, cx), "ab\u{306B}");
+    }
+
+    fn composition_caret(
+        input: &Entity<TextInput>,
+        cx: &mut VisualTestContext,
+        range: Range<usize>,
+    ) -> Option<Bounds<Pixels>> {
+        let field_bounds = input
+            .read_with(cx, |i, _| i.viewport.bounds)
+            .expect("the field was painted");
+        cx.update(|window, cx| {
+            input.update(cx, |i, cx| {
+                i.bounds_for_range(range, field_bounds, window, cx)
+            })
+        })
+    }
+
+    fn start_composing(input: &Entity<TextInput>, cx: &mut VisualTestContext, text: &str) {
+        cx.update(|window, cx| {
+            input.update(cx, |i, cx| {
+                let end = text.encode_utf16().count();
+                i.replace_and_mark_text_in_range(None, text, Some(end..end), window, cx)
+            })
+        });
+    }
+
+    fn caret_asked_while_marking(
+        input: &Entity<TextInput>,
+        cx: &mut VisualTestContext,
+        text: &str,
+        range: Range<usize>,
+    ) -> Option<Bounds<Pixels>> {
+        let field_bounds = input
+            .read_with(cx, |i, _| i.viewport.bounds)
+            .expect("the field was painted");
+        cx.update(|window, cx| {
+            input.update(cx, |i, cx| {
+                let end = text.encode_utf16().count();
+                i.replace_and_mark_text_in_range(None, text, Some(end..end), window, cx);
+                i.bounds_for_range(range, field_bounds, window, cx)
+            })
+        })
+    }
+
+    #[gpui::test]
+    fn an_empty_field_tells_the_input_method_where_the_caret_is_before_it_repaints(
+        cx: &mut TestAppContext,
+    ) {
+        for multiline in [false, true] {
+            let (input, cx) = field(cx, multiline);
+            let field_bounds = input
+                .read_with(cx, |i, _| i.viewport.bounds)
+                .expect("the field was painted");
+            let caret = caret_asked_while_marking(&input, cx, "n", 0..1)
+                .expect("the input method asks for the caret before the field repaints");
+            assert!(caret.size.height > px(0.));
+            assert!(caret.size.height <= field_bounds.size.height);
+            assert!(caret.origin.x >= field_bounds.left());
+            assert!(caret.origin.x < field_bounds.right());
+            assert!(caret.origin.y >= field_bounds.top());
+            assert!(caret.origin.y < field_bounds.bottom());
+        }
+    }
+
+    #[gpui::test]
+    fn an_empty_single_line_field_puts_the_caret_at_its_left_edge(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        let field_bounds = input
+            .read_with(cx, |i, _| i.viewport.bounds)
+            .expect("the field was painted");
+        let caret = caret_asked_while_marking(&input, cx, "n", 0..1).expect("a caret rectangle");
+        assert_eq!(caret.origin, field_bounds.origin);
+        assert_eq!(caret.size.width, px(0.));
+        assert_eq!(caret.size.height, field_bounds.size.height);
+    }
+
+    #[gpui::test]
+    fn the_first_letter_is_painted_where_the_input_method_was_told(cx: &mut TestAppContext) {
+        for multiline in [false, true] {
+            let (input, cx) = field(cx, multiline);
+            let told = caret_asked_while_marking(&input, cx, "n", 0..0)
+                .expect("a caret before the letter is painted");
+            cx.run_until_parked();
+            let painted =
+                composition_caret(&input, cx, 0..0).expect("a caret after the letter is painted");
+            assert_eq!(painted.origin, told.origin);
+        }
+    }
+
+    #[gpui::test]
+    fn a_painted_single_line_field_puts_the_caret_after_the_text_before_it(
+        cx: &mut TestAppContext,
+    ) {
+        let (input, cx) = field(cx, false);
+        let field_bounds = input
+            .read_with(cx, |i, _| i.viewport.bounds)
+            .expect("the field was painted");
+        cx.simulate_input("ab");
+        start_composing(&input, cx, "\u{306B}");
+        cx.run_until_parked();
+        let caret = composition_caret(&input, cx, 2..3).expect("a caret rectangle");
+        assert!(caret.origin.x > field_bounds.left());
+        assert!(caret.size.width > px(0.));
+        assert_eq!(caret.size.height, field_bounds.size.height);
     }
 
     #[gpui::test]

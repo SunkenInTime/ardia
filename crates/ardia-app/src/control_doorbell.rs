@@ -513,23 +513,14 @@ struct LiveConnection {
     grant: Grant,
     issued_token: bool,
     retired: bool,
-    peer: Option<PeerHandle>,
+    peer: PeerHandle,
 }
 
 impl LiveConnection {
     fn new(grant: Grant, peer: PeerHandle) -> Self {
         Self {
             grant,
-            peer: Some(peer),
-            issued_token: false,
-            retired: false,
-        }
-    }
-
-    fn remote(grant: Grant) -> Self {
-        Self {
-            grant,
-            peer: None,
+            peer,
             issued_token: false,
             retired: false,
         }
@@ -537,9 +528,7 @@ impl LiveConnection {
 
     fn retire(&mut self) {
         self.retired = true;
-        if let Some(peer) = &self.peer {
-            peer.hang_up();
-        }
+        self.peer.hang_up();
     }
 }
 

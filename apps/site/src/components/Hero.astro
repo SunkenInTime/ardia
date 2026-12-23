@@ -9,7 +9,7 @@ const reducedPosters = HERO_POSTERS.filter((poster) => poster.media.includes("pr
 const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.media.includes("prefers-reduced-motion: reduce"));
 ---
 
-<section class="hero" id="top" data-shot="hero" data-meadow>
+<section class="hero navbar-underlay" id="top" data-shot="hero" data-meadow>
   <div class="scene" aria-hidden="true" data-ac-no-capture>
     <style is:inline set:html={HERO_POSTER_CSS}></style>
     <picture class="hero-poster" data-js-poster>
@@ -56,10 +56,10 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     <canvas class="meadow-canvas" data-meadow-canvas></canvas>
   </div>
 
-  <div class="wrap hero-grid">
+  <div class="wrap page-grid hero-grid">
     <div class="hero-text">
       <div class="hero-head">
-        <h1 class="poster hero-title">
+        <h1 class="poster display hero-title">
           <span class="visually-hidden">Ardia. </span>
           <span class="line"><span data-meadow-keep-out="title">{HEADLINE[0]}</span></span>{" "}
           <span class="line"><span data-meadow-keep-out="title">{HEADLINE[1]}</span></span>
@@ -76,7 +76,7 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
       </div>
     </div>
   </div>
-  <button type="button" data-floe hidden aria-label="Tip the seal off the iceberg"></button>
+  <span data-floe hidden aria-hidden="true"></span>
 </section>
 
 <style>
@@ -85,15 +85,14 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     position: relative;
     isolation: isolate;
     overflow: clip;
-    margin-top: -61px;
     min-height: clamp(640px, 100svh, 1120px);
-    padding-top: calc(61px + clamp(28px, 7vh, 96px));
+    padding-top: calc(var(--navbar-height) + clamp(28px, 7vh, 96px));
     padding-bottom: clamp(140px, 30svh, 320px);
   }
 
   @media (min-width: 821px) {
     :global(html[data-winter]) .hero {
-      padding-top: calc(61px + clamp(24px, 4vh, 64px));
+      padding-top: calc(var(--navbar-height) + clamp(24px, 4vh, 64px));
     }
   }
 
@@ -106,9 +105,10 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     inset: 0;
     z-index: -1;
     pointer-events: none;
-    background-color: var(--paper);
-    background-image: var(--grain);
-    background-size: 256px;
+  }
+  .scene,
+  .scene::after {
+    background: var(--paper) var(--paper-grain);
     background-blend-mode: soft-light;
   }
   .scene::after {
@@ -119,10 +119,6 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     bottom: 0;
     z-index: 2;
     height: var(--edge);
-    background-color: var(--paper);
-    background-image: var(--grain);
-    background-size: 256px;
-    background-blend-mode: soft-light;
     -webkit-mask: url("../assets/paint/edge-hero.svg") 0 100% / 1200px 100% repeat-x;
     mask: url("../assets/paint/edge-hero.svg") 0 100% / 1200px 100% repeat-x;
   }
@@ -190,16 +186,9 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     position: absolute;
     top: 0;
     left: 0;
-    background: none;
-    border: 0;
-    padding: 0;
     border-radius: 50%;
     cursor: pointer;
     touch-action: manipulation;
-  }
-  [data-floe]:focus-visible {
-    outline: 3px solid var(--ink);
-    box-shadow: 0 0 0 4px var(--paper);
   }
 
   .hero-title {
@@ -254,7 +243,7 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     mask-position: 37% 0, 0 8px;
   }
   .hero :global(.btn:not(.nightly-btn)) {
-    box-shadow: 0 0 0 1px rgb(239 232 220 / 0.5);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--night-ink) 50%, transparent);
   }
   .hero[data-cursor="brush"] {
     cursor:
@@ -270,9 +259,6 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
   }
   .hero-grid {
     position: relative;
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    column-gap: var(--gutter);
     align-items: start;
   }
   .hero-text {
@@ -281,8 +267,6 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
   }
   .hero-title {
     font-size: clamp(3.4rem, min(10.2vw, 17vh), 8.5rem);
-    line-height: 0.95;
-    letter-spacing: -0.032em;
     margin-left: -0.035em;
     white-space: nowrap;
   }
@@ -299,13 +283,13 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
       opacity: 0;
     }
     :global(.js) .hero:is([data-meadow="ready"], [data-meadow="failed"]) .line > span {
-      animation: hero-title-in 380ms var(--ease-out) 160ms both;
+      animation: hero-title-in 680ms var(--ease-out) 240ms both;
     }
     :global(.js) .hero:is([data-meadow="ready"], [data-meadow="failed"]) .line + .line > span {
-      animation-delay: 280ms;
+      animation-delay: 440ms;
     }
     :global(.js) .hero:is([data-meadow="ready"], [data-meadow="failed"]) :is(.hero-send, .cta-row) {
-      animation: hero-paint-in 340ms var(--ease-out) 400ms both;
+      animation: hero-paint-in 560ms var(--ease-out) 680ms both;
     }
   }
   @keyframes hero-title-in {
@@ -330,7 +314,7 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
   }
 
   .cta-row {
-    width: min(100%, 430px);
+    width: min(100%, 480px);
     margin-top: clamp(18px, 2.7vh, 30px);
   }
   .hero :global(.nightly-btn) {
@@ -340,10 +324,10 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     background-image: var(--impasto-soft);
     background-size: 640px;
     background-blend-mode: soft-light;
-    box-shadow: inset 0 0 0 1.5px var(--day-ink);
+    box-shadow: var(--control-outline);
   }
   .welcome {
-    margin-top: 12px;
+    margin-top: var(--ardia-space-small);
     color: var(--accent);
   }
   :global(:root:not([data-welcome])) .welcome {
@@ -358,7 +342,7 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
       display: flex;
       flex-direction: column;
       min-height: 100svh;
-      padding-top: calc(61px + 20px);
+      padding-top: calc(var(--navbar-height) + 20px);
       padding-bottom: calc(var(--edge) + 22px);
     }
     .hero-grid {
@@ -375,7 +359,7 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
       justify-content: space-between;
       gap: 28px;
     }
-    .hero-title {
+    .hero .hero-title {
       font-size: clamp(3.4rem, 15.5vw, 4.7rem);
       line-height: 0.94;
     }
@@ -390,25 +374,24 @@ const dawnPosters = HERO_POSTERS.filter((poster) => !poster.fallback && !poster.
     }
     .hero-text :global(.send-compact) {
       min-height: 110px;
-      padding: 10px 10px 4px;
-      border-radius: 22px;
-      border: 1px solid rgb(22 19 15 / 0.08);
-      box-shadow: 0 18px 36px -14px rgb(22 19 15 / 0.34);
+      padding: 10px 10px var(--control-inset);
+      border-radius: var(--radius-panel);
+      border: 1px solid transparent;
+      box-shadow: var(--surface-floating);
     }
     .hero-text :global(.send-compact .btn) {
-      border-radius: 12px;
       box-shadow: none;
     }
     .hero-text :global(.send-compact .nightly-btn) {
-      background: rgb(255 253 249 / 0.85);
-      box-shadow: inset 0 0 0 1px rgb(22 19 15 / 0.16);
+      background: color-mix(in srgb, var(--paper) 85%, transparent);
+      box-shadow: var(--surface-ring);
     }
     .hero-text :global(.send-more) {
       width: 100%;
       max-width: 100%;
       margin-inline-start: 0;
-      margin-top: 4px;
-      padding: 0 8px;
+      margin-top: var(--control-inset);
+      padding: 0 var(--ardia-space-tight);
       justify-content: center;
     }
     .hero-text :global(.send-more::before),

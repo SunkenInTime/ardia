@@ -9,6 +9,8 @@ const space = {
   none: "NONE", micro: "XXS", hairline: "XS", tight: "M", small: "L",
   page: "XL", medium: "XXL", large: "XXXL", section: "HUGE",
 };
+const layout = ["content", "gutter", "section", "sectionHead", "sectionStack"];
+const layoutFluidWidth = 1280;
 const colors = ["formAccent", "destructive"];
 const modes = ["light", "dark"];
 const keys = Object.keys(space);
@@ -23,7 +25,7 @@ function requireKeys(group, names, path) {
 }
 
 function validate(tokens) {
-  requireKeys(tokens, ["spacing", "colors"], source);
+  requireKeys(tokens, ["spacing", "layout", "colors"], source);
   requireKeys(tokens.spacing, keys, "spacing");
   requireKeys(tokens.colors, colors, "colors");
   let previous = -1;
@@ -38,6 +40,14 @@ function validate(tokens) {
   const { hairline, tight, small } = tokens.spacing;
   if (!(hairline < 6 && 6 < tight && tight < 10 && 10 < small)) {
     throw new Error("Invalid spacing around desktop steps S and ML");
+  }
+  requireKeys(tokens.layout, layout, "layout");
+  for (const name of layout) {
+    const range = tokens.layout[name];
+    requireKeys(range, ["min", "max"], `layout.${name}`);
+    if (!Number.isInteger(range.min) || !Number.isInteger(range.max) || range.min <= 0 || range.max < range.min) {
+      throw new Error(`Invalid layout.${name}, expected whole pixels with min no larger than max`);
+    }
   }
   for (const name of colors) {
     const pair = tokens.colors[name];
@@ -87,8 +97,10 @@ internal object SharedColors {
 ${lines(colors, n => `    val ${n} = adaptive(ardiaColor(${hex(palette[n].light)}), ardiaColor(${hex(palette[n].dark)}))`)}
 }
 `;
+  const fluid = ({ min, max }) => min === max ? `${max}px` : `clamp(${min}px, ${Number((max / layoutFluidWidth * 100).toFixed(3))}vw, ${max}px)`;
   const css = `:root {
 ${lines(keys, n => `  --ardia-space-${n}: ${spacing[n]}px;`)}
+${lines(layout, n => `  --ardia-layout-${kebab(n)}: ${fluid(tokens.layout[n])};`)}
 ${lines(colors, n => lines(modes, m => `  --ardia-${kebab(n)}-${m}: ${palette[n][m]};`))}
 }
 `;

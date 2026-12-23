@@ -95,7 +95,7 @@ concurrency:
 
 jobs:
   status:
-    if: inputs.mode == 'status'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && inputs.mode == 'status' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -118,7 +118,7 @@ jobs:
           ASC_KEY="$key" node apps/iphone/scripts/asc.mjs status | tee -a "$GITHUB_STEP_SUMMARY"
 
   public-link:
-    if: inputs.mode == 'public-link'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && inputs.mode == 'public-link' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -144,7 +144,7 @@ jobs:
             --what-to-test apps/iphone/Config/TestFlight-WhatToTest.txt --privacy-policy https://ardia.dev/privacy | tee -a "$GITHUB_STEP_SUMMARY"
 
   app-store:
-    if: inputs.mode == 'app-store'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && inputs.mode == 'app-store' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
@@ -194,7 +194,7 @@ jobs:
           ASC_KEY="$key" node apps/iphone/scripts/asc.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   listing:
-    if: inputs.mode == 'listing'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && inputs.mode == 'listing' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     concurrency:
@@ -242,7 +242,7 @@ jobs:
           ASC_KEY="$key" node apps/iphone/scripts/asc.mjs "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   add-tester:
-    if: inputs.mode == 'add-tester'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && inputs.mode == 'add-tester' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -268,7 +268,7 @@ jobs:
           ASC_KEY="$key" node apps/iphone/scripts/asc.mjs add-tester --email "$EMAIL" | tee -a "$GITHUB_STEP_SUMMARY"
 
   expire:
-    if: inputs.mode == 'expire'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && inputs.mode == 'expire' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -293,7 +293,7 @@ jobs:
           ASC_KEY="$key" node apps/iphone/scripts/asc.mjs expire --build "$BUILD" | tee -a "$GITHUB_STEP_SUMMARY"
 
   certificate:
-    if: inputs.mode == 'certificate'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && inputs.mode == 'certificate' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -326,7 +326,7 @@ jobs:
           retention-days: 1
 
   release:
-    if: inputs.mode == 'dry-run' || inputs.mode == 'upload' || inputs.mode == 'device'
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) && (inputs.mode == 'dry-run' || inputs.mode == 'upload' || inputs.mode == 'device') }}
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 30
     concurrency:

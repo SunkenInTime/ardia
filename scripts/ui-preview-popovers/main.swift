@@ -155,7 +155,7 @@ if CommandLine.arguments.contains("--check") {
     for panel in [preview.site, preview.downloads] {
       let host = panel.contentViewController!.view as! FilledView
       precondition(host.bounds.width == PopoverStyle.fallback(site: panel === preview.site).width && host.bounds.height > 0)
-      let transparent = PopoverContent.usesGlass(state == .on) || !PopoverContent.fillsUnderArrow
+      let transparent = PopoverContent.usesGlass(state == .on)
       precondition(host.fill.alphaComponent == (transparent ? 0 : 1))
     }
     let height = preview.downloads.contentSize.height

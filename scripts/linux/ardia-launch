@@ -282,6 +282,14 @@ keep_page_memory_out_of_core_dumps() {
   fi
 }
 
+desktop_links=()
+if [[ -n "${APPIMAGE:-}" && -f "$here/libardia_app.so" ]]; then
+  desktop_links=("$@")
+  if [[ "${desktop_links[0]:-}" == -- ]]; then
+    desktop_links=("${desktop_links[@]:1}")
+  fi
+fi
+
 if [[ -f "$here/libardia_app.so" ]] && earlier=$(earlier_linux_profile "$@"); then
   set -- "--user-data-dir=$earlier" "$@"
 fi
@@ -338,6 +346,18 @@ fi
 if userns_ready || setuid_ready; then
   exec "$browser" "$@"
 fi
+
+hand_off_web_links() {
+  local data_dir=${ARDIA_DATA_DIR:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/ardia-gpui} link
+  [[ ${#desktop_links[@]} -gt 0 && -S "$data_dir/ArdiaControl.sock" ]] || return 1
+  for link in "${desktop_links[@]}"; do
+    [[ "$link" =~ ^[Hh][Tt][Tt][Pp][Ss]?://. ]] || return 1
+  done
+  LC_ALL=C grep -aFq -- '--ardia-hand-off-only' "$browser" || return 1
+  exec "$browser" --ardia-hand-off-only "${desktop_links[@]}"
+}
+
+hand_off_web_links
 
 installer=$(readlink -f -- "$here/../../install.sh" 2>/dev/null || true)
 {

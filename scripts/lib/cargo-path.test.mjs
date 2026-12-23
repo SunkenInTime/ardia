@@ -520,7 +520,7 @@ for (const arch of ["x86_64", "arm64"]) {
     assert.match(calls(), /^rustup which cargo$/m);
     if (arch === "x86_64") assert.match(calls(), /^rustup target add x86_64-apple-darwin$/m);
     else assert.doesNotMatch(calls(), /^rustup target add/m);
-    assert.match(calls(), new RegExp(`^toolchain:cargo build -p ardia-app ${arch === "x86_64" ? "--target x86_64-apple-darwin " : ""}--release `, "m"));
+    assert.match(calls(), new RegExp(`^toolchain:cargo build -p ardia-app --bin ardia --features bin ${arch === "x86_64" ? "--target x86_64-apple-darwin " : ""}--release `, "m"));
   });
 }
 

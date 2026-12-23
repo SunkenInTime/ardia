@@ -26,69 +26,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-interface LoginConditions {
-    fun switchedOn(): Boolean
-
-    fun capable(): Readiness
-
-    fun lock(): Readiness
-}
-
-class DeviceConditions(
-    private val switch: () -> Boolean,
-    private val offered: () -> Boolean,
-    private val worlds: () -> Boolean?,
-    private val secure: () -> Boolean,
-    private val answer: () -> Int?,
-) : LoginConditions {
-    override fun switchedOn(): Boolean = switch()
-
-    override fun capable(): Readiness = try {
-        when {
-            !offered() -> Readiness.NOT_READY
-            else -> when (worlds()) {
-                true -> Readiness.READY
-                false -> Readiness.NOT_READY
-                null -> Readiness.UNKNOWN
-            }
-        }
-    } catch (error: Exception) {
-        Readiness.UNKNOWN
-    }
-
-    override fun lock(): Readiness = try {
-        LoginStore.readinessOf(secure(), answer())
-    } catch (error: Exception) {
-        Readiness.UNKNOWN
-    }
-}
-
-class LoginSwitch(private val read: () -> Boolean, private val write: (Boolean) -> Boolean) {
-    @Volatile
-    var offUnsaved: Boolean = false
-        private set
-
-    fun on(): Boolean = !offUnsaved && runCatching(read).getOrDefault(false)
-
-    @Synchronized
-    fun set(on: Boolean): Boolean {
-        val saved = runCatching { write(on) }.getOrDefault(false)
-        if (on) {
-            if (saved) offUnsaved = false
-        } else {
-            offUnsaved = !saved
-        }
-        return saved
-    }
-
-    @Synchronized
-    fun retry(): Boolean {
-        if (!offUnsaved) return true
-        if (runCatching { write(false) }.getOrDefault(false)) offUnsaved = false
-        return !offUnsaved
-    }
-}
-
 class LoginStore(
     val files: LoginFiles,
     val keys: LoginKeyPairs,
@@ -108,6 +45,7 @@ class LoginStore(
     private class View(val eligible: EligibleLogins, val wrapper: PasswordKeyWrapper)
 
     private val lock = ReentrantLock()
+    private val gate = ReentrantLock()
     private var generation = 0L
     private val queuedCounts = ArrayList<Pair<String, Long?>>()
     private var announce = false
@@ -118,7 +56,7 @@ class LoginStore(
     private var rebuildPending = false
     private var unproven: String? = null
 
-    val lockWaiters: Boolean get() = lock.hasQueuedThreads()
+    val lockWaiters: Boolean get() = lock.hasQueuedThreads() || gate.hasQueuedThreads()
 
     @Volatile
     private var session: LoginConnection? = null
@@ -159,8 +97,10 @@ class LoginStore(
             lab("a transition begun before a newer one was refused")
             return@locked null
         }
-        transitions += 1
-        session = null
+        gated {
+            transitions += 1
+            session = null
+        }
         confirmed = true
         revokeLocked("connection none")
         transitions
@@ -171,7 +111,7 @@ class LoginStore(
             lab("session refused: a newer transition began")
             return@locked false
         }
-        session = connection
+        gated { session = connection }
         confirmed = true
         settleLocked(null)
     }
@@ -194,7 +134,17 @@ class LoginStore(
         }
     }
 
+    private inline fun <T> gated(body: () -> T): T {
+        gate.lock()
+        try {
+            return body()
+        } finally {
+            gate.unlock()
+        }
+    }
+
     private inline fun <T> locked(body: () -> T): T {
+        check(!gate.isHeldByCurrentThread) { "the store's lock is taken before the gate, never after it" }
         lock.lock()
         val result = try {
             body()
@@ -229,7 +179,34 @@ class LoginStore(
         queuedCounts += field to runCatching(window).getOrNull()
     }
 
-    fun <T> dispatch(entry: LoginEntry, authorized: Cipher, authorizedFor: String = entry.activation, countEvents: Boolean = true, broken: () -> Unit = {}, deliver: (CharArray) -> T?): T? = locked {
+    fun <T> handOver(opened: OpenedLogin, deliver: (CharArray) -> T?): T? {
+        val password = opened.take() ?: return null
+        try {
+            return gated {
+                val now = published
+                if (now == null || now.activation != opened.activation || now.connection != opened.connection || session?.id != opened.connection) return@gated null
+                if (now.rows[opened.row.id] != opened.row || !switchedOn()) return@gated null
+                deliver(password).also { if (it != null && unproven == opened.activation) unproven = null }
+            }
+        } finally {
+            password.fill('\u0000')
+        }
+    }
+
+    fun open(entry: LoginEntry, authorizedKey: () -> Cipher?, authorizedFor: String = entry.activation, countEvents: Boolean = true, broken: () -> Unit = {}): OpenedLogin? = locked {
+        try {
+            openHeld(entry, authorizedKey, authorizedFor, countEvents, broken)
+        } catch (error: Exception) {
+            if (countEvents && queuedCounts.none { it.first == PendingCounts.PASSWORDS_OPEN_FAILED }) count(PendingCounts.PASSWORDS_OPEN_FAILED)
+            rebuildAsked = countEvents
+            lab("the login didn't open: ${error.javaClass.simpleName}")
+            broken()
+            null
+        }
+    }
+
+    private fun openHeld(entry: LoginEntry, authorizedKey: () -> Cipher?, authorizedFor: String, countEvents: Boolean, broken: () -> Unit): OpenedLogin? = locked {
+        val authorized = authorizedKey() ?: return@locked null
         val now = published ?: return@locked null
         val connection = session ?: return@locked null
         if (authorizedFor != entry.activation) return@locked null
@@ -271,15 +248,7 @@ class LoginStore(
                 } catch (error: SyncKeys.Failure) {
                     return@locked fail("the selected login didn't open")
                 }
-                try {
-                    if (password.isEmpty()) {
-                        null
-                    } else {
-                        deliver(password).also { if (it != null && unproven == entry.activation) unproven = null }
-                    }
-                } finally {
-                    password.fill('\u0000')
-                }
+                if (password.isEmpty()) null else OpenedLogin(entry.activation, connection.id, row, password)
             } finally {
                 passwordKey.fill(0)
             }
@@ -291,7 +260,7 @@ class LoginStore(
     private fun brokenLocked(activation: String, why: String, countEvents: Boolean) {
         val at = now()
         val last = lastRebuild
-        if (activation == unproven && last != null && at - last < REBUILD_BACKOFF_MILLIS) {
+        if (activation == gated { unproven } && last != null && at - last < REBUILD_BACKOFF_MILLIS) {
             lab("$why; this activation came from a rebuild that never filled, so not again until the backoff ends")
             return
         }
@@ -335,7 +304,7 @@ class LoginStore(
                     if (stored.binding == StoredBinding.BOUND_HERE && rows != null && capable == Readiness.READY && lockReadiness == Readiness.READY) {
                         publishFromDiskLocked(stored.state!!, rows)
                     } else {
-                        published = null
+                        gated { published = null }
                     }
                     return published != null
                 }
@@ -423,7 +392,8 @@ class LoginStore(
             val origin = LoginOrigin.parse(row.origin) ?: continue
             byOrigin.getOrPut(PageOrigin(origin.host, origin.port)) { ArrayList() } += LoginEntry(row.id, row.owner, origin, row.username, row.profile, activation)
         }
-        published = Published(activation, connection, rows.associateBy { it.id }, byOrigin)
+        val next = Published(activation, connection, rows.associateBy { it.id }, byOrigin)
+        gated { published = next }
     }
 
     private fun activateLocked(view: View, countEvents: Boolean): Boolean {
@@ -445,7 +415,7 @@ class LoginStore(
         if (!files.writeState(state)) return failed("state file")
         committed = state to rows
         if (rebuildPending) {
-            unproven = activation
+            gated { unproven = activation }
             rebuildPending = false
         }
         publishLocked(activation, connection.id, rows)
@@ -456,7 +426,7 @@ class LoginStore(
     private fun revokeLocked(why: String, countEvents: Boolean = true): Boolean {
         generation += 1
         committed = null
-        published = null
+        gated { published = null }
         val activations = keys.activations()
         if (activations != null && activations.isEmpty() && files.leftovers() == false) {
             if (revokeFailed) announce = true

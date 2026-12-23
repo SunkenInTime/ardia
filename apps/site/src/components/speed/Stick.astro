@@ -1,0 +1,69 @@
+---
+import { chipFills, memory, type Browser } from "../../data/speed";
+
+interface Props {
+  browser: Browser;
+}
+const { browser } = Astro.props;
+---
+
+<div class="stick" data-stick aria-hidden="true">
+  <div class="chips">
+    {chipFills(memory.readings[browser].value).map(({ share, color }, n) => <i style={`--n:${n};--share:${share.toFixed(3)};--load:${color}`}></i>)}
+  </div>
+</div>
+
+<style>
+  .stick {
+    --pitch: 45ms;
+    position: relative;
+    padding: 9px 11px 17px;
+    border-radius: 7px 7px 4px 4px;
+    background: #0f182c;
+    box-shadow: 0 12px 22px -16px rgb(15 24 44 / 0.8);
+  }
+  .stick::after {
+    content: "";
+    position: absolute;
+    inset: auto 11px 0;
+    height: 7px;
+    background: repeating-linear-gradient(90deg, #d9b45f 0 4px, transparent 4px 6px);
+    mask: linear-gradient(90deg, #000 58%, transparent 58% 61%, #000 61%);
+  }
+  .chips {
+    display: grid;
+    grid-template-columns: repeat(16, 1fr);
+    gap: 4px;
+    height: var(--chip-height, 30px);
+  }
+  i {
+    position: relative;
+    overflow: hidden;
+    border-radius: 3px;
+    background: rgb(255 255 255 / 0.1);
+    transition: translate 420ms var(--ease-out);
+  }
+  i::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(rgb(255 255 255 / 0.22), transparent 55%) var(--load);
+    clip-path: inset(0 calc(100% - 100% * var(--share)) 0 0);
+    transition: opacity 160ms ease calc(var(--n) * var(--pitch));
+  }
+  :global([data-empty]) i::before {
+    opacity: 0;
+    transition: none;
+  }
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    i:hover {
+      translate: 0 -5px;
+      transition-duration: 90ms;
+    }
+    i:has(+ i:hover),
+    i:hover + i {
+      translate: 0 -2px;
+      transition-duration: 90ms;
+    }
+  }
+</style>

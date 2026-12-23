@@ -608,7 +608,8 @@ same folder named as `ARDIA_DATA_DIR`, because the `ARDIA_TEST` `reauth=granted`
 GPUI checks (`--gpui`, `--gpui-update`) never open Settings: the new build fills in a local login form and the password is
 compared with the one the previous build saved, so an entry whose password can't be read, or that gives back another
 password, fails (`lib/saved-login.mjs`). `--gpui` tries the first profile's password only and says so, and does it before it
-opens a new tab: a hidden tab's login form stays empty until that tab is in front. Both checks stop
+opens a new tab: a page may read a filled password only after a click, and Chromium drops clicks until the page has been
+painted, so a hidden tab's login can't be read. The check waits for that paint before it clicks (#14955). Both checks stop
 before they save or read a password when the copy isn't signed ad hoc or the engine doesn't confirm
 `--use-mock-keychain`. **The mock keychain doesn't prove the real one:** whether the updated app may still open the real
 `Ardia Safe Storage` item (its signature and access rights) is checked only by `signed-carryover.sh`, with a cookie and
@@ -659,8 +660,8 @@ updates a React Native copy in place, and macOS keeps its permissions, keychain 
 
 **Cutting one.** Dispatch the Release workflow with the version (a nightly, `<next stable>-nightly.<n>`, or a stable,
 `<major>.<minor>.<patch>`, with its notes and `version.env` bumped) and `dry_run`. `gpui_ref` defaults to the dispatched commit. The preflight
-requires a successful full GPUI run from a push to main or a release tag, with all crate tests, Clippy, formatting,
-the schema, the bundle and platform harnesses. `gpui.yml` skips main pushes that touch none of its paths (a release
+requires a successful GPUI run from a push to main or a release tag. A main push run never builds the
+bundle and covers only what changed since the push before it, so it may have skipped Windows or the Mac (`testing.md#gpui-ci`). `gpui.yml` skips main pushes that touch none of its paths (a release
 notes or `version.env` bump), so for those the preflight takes the run of the newest main commit before it whose
 GPUI sources are the same. A failed or unfinished check on the commit blocks the release.
 Use the same tested commit for the dry run and release. Locally, run `scripts/release.sh <version>` with

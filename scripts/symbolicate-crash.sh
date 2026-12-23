@@ -83,6 +83,7 @@ lists_image() {
 row="" symbols_name="" symbols_dir=""
 find_in() {
   local candidate="$1" filtered="${2+listed}" assets="${2-}" uuids symbols dir status found=1 published=0
+  if [ -n "$filtered" ] && [[ "$assets" != *"-uuids.txt"* ]]; then return 2; fi
   while IFS=$'\t' read -r uuids symbols dir; do
     if [ -n "$filtered" ] && [[ " $assets " != *" $uuids "* ]]; then continue; fi
     status=0

@@ -491,6 +491,31 @@ impl crate::coordinator::AppCoordinator {
 }
 
 #[cfg(test)]
+pub(crate) fn keep_off_unless_running() {
+    HUB.get_or_init(|| {
+        CalendarHub::new(
+            Arc::new(FixtureSource::new(std::path::PathBuf::new(), now_ms())),
+            LiveHub::new(
+                None,
+                crate::secrets::SecretStore::isolated(std::path::PathBuf::new()),
+                None,
+                crate::live::sources::Endpoints { mock: None },
+                None,
+            ),
+            None,
+            Arc::new(crate::notifications::Silent),
+        )
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn watches(store: &Arc<BrowserStore>) -> bool {
+    hub()
+        .and_then(|hub| hub.store.as_ref())
+        .is_some_and(|watched| Arc::ptr_eq(watched, store))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::live::sources::Endpoints;

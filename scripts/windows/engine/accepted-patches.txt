@@ -131,6 +131,8 @@ chromium-html-fastpath-character-references.patch
 chromium-viz-compositor-hang-watchdog.patch
 chromium-regexp-interpreter-fallback.patch
 chromium-console-flood-limit.patch
+chromium-split-view-needs-new-active-tab.patch
+chromium-page-storage-open-retry.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch

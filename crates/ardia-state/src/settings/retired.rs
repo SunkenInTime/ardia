@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::{Fields, SettingsMeta};
 
-pub const RETIRED_SETTING_KEYS: [&str; 8] = [
+pub const RETIRED_SETTING_KEYS: [&str; 9] = [
     "hideBookmarksBarImport",
     "keepTopAppsRunning",
     "profileSwitcherIcons",
@@ -11,6 +11,7 @@ pub const RETIRED_SETTING_KEYS: [&str; 8] = [
     "chosen",
     "inferred",
     "compactCliPill",
+    "cliRemoteControl",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

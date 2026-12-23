@@ -1,0 +1,198 @@
+---
+import winterIcon from "../assets/features/ardia-winter.webp";
+import { slab, tilt } from "../data/slab";
+
+const block = slab(170, 40, 25);
+const lid = slab(116, 28, 13);
+const step = 30;
+const engines = [
+  {
+    id: "chromium",
+    layers: [
+      { top: "chromium-3", side: ["#c9d7ef", "#b3c5e6"] },
+      { top: "chromium-2", side: ["#dae4f5", "#c7d5ed"] },
+      { top: "chromium-1", side: ["#eef2f9", "#d9e2f0"] },
+    ],
+  },
+  {
+    id: "webkit",
+    layers: [
+      { top: "webkit-3", side: ["#ee9a33", "#dc8420"] },
+      { top: "webkit-2", side: ["#f6c93c", "#e8b426"] },
+      { top: "webkit-1", side: ["#3b7df0", "#2a63d6"] },
+    ],
+  },
+];
+const faces = {
+  "chromium-3": ["#dfe8f7", "#d3dff3"],
+  "chromium-2": ["#eaf0fa", "#e0e9f7"],
+  "chromium-1": ["#ffffff", "#f6f9fd"],
+  "webkit-3": ["#f7ac4a", "#f2a03a"],
+  "webkit-2": ["#fbdb62", "#f8d047"],
+  "webkit-1": ["#5bb0e6", "#3478f6"],
+  "ardia": ["#c3d8ea", "#a5c1dc"],
+};
+const sides = [
+  ...engines.flatMap(({ layers }) => layers.map(({ top, side }) => [top, ...side])),
+  ["ardia", "#9dbad6", "#7f9fc0"],
+];
+const iconSize = 2 * ((116 - 28) * Math.SQRT1_2 + 28) * 1.03;
+---
+
+<article class="feature engines" id="engines" aria-labelledby="engines-title" data-engines data-engine="chromium">
+  <h3 id="engines-title">One browser. Two engines.</h3>
+  <p>On Mac, run any site in Chromium or WebKit. Ardia remembers which.</p>
+  <div class="art" aria-hidden="true">
+    <div class="label"><span data-for="chromium">Chromium</span><span data-for="webkit">WebKit</span></div>
+  <svg class="assembly" viewBox="16 0 368 372" aria-hidden="true">
+    <defs>
+      {Object.entries(faces).map(([id, [from, to]]) => (
+        <linearGradient id={`face-${id}`} x2="0" y2="1"><stop stop-color={from} /><stop offset="1" stop-color={to} /></linearGradient>
+      ))}
+      {sides.map(([id, left, right]) => (
+        <linearGradient id={`side-${id}`}>
+          <stop stop-color={left} /><stop offset=".44" stop-color={left} /><stop offset=".56" stop-color={right} /><stop offset="1" stop-color={right} />
+        </linearGradient>
+      ))}
+      <filter id="engine-soft" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="11" /></filter>
+      <clipPath id="engine-face"><path d={block.top} /></clipPath>
+      <clipPath id="lid-face"><path d={lid.top} /></clipPath>
+    </defs>
+    <path class="ground" d={block.top} transform="translate(200 280) scale(.93)" filter="url(#engine-soft)" />
+    {engines.map(({ id, layers }) => (
+      <g class:list={["engine", id]} transform="translate(200 226)">
+        {layers.map(({ top }, index) => (
+          <g class="slide" style={`--i: ${index}`}>
+            <g data-layer={index}>
+              <g transform={`translate(0 ${(1 - index) * step})`}>
+                <path d={block.side} fill={`url(#side-${top})`} />
+                <path d={block.top} fill={`url(#face-${top})`} />
+                <path class="rim" d={block.rim} />
+                {index === 2 && id === "chromium" && (
+                  <g transform={`scale(.74 ${0.74 * tilt}) translate(-128 -128)`}>
+                    <circle cx="128" cy="128" r="66" fill="#fff" />
+                    <path fill="#669df6" d="M96.01 183.41a63.681 63.681 0 0 1-23.42-23.43l-.007.004-55.425-96a128.027 128.027 0 0 0 110.841 192.018l55.436-96.018a63.985 63.985 0 0 1-16.465 18.775 64.007 64.007 0 0 1-70.96 4.651Z" />
+                    <path fill="#aecbfa" d="M191.991 127.984a63.683 63.683 0 0 1-8.581 31.996l.007.004-55.426 96a128.029 128.029 0 0 0 110.872-192H127.991a64 64 0 0 1 64 64Z" />
+                    <circle cx="128" cy="128" r="52" fill="#1a73e8" />
+                    <path fill="#1967d2" d="M95.99 72.59a63.684 63.684 0 0 1 32.001-8.566v-.008h110.851A128.035 128.035 0 0 0 127.991.026 128.028 128.028 0 0 0 17.13 63.999l55.436 96.018a64.003 64.003 0 0 1 4.65-70.961A64 64 0 0 1 95.991 72.59Z" />
+                  </g>
+                )}
+                {index === 2 && id === "webkit" && (
+                  <g transform="scale(1.62 1.16)" fill="#fff">
+                    <ellipse rx="59" ry="50" fill="none" stroke="#fff" stroke-width="5.6" />
+                    <path opacity=".5" d="M-30 -25 -13 -18 -3 -21 -7 -13 Q-26 -4 -13 11 L-14 17 -30 25 -21 11 Q-28 0 -21 -11Z M30 25 13 18 3 21 7 13 Q26 4 13 -11 L14 -17 30 -25 21 -11 Q28 0 21 11Z" />
+                    <path d="M11 -41 8 1 -11 41 -8 -1Z" fill="none" stroke="#fff" stroke-width="2.5" stroke-linejoin="round" />
+                    <path d="M11 -41 8 1 -8 -1Z" />
+                  </g>
+                )}
+                {index === 2 && (
+                  <g clip-path="url(#engine-face)"><path class="cast" d={lid.top} transform="translate(0 -4) scale(.9)" filter="url(#engine-soft)" /></g>
+                )}
+              </g>
+            </g>
+          </g>
+        ))}
+      </g>
+    ))}
+    <g transform="translate(200 72)">
+      <g class="lid" data-lid>
+        <path d={lid.side} fill="url(#side-ardia)" />
+        <g clip-path="url(#lid-face)">
+          <path d={lid.top} fill="url(#face-ardia)" />
+          <image
+            href={winterIcon.src}
+            x={-iconSize / 2}
+            y={-iconSize / 2}
+            width={iconSize}
+            height={iconSize}
+            transform={`matrix(${Math.SQRT1_2} ${-Math.SQRT1_2 * tilt} ${Math.SQRT1_2} ${Math.SQRT1_2 * tilt} 0 0)`}
+          />
+        </g>
+        <path class="rim" d={lid.rim} />
+      </g>
+    </g>
+  </svg>
+  </div>
+</article>
+
+<style>
+  .art {
+    position: relative;
+    flex: 1;
+    align-self: stretch;
+    min-height: 0;
+    margin: 12px 0 -8px;
+  }
+  .assembly {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .label {
+    position: absolute;
+    bottom: 14px;
+    left: 0;
+    display: grid;
+    color: var(--ink-2);
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.2;
+  }
+  .label span {
+    grid-area: 1 / 1;
+  }
+  .engines[data-engine="chromium"] [data-for="webkit"],
+  .engines[data-engine="webkit"] [data-for="chromium"] {
+    opacity: 0;
+  }
+  .ground {
+    fill: var(--tone);
+    opacity: 0.2;
+  }
+  .cast {
+    fill: var(--tone);
+    opacity: 0.11;
+  }
+  .rim {
+    fill: none;
+    stroke: #fff;
+    stroke-width: 1.4;
+    opacity: 0.62;
+  }
+  .engines[data-engine="chromium"] .webkit .slide {
+    transform: translate(140px, -81px);
+    opacity: 0;
+  }
+  .engines[data-engine="webkit"] .chromium .slide {
+    transform: translate(-140px, 81px);
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .slide {
+      --wait: calc(var(--i) * 70ms);
+      transition: transform 620ms var(--ease-out) var(--wait), opacity 260ms ease var(--wait);
+    }
+    .label span {
+      transition: opacity 260ms ease 80ms;
+    }
+    .lid {
+      transition: opacity 260ms ease 220ms;
+    }
+    .engines[data-waiting] .slide {
+      transform: translateY(-46px);
+      opacity: 0;
+      transition: none;
+    }
+    .engines[data-waiting] :is(.lid, .ground, .label) {
+      opacity: 0;
+      transition: none;
+    }
+    .ground,
+    .label {
+      transition: opacity 400ms ease;
+    }
+  }
+</style>

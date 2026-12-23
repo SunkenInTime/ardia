@@ -61,13 +61,7 @@ pub(crate) fn option_character_command(
     command: &str,
     shortcut: &ardia_state::shortcuts::Shortcut,
 ) -> bool {
-    use ardia_state::shortcuts::Key;
-    let modifiers = shortcut.modifiers;
-    modifiers.option
-        && !modifiers.command
-        && !modifiers.control
-        && !modifiers.function
-        && matches!(shortcut.key, Key::Char(_) | Key::Space)
+    shortcut.text_field_takes_first(ardia_state::shortcuts::Platform::Mac)
         && !ardia_ui::keybindings::handled_by_platform(command)
 }
 

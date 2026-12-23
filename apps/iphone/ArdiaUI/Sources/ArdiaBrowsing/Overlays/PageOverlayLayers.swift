@@ -9,6 +9,7 @@ import UIKit
 struct SaveOfferLayer: View {
   let tab: WebTab
   let safeTop: CGFloat
+  let sides: EdgeInsets
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -19,6 +20,7 @@ struct SaveOfferLayer: View {
         PasswordSaveBanner(offer: offer) { choice in
           withAnimation(reduceMotion ? Motion.fade : Motion.depart.animation) { tab.answerSave(offer, save: choice ?? false) }
         }
+        .padding(sides)
         .frame(maxHeight: .infinity, alignment: .top)
         .padding(.top, safeTop + Spacing.tight)
         .transition(.opacity.combined(with: .offset(y: -18)))

@@ -34,6 +34,11 @@ interface RecordedRun {
 const WORKFLOWS = [...new Set(RELEASE_KINDS.map((kind) => kind.workflow))];
 const VERSION = "1.2.3-nightly.4";
 
+const OWNER_LOGIN = readFileSync(new URL("../../../.github/OWNER.td", import.meta.url), "utf8")
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .find((line) => line && !line.startsWith("#")) ?? "";
+
 function readWorkflow(name: WorkflowName): WorkflowFile {
   return parseYaml(readFileSync(new URL(`../../../.github/workflows/${name}`, import.meta.url), "utf8")) as WorkflowFile;
 }
@@ -43,7 +48,10 @@ function evaluate(expression: string, context: Values): unknown {
   const scope: Values = {
     always: () => true,
     cancelled: () => false,
+    contains: (haystack: unknown, needle: unknown) => (Array.isArray(haystack) ? haystack.includes(needle) : String(haystack).includes(String(needle))),
+    fromJSON: (value: string) => JSON.parse(value),
     format: (template: string, ...values: unknown[]) => template.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)])),
+    github: { actor: OWNER_LOGIN, triggering_actor: OWNER_LOGIN },
     ...context,
   };
   return new Function(...Object.keys(scope), `return (${script});`)(...Object.values(scope));

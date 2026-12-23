@@ -135,3 +135,62 @@ fn closing_a_pin_tied_to_an_idle_page_closes_that_page_and_takes_no_page_in_use(
         }
     }
 }
+
+fn saved_keys(w: &World) -> Vec<String> {
+    let tabs = w.state.closed.tabs.iter();
+    let of_tabs = tabs.map(|c| match (&c.restore_from, &c.tab_id) {
+        (Some(key), _) => key.clone(),
+        (None, id) => id.as_ref().expect("a tab id").to_string(),
+    });
+    let groups = w.state.closed.groups.iter();
+    let of_groups = groups.flat_map(|c| c.tab_ids.clone().expect("history keys"));
+    let mut keys: Vec<String> = of_tabs.chain(of_groups).collect();
+    keys.sort();
+    keys
+}
+
+fn reopened_keys(w: &mut World, urls: &[&str]) -> Vec<String> {
+    w.act(Action::ReopenClosed { window: None });
+    let tabs = w.state.tabs.values().filter(|t| urls.contains(&&*t.url));
+    let mut keys: Vec<String> = tabs
+        .filter(|t| t.page.has_page() || t.page.wake.is_some())
+        .filter_map(|t| t.page.pending_restore().map(str::to_owned))
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+#[test]
+fn a_tab_closed_from_any_window_keeps_the_history_of_its_page() {
+    for closed_in in [0, 1] {
+        let (mut w, ids) = sharing(2);
+        let page = at(&w, &ids[0], B);
+        assert!(w.state.tabs[&page].page.has_page());
+        let closing = at(&w, &ids[closed_in], B);
+        w.close(&[&closing]);
+        let key = [page.to_string()];
+        assert_eq!(saved_keys(&w), key, "closed in window {closed_in}");
+        assert_eq!(reopened_keys(&mut w, &[B]), key, "window {closed_in}");
+    }
+}
+
+#[test]
+fn a_folder_closed_from_any_window_keeps_the_history_of_its_pages() {
+    for closed_in in [0, 1] {
+        let (mut w, ids) = sharing(2);
+        let tabs = vec![at(&w, &ids[0], B), at(&w, &ids[0], C)];
+        let mut keys: Vec<String> = tabs.iter().map(ToString::to_string).collect();
+        keys.sort();
+        w.act(Action::CreateGroup {
+            tabs,
+            name: "Folder".into(),
+        });
+        let mut groups = w.state.groups.values();
+        let group = groups.find(|g| g.window_id == ids[closed_in]);
+        let group = group.expect("a folder").id.clone();
+        w.act(Action::CloseGroup { group });
+        assert_eq!(saved_keys(&w), keys, "closed in window {closed_in}");
+        assert_eq!(reopened_keys(&mut w, &[B, C]), keys, "window {closed_in}");
+    }
+}

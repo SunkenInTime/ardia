@@ -5,12 +5,14 @@ import android.content.Context
 import android.os.Looper
 import com.ardia.android.browse.AirTrafficStore
 import com.ardia.android.browse.Browser
+import com.ardia.android.browse.LibrarySection
 import com.ardia.android.browse.SitePermissions
 import com.ardia.android.filtering.AndroidBlocking
 import com.ardia.android.telemetry.PreferencesTelemetryStore
 import com.ardia.android.testing.MainThreadWatch
 import com.ardia.android.testing.WatchedContext
 import com.ardia.browser.SitePermission
+import com.ardia.mobile.SettingKey
 import com.ardia.phone.SitePermissionStore
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -116,6 +119,35 @@ class LaunchMainThreadTest {
         assertEquals(null, browser.blocking.lists.state.value.lastUpdated)
         assertTrue(browser.airTraffic.rules.value.isEmpty())
         assertTrue(browser.blocking.lists.state.value.lists.isNotEmpty())
+    }
+
+    @Test
+    fun launchSearchLeavesWhateverIsAlreadyOpenAlone() {
+        app.onCreate()
+        val browser = launched()
+        browser.store.setFlag(SettingKey.FINISHED_ONBOARDING, true)
+        browser.store.setFlag(SettingKey.AUTO_OPEN_KEYBOARD, true)
+        fun opensSearch(): Boolean {
+            app.launchSearchDecided = false
+            return app.opensSearchOnLaunch(browser)
+        }
+        assertTrue("nothing open", opensSearch())
+        val openers = mapOf<String, () -> Unit>(
+            "Settings" to browser::openSettings,
+            "Library" to { browser.openLibrary(LibrarySection.entries.first()) },
+            "Archive" to browser::openArchive,
+            "the page menu" to browser::openPageMenu,
+            "Find" to browser::startFind,
+            "search" to browser::newTab,
+        )
+        for ((name, open) in openers) {
+            open()
+            assertFalse(name, opensSearch())
+            assertTrue(name, browser.back())
+            assertTrue("after closing $name", opensSearch())
+        }
+        browser.startShowsOwnScreen = true
+        assertFalse("a Start page screen", opensSearch())
     }
 
     @Test

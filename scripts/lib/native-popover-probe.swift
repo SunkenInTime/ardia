@@ -34,10 +34,13 @@ struct NativePopoverProbe {
     let body = content.subviews.first!
     precondition(body.frame.height >= body.fittingSize.height, "\(kind) body squashed to \(body.frame.height)")
     precondition(content.safeAreaRect.width == width, "\(kind) body is \(content.safeAreaRect.width) wide, wanted \(width)")
-    guard #available(macOS 14.0, *) else { return }
-    let fill = content.layer?.backgroundColor
+    let shown = content.convert(content.safeAreaRect, to: frame)
+    precondition(
+      shown.minX == frame.bounds.maxX - shown.maxX && shown.minY == frame.bounds.maxY - shown.maxY,
+      "\(kind) content sits at \(shown) in a panel of \(frame.bounds.size), off its center")
+    precondition(content.layer?.backgroundColor?.alpha == 1, "\(kind) without glass must keep its opaque fill")
+    guard #available(macOS 26.0, *) else { return }
     precondition(popover.hasFullSizeContent && content.frame == frame.bounds, "\(kind) fill must reach under the arrow")
-    precondition(fill?.alpha == 1, "\(kind) without glass must keep its opaque fill")
     let insets = content.safeAreaInsets
     precondition(min(insets.top, insets.bottom) > 0, "\(kind) must leave the arrow clear of its body")
   }

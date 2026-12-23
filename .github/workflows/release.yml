@@ -59,6 +59,7 @@ env:
 
 jobs:
   preflight:
+    if: ${{ contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:

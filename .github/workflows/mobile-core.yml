@@ -293,7 +293,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' }}
     name: Format, lint, test and deny
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
@@ -326,6 +326,7 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: mobile-core-linux-v2
+          cache_window_hours: "12"
           lock_hash: ${{ needs.changes.outputs.mobile_lock_hash }}
           components: clippy rustfmt
           nextest: "true"
@@ -420,8 +421,8 @@ jobs:
       - id: cas-key
         run: |
           xcode="$(xcodebuild -version | awk '/Build version/ { print $3 }')"
-          read -r week day hour <<< "$(date -u '+%G-W%V %Y%m%d %H')"
-          window="$(printf '%s-%02d' "$day" "$((10#$hour / 4 * 4))")"
+          read -r day hour <<< "$(date -u '+%Y%m%d %H')"
+          window="$(printf '%02d' "$((10#$hour / 4 * 4))")"
           ardia_ui_oid="$(git rev-parse --verify -q "HEAD:apps/iphone/ArdiaUI" 2>/dev/null || true)"
           if [ -n "$ardia_ui_oid" ]; then
             ardia_ui_hash="${ardia_ui_oid:0:12}"
@@ -430,7 +431,7 @@ jobs:
           fi
           {
             echo "xcode=$xcode"
-            echo "prefix=xcode-cas-mobile-core-$xcode-$week-"
+            echo "prefix=xcode-cas-mobile-core-$xcode-$day-"
             echo "window=$window"
             echo "ardia_ui_hash=$ardia_ui_hash"
           } >> "$GITHUB_OUTPUT"
@@ -498,33 +499,35 @@ jobs:
           mkdir -p "$RUNNER_TEMP/spm-runtime"
           cp -cR "$SCRATCH/spm/." "$RUNNER_TEMP/spm-runtime" 2>/dev/null || cp -R "$SCRATCH/spm/." "$RUNNER_TEMP/spm-runtime"
           sim_log="$RUNNER_TEMP/sim-tests.log"
-          ui_log="$RUNNER_TEMP/ui-app.log"
+          app_log="$RUNNER_TEMP/app-build.log"
+          ui_log="$RUNNER_TEMP/ui-tests.log"
           (
             set -euo pipefail
             if [ "${RUN_MOBILE_CORE_TESTS:-true}" = true ]; then
               (
                 cd packages/mobile-core
-                xcodebuild test -scheme ArdiaMobileCore -destination "id=$SIM_DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" -jobs "$half" COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=2048
+                xcodebuild test -scheme ArdiaMobileCore -destination "id=$SIM_DEVICE" -derivedDataPath "$RUNNER_TEMP/dd" -jobs "$half" COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=512
               )
             fi
             (
               cd apps/iphone/ArdiaRuntime
-              xcodebuild test -scheme ArdiaRuntime SWIFT_SUPPRESS_WARNINGS=NO -destination "id=$SIM_DEVICE" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-runtime" -derivedDataPath "$RUNNER_TEMP/runtime" -jobs "$half" COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=2048
+              xcodebuild test -scheme ArdiaRuntime SWIFT_SUPPRESS_WARNINGS=NO -destination "id=$SIM_DEVICE" -clonedSourcePackagesDirPath "$RUNNER_TEMP/spm-runtime" -derivedDataPath "$RUNNER_TEMP/runtime" -jobs "$half" COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=512
             )
           ) >"$sim_log" 2>&1 &
           pid_sim=$!
           (
             set -euo pipefail
-            if [ "${RUN_ARDIA_UI_TESTS:-true}" = true ]; then
-              swift test --disable-index-store -j "$half" --package-path apps/iphone/ArdiaUI --scratch-path "$SCRATCH/ardia-ui"
-            fi
-            xcodebuild build -project apps/iphone/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=2048 -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$half" -quiet
-          ) >"$ui_log" 2>&1 &
-          pid_ui=$!
+            xcodebuild build -project apps/iphone/Ardia.xcodeproj -scheme Ardia SWIFT_SUPPRESS_WARNINGS=NO -configuration Debug -destination 'generic/platform=iOS Simulator' ARCHS=arm64 CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES COMPILATION_CACHE_CAS_PATH="$SCRATCH/cas" COMPILATION_CACHE_LIMIT_SIZE=512 -clonedSourcePackagesDirPath "$SCRATCH/spm" -derivedDataPath "$RUNNER_TEMP/iphone" -jobs "$half" -quiet
+          ) >"$app_log" 2>&1 &
+          pid_app=$!
           rc_sim=0
           wait "$pid_sim" || rc_sim=$?
+          rc_app=0
+          wait "$pid_app" || rc_app=$?
           rc_ui=0
-          wait "$pid_ui" || rc_ui=$?
+          if [ "${RUN_ARDIA_UI_TESTS:-true}" = true ]; then
+            swift test --disable-index-store -j "$ncpu" --package-path apps/iphone/ArdiaUI --scratch-path "$SCRATCH/ardia-ui" >"$ui_log" 2>&1 || rc_ui=$?
+          fi
           echo "::group::Swift package tests on a simulator (exit $rc_sim)"
           if [ "$rc_sim" = 0 ]; then
             tail -80 "$sim_log"
@@ -533,10 +536,15 @@ jobs:
             tail -200 "$sim_log"
           fi
           echo "::endgroup::"
-          echo "::group::iPhone UI tests and app build (exit $rc_ui)"
-          cat "$ui_log"
+          echo "::group::iPhone app build (exit $rc_app)"
+          cat "$app_log"
           echo "::endgroup::"
-          if [ "$rc_sim" != 0 ] || [ "$rc_ui" != 0 ]; then
+          if [ "${RUN_ARDIA_UI_TESTS:-true}" = true ]; then
+            echo "::group::iPhone UI tests (exit $rc_ui)"
+            cat "$ui_log"
+            echo "::endgroup::"
+          fi
+          if [ "$rc_sim" != 0 ] || [ "$rc_app" != 0 ] || [ "$rc_ui" != 0 ]; then
             exit 1
           fi
       - if: steps.prebuilt.outputs.cache-hit != 'true'
@@ -574,7 +582,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.android == 'true' }}
     name: Android app and Rust bindings
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
@@ -646,7 +654,7 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: mobile-core-android-v2
-          cache_window_hours: "4"
+          cache_window_hours: "24"
           lock_hash: ${{ needs.changes.outputs.mobile_lock_hash }}
           target: aarch64-linux-android
           use_lld: "true"
@@ -668,6 +676,18 @@ jobs:
           restore-keys: |
             ${{ steps.gradle-key.outputs.prefix }}
             mobile-core-gradle-v3-
+      - id: gradle-bc-check
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          shopt -s nullglob
+          found=false
+          for d in ~/.gradle/caches/build-cache-*; do
+            if [ -d "$d" ] && [ -n "$(find "$d" -type f ! -name '*.lock' ! -name '*.tmp' ! -name 'gc.properties' -print -quit 2>/dev/null)" ]; then
+              found=true
+              break
+            fi
+          done
+          echo "present=$found" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -761,12 +781,53 @@ jobs:
           path: ${{ runner.temp }}/android/*/test-results/testDebugUnitTest/*.xml
           if-no-files-found: ignore
           retention-days: 7
+      - name: Wait for the Gradle daemon to exit
+        if: ${{ success() && steps.prebuilt.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          for pid in $(pgrep -f org.gradle.launcher.daemon.bootstrap.GradleDaemon || true); do
+            timeout 60 tail --pid="$pid" -f /dev/null || { echo "::error::Gradle daemon $pid is still running after 60 seconds"; exit 1; }
+          done
       - name: Trim volatile Gradle files before cache save
-        if: ${{ success() && !startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix) && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ success() && (!startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix) || steps.gradle-bc-check.outputs.present != 'true') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           set -euo pipefail
           gradle_ver="$(sed -nE 's@^distributionUrl=.*gradle-([0-9][^/]*)-(bin|all)\.zip$@\1@p' apps/android/gradle/wrapper/gradle-wrapper.properties)"
-          rm -rf ~/.gradle/caches/build-cache-* ~/.gradle/caches/*/fileHashes ~/.gradle/caches/*/file-access.bin ~/.gradle/caches/*/transforms ~/.gradle/caches/transforms-* ~/.gradle/caches/*/generated-gradle-jars ~/.gradle/caches/jars-* ~/.gradle/caches/journal-1 ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+          rm -rf ~/.gradle/caches/*/fileHashes ~/.gradle/caches/*/file-access.bin ~/.gradle/caches/*/transforms ~/.gradle/caches/transforms-* ~/.gradle/caches/*/generated-gradle-jars ~/.gradle/caches/jars-* ~/.gradle/caches/journal-1 ~/.gradle/caches/modules-2/modules-2.lock ~/.gradle/caches/modules-2/gc.properties
+          python3 -I - <<'PY'
+          import os, time
+          from pathlib import Path
+
+          caches = Path.home() / ".gradle" / "caches"
+          cutoff = time.time() - 3 * 86400
+          max_bytes = int(os.environ.get("GRADLE_BUILD_CACHE_MAX_BYTES", str(200 * 1024 * 1024)))
+          entries = []
+          for root in sorted(caches.glob("build-cache-*")):
+              if not root.is_dir():
+                  continue
+              for dirpath, _, filenames in os.walk(root):
+                  for name in filenames:
+                      p = Path(dirpath) / name
+                      if name.endswith((".lock", ".tmp")) or name == "gc.properties":
+                          p.unlink(missing_ok=True)
+                          continue
+                      try:
+                          st = p.stat()
+                      except OSError:
+                          continue
+                      if st.st_mtime < cutoff:
+                          p.unlink(missing_ok=True)
+                          continue
+                      entries.append((st.st_mtime, st.st_size, p))
+          total = sum(size for _, size, _ in entries)
+          if total > max_bytes:
+              entries.sort(key=lambda item: (item[0], -item[1]))
+              for _, size, p in entries:
+                  if total <= max_bytes:
+                      break
+                  p.unlink(missing_ok=True)
+                  total -= size
+          PY
           if [ -d ~/.gradle/wrapper/dists ]; then
             find ~/.gradle/wrapper/dists -type f -name '*.zip' -delete
           fi
@@ -783,7 +844,7 @@ jobs:
               esac
             done
           fi
-      - if: ${{ success() && !startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix) && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - if: ${{ success() && (!startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix) || steps.gradle-bc-check.outputs.present != 'true') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -802,7 +863,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.android == 'true' }}
     name: Android page engine tests
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       GRADLE_OPTS: -Xmx2g -XX:+UseParallelGC

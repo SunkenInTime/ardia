@@ -136,6 +136,11 @@ pub fn load(tab: &TabId, url: &str) {
     let _ = (tab, url);
 }
 
+pub fn pages_before(tab: &TabId) -> Vec<String> {
+    let _ = tab;
+    Vec::new()
+}
+
 pub fn go_back(tab: &TabId) {
     let _ = tab;
 }

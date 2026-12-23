@@ -1,0 +1,24 @@
+id: maximized-read-outside-buttons
+language: rust
+severity: error
+message: "asks the window whether it is maximized without checking the platform first"
+note: "On macOS this makes AppKit ask for NSScreen.visibleFrame, once per drawn frame from a render path, and the caption buttons ignore the answer there (#14925). Use caption_buttons::maximized_for_buttons(platform, window), which asks only on Windows and Linux. client_frame::open_edges asks only on Linux."
+files:
+  - crates/ardia-ui/src/**/*.rs
+ignores:
+  - crates/ardia-ui/src/tests/**
+rule:
+  all:
+    - any:
+        - pattern: $WINDOW.is_maximized()
+        - pattern: Window::is_maximized
+        - pattern: gpui::Window::is_maximized
+    - not:
+        inside:
+          stopBy: end
+          kind: function_item
+          has:
+            field: name
+            regex: ^(maximized_for_buttons|open_edges)$
+    - not:
+        matches: in-test-code

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { cli, gitIn, readLane } from "../agent/ci-lane.mjs";
 import "../lib/scratch-git.mjs";
 import { holdCi, reviewHold } from "./nightly-hold.mjs";
 import { laneIn } from "./nightly.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const START = Date.parse("2026-12-23T03:00:00Z");
 const MINUTE = 60_000;
@@ -15,9 +15,8 @@ const V5 = "0.2.53-nightly.5";
 const building = [{ id: 200, status: "in_progress" }];
 const ended = [{ id: 200, status: "completed" }];
 
-function machines(t) {
-  const root = mkdtempSync(join(tmpdir(), "nightly-hold-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+function machines() {
+  const root = testFolder("nightly-hold-");
   const git = (cwd, ...args) => execFileSync("git", args, { cwd });
   git(root, "init", "-q", "--bare", "origin.git");
   const [here, there] = ["here", "there"].map((name) => {
@@ -34,8 +33,8 @@ function machines(t) {
   return { root, io, byHand, lane: () => readLane(gitIn(there)), heard: () => said.splice(0).join("\n") };
 }
 
-test("a started build holds CI for an hour, and only --go or --publish gives it back once the build has ended", async (t) => {
-  const { io, lane, heard } = machines(t);
+test("a started build holds CI for an hour, and only --go or --publish gives it back once the build has ended", async () => {
+  const { io, lane, heard } = machines();
   holdCi(io, V5, 200);
   const held = { mode: "release", reason: `Nightly ${V5}, Release run 200`, until: "2026-12-23T04:00:00.000Z" };
   assert.deepEqual(lane(), held);
@@ -53,8 +52,8 @@ test("a started build holds CI for an hour, and only --go or --publish gives it 
   assert.equal(heard(), "");
 });
 
-test("a build that takes longer than the hold is told so, and nothing is held again", async (t) => {
-  const { io, lane, heard } = machines(t);
+test("a build that takes longer than the hold is told so, and nothing is held again", async () => {
+  const { io, lane, heard } = machines();
   holdCi(io, V5, 200);
   heard();
   io.minutes = 61;
@@ -64,8 +63,8 @@ test("a build that takes longer than the hold is told so, and nothing is held ag
   assert.deepEqual(lane(), before);
 });
 
-test("somebody else's hold is neither replaced nor given back", async (t) => {
-  const { io, byHand, lane, heard } = machines(t);
+test("somebody else's hold is neither replaced nor given back", async () => {
+  const { io, byHand, lane, heard } = machines();
   await byHand("release", "--minutes", "90", "--reason", "stable by hand");
   const theirs = lane();
   holdCi(io, V5, 200);
@@ -84,16 +83,16 @@ test("somebody else's hold is neither replaced nor given back", async (t) => {
   assert.equal(lane().reason, `Nightly ${V5}, Release run 200`, "a hold that has run out blocks nobody");
 });
 
-test("publishing takes over the hold that the same nightly's dry run left", async (t) => {
-  const { io, lane } = machines(t);
+test("publishing takes over the hold that the same nightly's dry run left", async () => {
+  const { io, lane } = machines();
   holdCi(io, V5, 200);
   io.minutes = 30;
   holdCi(io, V5, 201);
   assert.deepEqual(lane(), { mode: "release", reason: `Nightly ${V5}, Release run 201`, until: "2026-12-23T04:30:00.000Z" });
 });
 
-test("a hold that somebody sets between looking and writing wins", async (t) => {
-  const { io, byHand, lane, heard } = machines(t);
+test("a hold that somebody sets between looking and writing wins", async () => {
+  const { io, byHand, lane, heard } = machines();
   const { look, write } = io.lane;
   for (const [before, act] of [[null, () => holdCi(io, V5, 200)], [() => holdCi(io, V5, 200), () => reviewHold(io, V5, ended, true)]]) {
     await byHand("normal");
@@ -115,8 +114,8 @@ test("a hold that somebody sets between looking and writing wins", async (t) => 
   }
 });
 
-test("a switch that can't be reached costs one line and nothing else", async (t) => {
-  const { root, io, heard } = machines(t);
+test("a switch that can't be reached costs one line and nothing else", async () => {
+  const { root, io, heard } = machines();
   holdCi(io, V5, 200);
   heard();
   rmSync(join(root, "origin.git"), { recursive: true });

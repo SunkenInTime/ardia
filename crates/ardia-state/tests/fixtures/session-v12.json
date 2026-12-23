@@ -836,7 +836,6 @@
   "cleanUpInactiveTabsAfterMinutes": null,
   "cliControl": true,
   "cliPrivateWindows": false,
-  "cliRemoteControl": false,
   "closedTopAppTiles": true,
   "cmdClickCreatesTabGroup": false,
   "commandBarHistory": true,

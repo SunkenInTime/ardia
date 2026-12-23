@@ -337,6 +337,9 @@ fails `window-state`. `old` fails the gate unless
 
 It takes about 8 s without the CLI, and writes `results.json`, the launch logs and `cli.log`.
 
+The smoke's debugging port or pipe also keeps the profile loaded, so it can't show what happens when a profile unloads
+([testing.md](../../.agents/guides/testing.md#test-instances)).
+
 A headless smoke can't cover focus, GPU, keyring or desktop dialogs; the [reauth check](#reauth-check) covers the keyring and the login-password dialog.
 
 ## Reauth check

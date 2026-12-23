@@ -8,7 +8,7 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::state::BrowserState;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::WindowKind;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const T0: Millis = 1_795_624_452_665;
 
@@ -220,7 +220,8 @@ pub fn lost_for_good(
                 .groups
                 .iter()
                 .chain(&closed.deleted_groups)
-                .any(|g| g.closed_tab_ids.contains(&tab.id))
+                .filter_map(|g| g.tab_ids.as_ref())
+                .any(|pages| pages.contains(&tab.history_key().to_string()))
             || after
                 .persisted
                 .parked_pins
@@ -235,12 +236,27 @@ pub fn lost_for_good(
                     && !before.tabs.contains_key(t.id.as_str())
             })
     };
-    let kept: HashSet<_> = before
-        .tabs
-        .values()
-        .filter(|tab| after.tabs.contains_key(tab.id.as_str()) || recorded(tab))
-        .map(|tab| family(tab))
-        .collect();
+    let mut kept: HashMap<_, Vec<&Tab>> = HashMap::new();
+    for tab in after.tabs.values() {
+        kept.entry(family(tab)).or_default().push(tab);
+    }
+    for tab in before.tabs.values() {
+        if let Some(now) = after.tabs.get(tab.id.as_str()) {
+            kept.entry(family(tab)).or_default().push(now);
+        } else if recorded(tab) {
+            kept.entry(family(tab)).or_default().push(tab);
+        }
+    }
+    let page_kept = |tab: &Tab| {
+        let window_closed = !after.windows.contains_key(tab.window_id.as_str());
+        let untouched =
+            tab.last_active_at <= tab.created_at && tab.pinned_url.as_ref() == Some(&tab.url);
+        kept.get(&family(tab)).is_some_and(|copies| {
+            copies.iter().any(|copy| {
+                window_closed || copy.url == tab.url || (untouched && !copy.url.is_empty())
+            })
+        })
+    };
     before
         .tabs
         .values()
@@ -249,7 +265,7 @@ pub fn lost_for_good(
         .filter(|tab| {
             !tab.profile_id.is_incognito() || after.windows.contains_key(tab.window_id.as_str())
         })
-        .filter(|tab| !kept.contains(&family(tab)))
+        .filter(|tab| !page_kept(tab))
         .filter(|tab| !forgets_on_purpose(action, tab) && !shown_in_new_window_profile(tab))
         .map(|tab| tab.id.clone())
         .collect()

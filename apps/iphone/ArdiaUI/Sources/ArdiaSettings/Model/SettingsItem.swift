@@ -18,6 +18,7 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
   case archivedTabs
   case exportTabs
   case searchSuggestions
+  case autoOpenSearch
   case blockAds
   case blockTrackers
   case blockCookieBanners
@@ -52,6 +53,7 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
     case .archivedTabs: (.tabs, String(localized: "Archived Tabs"), "archivebox.fill", "orange", "closed restore")
     case .exportTabs: (.tabs, String(localized: "Export Open Tabs"), "square.and.arrow.up", "blue", "share save list")
     case .searchSuggestions: (.search, String(localized: "Search Engine Suggestions"), "text.magnifyingglass", "blue", "autocomplete")
+    case .autoOpenSearch: (.search, String(localized: "Auto Open Search"), "plus.magnifyingglass", "blue", "keyboard launch start new tab address bar")
     case .blockAds: (.privacy, String(localized: "Block Ads"), "hand.raised.fill", "red", "adblock ad blocker content blocking")
     case .blockTrackers: (.privacy, String(localized: "Block Trackers"), "eye.slash.fill", "purple", "tracking content blocking")
     case .blockCookieBanners: (.privacy, String(localized: "Block Cookie Banners"), "rectangle.slash.fill", "orange", "consent popups content blocking")

@@ -78,13 +78,30 @@ LINUX_ONLY = (
 )
 WINDOWS_ONLY = (
     "third_party/gpui/gpui_windows/*", "*/windows/*", "*_windows.rs", "crates/ardia-engine/src/windows.rs",
-    "crates/ardia-app/src/shared_folders/windows.rs", "scripts/windows/*", "scripts/release/windows-*",
+    "crates/ardia-app/src/shared_folders/windows.rs", "scripts/release/windows-*",
     ".github/actions/rust-env/windows*", ".github/actions/rust-cache-save/windows*",
     ".github/workflows/windows.yml",
+)
+BROWSER_WINDOW_SOURCES = (
+    "*/hidden_windows.rs", "*/held_windows.rs", "*/extension_windows.rs",
+    "*/engine_made_windows.rs", "*/attached_windows.rs",
+)
+WINDOWS_ENGINE_PACKAGE_INPUTS = (
+    "scripts/windows/engine/prebuilt.json",
+    "scripts/windows/engine/inputs/Ardia.ico",
+)
+WINDOWS_NON_PACKAGE_SCRIPTS = (
+    "scripts/windows/film-gpui.ps1",
+    "scripts/windows/keep-in-front.ps1",
 )
 ENGINE_SERVICE_MM = (
     "engine/chromium/src/chrome/browser/ardia/*.mm",
     "engine/ardiacore/src/ardia/core/*.mm",
+)
+ENGINE_SERVICE_SOURCES = (
+    *ENGINE_SERVICE_MM,
+    "engine/chromium/src/chrome/browser/ardia/*.cc",
+    "engine/ardiacore/src/ardia/core/*.cc",
 )
 READ_ON_EVERY_PLATFORM = (
     "crates/ardia-engine/src/macos/bridge.mm",
@@ -109,6 +126,7 @@ PLANNER_ONLY = ("scripts/ci/gpui-plan.py", "scripts/ci/gpui-*.test.py", "scripts
 PACKAGE_IGNORED = MOBILE_ONLY_PATHS + (
     "*/tests/*", "*_tests.rs", "*/tests.rs", "tests.rs", "*.swift", "*.mm",
     "*.md", "*/proofs/*", "*.test.mjs", "*.test.ps1", "*/test_*.py", "test_*.py",
+    ".github/actions/rust-env/install-nextest/*", "engine/ardiacore-linux/*",
 )
 ALL_OS = frozenset(BACKENDS)
 ALL_BUILDS = frozenset((os_name, test) for os_name in ALL_OS for test in (False, True))
@@ -199,12 +217,22 @@ def mac_only(path):
     return matches(path, MAC_ONLY) and not matches(path, READ_ON_EVERY_PLATFORM)
 
 
+def is_windows_package_script(path):
+    if not path.startswith("scripts/windows/") or path in WINDOWS_NON_PACKAGE_SCRIPTS:
+        return False
+    if path.startswith("scripts/windows/engine/"):
+        return path in WINDOWS_ENGINE_PACKAGE_INPUTS
+    return True
+
+
 def platform_path(path):
     if mac_only(path):
         return "macos"
     if matches(path, LINUX_ONLY):
         return "linux"
-    if matches(path, WINDOWS_ONLY) and path != "crates/ardia-app/src/hidden_windows.rs":
+    if path.startswith("scripts/windows/"):
+        return "windows" if is_windows_package_script(path) else None
+    if matches(path, WINDOWS_ONLY) and not matches(path, BROWSER_WINDOW_SOURCES):
         return "windows"
     return None
 
@@ -1074,14 +1102,23 @@ def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     }
 
 
-def package_rules(platform):
-    release = (
-        "engine/*", f"scripts/{platform}/*", f".github/workflows/{platform}.yml",
-        *(("scripts/verify-packaged-features.mjs", "scripts/release/windows-*") if platform == "windows" else ()),
-    )
+def package_rules(platform, *, push=True):
+    if platform == "linux":
+        release = (
+            "scripts/linux/*",
+            ".github/workflows/linux.yml",
+            "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png",
+        )
+    else:
+        release = (
+            ".github/workflows/windows.yml",
+            "scripts/verify-packaged-features.mjs",
+            "scripts/release/windows-*",
+        )
     build = (
         ".github/actions/ubo/*", ".github/actions/ubo-seed/*", "crates/ardia-app/resources/ubo.sh", "scripts/ubo/*",
-        ".github/actions/rust-*", "crates/ardia-engine/*", "crates/ardia-app-host/*",
+        "crates/ardia-engine/*", "crates/ardia-app-host/*",
+        "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js",
         "packages/core-rs/Cargo.toml", "packages/core-rs/Cargo.lock", "packages/core-rs/rust-toolchain.toml",
         "packages/core-rs/crates/ardia-update-verify/*", "packages/core-rs/crates/ardia-update-core/*",
         "packages/core-rs/crates/ardia-crypto/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
@@ -1092,15 +1129,17 @@ def package_rules(platform):
         build += (
             "packages/ardiacore/prebuilt-engines-linux*.tsv", "packages/ardiacore/scripts/fetch-engine.sh",
             "apps/cli/install.sh", "scripts/release/official-plugins.py", "scripts/lib/cargo-path.sh",
-            "scripts/verify-packaged-features*", "scripts/ci/free-disk.sh", "scripts/ci/gpui-tests.py",
+            "scripts/verify-packaged-features*", "scripts/ci/free-disk.sh",
         )
+        if push:
+            build += ("scripts/ci/gpui-tests.py",)
     else:
-        build += ("crates/ardia-app/src/control_ops/windows.rs",)
+        build += (".github/actions/rust-*", "crates/ardia-app/src/control_ops/windows.rs")
     return release, build
 
 
-def package_cfg_candidates(platform, paths):
-    release, build = package_rules(platform)
+def package_cfg_candidates(platform, paths, *, push=True):
+    release, build = package_rules(platform, push=push)
     return [
         path for path in paths
         if not matches(path, PACKAGE_IGNORED)
@@ -1110,8 +1149,8 @@ def package_cfg_candidates(platform, paths):
     ]
 
 
-def package_depth(platform, paths, changes=None):
-    release, build = package_rules(platform)
+def package_depth(platform, paths, changes=None, *, push=True):
+    release, build = package_rules(platform, push=push)
     changes = changes or {}
     relevant = [
         path for path in paths
@@ -1119,7 +1158,10 @@ def package_depth(platform, paths, changes=None):
         and platform_path(path) in (None, platform)
         and not (platform_path(path) is None and path in changes and platform not in changes[path])
     ]
-    full = any(matches(path, release) for path in relevant)
+    full = any(
+        matches(path, release) or (platform == "windows" and is_windows_package_script(path))
+        for path in relevant
+    )
     result = {"full": full, "build": full or any(platform_path(path) == platform or matches(path, build) for path in relevant)}
     if platform == "linux":
         result["arm64"] = any(path == "packages/ardiacore/prebuilt-engines-linux-arm64.tsv" for path in relevant)
@@ -1127,7 +1169,7 @@ def package_depth(platform, paths, changes=None):
 
 
 def service_registry_changed(base, paths):
-    sources = [path for path in paths if matches(path, ENGINE_SERVICE_MM)]
+    sources = [path for path in paths if matches(path, ENGINE_SERVICE_SOURCES)]
     return bool(sources) and subprocess.run([
         "git", "diff", "--quiet", "--no-renames", r"-G^AC_(ENGINE|PROFILE|ARGS)_CALL\(",
         base, "HEAD", "--", *sources,
@@ -1165,9 +1207,9 @@ def main():
         if use_full:
             print(json.dumps(full_pkg))
             return
-        candidates = package_cfg_candidates(args.package, paths)
+        candidates = package_cfg_candidates(args.package, paths, push=args.push)
         pkg_changes = code_changes(args.base, candidates) if candidates else {}
-        depth = package_depth(args.package, paths, pkg_changes)
+        depth = package_depth(args.package, paths, pkg_changes, push=args.push)
         if not depth["full"] and service_registry_changed(args.base, paths):
             depth.update(full=True, build=True)
         print(json.dumps(depth))

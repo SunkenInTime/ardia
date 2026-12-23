@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ardia_state::actions::ProfilePatch;
+use ardia_state::model::TabLayout;
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, ProfileId};
@@ -290,6 +291,36 @@ fn profile_pills_align_pick_jump_from_menu_and_reorder(cx: &mut TestAppContext) 
         (after.len(), &after[0], &after[1..]),
         (before.len(), &before[2], &before[..2])
     );
+}
+
+#[gpui::test]
+fn a_long_profile_name_can_be_dragged_past_short_ones_to_both_ends(cx: &mut TestAppContext) {
+    let (host, handle, mut v) = settings(cx, |h| {
+        add_profiles(h, &["Research and writing", "Me"]);
+    });
+    draw_requested_frames(handle, &mut v);
+    let long = host.store().snapshot().profile_order[1].clone();
+    for (toward, expected) in [(400., 2), (-400., 0)] {
+        let start = pill_bounds(&mut v, &long).center();
+        v.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        v.run_until_parked();
+        let mut at = start;
+        for step in 1..=20u8 {
+            at = point(start.x + px(toward * f32::from(step) / 20.), start.y);
+            v.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+            v.run_until_parked();
+        }
+        v.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        draw_requested_frames(handle, &mut v);
+        assert_eq!(
+            host.store()
+                .snapshot()
+                .profile_order
+                .iter()
+                .position(|id| *id == long),
+            Some(expected)
+        );
+    }
 }
 
 const MORE_THAN_THE_TRAY_FITS: [&str; 7] = [
@@ -1337,4 +1368,41 @@ fn fitted_popup_find_dismisses_the_menu_and_keeps_search_focused(cx: &mut TestAp
     assert!(!handle.with_view(cx, |view, window, cx| {
         view.search.read(cx).is_focused(window)
     }));
+}
+
+#[gpui::test]
+fn personalize_layout_cards_update_settings_and_persist_to_new_windows(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |h| {
+        h.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("tabLayout", TabLayout::Top),
+            from_sync: false,
+        });
+    });
+    let mut v = open_personalize(&browser, cx);
+    click(&mut v, "personalize-layout-sidebar");
+    let state = browser.host.store().snapshot();
+    assert_eq!(state.settings.tab_layout, TabLayout::Sidebar);
+    assert_eq!(state.windows[&browser.window].tab_layout, None);
+    let second = browser
+        .host
+        .store()
+        .dispatch(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: None,
+            frame: None,
+        })
+        .expect("second window opens")
+        .window
+        .expect("window id");
+    assert_eq!(
+        browser.host.store().snapshot().tab_layout(second.as_str()),
+        TabLayout::Sidebar
+    );
+
+    click(&mut v, "personalize-layout-top");
+    let state = browser.host.store().snapshot();
+    assert_eq!(state.settings.tab_layout, TabLayout::Top);
+    assert_eq!(state.windows[&browser.window].tab_layout, None);
+    assert_eq!(state.tab_layout(second.as_str()), TabLayout::Top);
 }

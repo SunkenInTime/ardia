@@ -6,7 +6,6 @@ use serde_json::Value;
 
 pub const PREFS_FLUSH_AT_QUIT: Duration = Duration::from_secs(2);
 const PREFS_FLUSH_WAIT: Duration = Duration::from_secs(5);
-const PREFS_RETRY_AFTER: Duration = Duration::from_secs(1);
 const MAX_PREFS_BYTES: u64 = 64 * 1024;
 
 type SavedPrefs = serde_json::Map<String, Value>;
@@ -75,7 +74,10 @@ impl Prefs {
                 unread,
                 recovered: SavedPrefs::new(),
             };
-            spawn_writer(move |changed| file.save(changed), PREFS_RETRY_AFTER)
+            spawn_writer(
+                move |changed| file.save(changed),
+                ardia_fs::durable::retry_after,
+            )
         });
         Prefs {
             values: read.unwrap_or_default(),
@@ -132,19 +134,19 @@ impl Prefs {
 
 fn spawn_writer(
     mut save: impl FnMut(&SavedPrefs) -> std::io::Result<()> + Send + 'static,
-    retry_after: Duration,
+    wait_after: impl Fn(u32) -> Duration + Send + 'static,
 ) -> Option<Sender<PrefWrite>> {
     let (writer, writes) = std::sync::mpsc::channel::<PrefWrite>();
     let started =
         crate::counted::utility_under("update-settings", crate::counted::token(), move || {
             let mut owed: Option<SavedPrefs> = None;
-            let mut warned = false;
+            let mut refusals = 0_u32;
             let mut quitting = false;
             loop {
                 let next = if owed.is_none() {
                     writes.recv().map_err(|_| RecvTimeoutError::Disconnected)
                 } else {
-                    writes.recv_timeout(retry_after)
+                    writes.recv_timeout(wait_after(refusals))
                 };
                 if matches!(next, Err(RecvTimeoutError::Disconnected)) {
                     return;
@@ -161,13 +163,14 @@ fn spawn_writer(
                 }
                 let saved = match owed.as_ref().map(&mut save) {
                     Some(Err(problem)) => {
-                        if !std::mem::replace(&mut warned, true) {
+                        if refusals == 0 {
                             log::warn!("[updater] the update settings aren't saved yet: {problem}");
                         }
+                        refusals = refusals.saturating_add(1);
                         false
                     }
                     Some(Ok(())) | None => {
-                        warned = false;
+                        refusals = 0;
                         true
                     }
                 };
@@ -291,7 +294,7 @@ mod tests {
                     release_rx.recv().ok();
                     Ok(())
                 },
-                PREFS_RETRY_AFTER,
+                ardia_fs::durable::retry_after,
             ),
             unread: false,
         };
@@ -332,7 +335,7 @@ mod tests {
                     saved_tx.send(values.clone()).ok();
                     Ok(())
                 },
-                Duration::from_millis(1),
+                |_| Duration::from_millis(1),
             ),
             unread: false,
         };
@@ -341,6 +344,72 @@ mod tests {
             saved_rx.recv_timeout(Duration::from_secs(60)).unwrap(),
             prefs.values
         );
+    }
+
+    #[test]
+    fn a_refused_save_waits_longer_after_each_refusal_and_starts_over_once_saved() {
+        let (asked_tx, asked_rx) = std::sync::mpsc::channel();
+        let (saved_tx, saved_rx) = std::sync::mpsc::channel();
+        let mut tries = 0;
+        let mut prefs = Prefs {
+            values: SavedPrefs::new(),
+            writer: spawn_writer(
+                move |_| {
+                    tries += 1;
+                    if tries % 5 != 0 {
+                        return Err(std::io::ErrorKind::StorageFull.into());
+                    }
+                    saved_tx.send(()).ok();
+                    Ok(())
+                },
+                move |refusals| {
+                    asked_tx.send(refusals).ok();
+                    Duration::ZERO
+                },
+            ),
+            unread: false,
+        };
+        for channel in ["nightly", "stable"] {
+            prefs.set("ACUpdateChannel", Value::from(channel));
+            saved_rx.recv_timeout(Duration::from_secs(60)).unwrap();
+        }
+        assert_eq!(
+            asked_rx.try_iter().collect::<Vec<_>>(),
+            [1, 2, 3, 4, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            [1, 2, 3, 4, 5, 6, 7]
+                .map(|refusals| ardia_fs::durable::retry_after(refusals).as_secs()),
+            [1, 2, 4, 8, 16, 30, 30]
+        );
+    }
+
+    #[test]
+    fn a_change_made_during_a_long_wait_is_tried_at_once() {
+        let (tried_tx, tried_rx) = std::sync::mpsc::channel();
+        let mut prefs = Prefs {
+            values: SavedPrefs::new(),
+            writer: spawn_writer(
+                move |values| {
+                    tried_tx.send(values.clone()).ok();
+                    Err(std::io::ErrorKind::StorageFull.into())
+                },
+                |_| Duration::from_secs(3600),
+            ),
+            unread: false,
+        };
+        for channel in ["nightly", "stable"] {
+            prefs.set("ACUpdateChannel", Value::from(channel));
+            assert_eq!(
+                tried_rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                prefs.values
+            );
+        }
+        assert_eq!(
+            prefs.flush_within(Duration::from_secs(60)),
+            Flushed::Refused
+        );
+        assert_eq!(tried_rx.try_iter().count(), 1, "a quit tries it once more");
     }
 
     #[test]

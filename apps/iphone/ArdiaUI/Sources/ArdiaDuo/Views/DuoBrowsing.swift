@@ -150,13 +150,13 @@ struct DuoBrowsing: View {
     guard entry == .deck else { return }
     if layout.fold == nil { show(true) }
     if DuoSidebarState.handsDeckBack(surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: true))
+      model.send(.closeDeck(selectedHasPage: true), by: .app)
     }
   }
 
   private func show(_ shown: Bool) {
     if DuoSidebarState.leavesDeck(hiding: !shown, surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: false))
+      model.send(.closeDeck(selectedHasPage: false), by: model.shell.search == nil ? .person : .app)
     }
     withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) { sidebar.show(shown) }
   }

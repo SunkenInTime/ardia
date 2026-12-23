@@ -1,5 +1,6 @@
 import ArdiaDesign
 import CoreGraphics
+import SwiftUI
 
 nonisolated public struct BarGeometry: Hashable, Sendable {
   public static let pillHeight: CGFloat = 30
@@ -15,13 +16,16 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
   public let safeLeading: CGFloat
   public let safeTrailing: CGFloat
   public let control: CGFloat
+  public let strip: BarStrip?
 
-  public init(screen: CGSize, safeLeading: CGFloat = 0, safeTrailing: CGFloat = 0, safeBottom: CGFloat = 0, model: String? = nil, fontScale: CGFloat = 1) {
+  public init(screen: CGSize, hinge: ScreenSpace.Hinge, safeLeading: CGFloat = 0, safeTrailing: CGFloat = 0, safeBottom: CGFloat = 0, model: String? = nil, fontScale: CGFloat = 1) {
     self.screen = screen
     insets = BarInsets(screen: screen, safeBottom: safeBottom, model: model)
     self.safeLeading = safeLeading
     self.safeTrailing = safeTrailing
-    control = Self.control(fontScale: fontScale)
+    let control = Self.control(fontScale: fontScale)
+    self.control = control
+    strip = BarStrip(hinge: hinge, safeLeading: safeLeading, safeTrailing: safeTrailing, control: control)
   }
 
   public static let textGrowthShare: CGFloat = 0.6
@@ -32,8 +36,18 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
   }
 
   public var gap: CGFloat { insets.gap }
-  public var leadingInset: CGFloat { insets.sideInset(safeSide: safeLeading) }
-  public var trailingInset: CGFloat { insets.sideInset(safeSide: safeTrailing) }
+  public var leadingInset: CGFloat {
+    if let strip, !strip.isTrailing { return strip.rowInset }
+    return insets.sideInset(safeSide: safeLeading)
+  }
+  public var trailingInset: CGFloat {
+    if let strip, strip.isTrailing { return strip.rowInset }
+    return insets.sideInset(safeSide: safeTrailing)
+  }
+  public var bannerSides: EdgeInsets {
+    guard strip != nil else { return EdgeInsets() }
+    return EdgeInsets(top: 0, leading: safeLeading, bottom: 0, trailing: safeTrailing)
+  }
   public var centerY: CGFloat { screen.height - insets.bottom - control / 2 }
 
   public var row: CGRect {
@@ -45,7 +59,9 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
     )
   }
 
-  public var plusButton: CGRect { CGRect(x: row.maxX - control, y: row.minY, width: control, height: control) }
+  public var plusButton: CGRect {
+    CGRect(x: strip?.buttonX(in: screen.width) ?? row.maxX - control, y: row.minY, width: control, height: control)
+  }
 
   public var tabsButton: CGRect { plusButton }
 
@@ -54,11 +70,27 @@ nonisolated public struct BarGeometry: Hashable, Sendable {
   public var navSlot: CGFloat { max(Self.navSlotMinWidth, control - 4) }
 
   public func navButton(forward: Bool) -> CGRect {
+    if let strip {
+      let height = forward ? control + navSlot : control
+      return CGRect(x: plusButton.minX, y: row.maxY - strip.raise - height, width: control, height: height)
+    }
     let width = forward ? navSlot * 2 : control
     return CGRect(x: row.minX, y: row.minY, width: width, height: control)
   }
 
+  public var deckRaisedButton: CGRect? {
+    guard strip != nil else { return nil }
+    let size = BarInsets.control
+    return CGRect(x: tabsButton.midX - size / 2, y: row.maxY - size * 2 - BarStrip.buttonGap, width: size, height: size)
+  }
+
+  public var pullGhostDrop: CGFloat {
+    guard let deckRaisedButton else { return 0 }
+    return deckRaisedButton.midY - navButton(forward: false).midY
+  }
+
   public func address(forward: Bool) -> CGRect {
+    guard strip == nil else { return row }
     let nav = navButton(forward: forward)
     return CGRect(x: nav.maxX + gap, y: row.minY, width: max(plusButton.minX - gap - nav.maxX - gap, 0), height: control)
   }

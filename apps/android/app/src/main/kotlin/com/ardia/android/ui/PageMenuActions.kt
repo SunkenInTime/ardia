@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 object PageMenuWords {
+    const val COPY_MARKDOWN = "Copy Link as Markdown"
     const val TRANSLATE = "Translate Page"
     const val TRANSLATE_ASK = "Translate with Google?"
     const val TRANSLATE_WHY = "Google will see this page’s address."

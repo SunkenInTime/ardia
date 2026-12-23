@@ -32,6 +32,7 @@ public final class DownloadCenter: NSObject {
   @ObservationIgnored public var onFailure: ((String, DownloadFailureReason) -> Void)?
   @ObservationIgnored public var observer: (any DownloadObserving)?
   @ObservationIgnored private var downloads: [ObjectIdentifier: (id: UUID, download: WKDownload, isPrivate: Bool)] = [:]
+  @ObservationIgnored private var unconfirmed: [UUID: (item: Item, confirm: Confirmation)] = [:]
   @ObservationIgnored private var progressWatches: [UUID: [NSKeyValueObservation]] = [:]
   @ObservationIgnored private let directory: URL?
   @ObservationIgnored private let privateRoot: URL?
@@ -165,12 +166,15 @@ public final class DownloadCenter: NSObject {
     unseenFailures = 0
   }
 
-  public func track(_ download: WKDownload, isPrivate: Bool, site: String? = nil) {
+  public typealias Confirmation = @MainActor (String) async -> Bool
+
+  public func track(_ download: WKDownload, isPrivate: Bool, site: String? = nil, confirm: Confirmation? = nil) {
     let id = UUID()
     download.delegate = self
     downloads[ObjectIdentifier(download)] = (id, download, isPrivate)
     let sourceURL = Self.retryableURL(download.originalRequest?.url)
-    items.append(Item(id: id, name: DownloadName.fallback, isPrivate: isPrivate, startedAt: now(), site: site, sourceURL: sourceURL))
+    let item = Item(id: id, name: DownloadName.fallback, isPrivate: isPrivate, startedAt: now(), site: site, sourceURL: sourceURL)
+    if let confirm { unconfirmed[id] = (item, confirm) } else { items.append(item) }
     let progress = download.progress
     let throttle = Mutex(DownloadProgressThrottle())
     progressWatches[id] = [
@@ -243,6 +247,7 @@ public final class DownloadCenter: NSObject {
     progressWatches[id]?.forEach { $0.invalidate() }
     progressWatches[id] = nil
     downloads = downloads.filter { $0.value.id != id }
+    unconfirmed[id] = nil
     guard let index = items.firstIndex(where: { $0.id == id }), items[index].phase == .running else { return }
     items[index].phase = phase
     observer?.downloadChanged(items[index])
@@ -286,10 +291,23 @@ extension DownloadCenter: WKDownloadDelegate {
   public func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
     guard let (id, isPrivate) = tracked(download) else { return nil }
     let name = DownloadName.shown(suggested: suggestedFilename, url: response.url)
+    if let waiting = unconfirmed[id] {
+      let accepted = await waiting.confirm(name)
+      guard unconfirmed.removeValue(forKey: id) != nil else { return nil }
+      guard accepted else {
+        cancel(id)
+        return nil
+      }
+      items.append(waiting.item)
+    }
     if let index = items.firstIndex(where: { $0.id == id }) {
       items[index].name = name
       if response.expectedContentLength > 0 { items[index].expected = response.expectedContentLength }
       if let source = Self.retryableURL(response.url) { items[index].sourceURL = source }
+    }
+    guard !ResponseDownload.isRefused(response) else {
+      finish(id, phase: .failed(.noFile))
+      return nil
     }
     guard let url = destination(for: name, isPrivate: isPrivate) else {
       finish(id, phase: .failed(.cannotWrite))

@@ -327,13 +327,13 @@ test("the Caches workflow prunes far enough under GitHub's free 10 GB that the l
   assert.ok(ordinary.every((item) => !newestEvictedMain || item.lastAccessedAt >= newestEvictedMain), "ordinary main caches still follow LRU order");
 });
 
-test("the 6.5 GB ceiling leaves space for a repeat of a large mobile Gradle save", () => {
+test("the 7.5 GB ceiling leaves space for a repeat of a large mobile Gradle save", () => {
   const options = cachesOptions();
-  assert.equal(options.maxTotalBytes, 6.5 * GB);
+  assert.equal(options.maxTotalBytes, 7.5 * GB);
   const keys = ["mobile-core-gradle-v3-", "mobile-core-android-v2-", "mobile-core-android-prebuilt-", "ordinary"];
-  const caches = keys.map((key, i) => ({ ...cache(i, key, MAIN, String(i)), size: [2.605, 1.9, 1.9, 0.2][i] * GB }));
+  const caches = keys.map((key, i) => ({ ...cache(i, key, MAIN, String(i)), size: [2.605, 2.3, 2.3, 0.2][i] * GB }));
   assert.deepEqual(plan({ ...options, caches, openPulls: [] }).map((item) => item.id), [3]);
-  caches.forEach((item) => { item.size = 1.625 * GB; });
+  caches.forEach((item) => { item.size = 1.875 * GB; });
   assert.deepEqual(plan({ ...options, caches, openPulls: [] }), []);
 });
 
@@ -685,7 +685,7 @@ test("linux-update-verify uses main-only actions/cache for post-build save and a
   assert.deepEqual(mainCache.with, nonMainRestore.with);
 });
 
-test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, and macOS Clippy caches outlast non-preferred release caches under budget eviction", () => {
+test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, macOS Clippy, mobile-core Linux, core-rs, fixtures, and Node caches outlast non-preferred release caches under budget eviction", () => {
   const options = cachesOptions();
   const protectedKeys = [
     "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
@@ -698,11 +698,19 @@ test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, and macOS Clipp
     "rust-toolchain-v2-macOS-ARM64-host-1.100.0-1c81",
     "nextest-v1-Linux-X64-0.9.114",
     "gpui-macos-clippy-v2-rust-1.100.0-main-00fe-17F113-latest",
+    "mobile-core-linux-v2-rust-1.100.0-main-40bd-20261223",
+    "checks-root-nm-Linux-abc",
+    "node-cache-Linux-x64-pnpm-abc",
+    "core-rs-v3-Linux-abc",
+    "linux-fixtures-core-rs-v1-abc",
   ];
+  for (const prefix of ["mobile-core-linux-v2-", "checks-root-nm-", "node-cache-", "core-rs-v3-", "linux-fixtures-core-rs-v1-"]) {
+    assert.ok(options.preferMain.includes(prefix), `${prefix} is protected by --prefer-main`);
+  }
   const caches = [
     ...protectedKeys.map((key, index) => ({
       ...cache(index + 1, key, MAIN, "2026-12-20T00:00:00Z"),
-      size: 0.6 * GB,
+      size: 0.5 * GB,
       lastAccessedAt: "2026-12-20T00:00:00Z",
     })),
     { ...cache(100, "linux-tools-v2-main-full-abc", MAIN, "2026-12-22T14:00:00Z"), size: 1.0 * GB, lastAccessedAt: "2026-12-22T14:00:00Z" },
@@ -710,4 +718,40 @@ test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, and macOS Clipp
   ];
   const doomed = plan({ ...options, caches, openPulls: [] });
   assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), [100, 101]);
+});
+
+test("raising caches.yml to 7.5 GB keeps everyday main CI caches alongside existing preferred caches", () => {
+  const options = cachesOptions();
+  const baseline = [
+    { ...cache(1, "mobile-core-gradle-v3-abc", MAIN, "2026-12-22T00:00:00Z"), size: 1.114 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
+    { ...cache(2, "mobile-core-android-v2-abc", MAIN, "2026-12-22T00:00:00Z"), size: 0.819 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
+    { ...cache(3, "gpui-macos-clippy-v2-abc", MAIN, "2026-12-22T00:00:00Z"), size: 0.437 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
+    ...[
+      "kani-tool-v1-Linux-X64-0.68.0",
+      "pdd-kit-verus-v2-Linux-X64-0.0.15",
+      "verus-cargo-v1-Linux-X64-abc",
+      "rust-toolchain-v2-Linux-X64-host-1.100.0",
+      "rust-toolchain-v2-Linux-X64-aarch64-linux-android-1.100.0",
+      "rust-toolchain-v2-Linux-X64-verus-1.100.0",
+      "rust-toolchain-v2-macOS-ARM64-host-1.100.0",
+      "boringssl-build-v1-Linux-X64-abc",
+      "kani-cargo-v1-Linux-X64-abc",
+      "linux-distro-v1-deb-2026-52",
+      "linux-distro-v1-rpm-fedora-2026-52",
+      "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
+    ].map((key, index) => ({
+      ...cache(20 + index, key, MAIN, "2026-12-22T00:00:00Z"),
+      size: 0.342 * GB,
+      lastAccessedAt: "2026-12-23T02:00:00Z",
+    })),
+  ];
+  const everyday = [
+    { ...cache(10, "mobile-core-linux-v2-rust-1.100.0-main-abc-20261223", MAIN, "2026-12-23T02:50:00Z"), size: 0.499 * GB, lastAccessedAt: "2026-12-23T02:50:00Z" },
+    { ...cache(11, "checks-root-nm-Linux-abc", MAIN, "2026-12-23T02:50:01Z"), size: 0.080 * GB, lastAccessedAt: "2026-12-23T02:50:01Z" },
+    { ...cache(12, "node-cache-Linux-x64-pnpm-abc", MAIN, "2026-12-23T02:50:02Z"), size: 0.079 * GB, lastAccessedAt: "2026-12-23T02:50:02Z" },
+    { ...cache(13, "core-rs-v3-Linux-abc", MAIN, "2026-12-23T02:50:03Z"), size: 0.250 * GB, lastAccessedAt: "2026-12-23T02:50:03Z" },
+    { ...cache(14, "linux-fixtures-core-rs-v1-abc", MAIN, "2026-12-23T02:50:04Z"), size: 0.050 * GB, lastAccessedAt: "2026-12-23T02:50:04Z" },
+  ];
+  const doomed = plan({ ...options, caches: [...baseline, ...everyday], openPulls: [] });
+  assert.deepEqual(doomed, []);
 });

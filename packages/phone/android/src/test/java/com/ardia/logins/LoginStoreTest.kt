@@ -448,6 +448,147 @@ class LoginStoreTest {
         assertTrue(seen!!.all { it == '\u0000' })
     }
 
+    private fun opened(rig: Rig, origin: String = "https://shop.example"): OpenedLogin {
+        val entry = rig.offered(origin).single()
+        return rig.store.open(entry, { rig.authorize(entry) })!!
+    }
+
+    @Test
+    fun anOpenedPasswordIsOnlyHandedOverWhileItsLoginIsStillTheOneOffered() {
+        data class Change(val name: String, val act: (Rig, SyncedLogin, SyncedLogin) -> Unit)
+        val changes = listOf(
+            Change("revoked") { rig, _, _ -> rig.store.revoke() },
+            Change("signed out") { rig, _, _ -> rig.store.endConnection(null) },
+            Change("another connection") { rig, _, _ -> rig.connect("s2") },
+            Change("switched off") { rig, _, _ -> rig.conditions.on = false },
+            Change("password changed") { rig, _, bank -> rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "new password"), bank)) },
+            Change("login removed") { rig, _, bank -> rig.view(owner("p1", bank)) },
+            Change("the same logins activated again") { rig, shop, bank ->
+                rig.store.revoke()
+                rig.view(owner("p1", shop, bank))
+            },
+        )
+        for ((name, change) in changes) {
+            val rig = ready()
+            val shop = rig.replica.login("https://shop.example", "ada", "correct horse")
+            val bank = rig.replica.login("https://bank.example:8443", "luke", "hunter2")
+            rig.view(owner("p1", shop, bank))
+            val login = opened(rig)
+            change(rig, shop, bank)
+            var delivered = 0
+            assertNull(name, rig.store.handOver(login) { delivered += 1 })
+            assertEquals(name, 0, delivered)
+            assertNull(name, login.take())
+        }
+    }
+
+    @Test
+    fun anOpenedPasswordOfAnotherRowOrConnectionIsRefused() {
+        val rig = ready()
+        val login = opened(rig)
+        val others = listOf(
+            OpenedLogin(login.activation, login.connection, login.row.copy(sealed = "another"), "correct horse".toCharArray()),
+            OpenedLogin(login.activation, "s9", login.row, "correct horse".toCharArray()),
+        )
+        for (other in others) assertNull(rig.store.handOver(other) { String(it) })
+        assertEquals("correct horse", rig.store.handOver(login) { String(it) })
+    }
+
+    @Test
+    fun anOpenedPasswordIsStillHandedOverAfterTheSameLoginsWereReadAgain() {
+        val rig = ready()
+        val entry = rig.offered("https://shop.example").single()
+        val login = opened(rig)
+        rig.conditions.lock = Readiness.UNKNOWN
+        rig.store.reconcile()
+        assertEquals(0, rig.store.count)
+        rig.conditions.lock = Readiness.READY
+        assertTrue(rig.store.reconcile())
+        assertEquals(entry, rig.offered("https://shop.example").single())
+        assertEquals("correct horse", rig.store.handOver(login) { String(it) })
+    }
+
+    @Test
+    fun anOpenedPasswordIsHandedOverOnceAndWipedEvenWhenTheHandOverThrows() {
+        val rig = ready()
+        val once = opened(rig)
+        assertEquals("correct horse", rig.store.handOver(once) { String(it) })
+        assertNull(rig.store.handOver(once) { String(it) })
+        var seen: CharArray? = null
+        assertTrue(runCatching { rig.store.handOver(opened(rig)) { seen = it; error("the page is gone") } }.isFailure)
+        assertTrue(seen!!.all { it == '\u0000' })
+        assertEquals("correct horse", rig.store.handOver(opened(rig)) { String(it) })
+    }
+
+    @Test
+    fun aDroppedOpeningWipesThePasswordBeforeAndAfterItArrives() {
+        val rig = ready()
+        val row = IndexRow("id", "p1", null, "https://shop.example", "ada", "sealed")
+        for (arrivesFirst in listOf(true, false)) {
+            val password = "correct horse".toCharArray()
+            val opening = LoginOpening(rig.authorize(rig.offered("https://shop.example").single()))
+            val login = OpenedLogin("activation", "s1", row, password)
+            if (arrivesFirst) opening.arrived(login)
+            opening.drop()
+            if (!arrivesFirst) opening.arrived(login)
+            assertTrue(password.all { it == '\u0000' })
+            assertNull(opening.login())
+            assertNull(opening.takeKey())
+        }
+    }
+
+    @Test
+    fun aHandOverNeverTakesTheStoresLock() {
+        val rig = ready()
+        val login = opened(rig)
+        assertTrue(runCatching { rig.store.handOver(login) { rig.store.revoke() } }.exceptionOrNull() is IllegalStateException)
+        assertEquals(2, rig.store.count)
+        val again = opened(rig)
+        holdingTheStore(rig) {
+            assertEquals("correct horse", rig.store.handOver(again) { String(it) })
+            assertTrue(rig.store.lockHeld)
+        }
+    }
+
+    @Test
+    fun aRevokeStillDeletingItsFilesAlreadyRefusesTheHandOver() {
+        val rig = ready()
+        val login = opened(rig)
+        val inside = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        rig.files.beforeDelete = {
+            inside.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        val revoker = Thread { rig.store.revoke() }
+        revoker.start()
+        try {
+            assertTrue(inside.await(5, TimeUnit.SECONDS))
+            assertNull(rig.store.handOver(login) { String(it) })
+            assertTrue(rig.store.lockHeld)
+        } finally {
+            release.countDown()
+            revoker.join()
+        }
+        holdsNothing(rig)
+    }
+
+    @Test
+    fun onlyAHandedOverPasswordProvesARebuiltActivation() {
+        for (handsOver in listOf(false, true)) {
+            val rig = ready()
+            File(rig.directory, LoginFiles.KEY).delete()
+            assertNull(rig.password(rig.offered("https://shop.example").single()))
+            assertEquals(1, rig.rebuilds)
+            rig.view(owner("p1", rig.replica.login("https://shop.example", "ada", "correct horse")))
+            val login = opened(rig)
+            if (handsOver) assertEquals(true, rig.store.handOver(login) { true }) else assertNull(rig.store.handOver<Boolean>(login) { null })
+            File(rig.directory, LoginFiles.KEY).delete()
+            assertNull(rig.password(rig.offered("https://shop.example").single()))
+            assertEquals(if (handsOver) 2 else 1, rig.rebuilds)
+        }
+    }
+
     @Test
     fun noFillWhileTheSwitchOrLockIsntReady() {
         for (change in listOf<(Rig) -> Unit>({ it.conditions.on = false }, { it.conditions.lock = Readiness.NOT_READY }, { it.conditions.lock = Readiness.UNKNOWN }, { it.conditions.capable = Readiness.UNKNOWN })) {

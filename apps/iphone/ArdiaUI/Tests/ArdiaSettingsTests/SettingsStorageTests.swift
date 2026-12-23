@@ -7,7 +7,7 @@ import Testing
 @Suite struct SettingsStorageTests {
   @Test func unsetKeysReadTheirDefaults() {
     let storage = InMemorySettingsStorage()
-    #expect(storage.choice(.autoArchiveInterval, as: TabArchiveInterval.self) == .day)
+    #expect(storage.choice(.autoArchiveInterval, as: TabArchiveInterval.self) == .never)
     #expect(storage.choice(.nightShade, as: NightShadeMode.self) == .disabled)
     #expect(storage.choice(.schemeChoice, as: SchemeChoice.self) == .system)
     #expect(storage.bool(.searchSuggestions))

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch, listenerPids, session, sleep } from "../../../../scripts/lib/instance.mjs";
-import { judgeLogin, keychainProblem, madeUpLogin, resultLine, scrubbed, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
+import { judgeLogin, keychainProblem, loginSteps, madeUpLogin, resultLine, scrubbed, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
 
 export const PHASES = ["create", "read", "back"];
 export const SEED_PAGES = ["page1", "page2"];
@@ -163,6 +163,7 @@ async function main() {
       const login = logins.find((saved) => saved.profile === profile);
       const problem = judgeLogin({ stored: stored.includes(login?.username), ...tried[profile] }, login);
       line(!problem, phase === "create" ? `${who} saved a login in the ${profile} profile and fills it in` : `${who} fills in the password the previous build saved in the ${profile} profile`, problem);
+      console.log(`INFO  ${who}, ${profile} login: ${loginSteps(tried[profile])}`);
     }
   }
   report.logins = logins;

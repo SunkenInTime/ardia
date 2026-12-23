@@ -16,9 +16,9 @@ struct OnboardingCopyTests {
     #expect(AllSetTips.tips(archive: interval).last == tip)
   }
 
-  @Test func `archive defaults to one day`() {
-    #expect(ArchiveInterval.standard == .day)
-    #expect(InMemoryOnboardingSettings(offersDefaultBrowser: false).archiveInterval == .day)
+  @Test func `archive defaults to never`() {
+    #expect(ArchiveInterval.standard == .never)
+    #expect(InMemoryOnboardingSettings(offersDefaultBrowser: false).archiveInterval == .never)
   }
 
   @Test func `tips keep their order`() {

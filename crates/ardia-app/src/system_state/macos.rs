@@ -54,14 +54,23 @@ fn read_memory_pressure_only() -> MemoryPressure {
     MemoryPressure::from_level(sysctl_number(c"kern.memorystatus_vm_pressure_level").unwrap_or(1))
 }
 
-pub fn read() -> SystemState {
+pub(crate) fn read() -> SystemState {
     let (on_battery, battery_level) = battery();
     SystemState {
         on_battery,
         battery_level,
         low_power_mode: low_power_mode(),
+        power_unread: false,
+        ..read_memory_now()
+    }
+}
+
+pub(crate) fn read_memory_now() -> SystemState {
+    SystemState {
         memory_pressure: read_memory_pressure_only(),
         physical_memory: physical_memory(),
+        power_unread: true,
+        ..SystemState::default()
     }
 }
 
@@ -257,7 +266,8 @@ extern "C" fn refresh_from_source(_context: *mut c_void) {
 
 extern "C" fn refresh_memory_pressure_from_source(_context: *mut c_void) {
     if let Some(hub) = crate::system_state::WatchHub::existing() {
-        hub.refresh_memory_pressure(read_memory_pressure_only());
+        let pressure = read_memory_pressure_only();
+        hub.refresh_memory(|state| state.memory_pressure = pressure);
     }
 }
 

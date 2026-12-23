@@ -120,10 +120,12 @@ public struct PasswordSaveBanner: View {
 public struct LoginOfferPill: ViewModifier {
   let tab: WebTab
   let bottomPadding: CGFloat
+  let sides: EdgeInsets
 
-  public init(tab: WebTab, bottomPadding: CGFloat) {
+  public init(tab: WebTab, bottomPadding: CGFloat, sides: EdgeInsets = EdgeInsets()) {
     self.tab = tab
     self.bottomPadding = bottomPadding
+    self.sides = sides
   }
 
   @State private var container = CGRect.zero
@@ -141,6 +143,7 @@ public struct LoginOfferPill: ViewModifier {
       .overlay(alignment: .bottom) {
         if let offer = tab.state.loginOffer, !LoginOfferPlacement.isCovered(tabID: tab.id, peekSourceID: tab.session?.peek?.sourceID) {
           PasswordFillPill(offer: offer, fill: { tab.fill($0) }, dismiss: { tab.dismissLoginOffer() })
+            .padding(sides)
             .padding(.bottom, padding)
             .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: padding)
             .transition(.opacity)

@@ -245,6 +245,7 @@ mod macos {
             hidden_until_painted: true,
             backdrop: None,
             generation: page::next_generation(),
+            history: page::OpeningHistory::Saved,
             sink: Arc::new(move |tab: TabId, event: WebKitEvent| {
                 if let Ok(mut events) = sink.lock() {
                     events.push((tab, event));

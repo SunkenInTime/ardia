@@ -2647,13 +2647,17 @@ pub fn run(
             }
         }
         "pwCancelEdit" => {
-            if matches!(view.sub.sheet, Some(Sheet::Password { busy: true, .. })) {
-                return close_sheet(view, window, cx);
-            }
-            if let Some(Sheet::Password { editing, error, .. }) = view.sub.sheet.as_mut() {
-                *editing = false;
-                *error = None;
-            }
+            let Some(Sheet::Password {
+                editing,
+                error,
+                busy: false,
+                ..
+            }) = view.sub.sheet.as_mut()
+            else {
+                return;
+            };
+            *editing = false;
+            *error = None;
             view.sub.fields.clear();
             cx.notify();
         }
