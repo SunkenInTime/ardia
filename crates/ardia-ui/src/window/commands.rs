@@ -535,7 +535,7 @@ impl BrowserWindowView {
         let (origin, scale) = (window.bounds().origin, crate::scale::current());
         let frame = source
             .frame
-            .map(|frame| torn_off::frame(frame, origin, at, scale));
+            .map(|frame| torn_off::frame(frame, origin, at, scale, cx));
         self.host.dispatch(Action::TearOffTabs { tabs, frame });
         self.on_store(ardia_state::Topics::ALL, window, cx);
     }

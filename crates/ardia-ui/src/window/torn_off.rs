@@ -1,13 +1,19 @@
 use ardia_state::model::Frame;
-use gpui::{Pixels, Point};
+use gpui::{App, Pixels, Point};
 
-use crate::window::saved_frame::APP_SAVES_FRAMES;
+use crate::window::saved_frame::{APP_SAVES_FRAMES, placement_for_drop};
 
 pub const TORN_OFF_GRAB: (f64, f64) = (90.0, 70.0);
 
-pub(crate) fn frame(from: Frame, origin: Point<Pixels>, at: (f32, f32), scale: f32) -> Frame {
+pub(crate) fn frame(
+    from: Frame,
+    origin: Point<Pixels>,
+    at: (f32, f32),
+    scale: f32,
+    cx: &App,
+) -> Frame {
     if APP_SAVES_FRAMES {
-        from_the_top(from, origin, at, scale)
+        placement_for_drop(from_the_top(from, origin, at, scale), cx)
     } else {
         from_the_bottom(from, at, scale)
     }
@@ -78,11 +84,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_lower_drop_opens_a_lower_window_in_the_direction_the_platform_counts() {
-        let from = Frame::new(20.0, 10.0, 1000.0, 800.0);
+    #[gpui::test]
+    fn a_lower_drop_opens_a_lower_window_in_the_direction_the_platform_counts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let from = Frame::new(20.0, 10.0, 900.0, 500.0);
         let origin = point(px(20.0), px(10.0));
-        let [high, low] = [100.0, 600.0].map(|y| frame(from, origin, (-150.0, y), 1.0).y);
+        let [high, low] =
+            cx.update(|cx| [100.0, 600.0].map(|y| frame(from, origin, (150.0, y), 1.0, cx).y));
         let down = if APP_SAVES_FRAMES { 500.0 } else { -500.0 };
         assert_eq!(low - high, down);
     }
