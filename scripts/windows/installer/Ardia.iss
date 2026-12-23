@@ -627,6 +627,7 @@ var
   Replaced, Block: Integer;
   Done, OldKept, OldComplete: Boolean;
 begin
+  Installing := False;
   Block := NewFilesBlock(NewFilesFolder(''));
   if Block <> 0 then
   begin
