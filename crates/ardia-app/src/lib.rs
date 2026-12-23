@@ -193,6 +193,7 @@ pub mod prompts;
 mod quote_link;
 #[cfg(test)]
 mod race_lab;
+mod random;
 pub mod reader;
 pub mod reconcile;
 pub mod recorder;

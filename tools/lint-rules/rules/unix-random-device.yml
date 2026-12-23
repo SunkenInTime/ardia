@@ -1,0 +1,10 @@
+id: unix-random-device
+language: rust
+severity: error
+message: "/dev/urandom doesn't exist on Windows, so the read fails there and the caller goes without random bytes"
+note: "Fill the bytes from crate::random in ardia-app, or from ardia_crypto::Backend elsewhere; both use the system's random source on every OS."
+files:
+  - crates/**/*.rs
+rule:
+  kind: string_content
+  regex: ^/dev/u?random$

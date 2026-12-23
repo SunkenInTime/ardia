@@ -60,10 +60,8 @@ impl Handles {
 static TABLES: PerScope<HashMap<u64, Handles>> = PerScope::new();
 
 fn random_hex() -> String {
-    use std::io::Read;
     let mut bytes = [0u8; 20];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes));
-    if read.is_err() {
+    if !crate::random::fill(&mut bytes) {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());

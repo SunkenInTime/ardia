@@ -1,3 +1,4 @@
+* text=auto eol=lf
 packages/ardiacore/src/engine/generated/** text eol=lf
 engine/ardiacore-desktop/src/ardia/desktop/generated/** text eol=lf
 engine/ardiacore-linux/src/ardia/linux/bootstrap.js text eol=lf
