@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 
-use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller;
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_TRANSITIONS_FORCEDISABLED, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -18,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-use super::Page;
+use super::{Live, Page};
 
 pub const PAGE_WINDOW_CLASS: &str = "ArdiaEdgePage";
 const CLASS: PCWSTR = w!("ArdiaEdgePage");
@@ -26,13 +26,19 @@ const TELL_NAVIGATION: u32 = WM_APP + 1;
 const CLOSE_HELPER: u32 = WM_APP + 2;
 const PARKED_AT: i32 = -32000;
 
+struct Helper {
+    profile: String,
+    private: bool,
+    live: Live,
+}
+
 type KeyRouter = fn(isize, u32, usize, isize) -> bool;
 
 static KEY_ROUTER: OnceLock<KeyRouter> = OnceLock::new();
 
 thread_local! {
     static WINDOWS: RefCell<HashMap<isize, Weak<Page>>> = RefCell::default();
-    static HELPERS: RefCell<HashMap<isize, ICoreWebView2Controller>> = RefCell::default();
+    static HELPERS: RefCell<HashMap<isize, Helper>> = RefCell::default();
 }
 
 pub fn route_keys_with(router: KeyRouter) {
@@ -122,9 +128,25 @@ pub(super) fn destroy(host: HWND) {
     let _ = unsafe { DestroyWindow(host) };
 }
 
-pub(super) fn close_later(host: HWND, controller: ICoreWebView2Controller) {
+pub(super) fn helper_for(profile: &str, private: bool) -> Option<ICoreWebView2> {
+    HELPERS.with_borrow(|helpers| {
+        helpers
+            .values()
+            .find(|helper| helper.profile == profile && helper.private == private)
+            .map(|helper| helper.live.web.clone())
+    })
+}
+
+pub(super) fn close_later(host: HWND, profile: String, private: bool, live: Live) {
     HELPERS.with_borrow_mut(|helpers| {
-        helpers.insert(host.0 as isize, controller);
+        helpers.insert(
+            host.0 as isize,
+            Helper {
+                profile,
+                private,
+                live,
+            },
+        );
     });
     let timer = unsafe {
         windows::Win32::UI::WindowsAndMessaging::SetTimer(
@@ -142,9 +164,9 @@ pub(super) fn close_later(host: HWND, controller: ICoreWebView2Controller) {
 const HELPER_LIFE_MS: u32 = 10_000;
 
 fn close_helper(host: HWND) {
-    let controller = HELPERS.with_borrow_mut(|helpers| helpers.remove(&(host.0 as isize)));
-    if let Some(controller) = controller {
-        let _ = unsafe { controller.Close() };
+    let helper = HELPERS.with_borrow_mut(|helpers| helpers.remove(&(host.0 as isize)));
+    if let Some(helper) = helper {
+        let _ = unsafe { helper.live.controller.Close() };
         destroy(host);
     }
 }

@@ -208,7 +208,7 @@ pub(super) fn set_fraud_warnings(web: &ICoreWebView2, on: bool) {
     }
 }
 
-pub fn web_for_profile(profile: &str, private: bool, run: WhenWeb) {
+pub(crate) fn web_for_profile(profile: &str, private: bool, run: WhenWeb) {
     let open = super::PAGES.with_borrow(|pages| {
         pages
             .values()
@@ -218,21 +218,25 @@ pub fn web_for_profile(profile: &str, private: bool, run: WhenWeb) {
     if let Some(live) = open {
         return run(Some(live.web));
     }
+    if let Some(web) = window::helper_for(profile, private) {
+        return run(Some(web));
+    }
     let Some(host) = window::create() else {
         return run(None);
     };
+    let owned = profile.to_owned();
     controller(host, profile, private, move |live| {
         let Some(live) = live else {
             window::destroy(host);
             return run(None);
         };
         let _ = unsafe { live.controller.SetIsVisible(false) };
-        run(Some(live.web.clone()));
-        window::close_later(host, live.controller);
+        window::close_later(host, owned, private, live.clone());
+        run(Some(live.web));
     });
 }
 
-pub(super) fn used_before() -> bool {
+pub(crate) fn used_before() -> bool {
     RUNTIME.with_borrow(|runtime| {
         matches!(runtime.environment, Environment::Ready(_))
             || runtime

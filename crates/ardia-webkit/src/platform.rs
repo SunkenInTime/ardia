@@ -64,6 +64,7 @@ pub mod site_data {
     mod drm_storage;
     mod ledger;
     mod merge;
+    #[cfg_attr(windows, path = "windows.rs")]
     mod platform;
     #[cfg(any(test, feature = "test-hooks"))]
     mod storage;

@@ -111,13 +111,9 @@ impl HostPolicy for AppPolicy {
     }
 
     fn handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
-        let Some(coordinator) = self.coordinator.upgrade() else {
-            return false;
-        };
-        if is_unmodified_escape(coordinator.backend(), event) {
-            return coordinator.handle_unclaimed_escape(window);
-        }
-        coordinator.run_page_key(window, event, PageKeyReach::Unhandled)
+        self.coordinator
+            .upgrade()
+            .is_some_and(|coordinator| coordinator.run_unclaimed_page_key(window, event))
     }
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
@@ -384,6 +380,17 @@ impl AppCoordinator {
             return false;
         }
         self.run_page_key(engine_window, event, PageKeyReach::Reserved)
+    }
+
+    pub(crate) fn run_unclaimed_page_key(
+        &self,
+        engine_window: EngineWindowId,
+        event: &ardia_engine::KeyEvent,
+    ) -> bool {
+        if is_unmodified_escape(self.backend(), event) {
+            return self.handle_unclaimed_escape(engine_window);
+        }
+        self.run_page_key(engine_window, event, PageKeyReach::Unhandled)
     }
 
     fn run_page_key(

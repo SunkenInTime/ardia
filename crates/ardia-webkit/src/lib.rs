@@ -103,6 +103,7 @@ pub enum WebKitEvent {
     Message(services::PageMessage),
     Menu(context_menu::MenuCommand),
     UnclaimedEscape,
+    UnclaimedKey(ardia_engine::KeyEvent),
     PersonInput,
 }
 

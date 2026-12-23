@@ -926,6 +926,11 @@ impl AppCoordinator {
             WebKitEvent::UnclaimedEscape => {
                 self.handle_unclaimed_escape_in_window(listed.window_id.clone());
             }
+            WebKitEvent::UnclaimedKey(event) => {
+                if let Some(window) = self.engine_window(&listed.window_id) {
+                    self.run_unclaimed_page_key(window, &event);
+                }
+            }
             WebKitEvent::PersonInput => {
                 self.person_pressed_page(&tab);
                 self.page_pressed_in(listed.window_id.clone());

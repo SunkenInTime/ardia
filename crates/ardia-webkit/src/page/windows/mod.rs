@@ -29,10 +29,12 @@ pub use commands::*;
 pub use place::{is_in_fullscreen, shown_in_window};
 
 pub(super) mod presentation {
+    pub(crate) use super::commands::protocol;
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::paint::PaintMark;
     pub use super::place::{Placed, place};
-    pub use super::runtime::{available, web_for_profile};
+    pub use super::runtime::available;
+    pub(crate) use super::runtime::{used_before, web_for_profile};
     pub use super::window::{PAGE_WINDOW_CLASS, route_keys_with};
     pub use super::{page_frame, show_unpainted};
 }
@@ -70,6 +72,7 @@ struct Page {
     focus_wanted: Cell<bool>,
     giving_focus: Cell<bool>,
     navigation_queued: Cell<bool>,
+    navigation_asked: Cell<u64>,
 }
 
 use place::Placed;
@@ -133,6 +136,7 @@ impl Page {
             focus_wanted: Cell::new(false),
             giving_focus: Cell::new(false),
             navigation_queued: Cell::new(false),
+            navigation_asked: Cell::new(0),
         });
         window::remember(&page);
         Some(page)
@@ -215,10 +219,35 @@ impl Page {
             self.start();
             return;
         };
-        let started = unsafe { live.web.Navigate(&HSTRING::from(url)) };
-        if let Err(problem) = started {
-            log::debug!("a page in Edge couldn't start loading: {problem}");
-            self.emit(WebKitEvent::PendingLoadEnded);
+        let asked = self.navigation_asked.get().wrapping_add(1);
+        self.navigation_asked.set(asked);
+        let page = Rc::downgrade(self);
+        let address = HSTRING::from(url);
+        let proceed: crate::site_gate::Proceed = Box::new(move || {
+            let Some(page) = page
+                .upgrade()
+                .filter(|page| !page.closed.get() && page.navigation_asked.get() == asked)
+            else {
+                return;
+            };
+            if let Err(problem) = unsafe { live.web.Navigate(&address) } {
+                log::debug!("a page in Edge couldn't start loading: {problem}");
+                page.emit(WebKitEvent::PendingLoadEnded);
+            }
+        });
+        let current = Some(self.committed.borrow().clone()).filter(|url| !url.is_empty());
+        let owner = self
+            .tab
+            .borrow()
+            .clone()
+            .map(|tab| crate::site_gate::Owner {
+                tab,
+                generation: self.generation.get(),
+            });
+        if let Err(proceed) =
+            crate::site_gate::hold(&self.profile, url, current.as_deref(), owner, proceed)
+        {
+            proceed();
         }
     }
 
@@ -475,6 +504,7 @@ pub fn copy_history(_: &TabId, _: &TabId, _: &str) {}
 pub fn keep_copied_history(_: impl Fn(&TabId) -> bool) {}
 
 pub fn close_main_pump() {
+    crate::site_gate::drain_on_exit();
     let pages: Vec<Rc<Page>> = PAGES
         .with_borrow_mut(std::mem::take)
         .into_values()

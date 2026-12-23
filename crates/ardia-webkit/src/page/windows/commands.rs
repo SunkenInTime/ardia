@@ -59,7 +59,9 @@ pub fn reload(tab: &TabId, ignore_cache: bool) {
 }
 
 pub fn stop(tab: &TabId) {
-    if let Some((_, live)) = live_of(tab) {
+    if let Some((page, live)) = live_of(tab) {
+        page.navigation_asked
+            .set(page.navigation_asked.get().wrapping_add(1));
         let _ = unsafe { live.web.Stop() };
     }
 }
@@ -193,7 +195,7 @@ pub fn stop_finding(tab: &TabId) {
     page.emit(WebKitEvent::FindMatches(Some(0), 0));
 }
 
-pub(super) fn protocol(
+pub(crate) fn protocol(
     web: &ICoreWebView2,
     method: &str,
     arguments: &serde_json::Value,

@@ -1,5 +1,6 @@
 use std::rc::{Rc, Weak};
 
+use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, AddScriptToExecuteOnDocumentCreatedCompletedHandler,
@@ -244,6 +245,28 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
     Ok(())
 }
 
+fn unclaimed_key(data: &serde_json::Value) -> Option<KeyEvent> {
+    let on = |name: &str| data.get(name).and_then(serde_json::Value::as_bool) == Some(true);
+    let modifiers = [
+        ("ctrl", Modifiers::CONTROL),
+        ("alt", Modifiers::OPTION),
+        ("shift", Modifiers::SHIFT),
+        ("meta", Modifiers::COMMAND),
+    ]
+    .into_iter()
+    .filter(|(name, _)| on(name))
+    .fold(Modifiers::NONE, |held, (_, modifier)| held.union(modifier));
+    let typed = data.get("key")?.as_str()?.to_owned();
+    Some(KeyEvent {
+        kind: KeyEventKind::Down,
+        key_code: u16::try_from(data.get("code")?.as_u64()?).ok()?,
+        characters: typed.clone(),
+        characters_ignoring_modifiers: typed,
+        modifiers,
+        is_repeat: on("repeat"),
+    })
+}
+
 fn held_down(key: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 }
 }
@@ -253,9 +276,15 @@ impl Page {
         let Ok(value) = serde_json::from_str::<serde_json::Value>(message) else {
             return;
         };
-        if value.get("kind").and_then(serde_json::Value::as_str) == Some("press") {
-            self.emit(WebKitEvent::PersonInput);
-            return;
+        match value.get("kind").and_then(serde_json::Value::as_str) {
+            Some("press") => return self.emit(WebKitEvent::PersonInput),
+            Some("key") => {
+                if let Some(key) = value.get("data").and_then(unclaimed_key) {
+                    self.emit(WebKitEvent::UnclaimedKey(key));
+                }
+                return;
+            }
+            _ => {}
         }
         match page_message(&value) {
             Some(PageNote::Theme(theme)) => {
@@ -419,5 +448,34 @@ impl Page {
             }
             then(live);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_the_page_left_alone_keeps_its_modifiers() {
+        let key = unclaimed_key(&serde_json::json!({
+            "code": 76, "key": "l", "ctrl": true, "alt": false, "shift": true, "repeat": false,
+        }))
+        .expect("a key");
+        assert_eq!(key.key_code, 76);
+        assert_eq!(key.characters, "l");
+        assert_eq!(key.modifiers, Modifiers::CONTROL.union(Modifiers::SHIFT));
+        assert!(!key.is_repeat);
+    }
+
+    #[test]
+    fn a_page_cannot_send_a_key_that_is_not_one() {
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({ "code": 76 }),
+            serde_json::json!({ "code": 70000, "key": "" }),
+            serde_json::json!({ "code": "76", "key": "l" }),
+        ] {
+            assert!(unclaimed_key(&bad).is_none(), "{bad}");
+        }
     }
 }
