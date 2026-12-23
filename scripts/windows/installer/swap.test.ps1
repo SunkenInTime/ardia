@@ -88,7 +88,7 @@ function Start-Holder([string]$name, [string]$starts, [int]$seconds) {
 `$until = (Get-Date).AddSeconds(60)
 while ((Get-Date) -lt `$until) {
   try {
-    if ('$starts' -eq 'new' -and -not [IO.File]::ReadAllText('$path').Contains('new ')) { continue }
+    if ('$starts' -eq 'new' -and -not [IO.File]::ReadAllText('$path').Contains('new ')) { Start-Sleep -Milliseconds 50; continue }
     `$held = if ('$starts' -eq 'loaded') { (Add-Type -PassThru -Name Load -Namespace Swap -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr LoadLibraryExW(string name, IntPtr unused, uint flags);')::LoadLibraryExW('$path', [IntPtr]::Zero, 1) } else { [IO.File]::Open('$path', 'Open', 'Read', 'Read') }
     if (`$held -eq [IntPtr]::Zero) { exit 2 }
     [IO.File]::WriteAllText('$noted', 'yes')
@@ -109,6 +109,12 @@ function Wait-Holding {
   $deadline = (Get-Date).AddSeconds(30)
   while (-not (Test-Path -LiteralPath (Join-Path $scratch "holding.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
   if (-not (Test-Path -LiteralPath (Join-Path $scratch "holding.txt"))) { throw "the test's own program doesn't hold its file" }
+}
+
+function Wait-Reopened([string]$what) {
+  $deadline = (Get-Date).AddSeconds(30)
+  while (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  if (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt"))) { throw "Ardia doesn't open again after $what`n$(Get-Said)" }
 }
 
 function Remove-Install {
@@ -170,6 +176,10 @@ end;
   $unpacks = "    Result := StagingFolder + '\new'"
   if ($script.Split($unpacks).Count -ne 2) { throw "Ardia.iss doesn't name the folder for the new files exactly once" }
   $unpackable = New-Setup "unpackable" $after $script.Replace($unpacks, "  begin`r`n    if Installing then RaiseException('no space left');`r`n    Result := StagingFolder + '\new';`r`n  end")
+  $asks = "function AppBlocksUpdate: Boolean;"
+  $answers = "  Result := BlocksUpdate(ExpandConstant('{app}\Ardia.exe'))"
+  if ($script.Split($asks).Count -ne 2 -or $script.Split($answers).Count -ne 2) { throw "Ardia.iss doesn't ask whether the app blocks an update exactly once" }
+  $glanced = New-Setup "glanced" $after $script.Replace($asks, "var`r`n  Asked: Integer;`r`n`r`n$asks").Replace($answers, "  Asked := Asked + 1;`r`n  Result := (Asked = 2) or BlocksUpdate(ExpandConstant('{app}\Ardia.exe'))")
   $keeps = "    OldKept := KeepOldFiles(Names);"
   if ($script.Split($keeps).Count -ne 2) { throw "Ardia.iss doesn't keep the old files exactly once" }
   $unkept = New-Setup "unkept" $after $script.Replace($keeps, "    OldKept := KeepOldFiles(Names) and (Names.Count < 0);")
@@ -270,6 +280,12 @@ end;
   }
   Write-Host "swap: a file held for 2 seconds only delays the update"
 
+  Remove-Item -LiteralPath (Join-Path $folder "reopened.txt") -ErrorAction SilentlyContinue
+  Assert-Equal (Invoke-Setup $glanced "/NOCLOSEAPPLICATIONS", "/relaunch=1") 0 "an update when a program opens a file right after setup found it free"
+  Assert-Same $wanted "an update when a program opens a file right after setup found it free"
+  Wait-Reopened "an update when a program opens a file right after setup found it free"
+  Reset-ToOld
+
   Assert-Equal (Invoke-Setup $unkept "/NOCLOSEAPPLICATIONS", "/relaunch=1") 4 "an update that can't keep the old files"
   Assert-Same $was "an update that can't keep the old files"
   Assert-Equal ([System.IO.File]::ReadAllText("$unkept.blocked")) "-1" "the note of an update that can't keep the old files"
@@ -280,9 +296,7 @@ end;
   if ($code -eq 0) { throw "an update that can't unpack its files reports success" }
   Assert-Same $was "an update that can't unpack its files"
   Assert-Equal ([System.IO.File]::ReadAllText("$unpackable.blocked")) "-1" "the note of an update that can't unpack its files"
-  $deadline = (Get-Date).AddSeconds(30)
-  while (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
-  if (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt"))) { throw "Ardia doesn't open again after an update that can't unpack its files" }
+  Wait-Reopened "an update that can't unpack its files"
   Write-Host "swap: an update that can't unpack its files changes nothing, leaves a note and opens Ardia again"
 
   $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
@@ -334,6 +348,7 @@ end;
   try { $code = Invoke-Setup $impatient "/NOCLOSEAPPLICATIONS", "/relaunch=1" } finally { $held.Dispose() }
   Assert-Equal $code 4 "an update that can't go back in time"
   $holder.WaitForExit()
+  Assert-Equal $holder.ExitCode 0 "the program that holds the new ArdiaApp.dll for longer"
   if ((Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -or -not (Test-Path -LiteralPath (Join-Path $staging "swap.txt"))) { throw "an update that can't go back in time opens Ardia or forgets the way back" }
   Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after one that couldn't go back in time"
   Assert-Same $was "a setup that can't install after one that couldn't go back in time"

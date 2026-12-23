@@ -719,16 +719,19 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Waited: Integer;
+  Blocked: Boolean;
   FreeBytes, TotalBytes: Int64;
 begin
   Result := '';
   Waited := 0;
-  while RelaunchAsked and AppBlocksUpdate and (Waited < 30000) do
+  Blocked := RelaunchAsked and AppBlocksUpdate;
+  while Blocked and (Waited < 30000) do
   begin
     Sleep(250);
     Waited := Waited + 250;
+    Blocked := AppBlocksUpdate;
   end;
-  if RelaunchAsked and AppBlocksUpdate then
+  if Blocked then
   begin
     Log('Ardia was still running, or another program kept its files from being replaced, for 30 s, so the update stops without changing it');
     Result := InUseText;
