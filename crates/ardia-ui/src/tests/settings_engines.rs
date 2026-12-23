@@ -255,9 +255,13 @@ fn the_rule_sheet_validates_saves_and_renames(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_limits_sheet_hides_ad_blocking_when_blocking_is_off(cx: &mut TestAppContext) {
     let (host, handle) = settings_with(cx, true);
+    let ad_blocking = ardia_state::engines::second_engine_words(
+        "webkit-limits:WebKit Ad Blocking",
+        "webkit-limits:Edge Ad Blocking",
+    );
     click(cx, handle.into(), "engine-mode-about");
     assert_eq!(sheet(cx, handle), Some(Sheet::WebKitLimits));
-    assert!(shown(cx, handle.into(), "webkit-limits:WebKit Ad Blocking"));
+    assert!(shown(cx, handle.into(), ad_blocking));
     host.set_content_blocker(Some(ContentBlockerView {
         enabled: false,
         ..ContentBlockerView::default()
@@ -269,12 +273,15 @@ fn the_limits_sheet_hides_ad_blocking_when_blocking_is_off(cx: &mut TestAppConte
             .read_with(cx, |view, _| blocking_off(view))
             .expect("open")
     );
-    assert!(!shown(
+    assert!(!shown(cx, handle.into(), ad_blocking));
+    assert!(shown(
         cx,
         handle.into(),
-        "webkit-limits:WebKit Ad Blocking"
+        ardia_state::engines::second_engine_words(
+            "webkit-limits:WebKit Pages",
+            "webkit-limits:Edge Pages"
+        )
     ));
-    assert!(shown(cx, handle.into(), "webkit-limits:WebKit Pages"));
     click(cx, handle.into(), "webkit-limits-done");
     assert_eq!(sheet(cx, handle), None);
 }
@@ -329,13 +336,14 @@ fn settings_search_only_offers_webkit_rows_where_webkit_is_offered(cx: &mut Test
         "advanced.webKitFraudWarnings",
         "advanced.enginesDiffer",
     ];
+    let second = ardia_state::engines::second_engine_words("webkit", "edge");
     let (_, without) = settings_with(cx, false);
-    let hits = typed_search_hits(cx, without, "webkit");
+    let hits = typed_search_hits(cx, without, second);
     for id in webkit_rows {
         assert!(!hits.contains(&id), "{id} leaked into {hits:?}");
     }
     let (_, with) = settings_with(cx, true);
-    let hits = typed_search_hits(cx, with, "webkit");
+    let hits = typed_search_hits(cx, with, second);
     for id in webkit_rows {
         assert!(hits.contains(&id), "{id} missing from {hits:?}");
     }

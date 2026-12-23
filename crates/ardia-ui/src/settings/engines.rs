@@ -3,8 +3,7 @@ use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
 use ardia_state::engines::{
     RECOMMENDED_ENGINE, default_engine, engine_mode_footer, engine_name, rule_site_from_input,
-    second_engine_is_edge, second_engine_words, site_label, streaming_sites_description,
-    with_website_engine,
+    second_engine_words, site_label, streaming_sites_description, with_website_engine,
 };
 use ardia_state::model::PageEngine;
 use ardia_state::settings::{EngineMode, Settings, SettingsPatch};
@@ -49,124 +48,8 @@ pub const MODES: [(EngineMode, &str); 3] = [
 
 pub const ENGINES: [PageEngine; 2] = [PageEngine::Chromium, PageEngine::Webkit];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limit {
-    pub label: &'static str,
-    pub detail: &'static str,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LimitGroup {
-    pub title: &'static str,
-    pub limits: &'static [Limit],
-    pub only_while_blocking: bool,
-}
-
-pub const PASSKEYS: Limit = Limit {
-    label: "Passkeys",
-    detail: "No passkeys or security keys",
-};
-
-const WEBKIT_LIMITS: [LimitGroup; 3] = [
-    LimitGroup {
-        title: "WebKit Pages",
-        limits: &[
-            Limit {
-                label: "Picture in Picture",
-                detail: "Videos only",
-            },
-            PASSKEYS,
-            Limit {
-                label: "Client Hints",
-                detail: "Sites see Safari's browser details",
-            },
-            Limit {
-                label: "Web MIDI and Casting",
-                detail: "Not supported",
-            },
-            Limit {
-                label: "Offline Data",
-                detail: "Kept per engine, so some apps sign out",
-            },
-        ],
-        only_while_blocking: false,
-    },
-    LimitGroup {
-        title: "WebKit Extensions",
-        limits: &[Limit {
-            label: "Extensions",
-            detail: "Not supported",
-        }],
-        only_while_blocking: false,
-    },
-    LimitGroup {
-        title: "WebKit Ad Blocking",
-        limits: &[Limit {
-            label: "uBlock Filters",
-            detail: "No stand-ins, removeparam, headers",
-        }],
-        only_while_blocking: true,
-    },
-];
-
-const EDGE_LIMITS: [LimitGroup; 3] = [
-    LimitGroup {
-        title: "Edge Pages",
-        limits: &[
-            Limit {
-                label: "Client Hints",
-                detail: "Sites see Microsoft Edge's browser details",
-            },
-            Limit {
-                label: "Casting",
-                detail: "Not supported",
-            },
-            Limit {
-                label: "Offline Data",
-                detail: "Kept per engine, so some apps sign out",
-            },
-        ],
-        only_while_blocking: false,
-    },
-    LimitGroup {
-        title: "Edge Extensions",
-        limits: &[Limit {
-            label: "Extensions",
-            detail: "Not supported",
-        }],
-        only_while_blocking: false,
-    },
-    LimitGroup {
-        title: "Edge Ad Blocking",
-        limits: &[Limit {
-            label: "Private Windows",
-            detail: "Blocks known ad sites only",
-        }],
-        only_while_blocking: true,
-    },
-];
-
-pub const ENGINE_LIMITS: [LimitGroup; 3] = if second_engine_is_edge() {
-    EDGE_LIMITS
-} else {
-    WEBKIT_LIMITS
-};
-
-pub fn shown_limits(passkeys_work: bool, blocking_off: bool) -> Vec<(&'static str, Vec<Limit>)> {
-    ENGINE_LIMITS
-        .iter()
-        .filter(|group| !(group.only_while_blocking && blocking_off))
-        .map(|group| {
-            let limits = group
-                .limits
-                .iter()
-                .copied()
-                .filter(|limit| !(passkeys_work && *limit == PASSKEYS))
-                .collect();
-            (group.title, limits)
-        })
-        .collect()
-}
+mod limits;
+pub use limits::*;
 
 pub fn engine_options(recommended: bool) -> Vec<(PageEngine, String)> {
     ENGINES
@@ -849,21 +732,33 @@ pub fn passkey_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_state::engines::{second_engine_is_edge, second_engine_name};
 
     #[test]
     fn limits_drop_passkeys_and_ad_blocking_like_the_old_sheet() {
+        let named = |title: &str| title.replace("WebKit", second_engine_name());
         let all = shown_limits(false, false);
         assert_eq!(
             all.iter().map(|(title, _)| *title).collect::<Vec<_>>(),
-            ["WebKit Pages", "WebKit Extensions", "WebKit Ad Blocking"]
+            [
+                named("WebKit Pages"),
+                named("WebKit Extensions"),
+                named("WebKit Ad Blocking")
+            ]
         );
-        assert!(all[0].1.contains(&PASSKEYS));
         let entitled = shown_limits(true, false);
         assert!(!entitled[0].1.contains(&PASSKEYS));
-        assert_eq!(entitled[0].1.len(), 4);
+        assert_eq!(all[0].1.contains(&PASSKEYS), !second_engine_is_edge());
+        assert_eq!(
+            entitled[0].1.len() + usize::from(!second_engine_is_edge()),
+            all[0].1.len()
+        );
         let off = shown_limits(false, true);
         assert_eq!(off.len(), 2);
-        assert!(off.iter().all(|(title, _)| *title != "WebKit Ad Blocking"));
+        assert!(
+            off.iter()
+                .all(|(title, _)| *title != named("WebKit Ad Blocking"))
+        );
     }
 
     #[test]

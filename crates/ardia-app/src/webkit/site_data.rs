@@ -860,6 +860,7 @@ impl AppCoordinator {
         domains: &[String],
         origins: &[String],
         still: StillWanted,
+        to: PageEngine,
     ) -> LocalBoxFuture<'static, Option<ChromiumRead>> {
         let Some(engine) = self.engine() else {
             return futures::future::ready(None).boxed_local();
@@ -878,8 +879,10 @@ impl AppCoordinator {
             .take(MAX_READ_DOMAINS)
             .collect();
         let origins = origins.to_vec();
-        let hidden = (super::host::READS_SIGN_INS_WITHOUT_A_PAGE && pages.is_empty())
-            .then(|| (self.weak(), profile.to_owned()));
+        let hidden = (super::host::READS_SIGN_INS_WITHOUT_A_PAGE
+            && to == PageEngine::Webkit
+            && pages.is_empty())
+        .then(|| (self.weak(), profile.to_owned()));
         async move {
             let began = Instant::now();
             let mut pages = pages;
@@ -1416,7 +1419,7 @@ impl AppCoordinator {
             let restore_revision = self.webkit_restore_revision(profile);
             let seen = commit_count(profile);
             let chromium = self
-                .read_chromium(profile, &domains, &origins, wanted.clone())
+                .read_chromium(profile, &domains, &origins, wanted.clone(), to)
                 .await;
             if !wanted() {
                 return SiteDataCarry::default();

@@ -2,7 +2,7 @@ use crate::coordinator::AppCoordinator;
 
 use crate::platform::webkit_host as platform;
 pub(crate) use platform::{
-    READS_SIGN_INS_WITHOUT_A_PAGE, SECOND_ENGINE_OWNS_FULL_SCREEN, post_plugin_frame,
+    READS_SIGN_INS_WITHOUT_A_PAGE, SECOND_ENGINE_FILLS_THE_WINDOW, post_plugin_frame,
     post_plugin_scripts, second_engine_ready,
 };
 pub(super) use platform::{activate_on_click, carry_host_zoom, install_notification_responder};

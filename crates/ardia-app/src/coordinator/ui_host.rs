@@ -81,7 +81,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_full_screen_takes_window(&self, tab_id: &TabId) -> bool {
-        !(crate::webkit::host::SECOND_ENGINE_OWNS_FULL_SCREEN && crate::webkit::page::has(tab_id))
+        crate::webkit::host::SECOND_ENGINE_FILLS_THE_WINDOW || !crate::webkit::page::has(tab_id)
     }
 
     fn window_transitions(&self, window_id: &WindowId) -> u64 {

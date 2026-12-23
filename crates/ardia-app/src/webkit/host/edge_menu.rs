@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use ardia_engine::Rect;
@@ -9,10 +8,11 @@ use ardia_ui::msg::Msg;
 use ardia_ui::popovers::context_menu::{MenuEntry, MenuItem};
 use ardia_webkit::context_menu::{Act, Entry, MenuAsk, MenuCommand, OpenMode, build};
 use ardia_webkit::page::{
-    Pick, action_command, answer_menu, native_command, offers, responder_command,
+    action_command, answer_menu, lists, native_command, offers, responder_command,
 };
 use gpui::SharedString;
 
+use crate::control_scope::PerScope;
 use crate::coordinator::{AppCoordinator, ShellEffect};
 
 const PICK_GRACE: Duration = Duration::from_millis(150);
@@ -20,7 +20,8 @@ const PICK_GRACE: Duration = Duration::from_millis(150);
 #[derive(Clone, Debug, PartialEq)]
 enum Choice {
     Engine(&'static str),
-    Correction(i32),
+    Correction(String),
+    Edit(&'static str),
     App(MenuCommand),
     Search { text: String, engine: String },
     Copy(String),
@@ -47,10 +48,10 @@ struct Open {
     lines: Vec<Line>,
 }
 
-static OPEN: Mutex<BTreeMap<u64, Open>> = Mutex::new(BTreeMap::new());
+static OPEN: PerScope<BTreeMap<u64, Open>> = PerScope::new();
 
 fn with_open<R>(run: impl FnOnce(&mut BTreeMap<u64, Open>) -> R) -> R {
-    run(&mut OPEN.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    OPEN.with(run)
 }
 
 fn engine_line(title: &str, command: Option<&'static str>, allowed: &dyn Fn(&str) -> bool) -> Line {
@@ -62,10 +63,40 @@ fn engine_line(title: &str, command: Option<&'static str>, allowed: &dyn Fn(&str
     }
 }
 
-fn line(entry: Entry, allowed: &dyn Fn(&str) -> bool) -> Option<Line> {
+trait Offered {
+    fn lists(&self, command: &str) -> bool;
+    fn allows(&self, command: &str) -> bool;
+}
+
+struct Asked(u64);
+
+impl Offered for Asked {
+    fn lists(&self, command: &str) -> bool {
+        lists(self.0, command)
+    }
+
+    fn allows(&self, command: &str) -> bool {
+        offers(self.0, command)
+    }
+}
+
+fn edit_without_the_engine(command: &str) -> Option<&'static str> {
+    match command {
+        "undo" => Some("document.execCommand('undo')"),
+        "redo" => Some("document.execCommand('redo')"),
+        "selectAll" => Some("document.execCommand('selectAll')"),
+        _ => None,
+    }
+}
+
+fn line(entry: Entry, offered: &dyn Offered) -> Option<Line> {
+    let allowed = &|command: &str| offered.allows(command);
     Some(match entry {
         Entry::Separator => Line::Separator,
-        Entry::Submenu { title, .. } if title == "Writing Direction" => return None,
+        Entry::Submenu {
+            title: "Writing Direction",
+            ..
+        } => return None,
         Entry::Item {
             act: Act::Page(action),
             ..
@@ -74,7 +105,7 @@ fn line(entry: Entry, allowed: &dyn Fn(&str) -> bool) -> Option<Line> {
             title: title.to_owned(),
             lines: children
                 .into_iter()
-                .filter_map(|child| line(child, allowed))
+                .filter_map(|child| line(child, offered))
                 .collect(),
         },
         Entry::Native { id, title, enabled } => {
@@ -96,6 +127,14 @@ fn line(entry: Entry, allowed: &dyn Fn(&str) -> bool) -> Option<Line> {
                 "Paste and Match Style" => "Paste as Plain Text",
                 other => other,
             };
+            if let Some(missing) = command.filter(|command| !offered.lists(command)) {
+                return Some(Line::Item {
+                    title: title.to_owned(),
+                    choice: Choice::Edit(edit_without_the_engine(missing)?),
+                    enabled: true,
+                    checked: false,
+                });
+            }
             let mut made = engine_line(title, command, allowed);
             if let Line::Item { enabled: on, .. } = &mut made {
                 *on &= enabled;
@@ -137,13 +176,13 @@ fn line(entry: Entry, allowed: &dyn Fn(&str) -> bool) -> Option<Line> {
     })
 }
 
-fn lines_for(ask: &MenuAsk, allowed: &dyn Fn(&str) -> bool) -> Vec<Line> {
+fn lines_for(ask: &MenuAsk, offered: &dyn Offered) -> Vec<Line> {
     let mut lines: Vec<Line> = ask
         .corrections
         .iter()
         .map(|correction| Line::Item {
-            title: correction.title.clone(),
-            choice: Choice::Correction(correction.command),
+            title: correction.clone(),
+            choice: Choice::Correction(correction.clone()),
             enabled: true,
             checked: false,
         })
@@ -153,7 +192,7 @@ fn lines_for(ask: &MenuAsk, allowed: &dyn Fn(&str) -> bool) -> Vec<Line> {
     }
     for made in build(&ask.target)
         .into_iter()
-        .filter_map(|entry| line(entry, allowed))
+        .filter_map(|entry| line(entry, offered))
     {
         let doubled =
             made == Line::Separator && lines.last().is_none_or(|last| *last == Line::Separator);
@@ -244,7 +283,7 @@ impl AppCoordinator {
         let Some(slot) = self.webkit_page_slot(&listed.window_id, &listed.id) else {
             return answer_menu(id, None);
         };
-        let lines = lines_for(&ask, &|command| offers(id, command));
+        let lines = lines_for(&ask, &Asked(id));
         if self.config().background {
             log::info!(
                 "page menu in Edge: {}",
@@ -294,10 +333,7 @@ impl AppCoordinator {
             let choice = choice_at(&shown.lines, item, &mut 0).cloned();
             let _ = crate::webkit::page::focus(&shown.tab);
             match &choice {
-                Some(Choice::Engine(command)) => answer_menu(menu, Some(Pick::Named(command))),
-                Some(Choice::Correction(command)) => {
-                    answer_menu(menu, Some(Pick::Command(*command)))
-                }
+                Some(Choice::Engine(command)) => answer_menu(menu, Some(command)),
                 _ => answer_menu(menu, None),
             }
             let state = app.store().snapshot();
@@ -314,6 +350,16 @@ impl AppCoordinator {
                         mode: OpenMode::Foreground,
                     },
                 ),
+                Some(Choice::Correction(word)) => {
+                    let code = format!(
+                        "document.execCommand('insertText', false, {})",
+                        serde_json::Value::from(word)
+                    );
+                    crate::webkit::services::run(&shown.tab, None, &code, None);
+                }
+                Some(Choice::Edit(code)) => {
+                    crate::webkit::services::run(&shown.tab, None, code, None);
+                }
                 Some(Choice::Copy(address)) => app.effect(ShellEffect::Copy(address)),
                 _ => {}
             }
@@ -333,7 +379,34 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ardia_webkit::context_menu::{Correction, Target};
+    use ardia_webkit::context_menu::Target;
+
+    struct All;
+
+    impl Offered for All {
+        fn lists(&self, _: &str) -> bool {
+            true
+        }
+
+        fn allows(&self, _: &str) -> bool {
+            true
+        }
+    }
+
+    struct Without {
+        off: &'static str,
+        gone: &'static str,
+    }
+
+    impl Offered for Without {
+        fn lists(&self, command: &str) -> bool {
+            command != self.gone
+        }
+
+        fn allows(&self, command: &str) -> bool {
+            command != self.off && command != self.gone
+        }
+    }
 
     fn ask(target: Target) -> MenuAsk {
         MenuAsk {
@@ -361,7 +434,7 @@ mod tests {
                 native: vec!["InspectElement".into()],
                 ..Target::default()
             }),
-            &|_| true,
+            &All,
         );
         assert_eq!(
             titles(&lines),
@@ -386,20 +459,38 @@ mod tests {
             native: vec!["Paste".into()],
             ..Target::default()
         });
-        asked.corrections = vec![Correction {
-            title: "receive".into(),
-            command: 41,
-        }];
-        let lines = lines_for(&asked, &|command| command != "undo");
+        asked.corrections = vec!["receive".into()];
+        let lines = lines_for(
+            &asked,
+            &Without {
+                off: "undo",
+                gone: "emoji",
+            },
+        );
         let shown = titles(&lines);
         assert_eq!(shown[0], "receive");
         assert!(!shown.contains(&"Writing Direction"));
         assert!(shown.contains(&"Paste as Plain Text"));
-        assert_eq!(choice_at(&lines, 0, &mut 0), Some(&Choice::Correction(41)));
+        assert_eq!(
+            choice_at(&lines, 0, &mut 0),
+            Some(&Choice::Correction("receive".into()))
+        );
         let undo = lines.iter().any(
             |line| matches!(line, Line::Item { title, enabled: false, .. } if title == "Undo"),
         );
         assert!(undo, "an item the page can't do is shown off");
+        assert!(!shown.contains(&"Emoji"), "an item Edge lacks isn't shown");
+        let short = lines_for(
+            &asked,
+            &Without {
+                off: "",
+                gone: "selectAll",
+            },
+        );
+        let select = short.iter().any(|line| {
+            matches!(line, Line::Item { title, enabled: true, choice: Choice::Edit(_), .. } if title == "Select All")
+        });
+        assert!(select, "an edit Edge lacks is done by the page");
     }
 
     #[test]
@@ -410,7 +501,7 @@ mod tests {
                 native: vec!["DownloadLinkedFile".into()],
                 ..Target::default()
             }),
-            &|_| true,
+            &All,
         );
         fn walk(drawn: &[MenuEntry], lines: &[Line]) {
             for entry in drawn {

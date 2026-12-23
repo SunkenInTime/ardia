@@ -1186,7 +1186,7 @@ test("desktop settings panes, sections and deep-link targets have a native count
   const rows = read(`${ui}/settings/rows.rs`);
   const sections = new Set(matches(rows, /\brow\(\s*"([a-z]+)\.[^"]+"\s*,\s*\w+\s*,\s*"[^"]+"/g));
   requireParity(baseline.settingsPanes, sections);
-  const nativeSections = new Set([...rows.matchAll(/\brow\(\s*"([a-z]+)\.[^"]+"\s*,\s*\w+\s*,\s*"([^"]+)"/g)].map(([, pane, title]) => `${pane}/${title}`));
+  const nativeSections = new Set([...rows.matchAll(/\brow\(\s*"([a-z]+)\.[^"]+"\s*,\s*\w+\s*,\s*(?:second_engine_words\(\s*)?"([^"]+)"/g)].map(([, pane, title]) => `${pane}/${title}`));
   const movedSections = new Map([
     ["appearance/Switching tabs", "tabs/Switching tabs"],
     ["profiles/Search", "general/Search"],

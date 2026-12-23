@@ -175,16 +175,10 @@ pub enum MenuCommand {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Correction {
-    pub title: String,
-    pub command: i32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct MenuAsk {
     pub id: u64,
     pub target: Target,
-    pub corrections: Vec<Correction>,
+    pub corrections: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

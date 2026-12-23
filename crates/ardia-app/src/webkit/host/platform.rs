@@ -25,7 +25,7 @@ impl PageHost for AppCoordinator {
 mod second;
 pub(crate) use second::second_engine_ready;
 
-pub(crate) const SECOND_ENGINE_OWNS_FULL_SCREEN: bool = false;
+pub(crate) const SECOND_ENGINE_FILLS_THE_WINDOW: bool = true;
 pub(crate) const READS_SIGN_INS_WITHOUT_A_PAGE: bool =
     ardia_platform::OsKind::current().is_windows();
 

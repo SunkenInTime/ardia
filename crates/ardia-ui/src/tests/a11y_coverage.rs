@@ -367,7 +367,10 @@ const OLD: &[Old] = &[
         "{`${limit.label}. ${limit.detail}.`}",
         S::WebkitLimits,
         Role::Group,
-        Exactly("Passkeys. No passkeys or security keys."),
+        Exactly(ardia_state::engines::second_engine_words(
+            "Passkeys. No passkeys or security keys.",
+            "Casting. Not supported.",
+        )),
     ),
     old(
         "sidebar/AwayTitle.tsx",

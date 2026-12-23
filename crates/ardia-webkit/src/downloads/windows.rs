@@ -192,7 +192,7 @@ pub(crate) fn adopt(
         place(&id, None, false);
         return Ok(());
     };
-    let answered = id.clone();
+    let answered = id;
     (services.resolve)(
         profile.to_owned(),
         Box::new(move |folder, ask| place(&answered, folder, ask)),

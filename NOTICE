@@ -21,6 +21,8 @@ Ardia builds on and ships third-party software under its own licenses, including
 - ungoogled-chromium (BSD-3-Clause), part of Helium's series, and three of its patches carried in engine/patches
 - Chromium Embedded Framework (BSD-3-Clause): a few of its patches to Chromium
 - uBlock Origin (GPL-3.0), bundled as a separate extension with the small patches in packages/ardiacore/scripts/ubo.sh
+- uBlock Origin Lite (GPL-3.0), https://github.com/uBlockOrigin/uBOL-home: bundled for WebKit pages on macOS
+  and for Edge pages on Windows
 - Sparkle (MIT)
 - Phosphor Icons (MIT, see third_party/phosphor-icons/LICENSE), https://phosphoricons.com: the Developer Mode bar's
   icons in apps/browser/assets/developer-bar

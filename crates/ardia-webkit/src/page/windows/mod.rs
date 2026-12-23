@@ -28,6 +28,7 @@ mod jobs;
 mod menu;
 mod place;
 mod runtime;
+mod spelling;
 mod window;
 
 pub use asks::{forget_external_asks, resolve_external};
@@ -39,7 +40,7 @@ pub(super) mod presentation {
     pub(crate) use super::commands::protocol;
     pub(crate) use super::jobs::{after, off_the_main_thread};
     pub use super::menu::{
-        Pick, action_command, answer_menu, native_command, offers, responder_command,
+        action_command, answer_menu, lists, native_command, offers, responder_command,
     };
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::paint::PaintMark;

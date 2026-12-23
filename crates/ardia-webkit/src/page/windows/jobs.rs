@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{KillTimer, PostMessageW, SetTimer};
@@ -10,9 +10,10 @@ use super::window;
 
 type Finished = Box<dyn FnOnce(Box<dyn Any + Send>)>;
 
-static DONE: Mutex<Vec<(u64, Box<dyn Any + Send>)>> = Mutex::new(Vec::new());
+type Done = (u64, Box<dyn Any + Send>);
 
 thread_local! {
+    static DONE: (Sender<Done>, Receiver<Done>) = channel();
     static WAITING: RefCell<HashMap<u64, Finished>> = RefCell::default();
     static TIMED: RefCell<HashMap<u64, Box<dyn FnOnce()>>> = RefCell::default();
     static NEXT: Cell<u64> = const { Cell::new(1) };
@@ -48,11 +49,12 @@ pub(crate) fn off_the_main_thread<T: Send + 'static>(
             }),
         )
     });
+    let finished = DONE.with(|(sender, _)| sender.clone());
     let started = crate::counted::thread_under(name, crate::counted::token(), move || {
         let value: Box<dyn Any + Send> = Box::new(work());
-        DONE.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push((id, value));
+        if finished.send((id, value)).is_err() {
+            return;
+        }
         let _ = unsafe {
             PostMessageW(
                 Some(HWND(port as *mut _)),
@@ -110,8 +112,7 @@ pub(super) fn rang(timer: usize) {
 }
 
 pub(super) fn settle() {
-    let finished =
-        std::mem::take(&mut *DONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let finished: Vec<Done> = DONE.with(|(_, receiver)| receiver.try_iter().collect());
     for (id, value) in finished {
         let waiting = WAITING.with_borrow_mut(|waiting| waiting.remove(&id));
         if let Some(done) = waiting {

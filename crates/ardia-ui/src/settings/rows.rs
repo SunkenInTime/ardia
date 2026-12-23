@@ -1247,7 +1247,7 @@ pub const ROWS: &[Row] = &[
         .when(When::AutomaticEngine, NEEDS_AUTOMATIC),
     row("advanced.websiteEngines", Advanced, "Web engine", "Engine per site", Control::Custom(C::WebsiteEngines))
         .says("Sites that always open in a chosen engine.")
-        .keys("opens in site engine rule webkit chromium website rules drm netflix disney hbo max prime video hulu spotify apple tv apple music fairplay widevine streaming tencent video v.qq.com audible audiobooks canal+ canalplus mycanal youtube tv tv.youtube.com osn+ osnplus anghami u-next unext open streaming sites in webkit")
+        .keys("microsoft edge webview opens in site engine rule webkit chromium website rules drm netflix disney hbo max prime video hulu spotify apple tv apple music fairplay widevine streaming tencent video v.qq.com audible audiobooks canal+ canalplus mycanal youtube tv tv.youtube.com osn+ osnplus anghami u-next unext open streaming sites in webkit")
         .when(When::AutomaticEngine, NEEDS_AUTOMATIC),
     row("advanced.offerWebKitForProtectedVideo", Advanced, "Web engine", second_engine_words("Offer WebKit when a video won't play", "Offer Edge when a video won't play"), Toggle("offerWebKitForProtectedVideo"))
         .says(second_engine_words("When a Chromium page can't play protected video, Ardia offers to open it in WebKit.", "When a Chromium page can't play protected video, Ardia offers to open it in Edge."))
@@ -1265,11 +1265,11 @@ pub const ROWS: &[Row] = &[
         .explains("Copies cookies to the other engine when switching.")
         .keys("bring sign-ins cookies site data sign in logged out local storage session switch engine separate sign-ins saved data stay signed in")
         .when(When::WebKitOffered, ""),
-    row("advanced.webKitFraudWarnings", Advanced, SECOND_ENGINE_PAGES, "Warn about fraudulent websites", Toggle("webKitFraudWarnings"))
+    row("advanced.webKitFraudWarnings", Advanced, second_engine_words("WebKit pages", "Edge pages"), "Warn about fraudulent websites", Toggle("webKitFraudWarnings"))
         .says(second_engine_words("WebKit pages warn before a deceptive site opens.", "Edge pages warn before a deceptive site opens."))
         .keys("safe browsing phishing malware fraud deceptive security warning google tencent safe browsing lists addresses")
         .when(When::WebKitInUse, NEEDS_WEBKIT),
-    row("advanced.enginesDiffer", Advanced, SECOND_ENGINE_PAGES, "How engines differ", Link(Act::Command("settings:sub:engines:differ")))
+    row("advanced.enginesDiffer", Advanced, second_engine_words("WebKit pages", "Edge pages"), "How engines differ", Link(Act::Command("settings:sub:engines:differ")))
         .says(second_engine_words("Sign-ins, passkeys, and what WebKit pages can't do.", "Sign-ins, passkeys, and what Edge pages can't do."))
         .keys("cookies site data sign in logged out separate sign-ins extensions ad blocker ublock content blocker passkey webauthn icloud keychain passwords app security key passkeys widevine streaming webkit limitations limitations not supported unsupported passkeys security keys picture in picture client hints midi casting chromecast chrome.debugger webrequest removeparam about engines how automatic works")
         .when(When::WebKitInUse, NEEDS_WEBKIT),

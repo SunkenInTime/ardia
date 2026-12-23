@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use ardia_state::TabId;
 use webview2_com::ContextMenuRequestedEventHandler;
@@ -9,7 +9,7 @@ use windows::Win32::Foundation::POINT;
 use windows::core::Interface as _;
 
 use super::{Page, WebKitEvent, flag, text};
-use crate::context_menu::{Correction, MediaKind, MenuAsk, PageAction, Target};
+use crate::context_menu::{MediaKind, MenuAsk, PageAction, Target};
 
 struct Waiting {
     tab: TabId,
@@ -22,6 +22,9 @@ thread_local! {
     static WAITING: RefCell<HashMap<u64, Waiting>> = RefCell::default();
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
 }
+
+const SPELLING: &str = "spellcheck";
+const SPELLING_WAIT_MS: u32 = 300;
 
 const NATIVE: [(&str, &str); 9] = [
     ("saveLinkAs", "DownloadLinkedFile"),
@@ -76,7 +79,10 @@ pub(super) unsafe fn listen(page: &Rc<Page>, web: &ICoreWebView2) -> windows::co
                 let (Some(page), Some(args)) = (me.upgrade(), args) else {
                     return Ok(());
                 };
-                page.menu_asked(args)
+                let later = args.GetDeferral()?;
+                args.SetHandled(true)?;
+                ask_with_spelling(Rc::downgrade(&page), args, later);
+                Ok(())
             })),
             &mut token,
         )
@@ -87,7 +93,7 @@ fn collect(
     items: &ICoreWebView2ContextMenuItemCollection,
     commands: &mut HashMap<String, (i32, bool)>,
     checked: &mut Vec<String>,
-    corrections: &mut Vec<Correction>,
+    spelling: &mut bool,
 ) -> windows::core::Result<()> {
     let mut count = 0;
     unsafe {
@@ -108,38 +114,97 @@ fn collect(
             if flag(|out| item.IsChecked(out)) {
                 checked.push(name.clone());
             }
-            if name.to_ascii_lowercase().starts_with("spellcheck") {
-                let title = text(|out| item.Label(out)).replace('&', "");
-                if flag(|out| item.IsEnabled(out)) && !title.is_empty() {
-                    corrections.push(Correction { title, command });
-                }
+            if name.to_ascii_lowercase().starts_with(SPELLING) {
+                *spelling = true;
                 continue;
             }
-            log::debug!("Edge menu item {name:?} {:?}", text(|out| item.Label(out)));
             commands.insert(name, (command, flag(|out| item.IsEnabled(out))));
         }
     }
     Ok(())
 }
 
+fn in_main_frame(over: &ICoreWebView2ContextMenuTarget) -> bool {
+    let frame = text(|out| unsafe { over.FrameUri(out) });
+    let page = text(|out| unsafe { over.PageUri(out) });
+    frame.is_empty() || frame == page
+}
+
+fn misspelled(args: &ICoreWebView2ContextMenuRequestedEventArgs) -> Option<String> {
+    let mut spelling = false;
+    unsafe {
+        let over = args.ContextMenuTarget().ok()?;
+        if !flag(|out| over.IsEditable(out)) || !in_main_frame(&over) {
+            return None;
+        }
+        collect(
+            &args.MenuItems().ok()?,
+            &mut HashMap::new(),
+            &mut Vec::new(),
+            &mut spelling,
+        )
+        .ok()?;
+        spelling
+            .then(|| super::spelling::one_word(&text(|out| over.SelectionText(out))))
+            .flatten()
+    }
+}
+
+fn ask_with_spelling(
+    page: Weak<Page>,
+    args: ICoreWebView2ContextMenuRequestedEventArgs,
+    later: ICoreWebView2Deferral,
+) {
+    let word = misspelled(&args);
+    let show = move |corrections: Vec<String>| {
+        let shown = page
+            .upgrade()
+            .filter(|page| !page.closed.get())
+            .is_some_and(|page| {
+                page.menu_asked(args, later.clone(), corrections)
+                    .is_ok_and(|shown| shown)
+            });
+        if !shown {
+            let _ = unsafe { later.Complete() };
+        }
+    };
+    let Some(word) = word else {
+        return show(Vec::new());
+    };
+    let first = Rc::new(RefCell::new(Some(show)));
+    let late = first.clone();
+    super::jobs::off_the_main_thread(
+        "edge-spelling",
+        move || super::spelling::suggestions(&word),
+        move |found| {
+            let show = first.borrow_mut().take();
+            if let Some(show) = show {
+                show(found.unwrap_or_default());
+            }
+        },
+    );
+    super::jobs::after(SPELLING_WAIT_MS, move || {
+        let show = late.borrow_mut().take();
+        if let Some(show) = show {
+            show(Vec::new());
+        }
+    });
+}
+
 impl Page {
     fn menu_asked(
         &self,
         args: ICoreWebView2ContextMenuRequestedEventArgs,
-    ) -> windows::core::Result<()> {
+        later: ICoreWebView2Deferral,
+        corrections: Vec<String>,
+    ) -> windows::core::Result<bool> {
         let Some(tab) = self.tab.borrow().clone() else {
-            return Ok(());
+            return Ok(false);
         };
         let mut commands = HashMap::new();
         let mut checked = Vec::new();
-        let mut corrections = Vec::new();
         unsafe {
-            collect(
-                &args.MenuItems()?,
-                &mut commands,
-                &mut checked,
-                &mut corrections,
-            )?;
+            collect(&args.MenuItems()?, &mut commands, &mut checked, &mut false)?;
             let over = args.ContextMenuTarget()?;
             let mut at = POINT::default();
             args.Location(&mut at)?;
@@ -166,7 +231,7 @@ impl Page {
                     .collect::<Vec<_>>()
             };
             let link = some(text(|out| over.LinkUri(out)));
-            let main = flag(|out| over.IsRequestedForMainFrame(out));
+            let main = in_main_frame(&over);
             let target = Target {
                 link_text: text(|out| over.LinkText(out)),
                 link_frame: (!main && link.is_some())
@@ -202,8 +267,6 @@ impl Page {
             };
             let id = NEXT.get();
             NEXT.set(id + 1);
-            let later = args.GetDeferral()?;
-            args.SetHandled(true)?;
             let earlier: Vec<u64> = WAITING.with_borrow(|waiting| {
                 waiting
                     .iter()
@@ -231,13 +294,8 @@ impl Page {
                 corrections,
             })));
         }
-        Ok(())
+        Ok(true)
     }
-}
-
-pub enum Pick<'a> {
-    Named(&'a str),
-    Command(i32),
 }
 
 pub fn offers(id: u64, command: &str) -> bool {
@@ -249,14 +307,19 @@ pub fn offers(id: u64, command: &str) -> bool {
     })
 }
 
-pub fn answer_menu(id: u64, pick: Option<Pick<'_>>) {
+pub fn lists(id: u64, command: &str) -> bool {
+    WAITING.with_borrow(|waiting| {
+        waiting
+            .get(&id)
+            .is_some_and(|asked| asked.commands.contains_key(command))
+    })
+}
+
+pub fn answer_menu(id: u64, pick: Option<&str>) {
     let Some(asked) = WAITING.with_borrow_mut(|waiting| waiting.remove(&id)) else {
         return;
     };
-    let command = pick.and_then(|pick| match pick {
-        Pick::Named(name) => asked.commands.get(name).map(|(command, _)| *command),
-        Pick::Command(command) => Some(command),
-    });
+    let command = pick.and_then(|name| asked.commands.get(name).map(|(command, _)| *command));
     unsafe {
         if let Some(command) = command {
             let _ = asked.args.SetSelectedCommandId(command);

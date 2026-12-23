@@ -39,7 +39,6 @@ for ($try = 1; $true; $try++) {
     break
   } catch {
     if ($try -ge 3) { throw }
-    Start-Sleep -Seconds (2 * $try)
   }
 }
 $partial = "$folder.partial"
