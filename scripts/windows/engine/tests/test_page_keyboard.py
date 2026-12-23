@@ -37,6 +37,7 @@ struct WindowTreeHost {
 namespace aura {
 struct Window {
   WindowTreeHost* host = nullptr;
+  void* widget = nullptr;
   WindowTreeHost* GetHost() { return host; }
 };
 }
@@ -86,7 +87,52 @@ namespace content {
 class WebContents {
  public:
   RenderWidgetHostView* view = nullptr;
+  int asked = 0;
+  bool asked_first = false;
+  void (*moved)(WebContents*) = nullptr;
   RenderWidgetHostView* GetRenderWidgetHostView() { return view; }
+  void Focus() {
+    ++asked;
+    asked_first = view->page.told == 0;
+    if (!view->focused) {
+      view->focused = true;
+      view->page.Focus();
+      view->window.host->typing->SetFocusedTextInputClient(&view->text);
+      moved(this);
+    }
+  }
+};
+}
+''',
+    'components/javascript_dialogs/app_modal_dialog_queue.h': r'''
+#pragma once
+namespace javascript_dialogs {
+struct AppModalDialogQueue {
+  bool open = false;
+  bool HasActiveDialog() const { return open; }
+  static AppModalDialogQueue* GetInstance() { static AppModalDialogQueue queue; return &queue; }
+};
+}
+''',
+    'ui/views/focus/focus_manager.h': r'''
+#pragma once
+namespace views {
+struct View {};
+struct FocusManager {
+  View* focused = nullptr;
+  View* GetFocusedView() { return focused; }
+};
+}
+''',
+    'ui/views/widget/widget.h': r'''
+#pragma once
+#include "ui/aura/window.h"
+#include "ui/views/focus/focus_manager.h"
+namespace views {
+struct Widget {
+  FocusManager focus;
+  FocusManager* GetFocusManager() { return &focus; }
+  static Widget* GetTopLevelWidgetForNativeView(aura::Window* window) { return static_cast<Widget*>(window->widget); }
 };
 }
 ''',
@@ -109,15 +155,22 @@ CASES = r'''
 
 #include <iostream>
 
+#include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/web_contents.h"
+#include "ui/views/widget/widget.h"
+
+views::View page_view;
 
 struct Tab {
+  views::Widget widget;
   ui::InputMethod typing;
   aura::WindowTreeHost host;
   content::RenderWidgetHostView view;
   content::WebContents contents;
-  Tab() { host.typing = &typing; contents.view = &view; view.window.host = &host; view.focused = true; }
+  Tab() { host.typing = &typing; contents.view = &view; view.window.host = &host; view.window.widget = &widget; view.focused = true;
+    contents.moved = [](content::WebContents* page) { static_cast<views::Widget*>(page->view->window.widget)->focus.focused = &page_view; }; }
+  void Check() { ardia_win::GivePageFocusNothingHas(&contents); ardia_win::TellPageItHasTheKeyboard(&contents); }
   int Told() { return view.page.told; }
 };
 
@@ -174,6 +227,54 @@ int main() {
     content::WebContents empty;
     Expect(!TellPageItHasTheKeyboard(&empty) && !TellPageItHasTheKeyboard(nullptr), "no page, nothing to tell");
   }
+  using ardia_win::GivePageFocusNothingHas;
+  {
+    Tab lost;
+    lost.view.focused = false;
+    lost.Check();
+    Expect(lost.contents.asked == 1 && lost.view.focused && lost.widget.focus.focused == &page_view, "a page gets the focus that nothing in its window has");
+    Expect(lost.Told() == 1 && lost.typing.client == &lost.view.text && lost.typing.handed_over == 1, "it hears of it once");
+    lost.Check();
+    Expect(lost.contents.asked == 1 && lost.Told() == 1, "a second check does nothing more");
+  }
+  {
+    Tab first;
+    first.Check();
+    Expect(first.contents.asked == 1 && first.contents.asked_first && first.Told() == 1 && first.typing.client == &first.view.text, "a page that has the focus but missed the message is told once, after the focus was asked for");
+  }
+  {
+    Tab busy;
+    views::View devtools;
+    busy.view.focused = false;
+    busy.widget.focus.focused = &devtools;
+    busy.Check();
+    Expect(busy.contents.asked == 0 && busy.Told() == 0 && busy.widget.focus.focused == &devtools, "another view that has the focus keeps it");
+  }
+  {
+    Tab asking;
+    asking.view.focused = false;
+    javascript_dialogs::AppModalDialogQueue::GetInstance()->open = true;
+    Expect(!GivePageFocusNothingHas(&asking.contents) && asking.contents.asked == 0, "an open question keeps the focus");
+    javascript_dialogs::AppModalDialogQueue::GetInstance()->open = false;
+    asking.view.page.process.blocked = true;
+    Expect(!GivePageFocusNothingHas(&asking.contents) && asking.contents.asked == 0, "a page that waits for an answer gets no focus");
+    asking.view.page.process.blocked = false;
+    Expect(GivePageFocusNothingHas(&asking.contents) && asking.contents.asked == 1, "it gets it after the answer");
+  }
+  {
+    Tab covered;
+    covered.view.focused = false;
+    web_modal::WebContentsModalDialogManager login{true};
+    web_modal::WebContentsModalDialogManager::over_the_tab = &login;
+    Expect(!GivePageFocusNothingHas(&covered.contents) && covered.contents.asked == 0, "a login window keeps the focus");
+    web_modal::WebContentsModalDialogManager::over_the_tab = nullptr;
+  }
+  {
+    Tab closed;
+    closed.view.window.widget = nullptr;
+    content::WebContents empty;
+    Expect(!GivePageFocusNothingHas(&closed.contents) && !GivePageFocusNothingHas(&empty) && !GivePageFocusNothingHas(nullptr), "no window or no page, no focus to give");
+  }
   return failures;
 }
 '''
@@ -205,7 +306,9 @@ class PageKeyboardTest(unittest.TestCase):
         self.assertRegex(procedure, r'message == WM_SETFOCUS\) \{\s+Host::Get\(\)->PageWindowFocused\(window\);')
         check = host[host.index('void Host::CheckPageKeyboard('):]
         check = check[:check.index('\n}\n')]
-        self.assertLess(check.index('::GetFocus() != window'), check.index('TellPageItHasTheKeyboard('))
+        steps = ['::GetFocus() != window', 'GivePageFocusNothingHas(', 'TellPageItHasTheKeyboard(']
+        self.assertEqual(steps, sorted(steps, key=check.index))
+        self.assertEqual(len(re.findall(r'GivePageFocusNothingHas\(', host)), 1)
         self.assertEqual(len(re.findall(r'TellPageItHasTheKeyboard\(', host)), 1)
 
 

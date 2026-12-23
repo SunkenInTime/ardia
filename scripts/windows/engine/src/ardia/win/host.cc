@@ -1974,7 +1974,9 @@ void Host::CheckPageKeyboard(HWND window) {
   }
   for (const auto& [browser, hosted] : hosted_) {
     if (!hosted.shown.empty() && WindowOf(browser) == window) {
-      TellPageItHasTheKeyboard(Find(hosted.shown));
+      content::WebContents* page = Find(hosted.shown);
+      GivePageFocusNothingHas(page);
+      TellPageItHasTheKeyboard(page);
       return;
     }
   }

@@ -7,6 +7,7 @@ class WebContents;
 
 namespace ardia_win {
 
+bool GivePageFocusNothingHas(content::WebContents* contents);
 bool TellPageItHasTheKeyboard(content::WebContents* contents);
 
 }

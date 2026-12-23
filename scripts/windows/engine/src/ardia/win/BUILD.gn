@@ -203,6 +203,7 @@ source_set("win") {
     "//components/favicon/content",
     "//components/favicon/core",
     "//components/find_in_page",
+    "//components/javascript_dialogs",
     "//components/keep_alive_registry",
     "//components/performance_manager",
     "//components/policy/core/common",
