@@ -229,6 +229,14 @@ class WindowsApiV2Tests(unittest.TestCase):
         self.assertNotIn('"answerTerminate"', engine_op)
         self.assertIn('Error("unsupported")', engine_op)
 
+    def test_pages_keep_running_while_their_window_is_moved_or_resized(self):
+        self.assertIn('#include "base/task/current_thread.h"', self.host)
+        procedure = method_body(self.host, 'LRESULT CALLBACK ParentProcedure(')
+        self.assertRegex(procedure,
+                         r'if \(message == WM_SYSCOMMAND\) \{\s*'
+                         r'base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop \w+;\s*'
+                         r'return ::DefSubclassProc\(window, message, w_param, l_param\);\s*\}')
+
     def test_windows_api_lifecycle_guards_tasks_and_replies(self):
         admit = method_body(self.api, 'bool TryAdmitUiTask(')
         self.assertIn('\n  std::lock_guard<std::mutex> lock(state.mutex);\n', admit)
