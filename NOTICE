@@ -23,7 +23,7 @@ Ardia builds on and ships third-party software under its own licenses, including
 - uBlock Origin (GPL-3.0), bundled as a separate extension with the small patches in packages/ardiacore/scripts/ubo.sh
 - Sparkle (MIT)
 - Phosphor Icons (MIT, see third_party/phosphor-icons/LICENSE), https://phosphoricons.com: the Developer Mode bar's
-  icons in apps/browser/assets/developer-bar
+  icons in crates/ardia-ui/assets/developer-bar
 - Google Material Icons (Apache-2.0, see LICENSE.Apache-2.0), https://github.com/google/material-design-icons:
   the Refresh icon used for pull to refresh on Android
 - The !bang list by Kagi Search and imput (MIT, see third_party/bangs/LICENSE), from Helium's
@@ -40,15 +40,15 @@ Ardia builds on and ships third-party software under its own licenses, including
   before each copy, image callbacks released on error as on load, an optional still rim key light per lens that
   never follows the pointer)
   (third_party/liquid-glass/engine.ts and dom-snapshot.ts), draw the web Liquid Glass
-  of ardia.dev's demo and of the pre-Tahoe Mac app; its glass-layer.tsx mount is adapted in
-  packages/demo/src/shims/web/liquidGlass.tsx
+  of ardia.dev's demo and of the pre-Tahoe Mac app
 - React Native and React Native macOS (MIT)
 - Phonon 31M (Apache-2.0), copyright Gradium, https://huggingface.co/gradium/phonon-31m-en, with its voices from
   https://huggingface.co/gradium/phonon-voices (Apache-2.0), run through Gradium's ptts package (MIT or Apache-2.0),
   https://github.com/gradium-ai/xn-ptts: the iPhone's Talk to Me voice, downloaded from
   https://github.com/ardia-browser/ardia-voices when Talk to Me is turned on. The iPhone app links ptts' compiled core,
-  PhononCore.xcframework; the licence of each Rust crate it is built from is in apps/phone/src/state/settings/
-  phononNotices.json, written by apps/phone/scripts/phonon-notices-ios and shown in the app under Settings › About
-  Ardia › Open Source Licenses › Talk to Me's Engine. The Android app carries ptts' C library,
+  PhononCore.xcframework; the licence of each Rust crate it is built from is in
+  apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json, written by
+  scripts/phonon/phonon-notices-ios and shown in the app under Settings › About Ardia › Open Source Licenses ›
+  Talk to Me's Engine. The Android app carries ptts' C library,
   libptts_ffi.so, built from source by scripts/phonon/build-phonon-android; the licence of each Rust crate linked
   into it is in the APK at assets/phonon/THIRD_PARTY_NOTICES.txt, written by scripts/phonon/phonon-notices.py

@@ -68,12 +68,12 @@ fn tabs_and_settings_survive_a_reopen() {
 }
 
 #[test]
-fn archive_inactive_tabs_defaults_to_one_day() {
+fn archive_inactive_tabs_defaults_to_never() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(dir.path());
     assert_eq!(
         store.setting(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
 }
 
@@ -536,6 +536,38 @@ fn a_commit_updates_the_tab_and_records_one_visit_however_often_it_repeats() {
     assert!(next.navigation.can_go_back);
     assert_eq!(store.navigation_of(&tab), Some(next.navigation));
     assert_eq!(visits(&store).len(), 2);
+}
+
+#[test]
+fn a_tab_keeps_its_title_only_while_it_stays_on_the_same_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path());
+    for private in [false, true] {
+        let tab = open_tab(&store, "https://start.example/", private);
+        let steps = [
+            ("https://a.example/", "Article", "Article"),
+            ("https://a.example/", "", "Article"),
+            ("https://a.example/#part", "", "Article"),
+            ("https://b.example/", "", ""),
+            ("https://b.example/", "Late", "Late"),
+            ("https://a.example/", "Article", "Article"),
+            ("https://a.example/?page=2", "", ""),
+        ];
+        for (step, (url, title, shown)) in (1u64..).zip(steps) {
+            store
+                .commit_navigation(commit(&tab, step, url, title))
+                .unwrap();
+            let snapshot = store.snapshot();
+            let mut tabs = snapshot.open.iter().chain(&snapshot.privates);
+            let now = tabs.find(|t| t.id == tab).unwrap();
+            assert_eq!((now.url.as_str(), now.title.as_str()), (url, shown));
+        }
+    }
+    store.flush().unwrap();
+    store.close().unwrap();
+    let saved = open_store(dir.path()).snapshot();
+    assert_eq!(saved.open[0].url, "https://a.example/?page=2");
+    assert_eq!(saved.open[0].title, "");
 }
 
 #[test]

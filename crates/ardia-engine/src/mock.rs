@@ -268,7 +268,7 @@ impl MockState {
             tab.history.push(NavigationEntry {
                 url: url.to_owned(),
                 title: title_for(url),
-                committed: true,
+                last_committed: true,
                 current: true,
             });
         }
@@ -328,6 +328,7 @@ impl MockState {
         };
         for (n, item) in tab.history.iter_mut().enumerate() {
             item.current = n == tab.index;
+            item.last_committed = item.current;
         }
         tab.info.loading = true;
         out.push(EngineEvent::LoadingChanged {
@@ -1759,7 +1760,7 @@ impl BrowserEngine for MockBrowserEngine {
                 .map(|url| NavigationEntry {
                     url: url.clone(),
                     title: title_for(url),
-                    committed: true,
+                    last_committed: false,
                     current: false,
                 })
                 .collect();
@@ -1830,10 +1831,14 @@ impl BrowserEngine for MockBrowserEngine {
                 {
                     old.tabs.retain(|t| *t != tab);
                     old.pinned.remove(&tab);
+                    events.push(EngineEvent::TabRemoved { window: from, tab });
                     if old.active == Some(tab) {
                         old.active = old.tabs.last().copied();
+                        events.extend(
+                            old.active
+                                .map(|tab| EngineEvent::TabActivated { window: from, tab }),
+                        );
                     }
-                    events.push(EngineEvent::TabRemoved { window: from, tab });
                 }
                 state.tab(tab)?.window = Some(window);
                 state.tab(tab)?.info.browser_id = window.get() as i32;
@@ -1991,7 +1996,7 @@ impl BrowserEngine for MockBrowserEngine {
                     entry.history.push(NavigationEntry {
                         url: url.clone(),
                         title: title_for(url),
-                        committed: true,
+                        last_committed: true,
                         current: true,
                     });
                     entry.index = entry.history.len() - 1;
@@ -2796,6 +2801,24 @@ mod tests {
     }
 
     #[test]
+    fn a_window_reports_the_neighbour_it_shows_when_its_page_moves_away() {
+        let (engine, first, _) = engine_with_window();
+        let second = engine
+            .create_window(Rect::new(0.0, 0.0, 800.0, 600.0))
+            .unwrap();
+        let near = background_tab(&engine, first);
+        let page = background_tab(&engine, first);
+        engine.activate_tab(first, page).unwrap();
+        let events = engine.subscribe();
+        engine.adopt_tab(second, page).unwrap();
+        let reported = EngineEvent::TabActivated {
+            window: first,
+            tab: near,
+        };
+        assert!(events.drain().contains(&reported));
+    }
+
+    #[test]
     fn opening_a_tab_reports_a_full_load() {
         let (engine, window, profile) = engine_with_window();
         let events = engine.subscribe();
@@ -3091,6 +3114,33 @@ mod tests {
             block_on(engine.call_service("ac_passwords_reveal", "", "{}")),
             Err(EngineError::BadArgument(_))
         ));
+    }
+
+    #[test]
+    fn an_edited_password_is_sent_under_the_name_the_engine_reads() {
+        let engine = MockBrowserEngine::started();
+        engine.set_service_handler("ac_passwords_update", |_, args| Ok(json!({ "sent": args })));
+        let edit = |new_username: Option<&str>| {
+            let services = engine.services("/mock/Default");
+            let password = zeroize::Zeroizing::new("new".to_owned());
+            let reply = services
+                .passwords()
+                .update("https://a", "me", new_username, password);
+            block_on(reply).unwrap().expose()["sent"].clone()
+        };
+        assert_eq!(
+            edit(None),
+            json!({ "origin": "https://a", "username": "me", "newPassword": "new" })
+        );
+        assert_eq!(
+            edit(Some("you")),
+            json!({
+                "origin": "https://a",
+                "username": "me",
+                "newUsername": "you",
+                "newPassword": "new"
+            })
+        );
     }
 
     #[test]

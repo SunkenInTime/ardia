@@ -246,6 +246,10 @@ Outcome HandOffAfterSingleton(const Launch& launch,
                               EngineLock* lock,
                               const std::function<void()>& release_singleton,
                               const OwnerCheck& owner = OwnerCheck());
+Outcome HandOffWebLinksOnly(const std::string& data_dir,
+                            const std::vector<std::string>& argv,
+                            ardia::linux_open_urls::Activation activation,
+                            Pacer& pacer);
 Outcome HandOffToEarlier(const Launch& launch,
                          Pacer& pacer,
                          const std::function<void()>& release_singleton,

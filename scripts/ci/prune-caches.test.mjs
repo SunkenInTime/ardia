@@ -327,13 +327,13 @@ test("the Caches workflow prunes far enough under GitHub's free 10 GB that the l
   assert.ok(ordinary.every((item) => !newestEvictedMain || item.lastAccessedAt >= newestEvictedMain), "ordinary main caches still follow LRU order");
 });
 
-test("the 6.5 GB ceiling leaves space for a repeat of a large mobile Gradle save", () => {
+test("the 7.5 GB ceiling leaves space for a repeat of a large mobile Gradle save", () => {
   const options = cachesOptions();
-  assert.equal(options.maxTotalBytes, 6.5 * GB);
+  assert.equal(options.maxTotalBytes, 7.5 * GB);
   const keys = ["mobile-core-gradle-v3-", "mobile-core-android-v2-", "mobile-core-android-prebuilt-", "ordinary"];
-  const caches = keys.map((key, i) => ({ ...cache(i, key, MAIN, String(i)), size: [2.605, 1.9, 1.9, 0.2][i] * GB }));
+  const caches = keys.map((key, i) => ({ ...cache(i, key, MAIN, String(i)), size: [2.605, 2.3, 2.3, 0.2][i] * GB }));
   assert.deepEqual(plan({ ...options, caches, openPulls: [] }).map((item) => item.id), [3]);
-  caches.forEach((item) => { item.size = 1.625 * GB; });
+  caches.forEach((item) => { item.size = 1.875 * GB; });
   assert.deepEqual(plan({ ...options, caches, openPulls: [] }), []);
 });
 
@@ -376,6 +376,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "mobile-core-gradle-v2-",
     "core-rs-exports-v1-",
     "rust-toolchain-v1-",
+    "pdd-kit-verus-v1-",
     "gradle-phone-",
     "robolectric-android-all-",
     "react-native-artifacts-v1-",
@@ -406,7 +407,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "apt-v2-ubuntu-24.04-aarch64-linux-release-flatpak-",
     "apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-ostree-", "apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-flatpak-",
     "windows-cargo-crates-v1-", "update-helper-debs-v1-", "update-verify-Linux-",
-    "core-rs-rustup-v1-macOS-", "frame-symbols-", "node-cache-",
+    "core-rs-rustup-v1-macOS-", "frame-symbols-", "node-cache-", "pdd-kit-verus-v2-Linux-X64-",
   ];
   for (const drop of options.dropPrefixes) {
     for (const keep of options.newestOnly) {
@@ -528,6 +529,8 @@ function expandKeyTemplate(template, ctx, depth = 0) {
   } else if (/^matrix\.([A-Za-z0-9_]+)$/.test(expr)) {
     const values = matrixValuesOf(ctx.job, expr.slice(7));
     choices = values.length ? values : ["X"];
+  } else if (ctx.matrixValues && Object.hasOwn(ctx.matrixValues, expr)) {
+    choices = ctx.matrixValues[expr];
   } else if (expr.includes("||")) {
     const parts = expr.split("||").map((part) => part.split("&&").pop().trim());
     const expanded = [];
@@ -567,7 +570,7 @@ function resolveSaveTemplates(step, steps, jobId) {
   return [raw];
 }
 
-function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
+function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes, workflowMatrixValues = {}) {
   const isCovered = (key) => coveredPrefixes.some((prefix) => matchesPrefix(key, prefix));
   const problems = [];
   for (const [name, doc] of Object.entries(workflows)) {
@@ -577,6 +580,7 @@ function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
       if (!githubLabels.length) continue;
       const steps = Array.isArray(job.steps) ? job.steps : [];
       const mergedEnv = { ...(doc.env && typeof doc.env === "object" ? doc.env : {}), ...(job.env && typeof job.env === "object" ? job.env : {}) };
+      const matrixValues = workflowMatrixValues[name];
       for (const step of steps) {
         const uses = typeof (step && step.uses) === "string" ? step.uses.trim() : "";
         if (/^actions\/setup-node@/i.test(uses) && step.with && step.with.cache) {
@@ -588,7 +592,7 @@ function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
           const prefix = rustEnv && rustEnv.with && rustEnv.with.cache_prefix ? String(rustEnv.with.cache_prefix) : "";
           if (prefix) {
             for (const label of githubLabels) {
-              const ctx = { ...runnerContextOf(label), env: mergedEnv, job };
+              const ctx = { ...runnerContextOf(label), env: mergedEnv, job, matrixValues };
               for (const key of expandKeyTemplate(`${prefix}-X`, ctx)) {
                 if (!isCovered(key)) problems.push(`${name} :: ${jobId} (${label}): ${key} is not covered by caches.yml`);
               }
@@ -599,7 +603,7 @@ function uncoveredGithubCacheSaves(workflows, actions, coveredPrefixes) {
         if (!/^actions\/cache(?:\/save)?@/i.test(uses)) continue;
         const templates = resolveSaveTemplates(step, steps, jobId);
         for (const label of githubLabels) {
-          const ctx = { ...runnerContextOf(label), env: { ...mergedEnv, ...(step.env && typeof step.env === "object" ? step.env : {}) }, job };
+          const ctx = { ...runnerContextOf(label), env: { ...mergedEnv, ...(step.env && typeof step.env === "object" ? step.env : {}) }, job, matrixValues };
           for (const template of templates) {
             for (const key of expandKeyTemplate(template, ctx)) {
               if (!isCovered(key)) problems.push(`${name} :: ${jobId} (${label}): ${key} is not covered by caches.yml`);
@@ -653,7 +657,9 @@ test("every GitHub-hosted actions/cache save across workflows and actions is cov
     const file = join(actionsDir, dir, "action.yml");
     if (existsSync(file)) actions[dir] = YAML.parse(readFileSync(file, "utf8"));
   }
-  assert.deepEqual(uncoveredGithubCacheSaves(workflows, actions, covered), []);
+  const kaniRegistry = JSON.parse(readFileSync(join(REPO, "scripts/ci/kani-suites.json"), "utf8"));
+  const kaniTargetCaches = [...new Set(kaniRegistry.suites.map((suite) => suite.targetCache).filter(Boolean))];
+  assert.deepEqual(uncoveredGithubCacheSaves(workflows, actions, covered, { "kani.yml": { "matrix.job.target_cache": kaniTargetCaches } }), []);
   const synthetic = {
     "ci.yml": {
       jobs: {
@@ -677,4 +683,75 @@ test("linux-update-verify uses main-only actions/cache for post-build save and a
   assert.equal(mainCache.if, "github.event_name == 'push' && github.ref == 'refs/heads/main'");
   assert.equal(nonMainRestore.if, "github.event_name != 'push' || github.ref != 'refs/heads/main'");
   assert.deepEqual(mainCache.with, nonMainRestore.with);
+});
+
+test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, macOS Clippy, mobile-core Linux, core-rs, fixtures, and Node caches outlast non-preferred release caches under budget eviction", () => {
+  const options = cachesOptions();
+  const protectedKeys = [
+    "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
+    "apt-v1-ubuntu-24.04-x86_64-linux-install-deb-2026-52",
+    "apt-v2-ubuntu-24.04-x86_64-linux-release-tar-3468",
+    "linux-distro-v1-deb-2026-52",
+    "linux-appimage-v1-x64-a600",
+    "gpui-ubo-v2-9ffb",
+    "gpui-ubo-win-v2-9ffb",
+    "rust-toolchain-v2-macOS-ARM64-host-1.100.0-1c81",
+    "nextest-v1-Linux-X64-0.9.114",
+    "gpui-macos-clippy-v2-rust-1.100.0-main-00fe-17F113-latest",
+    "mobile-core-linux-v2-rust-1.100.0-main-40bd-20261223",
+    "checks-root-nm-Linux-abc",
+    "node-cache-Linux-x64-pnpm-abc",
+    "core-rs-v3-Linux-abc",
+    "linux-fixtures-core-rs-v1-abc",
+  ];
+  for (const prefix of ["mobile-core-linux-v2-", "checks-root-nm-", "node-cache-", "core-rs-v3-", "linux-fixtures-core-rs-v1-"]) {
+    assert.ok(options.preferMain.includes(prefix), `${prefix} is protected by --prefer-main`);
+  }
+  const caches = [
+    ...protectedKeys.map((key, index) => ({
+      ...cache(index + 1, key, MAIN, "2026-12-20T00:00:00Z"),
+      size: 0.5 * GB,
+      lastAccessedAt: "2026-12-20T00:00:00Z",
+    })),
+    { ...cache(100, "linux-tools-v2-main-full-abc", MAIN, "2026-12-22T14:00:00Z"), size: 1.0 * GB, lastAccessedAt: "2026-12-22T14:00:00Z" },
+    { ...cache(101, "gpui-smoke-zips-v1-0.2.53-nightly.6", MAIN, "2026-12-22T14:05:00Z"), size: 1.0 * GB, lastAccessedAt: "2026-12-22T14:05:00Z" },
+  ];
+  const doomed = plan({ ...options, caches, openPulls: [] });
+  assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), [100, 101]);
+});
+
+test("raising caches.yml to 7.5 GB keeps everyday main CI caches alongside existing preferred caches", () => {
+  const options = cachesOptions();
+  const baseline = [
+    { ...cache(1, "mobile-core-gradle-v3-abc", MAIN, "2026-12-22T00:00:00Z"), size: 1.114 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
+    { ...cache(2, "mobile-core-android-v2-abc", MAIN, "2026-12-22T00:00:00Z"), size: 0.819 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
+    { ...cache(3, "gpui-macos-clippy-v2-abc", MAIN, "2026-12-22T00:00:00Z"), size: 0.437 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
+    ...[
+      "kani-tool-v1-Linux-X64-0.68.0",
+      "pdd-kit-verus-v2-Linux-X64-0.0.15",
+      "verus-cargo-v1-Linux-X64-abc",
+      "rust-toolchain-v2-Linux-X64-host-1.100.0",
+      "rust-toolchain-v2-Linux-X64-aarch64-linux-android-1.100.0",
+      "rust-toolchain-v2-Linux-X64-verus-1.100.0",
+      "rust-toolchain-v2-macOS-ARM64-host-1.100.0",
+      "boringssl-build-v1-Linux-X64-abc",
+      "kani-cargo-v1-Linux-X64-abc",
+      "linux-distro-v1-deb-2026-52",
+      "linux-distro-v1-rpm-fedora-2026-52",
+      "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
+    ].map((key, index) => ({
+      ...cache(20 + index, key, MAIN, "2026-12-22T00:00:00Z"),
+      size: 0.342 * GB,
+      lastAccessedAt: "2026-12-23T02:00:00Z",
+    })),
+  ];
+  const everyday = [
+    { ...cache(10, "mobile-core-linux-v2-rust-1.100.0-main-abc-20261223", MAIN, "2026-12-23T02:50:00Z"), size: 0.499 * GB, lastAccessedAt: "2026-12-23T02:50:00Z" },
+    { ...cache(11, "checks-root-nm-Linux-abc", MAIN, "2026-12-23T02:50:01Z"), size: 0.080 * GB, lastAccessedAt: "2026-12-23T02:50:01Z" },
+    { ...cache(12, "node-cache-Linux-x64-pnpm-abc", MAIN, "2026-12-23T02:50:02Z"), size: 0.079 * GB, lastAccessedAt: "2026-12-23T02:50:02Z" },
+    { ...cache(13, "core-rs-v3-Linux-abc", MAIN, "2026-12-23T02:50:03Z"), size: 0.250 * GB, lastAccessedAt: "2026-12-23T02:50:03Z" },
+    { ...cache(14, "linux-fixtures-core-rs-v1-abc", MAIN, "2026-12-23T02:50:04Z"), size: 0.050 * GB, lastAccessedAt: "2026-12-23T02:50:04Z" },
+  ];
+  const doomed = plan({ ...options, caches: [...baseline, ...everyday], openPulls: [] });
+  assert.deepEqual(doomed, []);
 });

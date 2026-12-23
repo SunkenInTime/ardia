@@ -43,9 +43,8 @@
 
 .christmas button:focus-visible,
 [data-delivery]:focus-visible {
-  outline: 3px solid var(--ink);
-  box-shadow: 0 0 0 4px var(--paper);
-  border-radius: 10px;
+  box-shadow: 0 0 0 calc(var(--focus-width) + var(--focus-gap)) var(--paper);
+  border-radius: var(--radius-control);
 }
 
 @media (max-width: 820px) {

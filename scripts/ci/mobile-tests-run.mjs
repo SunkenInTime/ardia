@@ -54,7 +54,7 @@ function kotlinTestsRun(repo) {
     const runs = (task) => gradle.some((line) => new RegExp(`\\s:${name}:${task}(?=\\s|$)`).test(line));
     const script = repo.read(`${dir}/build.gradle.kts`);
     if (runs("testDebugUnitTest")) {
-      compiled.push(matcher(`${dir}/src/test/**`), ...sharedInto(name, script, manifest));
+      compiled.push(matcher(`${dir}/src/test/**`), matcher(`${dir}/src/testDebug/**`), ...sharedInto(name, script, manifest));
       if (/hostTests\[HostTestBuilder\.UNIT_TEST_TYPE\]\?\.sources\?\.java\?\.addStaticSourceDirectory\(phoneDesignTests\.path\)/.test(script)) {
         const shared = script.match(/val phoneDesignTests = projectDir\.resolve\("([^"]+)"\)/)[1];
         compiled.push(matcher(`${posix.join(dir, shared)}/**`));

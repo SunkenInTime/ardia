@@ -22,7 +22,7 @@ public struct PageMenuRoot<SiteSettings: View>: View {
     let source = injected ?? demo ?? ShellPageMenuSource(model: model)
     switch route {
     case .share(let url):
-      ShareActivityView(items: model.pageCommands?.shareItems(for: url) ?? URL(string: url).map { [$0] } ?? [])
+      ShareActivityView(items: model.core.cleanShareItems(model.pageCommands?.shareItems(for: url) ?? URL(string: url).map { [$0] } ?? []))
         .presentationDetents([.medium, .large])
     default:
       PageMenuSheet(source: source) { site = $0 }

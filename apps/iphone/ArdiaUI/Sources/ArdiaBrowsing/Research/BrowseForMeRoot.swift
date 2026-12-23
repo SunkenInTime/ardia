@@ -44,7 +44,7 @@ struct BrowseForMeRoot: View {
 
   private func begin() {
     guard request == nil, let latest = BrowseForMeRequests.shared.latest else {
-      if request == nil { model.send(.dismissCover) }
+      if request == nil { model.send(.dismissCover, by: .app) }
       return
     }
     request = latest

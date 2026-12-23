@@ -688,11 +688,11 @@ pub fn sheet(view: &SettingsWindowView, sheet: &RuleSheet) -> AnyElement {
         ));
     }
     if let Some(error) = sheet.error.clone() {
-        dialog = dialog.child(
-            crate::primitives::sheets::sheet_note(p.destructive)
-                .debug_selector(|| "rule-error".into())
-                .child(crate::i18n::shared(error.into())),
-        );
+        dialog = dialog.child(crate::primitives::sheets::sheet_message(
+            p.destructive,
+            "rule-error",
+            crate::i18n::shared(error.into()),
+        ));
     }
     let leading = editing.then(|| {
         div()

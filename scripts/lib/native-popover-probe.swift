@@ -34,10 +34,13 @@ struct NativePopoverProbe {
     let body = content.subviews.first!
     precondition(body.frame.height >= body.fittingSize.height, "\(kind) body squashed to \(body.frame.height)")
     precondition(content.safeAreaRect.width == width, "\(kind) body is \(content.safeAreaRect.width) wide, wanted \(width)")
-    guard #available(macOS 14.0, *) else { return }
-    let fill = content.layer?.backgroundColor
+    let shown = content.convert(content.safeAreaRect, to: frame)
+    precondition(
+      shown.minX == frame.bounds.maxX - shown.maxX && shown.minY == frame.bounds.maxY - shown.maxY,
+      "\(kind) content sits at \(shown) in a panel of \(frame.bounds.size), off its center")
+    precondition(content.layer?.backgroundColor?.alpha == 1, "\(kind) without glass must keep its opaque fill")
+    guard #available(macOS 26.0, *) else { return }
     precondition(popover.hasFullSizeContent && content.frame == frame.bounds, "\(kind) fill must reach under the arrow")
-    precondition(fill?.alpha == 1, "\(kind) without glass must keep its opaque fill")
     let insets = content.safeAreaInsets
     precondition(min(insets.top, insets.bottom) > 0, "\(kind) must leave the arrow clear of its body")
   }
@@ -59,7 +62,10 @@ struct NativePopoverProbe {
       rows: [SiteRow(id: "camera", symbol: "video", title: "Camera", value: "Ask", on: false, clickable: true)],
       chip: SiteChip(id: "info", symbol: "lock", title: "Secure", tone: "normal"), more: "more")
     var actions: [String] = []
-    let panel = SitePanel(body: body, press: { actions.append($0) }, secondary: { actions.append($0) }, style: style)
+    let panel = SitePanel(
+      body: body, press: { actions.append($0) },
+      pressExtension: { id, _ in actions.append(id) },
+      secondary: { actions.append($0) }, style: style)
     let controller = panel.makeController(glass: false)
     let root = controller.view
     root.layoutSubtreeIfNeeded()
@@ -394,9 +400,9 @@ struct NativePopoverProbe {
         {"kind":"\(kind)","body":\(body),"anchor":[10,\(y),30,30],"edge":"above","dark":false,"glass":false}
         """
       }
-      func show() {
+      func show(from window: NSWindow? = nil) {
         app.events = []
-        app.selected = app.anchor
+        app.selected = window ?? app.anchor
         ardiaPopoverShow(payload(y: 530), context, nil) { context, text in
           let app = Unmanaged<PopoverTestApp>.fromOpaque(context!).takeUnretainedValue()
           app.events.append(String(cString: text!))
@@ -421,6 +427,17 @@ struct NativePopoverProbe {
       NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: app)
       precondition(app.events == ["closed"], "\(kind) must close on deactivation")
       precondition(app.anchor.keyRequests == 0, "\(kind) must not take focus back from another window")
+
+      let dialog = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 370, height: 182),
+        styleMask: [.titled], backing: .buffered, defer: false)
+      dialog.isReleasedWhenClosed = false
+      app.anchor.beginSheet(dialog)
+      for window in [app.anchor, dialog] {
+        show(from: window)
+        precondition(app.events == ["closed"], "\(kind) must not cover a dialog")
+      }
+      app.anchor.endSheet(dialog)
       app.anchor.orderOut(nil)
     }
   }

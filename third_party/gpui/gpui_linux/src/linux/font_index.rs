@@ -3,6 +3,10 @@ use cosmic_text::{
     fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
 };
 use fontconfig_parser::FontConfig;
+use gpui_wgpu::font_weights::{
+    font_with_only_a_weight_axis, only_weights_are_compared, weight_range,
+};
+use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -11,17 +15,13 @@ use std::{
     fs::{self, DirBuilder, DirEntry, FileType, Metadata},
     hash::{DefaultHasher, Hasher},
     io::{self, Write},
-    os::{
-        fd::AsRawFd,
-        unix::fs::{DirBuilderExt, FileExt, MetadataExt},
-    },
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{Arc, OnceLock},
     thread,
 };
 
-const FORMAT: &str = "ardia-font-index 1 fontdb 0.23.0";
-const AXIS_READERS: usize = 4;
+const FORMAT: &str = "ardia-font-index 2 fontdb 0.23.0";
 const LARGEST_INDEX: u64 = 64 << 20;
 const STRETCHES: [Stretch; 9] = [
     Stretch::UltraCondensed,
@@ -63,6 +63,43 @@ struct Face {
     weight: u16,
     stretch: u16,
     monospaced: bool,
+    weights: Option<(f32, f32)>,
+}
+
+struct FontFile {
+    path: PathBuf,
+    contents: OnceLock<Option<Mmap>>,
+}
+
+struct UnopenedFace {
+    file: Arc<FontFile>,
+    weight_axis: Vec<u8>,
+}
+
+impl FontFile {
+    fn new(path: &Path) -> Arc<Self> {
+        Arc::new(Self {
+            path: path.to_owned(),
+            contents: OnceLock::new(),
+        })
+    }
+
+    fn contents(&self) -> &[u8] {
+        let open = || {
+            let file = fs::File::open(&self.path).ok()?;
+            unsafe { Mmap::map(&file) }.ok()
+        };
+        self.contents.get_or_init(open).as_deref().unwrap_or(&[])
+    }
+}
+
+impl AsRef<[u8]> for UnopenedFace {
+    fn as_ref(&self) -> &[u8] {
+        if only_weights_are_compared() {
+            return &self.weight_axis;
+        }
+        self.file.contents()
+    }
 }
 
 #[derive(Default)]
@@ -81,64 +118,17 @@ pub(crate) fn font_system() -> FontSystem {
     for folder in configure(&mut scan.database) {
         scan.folder(&folder);
     }
-    let reused = scan.parsed < scan.entries.len();
     let (database, entries) = scan.finish();
-    let known = reused.then(|| font_files(&database));
-    let work = move || {
-        if let Some(files) = known {
-            preload_axes(&files);
-        }
-        if let (Some(index), Some(entries)) = (index, entries)
-            && let Err(error) = write(&index, &entries)
-        {
-            log::warn!("the font index wasn't saved: {}", error.kind());
-        }
-    };
-    let _ = thread::Builder::new().name("font-index".into()).spawn(work);
+    if let (Some(index), Some(entries)) = (index, entries) {
+        let save = move || {
+            if let Err(error) = write(&index, &entries) {
+                log::warn!("the font index wasn't saved: {}", error.kind());
+            }
+        };
+        let _ = thread::Builder::new().name("font-index".into()).spawn(save);
+    }
     let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".into());
     FontSystem::new_with_locale_and_db(locale, database)
-}
-
-fn font_files(database: &Database) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = database
-        .faces()
-        .filter_map(|face| match &face.source {
-            Source::File(path) => Some(path.clone()),
-            _ => None,
-        })
-        .collect();
-    files.dedup();
-    files
-}
-
-fn preload_axes(files: &[PathBuf]) {
-    let next = AtomicUsize::new(0);
-    thread::scope(|scope| {
-        for _ in 0..AXIS_READERS {
-            let read = || {
-                while let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let _ = read_axes(file);
-                }
-            };
-            let _ = thread::Builder::new().spawn_scoped(scope, read);
-        }
-    });
-}
-
-fn read_axes(path: &Path) -> io::Result<bool> {
-    let file = fs::File::open(path)?;
-    unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_RANDOM) };
-    let mut page = [0; 4096];
-    let length = file.read_at(&mut page, 0)?;
-    let tables = page[..length].get(12..).unwrap_or_default();
-    let axes = tables
-        .chunks_exact(16)
-        .find(|table| table.starts_with(b"fvar"));
-    let Some(&[_, _, _, _, _, _, _, _, a, b, c, d, ..]) = axes else {
-        return Ok(false);
-    };
-    let offset = u32::from_be_bytes([a, b, c, d]);
-    Ok(file.read_at(&mut page, offset.into())? > 0)
 }
 
 fn index_path(env: impl Fn(&str) -> Option<OsString>, shared: bool) -> Option<PathBuf> {
@@ -259,7 +249,7 @@ impl Scan {
             parsed.load_font_file(path)?;
             let entry = Entry {
                 stamp,
-                faces: parsed.faces().map(Face::from).collect(),
+                faces: parsed.faces().map(|face| Face::of(face, &parsed)).collect(),
                 used: false,
             };
             self.entries.insert(path.to_owned(), entry);
@@ -267,8 +257,9 @@ impl Scan {
         }
         if let Some(entry) = self.entries.get_mut(path) {
             entry.used = true;
+            let file = FontFile::new(path);
             for face in &entry.faces {
-                self.database.push_face_info(face.info(path));
+                self.database.push_face_info(face.info(&file));
             }
         }
         Ok(())
@@ -293,8 +284,8 @@ impl From<Metadata> for Stamp {
     }
 }
 
-impl From<&FaceInfo> for Face {
-    fn from(face: &FaceInfo) -> Self {
+impl Face {
+    fn of(face: &FaceInfo, database: &Database) -> Self {
         let english = |language: &Language| *language == Language::English_UnitedStates;
         let families = face.families.iter();
         Self {
@@ -308,20 +299,26 @@ impl From<&FaceInfo> for Face {
             weight: face.weight.0,
             stretch: face.stretch.to_number(),
             monospaced: face.monospaced,
+            weights: database.with_face_data(face.id, weight_range).flatten(),
         }
     }
-}
 
-impl Face {
-    fn info(&self, path: &Path) -> FaceInfo {
+    fn info(&self, file: &Arc<FontFile>) -> FaceInfo {
         let language = |english| match english {
             true => Language::English_UnitedStates,
             false => Language::Unknown,
         };
         let families = self.families.iter();
+        let weight_axis = self
+            .weights
+            .map(|weights| font_with_only_a_weight_axis(self.index, weights));
+        let face = UnopenedFace {
+            file: Arc::clone(file),
+            weight_axis: weight_axis.unwrap_or_default(),
+        };
         FaceInfo {
             id: ID::dummy(),
-            source: Source::File(path.to_owned()),
+            source: Source::SharedFile(file.path.clone(), Arc::new(face)),
             index: self.index,
             families: families
                 .map(|(name, english)| (name.clone(), language(*english)))
@@ -378,7 +375,10 @@ fn write(index: &Path, entries: &Entries) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cosmic_text::fontdb::Family;
+    use crate::linux::CosmicTextSystem;
+    use cosmic_text::{Attrs, fontdb::Family};
+    use gpui::{FontRun, FontWeight, PlatformTextSystem as _, px};
+    use gpui_wgpu::font_weights::match_faces;
     use std::os::unix::fs::symlink;
 
     const FONTS: [(&str, &[u8]); 7] = [
@@ -393,6 +393,34 @@ mod tests {
 
     fn font(name: &str) -> &'static [u8] {
         FONTS.iter().find(|(known, _)| *known == name).unwrap().1
+    }
+
+    fn collection(fonts: &[&[u8]]) -> Vec<u8> {
+        let number =
+            |bytes: &[u8], at: usize| u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap());
+        let mut starts = Vec::new();
+        let mut contents = Vec::new();
+        for font in fonts {
+            let start = 12 + 4 * fonts.len() as u32 + contents.len() as u32;
+            let mut font = font.to_vec();
+            for table in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+                let at = 12 + 16 * table + 8;
+                let offset = number(&font, at) + start;
+                font[at..at + 4].copy_from_slice(&offset.to_be_bytes());
+            }
+            starts.extend(start.to_be_bytes());
+            font.resize(font.len().next_multiple_of(4), 0);
+            contents.extend(font);
+        }
+        let count = (fonts.len() as u32).to_be_bytes();
+        [
+            b"ttcf".as_slice(),
+            &[0, 1, 0, 0],
+            &count,
+            &starts,
+            &contents,
+        ]
+        .concat()
     }
 
     fn fixture() -> tempfile::TempDir {
@@ -410,6 +438,8 @@ mod tests {
         ] {
             fs::write(root.path().join(path), font(name)).unwrap();
         }
+        let several = collection(&["Primary", "Static", "Mono"].map(font));
+        fs::write(root.path().join("fonts/Several.ttc"), several).unwrap();
         fs::write(root.path().join("fonts/broken.ttf"), "not a font").unwrap();
         for (target, link) in [
             ("elsewhere", "fonts/linked"),
@@ -421,11 +451,14 @@ mod tests {
         root
     }
 
-    const FIXTURE_FILES: usize = 6;
+    const FIXTURE_FILES: usize = 7;
 
     fn describe(database: &Database) -> Vec<String> {
         let faces = database.faces().map(|face| {
             let mut face = face.clone();
+            if let Source::SharedFile(path, _) = &face.source {
+                face.source = Source::File(path.clone());
+            }
             for (_, language) in &mut face.families {
                 if *language != Language::English_UnitedStates {
                     *language = Language::Unknown;
@@ -500,7 +533,7 @@ mod tests {
         damaged[last] ^= 1;
         let older = String::from_utf8(good.clone())
             .unwrap()
-            .replacen("index 1", "index 0", 1);
+            .replacen("index 2", "index 1", 1);
         for bad in [
             &good[..good.len() / 2],
             &damaged,
@@ -633,15 +666,153 @@ mod tests {
         }
     }
 
-    #[test]
-    fn axes_are_found_in_variable_fonts_only() {
-        for (name, variable) in [("Primary", true), ("Mono", true), ("Static", false)] {
-            let file = tempfile::NamedTempFile::new().unwrap();
-            fs::write(file.path(), font(name)).unwrap();
-            assert_eq!(read_axes(file.path()).unwrap(), variable, "{name}");
+    fn full_scan(root: &Path) -> Database {
+        let mut full = Database::new();
+        full.load_fonts_dir(root.join("fonts"));
+        full
+    }
+
+    fn systems(databases: [Database; 2]) -> [FontSystem; 2] {
+        databases.map(|database| FontSystem::new_with_locale_and_db("en-US".into(), database))
+    }
+
+    fn opened(root: &Path) -> Vec<String> {
+        let maps = fs::read_to_string("/proc/self/maps").unwrap();
+        let mut names: Vec<String> = maps
+            .lines()
+            .filter_map(|line| Path::new(line.split_once(root.to_str()?)?.1).file_stem())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    #[track_caller]
+    fn check_matches([mut full, mut indexed]: [FontSystem; 2]) {
+        for family in [
+            Family::Name("Ardia Test Primary"),
+            Family::SansSerif,
+            Family::Monospace,
+        ] {
+            for weight in [1, 100, 350, 400, 401, 500, 600, 700, 701, 900, 1_000] {
+                for style in [Style::Normal, Style::Italic] {
+                    let attrs = Attrs::new()
+                        .family(family)
+                        .weight(Weight(weight))
+                        .style(style);
+                    match_faces(&mut indexed, &attrs);
+                    let [full, indexed] = [&mut full, &mut indexed]
+                        .map(|system| format!("{:?}", system.get_font_matches(&attrs)));
+                    assert!(full == indexed, "{attrs:?}: {full} became {indexed}");
+                }
+            }
         }
-        let short = tempfile::NamedTempFile::new().unwrap();
-        assert!(!read_axes(short.path()).unwrap());
+    }
+
+    #[test]
+    fn the_index_matches_faces_as_their_files_would() {
+        let root = fixture();
+        for _ in 0..2 {
+            check_matches(systems([full_scan(root.path()), load(root.path()).0]));
+        }
+    }
+
+    #[test]
+    fn every_installed_font_is_matched_as_before() {
+        let mut scan = Scan::new(None);
+        for folder in configure(&mut scan.database) {
+            scan.folder(&folder);
+        }
+        let mut full = Database::new();
+        full.load_system_fonts();
+        configure(&mut full);
+        println!("{} installed faces", full.len());
+        assert_eq!(scan.database.len(), full.len());
+        check_matches(systems([full, scan.database]));
+    }
+
+    fn text_systems(root: &Path) -> [CosmicTextSystem; 2] {
+        load(root);
+        let texts = systems([full_scan(root), load(root).0])
+            .map(|system| CosmicTextSystem::with_font_system(system, "Ardia Test Primary"));
+        assert_eq!(opened(root), Vec::<String>::new());
+        texts
+    }
+
+    #[track_caller]
+    fn check_layout(texts: &[CosmicTextSystem; 2], text: &str, len: usize, font: &gpui::Font) {
+        let [full, indexed] = texts.each_ref().map(|system| {
+            let font_id = system.font_id(font).unwrap();
+            let line = system.layout_line(text, px(14.), &[FontRun { len, font_id }]);
+            format!("{line:?}")
+        });
+        assert_eq!(full, indexed, "{text:?} at {:?}", font.weight);
+    }
+
+    #[test]
+    fn text_is_drawn_with_the_same_fonts_and_opens_no_others() {
+        let fonts = [FontWeight::NORMAL, FontWeight::SEMIBOLD, FontWeight::BOLD].map(|weight| {
+            let mut font = gpui::font("Ardia Test Primary");
+            font.weight = weight;
+            font
+        });
+        let family = ["Primary", "Several"];
+        let regular = ["Mono", "Primary", "Several"];
+        let mut opened_others = Vec::new();
+        for font in &fonts {
+            for (text, len, may_open) in [
+                ("", 0, &regular[..]),
+                (" ", 1, &family[..]),
+                ("\t", 1, &family[..]),
+                ("Im I", 3, &regular[..]),
+            ] {
+                let root = fixture();
+                let texts = text_systems(root.path());
+                check_layout(&texts, text, len, font);
+                let mut others = opened(root.path());
+                others.retain(|name| !may_open.contains(&name.as_str()));
+                if !others.is_empty() {
+                    opened_others.push((text, others));
+                }
+            }
+        }
+        assert!(opened_others.is_empty(), "{opened_others:?}");
+        let root = fixture();
+        let texts = text_systems(root.path());
+        for font in &fonts {
+            for system in &texts {
+                let font_id = system.font_id(font).unwrap();
+                system.font_metrics(font_id);
+                system.prewarm_fonts(&[font_id]);
+            }
+            assert_eq!(opened(root.path()), family);
+        }
+        for (text, expected) in [
+            ("ImI", vec!["Primary", "Several"]),
+            ("I中m", vec!["Han", "Primary", "Several"]),
+        ] {
+            for font in &fonts {
+                check_layout(&texts, text, text.len(), font);
+                assert_eq!(opened(root.path()), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_weight_range_survives_the_font_that_holds_only_its_axis() {
+        let several = collection(&["Primary", "Static", "Mono"].map(font));
+        let ranges = [Some((400., 700.)), None, Some((400., 700.))];
+        for (face, range) in ranges.into_iter().enumerate() {
+            assert_eq!(weight_range(&several, face as u32), range);
+        }
+        for face in [0, 1, 7] {
+            for range in [(1., 1_000.), (100., 900.), (399.5, 400.25)] {
+                let axis = font_with_only_a_weight_axis(face, range);
+                assert_eq!(weight_range(&axis, face), Some(range), "face {face}");
+            }
+        }
+        assert_eq!(weight_range(&[], 0), None);
     }
 
     #[test]

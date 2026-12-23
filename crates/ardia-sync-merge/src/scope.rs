@@ -11,6 +11,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod apply_records;
+pub use apply_records::ApplyRecords;
+
 pub type Origin = (String, u64);
 
 fn lenient_millis<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Millis, D::Error> {
@@ -777,78 +780,6 @@ impl<'a> ExtractContext<'a> {
 
     pub fn state(&self) -> &ScopeState {
         self.state
-    }
-}
-
-pub struct ApplyRecords<'a> {
-    state: &'a ScopeState,
-    pub now: Millis,
-    pub horizon: Millis,
-    pub joined: bool,
-    pub rebasing: bool,
-    held: &'a dyn Fn() -> bool,
-    landed: std::cell::RefCell<HashSet<String>>,
-    deferred: std::cell::RefCell<HashSet<String>>,
-    local_metadata: std::cell::RefCell<Fields>,
-}
-
-impl<'a> ApplyRecords<'a> {
-    pub fn new(
-        state: &'a ScopeState,
-        now: Millis,
-        horizon: Millis,
-        joined: bool,
-        held: &'a dyn Fn() -> bool,
-    ) -> Self {
-        ApplyRecords {
-            state,
-            now,
-            horizon,
-            joined,
-            rebasing: false,
-            held,
-            landed: Default::default(),
-            deferred: Default::default(),
-            local_metadata: Default::default(),
-        }
-    }
-
-    pub fn known(&self, key: &str) -> bool {
-        self.state.records.contains_key(key)
-    }
-
-    pub fn base(&self, key: &str) -> Option<Value> {
-        self.state.base_value(key)
-    }
-
-    pub fn record(&self, key: &str) -> Option<&SyncRecord> {
-        self.state.records.get(key)
-    }
-
-    pub fn state(&self) -> &ScopeState {
-        self.state
-    }
-
-    pub fn held(&self) -> bool {
-        (self.held)()
-    }
-
-    pub fn landed(&self, key: &str) {
-        self.landed.borrow_mut().insert(key.to_owned());
-    }
-
-    pub fn defer(&self, key: &str) {
-        self.deferred.borrow_mut().insert(key.to_owned());
-    }
-
-    pub fn deferred_keys(&self) -> HashSet<String> {
-        self.deferred.borrow().clone()
-    }
-
-    pub fn set_local_metadata(&self, field: &str, value: Value) {
-        self.local_metadata
-            .borrow_mut()
-            .insert(field.to_owned(), value);
     }
 }
 
@@ -1905,8 +1836,14 @@ fn apply_adapter(
         })
         .clone();
     let rebasing_now = rebasing(state, adapter);
-    let (ok, landed, deferred_here, local_metadata) = if held() {
-        (false, HashSet::new(), HashSet::new(), Fields::new())
+    let (ok, landed, deferred_here, settled_as, local_metadata) = if held() {
+        (
+            false,
+            HashSet::new(),
+            HashSet::new(),
+            HashMap::new(),
+            Fields::new(),
+        )
     } else {
         let mut records = ApplyRecords::new(state, now, horizon, mode == "joined", held);
         records.rebasing = rebasing_now;
@@ -1916,6 +1853,7 @@ fn apply_adapter(
             ok,
             landed,
             records.deferred_keys(),
+            records.settled_values(),
             records.local_metadata.into_inner(),
         )
     };
@@ -1960,8 +1898,13 @@ fn apply_adapter(
         apply_as.insert(prefix, "joined".into());
     }
     for key in &mine {
-        if !deferred.contains(key) {
-            settle(state, key);
+        if deferred.contains(key) {
+            continue;
+        }
+        match settled_as.get(key) {
+            Some(Some(local)) => state.put_base(key, canonical(local)),
+            Some(None) => state.drop_base(key),
+            None => settle(state, key),
         }
     }
     let all: Vec<String> = mine.iter().cloned().collect();

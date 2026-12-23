@@ -1,9 +1,12 @@
 use super::FolderWatcher;
+use super::backend::FLUSH_WAIT;
 use super::tests::{mkdir, tmp_sub, write_until_seen};
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+
+pub(super) const SHORTEST_WAITING_STOP: Duration = FLUSH_WAIT;
 
 pub(super) fn watch_and_write(
     watcher: &FolderWatcher,

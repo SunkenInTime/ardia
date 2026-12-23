@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, symlinkSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, copyFileSync, symlinkSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "macho-code-digest.py");
 const checks = join(here, "engine-checks.sh");
 const onMac = process.platform === "darwin";
-const dir = mkdtempSync(join(tmpdir(), "macho-code-digest-"));
+const dir = testFolder("macho-code-digest-");
 const universal = "/usr/bin/true";
 
 const digest = (...args) => spawnSync("python3", ["-I", script, ...args], { encoding: "utf8" });
@@ -75,7 +75,7 @@ test("a framework whose entry point links elsewhere in the bundle isn't the publ
   const archive = join(dir, "entry.tar.xz");
   assert.equal(spawnSync("tar", ["-cJf", archive, "-C", dirname(published), "Chromium Framework.framework"]).status, 0);
   const sha = spawnSync("shasum", ["-a", "256", archive], { encoding: "utf8" }).stdout.split(" ")[0];
-  const run = (root) => spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(checks)}; framework_is_published_engine ${JSON.stringify(root)} ${JSON.stringify(archive)} ${sha}`], { encoding: "utf8" });
+  const run = (root) => spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(checks)}; framework_is_published_engine ${JSON.stringify(root)} ${JSON.stringify(archive)} ${sha} || exit 1`], { encoding: "utf8" });
   const same = run(framework("entry-same"));
   assert.equal(same.status, 0, same.stderr);
   const retargeted = framework("entry-retargeted");

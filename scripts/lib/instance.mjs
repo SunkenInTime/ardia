@@ -7,7 +7,7 @@ import { createServer as createNetServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inspect } from "node:util";
-import { forBuild, launchVariables, mergeLaunchEnv, scratchInstance } from "./launchEnv.mjs";
+import { forBuild, launchVariables, mergeLaunchEnv, scratchInstance, testCopyLaunch } from "./launchEnv.mjs";
 
 import { isAlive } from "./pid.mjs";
 
@@ -435,17 +435,19 @@ export async function launch(app, opts = {}) {
   }
   const location = jsMode === "pinned" ? `localhost:${js.port}` : jsMode === "live" ? `localhost:${metroPort}` : jsMode === "none" ? null : jsMode;
   const switches = [opts.switches].flat().filter(Boolean).join(" ");
-  const env = appEnv(app, mergeLaunchEnv({
+  const copy = testCopyLaunch({
     ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: data, ARDIA_REMOTE_DEBUGGING_PORT: String(port),
     ...launchVariables({
       instance: scratchInstance(data, { ...(location ? { jsLocation: location } : {}), ...(switches ? { chromiumSwitches: switches } : {}), ...opts.instance }),
       test: opts.test, trace: opts.trace, switchOverrides: opts.switchOverrides,
     }),
-  }, opts.env));
+  }, { env: opts.env, args: opts.args, cast: opts.cast });
+  const env = appEnv(app, copy.env);
   const log = resolve(opts.log ?? join(data, "app.out.log"));
+  const { args } = copy;
   const before = binaryPids(binary);
   const openArgs = ["-g", "-n", ...(opts.arch ? ["--arch", opts.arch] : []), ...Object.entries(env).filter(([, v]) => v !== null && v !== undefined).flatMap(([k, v]) => ["--env", `${k}=${v}`]),
-    "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(opts.args?.length ? ["--args", ...opts.args] : [])];
+    "--stdout", log, "--stderr", log, ...(opts.urls?.length ? ["-a", app, ...opts.urls] : [app]), ...(args.length ? ["--args", ...args] : [])];
   const launchedAt = Date.now();
   opts.beforeOpen?.(launchedAt);
   await new Promise((done, fail) => execFile("open", openArgs, { timeout: 30000 }, (error) => (error ? fail(error) : done())));

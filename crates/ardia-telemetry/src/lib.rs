@@ -383,6 +383,18 @@ fn local_store_report(
     )
 }
 
+pub fn expect_session_end(expected: bool, deadline: std::time::Instant) -> bool {
+    client().is_none_or(|client| {
+        let mut note = Map::from_iter([("sessionOpen".to_owned(), json!(!expected))]);
+        if expected {
+            note.insert("lastQuitAt".to_owned(), json!(ids::now_ms()));
+            emit_usage(consent_now().as_ref());
+        }
+        client.save_fields(note);
+        client.persist_by(deadline)
+    })
+}
+
 pub fn begin_ending() {
     if let Some(client) = client() {
         client.begin_ending();

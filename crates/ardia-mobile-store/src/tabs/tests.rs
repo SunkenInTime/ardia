@@ -146,6 +146,16 @@ fn selecting_keeps_the_deck_in_tab_order() {
     select(&mut data, &private.id, 7);
     select(&mut data, &a.id, 8);
     assert_eq!(ids(&data), before);
+    let stack: Vec<String> = data.stack_order().into_iter().map(|t| t.id).collect();
+    assert_eq!(
+        stack,
+        vec![
+            before[2].clone(),
+            b.id.clone(),
+            private.id.clone(),
+            a.id.clone()
+        ]
+    );
 }
 
 #[test]
@@ -255,7 +265,7 @@ fn auto_archive_spares_the_viewed_and_fresh_tabs() {
     select(&mut data, &c.id, 3);
     let day = AutoArchiveInterval::Day.duration_ms().unwrap();
     let mut delta = Delta::default();
-    data.run_auto_archive(AutoArchiveInterval::Day, day + 2, &mut delta);
+    data.run_auto_archive(AutoArchiveInterval::Day, Vec::new(), day + 2, &mut delta);
     let archived: Vec<&str> = delta
         .put
         .iter()
@@ -267,8 +277,28 @@ fn auto_archive_spares_the_viewed_and_fresh_tabs() {
     assert!(!archived.contains(&b.id.as_str()) || b.last_active_ms + day <= day + 2);
     assert_eq!(data.undo.len(), 0);
     let mut never = Delta::default();
-    data.run_auto_archive(AutoArchiveInterval::Never, i64::MAX, &mut never);
+    data.run_auto_archive(AutoArchiveInterval::Never, Vec::new(), i64::MAX, &mut never);
     assert!(never.is_empty());
+}
+
+#[test]
+fn automatic_closes_spare_a_tab_in_use() {
+    let (mut data, a, b, c) = three();
+    select(&mut data, &c.id, 3);
+    let in_use = vec![a.id.clone()];
+    let mut archiving = Delta::default();
+    data.clone().run_auto_archive(
+        AutoArchiveInterval::Day,
+        in_use.clone(),
+        i64::MAX,
+        &mut archiving,
+    );
+    assert_eq!(archiving.ended_pages, std::slice::from_ref(&b.id));
+    for tab in &mut data.open {
+        tab.url = "https://same.example/".to_owned();
+    }
+    assert_eq!(data.duplicate_ids(&[]), [a.id, b.id.clone()]);
+    assert_eq!(data.duplicate_ids(&in_use), [b.id]);
 }
 
 #[test]
@@ -415,6 +445,39 @@ fn received_tabs_open_once_in_send_order() {
 }
 
 #[test]
+fn a_received_tab_never_replaces_the_one_being_read_after_a_relaunch() {
+    let hour = AutoArchiveInterval::OneHour.duration_ms().unwrap();
+    let mut data = TabsData::default();
+    let (reading, mut stored) = open(&mut data, "https://a.example/", 10 * hour, false, None);
+    let incoming = IncomingTab {
+        key: "k1".into(),
+        url: "https://received.example/".into(),
+        title: "Received".into(),
+        from_device: Some("mac".into()),
+        sent_ms: 11 * hour,
+        space_id: None,
+    };
+    let received = data.receive_tabs(
+        &[incoming],
+        &HashSet::new(),
+        11 * hour,
+        &mut next_id,
+        &mut stored,
+    );
+    assert_eq!(received.len(), 1);
+
+    let mut relaunched = TabsData::launch(stored.put, 0);
+    relaunched.run_auto_archive(
+        AutoArchiveInterval::OneHour,
+        Vec::new(),
+        12 * hour + hour / 12,
+        &mut Delta::default(),
+    );
+    assert_eq!(relaunched.selected_id.as_deref(), Some(reading.id.as_str()));
+    assert!(relaunched.open.iter().any(|tab| tab.id == reading.id));
+}
+
+#[test]
 fn shared_tabs_are_idempotent_by_key() {
     let mut data = TabsData::default();
     let shared = SharedTab {
@@ -487,7 +550,11 @@ fn pinned_tabs_match_by_key_then_address() {
 
 #[derive(Clone, Debug)]
 enum Step {
-    Open { private: bool, after: usize },
+    Open {
+        private: bool,
+        selecting: bool,
+        after: usize,
+    },
     Select(usize),
     Close(usize),
     Move(usize, usize),
@@ -499,7 +566,13 @@ enum Step {
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
-        (any::<bool>(), 0usize..12).prop_map(|(private, after)| Step::Open { private, after }),
+        (any::<bool>(), any::<bool>(), 0usize..12).prop_map(|(private, selecting, after)| {
+            Step::Open {
+                private,
+                selecting,
+                after,
+            }
+        }),
         (0usize..12).prop_map(Step::Select),
         (0usize..12).prop_map(Step::Close),
         (0usize..12, 0usize..12).prop_map(|(a, b)| Step::Move(a, b)),
@@ -530,9 +603,9 @@ proptest! {
             now += 7;
             let mut delta = Delta::default();
             match step {
-                Step::Open { private, after } => {
+                Step::Open { private, selecting, after } => {
                     let after = if after % 3 == 0 { pick(&data, after) } else { None };
-                    let request = OpenRequest { is_private: private, after, ..OpenRequest::new("https://x.example/", TabOrigin::Link) };
+                    let request = OpenRequest { is_private: private, selecting, after, ..OpenRequest::new("https://x.example/", TabOrigin::Link) };
                     data.open_tab(&request, now, next_id(), &mut delta);
                 }
                 Step::Select(i) => {
@@ -554,7 +627,7 @@ proptest! {
                     data.reopen_last_closed(now, &mut delta);
                 }
                 Step::CloseAll => data.close_all(now, &mut delta),
-                Step::AutoArchive(offset) => data.run_auto_archive(AutoArchiveInterval::OneHour, now + offset, &mut delta),
+                Step::AutoArchive(offset) => data.run_auto_archive(AutoArchiveInterval::OneHour, Vec::new(), now + offset, &mut delta),
                 Step::Restore => {
                     if let Some(tab) = archived.pop() {
                         data.restore_archived(tab, now, &mut delta);
@@ -573,6 +646,10 @@ proptest! {
             prop_assert!(data.privates.windows(2).all(|w| w[0].position <= w[1].position));
             if let Some(selected) = &data.selected_id {
                 prop_assert!(seen.contains(selected), "selection points nowhere");
+                if data.open.iter().any(|t| &t.id == selected) {
+                    let relaunched = TabsData::launch(data.open.clone(), 0);
+                    prop_assert_eq!(relaunched.selected_id.as_ref(), Some(selected), "a relaunch shows another tab");
+                }
             }
             prop_assert!(data.undo.len() <= UNDO_LIMIT);
         }

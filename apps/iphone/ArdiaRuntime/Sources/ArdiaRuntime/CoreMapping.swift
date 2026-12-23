@@ -63,6 +63,7 @@ nonisolated enum CoreMapping {
     case .newerSchema: .newerSchema
     case .protectedDataUnavailable: .protectedDataUnavailable
     case .io: .io
+    case .changeDropped: .changeDropped
     }
   }
 
@@ -148,6 +149,7 @@ nonisolated enum CoreMapping {
     switch event {
     case .tabsChanged(let revision, _): .tabsChanged(revision: revision)
     case .historyChanged: .historyChanged
+    case .iconsUnlisted: .iconsUnlisted
     case .bookmarksChanged: .bookmarksChanged
     case .downloadsChanged: .downloadsChanged
     case .spacesChanged: .spacesChanged

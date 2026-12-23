@@ -19,6 +19,7 @@ export const GET: APIRoute = async ({ site }) => {
     [PAGES.arc, newest],
     [PAGES.cli, newest],
     [PAGES.benchmarks, benchDate],
+    [PAGES.agentBench, newest],
     [PAGES.vsDia, benchDate],
     [PAGES.vsHelium, benchDate],
     [PAGES.importFromArc, newest],

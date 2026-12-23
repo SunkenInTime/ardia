@@ -1,0 +1,153 @@
+use super::*;
+use crate::actions::pin_homes::same_address;
+
+pub(super) fn outlives_its_pin(w: &BrowserWindow, t: &Tab) -> bool {
+    let shown = w.active_tab_ids.values().any(|active| *active == t.id);
+    let off_screen_copy =
+        matches!(t.page.kind, PageKind::Frozen { .. }) && t.profile_id != w.profile_id;
+    t.page.has_page() || (shown && !off_screen_copy)
+}
+
+fn is_page(url: &str) -> bool {
+    !crate::tabs::is_blank_address(url) && !crate::tabs::is_new_tab_url(url)
+}
+
+fn holds_address(tab: &Tab) -> bool {
+    is_page(&tab.url)
+}
+
+fn was_opened(tab: &Tab) -> bool {
+    tab.page.wake.is_some() || tab.last_active_at > tab.created_at
+}
+
+fn is_untouched(tab: &Tab) -> bool {
+    let home = tab.pinned_url.as_deref();
+    !was_opened(tab) && home.is_some_and(|home| same_address(home, &tab.url))
+}
+
+impl Tx<'_> {
+    pub(in crate::actions) fn closing_page(&self, tab: &Arc<Tab>) -> Arc<Tab> {
+        let own_page = holds_address(tab);
+        if own_page && (was_opened(tab) || tab.page.has_page())
+            || !self.s.in_pinned_container(tab.id.as_str())
+        {
+            return Arc::clone(tab);
+        }
+        let (staying, leaving): (Vec<_>, Vec<_>) = self
+            .s
+            .tabs
+            .values()
+            .filter(|t| t.id != tab.id && t.pin_key() == tab.pin_key())
+            .filter(|t| t.profile_id == tab.profile_id && holds_address(t))
+            .filter(|t| self.s.in_pinned_container(t.id.as_str()))
+            .filter_map(|t| Some((self.s.windows.get(&t.window_id)?, t)))
+            .filter(|(w, _)| w.kind == WindowKind::Main)
+            .partition(|(w, t)| outlives_its_pin(w, t));
+        leaving
+            .into_iter()
+            .map(|(_, t)| t)
+            .filter(|t| !own_page || (was_opened(t) && same_address(&t.url, &tab.url)))
+            .filter(|t| !staying.iter().any(|(_, s)| same_address(&s.url, &t.url)))
+            .max_by_key(|t| (was_opened(t), t.last_active_at))
+            .map_or_else(|| Arc::clone(tab), Arc::clone)
+    }
+
+    fn page_left_by(&self, tab: &Tab) -> String {
+        if let Some(now) = self.s.tabs.get(&tab.id) {
+            return now.url.clone();
+        }
+        let closed = &self.s.closed;
+        let groups = closed.groups.iter().chain(&closed.deleted_groups);
+        let in_group = groups.filter(|g| g.closed_at == self.now).find_map(|g| {
+            g.tabs
+                .get(g.closed_tab_ids.iter().position(|id| *id == tab.id)?)
+        });
+        let mut alone = closed.tabs.iter().rev();
+        let alone = alone.find(|c| c.closed_at == self.now && c.tab_id.as_ref() == Some(&tab.id));
+        in_group
+            .or(alone.map(|c| &c.tab))
+            .map_or_else(|| tab.url.clone(), |page| page.url.clone())
+    }
+
+    fn end_of_pins(&self, window: &WindowId, profile: &ProfileId) -> usize {
+        let order = self.s.windows.get(window).map_or(&[][..], |w| &w.tab_ids);
+        let tabs = order.iter().filter_map(|id| self.s.tabs.get(id));
+        tabs.filter(|t| t.profile_id == *profile && self.s.in_pinned_container(t.id.as_str()))
+            .count()
+    }
+
+    pub(in crate::actions) fn record_dropped_copies(
+        &mut self,
+        prev: &BrowserState,
+        authored: &BrowserState,
+    ) {
+        if Arc::ptr_eq(&self.s.tabs, &authored.tabs) {
+            return;
+        }
+        let mut dropped: Vec<Arc<Tab>> = authored
+            .tabs
+            .values()
+            .filter(|tab| !self.s.tabs.contains_key(&tab.id) && prev.tabs.contains_key(&tab.id))
+            .filter(|tab| holds_address(tab))
+            .cloned()
+            .collect();
+        if dropped.is_empty() {
+            return;
+        }
+        dropped.sort_by_key(|t| std::cmp::Reverse((was_opened(t), t.last_active_at)));
+        let keys: HashSet<&str> = dropped.iter().map(|tab| tab.pin_key()).collect();
+        let ids: HashSet<&TabId> = dropped.iter().map(|tab| &tab.id).collect();
+        let mut kept: Vec<(Arc<Tab>, String)> = prev
+            .tabs
+            .values()
+            .filter(|t| keys.contains(t.pin_key()) && !ids.contains(&t.id))
+            .map(|t| (Arc::clone(t), self.page_left_by(t)))
+            .collect();
+        let is_copy = |a: &Tab, b: &Tab| {
+            a.pin_key() == b.pin_key()
+                && (a.profile_id == b.profile_id
+                    || crate::pin_share::top_apps_shared(prev, &a.profile_id, &b.profile_id))
+        };
+        let forgotten = self.out.changes.forgotten_tabs.iter();
+        let forgotten: Vec<_> = forgotten.filter_map(|id| prev.tabs.get(id)).collect();
+        let mut lost = Vec::new();
+        for tab in dropped {
+            if forgotten
+                .iter()
+                .any(|f| holds_address(f) && is_copy(f, &tab))
+            {
+                continue;
+            }
+            let untouched = is_untouched(&tab) && is_untouched(&prev.tabs[&tab.id]);
+            let keeps_page = |url: &str| same_address(url, &tab.url) || (untouched && is_page(url));
+            let mut copies = kept.iter().filter(|(was, _)| is_copy(was, &tab));
+            if !copies.any(|(_, url)| keeps_page(url)) {
+                kept.push((Arc::clone(&tab), tab.url.clone()));
+                lost.push(tab);
+            }
+        }
+        if lost.is_empty() {
+            return;
+        }
+        let now = self.now;
+        let recorded = &self.s.closed.tabs;
+        let earlier = recorded.iter().rposition(|c| c.closed_at != now);
+        let first = earlier.map_or(0, |at| at + 1);
+        let batch = recorded
+            .get(first)
+            .and_then(|c| c.close_batch.clone())
+            .or_else(|| (lost.len() > 1).then(|| self.ids.next("batch")));
+        let mut entries = Vec::new();
+        for tab in &lost {
+            let at = self.end_of_pins(&tab.window_id, &tab.profile_id);
+            let mut entry = self.closed_entry_at(tab, batch.as_deref(), false, at, Some(at));
+            entry.tab.pin = None;
+            entry.tab.pinned_url = None;
+            entry.tab.pinned_favicon = None;
+            entries.push(entry);
+        }
+        let closed = self.closed_mut();
+        let asked = closed.tabs.split_off(first);
+        closed.push_tabs(entries.into_iter().rev().chain(asked));
+    }
+}

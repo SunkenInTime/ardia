@@ -22,6 +22,7 @@ pub mod features;
 pub mod history;
 pub mod reading_list;
 pub mod settings;
+pub mod shared_hosts;
 pub mod tab_groups;
 pub mod tab_lifecycle;
 pub mod text;

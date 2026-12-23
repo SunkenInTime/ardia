@@ -1,7 +1,7 @@
 export {};
 
 type Outbound =
-  | { type: "ardia-demo:ready" }
+  | { type: "ardia-demo:ready"; sidebarAddress: boolean }
   | { type: "ardia-demo:engaged" }
   | { type: "ardia-demo:error"; message?: string };
 
@@ -14,6 +14,8 @@ const DEFER_SCROLL_PX = 40;
 const DEFER_PRELOAD_MARGIN = "300px 0px";
 const SCROLL_IDLE_MS = 220;
 const HERO_WAIT_MS = 1200;
+const WARM_IDLE_MS = 1500;
+const MODIFIER_KEYS = ["Meta", "Control", "Alt", "Shift", "CapsLock"];
 
 const root = document.querySelector<HTMLElement>("[data-demo]");
 const stage = root?.querySelector<HTMLElement>("[data-demo-stage]");
@@ -27,7 +29,9 @@ function minLogicalWidth(boxWidth: number) {
 }
 
 function fit(frameEl: HTMLIFrameElement, box: HTMLElement) {
-  const { width, height } = box.getBoundingClientRect();
+  const size = getComputedStyle(box);
+  const width = parseFloat(size.width);
+  const height = parseFloat(size.height);
   if (!width || !height) return;
   const logicalWidth = Math.max(width, minLogicalWidth(width));
   const scale = width / logicalWidth;
@@ -48,6 +52,36 @@ function restWhileFar(box: HTMLElement) {
     { rootMargin: `${FAR_SCREENS * 100}% 0px` },
   );
   observer.observe(box);
+}
+
+async function warmCache(src: string) {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+  if (document.documentElement.dataset.device === "phone" || connection?.saveData || (connection?.effectiveType ?? "4g") !== "4g") return;
+  const page = new URL(src, location.href);
+  const html = await fetch(page, { priority: "low" }).then((response) => response.text());
+  const files = new Set([...html.matchAll(/"(\.\/[\w./-]+\.(?:js|wasm))"/g)].map(([, file]) => file!));
+  await Promise.all(
+    [...files].map(async (file) => {
+      const response = await fetch(new URL(file, page), { priority: "low" });
+      await response.body?.pipeTo(new WritableStream());
+    }),
+  );
+}
+
+function whenHeroSettles(run: () => void) {
+  const hero = document.querySelector<HTMLElement>("[data-meadow]");
+  const settled = () => !hero || hero.dataset.meadow === "ready" || hero.dataset.meadow === "failed";
+  const idle = () => ("requestIdleCallback" in window ? requestIdleCallback(run, { timeout: WARM_IDLE_MS }) : setTimeout(run, WARM_IDLE_MS));
+  if (settled()) {
+    idle();
+    return;
+  }
+  const observer = new MutationObserver(() => {
+    if (!settled()) return;
+    observer.disconnect();
+    idle();
+  });
+  observer.observe(hero!, { attributes: true, attributeFilter: ["data-meadow"] });
 }
 
 function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc: string, onLoad: () => void) {
@@ -111,6 +145,10 @@ function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc
   };
 
   const onScroll = () => {
+    if (document.documentElement.hasAttribute("data-takeover")) {
+      if (inView && window.scrollY > 0 && rootEl.getBoundingClientRect().bottom > 0) loadNow();
+      return;
+    }
     lastScrollAt = performance.now();
     if (started) return;
     clearTimeout(scrollIdleTimer);
@@ -139,6 +177,7 @@ function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc
   visibleObserver = new IntersectionObserver(
     (entries) => {
       inView = entries[entries.length - 1]?.isIntersecting ?? false;
+      if (document.documentElement.hasAttribute("data-takeover") && window.scrollY === 0) return;
       if (inView) scheduleWhenIdle();
       else clearTimeout(scrollIdleTimer);
     },
@@ -151,6 +190,9 @@ function deferFrame(rootEl: HTMLElement, frameEl: HTMLIFrameElement, deferredSrc
   poster?.addEventListener("pointerdown", loadNow, { passive: true });
   poster?.addEventListener("pointerenter", onPointerEnter, { passive: true });
   if (location.hash === "#demo") loadNow();
+  whenHeroSettles(() => {
+    if (!started) warmCache(deferredSrc).catch(() => {});
+  });
 }
 
 function start(rootEl: HTMLElement, box: HTMLElement, frameEl: HTMLIFrameElement) {
@@ -158,17 +200,32 @@ function start(rootEl: HTMLElement, box: HTMLElement, frameEl: HTMLIFrameElement
   new ResizeObserver(() => fit(frameEl, box)).observe(box);
   restWhileFar(box);
 
-  const goLive = () => {
+  const watchForFirstUse = (view: Window) => {
+    const markTried = (event: Event) => {
+      if (MODIFIER_KEYS.includes((event as KeyboardEvent).key)) return;
+      rootEl.setAttribute("data-tried", "");
+      for (const type of ["pointerup", "keydown"]) view.removeEventListener(type, markTried, true);
+    };
+    for (const type of ["pointerup", "keydown"]) view.addEventListener(type, markTried, true);
+  };
+
+  const goLive = (sidebarAddress: boolean) => {
     if (rootEl.dataset.live === "") return;
+    if (frameEl.contentWindow) watchForFirstUse(frameEl.contentWindow);
+    rootEl.toggleAttribute("data-toolbar", !sidebarAddress);
     rootEl.dataset.live = "";
     poster?.setAttribute("inert", "");
+    box.removeAttribute("inert");
     if (controls) controls.hidden = false;
   };
 
   addEventListener("message", (event: MessageEvent<Outbound>) => {
     if (event.source !== frameEl.contentWindow || event.origin !== location.origin || !event.data || typeof event.data !== "object") return;
-    if (event.data.type === "ardia-demo:ready") goLive();
-    if (event.data.type === "ardia-demo:engaged") rootEl.setAttribute("data-engaged", "");
+    if (event.data.type === "ardia-demo:ready") goLive(event.data.sidebarAddress);
+    if (event.data.type === "ardia-demo:engaged") {
+      rootEl.setAttribute("data-engaged", "");
+      rootEl.dataset.hint = "Try Split View.";
+    }
   });
 
   const sayHello = () => frameEl.contentWindow?.postMessage({ type: "ardia-demo:hello" }, location.origin);

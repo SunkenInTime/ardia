@@ -3303,11 +3303,11 @@ pub fn kept_site_sheet(view: &SettingsWindowView, error: Option<&'static str>) -
                 .debug_selector(|| "kept-site-field".into()),
         )
         .when_some(error, |this, error| {
-            this.child(
-                crate::primitives::sheets::sheet_note(p.destructive)
-                    .debug_selector(|| "kept-site-error".into())
-                    .child(error),
-            )
+            this.child(crate::primitives::sheets::sheet_message(
+                p.destructive,
+                "kept-site-error",
+                error,
+            ))
         })
         .child(dialog_actions(
             None,
@@ -3528,11 +3528,11 @@ pub fn clean_up_sheet(view: &SettingsWindowView, unit: &'static str, invalid: bo
                 .child(popup(view, "cleanUpUnit", unit_label, 110., false, units)),
         )
         .when(invalid, |this| {
-            this.child(
-                crate::primitives::sheets::sheet_note(p.destructive)
-                    .debug_selector(|| "clean-up-invalid".into())
-                    .child(crate::i18n::t("Enter a number above zero, up to 365 days.")),
-            )
+            this.child(crate::primitives::sheets::sheet_message(
+                p.destructive,
+                "clean-up-invalid",
+                crate::i18n::t("Enter a number above zero, up to 365 days."),
+            ))
         })
         .child(dialog_actions(
             None,

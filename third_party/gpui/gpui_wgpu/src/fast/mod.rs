@@ -13,8 +13,13 @@ pub(crate) mod colr_v1;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod composition;
 pub(crate) mod deferred;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod device_recovery;
 pub(crate) mod dynamic_textures;
 pub(crate) mod emoji_fonts;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod error_scopes;
+pub mod font_weights;
 pub(crate) mod frame;
 pub(crate) mod globals;
 pub(crate) mod layers;

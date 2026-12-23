@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { componentsState, sidesProblems, STARTUP_COMPONENTS, templateProblems, templateSizes, waitForStartupComponents } from "./template-state.mjs";
+import { ComponentsMissing, componentsState, sidesProblems, STARTUP_COMPONENTS, templateProblems, templateSizes, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
 import { UBO_ID, uboSettled, uboSignature } from "./ubo-cache.mjs";
 
 const withData = (fn) => async () => {
@@ -43,10 +43,32 @@ test("waiting for components fails at its deadline instead of saving a template 
   await assert.rejects(waitForStartupComponents({ dataDir: data, launchedAt: Date.now(), deadlineMs: 50, pollMs: 10 }), /installed every startup component/);
 }));
 
+test("a copy that never gets its components is thrown away and made again, four times at most", async () => {
+  const run = async (failures, error = new ComponentsMissing("not installed")) => {
+    const said = [];
+    let made = 0;
+    const result = await withNewCopies(async () => {
+      if (made++ < failures) throw error;
+      return "template";
+    }, { log: (text) => said.push(text) }).catch((e) => e);
+    return { made, said, result };
+  };
+  assert.deepEqual(await run(0), { made: 1, said: [], result: "template" });
+  const third = await run(2);
+  assert.deepEqual([third.made, third.result], [3, "template"]);
+  assert.match(third.said[1], /not installed.*new copy \(3 of 4\)/);
+  const never = await run(9);
+  assert.equal(never.made, 4);
+  assert.match(never.result.message, /4 new copies in a row: not installed/);
+  const other = await run(9, new Error("the app crashed"));
+  assert.deepEqual([other.made, other.result.message], [1, "the app crashed"]);
+});
+
 test("a template saved mid-write is refused, a settled one passes", () => {
   assert.deepEqual(templateProblems(good), []);
   const midWrite = { sizes: { uboStoreMB: 96.0, uboBlobsMB: 7.8, uboLogMB: 3.4 }, components: good.components };
   assert.equal(templateProblems(midWrite).length, 3);
+  assert.equal(templateProblems({ ...midWrite, uboSeeded: true }).length, 3);
   assert.match(templateProblems({ ...good, components: { PKIMetadata: { version: null, checked: true } } })[0], /PKIMetadata isn't installed/);
 });
 
@@ -63,10 +85,17 @@ test("both Helium's and upstream uBO's compiled stores pass, an empty or runaway
 test("an app that ships uBO's compiled engine keeps no compiled lists, so its settled store is smaller", () => {
   const seeded = (uboStoreMB, uboBlobsMB = 16.6) => ({ ...good, uboSeeded: true, sizes: { ...good.sizes, uboStoreMB, uboBlobsMB } });
   assert.deepEqual(templateProblems(seeded(22)), []);
+  assert.deepEqual(templateProblems(seeded(15.6, 9.9)), []);
+  const unseeded = templateProblems({ ...seeded(15.6, 9.9), uboSeeded: false }).join();
+  assert.match(unseeded, /store is 15\.6 MB, outside 25–85 MB/);
+  assert.match(unseeded, /blobs are 9\.9 MB, outside 15–40 MB/);
   assert.match(templateProblems({ ...seeded(22), uboSeeded: false }).join(), /outside 25–85 MB/);
-  assert.match(templateProblems(seeded(17.9)).join(), /outside 18–85 MB/);
-  assert.match(templateProblems(seeded(22, 1.7)).join(), /blobs are 1\.7 MB, outside 15–40 MB/);
+  assert.match(templateProblems(seeded(12.9, 9.9)).join(), /store is 12\.9 MB, outside 13–85 MB/);
+  assert.match(templateProblems(seeded(85.1, 9.9)).join(), /store is 85\.1 MB, outside 13–85 MB/);
+  assert.match(templateProblems(seeded(15.6, 7.9)).join(), /blobs are 7\.9 MB, outside 8–40 MB/);
+  assert.match(templateProblems(seeded(15.6, 40.1)).join(), /blobs are 40\.1 MB, outside 8–40 MB/);
   assert.deepEqual(sidesProblems([seeded(22), withStore(31.2)]), []);
+  assert.deepEqual(sidesProblems([seeded(15.6, 9.9), seeded(22)]), []);
 });
 
 test("sides straddling the Helium uBO switch pass, a half-seeded side is still refused", () => {

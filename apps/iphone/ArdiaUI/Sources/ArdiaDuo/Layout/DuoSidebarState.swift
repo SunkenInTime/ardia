@@ -40,6 +40,14 @@ nonisolated public enum DuoSidebarList {
 nonisolated public enum DuoTabTitle {
   public static let newTab = "New Tab"
 
+  public static func newTabLabel(incognito: Bool) -> String {
+    incognito ? "New Incognito Tab" : newTab
+  }
+
+  public static func newTabNames(incognito: Bool) -> [String] {
+    incognito ? [newTab, newTabLabel(incognito: true)] : [newTab]
+  }
+
   public static func title(_ tab: CoreTab) -> String {
     if !tab.title.isEmpty { return tab.title }
     if let host = host(tab.url), !host.isEmpty { return host }

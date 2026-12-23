@@ -46,6 +46,33 @@ async fn tabs_change_in_memory_and_announce_it() {
     assert_eq!(events.next().await, None);
 }
 
+#[test]
+fn every_problem_the_store_reports_reaches_the_app_without_its_content() {
+    use ardia_mobile_store::{StoreError, StoreEvent};
+    for (error, code) in [
+        (StoreError::Full, crate::StorageCode::Full),
+        (StoreError::Sqlite(1), crate::StorageCode::Io),
+        (StoreError::Sqlite(19), crate::StorageCode::ChangeDropped),
+        (
+            StoreError::Invalid("url"),
+            crate::StorageCode::ChangeDropped,
+        ),
+        (StoreError::Panicked, crate::StorageCode::ChangeDropped),
+        (
+            StoreError::TooLarge {
+                field: "title",
+                limit: 1,
+            },
+            crate::StorageCode::ChangeDropped,
+        ),
+    ] {
+        assert_eq!(
+            CoreEvent::from_store(StoreEvent::Problem { error }),
+            CoreEvent::StorageProblem { code }
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_stream_ends_and_a_cancelled_token_stops_work() {
     let dir = tempfile::tempdir().unwrap();
@@ -205,7 +232,7 @@ async fn settings_round_trip_and_reject_bad_values() {
     let settings = core.settings();
     assert_eq!(
         settings.get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
     settings
         .set(
@@ -268,8 +295,47 @@ fn external_urls_are_gated_without_leaking_them_in_errors() {
 }
 
 #[test]
+fn a_copied_or_shared_link_loses_only_its_trackers() {
+    for (link, copied) in [
+        (
+            "https://shop.example/item?id=7&utm_source=mail&fbclid=x#reviews",
+            "https://shop.example/item?id=7#reviews",
+        ),
+        (
+            "https://youtu.be/abc?si=tracker&t=42",
+            "https://youtu.be/abc?t=42",
+        ),
+        ("http://a.example/?gclid=1", "http://a.example/"),
+        (
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+        ),
+        (
+            "mailto:a@b.example?utm_source=mail",
+            "mailto:a@b.example?utm_source=mail",
+        ),
+        (
+            "file:///tmp/a.pdf?utm_source=mail",
+            "file:///tmp/a.pdf?utm_source=mail",
+        ),
+        ("not a link?utm_source=mail", "not a link?utm_source=mail"),
+        ("", ""),
+    ] {
+        assert_eq!(clean_url(link.into()), copied);
+    }
+}
+
+#[test]
 fn the_core_version_is_the_crate_version() {
     assert_eq!(core_version(), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn a_page_copied_as_markdown_puts_the_title_before_the_address() {
+    assert_eq!(
+        markdown_link("Shop".into(), "https://e.example/a?utm_source=mail".into()),
+        "[Shop](https://e.example/a)"
+    );
 }
 
 #[test]
@@ -991,6 +1057,9 @@ async fn deck_snapshot_matches_snapshot_and_deck_order_in_one_read() {
     let snapshot = tabs.snapshot();
     assert_eq!(deck.revision, snapshot.revision);
     assert_eq!(deck.order, tabs.deck_order());
+    let stack: Vec<String> = tabs.stack_order().into_iter().map(|t| t.id).collect();
+    assert_eq!(deck.stack, stack);
+    assert_eq!(deck.stack.last(), Some(&first.id));
     assert_eq!(deck.order.len(), 2);
     assert_eq!(deck.selected_id, snapshot.selected_id);
     assert_eq!(deck.can_reopen, snapshot.can_reopen);

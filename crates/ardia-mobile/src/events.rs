@@ -27,6 +27,7 @@ pub enum CoreEvent {
     HistoryChanged {
         change: HistoryChange,
     },
+    IconsUnlisted,
     BookmarksChanged,
     DownloadsChanged {
         change: DownloadsChange,
@@ -61,8 +62,18 @@ pub enum CoreEvent {
 }
 
 impl CoreEvent {
-    pub(crate) fn from_store(event: StoreEvent) -> Option<Self> {
-        Some(match event {
+    pub(crate) fn announced(event: StoreEvent) -> impl Iterator<Item = Self> {
+        let unlists_icons = matches!(
+            &event,
+            StoreEvent::HistoryChanged { change }
+                if !matches!(change, HistoryChange::Added { .. } | HistoryChange::Amended { .. })
+        );
+        let icons = unlists_icons.then_some(Self::IconsUnlisted);
+        std::iter::once(Self::from_store(event)).chain(icons)
+    }
+
+    pub(crate) fn from_store(event: StoreEvent) -> Self {
+        match event {
             StoreEvent::TabsChanged { revision, change } => Self::TabsChanged {
                 revision,
                 change: change.map(|outcome| TabsChange::from(*outcome)),
@@ -71,10 +82,15 @@ impl CoreEvent {
             StoreEvent::BookmarksChanged => Self::BookmarksChanged,
             StoreEvent::DownloadsChanged { change } => Self::DownloadsChanged { change },
             StoreEvent::SettingsChanged { keys } => Self::SettingsChanged { keys },
-            StoreEvent::Problem { error } => Self::StorageProblem {
-                code: CoreError::from(error).storage_code()?,
+            StoreEvent::Problem { error } if error.can_never_succeed() => Self::StorageProblem {
+                code: StorageCode::ChangeDropped,
             },
-        })
+            StoreEvent::Problem { error } => Self::StorageProblem {
+                code: CoreError::from(error)
+                    .storage_code()
+                    .unwrap_or(StorageCode::Io),
+            },
+        }
     }
 }
 

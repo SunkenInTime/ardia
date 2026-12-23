@@ -150,7 +150,7 @@ public final class WebSession {
   func adoptPeek(_ tab: WebTab, as id: String) {
     tab.becomeTab(id: id)
     tabs[id] = tab
-    if tab.state.media != nil { mediaChanged(tab) }
+    if tab.state.media != nil || tab.isCapturing { mediaChanged(tab) }
   }
 
   fileprivate func tabs(_ id: String) -> WebTab? { tabs[id] }
@@ -235,7 +235,7 @@ public final class WebSession {
   }
 
   public func didReceiveMemoryWarning() {
-    let kept = mediaKeptTabIDs
+    let kept = tabIDsInUse
     for tab in tabs.values where tab.id != liveTabID && !kept.contains(tab.id) && tab.webView != nil {
       tab.unload()
     }
@@ -346,6 +346,7 @@ public final class WebSession {
     configuration.allowsPictureInPictureMediaPlayback = true
     configuration.allowsAirPlayForMediaPlayback = true
     configuration.mediaTypesRequiringUserActionForPlayback = .audio
+    configuration.ignoresViewportScaleLimits = true
     configuration.upgradeKnownHostsToHTTPS = true
     configuration.preferences = preferences
     configuration.dataDetectorTypes = [.phoneNumber, .address, .calendarEvent, .trackingNumber, .flightNumber]
@@ -371,14 +372,15 @@ public final class WebSession {
     downloads.forgetPrivate()
   }
 
-  private var mediaKeptTabIDs: Set<String> {
-    Set(tabs.values.filter {
-      $0.state.isFloatingVideo || $0.state.media?.state == .playing || $0.state.media?.inPictureInPicture == true
+  public var tabIDsInUse: Set<String> {
+    _ = mediaRevision
+    return Set(tabs.values.filter {
+      $0.state.isFloatingVideo || $0.state.media?.state == .playing || $0.state.media?.inPictureInPicture == true || $0.isCapturing
     }.map(\.id))
   }
 
   private func enforceLoadedLimit() {
-    let kept = mediaKeptTabIDs.union([liveTabID].compactMap(\.self))
+    let kept = tabIDsInUse.union([liveTabID].compactMap(\.self))
     let loaded = tabs.values.filter { $0.webView != nil && !kept.contains($0.id) }.sorted { $0.lastShown < $1.lastShown }
     let excess = loaded.count - (Self.loadedLimit - kept.count)
     guard excess > 0 else { return }
@@ -431,9 +433,11 @@ public final class WebSession {
     guard let model, NavigationPolicy.isWebPage(url) else { return }
     do {
       let validated = try model.core.validateExternalUrl(url.absoluteString, source: .page)
-      let previous = model.selectedTab?.id
-      model.openPage(validated, isPrivate: tab.isPrivate)
-      if background, let previous { model.selectTab(id: previous) }
+      if background {
+        model.openPageInBackground(validated, isPrivate: tab.isPrivate)
+      } else {
+        model.openPage(validated, isPrivate: tab.isPrivate)
+      }
     } catch {
       model.toasts.show(.noAppCanOpen())
     }
@@ -444,7 +448,7 @@ public final class WebSession {
       if peek?.tab === tab { closePeek() }
       return
     }
-    model?.closeTab(id: tab.id)
+    model?.closeTab(id: tab.id, by: .app)
   }
 
   func openExternal(_ url: URL) {
@@ -454,8 +458,9 @@ public final class WebSession {
   }
 
   func copyLink(_ url: URL, isPrivate: Bool) {
-    LinkPasteboard.copy(url, isPrivate: isPrivate)
-    model?.toasts.show(.copiedLink())
+    guard let model else { return }
+    LinkPasteboard.copy(model.core.cleanLink(url), isPrivate: isPrivate)
+    model.toasts.show(.copiedLink())
   }
 
   func share(_ url: URL) {
@@ -478,7 +483,7 @@ extension WebSession {
   }
 
   func commitNavigation(_ tab: WebTab, navigationId: UInt64, transition: CoreTransition) {
-    guard !tab.isPeek, let model, let navigation = model.core.navigation, let url = tab.state.url, NavigationPolicy.isWebPage(url) else { return }
+    guard !tab.isPeek, let model, let navigation = model.core.navigation, let url = tab.lastCommittedURL, NavigationPolicy.isWebPage(url) else { return }
     let commit = CoreNavigationCommit(
       tabId: tab.id,
       navigationId: navigationId,
@@ -490,7 +495,11 @@ extension WebSession {
       canGoForward: tab.state.canGoForward,
       committedMs: Int64(Date().timeIntervalSince1970 * 1000)
     )
-    Task { _ = try? await navigation.commitNavigation(commit) }
+    let earlier = tab.lastNavigationCommit
+    tab.lastNavigationCommit = Task {
+      await earlier?.value
+      _ = try? await navigation.commitNavigation(commit)
+    }
   }
 
   func holdPendingSave(_ offer: SaveOffer, password: String) {

@@ -11,6 +11,7 @@
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
 #import "sheets/instant_sheets.h"
+#import "sheets/kept_panels.h"
 #import "tab_adopt.h"
 
 @interface ACPageCover : NSView
@@ -1183,6 +1184,7 @@ uint64_t gNextConfirm = 0;
 + (BOOL)openTab:(ArdiaCoreTab *)tab home:(ArdiaCoreWindow *)home opener:(ArdiaCoreTab *)opener;
 + (void)tabChanged:(ArdiaCoreTab *)tab;
 + (NSUInteger)openCount;
++ (NSArray<ArdiaCoreWindow *> *)coreWindows;
 + (BOOL)askExternalApp:(NSDictionary<NSString *, id> *)request forTab:(ArdiaCoreTab *)tab;
 + (void)dismissExternalAsksForTab:(ArdiaCoreTab *)tab;
 @end
@@ -2206,6 +2208,13 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
 
 + (NSUInteger)openCount {
   return PopupWindows().count;
+}
+
++ (NSArray<ArdiaCoreWindow *> *)coreWindows {
+  NSMutableArray<ArdiaCoreWindow *> *windows = [NSMutableArray array];
+  for (ABPopupWindow *popup in PopupWindows())
+    if (popup->_coreWindow) [windows addObject:popup->_coreWindow];
+  return windows;
 }
 
 + (void)dismissExternalAsksForTab:(ArdiaCoreTab *)tab {
@@ -3579,7 +3588,6 @@ extern "C" void ardia_bridge_free(char *text) {
 namespace armed_panels {
 
 int gOwnPanels = 0;
-const void *const kPicksKey = &kPicksKey;
 
 struct OwnPanel {
   OwnPanel() { gOwnPanels += 1; }
@@ -3600,21 +3608,16 @@ uint64_t ParentIdent(NSWindow *parent) {
   return 0;
 }
 
-void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
-  objc_setAssociatedObject(panel, kPicksKey, picks, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  static NSMutableSet<NSValue *> *patched = [NSMutableSet set];
-  for (SEL selector : {@selector(URLs), @selector(URL)}) {
-    Method method = class_getInstanceMethod(object_getClass(panel), selector);
-    if (!method || [patched containsObject:[NSValue valueWithPointer:method]]) continue;
-    [patched addObject:[NSValue valueWithPointer:method]];
-    auto original = (id (*)(id, SEL))method_getImplementation(method);
-    const bool many = selector == @selector(URLs);
-    method_setImplementation(method, imp_implementationWithBlock(^id(id self_) {
-      NSArray<NSURL *> *urls = objc_getAssociatedObject(self_, kPicksKey);
-      if (urls) return many ? urls : urls.firstObject;
-      return original(self_, selector);
-    }));
-  }
+kept_panels::Desk PanelDesk() {
+  return {
+      ^{ return bool([SharedEngine().keepAliveState containsString:@"trying_to_quit=1"]); },
+      ^(NSWindow *window) {
+        for (ArdiaCoreWindow *core in [[Windows() liveObjects] arrayByAddingObjectsFromArray:[ABPopupWindow coreWindows]])
+          if (core.window == window && !core.internal && core.activeProfile)
+            return kept_panels::Session{ProfileIdent(core.activeProfile), bool(core.activeProfile.offTheRecord)};
+        return kept_panels::Session{};
+      },
+  };
 }
 
 bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
@@ -3637,7 +3640,7 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   for (NSString *path in paths) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
   NSLog(@"[ardia-engine] save panel answered for the ardia command: %@",
         picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
-  if (picks.count) ReturnPicks(panel, picks);
+  if (picks.count) kept_panels::ReturnPicks(panel, picks);
   *response = picks.count ? NSModalResponseOK : NSModalResponseCancel;
   return true;
 }
@@ -3648,7 +3651,8 @@ void Hook(Class cls) {
     auto original = (void (*)(id, SEL, NSWindow *, void (^)(NSModalResponse)))method_getImplementation(method);
     IMP replacement = imp_implementationWithBlock(^(NSSavePanel *panel, NSWindow *window, void (^handler)(NSModalResponse)) {
       NSModalResponse response = NSModalResponseCancel;
-      if (!Answered(panel, window, &response)) return original(panel, sheet, window, handler);
+      if (!Answered(panel, window, &response))
+        return kept_panels::Begin(panel, window, handler, PanelDesk(), ^(kept_panels::Finish finish) { original(panel, sheet, window, finish); });
       if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(response); });
     });
     if (!class_addMethod(cls, sheet, replacement, method_getTypeEncoding(method))) method_setImplementation(method, replacement);
@@ -4869,8 +4873,17 @@ extern "C" uint64_t ardia_bridge_hosted_window_count(void) {
 @implementation ABTestPopupTab
 @end
 
+@interface ABTestProfile : NSObject
+@property(nonatomic) BOOL offTheRecord;
+@end
+
+@implementation ABTestProfile
+@end
+
 @interface ABTestPopupCoreWindow : NSObject
 @property(nonatomic, strong) id window;
+@property(nonatomic, strong) ABTestProfile *activeProfile;
+@property(nonatomic) BOOL internal;
 @end
 
 @implementation ABTestPopupCoreWindow
@@ -4987,5 +5000,43 @@ extern "C" bool ardia_bridge_test_popup_external_ask_commit_cleanup(char **out_e
     g_popup_external_app_test_hooks = nullptr;
     g_popup_test_state = nullptr;
     return true;
+  }
+}
+
+extern "C" bool ardia_bridge_test_lost_panel_sessions(char **out_error) {
+  @autoreleasepool {
+    auto window = [](BOOL offTheRecord, BOOL internal) {
+      ABTestPopupCoreWindow *core = [ABTestPopupCoreWindow new];
+      core.window = [NSObject new];
+      core.activeProfile = [ABTestProfile new];
+      core.activeProfile.offTheRecord = offTheRecord;
+      core.internal = internal;
+      return core;
+    };
+    auto popup = [&](BOOL offTheRecord) {
+      ABPopupWindow *made = [ABPopupWindow new];
+      [made setValue:window(offTheRecord, NO) forKey:@"_coreWindow"];
+      [PopupWindows() addObject:made];
+      return made;
+    };
+    ABTestPopupCoreWindow *browser = window(NO, NO), *hidden = window(NO, YES);
+    [Windows() idFor:browser];
+    [Windows() idFor:hidden];
+    ABPopupWindow *normal = popup(NO), *secret = popup(YES);
+    const kept_panels::Desk desk = armed_panels::PanelDesk();
+    auto named = [&](ABTestPopupCoreWindow *core, BOOL offTheRecord) {
+      const kept_panels::Session session = desk.sessionOf((NSWindow *)core.window);
+      return session.profile && session.profile == ProfileIdent((ArdiaCoreProfile *)core.activeProfile) && session.isPrivate == bool(offTheRecord);
+    };
+    const char *problem = nullptr;
+    if (!named(browser, NO)) problem = "a browser window has no session";
+    else if (!named([normal valueForKey:@"_coreWindow"], NO)) problem = "a page popup has no session, so its lost Save dialog never comes back";
+    else if (!named([secret valueForKey:@"_coreWindow"], YES)) problem = "a private page popup isn't known as private";
+    else if (desk.sessionOf((NSWindow *)hidden.window).profile) problem = "a hidden helper window may hold a Save dialog";
+    else if (desk.sessionOf((NSWindow *)[NSObject new]).profile) problem = "an unknown window has a session";
+    [PopupWindows() removeObject:normal];
+    [PopupWindows() removeObject:secret];
+    if (problem && out_error) *out_error = strdup(problem);
+    return !problem;
   }
 }

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { channelOf, feedFacts, parsedItems, preflight, versionSettings } from "./preflight.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -61,7 +62,7 @@ const LIVE = feed([
 ]);
 
 function fixture({ version = "1.2.3", builds = [42], versions, minMacos = "15.0", notes = "---\ndate: 2026-11-22\nheadline: A test release.\n---\n\n- A fix.\n", plistVersion = "@VERSION@", plistBuild = "@BUILD@" } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "ac-preflight-"));
+  const dir = testFolder("ac-preflight-");
   pluginFixture(dir, version);
   const marketing = versions ?? [version];
   writeFileSync(
@@ -389,8 +390,8 @@ function preflightStep() {
   return step.run;
 }
 
-function runPreflightStep({ ghStub, sleepStub, waitBudget = 0, waitInterval, dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", scheduledRuns = "", shepherdRuns = "", runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates", history = () => ({ head: "0".repeat(40), tested: "" }), mainPages = (tested) => [tested] }) {
-  const dir = mkdtempSync(join(tmpdir(), "ac-preflight-step-"));
+function runPreflightStep({ ghStub, sleepStub, waitBudget = 0, waitInterval, dryRun, published, alreadyReleased, version = "1.2.3-nightly.2", latest = "v1.2.2", outage = "", fullGpui = true, releaseRuns = "", scheduledRuns = "", shepherdRuns = "", nonCommitRuns = {}, runId = "", checkRuns = "1\tcompleted\tsuccess\tGPUI crates", history = () => ({ head: "0".repeat(40), tested: "" }), mainPages = (tested) => [tested] }) {
+  const dir = testFolder("ac-preflight-step-");
   const { head: sha, tested: testedMain } = history(dir);
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -402,7 +403,10 @@ function runPreflightStep({ ghStub, sleepStub, waitBudget = 0, waitInterval, dry
   const checkRunsFile = join(dir, "check-runs.tsv");
   writeFileSync(checkRunsFile, `${checkRuns}\n`);
   if (sleepStub !== undefined) stub(join(bin, "sleep"), sleepStub);
-  stub(join(bin, "gh"), ghStub ?? `case "$*" in ${mainPages(testedMain).map((page, index) => `*workflows/gpui.yml/runs?branch=main*page=${index + 1}" "*) echo "${page}"; exit 0 ;; `).join("")}*workflows/gpui.yml/runs?branch=main*) exit 0 ;; *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *workflows/release.yml/runs*) echo "${releaseRuns}"; exit 0 ;; *workflows/pr-shepherd.yml/runs*) printf '%s\\n' ${shepherdRuns}; exit 0 ;; *actions/runs?head_sha=*event=schedule*) printf '%s\\n' ${scheduledRuns}; exit 0 ;; *check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
+  const nonCommitCases = ["pull_request_target", "issue_comment", "issues", "workflow_run"]
+    .map((ev) => `*actions/runs?head_sha=*event=${ev}*) printf '%s\\n' ${nonCommitRuns[ev] || ""}; exit 0 ;; `)
+    .join("");
+  stub(join(bin, "gh"), ghStub ?? `case "$*" in ${mainPages(testedMain).map((page, index) => `*workflows/gpui.yml/runs?branch=main*page=${index + 1}" "*) echo "${page}"; exit 0 ;; `).join("")}*workflows/gpui.yml/runs?branch=main*) exit 0 ;; *workflows/gpui.yml/runs*event=push*) echo ${fullGpui ? 1 : 0}; exit 0 ;; *workflows/gpui.yml/runs*) echo 1; exit 0 ;; *workflows/release.yml/runs*) echo "${releaseRuns}"; exit 0 ;; *workflows/pr-shepherd.yml/runs*) printf '%s\\n' ${shepherdRuns}; exit 0 ;; *actions/runs?head_sha=*event=schedule*) printf '%s\\n' ${scheduledRuns}; exit 0 ;; ${nonCommitCases}*check-runs*) cat "${checkRunsFile}"; exit 0 ;; esac\ncase "$*" in ${outage || "never-matches"}) echo "HTTP 503: Service Unavailable (https://api.github.com/repos/ardia-browser/ardia/releases)" >&2; exit 1 ;; esac\ncase "$*" in *--json*) echo "${latest}"; exit 0 ;; esac\n${published ? "exit 0" : 'echo "release not found" >&2; exit 1'}`);
   stub(join(bin, "node"), `out=""; while [ $# -gt 0 ]; do [ "$1" = --values-out ] && out="$2"; shift; done; printf 'release_build=41\\nalready_released=${alreadyReleased}\\n' > "$out"`);
   const waitEnv = {
     ...(waitBudget === null ? {} : { RELEASE_PREFLIGHT_WAIT_BUDGET: String(waitBudget) }),
@@ -538,6 +542,8 @@ test("release preflight evaluates only the latest check run per name and ignores
       "100\tcompleted\tfailure\tGPUI crates",
       "150\tcompleted\tcancelled\tCommand",
       "250\tcompleted\tsuccess\tCommand",
+      "260\tqueued\tnull\tDelete the scratch branch",
+      "261\tqueued\tnull\tlabels",
       "300\tcompleted\tcancelled\tevaluate",
       "301\tin_progress\tnull\tLand gate",
       "302\tcompleted\tfailure\tsweep\thttps://github.com/ardia-browser/ardia/actions/runs/9302/job/1",
@@ -647,6 +653,44 @@ test("release preflight ignores every scheduled workflow's check runs on gpui_re
   }
 });
 
+test("release preflight ignores PR/issue/comment/workflow_run bot runs on gpui_ref by run ID without masking push runs", () => {
+  const botRuns = runPreflightStep({
+    dryRun: false,
+    published: false,
+    alreadyReleased: "none",
+    nonCommitRuns: {
+      pull_request_target: "9301 9302",
+      issue_comment: "9303 9304",
+      issues: "9305",
+      workflow_run: "9306",
+    },
+    checkRuns: [
+      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
+      "201\tin_progress\tnull\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/9301/job/2",
+      "202\tcompleted\tfailure\tcla\thttps://github.com/ardia-browser/ardia/actions/runs/9302/job/3",
+      "203\tin_progress\tnull\tstale\thttps://github.com/ardia-browser/ardia/actions/runs/9303/job/4",
+      "204\tcompleted\tfailure\tmanage\thttps://github.com/ardia-browser/ardia/actions/runs/9304/job/5",
+      "205\tin_progress\tnull\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/9305/job/6",
+      "206\tin_progress\tnull\tstore\thttps://github.com/ardia-browser/ardia/actions/runs/9306/job/7",
+    ].join("\n"),
+  });
+  assert.equal(botRuns.status, 0, botRuns.output);
+
+  const pushedVouch = runPreflightStep({
+    dryRun: false,
+    published: false,
+    alreadyReleased: "none",
+    nonCommitRuns: { pull_request_target: "9301" },
+    checkRuns: [
+      "100\tcompleted\tsuccess\tGPUI crates\thttps://github.com/ardia-browser/ardia/actions/runs/8000/job/1",
+      "201\tin_progress\tnull\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/9301/job/2",
+      "202\tcompleted\tfailure\tvouch\thttps://github.com/ardia-browser/ardia/actions/runs/8009/job/3",
+    ].join("\n"),
+  });
+  assert.notEqual(pushedVouch.status, 0, "a pull_request_target vouch run masks no push vouch run");
+  assert.match(pushedVouch.output, /has failed checks: completed failure vouch/);
+});
+
 test("release preflight ignores release.yml runs on gpui_ref without masking other workflows' checks", () => {
   const selfAndPrior = runPreflightStep({
     dryRun: false,
@@ -689,6 +733,7 @@ test("release preflight polls in-progress checks on production defaults up to 6 
     *workflows/release.yml/runs*) echo ""; exit 0 ;;
     *workflows/pr-shepherd.yml/runs*) echo ""; exit 0 ;;
     *actions/runs?head_sha=*event=schedule*) echo ""; exit 0 ;;
+    *actions/runs?head_sha=*event=pull_request_target*|*actions/runs?head_sha=*event=issue_comment*|*actions/runs?head_sha=*event=issues*|*actions/runs?head_sha=*event=workflow_run*) echo ""; exit 0 ;;
     *check-runs*)
       n=0
       [ -f "$RUNNER_TEMP/${pollCounter}" ] && n=$(cat "$RUNNER_TEMP/${pollCounter}")

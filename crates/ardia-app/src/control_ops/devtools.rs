@@ -13,6 +13,13 @@ use super::targets::{STOPPED, Serving, tab_of};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
+mod held;
+
+#[cfg(test)]
+pub use held::tests::gate_next_parse;
+use held::{Events, HeldEvents};
+pub use held::{Loss, TRANSPORT_LOSS};
+
 pub const MAX_BATCH: usize = 64;
 const MAX_PARALLEL_BATCH: usize = 8;
 const BATCH_ENVELOPE_BYTES: usize = 4 * 1024;
@@ -543,19 +550,16 @@ fn sessions(_c: &AppCoordinator, connection: u64, _params: &Value) -> Result<Val
 struct Watched {
     profile: String,
     owner: String,
-    events: Vec<(String, Value)>,
+    events: HeldEvents,
 }
 
-type HeldEvents = HashMap<i64, Watched>;
+type Inspections = HashMap<i64, Watched>;
 
-static INSPECTING: PerScope<HeldEvents> = PerScope::new();
+static INSPECTING: PerScope<Inspections> = PerScope::new();
 
-fn with_inspecting<R>(run: impl FnOnce(&mut HeldEvents) -> R) -> R {
+fn with_inspecting<R>(run: impl FnOnce(&mut Inspections) -> R) -> R {
     INSPECTING.with(run)
 }
-
-pub const INSPECT_HELD_EVENTS: usize = 20_000;
-pub const TRANSPORT_LOSS: &str = "Ardia.transportLoss";
 
 pub fn inspection_open(session: i64) -> bool {
     with_inspecting(|book| book.contains_key(&session))
@@ -572,17 +576,16 @@ pub fn watch_inspection(session: i64, profile: &str, owner: &str) {
             Watched {
                 profile: profile.to_owned(),
                 owner: owner.to_owned(),
-                events: Vec::new(),
+                events: HeldEvents::default(),
             },
         )
     });
 }
 
-pub fn inspection_events(session: i64) -> Option<Vec<(String, Value)>> {
-    with_inspecting(|book| {
-        book.get_mut(&session)
-            .map(|watched| std::mem::take(&mut watched.events))
-    })
+pub async fn inspection_events(session: i64) -> Option<Events> {
+    let taken =
+        with_inspecting(|book| book.get_mut(&session).map(|watched| watched.events.take()))?;
+    Some(taken.read().await)
 }
 
 pub fn forget_inspection(session: i64) {
@@ -603,24 +606,13 @@ pub fn route(payload: &Value) {
             ended = true;
             return true;
         }
-        let lost = payload.get("cut") == Some(&Value::Bool(true))
-            || ["dropped", "droppedByHost"].iter().any(|k| {
-                payload
-                    .get(*k)
-                    .and_then(Value::as_f64)
-                    .is_some_and(|n| n > 0.0)
-            });
-        if lost && events.len() < INSPECT_HELD_EVENTS {
-            events.push((TRANSPORT_LOSS.to_owned(), json!({})));
-        }
+        let told = |key| payload.get(key).and_then(Value::as_f64).unwrap_or(0.0) as u64;
+        let cut = u64::from(payload.get("cut") == Some(&Value::Bool(true)));
+        events.lose(cut + told("dropped") + told("droppedByHost"));
         if let Some(method) = payload.get("method").and_then(Value::as_str)
             && payload.get("cut") != Some(&Value::Bool(true))
-            && events.len() < INSPECT_HELD_EVENTS
         {
-            events.push((
-                method.to_owned(),
-                payload.get("params").cloned().unwrap_or(json!({})),
-            ));
+            events.hold(method, payload.get("params").unwrap_or(&json!({})));
         }
         true
     });
@@ -711,6 +703,17 @@ async fn session_gone(
     )
 }
 
+pub fn lose_from_every_inspection() -> Vec<(i64, String, String)> {
+    with_inspecting(|book| {
+        book.iter_mut()
+            .map(|(session, watched)| {
+                watched.events.lose_uncounted();
+                (*session, watched.profile.clone(), watched.owner.clone())
+            })
+            .collect()
+    })
+}
+
 pub fn reconcile(c: &AppCoordinator) {
     LOSSES.with(|losses| *losses += 1);
     let held: Vec<(i64, Owned)> = with_sessions(|sessions| {
@@ -719,16 +722,7 @@ pub fn reconcile(c: &AppCoordinator) {
             .map(|(session, owned)| (*session, owned.clone()))
             .collect()
     });
-    let inspected: Vec<(i64, String, String)> = with_inspecting(|book| {
-        book.iter_mut()
-            .map(|(session, watched)| {
-                if watched.events.len() < INSPECT_HELD_EVENTS {
-                    watched.events.push((TRANSPORT_LOSS.to_owned(), json!({})));
-                }
-                (*session, watched.profile.clone(), watched.owner.clone())
-            })
-            .collect()
-    });
+    let inspected = lose_from_every_inspection();
     if held.is_empty() && inspected.is_empty() {
         return;
     }

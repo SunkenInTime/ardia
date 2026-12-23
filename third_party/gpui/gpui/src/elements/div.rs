@@ -1461,6 +1461,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    #[doc(hidden)]
+    fn aria_live(mut self, live: accesskit::Live) -> Self {
+        self.interactivity().aria.live = Some(live);
+        self
+    }
+
     /// Set the accessible label for this element.
     fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
         self.interactivity().aria.label = Some(label.into());
@@ -1904,10 +1910,11 @@ pub enum HoverListenerMode {
 
 impl HoverListenerMode {
     pub(crate) fn is_hovered(self, hitbox: &Hitbox, window: &Window) -> bool {
-        match self {
-            Self::InputModalityAware => hitbox.is_hovered(window),
-            Self::InputModalityIndependent => hitbox.id.is_hovered_ignoring_last_input(window),
-        }
+        !window.last_input_was_touch()
+            && match self {
+                Self::InputModalityAware => hitbox.is_hovered(window),
+                Self::InputModalityIndependent => hitbox.id.is_hovered_ignoring_last_input(window),
+            }
     }
 }
 
@@ -5074,6 +5081,7 @@ pub(crate) struct AriaProperties {
     pub(crate) pressable: bool,
     pub(crate) disabled: bool,
     pub(crate) busy: bool,
+    pub(crate) live: Option<accesskit::Live>,
 }
 
 /// The interactivity struct. Powers all of the general-purpose
@@ -6856,6 +6864,9 @@ impl Interactivity {
         }
         if self.aria.busy {
             node.set_busy();
+        }
+        if let Some(live) = self.aria.live {
+            node.set_live(live);
         }
         if self.aria.disabled {
             node.set_disabled();
@@ -8873,6 +8884,67 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn hover_listeners_end_with_a_touch_and_come_back_with_the_mouse(cx: &mut TestAppContext) {
+        let transitions = [
+            Rc::new(RefCell::new(Vec::new())),
+            Rc::new(RefCell::new(Vec::new())),
+        ];
+        let windows: [AnyWindowHandle; 2] = [
+            cx.add_window({
+                let hover_transitions = transitions[0].clone();
+                move |_, _| HoverListenerLayoutTestView {
+                    target_left: px(0.),
+                    hover_transitions,
+                }
+            })
+            .into(),
+            cx.add_window({
+                let hover_transitions = transitions[1].clone();
+                move |_, _| HoverListenerModeLayoutTestView {
+                    target_left: px(0.),
+                    hover_transitions,
+                }
+            })
+            .into(),
+        ];
+        let over = point(px(10.), px(10.));
+        for (window, transitions) in windows.into_iter().zip(transitions) {
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_mouse_move(over, cx);
+            })
+            .unwrap();
+            assert_eq!(*transitions.borrow(), [true]);
+
+            cx.update_window(window, |_, window, cx| {
+                for (phase, y) in [
+                    (TouchPhase::Started, 10.),
+                    (TouchPhase::Moved, 40.),
+                    (TouchPhase::Ended, 40.),
+                ] {
+                    window.dispatch_event(
+                        TouchEvent {
+                            id: TouchId(1),
+                            phase,
+                            position: point(px(10.), px(y)),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                }
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            assert_eq!(*transitions.borrow(), [true, false]);
+
+            cx.update_window(window, |_, window, cx| window.simulate_mouse_move(over, cx))
+                .unwrap();
+            assert_eq!(*transitions.borrow(), [true, false, true]);
+        }
     }
 
     #[gpui::test]

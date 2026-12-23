@@ -9,7 +9,8 @@ test_id="${UPDATE_TEST_BUNDLE_ID:-com.ardia.browser.updatetest}"
 new_test_id="$test_id"
 [ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$old/Contents/Info.plist")" = \
   "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$new/Contents/Info.plist")" ] || new_test_id="$test_id.renamed"
-work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-update-test.XXXXXX")" && pwd -P)"
+made="$(mktemp -d "${TMPDIR:-/tmp}/ac-update-test.XXXXXX")" || exit 1
+work="$(cd "${made:?}" && pwd -P)" || exit 1
 server=""
 cleanup() {
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
@@ -18,7 +19,7 @@ cleanup() {
     rm -f "$HOME/Library/Preferences/$id.plist"
   done
   ardia_ls_forget "$work"
-  rm -rf "$work"
+  if [[ "${work##*/}" == ac-update-test.* ]]; then rm -rf "${work:?}"; else echo "error: not deleting $work: it isn't this script's own folder" >&2; fi
 }
 trap cleanup EXIT
 fail() { echo "FAIL  Sparkle updates the previous build in place  ($*)"; exit 1; }

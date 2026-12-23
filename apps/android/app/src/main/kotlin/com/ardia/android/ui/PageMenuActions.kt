@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 object PageMenuWords {
+    const val COPY_MARKDOWN = "Copy Link as Markdown"
     const val TRANSLATE = "Translate Page"
     const val TRANSLATE_ASK = "Translate with Google?"
     const val TRANSLATE_WHY = "Google will see this page’s address."
@@ -150,7 +151,7 @@ fun rememberAdaptiveDark(browser: Browser, url: String, isPrivate: Boolean): Ada
 }
 
 @Stable
-class ReadingListFacts(private val browser: Browser, private val scope: CoroutineScope, val url: String, private val title: String, val offered: Boolean) {
+class ReadingListFacts(private val browser: Browser, private val scope: CoroutineScope, val url: String, val offered: Boolean) {
     var saved: Boolean? by mutableStateOf(null)
         private set
 
@@ -162,7 +163,7 @@ class ReadingListFacts(private val browser: Browser, private val scope: Coroutin
         saved = runCatching { list.list(false, LIST_LIMIT).any { normalized(it.url) == key } }.getOrNull()
     }
 
-    fun toggle(feedback: (String) -> Unit) {
+    fun toggle(title: String, feedback: (String) -> Unit) {
         val wasSaved = saved ?: return
         scope.launch {
             val done = runCatching {
@@ -190,9 +191,9 @@ class ReadingListFacts(private val browser: Browser, private val scope: Coroutin
 }
 
 @Composable
-fun rememberReadingList(browser: Browser, url: String, title: String, isPrivate: Boolean): ReadingListFacts {
+fun rememberReadingList(browser: Browser, url: String, isPrivate: Boolean): ReadingListFacts {
     val scope = rememberCoroutineScope()
-    val facts = remember(browser, url, isPrivate) { ReadingListFacts(browser, scope, url, title, !isPrivate && BrowserUrl.isWeb(url)) }
+    val facts = remember(browser, url, isPrivate) { ReadingListFacts(browser, scope, url, !isPrivate && BrowserUrl.isWeb(url)) }
     LaunchedEffect(facts) { facts.load() }
     return facts
 }

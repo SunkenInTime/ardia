@@ -7,6 +7,7 @@ import { LockUnavailableError, withKernelLock } from "../lib/worktree-deps.mjs";
 
 export const DEFAULT_IDLE_HOURS = 6;
 const HOUR_MS = 3_600_000;
+const MEASURE_TIMEOUT_MS = 120_000;
 const GIB = 1024 ** 3;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const UNIQUE_BLOCKS = path.join(here, "..", "lib", "unique-blocks.py");
@@ -42,13 +43,32 @@ export function usablePython() {
   return python;
 }
 
-export function measureBlocks(paths, { filesFrom = null } = {}) {
+function openList(names) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "build-folders-list-"));
+  try {
+    const file = path.join(dir, "list");
+    fs.writeFileSync(file, names.join("\0"));
+    return fs.openSync(file, "r");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function measureBlocks(paths, { filesFrom = null, timeoutMs = MEASURE_TIMEOUT_MS } = {}) {
   const python = process.platform === "darwin" ? usablePython() : null;
   if (!python) return null;
-  const args = filesFrom ? ["--files-from-stdin"] : paths;
-  const result = spawnSync(python, ["-I", UNIQUE_BLOCKS, ...args], { encoding: "utf8", input: filesFrom ? filesFrom.join("\0") : undefined, maxBuffer: 64 * 1024 * 1024 });
-  if (result.error || result.status !== 0) return null;
-  return JSON.parse(result.stdout);
+  let list = null;
+  try {
+    if (filesFrom) list = openList(filesFrom);
+    const args = filesFrom ? ["--files-from-stdin"] : paths;
+    const result = spawnSync(python, ["-I", UNIQUE_BLOCKS, ...args], { encoding: "utf8", stdio: [list ?? "ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeout: timeoutMs, killSignal: "SIGKILL" });
+    if (result.error || result.status !== 0) return null;
+    return JSON.parse(result.stdout);
+  } catch {
+    return null;
+  } finally {
+    if (list !== null) fs.closeSync(list);
+  }
 }
 
 function generationsNamedIn(file, unit) {
@@ -176,6 +196,20 @@ function cargoLocks(target) {
   };
   visit(target, 0);
   return locks.sort();
+}
+
+export function pruneIncremental(target, { now = Date.now(), measure = measureBlocks } = {}) {
+  const profiles = new Set(cargoLocks(target).map((lock) => path.dirname(lock)));
+  const units = [...profiles].flatMap((profile) => {
+    const incremental = path.join(profile, "incremental");
+    if (!lstatOrNull(incremental)?.isDirectory()) return [];
+    return entriesOf(incremental).filter((entry) => entry.isDirectory()).map((entry) => path.join(incremental, entry.name));
+  });
+  const idle = units.filter((unit) => lastUsedMs(unit) < now - DEFAULT_IDLE_HOURS * HOUR_MS);
+  if (!idle.length) return { folders: 0, unique: 0 };
+  const unique = measure(idle)?.together.unique ?? null;
+  for (const unit of idle) fs.rmSync(unit, { recursive: true, force: true });
+  return { folders: idle.length, unique };
 }
 
 export function withIdleTarget(target, action, { open = openPaths } = {}) {

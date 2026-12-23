@@ -85,13 +85,20 @@ fn requires_test(cfg: &str) -> bool {
     parts.into_iter().any(requires_test)
 }
 
-fn without_test_modules(text: &str) -> &str {
-    let module = regex::Regex::new(r"(?m)^#\[cfg\(([^\n]*)\)\]\n(?:pub(?:\([^)]*\))? )?mod \w+ \{")
-        .expect("regex");
+fn without_test_modules(text: &str) -> String {
+    let module = regex::Regex::new(
+        r"(?ms)^#\[cfg\(([^\n]*?)\)\]\n(?:pub(?:\([^)\n]*\))? )?mod \w+ \{.*?^\}",
+    )
+    .expect("regex");
     module
-        .captures_iter(text)
-        .find(|found| requires_test(&found[1]))
-        .map_or(text, |found| &text[..found.get(0).expect("match").start()])
+        .replace_all(text, |found: &regex::Captures| {
+            if requires_test(&found[1]) {
+                String::new()
+            } else {
+                found[0].to_owned()
+            }
+        })
+        .into_owned()
 }
 
 fn uncalled_emitters(shipped: &[&str]) -> Vec<String> {
@@ -123,15 +130,12 @@ fn uncalled_emitters(shipped: &[&str]) -> Vec<String> {
 #[test]
 fn every_note_emitter_in_crates_has_a_shipped_caller() {
     let test_only = regex::Regex::new(r"/tests/|(^|/|_)tests?\.rs$").expect("regex");
-    let sources: Vec<String> = shipped_port_sources()
+    let shipped: Vec<String> = shipped_port_sources()
         .into_iter()
         .filter(|(file, _)| !test_only.is_match(&file.to_string_lossy()))
-        .map(|(_, text)| text)
+        .map(|(_, text)| without_test_modules(&text))
         .collect();
-    let shipped: Vec<&str> = sources
-        .iter()
-        .map(|text| without_test_modules(text))
-        .collect();
+    let shipped: Vec<&str> = shipped.iter().map(String::as_str).collect();
     let uncalled = uncalled_emitters(&shipped);
     assert!(
         uncalled.is_empty(),
@@ -143,12 +147,21 @@ fn every_note_emitter_in_crates_has_a_shipped_caller() {
 fn an_emitter_only_a_platform_test_calls_counts_as_uncalled() {
     let source = "pub fn note_used() {}\npub fn note_tested() {}\n#[cfg(test)]\npub fn note_helper() {}\n#[cfg(any(test, target_os = \"macos\"))]\npub fn note_shipped_on_mac() {}\n#[cfg(all(target_os = \"macos\", not(test)))]\nmod mac {\n    fn live() {\n        super::note_used();\n    }\n}\n#[cfg(all(test, not(windows)))]\nmod tests {\n    fn t() {\n        super::note_tested();\n        super::note_shipped_on_mac();\n    }\n}\n";
     assert_eq!(
-        uncalled_emitters(&[without_test_modules(source)]),
+        uncalled_emitters(&[without_test_modules(source).as_str()]),
         vec!["note_shipped_on_mac".to_owned(), "note_tested".to_owned()]
     );
     assert!(requires_test("all(target_os = \"macos\", test)"));
     assert!(!requires_test("any(test, target_os = \"macos\")"));
     assert!(!requires_test("all(target_os = \"macos\", not(test))"));
+}
+
+#[test]
+fn a_test_module_in_the_middle_of_a_file_hides_only_itself() {
+    let source = "pub fn note_used() {}\npub fn note_tested() {}\n#[cfg(test)]\npub(crate) mod probe {\n    fn t() {\n        super::note_tested();\n    }\n}\nfn live() {\n    note_used();\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        super::note_tested();\n    }\n}\n";
+    assert_eq!(
+        uncalled_emitters(&[without_test_modules(source).as_str()]),
+        vec!["note_tested".to_owned()]
+    );
 }
 
 #[test]

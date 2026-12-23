@@ -647,3 +647,16 @@ test("an Intel image's UUID resolves through the mac-x64 engine or x86_64 app si
   assert.equal(tagged.status, 0, tagged.stderr);
   assert.match(tagged.stderr, /from engine-aaaaaaaaaaaa/);
 });
+
+test("releases without a -uuids.txt sidecar are skipped before expanding variants while still counting as searched", () => {
+  const emptyReleases = join(work, "releases-empty");
+  mkdirSync(emptyReleases, { recursive: true });
+  const emptyTags = Array.from({ length: 100 }, (_, i) => ({ tag_name: `v0.1.${i}`, assets: [{ name: `Ardia-0.1.${i}.dmg` }] }));
+  writeFileSync(join(emptyReleases, "page-1.json"), JSON.stringify(emptyTags));
+  const result = run(symbolicate, ["--cache", join(work, "cache-empty"), "00000000-0000-0000-0000-000000000000", "0x1"], { STUB_RELEASES: emptyReleases });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /no engine release lists the image 00000000-0000-0000-0000-000000000000/);
+  assert.doesNotMatch(result.stderr, /has no engine-\* or v\* releases/);
+  const source = readFileSync(symbolicate, "utf8");
+  assert.match(source, /if \[ -n "\$filtered" \] && \[\[ "\$assets" != \*"-uuids\.txt"\* \]\]; then return 2; fi/);
+});

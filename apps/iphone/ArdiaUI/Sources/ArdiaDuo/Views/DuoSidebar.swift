@@ -440,7 +440,8 @@ struct DuoSidebar: View {
       .contentShape(.rect)
     }
     .buttonStyle(.ardiaRow)
-    .accessibilityLabel(DuoTabTitle.newTab)
+    .accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))
+    .accessibilityInputLabels(DuoTabTitle.newTabNames(incognito: incognito))
   }
 
   private func editAddress() {
@@ -463,6 +464,7 @@ struct DuoSidebar: View {
   }
 
   private func present(_ route: SheetRoute) {
+    model.isIncognito = incognito
     close()
     model.send(.present(route))
   }

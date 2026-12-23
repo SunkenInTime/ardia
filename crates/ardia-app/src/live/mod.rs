@@ -112,6 +112,7 @@ pub struct LiveHub {
     last_saved: Mutex<Option<Value>>,
     revision: AtomicU64,
     waiting: waiting::WaitingTabs,
+    github_marks: waiting::GithubMarks,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,6 +183,7 @@ impl LiveHub {
             last_saved: Mutex::new(None),
             revision: AtomicU64::new(1),
             waiting: waiting::WaitingTabs::default(),
+            github_marks: waiting::GithubMarks::default(),
         })
     }
 
@@ -537,6 +539,10 @@ impl LiveHub {
         let _ui = (source == LiveSourceId::Github).then(|| self.github_ui.lock());
         let mut guard = self.state.lock();
         let state = Arc::make_mut(&mut guard);
+        if source == LiveSourceId::Github {
+            self.github_marks
+                .account_changes(state.accounts.get(&source), account.as_ref());
+        }
         state.set_account(source, account);
         self.bump_source_gen(source);
         self.next_auto_at.lock().retain(|id, _| {
@@ -567,6 +573,8 @@ impl LiveHub {
                 state.finish_completing(&folder, &ids);
             }
         }
+        drop(guard);
+        self.forget_another_accounts_marks();
     }
 
     pub(crate) fn begin_github_connect(&self) -> u64 {
@@ -1476,7 +1484,8 @@ impl LiveHub {
                 only_folder.is_none_or(|f| r.folder_id == f)
                     && allow_item(&r.item_id)
                     && (!r.item_id.starts_with("github:")
-                        || live.accounts.contains_key(&LiveSourceId::Github))
+                        || (live.accounts.contains_key(&LiveSourceId::Github)
+                            && !self.github_marks.are_another_accounts()))
                     && r.completed
                     && live
                         .folders

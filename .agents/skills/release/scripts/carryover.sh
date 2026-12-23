@@ -18,7 +18,8 @@ esac
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib/harness.sh"
 if [ "$gpui_update" = 1 ]; then test_id="com.ardia.browser.gpuiupdatecarryover"; elif [ "$gpui" = 1 ]; then test_id="com.ardia.browser.gpuicarryover"; elif [ "$back" = 1 ]; then test_id="com.ardia.browser.rollback"; else test_id="com.ardia.browser.carryover"; fi
-work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-carryover.XXXXXX")" && pwd -P)"
+made="$(mktemp -d "${TMPDIR:-/tmp}/ac-carryover.XXXXXX")" || exit 1
+work="$(cd "${made:?}" && pwd -P)" || exit 1
 server=""
 cleanup() {
   pkill -KILL -f "^$work/" 2>/dev/null || true
@@ -26,7 +27,7 @@ cleanup() {
   defaults delete "$test_id" >/dev/null 2>&1 || true
   rm -f "$HOME/Library/Preferences/$test_id.plist"
   ardia_ls_forget "$work"
-  rm -rf "$work"
+  if [[ "${work##*/}" == ac-carryover.* ]]; then rm -rf "${work:?}"; else echo "error: not deleting $work: it isn't this script's own folder" >&2; fi
 }
 trap cleanup EXIT
 

@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { crashedVersionSql } from "../lib/crash-version";
 import { identityOf } from "../lib/identity";
+import { buildVersions } from "./build-versions";
 import { num, query, str, type QueryParams } from "./clickhouse";
 import { isDev, serverEnv } from "./env";
 import { feedbackFileBases } from "./feedback-files";
@@ -8,6 +10,7 @@ import { gh, github } from "./github";
 import { OTEL_APP_SOURCE, OTEL_VALID, otelDateSpan, otelLogs } from "./sql";
 
 const REPO = "ardia-browser/ardia";
+const REPO_ISSUE_URL = /^https:\/\/github\.com\/ardia-browser\/ardia\/issues\/(\d+)\/?$/;
 const ISSUE_TTL_MS = 10 * 60_000;
 const LIST_LIMIT = 500;
 const REPORT_CACHE = { freshMs: 60_000, keepMs: 10 * 60_000 };
@@ -71,13 +74,25 @@ const firstLine = (text: string) => {
   return line.length > 67 ? `${line.slice(0, 66)}…` : line;
 };
 
+export function safeIssueLink(rawIssueNumber: unknown, rawIssueUrl: unknown): { issueNumber: number | null; issueUrl: string } {
+  const fromNumber = num(rawIssueNumber);
+  const validNumber = Number.isSafeInteger(fromNumber) && fromNumber > 0 ? fromNumber : 0;
+  const matched = REPO_ISSUE_URL.exec(str(rawIssueUrl).trim());
+  const fromUrl = matched ? Number(matched[1]) : 0;
+  const issueNumber = validNumber || (Number.isSafeInteger(fromUrl) && fromUrl > 0 ? fromUrl : 0) || null;
+  return {
+    issueNumber,
+    issueUrl: issueNumber ? `https://github.com/${REPO}/issues/${issueNumber}` : "",
+  };
+}
+
 function toReport(uuid: string, at: number, event: string, distinctId: string, rid: string, p: Record<string, string>): Report {
   const legacy = event === "cli_feedback";
   const id = legacy ? uuid : rid;
   const attachments = jsonList<{ name?: unknown; bytes?: unknown; type?: unknown }>(p.attachments ?? "")
     .filter((a) => typeof a?.name === "string" && /^[\w.-]{1,120}$/.test(a.name as string))
     .map((a) => ({ name: a.name as string, bytes: num(a.bytes), type: str(a.type), url: `/files/feedback/${encodeURIComponent(id)}/${encodeURIComponent(a.name as string)}` }));
-  const issueNumber = num(p.issue_number) || Number(/\/issues\/(\d+)/.exec(p.issue_url ?? "")?.[1] ?? 0) || null;
+  const { issueNumber, issueUrl } = safeIssueLink(p.issue_number, p.issue_url);
   const version = legacy ? str(p.cli_version) : str(p.app_version || p.$app_version || p.cli_version);
   const text = legacy ? str(p.text) : str(p.description);
   return {
@@ -102,7 +117,7 @@ function toReport(uuid: string, at: number, event: string, distinctId: string, r
     watchUntil: parseWhen(str(p.watch_until)),
     attachments,
     issueNumber,
-    issueUrl: str(p.issue_url) || (issueNumber ? `https://github.com/${REPO}/issues/${issueNumber}` : ""),
+    issueUrl,
     agent: legacy ? str(p.agent) || "ardia" : "",
     command: str(p.about_command),
     recent: jsonList<unknown>(p.recent_commands ?? "").filter((x): x is string => typeof x === "string"),
@@ -170,6 +185,7 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
   const ids = people.filter((p) => /^[\w-]{6,64}$/.test(p));
   if (!ids.length) return out;
   const params = { ids: ids.join(",") };
+  const { builds } = await buildVersions();
   const [versions, exceptions] = await Promise.all([
     query(
       `SELECT DistinctId, groupUniqArray(toString(AppVersion)) FROM ${otelLogs(since)}
@@ -180,7 +196,7 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
       params,
     ),
     query(
-      `SELECT DistinctId, toUnixTimestamp64Milli(Timestamp), if(LogAttributes['crashed_version'] != '', LogAttributes['crashed_version'], toString(AppVersion)), ${EXCEPTION_TYPE}
+      `SELECT DistinctId, toUnixTimestamp64Milli(Timestamp), ${crashedVersionSql(builds)}, ${EXCEPTION_TYPE}
        FROM ${otelLogs(since - 86_400_000)}
        WHERE Event = '$exception' AND ${OTEL_VALID} AND DistinctId IN splitByChar(',', {ids:String}) AND ${otelDateSpan(since - 86_400_000)}
        ORDER BY Timestamp

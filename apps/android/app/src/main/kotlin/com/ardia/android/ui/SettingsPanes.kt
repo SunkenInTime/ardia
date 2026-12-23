@@ -198,6 +198,7 @@ internal fun TabsPane(browser: Browser) {
     val showGrid: (Boolean) -> Unit = { next ->
         if (next != grid) {
             browser.store.setFlag(SettingKey.DECK_GRID, next)
+            browser.layoutChanged()
             if (next) NativeTelemetry.countPublic(Counted.DeckGridShown, browser.incognito.value)
         }
     }
@@ -228,8 +229,10 @@ internal fun TabsPane(browser: Browser) {
     }
 }
 
+internal fun exportedTabs(urls: List<String>): String = urls.joinToString("\n") { cleanLink(it) }
+
 private fun exportOpenTabs(context: Context, browser: Browser) {
-    val urls = browser.visibleTabs(privately = false).map { it.url }.filter { it.startsWith("https://") || it.startsWith("http://") }
+    val urls = browser.visibleTabs(privately = false).sortedBy { it.position }.map { it.url }.filter { it.startsWith("https://") || it.startsWith("http://") }
     if (urls.isEmpty()) {
         browser.notice("No Open Tabs")
         return
@@ -237,7 +240,7 @@ private fun exportOpenTabs(context: Context, browser: Browser) {
     val send = Intent(Intent.ACTION_SEND)
         .setType("text/plain")
         .putExtra(Intent.EXTRA_SUBJECT, "Open Tabs from Ardia")
-        .putExtra(Intent.EXTRA_TEXT, urls.joinToString("\n"))
+        .putExtra(Intent.EXTRA_TEXT, exportedTabs(urls))
     runCatching { context.startActivity(Intent.createChooser(send, "Open Tabs from Ardia")) }
 }
 
@@ -303,6 +306,7 @@ internal fun PictureInPicturePane(browser: Browser) {
 internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
     val engineId = settingText(browser, SettingKey.SEARCH_ENGINE, "google")
     val suggestions = settingFlag(browser, SettingKey.SEARCH_SUGGESTIONS, true)
+    val opensOnLaunch = settingFlag(browser, SettingKey.AUTO_OPEN_KEYBOARD, false)
     val engineName = remember(engineId) { browser.store.omnibox.currentEngine().name }
     val siteCount = remember { runCatching { browser.store.omnibox.siteSearches().size }.getOrDefault(0) }
     SettingsGroup(header = "Search engine") {
@@ -327,6 +331,16 @@ internal fun SearchPane(browser: Browser, open: (SettingsPane) -> Unit) {
                 leading = { SettingsIconBadge(ArdiaSymbols.sparkles, SettingsBadgeTints.sky) },
             ) {
                 browser.store.setFlag(SettingKey.SEARCH_SUGGESTIONS, it)
+            }
+        }
+        item {
+            SettingsToggleRow(
+                "Auto Open Search",
+                opensOnLaunch,
+                detail = "Start typing in a new tab as soon as Ardia opens",
+                leading = { SettingsIconBadge(ArdiaSymbols.keyboardFill, SettingsBadgeTints.sky) },
+            ) {
+                browser.store.setFlag(SettingKey.AUTO_OPEN_KEYBOARD, it)
             }
         }
     }

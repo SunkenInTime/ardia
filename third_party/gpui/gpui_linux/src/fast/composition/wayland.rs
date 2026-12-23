@@ -117,6 +117,20 @@ pub(crate) fn get_pointer_window(
     })
 }
 
+pub(crate) fn touch_target(
+    state: &mut RefMut<WaylandClientState>,
+    surface_id: &ObjectId,
+    position: Point<Pixels>,
+) -> Option<(WaylandWindowStatePtr, Point<Pixels>)> {
+    let window = get_pointer_window(state, surface_id)?;
+    let position = state
+        .fast_composition_input_surfaces
+        .surfaces
+        .get(surface_id)
+        .map_or(position, |surface| window_position(surface, position));
+    Some((window, position))
+}
+
 /// Translate native-subsurface coordinates into the window coordinate space.
 pub(crate) fn pointer_position(
     state: &mut WaylandClientState,
@@ -691,7 +705,7 @@ impl SurfaceScene<'_> {
 /// `PlatformWindow::draw_composed`: draws each GPUI overlay on its
 /// subsurface, then the base content on the window surface, whose commit
 /// makes the synchronized overlays' frames appear with it.
-pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
+pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) -> bool {
     let state = window.borrow();
     let composition = state.fast_composition.0.clone();
     let mut composition_ref = composition.borrow_mut();
@@ -699,8 +713,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
     let Some(base_surface) = composition.base_surface else {
         drop(composition_ref);
         drop(state);
-        window.draw(scene.scene());
-        return;
+        return window.draw(scene.scene());
     };
 
     if composition.renderers_need_recreation
@@ -744,7 +757,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
                 Ok(surface_scene) => SurfaceScene::Replayed(surface_scene),
                 Err(error) => {
                     log::error!("replaying Wayland composition scene: {error:#}");
-                    return;
+                    return false;
                 }
             },
         };
@@ -787,7 +800,7 @@ pub(crate) fn draw_composed(window: &WaylandWindow, scene: ComposedScene<'_>) {
         }
     }
     drop(composition_ref);
-    window.draw(base_scene.as_scene());
+    window.draw(base_scene.as_scene())
 }
 
 /// `PlatformWindow::enable_window_composition`: composition needs

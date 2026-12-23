@@ -31,14 +31,20 @@ const LAND = "land";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
 const PR_EVENTS = new Set(["pull_request", "pull_request_target"]);
+const LAND_WORKFLOW = "land.yml";
+const ACTIVE_RUN_STATUSES = ["in_progress", "queued", "pending"];
+const LAND_RUN_STALE_MS = 90 * 60 * 1000;
+const LAND_RUN_LIST_PER_PAGE = 10;
+const CONTEXT_CONCURRENCY = 5;
+const MAX_WAKE_NUMBERS = 20;
 const CACHES_WORKFLOW = "caches.yml";
 const CACHE_USAGE_ROUTE = "GET /repos/{owner}/{repo}/actions/cache/usage";
 const CACHE_DISPATCH_BYTES = 7.5e9;
 const FLAKY_PATH = path.join(__dirname, "flaky.json");
-const TEAM_PATH = path.join(__dirname, "..", "TEAM.td");
+const OWNER_PATH = path.join(__dirname, "..", "OWNER.td");
 
 const PR_FIELDS = `
-  number title url updatedAt isDraft isCrossRepository headRefName headRefOid mergeable state ${gate.FACT_FIELDS}
+  number title url updatedAt isDraft isCrossRepository locked headRefName headRefOid mergeable state ${gate.FACT_FIELDS}
   autoMergeRequest { enabledAt }
   labels(first: 100) { totalCount nodes { name } }
   reviewThreads(first: ${THREAD_PAGE}) { totalCount nodes { isResolved } }
@@ -73,6 +79,7 @@ function describe(node, contexts, complete) {
     title: node.title,
     url: node.url,
     crossRepo: Boolean(node.isCrossRepository),
+    locked: Boolean(node.locked),
     branch: node.headRefName,
     base: node.baseRefName,
     baseOid: node.baseRefOid || "",
@@ -123,6 +130,7 @@ function stalledBody(pr, reasons, key, now) {
 function stalledPlan(pr, reasons, previous, now) {
   const labeled = pr.labels.includes(STALLED);
   if (!reasons || !reasons.length) return labeled || previous ? { action: "clear" } : { action: "none" };
+  if (pr.locked) return { action: "none" };
   const key = reasonsKey(reasons);
   if (labeled && previous && previous.key === key) return { action: "none" };
   if (now - Date.parse(pr.updatedAt) < QUIET_MS) return { action: "none" };
@@ -134,7 +142,7 @@ function parseTeam(text) {
 }
 
 function loadTeam() {
-  return parseTeam(fs.readFileSync(TEAM_PATH, "utf8"));
+  return parseTeam(fs.readFileSync(OWNER_PATH, "utf8"));
 }
 
 function validateFlaky(entries, now = Date.now()) {
@@ -287,8 +295,28 @@ async function contextsFor(github, repo, node) {
   return full && full.head === node.headRefOid && full.baseOid === (node.baseRefOid || "") ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
 }
 
+async function mapConcurrent(items, limit, worker) {
+  const results = new Array(items.length);
+  const width = Math.max(1, Math.min(limit, items.length));
+  let next = 0;
+  let failed = false;
+  const workers = Array.from({ length: width }, async () => {
+    while (!failed && next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = await worker(items[index], index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 async function readPrs(github, repo, now, visualCache, uiSurfaceCache) {
-  const prs = [];
   const issueCache = new Map();
   const read = async (node) => {
     const { contexts, complete } = await contextsFor(github, repo, node);
@@ -298,14 +326,17 @@ async function readPrs(github, repo, now, visualCache, uiSurfaceCache) {
   let defaultBranch = "main";
   let mainSha = "";
   let autoMergeAllowed = false;
+  const nodes = [];
   for (let page = 0; page < 50; page += 1) {
     const data = await github.graphql(BOARD_QUERY, { owner: repo.owner, name: repo.repo, cursor });
-    const repository = data && data.repository;
-    const branchRef = repository && repository.defaultBranchRef;
-    if (!branchRef || !branchRef.name || !branchRef.target || !branchRef.target.oid) throw new Error("GitHub returned no repository default branch for the board");
-    defaultBranch = branchRef.name;
-    mainSha = branchRef.target.oid;
-    autoMergeAllowed = Boolean(repository.autoMergeAllowed);
+    if (page === 0) {
+      const repository = data && data.repository;
+      const branchRef = repository && repository.defaultBranchRef;
+      if (!branchRef || !branchRef.name || !branchRef.target || !branchRef.target.oid) throw new Error("GitHub returned no repository default branch for the board");
+      defaultBranch = branchRef.name;
+      mainSha = branchRef.target.oid;
+      autoMergeAllowed = Boolean(repository.autoMergeAllowed);
+    }
     const connection = gate.pullRequestsOf(data);
     let older = false;
     for (const node of connection.nodes) {
@@ -314,21 +345,27 @@ async function readPrs(github, repo, now, visualCache, uiSurfaceCache) {
         older = true;
         break;
       }
-      prs.push(await read(node));
+      nodes.push(node);
     }
     if (older || !connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
   }
+  const prs = await mapConcurrent(nodes, CONTEXT_CONCURRENCY, read);
   const seen = new Set(prs.map((pr) => pr.number));
   const flagged = await github.graphql(STALLED_SEARCH_QUERY, { search: `repo:${repo.owner}/${repo.repo} is:pr is:open label:${STALLED}` });
+  const extraNumbers = [];
   for (const hit of (flagged && flagged.search && flagged.search.nodes) || []) {
     if (!hit || seen.has(hit.number)) continue;
-    const data = await github.graphql(ONE_PR_QUERY, { owner: repo.owner, name: repo.repo, number: hit.number });
-    const node = data && data.repository && data.repository.pullRequest;
-    if (!node || node.state !== "OPEN") continue;
-    prs.push(await read(node));
     seen.add(hit.number);
+    extraNumbers.push(hit.number);
   }
+  const extraPrs = await mapConcurrent(extraNumbers, CONTEXT_CONCURRENCY, async (number) => {
+    const data = await github.graphql(ONE_PR_QUERY, { owner: repo.owner, name: repo.repo, number });
+    const node = data && data.repository && data.repository.pullRequest;
+    if (!node || node.state !== "OPEN") return null;
+    return read(node);
+  });
+  for (const pr of extraPrs) if (pr) prs.push(pr);
   return { prs, defaultBranch, mainSha, autoMergeAllowed };
 }
 
@@ -386,22 +423,54 @@ async function stalledCommentId(github, repo, number, previous) {
   return (await ownedStalledComment(github, repo, number, previous && previous.commentId)) || (await findStalledComment(github, repo, number));
 }
 
+function isLockedError(error) {
+  return Boolean(error && error.status === 403 && /issue is locked/i.test(String(error.message || "")));
+}
+
 async function applyStalled(github, repo, pr, plan, previous, core) {
   const params = { owner: repo.owner, repo: repo.repo, issue_number: pr.number };
-  const ignoreMissing = (error) => {
-    if (error.status !== 404) throw error;
+  const ignoreMissingOrLocked = (error) => {
+    if (error.status !== 404 && !isLockedError(error)) throw error;
   };
   if (plan.action === "clear") {
-    if (pr.labels.includes(STALLED)) await github.rest.issues.removeLabel({ ...params, name: STALLED }).catch(ignoreMissing);
+    if (pr.labels.includes(STALLED)) await github.rest.issues.removeLabel({ ...params, name: STALLED }).catch(ignoreMissingOrLocked);
+    if (pr.locked) {
+      core.info(`#${pr.number}: locked, keeping stalled note state until unlocked`);
+      return previous || null;
+    }
     const commentId = await stalledCommentId(github, repo, pr.number, previous);
-    if (commentId) await github.rest.issues.deleteComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId }).catch(ignoreMissing);
+    if (commentId) {
+      try {
+        await github.rest.issues.deleteComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId });
+      } catch (error) {
+        if (isLockedError(error)) {
+          core.info(`#${pr.number}: locked, keeping stalled note state until unlocked`);
+          return previous || { key: "", commentId };
+        }
+        if (error.status !== 404) throw error;
+      }
+    }
     core.info(`#${pr.number}: no longer stalled`);
     return null;
   }
+  if (pr.locked) {
+    core.info(`#${pr.number}: locked, skipping stalled note`);
+    return previous || null;
+  }
   let commentId = await stalledCommentId(github, repo, pr.number, previous);
-  if (commentId) await github.rest.issues.updateComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId, body: plan.body });
-  else commentId = (await github.rest.issues.createComment({ ...params, body: plan.body })).data.id;
-  if (!pr.labels.includes(STALLED)) await github.rest.issues.addLabels({ ...params, labels: [STALLED] });
+  try {
+    if (commentId) await github.rest.issues.updateComment({ owner: repo.owner, repo: repo.repo, comment_id: commentId, body: plan.body });
+    else commentId = (await github.rest.issues.createComment({ ...params, body: plan.body })).data.id;
+  } catch (error) {
+    if (!isLockedError(error)) throw error;
+    core.info(`#${pr.number}: locked, skipping stalled note`);
+    return previous || null;
+  }
+  if (!pr.labels.includes(STALLED)) {
+    await github.rest.issues.addLabels({ ...params, labels: [STALLED] }).catch((error) => {
+      if (!isLockedError(error)) throw error;
+    });
+  }
   core.info(`#${pr.number}: stalled (${plan.key})`);
   return { key: plan.key, commentId };
 }
@@ -481,6 +550,85 @@ async function guardCacheUsage(github, repo, defaultBranch, core, dryRun) {
   }
 }
 
+function gateStateMatches(verdict, previous) {
+  if (!previous) return false;
+  if (verdict.state === "pending") return previous.status !== "COMPLETED";
+  const conclusion = previous.conclusion ? previous.conclusion.toLowerCase() : "";
+  return previous.status === "COMPLETED" && conclusion === verdict.state;
+}
+
+function pickLandWakeTarget(prs, byHead, unseenSiblings, rawVerdicts, rerunNumbers = new Set()) {
+  const seen = new Set();
+  const candidates = [];
+  for (const pr of prs) {
+    if (!pr || pr.justMerged || !pr.head || seen.has(pr.head)) continue;
+    seen.add(pr.head);
+    const group = byHead.get(pr.head) || [pr];
+    const extra = unseenSiblings.get(pr.head) || [];
+    const numbers = [...new Set([...group, ...extra].map((item) => item.number))].sort((a, b) => a - b).slice(0, MAX_WAKE_NUMBERS);
+    const verdict = rawVerdicts.get(pr.head);
+    if (!verdict) continue;
+    const headContexts = group.flatMap((sibling) => sibling.contexts || []);
+    const previous = gate.latestGateRun(headContexts);
+    const drifted = !gateStateMatches(verdict, previous);
+    const hasLand = group.some((sibling) => sibling.labels.includes(LAND));
+    const rerun = group.some((sibling) => rerunNumbers.has(sibling.number));
+    if (hasLand && drifted) candidates.push({ priority: 0, head: pr.head, numbers, reason: "drifted" });
+    else if (hasLand && (verdict.state === "pending" || rerun)) candidates.push({ priority: 1, head: pr.head, numbers, reason: rerun ? "rerun" : "pending" });
+    else if (drifted) candidates.push({ priority: 2, head: pr.head, numbers, reason: "drifted" });
+  }
+  candidates.sort((a, b) => a.priority - b.priority);
+  return candidates[0] || null;
+}
+
+function isFreshActiveRun(run, now) {
+  if (!run) return false;
+  const stamp = run.run_started_at || run.created_at;
+  if (!stamp) return true;
+  const started = Date.parse(stamp);
+  if (!Number.isFinite(started)) return true;
+  return now - started <= LAND_RUN_STALE_MS;
+}
+
+async function wakeLand(github, repo, defaultBranch, target, core, dryRun, now = Date.now()) {
+  if (!target) return null;
+  try {
+    const actionsApi = github && github.rest && github.rest.actions;
+    if (!actionsApi || typeof actionsApi.listWorkflowRuns !== "function" || typeof actionsApi.createWorkflowDispatch !== "function") {
+      core.warning("land wake: github.rest.actions is unavailable");
+      return null;
+    }
+    for (const status of ACTIVE_RUN_STATUSES) {
+      const { data } = await actionsApi.listWorkflowRuns({
+        owner: repo.owner,
+        repo: repo.repo,
+        workflow_id: LAND_WORKFLOW,
+        status,
+        per_page: LAND_RUN_LIST_PER_PAGE,
+      });
+      const active = ((data && data.workflow_runs) || []).find((run) => isFreshActiveRun(run, now));
+      if (active) {
+        core.info(`Land run ${active.id} (${active.status || status}) is already active: nothing to wake for ${target.head.slice(0, 9)}.`);
+        return null;
+      }
+    }
+    if (!dryRun) {
+      await actionsApi.createWorkflowDispatch({
+        owner: repo.owner,
+        repo: repo.repo,
+        workflow_id: LAND_WORKFLOW,
+        ref: defaultBranch,
+        inputs: { sha: target.head, numbers: target.numbers.join(",") },
+      });
+    }
+    core.info(`Land wake (${target.reason}) for ${target.numbers.map((number) => `#${number}`).join(",")} at ${target.head.slice(0, 9)}: ${dryRun ? "would dispatch" : "dispatched"} ${LAND_WORKFLOW} on ${defaultBranch}`);
+    return { action: dryRun ? "would-wake-land" : "wake-land", head: target.head, numbers: target.numbers, reason: target.reason };
+  } catch (error) {
+    core.warning(`land wake: ${error.message}`);
+    return null;
+  }
+}
+
 async function stillMergeable(github, repo, candidate, defaultBranch) {
   const { data } = await github.rest.pulls.get({ owner: repo.owner, repo: repo.repo, pull_number: candidate.number });
   const labels = (data.labels || []).map((item) => item.name);
@@ -513,13 +661,16 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   const byHead = new Map();
   for (const pr of prs) byHead.set(pr.head, [...(byHead.get(pr.head) || []), pr]);
   const { found: unseenSiblings, unread: unreadHeads } = await siblingsOutsideRead(github, repo, prs, byHead, visualCache, uiSurfaceCache);
+  const rawVerdicts = new Map();
   const verdicts = new Map(
     prs.map((pr) => {
       const known = byHead.get(pr.head).map((sibling) => [sibling.number, gate.evaluate(sibling)]);
       const unseen = (unseenSiblings.get(pr.head) || []).map((sibling) => [sibling.number, gate.evaluate({ ...pr, ...sibling })]);
       const hidden = unreadHeads.has(pr.head) ? [[pr.number, { state: "pending", reasons: [`${gate.HEAD_UNREAD}: GitHub hid a pull request that shares this head`] }]] : [];
       const headContexts = byHead.get(pr.head).flatMap((sibling) => sibling.contexts);
-      return [pr.number, gate.confirmedVerdict(gate.combineVerdicts([...known, ...unseen, ...hidden]), headContexts)];
+      const combined = gate.combineVerdicts([...known, ...unseen, ...hidden]);
+      rawVerdicts.set(pr.head, combined);
+      return [pr.number, gate.confirmedVerdict(combined, headContexts)];
     }),
   );
   const actions = [];
@@ -539,18 +690,24 @@ async function run({ github, context, core, now = Date.now(), appToken = process
         if (current.state !== "open" || current.base.ref !== pr.base) return;
         if ((await branchSha(github, repo, pr.base)) !== landed.get(pr.base)) return;
         await github.rest.pulls.update({ owner: repo.owner, repo: repo.repo, pull_number: pr.number, base: defaultBranch });
-        await github.rest.issues.createComment({ owner: repo.owner, repo: repo.repo, issue_number: pr.number, body: `${RETARGET_MARKER}\n\`${pr.base}\` already landed in \`${defaultBranch}\`, so this PR now targets \`${defaultBranch}\`. Merge \`${defaultBranch}\` into it if GitHub shows conflicts from the squashed base.` });
+        await github.rest.issues.createComment({ owner: repo.owner, repo: repo.repo, issue_number: pr.number, body: `${RETARGET_MARKER}\n\`${pr.base}\` already landed in \`${defaultBranch}\`, so this PR now targets \`${defaultBranch}\`. Merge \`${defaultBranch}\` into it if GitHub shows conflicts from the squashed base.` }).catch((error) => {
+          if (!isLockedError(error)) throw error;
+        });
         actions.push({ number: pr.number, action: "retarget", from: pr.base });
         pr.base = defaultBranch;
       });
     }
   }
 
+  const rerunNumbers = new Set();
   const flaky = loadFlaky(now);
   if (flaky.expired.length) core.warning(`Expired flaky.json entries, no longer retried: ${flaky.expired.map((entry) => `#${entry.issue}`).join(", ")}`);
   if (flaky.active.length) {
     const rerun = await rerunFlakes(github, repo, failedRuns(prs, examined), flaky.active, examined, core, dryRun, failures);
-    for (const item of rerun) actions.push({ number: item.number, action: dryRun ? "would-rerun" : "rerun", runId: item.runId, issue: item.issue });
+    for (const item of rerun) {
+      rerunNumbers.add(item.number);
+      actions.push({ number: item.number, action: dryRun ? "would-rerun" : "rerun", runId: item.runId, issue: item.issue });
+    }
   }
 
   const candidates = jsonCandidates(prs, tried, mainSha, defaultBranch);
@@ -582,6 +739,8 @@ async function run({ github, context, core, now = Date.now(), appToken = process
               repo: repo.repo,
               issue_number: result.number,
               body: `${MERGED_MARKER}\nMerged \`${defaultBranch}\` into this branch (${result.head.slice(0, 9)}) because its only conflicts were in JSON registries: ${result.files.map((file) => `\`${file}\``).join(", ")}. Pull before your next push: \`git pull --no-rebase\`.`,
+            }).catch((error) => {
+              if (!isLockedError(error)) throw error;
             }),
           );
         }
@@ -608,9 +767,10 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     }
     let flagged = pr.labels.includes(STALLED) || Boolean(previous);
     if (plan.action !== "none") {
-      actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
-      flagged = plan.action === "flag";
-      if (!dryRun) {
+      if (dryRun) {
+        actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
+        flagged = plan.action === "flag";
+      } else {
         if (plan.action === "flag" && !pr.labels.includes(STALLED) && !ensuredStalledLabel) {
           ensuredStalledLabel = true;
           await attempt("stalled label", () => ensureLabel(github, repo, STALLED_SPEC));
@@ -619,6 +779,10 @@ async function run({ github, context, core, now = Date.now(), appToken = process
           const next = await applyStalled(github, repo, pr, plan, previous, core);
           if (next) stalledState[pr.number] = next;
           else delete stalledState[pr.number];
+          flagged = plan.action === "flag" ? Boolean(next) : false;
+          if (plan.action === "clear" || next) {
+            actions.push({ number: pr.number, action: plan.action === "flag" ? "stalled" : "unstalled" });
+          }
         });
       }
     }
@@ -627,6 +791,9 @@ async function run({ github, context, core, now = Date.now(), appToken = process
 
   const cacheAction = await guardCacheUsage(github, repo, defaultBranch, core, dryRun);
   if (cacheAction) actions.push(cacheAction);
+
+  const wakeAction = await wakeLand(github, repo, defaultBranch, pickLandWakeTarget(prs, byHead, unseenSiblings, rawVerdicts, rerunNumbers), core, dryRun, now);
+  if (wakeAction) actions.push(wakeAction);
 
   const open = new Set(prs.map((pr) => String(pr.number)));
   const activeVisual = new Set(
@@ -663,10 +830,20 @@ module.exports = {
   QUIET_MS,
   MAX_FLAKY_DAYS,
   MAX_NEW_FLAGS,
+  LAND_WORKFLOW,
+  LAND_RUN_STALE_MS,
+  CONTEXT_CONCURRENCY,
   CACHES_WORKFLOW,
   CACHE_USAGE_ROUTE,
   CACHE_DISPATCH_BYTES,
   guardCacheUsage,
+  gateStateMatches,
+  pickLandWakeTarget,
+  isFreshActiveRun,
+  wakeLand,
+  isLockedError,
+  applyStalled,
+  mapConcurrent,
   describe,
   parseTeam,
   stalledReasons,

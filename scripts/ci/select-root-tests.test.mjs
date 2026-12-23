@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { chooseShards, fileWeight, globToRegExp, namedPaths, namesFile, partitionFiles, readRootTestGlobs, scopedTestFiles, selectGlobs, shardOnePenalty, skipExpected } from "./select-root-tests.mjs";
 import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -104,9 +105,9 @@ test("scoped PRs use one shard for small subsets and two for larger or slow subs
   const files = Array.from({ length: 20 }, (_, i) => `test-${i}.test.mjs`);
   assert.deepEqual(chooseShards({ full: false, files }), [1]);
   assert.deepEqual(chooseShards({ full: false, files: [...files, "extra.test.mjs"] }), [1, 2]);
-  const slow = ["scripts/agent/run.test.mjs", "scripts/symbolicate-crash.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui-wayland-input.test.mjs"];
+  const slow = ["scripts/ci/workflow-paths.test.mjs", "scripts/agent/run.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/linux/smoke-gpui.test.mjs"];
   assert.deepEqual(chooseShards({ full: false, files: slow }), [1, 2]);
-  assert.deepEqual(chooseShards({ full: false, files: [...slow.slice(0, 3), "scripts/ci/workflow-paths.test.mjs"] }), [1, 2]);
+  assert.deepEqual(chooseShards({ full: false, files: [...slow.slice(0, 3), "scripts/linux/smoke-gpui-wayland-input.test.mjs"] }), [1, 2]);
 });
 
 test("every root test lands exactly once with balanced work including shard one's extra steps", () => {
@@ -131,13 +132,24 @@ test("every root test lands exactly once with balanced work including shard one'
     assert.deepEqual(partitionFiles(files.toReversed(), 4, penalty), buckets);
     const weights = buckets.map((bucket, index) => bucket.files.reduce((sum, file) => sum + fileWeight(file), index === 0 ? penalty : 0));
     assert.ok(Math.max(...weights) - Math.min(...weights) <= 1, weights.join(", "));
-    assert.ok(!buckets[0].files.includes("scripts/agent/run.test.mjs"));
+    assert.ok(!buckets[0].files.includes("scripts/linux/crash-report-test.test.mjs"));
     if (expected === 12) {
       const slowest = files.toSorted((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b)).slice(0, 4);
       for (const bucket of buckets) assert.ok(slowest.includes(bucket.files[0]));
-      for (const file of ["scripts/linux/smoke-gpui-wayland-input.test.mjs", "scripts/agent/run.test.mjs", "scripts/symbolicate-crash.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs"]) {
+      for (const file of ["scripts/linux/crash-report-test.test.mjs", "scripts/linux/smoke-gpui-wayland.test.mjs", "scripts/ci/workflow-paths.test.mjs", "scripts/release/signed-carryover.test.mjs"]) {
         assert.ok(slowest.includes(file), file);
       }
+      assert.ok(fileWeight("scripts/agent/run.test.mjs") <= 55);
+      assert.ok(fileWeight("scripts/release/signed-carryover.test.mjs") <= 60);
+      assert.ok(fileWeight("scripts/agent/kill-while-deleting.test.mjs") >= 30);
+      assert.notEqual(
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/crash-report-test.test.mjs")),
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/linux/smoke-gpui-wayland.test.mjs")),
+      );
+      assert.notEqual(
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/ci/workflow-paths.test.mjs")),
+        buckets.findIndex((bucket) => bucket.files.includes("scripts/release/signed-carryover.test.mjs")),
+      );
     }
   }
 });
@@ -275,6 +287,31 @@ test("a pull request that changes anything the privacy host scan reads runs it",
   for (const file of ["spec/privacy.md", ...roots.map((root) => (root.endsWith(".json") ? root : `${root}/src/new.rs`))]) {
     const { full, globs } = selectGlobs({ eventName: "pull_request", fullCi: "", allGlobs: readRootTestGlobs(), changedFiles: [file] });
     assert.ok(full || globs.includes("scripts/privacy-endpoints.test.mjs"), file);
+  }
+});
+
+test("a pull request that changes any script the entry guard scan reads runs it", () => {
+  const testFile = "scripts/lib/entry-guards.test.mjs";
+  const scan = readFileSync(testFile, "utf8").match(/"ls-files", "-z", ([^\]]*)\]/)[1];
+  const extensions = [...scan.matchAll(/"\*(\.\w+)"/g)].map(([, extension]) => extension);
+  assert.ok(extensions.length >= 5);
+  for (const folder of ["scripts/release", "scripts/agent", "scripts/benchmarks", "apps/dashboard/src", "apps/docs/scripts", "extras"]) {
+    for (const extension of extensions) {
+      const file = `${folder}/new${extension}`;
+      const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+      assert.ok(full || globs.includes(testFile), file);
+    }
+  }
+});
+
+test("a pull request that changes any script the hello scan reads runs it", () => {
+  const testFile = "scripts/lib/control-start.test.mjs";
+  const scan = new RegExp(readFileSync(testFile, "utf8").match(/filter\(\(path\) => \/(.*?)\/\.test\(path\)/)[1]);
+  const scanned = trackedFiles().filter((file) => file.startsWith("scripts/") && scan.test(file));
+  assert.ok(scanned.length > 100 && scanned.some((file) => file.endsWith(".ps1")) && scanned.some((file) => file.startsWith("scripts/agent/")));
+  for (const file of scanned) {
+    const { full, globs } = selectGlobs({ eventName: "pull_request", allGlobs, changedFiles: [file] });
+    assert.ok(full || globs.includes(testFile), file);
   }
 });
 

@@ -24,6 +24,7 @@ function boot(hero: HTMLElement, winter: boolean, reducedMotion: boolean, hunt: 
       hunt,
       flakes,
       opening: winter ? [SUNRISE_FROM, cycleAt(0.15)] : undefined,
+      siteHero: true,
       reducedMotion,
       restWhenUnfocused: true,
       onFirstFrame() {
@@ -56,7 +57,7 @@ function boot(hero: HTMLElement, winter: boolean, reducedMotion: boolean, hunt: 
 }
 
 function init(hero: HTMLElement) {
-  const hunt = new BayHunt();
+  const hunt = new BayHunt(3.65);
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let flakes: Snowfall | undefined;
   let removeEggs: (() => void) | undefined;

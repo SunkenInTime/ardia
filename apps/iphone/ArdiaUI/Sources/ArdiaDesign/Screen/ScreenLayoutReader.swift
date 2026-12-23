@@ -49,6 +49,7 @@ private struct ScreenProbe: View {
   @Binding var space: ScreenSpace
   @State private var hinge = ScreenSpace.Hinge.none
   @State private var divisions: [CGRect] = []
+  @State private var occlusions: [CGRect] = []
   @State private var frame = ProbeFrame()
 
   var body: some View {
@@ -58,10 +59,15 @@ private struct ScreenProbe: View {
       } action: { frame = $0 }
       .modifier(DivisionProbe(divisions: $divisions))
       .modifier(HingeProbe(hinge: $hinge))
+      .background {
+        Color.clear
+          .modifier(OcclusionProbe(occlusions: $occlusions))
+          .ignoresSafeArea()
+      }
       .allowsHitTesting(false)
       .accessibilityHidden(true)
-      .onChange(of: ProbeReading(frame: frame, hinge: hinge, divisions: divisions), initial: true) { _, reading in
-        let next = ScreenSpace(size: reading.frame.size, safeInsets: reading.frame.insets, divisions: reading.divisions, hinge: reading.hinge)
+      .onChange(of: ProbeReading(frame: frame, hinge: hinge, divisions: divisions, occlusions: occlusions), initial: true) { _, reading in
+        let next = ScreenSpace(size: reading.frame.size, safeInsets: reading.frame.insets, divisions: reading.divisions, occlusions: reading.hinge == .none ? [] : reading.occlusions, hinge: reading.hinge)
         if next != space { space = next }
       }
   }
@@ -80,6 +86,7 @@ nonisolated private struct ProbeReading: Equatable {
   var frame: ProbeFrame
   var hinge: ScreenSpace.Hinge
   var divisions: [CGRect]
+  var occlusions: [CGRect]
 }
 
 public struct DivisionProbe: ViewModifier {
@@ -95,6 +102,24 @@ public struct DivisionProbe: ViewModifier {
       content.onGeometryChange(for: [CGRect].self) { proxy in
         proxy.reservedRegions(kind: .division, layoutDirectionBehavior: .fixed).filter(\.isActive).map(\.frame)
       } action: { divisions = $0 }
+    } else {
+      content
+    }
+    #else
+    content
+    #endif
+  }
+}
+
+private struct OcclusionProbe: ViewModifier {
+  @Binding var occlusions: [CGRect]
+
+  func body(content: Content) -> some View {
+    #if os(iOS)
+    if #available(iOS 27.1, *) {
+      content.onGeometryChange(for: [CGRect].self) { proxy in
+        proxy.reservedRegions(kind: .occlusion, layoutDirectionBehavior: .fixed).filter(\.isActive).map(\.frame)
+      } action: { occlusions = $0 }
     } else {
       content
     }

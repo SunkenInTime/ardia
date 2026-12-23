@@ -21,6 +21,7 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
+use crate::fast::text_format_cache::{self, ShapeError, Shaper, TextFormatCache};
 use crate::*;
 use gpui::*;
 
@@ -34,12 +35,12 @@ pub(crate) struct FontInfo {
 }
 
 pub(crate) struct DirectWriteTextSystem {
-    components: DirectWriteComponents,
-    state: RwLock<DirectWriteState>,
+    pub(crate) components: DirectWriteComponents,
+    pub(crate) state: RwLock<DirectWriteState>,
 }
 
 pub(crate) struct DirectWriteComponents {
-    locale: HSTRING,
+    pub(crate) locale: HSTRING,
     pub(crate) factory: IDWriteFactory5,
     in_memory_loader: IDWriteInMemoryFontFileLoader,
     builder: IDWriteFontSetBuilder1,
@@ -61,10 +62,10 @@ impl Drop for DirectWriteComponents {
 pub(crate) struct DirectWriteState {
     pub(crate) system_font_collection: IDWriteFontCollection1,
     pub(crate) custom_font_collection: IDWriteFontCollection1,
-    fonts: Vec<FontInfo>,
+    pub(crate) fonts: Vec<FontInfo>,
     font_to_font_id: HashMap<Font, FontId>,
     font_info_cache: HashMap<usize, FontId>,
-    layout_line_scratch: Vec<u16>,
+    pub(crate) text_formats: TextFormatCache,
 }
 
 impl DirectWriteTextSystem {
@@ -115,7 +116,7 @@ impl DirectWriteTextSystem {
                 fonts: Vec::new(),
                 font_to_font_id: HashMap::default(),
                 font_info_cache: HashMap::default(),
-                layout_line_scratch: Vec::new(),
+                text_formats: TextFormatCache::default(),
             }),
         })
     }
@@ -175,11 +176,7 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        self.state
-            .write()
-            .layout_line(&self.components, text, font_size, runs)
-            .log_err()
-            .unwrap_or_else(|| glyphless_layout(text, font_size))
+        text_format_cache::layout_line(self, text, font_size, runs)
     }
 
     fn recommended_rendering_mode(
@@ -235,6 +232,7 @@ impl DirectWriteState {
             .is_some();
             if font_collection_updated && let Some(collection) = collection {
                 self.system_font_collection = collection;
+                self.text_formats.clear();
             }
             font_id = select_font(self, font);
         };
@@ -277,6 +275,7 @@ impl DirectWriteState {
         let set = unsafe { components.builder.CreateFontSet()? };
         let collection = unsafe { components.factory.CreateFontCollectionFromFontSet(&set)? };
         self.custom_font_collection = collection;
+        self.text_formats.clear();
 
         Ok(())
     }
@@ -409,15 +408,18 @@ impl DirectWriteState {
         None
     }
 
-    fn layout_line(
-        &mut self,
+    pub(crate) fn shape_line(
+        shaper: &mut Shaper<'_>,
         components: &DirectWriteComponents,
         text: &str,
         font_size: Pixels,
         font_runs: &[FontRun],
-    ) -> Result<LineLayout> {
+        text_wide: &mut Vec<u16>,
+    ) -> Result<LineLayout, ShapeError> {
         if !text.contains(is_line_separator) {
-            return self.layout_line_without_separators(components, text, font_size, font_runs);
+            return Self::layout_line_without_separators(
+                shaper, components, text, font_size, font_runs, text_wide,
+            );
         }
 
         // DirectWrite honors mandatory breaks even without wrapping. Keep each
@@ -449,8 +451,14 @@ impl DirectWriteState {
                 }
             }
 
-            let segment_layout =
-                self.layout_line_without_separators(components, segment, font_size, &segment_runs)?;
+            let segment_layout = Self::layout_line_without_separators(
+                shaper,
+                components,
+                segment,
+                font_size,
+                &segment_runs,
+                text_wide,
+            )?;
             for mut run in segment_layout.runs {
                 for glyph in &mut run.glyphs {
                     glyph.index += text_offset;
@@ -473,48 +481,34 @@ impl DirectWriteState {
     }
 
     fn layout_line_without_separators(
-        &mut self,
+        shaper: &mut Shaper<'_>,
         components: &DirectWriteComponents,
         text: &str,
         font_size: Pixels,
         font_runs: &[FontRun],
-    ) -> Result<LineLayout> {
+        text_wide: &mut Vec<u16>,
+    ) -> Result<LineLayout, ShapeError> {
         if font_runs.is_empty() {
             return Ok(glyphless_layout(text, font_size));
         }
         unsafe {
-            self.layout_line_scratch.clear();
-            self.layout_line_scratch.extend(text.encode_utf16());
-            let text_wide = &*self.layout_line_scratch;
+            text_wide.clear();
+            text_wide.extend(text.encode_utf16());
 
             let mut utf8_offset = 0usize;
             let mut utf16_offset = 0u32;
             let text_layout = {
                 let first_run = &font_runs[0];
-                let font_info = &self.fonts[first_run.font_id.0];
-                let collection = &font_info.font_collection;
-                let format: IDWriteTextFormat1 = components
-                    .factory
-                    .CreateTextFormat(
-                        &font_info.font_family_h,
-                        collection,
-                        font_info.font_face.GetWeight(),
-                        font_info.font_face.GetStyle(),
-                        DWRITE_FONT_STRETCH_NORMAL,
-                        font_size.as_f32(),
-                        &components.locale,
-                    )?
-                    .cast()?;
-                if let Some(ref fallbacks) = font_info.fallbacks {
-                    format.SetFontFallback(fallbacks)?;
-                }
+                let format =
+                    text_format_cache::format(shaper, components, first_run.font_id, font_size)?;
 
                 let layout = components.factory.CreateTextLayout(
                     text_wide,
-                    &format,
+                    format,
                     f32::INFINITY,
                     f32::INFINITY,
                 )?;
+                let font_info = &shaper.fonts[first_run.font_id.0];
                 let current_text = &text[utf8_offset..(utf8_offset + first_run.len)];
                 utf8_offset += first_run.len;
                 let current_text_utf16_length = current_text.encode_utf16().count() as u32;
@@ -539,7 +533,7 @@ impl DirectWriteState {
             };
             let mut break_ligatures = true;
             for run in &font_runs[1..] {
-                let font_info = &self.fonts[run.font_id.0];
+                let font_info = &shaper.fonts[run.font_id.0];
                 let current_text = &text[utf8_offset..(utf8_offset + run.len)];
                 utf8_offset += run.len;
                 let current_text_utf16_length = current_text.encode_utf16().count() as u32;
@@ -567,7 +561,8 @@ impl DirectWriteState {
 
             let mut runs = Vec::new();
             let mut renderer_context = RendererContext {
-                text_system: self,
+                text_system: shaper,
+                needs_write: false,
                 components,
                 index_converter: StringIndexConverter::new(text),
                 runs: &mut runs,
@@ -580,6 +575,9 @@ impl DirectWriteState {
                 0.0,
                 0.0,
             )?;
+            if renderer_context.needs_write {
+                return Err(ShapeError::NeedsWrite);
+            }
             let width = px(renderer_context.width);
 
             Ok(LineLayout {
@@ -1179,9 +1177,10 @@ impl TextRenderer {
 }
 
 struct RendererContext<'t, 'a, 'b> {
-    text_system: &'t mut DirectWriteState,
-    components: &'a DirectWriteComponents,
-    index_converter: StringIndexConverter<'a>,
+    text_system: &'t mut Shaper<'a>,
+    needs_write: bool,
+    components: &'b DirectWriteComponents,
+    index_converter: StringIndexConverter<'b>,
     runs: &'b mut Vec<ShapedRun>,
     layout: &'b IDWriteTextLayout,
     width: f32,
@@ -1345,32 +1344,31 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
         };
 
         let font_face_key = font_face.cast::<IUnknown>().unwrap().as_raw().addr();
-        let font_id = context
+        let known_font_id = context
             .text_system
             .font_info_cache
             .get(&font_face_key)
-            .copied()
+            .copied();
+        let font_id = if let Some(font_id) = known_font_id {
+            font_id
+        } else {
             // in some circumstances, we might be getting served a FontFace that we did not create ourselves
             // so create a new font from it and cache it accordingly. The usual culprit here seems to be Segoe UI Symbol
-            .map_or_else(
-                || {
-                    let font = font_face_to_font(font_face, &self.locale)
-                        .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
-                    let font_id = match context.text_system.font_to_font_id.get(&font) {
-                        Some(&font_id) => font_id,
-                        None => context
-                            .text_system
-                            .select_and_cache_font(context.components, &font)
-                            .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
-                    };
-                    context
-                        .text_system
-                        .font_info_cache
-                        .insert(font_face_key, font_id);
-                    windows::core::Result::Ok(font_id)
-                },
-                Ok,
-            )?;
+            let Shaper::Write(state) = context.text_system else {
+                context.needs_write = true;
+                return Ok(());
+            };
+            let font = font_face_to_font(font_face, &self.locale)
+                .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?;
+            let font_id = match state.font_to_font_id.get(&font) {
+                Some(&font_id) => font_id,
+                None => state
+                    .select_and_cache_font(context.components, &font)
+                    .ok_or_else(|| Error::new(DWRITE_E_NOFONT, "Failed to create font"))?,
+            };
+            state.font_info_cache.insert(font_face_key, font_id);
+            font_id
+        };
 
         if let Some(text) = text {
             // Tabs have layout advances but no glyph advances. Keep invisible
@@ -1817,7 +1815,7 @@ fn is_color_glyph(
 
 const DEFAULT_LOCALE_NAME: PCWSTR = windows::core::w!("en-US");
 
-fn glyphless_layout(text: &str, font_size: Pixels) -> LineLayout {
+pub(crate) fn glyphless_layout(text: &str, font_size: Pixels) -> LineLayout {
     LineLayout {
         font_size,
         len: text.len(),

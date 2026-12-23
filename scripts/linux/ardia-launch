@@ -270,6 +270,26 @@ app_crash_folder() {
   fi
 }
 
+keep_page_memory_out_of_core_dumps() {
+  local settings=/proc/self/coredump_filter kernel_default=0x33 file_headers=0x10 was
+  unset ARDIA_MAIN_CORE_DUMP_FILTER
+  [[ "${ARDIA_CORE_DUMPS:-}" != full && -r "$settings" ]] || return 0
+  read -r was < "$settings" || return 0
+  [[ "$was" =~ ^[0123456789abcdef]{1,8}$ ]] || return 0
+  (( (16#$was & ~kernel_default) == 0 )) || return 0
+  if printf '0x%x' $(( 16#$was & file_headers )) 2>/dev/null > "$settings"; then
+    export ARDIA_MAIN_CORE_DUMP_FILTER=$was
+  fi
+}
+
+desktop_links=()
+if [[ -n "${APPIMAGE:-}" && -f "$here/libardia_app.so" ]]; then
+  desktop_links=("$@")
+  if [[ "${desktop_links[0]:-}" == -- ]]; then
+    desktop_links=("${desktop_links[@]:1}")
+  fi
+fi
+
 if [[ -f "$here/libardia_app.so" ]] && earlier=$(earlier_linux_profile "$@"); then
   set -- "--user-data-dir=$earlier" "$@"
 fi
@@ -277,6 +297,7 @@ fi
 if [[ -f "$here/libardia_app.so" ]]; then
   if crash_folder=$(app_crash_folder "$@"); then
     export BREAKPAD_DUMP_LOCATION="$crash_folder/Ardia Crash Reports"
+    keep_page_memory_out_of_core_dumps
   else
     export BREAKPAD_DUMP_LOCATION="$(chromium_folder "$@")/Crash Reports"
   fi
@@ -325,6 +346,18 @@ fi
 if userns_ready || setuid_ready; then
   exec "$browser" "$@"
 fi
+
+hand_off_web_links() {
+  local data_dir=${ARDIA_DATA_DIR:-${XDG_DATA_HOME:-${HOME:-}/.local/share}/ardia-gpui} link
+  [[ ${#desktop_links[@]} -gt 0 && -S "$data_dir/ArdiaControl.sock" ]] || return 1
+  for link in "${desktop_links[@]}"; do
+    [[ "$link" =~ ^[Hh][Tt][Tt][Pp][Ss]?://. ]] || return 1
+  done
+  LC_ALL=C grep -aFq -- '--ardia-hand-off-only' "$browser" || return 1
+  exec "$browser" --ardia-hand-off-only "${desktop_links[@]}"
+}
+
+hand_off_web_links
 
 installer=$(readlink -f -- "$here/../../install.sh" 2>/dev/null || true)
 {

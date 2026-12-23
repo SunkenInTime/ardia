@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync, writeSync, closeSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const tool = join(root, "scripts/release/official-signatures.sh");
@@ -16,8 +16,8 @@ function compiled(path) {
 }
 
 function fixtures(programs) {
-  const work = mkdtempSync(join(tmpdir(), "ac-signatures-src-"));
-  const out = mkdtempSync(join(tmpdir(), "ac-signatures-"));
+  const work = testFolder("ac-signatures-src-");
+  const out = testFolder("ac-signatures-");
   mkdirSync(join(work, "cli", "bin"), { recursive: true });
   writeFileSync(join(work, "cli", "plugin.json"), "{}");
   for (const [name, make] of Object.entries(programs)) make(join(work, "cli", "bin", name));
@@ -75,5 +75,5 @@ test("files that aren't Mach-O are left alone, and a folder with no pinned macOS
   const { status, out } = check(dir);
   assert.equal(status, 0, out);
   assert.match(out, /PASS {2}cli-plugin-9\.9\.9: no Mach-O files/);
-  assert.notEqual(check(mkdtempSync(join(tmpdir(), "ac-signatures-empty-"))).status, 0);
+  assert.notEqual(check(testFolder("ac-signatures-empty-")).status, 0);
 });

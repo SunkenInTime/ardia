@@ -1,3 +1,4 @@
+use crate::fast::font_weights;
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
@@ -544,14 +545,14 @@ impl CosmicTextSystemState {
             };
             let primary_attributes =
                 properties.attributes(font_id, &properties.primary_family_name);
-            self.font_system.get_font_matches(&primary_attributes);
+            font_weights::match_faces(&mut self.font_system, &primary_attributes);
 
             for (fallback_id, fallback_name) in &*properties.fallback_chain {
                 let fallback_attributes = self.configured_fallback(
                     font_id,
                     properties.attributes(*fallback_id, fallback_name),
                 );
-                self.font_system.get_font_matches(&fallback_attributes);
+                font_weights::match_faces(&mut self.font_system, &fallback_attributes);
             }
         }
     }
@@ -1058,6 +1059,7 @@ impl CosmicTextSystemState {
             offs = run_end;
         }
 
+        font_weights::match_faces_of_line(&mut self.font_system, &attrs_list);
         let line = ShapeLine::new(
             &mut self.font_system,
             text,

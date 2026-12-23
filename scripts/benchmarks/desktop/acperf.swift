@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import CoreGraphics
 import Darwin
@@ -11,9 +12,9 @@ func nanos(_ ticks: UInt64) -> UInt64 { ticks * UInt64(timebase.numer) / UInt64(
 func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
 
 func rusage(_ pid: pid_t) -> [String: Any]? {
-  var info = rusage_info_v4()
+  var info = rusage_info_v6()
   let rc = withUnsafeMutablePointer(to: &info) {
-    $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+    $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V6, $0) }
   }
   guard rc == 0 else { return nil }
   return [
@@ -24,7 +25,7 @@ func rusage(_ pid: pid_t) -> [String: Any]? {
     "interruptWakeups": info.ri_interrupt_wkups,
     "footprint": info.ri_phys_footprint,
     "resident": info.ri_resident_size,
-    "energyNj": info.ri_billed_energy,
+    "energyNj": info.ri_energy_nj,
     "at": nowMs(),
   ]
 }
@@ -47,6 +48,50 @@ func hidIdleNs() -> UInt64? {
     .takeRetainedValue() as? NSNumber)?.uint64Value
 }
 
+func makeVideo(_ path: String) -> Bool {
+  let width = 1280, height = 720, framesPerSecond = 30, seconds = 10
+  let url = URL(fileURLWithPath: path)
+  try? FileManager.default.removeItem(at: url)
+  guard let writer = try? AVAssetWriter(outputURL: url, fileType: .mp4) else { return false }
+  writer.shouldOptimizeForNetworkUse = true
+  let track = AVAssetWriterInput(mediaType: .video, outputSettings: [
+    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+  ])
+  let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: track, sourcePixelBufferAttributes: [
+    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+  ])
+  writer.add(track)
+  guard writer.startWriting() else { return false }
+  writer.startSession(atSourceTime: .zero)
+  for frame in 0..<(framesPerSecond * seconds) {
+    while !track.isReadyForMoreMediaData {
+      if writer.status != .writing { return false }
+      usleep(2000)
+    }
+    var made: CVPixelBuffer?
+    guard let pool = frames.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let buffer = made else { return false }
+    CVPixelBufferLockBaseAddress(buffer, [])
+    if let start = CVPixelBufferGetBaseAddress(buffer) {
+      let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+      for y in 0..<height {
+        let row = start.advanced(by: y * rowBytes).assumingMemoryBound(to: UInt32.self)
+        for x in 0..<width {
+          let wave = UInt32((x + frame * 8) & 255), slope = UInt32((y + frame * 4) & 255)
+          row[x] = 0xff00_0000 | wave << 16 | slope << 8 | (wave ^ slope)
+        }
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, [])
+    guard frames.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(framesPerSecond))) else { return false }
+  }
+  track.markAsFinished()
+  let finished = DispatchSemaphore(value: 0)
+  writer.finishWriting { finished.signal() }
+  finished.wait()
+  return writer.status == .completed
+}
+
 func printJSON(_ value: Any) {
   let data = try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys])
   print(String(data: data, encoding: .utf8)!)
@@ -62,6 +107,8 @@ case "display":
   let refresh = CGDisplayCopyDisplayMode(CGMainDisplayID())?.refreshRate ?? 0
   let hz = refresh > 0 ? Int(refresh.rounded()) : NSScreen.screens.first?.maximumFramesPerSecond ?? 0
   printJSON(["displayHz": hz, "asleep": CGDisplayIsAsleep(CGMainDisplayID()) != 0, "locked": (session?["CGSSessionScreenIsLocked"] as? Bool) ?? false])
+case "makevideo":
+  exit(args.count > 2 && makeVideo(args[2]) ? 0 : 1)
 case "quit":
   exit(NSRunningApplication(processIdentifier: pid_t(args[2]) ?? 0)?.terminate() == true ? 0 : 1)
 case "waitwindow":

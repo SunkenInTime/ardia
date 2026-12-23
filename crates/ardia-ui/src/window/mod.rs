@@ -25,6 +25,7 @@ pub mod hover_hold;
 pub(crate) mod keyboard_claim;
 pub mod layout;
 pub mod leaving_key;
+pub mod lost_screen;
 pub mod motion;
 pub mod native_views;
 pub mod new_tab_linger;
@@ -43,6 +44,7 @@ pub mod retiring_page;
 pub(crate) mod root_wake;
 pub mod saved_frame;
 pub mod sidebar_peek;
+pub mod sidebar_press_away;
 pub mod slide_frames;
 pub mod swipe_overlay;
 pub mod swipe_tracker;
@@ -226,6 +228,7 @@ pub const fn floating_kind_on(platform: ardia_state::shortcuts::Platform) -> gpu
     crate::platform::floating_kind_for(platform)
 }
 
+const X11_COMPOSITOR: &str = "X11";
 pub const WAYLAND_COMPOSITOR: &str = "Wayland";
 
 pub fn little_ardia_kind(child_popup: bool, cx: &App) -> gpui::WindowKind {

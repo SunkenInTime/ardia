@@ -13,6 +13,7 @@ use crate::global_hotkey::registry::{GlobalShortcut, Registry};
 use crate::global_hotkey::search::{HotKeyRole, HotKeys, WantedKeys};
 use crate::global_hotkey::{self, Chord, LayoutCodes};
 use crate::main_thread::mac::app_active;
+pub(crate) use crate::main_thread::mac::app_in_front;
 use ardia_state::shortcuts::ShiftLayer;
 
 #[repr(C)]
@@ -397,10 +398,6 @@ pub fn window_cycle_key() -> Option<char> {
     let mut chars = text.chars();
     let c = chars.next()?;
     chars.next().is_none().then_some(c)
-}
-
-pub(crate) fn app_in_front() -> bool {
-    app_active()
 }
 
 #[cfg(test)]

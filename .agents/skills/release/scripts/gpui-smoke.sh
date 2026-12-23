@@ -14,7 +14,8 @@ usage="usage: gpui-smoke.sh <dist> <version>
     Native stable the feed still offers, found by reading each stable's Info.plist with range requests, which for a
     stable also updates a copy of it); once the build it replaces
     and the newest stable are GPUI builds, data the build it replaces made opens in it and reads back in that build
-    too (carryover.sh --gpui-update);
+    too (carryover.sh --gpui-update), and it still gets its key from the keychain item that build made
+    (signed-carryover.sh, on CI), which stops a release only while signed_update_must_pass below is 1;
   - the React Native app as this release while the newest nightly is the GPUI app (the way back): the GPUI app's
     Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it;
   - neither: nothing to check.
@@ -23,14 +24,20 @@ usage="usage: gpui-smoke.sh <dist> <version>
   GPUI_SMOKE_SCOPE=carryover checks migration from the signed notarize.zip before stapling.
   GPUI_SMOKE_SCOPE=updates checks the final appcast, zip and deltas. The default runs both.
   Test copies only, in a fake home; never the real data or /Applications/Ardia.app."
+signed_update_must_pass=0
 dist="${1:?$usage}"
 version="${2:?$usage}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
 . "$root/scripts/lib/releases.sh"
 . "$root/scripts/lib/launchservices.sh"
-work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-gpui-smoke.XXXXXX")" && pwd -P)"
-trap 'ardia_ls_forget "$work"; rm -rf "$work"' EXIT
+made="$(mktemp -d "${TMPDIR:-/tmp}/ac-gpui-smoke.XXXXXX")" || exit 1
+work="$(cd "${made:?}" && pwd -P)" || exit 1
+cleanup() {
+  ardia_ls_forget "$work"
+  if [[ "${work##*/}" == ac-gpui-smoke.* ]]; then rm -rf "${work:?}"; else echo "error: not deleting $work: it isn't this script's own folder" >&2; fi
+}
+trap cleanup EXIT
 status=0
 check() { if [ "$2" = 1 ]; then echo "PASS  $1${3:+  ($3)}"; else echo "FAIL  $1${3:+  ($3)}"; status=1; fi; }
 info() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
@@ -262,6 +269,8 @@ if [ "$new_kind" = gpui ]; then
     UPDATE_TEST_INSTALLED_NAME=Ardia.app step update-test.sh "$react_native" "$new" "$feed" "$version" || status=1
   fi
   if [ "$scope" = updates ]; then exit "$status"; fi
+  signed_update=0
+  if [ "$previous_kind" = gpui ] && [ "$newest_stable_kind" = gpui ]; then signed_update=1; fi
   if [ "${GPUI_SMOKE_PLAN:-0}" = 1 ]; then
     if [ "$previous_kind" = gpui ] && [ "$newest_stable_kind" = gpui ]; then
       echo "      the newest $track$([ "$track" = stable ] || echo " and the newest stable") are GPUI builds: data also comes from the newest $track, $(info "$update_from" CFBundleShortVersionString)"
@@ -273,6 +282,7 @@ if [ "$new_kind" = gpui ]; then
     else
       echo "INFO  no React Native build among the published stables, so no React Native data to carry over"
     fi
+    if [ "$signed_update" = 1 ]; then step signed-carryover.sh "$update_from" "$new" || status=1; fi
   else
     mkdir -p "$work/parallel-carry"
     carry_pids=()
@@ -285,15 +295,33 @@ if [ "$new_kind" = gpui ]; then
       carry_logs+=("$work/parallel-carry/gpui-update.log")
     fi
     if [ -n "$react_native" ]; then
-      mkdir -p "$work/carry-gpui" "$work/carry-signed"
+      mkdir -p "$work/carry-gpui"
       TMPDIR="$work/carry-gpui" "$here/carryover.sh" "$react_native" "$new" --gpui >"$work/parallel-carry/gpui.log" 2>&1 &
       carry_pids+=("$!")
       carry_logs+=("$work/parallel-carry/gpui.log")
-      TMPDIR="$work/carry-signed" "$here/signed-carryover.sh" "$react_native" "$new" >"$work/parallel-carry/signed.log" 2>&1 &
-      carry_pids+=("$!")
-      carry_logs+=("$work/parallel-carry/signed.log")
     else
       echo "INFO  no React Native build among the published stables, so no React Native data to carry over"
+    fi
+    signed_one_after_the_other() {
+      local stops=0
+      mkdir -p "$work/carry-signed"
+      if [ -n "$react_native" ]; then
+        if [ "$signed_update" = 1 ]; then local -x SIGNED_CARRY_RESTORE=""; fi
+        TMPDIR="$work/carry-signed" "$here/signed-carryover.sh" "$react_native" "$new" || stops=1
+      fi
+      if [ "$signed_update" = 1 ] && ! TMPDIR="$work/carry-signed" "$here/signed-carryover.sh" "$update_from" "$new"; then
+        if [ "$signed_update_must_pass" = 1 ]; then
+          stops=1
+        else
+          echo "INFO  REPORT ONLY: the real-keychain check between two GPUI builds failed (above) and doesn't stop this release (signed_update_must_pass=0 in gpui-smoke.sh)"
+        fi
+      fi
+      return "$stops"
+    }
+    if [ -n "$react_native" ] || [ "$signed_update" = 1 ]; then
+      signed_one_after_the_other >"$work/parallel-carry/signed.log" 2>&1 &
+      carry_pids+=("$!")
+      carry_logs+=("$work/parallel-carry/signed.log")
     fi
     for idx in "${!carry_pids[@]}"; do
       rc=0

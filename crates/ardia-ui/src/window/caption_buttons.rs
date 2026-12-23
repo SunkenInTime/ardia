@@ -357,11 +357,7 @@ fn linux_placement(sides: Sides, spot: Spot) -> Placement {
 }
 
 fn trailing_placement(shown: Vec<Control>, spot: Spot) -> Placement {
-    let menu_row = || {
-        let mut row = vec![Control::Menu];
-        row.extend(shown.iter().copied());
-        row
-    };
+    let menu_row = || [&[Control::Menu][..], &shown].concat();
     if lights(&shown) {
         let header = spot.sidebar();
         return Placement {
@@ -1015,6 +1011,10 @@ pub fn platform() -> Platform {
         return platform;
     }
     Platform::current()
+}
+
+pub fn maximized_for_buttons(platform: Platform, window: &Window) -> bool {
+    platform != Platform::Mac && window.is_maximized()
 }
 
 pub fn corner_left(

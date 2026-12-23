@@ -6,7 +6,7 @@ import vm from "node:vm";
 import { inflateSync } from "node:zlib";
 import { EXTENSION_SETTINGS, LOAD_EXTENSION_SWITCH, siteControlsPoint, FIELD_BOX, FULL_SCREEN_KEYS, GRAIN_MIN_TEXTURE, NEW_TAB_KEYS, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, captureBacktrace, checkWaylandMappings, displayLaunch, encodePng, findPage, grainLook, pageBackAt, holdVirtualPointer, menuBoxOverPage, pageShare, ESCAPE_KEYS, latestViewport, fillsOutput, libwaylandPaths, parseArgs, sameViewport, parsePpm, runSmoke, sidebarGrainBox, startSway, swayConfig, swayEnv, swayViewState, fullScreenTrail, texture } from "./smoke-gpui.mjs";
 import { describe, test } from "node:test";
-import { EXTENSION_UI, makeTempDir, alive, OUTPUT, PAGE_RECT, FIELD_RECT, script, fakeSway, fakeSwaymsg, fakeWtype, fakeGrim, waylandApp, waylandOptions, withEnv, failingWaylandSmoke, deafChromeOptions } from "./smoke-gpui-fixtures.mjs";
+import { EXTENSION_UI, makeTempDir, alive, OUTPUT, PAGE_RECT, FIELD_RECT, script, fakeSway, fakeSwaymsg, fakeWtype, fakeGrim, waylandApp, waylandOptions, withEnv, failingWaylandSmoke, deafChromeOptions, bouncedClock } from "./smoke-gpui-fixtures.mjs";
 
 test("parseArgs takes --wayland", () => {
   assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out"]).wayland, false);
@@ -68,7 +68,7 @@ test("sway starts in a private runtime folder, proves its output size over IPC a
   assert.equal(alive(pid), false);
 });
 
-test("a sway that exits, never serves its display, or shows the wrong output size fails with what it said", async (t) => {
+test("a sway that exits, never serves its display, or shows the wrong output size fails with what it said", { timeout: 120_000 }, async (t) => {
   const dir = makeTempDir(t);
   const swaymsg = fakeSwaymsg(dir);
   const exits = script(join(dir, "sway-exits"), 'console.error("[backend/backend.c] Failed to create backend");\nprocess.exit(4);\n');
@@ -76,9 +76,15 @@ test("a sway that exits, never serves its display, or shows the wrong output siz
   const silent = script(join(dir, "sway-silent"), "setInterval(() => {}, 60000);\n");
   await assert.rejects(startSway(join(dir, "b"), { command: silent, swaymsg, timeoutMs: 300 }), /sway did not serve a 1280x1024 Wayland output within 300 ms \(no output yet\)/);
   await assert.rejects(startSway(join(dir, "c"), { command: join(dir, "missing-sway"), swaymsg }), /sway exited before serving a Wayland display \(spawn .*ENOENT/);
-  const wide = join(dir, "wide");
-  mkdirSync(wide);
-  await assert.rejects(startSway(join(dir, "d"), { command: fakeSway(dir), swaymsg: fakeSwaymsg(wide, { output: { width: 1920, height: 1080 } }), timeoutMs: 1_000 }), /sway did not serve a 1280x1024 Wayland output within 1000 ms \(1920x1080\)/);
+  const answered = join(dir, "answered");
+  const outputs = [{ name: "HEADLESS-1", active: true, scale: 1, rect: { x: 0, y: 0, width: 1920, height: 1080 } }];
+  const wide = script(join(dir, "swaymsg-wide"), `import { writeFileSync } from "node:fs";
+console.log(${JSON.stringify(JSON.stringify(outputs))});
+writeFileSync(${JSON.stringify(answered)}, "");
+`);
+  const started = Date.now();
+  t.mock.method(Date, "now", () => (existsSync(answered) ? started + 1_000 : started));
+  await assert.rejects(startSway(join(dir, "d"), { command: fakeSway(dir), swaymsg: wide, timeoutMs: 1_000 }), /sway did not serve a 1280x1024 Wayland output within 1000 ms \(1920x1080\)/);
 });
 
 test("startSway hands over its stop handle as soon as sway starts, before it serves a display", async (t) => {
@@ -497,10 +503,21 @@ test("fake tools that take longer to start than a stage's whole deadline still p
   const procRoot = join(dir, "proc");
   writeFileSync(join(waylandApp(dir, procRoot, { loadsAt: { width: 1280, height: 799 } }), "libwayland-client.so.0"), "so");
   const slow = { slowStartMs: 550 };
-  const res = await runSmoke(waylandOptions(dir, out, procRoot, { stageTimeoutMs: 500, frameTimeoutMs: 500, swaymsg: fakeSwaymsg(dir, { ...slow, mapAfter: 2 }), wtype: fakeWtype(dir, slow), grim: fakeGrim(dir, { ...slow, resizesPage: true }) }));
+  let looks = 0;
+  const stageClock = () => looks++;
+  const res = await runSmoke(waylandOptions(dir, out, procRoot, { stageClock, stageTimeoutMs: 500, frameTimeoutMs: 500, swaymsg: fakeSwaymsg(dir, { ...slow, mapAfter: 2 }), wtype: fakeWtype(dir, slow), grim: fakeGrim(dir, { ...slow, resizesPage: true }) }));
   assert.equal(res.ok, true, res.results.join("\n"));
   assert.equal(readFileSync(join(dir, "swaymsg-tree.log"), "utf8").trim().split("\n").length, 3);
   assert.equal(readFileSync(join(dir, "grim.log"), "utf8").trim().split("\n").filter((line) => line.includes("frame.ppm")).length, 2);
+});
+
+test("a run that has to pass within a short limit gets no clock that counts real time", (t) => {
+  const dir = makeTempDir(t);
+  for (const limit of [{ stageTimeoutMs: 500 }, { frameTimeoutMs: 500 }, { grainTimeoutMs: 500 }]) {
+    assert.throws(() => waylandOptions(dir, dir, dir, limit), /needs a stageClock of its own/);
+    assert.equal(waylandOptions(dir, dir, dir, { ...limit, stageClock: Date.now }).stageClock, Date.now);
+    assert.equal(typeof waylandOptions(dir, dir, dir, { ...limit, mayTimeOut: true }).stageClock, "function");
+  }
 });
 
 test("a page that never draws fails the Wayland smoke and keeps the blank frame", async (t) => {
@@ -535,7 +552,7 @@ test("a full-screen page that stays at its windowed size fails the Wayland smoke
 });
 
 test("a page that enters full screen and drops out before filling the output fails with the compositor's state and the page's event trail", async (t) => {
-  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { fullScreen: "bounced" }) }), /full screen: timed out after 2000 ms waiting for the full-screen page to fill the 1280x1024 output: the page is out of full screen and its viewport is 1000x900 \(sway holds Ardia's window out of full screen \(fullscreen_mode 0\) at 1280x1024, focused; page events: viewport 1000x900 -> fullscreen true@1200ms -> fullscreen false@1450ms\)/);
+  await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { fullScreen: "bounced" }), stageClock: bouncedClock(dir) }), /full screen: timed out after 2000 ms waiting for the full-screen page to fill the 1280x1024 output: the page is out of full screen and its viewport is 1000x900 \(sway holds Ardia's window out of full screen \(fullscreen_mode 0\) at 1280x1024, focused; page events: viewport 1000x900 -> fullscreen true@1200ms -> fullscreen false@1450ms\)/);
 });
 
 test("fullScreenTrail orders full-screen changes and viewports by the page's sequence", () => {

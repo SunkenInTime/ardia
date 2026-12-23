@@ -13,11 +13,12 @@ import java.security.GeneralSecurityException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.PublicKey
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import org.json.JSONArray
 
-class SoftwareKeyPairs : LoginKeyPairs {
+class SoftwareKeyPairs(private val fresh: () -> KeyPair = { generator.generateKeyPair() }) : LoginKeyPairs {
     val pairs = LinkedHashMap<String, KeyPair>()
     val invalidated = HashSet<String>()
     var creatable = true
@@ -27,7 +28,7 @@ class SoftwareKeyPairs : LoginKeyPairs {
 
     override fun create(activation: String): PublicKey? {
         if (!creatable) return null
-        return generator.generateKeyPair().also { pairs[activation] = it }.public
+        return fresh().also { pairs[activation] = it }.public
     }
 
     override fun state(activation: String): Readiness = when {
@@ -64,6 +65,12 @@ class FaultyFiles(directory: File) : LoginFiles(directory) {
     var unreadable = false
     var stuckDelete = false
 
+    @Volatile
+    var beforeRead: () -> Unit = {}
+
+    @Volatile
+    var beforeDelete: () -> Unit = {}
+
     override fun writeBytes(target: File, bytes: ByteArray): Boolean {
         if (target.name == crashOn) throw Crash(target.name)
         if (target.name == failOn) return false
@@ -71,11 +78,15 @@ class FaultyFiles(directory: File) : LoginFiles(directory) {
     }
 
     override fun readBytes(file: File, most: Long): ByteArray? {
+        beforeRead()
         if (unreadable) throw IOException("transient read error")
         return super.readBytes(file, most)
     }
 
-    override fun delete(file: File): Boolean = if (stuckDelete) false else super.delete(file)
+    override fun delete(file: File): Boolean {
+        beforeDelete()
+        return if (stuckDelete) false else super.delete(file)
+    }
 }
 
 class Conditions(var on: Boolean = true, var lock: Readiness = Readiness.READY, var capable: Readiness = Readiness.READY) : LoginConditions {
@@ -99,6 +110,9 @@ fun owner(id: String, vararg logins: SyncedLogin) = SyncedLoginOwner(id, logins.
 fun connection(id: String, transition: Long = 0) = LoginConnection(id, transition)
 
 fun profile(id: String, name: String, owner: String = id) = SyncedProfile(syncId = id, name = name, isDefault = id == "p1", loginsOwner = owner)
+
+fun <T> LoginStore.dispatch(entry: LoginEntry, authorized: Cipher, authorizedFor: String = entry.activation, countEvents: Boolean = true, broken: () -> Unit = {}, deliver: (CharArray) -> T?): T? =
+    open(entry, { authorized }, authorizedFor, countEvents, broken)?.let { handOver(it, deliver) }
 
 class Rig(
     val conditions: Conditions = Conditions(),
@@ -126,6 +140,7 @@ class Rig(
     val lab = ArrayList<String>()
     var onLab: (String) -> Unit = {}
     val activations = ArrayList<String?>()
+    var onActivation: (String?) -> Unit = {}
     var rebuilds = 0
     val rebuildCounts = ArrayList<Boolean>()
     var clock = 1_000_000L
@@ -145,7 +160,10 @@ class Rig(
             lab += it
             onLab(it)
         },
-        activationChanged = { activations += it },
+        activationChanged = {
+            activations += it
+            onActivation(it)
+        },
         rebuild = { countEvents ->
             rebuilds += 1
             rebuildCounts += countEvents
@@ -173,6 +191,30 @@ class Rig(
     fun onDisk(): List<String> = directory.list()?.sorted().orEmpty()
 
     fun fillable(): Boolean = store.count > 0 || onDisk().contains(LoginFiles.STATE)
+}
+
+fun holdingTheStore(rig: Rig, body: (letGo: () -> Unit) -> Unit) {
+    val inside = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val holder = Thread { rig.store.reconcile() }
+    rig.files.beforeRead = {
+        if (Thread.currentThread() === holder) {
+            inside.countDown()
+            release.await(20, TimeUnit.SECONDS)
+        }
+    }
+    holder.start()
+    try {
+        check(inside.await(5, TimeUnit.SECONDS)) { "the store was never held" }
+        body {
+            release.countDown()
+            holder.join()
+        }
+    } finally {
+        release.countDown()
+        holder.join()
+        rig.files.beforeRead = {}
+    }
 }
 
 object SharedFixtures {

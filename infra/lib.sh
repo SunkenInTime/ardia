@@ -8,7 +8,8 @@ hexclave_deploy() {
   elif [ -x "$infra_dir/hexclave-cli/node_modules/.bin/hexclave" ]; then
     cli=("$infra_dir/hexclave-cli/node_modules/.bin/hexclave")
   else
-    cli=(npx "@hexclave/cli@$(node -p "require('$infra_dir/hexclave-cli/package.json').dependencies['@hexclave/cli']")")
+    npm ci --prefix "$infra_dir/hexclave-cli" --ignore-scripts --no-audit --no-fund >&2 || return 1
+    cli=("$infra_dir/hexclave-cli/node_modules/.bin/hexclave")
   fi
   "${cli[@]}" deploy --cloud-project-id "$HEXCLAVE_PROJECT_ID" "$@"
 }

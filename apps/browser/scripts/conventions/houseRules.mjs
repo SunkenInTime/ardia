@@ -227,6 +227,10 @@ export function shellMkdirLocks(code) {
   return found;
 }
 
+export function shellUncheckedFolders(code) {
+  return [...code.matchAll(/(?<![\w./-])mktemp\b/g)].filter(({ index }) => /(?:^|[\s;&|(`{])(?:cd|pushd)\s+(?:-[A-Za-z@]+\s+|--\s+)*["']?(?:\$\(|`)[^()`]*$/.test(code.slice(0, index))).length;
+}
+
 const SHELL_DASH_C = /(?:^|[\s;&|(`])(?:[\w./-]*\/)?(?:ba|da|z|k)?sh\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*c[A-Za-z]*\s+/g;
 
 export function shellInlineScripts({ src, code, codeAndStrings, strings }) {

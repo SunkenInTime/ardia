@@ -16,7 +16,7 @@ use crate::msg::Msg;
 use crate::primitives::a11y::{Accessible, Role};
 use crate::primitives::controls::{ButtonKind, IconButton, PushButton, profile_swatch, text_field};
 use crate::primitives::icons::Icon;
-use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title, sheet_label, sheet_note};
+use crate::primitives::sheets::{Dialog, dialog_actions, dialog_title, sheet_label, sheet_message};
 use crate::primitives::text_input::{InputEvent, TextInput};
 use crate::primitives::theme_bridge::hsla;
 use crate::primitives::tokens::space;
@@ -243,11 +243,11 @@ pub fn sheet(view: &SettingsWindowView) -> Vec<AnyElement> {
                 .debug_selector(|| "container-name-field".into()),
         )
         .when(sheet.unnamed, |this| {
-            this.child(
-                sheet_note(p.destructive)
-                    .debug_selector(|| "container-error".into())
-                    .child(crate::i18n::t("Enter a name.")),
-            )
+            this.child(sheet_message(
+                p.destructive,
+                "container-error",
+                crate::i18n::t("Enter a name."),
+            ))
         })
         .child(sheet_label(&p).child(crate::i18n::t("Color")))
         .child(

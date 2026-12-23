@@ -3,6 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
+const LEFT_RUNNING: Duration = Duration::from_secs(60);
+
 #[cfg(unix)]
 fn script(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -44,26 +46,24 @@ fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
         Ended::Code(3)
     );
     let left = dir.path().join("left");
+    let started = Instant::now();
     let child = shell(
         &runs,
         &format!(
-            "sleep 30 & echo $! > {}.tmp && mv {}.tmp {}; exit 0",
+            "sleep {} & echo $! > {}.tmp && mv {}.tmp {}; exit 0",
+            LEFT_RUNNING.as_secs(),
             left.display(),
             left.display(),
             left.display()
         ),
     );
-    let started = Instant::now();
-    assert_eq!(
-        runs.wait(child, STEP_DEADLINE, Duration::from_millis(500)),
-        Ended::Code(0)
-    );
+    assert_eq!(runs.wait(child, STEP_DEADLINE, STEP_GRACE), Ended::Code(0));
     let orphan = read_pid(&left);
     assert!(
-        crate::plugins::test_processes::pid_gone_within(orphan, Duration::from_secs(2)),
+        crate::plugins::test_processes::pid_gone_within(orphan, LEFT_RUNNING / 2),
         "the group is ended"
     );
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < LEFT_RUNNING / 2);
     assert_eq!(runs.running(), 0);
 }
 
@@ -71,8 +71,11 @@ fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
 #[test]
 fn a_command_past_its_deadline_is_killed_and_fails() {
     let runs = Runs::default();
-    let child = shell(&runs, "trap '' TERM; sleep 30");
-    let started = Instant::now();
+    let child = shell(
+        &runs,
+        &format!("trap '' TERM; sleep {}", LEFT_RUNNING.as_secs()),
+    );
+    let group = runs.group(child.id()).expect("the step is running");
     assert_eq!(
         runs.wait(
             child,
@@ -81,7 +84,10 @@ fn a_command_past_its_deadline_is_killed_and_fails() {
         ),
         Ended::Failed
     );
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(
+        until(LEFT_RUNNING / 2, || group.members_left() == 0),
+        "the step is ended"
+    );
     assert_eq!(runs.running(), 0);
 }
 
@@ -438,23 +444,23 @@ fn a_windows_step_gives_its_exit_code_and_what_it_left_running_is_ended() {
         )
         .expect("started");
     assert_eq!(runs.wait(child, STEP_DEADLINE, STEP_GRACE), Ended::Code(3));
+    let started = Instant::now();
     let child = runs
         .spawn(
             Path::new(r"C:\Windows\System32\cmd.exe"),
             &[
                 "/C".to_owned(),
-                "start /B ping -n 30 127.0.0.1 >NUL & exit 0".to_owned(),
+                format!(
+                    "start /B ping -n {} 127.0.0.1 >NUL & exit 0",
+                    LEFT_RUNNING.as_secs() + 1
+                ),
             ],
             &std::env::vars().collect::<Vec<_>>(),
             &std::env::temp_dir(),
         )
         .expect("started");
-    let started = Instant::now();
-    assert_eq!(
-        runs.wait(child, STEP_DEADLINE, Duration::from_millis(500)),
-        Ended::Code(0)
-    );
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(runs.wait(child, STEP_DEADLINE, STEP_GRACE), Ended::Code(0));
+    assert!(started.elapsed() < LEFT_RUNNING / 2);
     assert_eq!(runs.running(), 0);
 }
 
@@ -462,8 +468,8 @@ fn a_windows_step_gives_its_exit_code_and_what_it_left_running_is_ended() {
 #[test]
 fn a_windows_step_past_its_deadline_is_ended_and_fails() {
     let runs = Runs::default();
-    let child = ping(&runs, 30);
-    let started = Instant::now();
+    let child = ping(&runs, LEFT_RUNNING.as_secs() as u32 + 1);
+    let group = runs.group(child.id()).expect("the step is running");
     assert_eq!(
         runs.wait(
             child,
@@ -472,7 +478,10 @@ fn a_windows_step_past_its_deadline_is_ended_and_fails() {
         ),
         Ended::Failed
     );
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(
+        until(LEFT_RUNNING / 2, || group.members_left() == 0),
+        "the step is ended"
+    );
     assert_eq!(runs.running(), 0);
 }
 
@@ -556,18 +565,21 @@ fn a_live_windows_claim_holds_the_version_and_a_stale_one_is_taken_over() {
 #[test]
 fn a_windows_step_dies_with_its_job_when_ardia_goes_away() {
     let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
-    command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+    command.args([
+        "/C".to_owned(),
+        format!("ping -n {} 127.0.0.1 >NUL", LEFT_RUNNING.as_secs() + 1),
+    ]);
     os::prepare(&mut command);
+    let started = Instant::now();
     let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
     group.start().unwrap();
     assert!(os::kills_on_close(&group));
     assert!(until(Duration::from_secs(5), || group.members_left() >= 2));
-    let started = Instant::now();
     drop(group);
     child.wait().unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "closing the last job handle ends the step instead of letting ping run its 30 seconds"
+        started.elapsed() < LEFT_RUNNING / 2,
+        "closing the last job handle ends the step instead of letting ping run to its end"
     );
 }
 

@@ -2,18 +2,32 @@ import ArdiaDesign
 import ArdiaDuo
 import ArdiaShell
 import CoreGraphics
+import Foundation
 import SwiftUI
 import Testing
 
 struct TabRailTests {
-  private let open = ScreenSpace(size: CGSize(width: 867, height: 635), safeInsets: EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84), hinge: .fullyOpen)
+  private let open = ScreenSpace(size: CGSize(width: 867, height: 635), safeInsets: EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84), occlusions: [CGRect(x: 867, y: 0, width: 84, height: 124)], hinge: .fullyOpen)
 
   @Test func `the open Duo's strip under the clock becomes the rail`() throws {
     let rail = try #require(TabRail.frame(space: open, layout: .phone))
-    #expect(rail == CGRect(x: 867, y: 108, width: 84, height: 549))
+    #expect(rail == CGRect(x: 867, y: 124, width: 84, height: 533))
     var half = open
     half.hinge = .partiallyOpen
     #expect(TabRail.frame(space: half, layout: .phone) == rail)
+  }
+
+  @Test func `the rail moves down when a Live Activity pushes the clock down`() throws {
+    var live = open
+    live.occlusions = [CGRect(x: 677, y: 21, width: 58, height: 600), CGRect(x: 867, y: 0, width: 84, height: 224), CGRect(x: 867, y: 600, width: 84, height: 69)]
+    let rail = try #require(TabRail.frame(space: live, layout: .phone))
+    #expect(rail == CGRect(x: 867, y: 224, width: 84, height: 433))
+  }
+
+  @Test func `the rail waits while an unfolding Duo still reports the closed screen's status area`() {
+    var unfolding = open
+    unfolding.occlusions = [CGRect(x: 382, y: 0, width: 84, height: 174)]
+    #expect(TabRail.frame(space: unfolding, layout: .phone) == nil)
   }
 
   @Test func `no rail on a closed Duo, a plain iPhone, or the wide and split layouts`() {
@@ -38,8 +52,10 @@ struct TabRailTests {
   @Test func `a strip on the leading side puts the rail there`() throws {
     var flipped = open
     flipped.safeInsets = EdgeInsets(top: 0, leading: 84, bottom: 34, trailing: 0)
+    flipped.occlusions = [CGRect(x: 0, y: 0, width: 84, height: 124)]
     let rail = try #require(TabRail.frame(space: flipped, layout: .phone))
     #expect(rail.minX == 0)
+    #expect(rail.minY == 124)
     #expect(rail.width == 84)
   }
 
@@ -48,7 +64,7 @@ struct TabRailTests {
     #expect(TabRail.capacity(height: 44) == 1)
     #expect(TabRail.capacity(height: 95) == 1)
     #expect(TabRail.capacity(height: 96) == 2)
-    #expect(TabRail.capacity(height: 549) == 10)
+    #expect(TabRail.capacity(height: 533) == 10)
   }
 
   @Test func `every tab shows when they fit beside the new tab button`() {
@@ -72,6 +88,21 @@ struct TabRailTests {
     #expect(DuoTabTitle.title(titled) == "Example")
     #expect(DuoTabTitle.title(untitled) == "example.com")
     #expect(DuoTabTitle.title(blank) == DuoTabTitle.newTab)
+  }
+
+  @Test func `every button that opens a new tab says when it is incognito`() throws {
+    #expect(DuoTabTitle.newTabLabel(incognito: true) == "New Incognito Tab")
+    #expect(DuoTabTitle.newTabLabel(incognito: false) == DuoTabTitle.newTab)
+    let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/ArdiaDuo/Views").standardizedFileURL
+    let labels = [
+      "DuoTabRail.swift": ".accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))",
+      "DuoSidebar.swift": ".accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))",
+      "DuoToolbar.swift": "else { return DuoTabTitle.newTabLabel(incognito: incognito) }",
+    ]
+    for (file, label) in labels {
+      let text = try String(contentsOf: views.appendingPathComponent(file), encoding: .utf8)
+      #expect(text.contains(label), "\(file)")
+    }
   }
 
   @Test func `hiding the sidebar on an empty deck leaves the deck, and a deck with a page hands back to it`() {

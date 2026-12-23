@@ -127,6 +127,8 @@ class AndroidSync(
 
     @Volatile
     private var session: SyncSession? = null
+    @Volatile
+    private var pairingUnread = false
     private var loginLink: AndroidLoginLink? = null
     private var loginController: SyncController? = null
     private var loginsLeaving: CompletableDeferred<Unit>? = null
@@ -138,6 +140,7 @@ class AndroidSync(
     private var cycleAgain = false
     private var lastCycleSucceeded = false
     private var starting: Job? = null
+    private var startsHeld = false
     private var retiring: Job? = null
     private var foregroundTimer: Job? = null
     private var events: Job? = null
@@ -152,13 +155,14 @@ class AndroidSync(
 
     suspend fun start() {
         starting?.let { return it.join() }
+        if (session != null || startsHeld || stateFlow.value.stopping) return
         var launched: Job? = null
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 performStart()
             } finally {
                 loadedFlow.value = true
-                if (session == null && starting === launched) starting = null
+                if (starting === launched) starting = null
             }
         }
         launched = job
@@ -176,7 +180,7 @@ class AndroidSync(
     fun foregrounded() {
         scope.launch {
             if (session == null) start()
-            cycleNow()
+            if (session != null) cycleNow()
         }
         foregroundTimer?.cancel()
         foregroundTimer = scope.launch {
@@ -312,6 +316,16 @@ class AndroidSync(
     }
 
     private suspend fun connect(location: SyncLocation): Boolean {
+        startsHeld = true
+        try {
+            starting?.join()
+            return connectOnceStarted(location)
+        } finally {
+            startsHeld = false
+        }
+    }
+
+    private suspend fun connectOnceStarted(location: SyncLocation): Boolean {
         val pairing = stateFlow.value.pairing
         val current = session
         if (pairing != null) {
@@ -366,7 +380,13 @@ class AndroidSync(
     }
 
     suspend fun cycleNow(deadlineMs: UInt? = null): Boolean {
-        if (session == null) return false
+        if (stateFlow.value.stopping) return false
+        if (session == null) {
+            if (!pairingUnread && stateFlow.value.health != SyncHealth.Offline) return false
+            lastCycleSucceeded = false
+            start()
+            return lastCycleSucceeded
+        }
         cycleJob?.let { running ->
             cycleAgain = true
             running.join()
@@ -390,6 +410,7 @@ class AndroidSync(
         try {
             foregroundTimer?.cancel()
             cancelCycle()
+            starting?.join()
             cycleJob?.join()
             disconnectLogins()
             val current = session
@@ -415,6 +436,7 @@ class AndroidSync(
             }
             closeSession()
             starting = null
+            pairingUnread = false
             fetchedDue = emptyList()
             stateFlow.value = SyncState(phraseAdded = pendingEntropy != null)
             SyncJobs.update(app, wanted = io { wantsBackground() }, flush = false)
@@ -426,7 +448,14 @@ class AndroidSync(
 
     private suspend fun performStart() {
         listen()
-        val loaded = io { loadPairing() }
+        val read = io { loadPairing() }
+        pairingUnread = read == SyncPairingRead.Unavailable
+        if (pairingUnread) {
+            Log.w(TAG, "sync.pairing.read")
+            SyncJobs.update(app, wanted = true, flush = false)
+            return
+        }
+        val loaded = read.pairing
         val previousApp = io { previousApp() }
         val pairing = loaded ?: when (val outcome = io { expoMigration.run(previousApp, expoBrowsing(), defaultName) }) {
             is ExpoSyncOutcome.Migrated -> {
@@ -506,13 +535,13 @@ class AndroidSync(
         override fun ghost(deviceIds: List<String>): Boolean = SyncStopping.ghost(deviceIds, directory)
     }
 
-    private fun loadPairing(): SyncPairing? {
-        val pairing = pairingStore.load() ?: return null
-        if (SyncStopping.load(directory)?.pending?.deviceId == pairing.deviceId) {
+    private fun loadPairing(): SyncPairingRead {
+        val read = pairingStore.load()
+        if (read is SyncPairingRead.Found && SyncStopping.load(directory)?.pending?.deviceId == read.pairing.deviceId) {
             pairingStore.remove()
-            return null
+            return SyncPairingRead.None
         }
-        return pairing
+        return read
     }
 
     private fun listen() {
@@ -548,6 +577,7 @@ class AndroidSync(
     }
 
     private suspend fun begin(pairing: SyncPairing, entropy: ByteArray) {
+        pairingUnread = false
         val opened = transport(pairing.location, keysFor(pairing.location, entropy))
         var began: SyncSession? = null
         var cachedView: SyncView? = null
@@ -703,6 +733,10 @@ class AndroidSync(
     private suspend fun openReceived(received: List<ReceivedTab>, current: SyncSession): List<ReceivedTabNotice> {
         if (received.isEmpty()) return emptyList()
         val ledger = io { SyncInboxLedger.load(ledgerFile) }
+        if (ledger == null) {
+            Log.w(TAG, "sync.received.read")
+            return emptyList()
+        }
         val held = store.currentTabsSnapshot().open.mapNotNullTo(HashSet()) { it.receivedKey }
         val handled = ArrayList<ReceivedTab>()
         val opened = ArrayList<String>()
@@ -1009,7 +1043,7 @@ class AndroidSync(
     }
 
     private fun wantsBackground(): Boolean =
-        stateFlow.value.pairing != null || SyncStopping.load(directory)?.pending != null
+        pairingUnread || stateFlow.value.pairing != null || SyncStopping.load(directory)?.pending != null
 
     private fun closeSession() {
         suspendLogins()
@@ -1047,7 +1081,9 @@ class AndroidSync(
         stateFlow.value.legacySyncProblem ?: io { expoMigration.refusal(previousApp()) }
 
     private fun release(treeUri: String) {
-        if (treeUri.isEmpty() || pairingStore.load()?.treeUri == treeUri) return
+        if (treeUri.isEmpty()) return
+        val stored = pairingStore.load()
+        if (stored == SyncPairingRead.Unavailable || stored.pairing?.treeUri == treeUri) return
         if (SyncStopping.load(directory)?.pending?.treeUri == treeUri) return
         if (previousApp().holdsFolder(treeUri)) return
         try {

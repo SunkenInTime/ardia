@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const release = join(root, "scripts/release.sh");
-const bin = join(mkdtempSync(join(tmpdir(), "release-channel-")), "bin");
+const bin = join(testFolder("release-channel-"), "bin");
 mkdirSync(bin, { recursive: true });
 writeFileSync(join(bin, "node"), '#!/bin/sh\nprintf "preflight:"\nprintf " %s" "$@"\nprintf "\\n"\nexit 1\n');
 chmodSync(join(bin, "node"), 0o755);
@@ -65,9 +66,8 @@ test("the usage and the hand-off name both channels and the stable perf gate", (
   assert.match(text, /\[ "\$channel" = stable \] && \[ "\$rc" = 0 \] && \[ "\$arch" = arm64 \] && echo "Stable: gate it with scripts\/benchmarks\/desktop\/stable-gate\.sh/);
 });
 
-test("codesign prepares the exact notary submission and packaging waits for both stapled outputs", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "release-split-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+test("codesign prepares the exact notary submission and packaging waits for both stapled outputs", () => {
+  const dir = testFolder("release-split-");
   for (const path of ["bin", "scripts/lib", "scripts/release", "engine", "apps/site/src/content/release-notes"]) {
     mkdirSync(join(dir, path), { recursive: true });
   }

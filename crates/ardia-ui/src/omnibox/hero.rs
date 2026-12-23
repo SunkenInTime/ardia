@@ -158,7 +158,7 @@ impl BrowserWindowView {
         }
         let submitted = self.submit_began(matches!(event, InputEvent::Submit(_)), window, cx);
         let outcome = match event {
-            InputEvent::Changed { deleting } => {
+            InputEvent::Changed { edit } => {
                 self.note_chrome_edit_for_popup();
                 self.panel.extensions =
                     crate::omnibox::extension_candidates(&self.host.extensions(&self.window_id));
@@ -175,7 +175,7 @@ impl BrowserWindowView {
                     );
                 }
                 self.panel
-                    .refresh(&state, &self.window_id, *deleting, Self::now(), cx);
+                    .refresh(&state, &self.window_id, *edit, Self::now(), cx);
                 self.track_suggestions();
                 self.request_remote(window, cx);
                 self.request_providers(window, cx);
@@ -402,6 +402,7 @@ impl BrowserWindowView {
                                 crate::host::ExtensionCommand::ExecuteAction {
                                     tab: tab.id.clone(),
                                     extension_id: id,
+                                    anchor: None,
                                 },
                             );
                         }

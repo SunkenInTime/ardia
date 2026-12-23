@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync, existsSync, mkdirSync, chmodSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
 const lib = join(here, "lib.sh");
-const dir = mkdtempSync(join(tmpdir(), "sparkle-key-"));
+const dir = testFolder("sparkle-key-");
 const guard = (env) =>
   spawnSync("bash", ["-c", `. ${JSON.stringify(lib)}; sparkle_key_file_ok "\${SPARKLE_KEY_FILE:-}"`], {
     encoding: "utf8",

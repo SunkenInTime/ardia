@@ -96,7 +96,8 @@ final class Preview: NSObject, NSApplicationDelegate {
           clickable: true),
       ], chip: SiteChip(id: "Connection", symbol: "lock.fill", title: "Secure", tone: "normal"),
       more: "More")
-    let panel = SitePanel(body: body, press: action, secondary: action)
+    let panel = SitePanel(
+      body: body, press: action, pressExtension: { id, _ in self.action(id) }, secondary: action)
     show(site, panel.makeController(glass: glass.state == .on))
   }
 
@@ -154,7 +155,7 @@ if CommandLine.arguments.contains("--check") {
     for panel in [preview.site, preview.downloads] {
       let host = panel.contentViewController!.view as! FilledView
       precondition(host.bounds.width == PopoverStyle.fallback(site: panel === preview.site).width && host.bounds.height > 0)
-      let transparent = PopoverContent.usesGlass(state == .on) || !PopoverContent.fillsUnderArrow
+      let transparent = PopoverContent.usesGlass(state == .on)
       precondition(host.fill.alphaComponent == (transparent ? 0 : 1))
     }
     let height = preview.downloads.contentSize.height

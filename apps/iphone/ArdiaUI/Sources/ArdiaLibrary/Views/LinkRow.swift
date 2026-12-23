@@ -71,14 +71,14 @@ struct LinkMenu<Extra: View>: ViewModifier {
   func body(content: Content) -> some View {
     let link = URL(string: url)
     content
-      .draggableLink(link)
+      .draggableLink(link) { app.core.cleanLink($0).url }
       .contextMenu {
         if let open {
           Button("Open", systemImage: "arrow.up.forward.square", action: open)
         }
         Button("Copy Link", systemImage: "link") { LibraryPasteboard.copy(url, app: app) }
         if let link {
-          ShareLink(item: link) { Label("Share", systemImage: "square.and.arrow.up") }
+          ShareLink(item: app.core.cleanLink(link).url) { Label("Share", systemImage: "square.and.arrow.up") }
         }
         extra
       } preview: {
@@ -97,8 +97,8 @@ extension View {
   }
 
   @ViewBuilder
-  func draggableLink(_ url: URL?) -> some View {
-    if let url { draggable(url) } else { self }
+  func draggableLink(_ url: URL?, cleanLink: @escaping (URL) -> URL = { $0 }) -> some View {
+    if let url { draggable(cleanLink(url)) } else { self }
   }
 }
 #endif

@@ -241,6 +241,14 @@ class PageLoginsWorldTest {
         return generateSequence { heard.poll() }.toList()
     }
 
+    private fun assertOnlyThePageGreeted(messages: List<Heard>) {
+        for (message in messages) {
+            val said = "${message.data} from ${message.origin}, main frame: ${message.isMainFrame}"
+            assertTrue(said, greeting.matches(message.data.orEmpty()) && message.isMainFrame && message.origin == "https://shop.example")
+        }
+        assertEquals("one page greets with one token", 1, messages.map { it.data }.distinct().size)
+    }
+
     private fun tokenOf(report: Heard) = LoginFields.parse(report.data)!!.token
 
     private fun fieldOf(report: Heard) = LoginFields.parse(report.data)!!.field
@@ -316,7 +324,7 @@ class PageLoginsWorldTest {
         load("https://shop.example/framed")
         await { leaks().count { it == "windowMessage:frame focused" } == 2 }
         main("document.getElementById('same').contentDocument.getElementById('p').focus()")
-        assertEquals(emptyList<String?>(), quiet().map { it.data })
+        assertOnlyThePageGreeted(quiet())
         load("http://shop.example/login")
         focus("p")
         assertEquals(emptyList<String?>(), quiet().map { it.data })
@@ -341,7 +349,7 @@ class PageLoginsWorldTest {
     fun theMainWorldCannotPostToTheBridge() {
         load("https://shop.example/login")
         main("window.ardiaLogins.postMessage('loginField:{\"t\":\"0123456789abcdef0123456789abcdef\",\"f\":\"0123456789abcdef0123456789abcdef\",\"p\":true}')")
-        assertEquals(emptyList<String?>(), quiet().map { it.data })
+        assertOnlyThePageGreeted(quiet())
         assertNull(logins.offer.value)
     }
 
@@ -610,6 +618,8 @@ class PageLoginsWorldTest {
     }
 
     companion object {
+        private val greeting = Regex("""loginSaveHello:\{"t":"[0-9a-f]{32}"\}""")
+
         private const val hooks = """
 <script>
 (() => {

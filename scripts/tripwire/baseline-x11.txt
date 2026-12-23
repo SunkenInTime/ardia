@@ -1,0 +1,314 @@
+another program	process	base::LaunchProcess(std::__Cr::vector<std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >, std::__Cr::allocator<std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > > > const&, base::LaunchOptions const&)
+another program	process	crashpad::SpawnSubprocess(std::__Cr::vector<std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >, std::__Cr::allocator<std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > > > const&, std::__Cr::vector<std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >, std::__Cr::allocator<std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > > > const*, std::__Cr::set<int, std::__Cr::less<int>, std::__Cr::allocator<int> > const&, bool, void (*)())
+another program	process	sandbox::Credentials::CanCreateProcessInNewUserNS()
+disk	file	(anonymous namespace)::DetectAppSandbox(base::Environment&, base::FilePath const&)
+disk	file	(anonymous namespace)::SymlinkPath(base::FilePath const&, base::FilePath const&)
+disk	file	(anonymous namespace)::UnlinkPath(base::FilePath const&)
+disk	file	<ardia_app::coordinator::AppCoordinator>::restore_saved_history
+disk	file	<ardia_app::platform::backend::global_hotkey::x11::X11>::start
+disk	file	<ardia_state::persistence::DataDir>::exists
+disk	file	<ardia_state::persistence::locked::LockWait>::read
+disk	file	<fontdb::Source>::with_data::<<fontdb::Database>::with_face_data<gpui_wgpu::fast::font_weights::weight_range, core::option::Option<(f32, f32)>>::{closure#0}, core::option::Option<(f32, f32)>>
+disk	file	<gpui_linux::linux::font_index::Scan>::file
+disk	file	<gpui_linux::linux::font_index::Scan>::folder
+disk	file	<gpui_linux::linux::x11::client::X11Connection>::attach
+disk	file	<gpui_linux::linux::x11::clipboard::XContext>::new
+disk	file	<gpui_wgpu::wgpu_context::WgpuContext>::instance < ardia_ui::open_browser_window
+disk	file	FcConfigFileExists
+disk	file	FcConfigRealFilename
+disk	file	FcDirCacheProcess
+disk	file	FcStatChecksum
+disk	file	IA__FcDirCacheDeleteUUID
+disk	file	SkStream::MakeFromFile(char const*)
+disk	file	_FcConfigParse
+disk	file	__typeid__ZTSFNSt4__Cr8optionalIN4base7SysInfo13DiskSpaceInfoEEERKNS1_8FilePathEE_global_addr
+disk	file	__typeid__ZTSFbRKN4base8FilePathES2_PNS_4File5ErrorEE_global_addr
+disk	file	__typeid__ZTSFbRKN4base8FilePathES2_PNSt4__Cr12basic_stringIDsNS3_11char_traitsIDsEENS3_9allocatorIDsEEEEE_global_addr
+disk	file	__typeid__ZTSFiP9_FcConfigiP4statS2_P7timevalPvE_global_addr
+disk	file	ardia_app::adopt::counts::data_dir_key
+disk	file	ardia_app::adopt::platform::system::engine_lock_holder
+disk	file	ardia_app::automation_rules::stamp_of
+disk	file	ardia_app::cli::folders::resolved_folder
+disk	file	ardia_app::cli::unix::same_folder
+disk	file	ardia_app::content_blocker::bundled_extension_in
+disk	file	ardia_app::content_blocker::migration::is_real_dir
+disk	file	ardia_app::content_blocker::migration::migrate_legacy_storage
+disk	file	ardia_app::download_watch::keep_downloads_in
+disk	file	ardia_app::instance::claim
+disk	file	ardia_app::instance::unix::open_lock_file
+disk	file	ardia_app::ipc::socket::folder::ancestor_problem
+disk	file	ardia_app::ipc::socket::folder::bind_privately
+disk	file	ardia_app::ipc::socket::folder::claim_locked
+disk	file	ardia_app::ipc::socket::folder::folder_problem
+disk	file	ardia_app::ipc::socket::folder::identity
+disk	file	ardia_app::ipc::socket::folder::only_owner_can_connect
+disk	file	ardia_app::ipc::socket::folder::only_owner_can_read
+disk	file	ardia_app::ipc::socket::folder::open_lock_file
+disk	file	ardia_app::live::read_doc
+disk	file	ardia_app::platform::backend::linux_hosts::open_private_folder
+disk	file	ardia_app::platform::backend::linux_hosts::sync_linux_hosts
+disk	file	ardia_app::platform::backend::linux_updates::executable
+disk	file	ardia_app::platform::backend::system_probe::is_flatpak
+disk	file	ardia_app::platform::folder_watch::paths::existing_ancestor
+disk	file	ardia_app::plugins::after_update::take_quit_stops
+disk	file	ardia_app::plugins::folders::is_absent
+disk	file	ardia_app::plugins::folders::read_regular_capped
+disk	file	ardia_app::private_folder::ensure
+disk	file	ardia_app::private_folder::swappable_by_others
+disk	file	ardia_app::private_folder::tighten
+disk	file	ardia_app::webui_import::import_for_start
+disk	file	ardia_fs::atomic::fstat_at::<&std::os::fd::owned::OwnedFd, &&std::ffi::os_str::OsStr>
+disk	file	ardia_fs::atomic::open_at::<&std::os::fd::owned::OwnedFd, &&std::ffi::os_str::OsStr>
+disk	file	ardia_fs::atomic::open_path::<&str>
+disk	file	ardia_fs::opened_file::platform::open
+disk	file	ardia_profile::expect::launched
+disk	file	ardia_state::persistence::locked::open_regular
+disk	file	ardia_telemetry::local::app_files
+disk	file	ardia_telemetry::store::read_json
+disk	file	ardiacore::InitializeLinuxLaunchConfig()
+disk	file	ardiacore::linux_hand_off::(anonymous namespace)::OwnerNamedBy(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&, ardiacore::linux_hand_off::ProfileProbe const&, bool)
+disk	file	ardiacore::linux_hand_off::(anonymous namespace)::RestampOwnSingletonLock(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&)
+disk	file	ardiacore::linux_hand_off::GuardProfile(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&, std::__Cr::function<std::__Cr::optional<int> ()> const&, std::__Cr::function<std::__Cr::optional<long> (int)> const&, ardiacore::linux_hand_off::Pacer&, bool*)
+disk	file	ardiacore::linux_hand_off::HolderPid(int)
+disk	file	ardiacore::linux_hand_off::LiveSingletonOwner(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&, ardiacore::linux_hand_off::ProfileProbe const&, std::__Cr::optional<ardiacore::linux_hand_off::LockHolder>)
+disk	file	ardiacore::linux_hand_off::OpenLockFileOwnedBy(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&, bool, unsigned int)
+disk	file	ardiacore::linux_hand_off::WriteHolder(int)
+disk	file	base::(anonymous namespace)::DoDeleteFile(int, char const*, bool)
+disk	file	base::(anonymous namespace)::ReadStreamToSpanWithMaxSize(_IO_FILE*, unsigned long, base::FunctionRef<base::span<unsigned char, 18446744073709551615ul, unsigned char*> (unsigned long)>)
+disk	file	base::CreateDirectoryAndGetError(base::FilePath const&, base::File::Error*)
+disk	file	base::CreateTemporaryDirInDirImpl(base::FilePath const&, base::FilePath const&, base::FilePath*)
+disk	file	base::File::DoInitialize(base::FilePath const&, unsigned int)
+disk	file	base::File::GetInfo(base::File::Info*) const
+disk	file	base::File::SetLength(long)
+disk	file	base::File::Stat(base::FilePath const&, stat*)
+disk	file	base::File::WriteAtCurrentPos(char const*, int)
+disk	file	base::FileEnumerator::Next()
+disk	file	base::GetFileInfo(base::FilePath const&, base::File::Info*)
+disk	file	base::MakeAbsoluteFilePath(base::FilePath const&)
+disk	file	base::OpenFile(base::FilePath const&, base::basic_cstring_view<char>)
+disk	file	base::PathExists(base::FilePath const&)
+disk	file	base::ReadFileToString(base::FilePath const&, std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >*)
+disk	file	base::ReadSymbolicLink(base::FilePath const&, base::FilePath*)
+disk	file	base::WriteFile(base::FilePath const&, base::span<unsigned char const, 18446744073709551615ul, unsigned char const*>)
+disk	file	crashpad::(anonymous namespace)::FileIORead(int, bool, void*, unsigned long)
+disk	file	crashpad::(anonymous namespace)::OpenFileForOutput(int, base::FilePath const&, crashpad::FileWriteMode, crashpad::FilePermissions)
+disk	file	crashpad::IsDirectory(base::FilePath const&, bool)
+disk	file	crashpad::LoggingCreateDirectory(base::FilePath const&, crashpad::FilePermissions, bool)
+disk	file	crashpad::LoggingLockFile(int, crashpad::FileLocking, crashpad::FileLockingBlocking)
+disk	file	crashpad::LoggingOpenFileForReadAndWrite(base::FilePath const&, crashpad::FileWriteMode, crashpad::FilePermissions)
+disk	file	crashpad::LoggingTruncateFile(int)
+disk	file	crashpad::LoggingWriteFile(int, void const*, unsigned long)
+disk	file	gpui_linux::linux::desktop_font::read_small
+disk	file	gpui_linux::linux::font_index::configure
+disk	file	gpui_linux::linux::font_index::index_path::<gpui_linux::linux::font_index::font_system::{closure#0}>
+disk	file	gpui_linux::linux::font_index::read
+disk	file	libX11.so
+disk	file	libXau.so
+disk	file	libdrm.so
+disk	file	libgio.so
+disk	file	libglib.so
+disk	file	libgtk.so
+disk	file	libvulkan.so
+disk	file	libvulkan_asahi.so
+disk	file	libvulkan_intel.so
+disk	file	libvulkan_intel_hasvk.so
+disk	file	libvulkan_lvp.so
+disk	file	libvulkan_nouveau.so
+disk	file	libvulkan_radeon.so
+disk	file	policy::ConfigDirPolicyLoader::LastModificationTime()
+disk	file	sk_fmmap(_IO_FILE*, unsigned long*)
+disk	file	std::__Cr::optional<int> std::__Cr::__function::__policy_func<std::__Cr::optional<int> ()>::__call_func[abi:sqn240000]<ardiacore::ClaimArdiaEngine(base::FilePath const&)::$_1>(std::__Cr::__function::__policy_storage const*)
+disk	file	std::__Cr::optional<long> std::__Cr::__function::__policy_func<std::__Cr::optional<long> ()>::__call_func[abi:sqn240000]<ardiacore::ClaimArdiaEngine(base::FilePath const&)::$_2>(std::__Cr::__function::__policy_storage const*)
+disk	file	uprv_tzname_78
+disk	file	void std::__Cr::__function::__policy_func<void ()>::__call_func[abi:sqn240000]<ardiacore::HandOffAfterSingleton(void (*)())::$_3>(std::__Cr::__function::__policy_storage const*)
+disk	file	xdg_user_dir_lookup_with_fallback(char const*, char const*)
+disk	library	<gpui_wgpu::wgpu_context::WgpuContext>::instance < ardia_ui::open_browser_window
+disk	library	XlibLoader::Load(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&)
+disk	library	ardiacore::StartLinuxAppHost()
+disk	library	gtk::(anonymous namespace)::GetLibGtk3(bool)
+disk	library	gtk::(anonymous namespace)::LoadGtk3()
+disk	library	libvulkan.so
+disk	library	x11::InitXlib()
+display server	poll	<gpui_linux::linux::x11::client::X11Client>::handle_event
+display server	poll	<gpui_linux::linux::x11::client::X11ClientState>::show_cursor
+display server	poll	<gpui_linux::linux::x11::client::X11ClientState>::update_refresh_loop
+display server	poll	<gpui_linux::linux::x11::client::X11ClientState>::update_refresh_loop < ardia_app::hosted_desktop::start
+display server	poll	<gpui_linux::linux::x11::client::X11Connection>::attach
+display server	poll	<gpui_linux::linux::x11::display::X11Display as gpui::platform::PlatformDisplay>::refresh_interval
+display server	poll	<gpui_linux::linux::x11::display::X11Display as gpui::platform::PlatformDisplay>::refresh_interval < ardia_app::hosted_desktop::start
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::attach < <ardia_ui::window::native_views::NativeViews>::attach
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::create_container_with < <ardia_ui::window::native_views::NativeViews>::attach
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::create_key_window < ardia_ui::primitives::text_input::focus_input
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::detach < ardia_ui::window::native_views::release
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::detach_all < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::find_host_visual < <ardia_ui::window::native_views::NativeViews>::attach
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::focus_for_page_press
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::input_focus_ancestors
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::input_focus_ancestors < <ardia_ui::window::browser_window::BrowserWindowView>::focus_engine_page
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::input_focus_ancestors < <ardia_ui::window::browser_window::BrowserWindowView>::hand_keys_to_extension_popup
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::input_focus_ancestors < <ardia_ui::window::native_views::NativeViews>::focus
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::input_focus_ancestors < ardia_ui::primitives::text_input::focus_input
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::move_keys_off_window
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::note_view_with_keys
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::note_view_with_keys < ardia_ui::primitives::text_input::focus_input
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::parent_of
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::parent_of < <ardia_ui::window::browser_window::BrowserWindowView>::focus_engine_page
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::parent_of < <ardia_ui::window::browser_window::BrowserWindowView>::hand_keys_to_extension_popup
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::parent_of < <ardia_ui::window::native_views::NativeViews>::focus
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::parent_of < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::parent_of < ardia_ui::primitives::text_input::focus_input
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::scene_drawn
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::tell_window_manager_focus_moved
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::tell_window_manager_focus_moved < <ardia_ui::little_ardia::LittleArdiaWindowView>::refocus_page
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::tell_window_manager_focus_moved < <ardia_ui::window::browser_window::BrowserWindowView>::focus_committed_page
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::tell_window_manager_focus_moved < <ardia_ui::window::browser_window::BrowserWindowView>::focus_engine_page
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::tell_window_manager_focus_moved < <ardia_ui::window::browser_window::BrowserWindowView>::hand_keys_to_extension_popup
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::tell_window_manager_focus_moved < <ardia_ui::window::native_views::NativeViews>::focus
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::tell_window_manager_focus_moved < ardia_ui::primitives::text_input::focus_input
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::view_reshaped
+display server	poll	<gpui_linux::linux::x11::native_views::X11NativeViews>::watch_shape < <ardia_ui::window::native_views::NativeViews>::attach
+display server	poll	<gpui_linux::linux::x11::window::AtomsCookie<x11rb::xcb_ffi::XCBConnection>>::reply
+display server	poll	<gpui_linux::linux::x11::window::X11WindowState>::new < ardia_ui::open_browser_window
+display server	poll	<gpui_wgpu::wgpu_context::WgpuContext>::check_compatible_with_surface < ardia_ui::open_browser_window
+display server	poll	<gpui_wgpu::wgpu_context::WgpuContext>::check_compatible_with_surface < ardia_ui::open_little_ardia_window
+display server	poll	<gpui_wgpu::wgpu_context::WgpuContext>::instance < ardia_ui::open_browser_window
+display server	poll	<gpui_wgpu::wgpu_renderer::WgpuRenderer>::surface_configuration < ardia_ui::open_browser_window
+display server	poll	<gpui_wgpu::wgpu_renderer::WgpuRenderer>::surface_configuration < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::fast::x11_compositor::compositor_present
+display server	poll	gpui_linux::linux::x11::client::detect_compositor_gpu
+display server	poll	gpui_linux::linux::x11::client::get_randr_scale_factor
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::client::X11Client>::open_window::{closure#4}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::client::X11Client>::open_window::{closure#4}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::client::X11Connection>::attach::{closure#3}, x11rb::xcb_ffi::XCBConnection>
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::client::X11Connection>::attach::{closure#5}, x11rb::xcb_ffi::XCBConnection>
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as core::ops::drop::Drop>::drop::{closure#2}::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::map_window::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::map_window::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::request_decorations::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::request_decorations::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::request_decorations::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::window::client_frame::follow_decorations
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::set_app_id::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::set_app_id::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::set_keep_on_top::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_app::platform::host_window::keep_above_other_apps
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::set_title::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < <ardia_ui::little_ardia::LittleArdiaWindowView>::render_root
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::set_title::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < <ardia_ui::window::browser_window::BrowserWindowView>::sync_window_title
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::set_title::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < <ardia_ui::little_ardia::LittleArdiaWindowView>::render_root
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::set_title::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < <ardia_ui::window::browser_window::BrowserWindowView>::sync_window_title
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#10}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#10}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#11}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#11}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#12}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#12}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#13}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#13}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#2}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#2}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#8}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#8}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<&str, gpui_linux::fast::x11_unseen_presses::select::{closure#0}, x11rb::xcb_ffi::XCBConnection>
+display server	poll	gpui_linux::linux::x11::window::check_reply::<alloc::string::String, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<alloc::string::String, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<alloc::string::String, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#2}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<alloc::string::String, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#2}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<alloc::string::String, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#14}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::check_reply::<alloc::string::String, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#14}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::client::X11Client>::lift_family::{closure#1}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::GetPropertyReply> < ardia_app::platform::host_window::keep_above_other_apps
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::client::X11ClientState>::update_refresh_loop::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::randr::GetScreenResourcesCurrentReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::client::X11ClientState>::update_refresh_loop::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::randr::GetScreenResourcesCurrentReply> < ardia_app::hosted_desktop::start
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::client::X11Connection>::attach::{closure#2}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xinput::XIQueryVersionReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::client::X11Connection>::attach::{closure#4}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xkb::UseExtensionReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::mouse_position::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::QueryPointerReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::mouse_position::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::QueryPointerReply> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::window::X11Window as gpui::platform::PlatformWindow>::mouse_position::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::QueryPointerReply> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#9}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::sync::InitializeReply> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::window::X11WindowState>::new::{closure#4}::{closure#9}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::sync::InitializeReply> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::window::X11WindowStatePtr>::set_wm_properties::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::GetPropertyReply> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, <gpui_linux::linux::x11::window::X11WindowStatePtr>::set_wm_properties::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::GetPropertyReply> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, gpui_linux::linux::x11::client::current_pointer_device_states::{closure#0}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xinput::XIQueryDeviceReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, gpui_linux::linux::x11::client::supported_window_manager_atoms::{closure#0}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::GetPropertyReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, gpui_linux::linux::x11::window::query_render_extent::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::GetGeometryReply> < ardia_ui::open_browser_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<&str, gpui_linux::linux::x11::window::query_render_extent::{closure#0}, alloc::rc::Rc<x11rb::xcb_ffi::XCBConnection>, x11rb_protocol::protocol::xproto::GetGeometryReply> < ardia_ui::open_little_ardia_window
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::fast::x11_compositor::compositor_present::{closure#1}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::InternAtomReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::fast::x11_compositor::compositor_present::{closure#2}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::GetSelectionOwnerReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::fast::x11_compositor::compositor_present::{closure#4}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::InternAtomReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::fast::x11_compositor::compositor_present::{closure#5}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::GetPropertyReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::linux::x11::client::check_compositor_present::{closure#0}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::InternAtomReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::linux::x11::client::check_compositor_present::{closure#1}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::GetSelectionOwnerReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::linux::x11::client::check_compositor_present::{closure#3}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::InternAtomReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::linux::x11::client::check_compositor_present::{closure#4}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::GetPropertyReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::linux::x11::client::check_compositor_present::{closure#6}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::InternAtomReply>
+display server	poll	gpui_linux::linux::x11::window::get_reply::<alloc::string::String, gpui_linux::linux::x11::client::check_compositor_present::{closure#7}, x11rb::xcb_ffi::XCBConnection, x11rb_protocol::protocol::xproto::GetPropertyReply>
+display server	poll	gpui_linux::linux::x11::window::xcb_flush
+display server	poll	gpui_wgpu::fast::surface_config::configure < ardia_ui::open_browser_window
+display server	poll	gpui_wgpu::fast::surface_config::configure < ardia_ui::open_little_ardia_window
+display server	poll	libxcb.so
+display server	poll	pollster::block_on::<<gpui_wgpu::wgpu_context::WgpuContext>::select_adapter_and_device::{closure#0}> < ardia_ui::open_browser_window
+display server	socket	<gpui_linux::linux::x11::client::X11Connection>::attach
+display server	socket	libxcb.so
+kernel	file	<ardia_app::relaunch::RelaunchTarget>::current
+kernel	file	<gpui_linux::linux::dispatcher::LinuxDispatcher>::new
+kernel	file	<gpui_wgpu::wgpu_context::WgpuContext>::instance < ardia_ui::open_browser_window
+kernel	file	FcConfigGetPrgname
+kernel	file	ardia_app::content_blocker::bundled_extension
+kernel	file	ardia_app::platform::backend::control_peer::own_executable
+kernel	file	ardia_app::platform::backend::system_state::open_profile
+kernel	file	ardia_app::platform::backend::system_state::power_state
+kernel	file	ardia_app::platform::backend::system_state::psi::arm
+kernel	file	ardia_app::platform::backend::system_state::psi::open_psi
+kernel	file	ardia_app::platform::backend::system_state::psi::pressure_filesystem
+kernel	file	ardia_app::platform::backend::system_state::read_at_start
+kernel	file	ardia_app::platform::messaging::open_capped
+kernel	file	ardia_app::platform::messaging::sync_manifests
+kernel	file	ardia_app_host::platform::backend::restore_core_dumps_of_this_process
+kernel	file	ardia_fs::platform::backend::text::read_lossy::<&std::path::PathBuf>
+kernel	file	ardia_fs::platform::backend::text::read_lossy::<&str>
+kernel	file	base::(anonymous namespace)::ReadStreamToSpanWithMaxSize(_IO_FILE*, unsigned long, base::FunctionRef<base::span<unsigned char, 18446744073709551615ul, unsigned char*> (unsigned long)>)
+kernel	file	base::DirectoryExists(base::FilePath const&)
+kernel	file	base::File::DoInitialize(base::FilePath const&, unsigned int)
+kernel	file	base::OpenFile(base::FilePath const&, base::basic_cstring_view<char>)
+kernel	file	base::PathExists(base::FilePath const&)
+kernel	file	base::ReadFileToString(base::FilePath const&, std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >*)
+kernel	file	base::ReadSymbolicLink(base::FilePath const&, base::FilePath*)
+kernel	file	base::WriteFile(base::FilePath const&, base::span<unsigned char const, 18446744073709551615ul, unsigned char const*>)
+kernel	file	base::subtle::(anonymous namespace)::CreateAnonymousRegion(base::subtle::PlatformSharedMemoryRegion::Mode, unsigned long)
+kernel	file	content::ContentMainRunnerImpl::Initialize(content::ContentMainParams)
+kernel	file	crashpad::IsRegularFile(base::FilePath const&)
+kernel	file	libvulkan_asahi.so
+kernel	file	libvulkan_intel.so
+kernel	file	libvulkan_intel_hasvk.so
+kernel	file	libvulkan_lvp.so
+kernel	file	libvulkan_nouveau.so
+kernel	file	libvulkan_radeon.so
+kernel	file	perfetto::base::ReadFile(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&, std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >*)
+kernel	file	perfetto::base::ReadFileDescriptor(int, std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >*)
+other	pipe	base::(anonymous namespace)::WorkSourceCheck(_GSource*)
+other	pipe	base::sequence_manager::internal::TaskQueueImpl::TaskRunner::PostDelayedTask(base::Location const&, base::OnceCallback<void ()>, base::TimeDelta)
+other	poll	ardiacore::linux_hand_off::(anonymous namespace)::ReadLine(int, std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >&, ardiacore::linux_hand_off::Pacer&, long, std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >*)
+other	poll	base::Process::WaitForExitWithTimeoutImpl(int, int*, base::TimeDelta) const
+other	socket	base::UnixDomainSocket::RecvMsgWithFlags(int, base::span<unsigned char, 18446744073709551615ul, unsigned char*>, int, std::__Cr::vector<base::ScopedGeneric<int, base::internal::ScopedFDCloseTraits>, std::__Cr::allocator<base::ScopedGeneric<int, base::internal::ScopedFDCloseTraits> > >*, int*)
+other	socket	base::UnixDomainSocket::SendMsg(int, base::span<unsigned char const, 18446744073709551615ul, unsigned char const*>, std::__Cr::vector<int, std::__Cr::allocator<int> > const&)
+other	socket	content::ZygoteCommunication::ReadReply(void*, unsigned long)
+other	socket	crashpad::UnixCredentialSocket::RecvMsg(int, void*, unsigned long, ucred*, std::__Cr::vector<base::ScopedGeneric<int, base::internal::ScopedFDCloseTraits>, std::__Cr::allocator<base::ScopedGeneric<int, base::internal::ScopedFDCloseTraits> > >*)
+other	socket	crashpad::UnixCredentialSocket::SendMsg(int, void const*, unsigned long, int const*, unsigned long)
+own thread	condition	<ardia_app::platform::folder_watch::backend::FolderWatcher>::flush
+own thread	condition	<ardia_app::windows_updates::settings::Prefs>::flush_within
+own thread	condition	<gpui::app::App>::finish_window_update < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
+own thread	condition	<gpui_wgpu::fast::rounded_clip::Masks>::bind
+own thread	condition	<gpui_wgpu::wgpu_renderer::WgpuRenderer>::draw
+own thread	condition	ardia_app::boot::shutdown::drain_profile_writers_by
+own thread	condition	base::ConditionVariable::Wait(base::Location const&)
+own thread	condition	gpui_wgpu::fast::frame::draw_scene
+own thread	condition	gpui_wgpu::fast::frame::record
+own thread	condition	libglib.so
+own thread	condition	mojo::core::ipcz_driver::MojoTrap::RemoveTrigger(unsigned long)
+own thread	join	<ardia_app::coordinator::AppCoordinator>::start_plugins
+own thread	join	<gpui::app::App>::finish_window_update < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
+own thread	join	ardia_state::store::load_state
+own thread	join	base::PlatformThreadBase::Join(base::PlatformThreadHandle)
+own thread	join	gpui_linux::linux::x11::clipboard::wait_for_clipboard_handovers < ardia_app::hosted_desktop::let_go_then::<ardia_app::hosted_desktop::next_start>
+sleep	sleep	ardiacore::linux_hand_off::(anonymous namespace)::AwaitGrace(std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > const&, ardiacore::linux_hand_off::Pacer&, std::__Cr::function<ardiacore::linux_hand_off::LockState (std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> >*)> const&, std::__Cr::function<std::__Cr::optional<int> ()> const&, std::__Cr::optional<std::__Cr::basic_string<char, std::__Cr::char_traits<char>, std::__Cr::allocator<char> > > const&)

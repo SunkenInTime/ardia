@@ -70,6 +70,42 @@ pub fn stall_gpu_queue(
 
 #[doc(hidden)]
 #[cfg(feature = "test-support")]
+pub use window::DrawableFetchHold;
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn hold_drawable_fetches(
+    window: &dyn gpui::PlatformWindow,
+) -> anyhow::Result<DrawableFetchHold> {
+    window::hold_drawable_fetches(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn refuse_display_links(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
+    window::refuse_display_links(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn switch_off_frame_fallback(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
+    window::switch_off_frame_fallback(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn frame_fallback_served(window: &dyn gpui::PlatformWindow) -> anyhow::Result<u32> {
+    window::frame_fallback_served(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn wait_for_drawable(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
+    window::wait_for_drawable(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub fn wait_for_last_frame(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
     window::wait_for_last_frame(window)
 }

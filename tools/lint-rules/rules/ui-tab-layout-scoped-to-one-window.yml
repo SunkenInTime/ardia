@@ -1,0 +1,27 @@
+id: ui-tab-layout-scoped-to-one-window
+language: rust
+severity: error
+message: "UI tab layout controls must pass window: None to Action::SetTabLayout so the choice updates settings.tabLayout and persists to new windows"
+note: "Passing window: Some(...) only sets an ephemeral per-window override without updating settings.tabLayout, so closing the window and opening a new one reverts to the old layout (#15078). Only onboarding's temporary live preview (onboarding/window_layout.rs) may target one window."
+files:
+  - crates/ardia-ui/src/**
+ignores:
+  - crates/ardia-ui/src/onboarding/window_layout.rs
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+rule:
+  all:
+    - any:
+        - pattern: |
+            Action::SetTabLayout {
+              window: Some($W),
+              $$$REST
+            }
+        - pattern: |
+            SetTabLayout {
+              window: Some($W),
+              $$$REST
+            }
+    - not:
+        matches: in-test-code

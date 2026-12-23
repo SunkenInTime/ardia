@@ -43,7 +43,7 @@ nonisolated public enum PageMenuLayout {
 
   public static func groups(for facts: PageMenuFacts) -> [[PageMenuRow]] {
     guard facts.isWebPage else { return [] }
-    var rows: [PageMenuRow] = []
+    var rows: [PageMenuRow] = [.copyLinkAsMarkdown]
     if facts.offersPasswords { rows.append(.fillPassword) }
     if facts.hasApp { rows.append(.openInApp) }
     if facts.offersDefaultBrowser { rows.append(.openInDefaultBrowser) }
@@ -60,7 +60,7 @@ nonisolated public enum PageMenuLayout {
     if !facts.isPrivate, !facts.isLoading, facts.canAddToHomeScreen { rows.append(.addToHomeScreen) }
     if facts.canHideItems { rows.append(.hideDistractingItems) }
     if facts.currentSite != nil { rows.append(.siteSettings) }
-    return rows.isEmpty ? [] : [rows]
+    return [rows]
   }
 
   public static func showsPin(_ facts: PageMenuFacts) -> Bool {
@@ -78,7 +78,7 @@ nonisolated public enum PageMenuLayout {
 
   public static func closesMenu(_ action: PageMenuAction) -> Bool {
     switch action {
-    case .stop, .copyLink, .togglePin, .setNightShade, .setZoom, .revoke, .toggleReadingList: false
+    case .stop, .copyLink, .copyLinkAsMarkdown, .togglePin, .setNightShade, .setZoom, .revoke, .toggleReadingList: false
     case .back, .forward, .reload, .editAddress, .reader, .find, .share, .summarize, .send, .setBlockers, .fillPassword,
       .translate, .print, .addToHomeScreen, .openInApp, .openInDefaultBrowser, .setDesktopSite,
       .popOutVideo, .hideDistractingItems, .showHiddenItems:

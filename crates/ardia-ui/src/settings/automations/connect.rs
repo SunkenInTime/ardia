@@ -531,11 +531,11 @@ pub fn sheet(view: &SettingsWindowView, sheet: &ConnectSheet, cx: &gpui::App) ->
                 .children(body(view, sheet, cx)),
         )
         .when_some(sheet.error.clone(), |this, error| {
-            this.child(
-                crate::primitives::sheets::sheet_note(p.destructive)
-                    .debug_selector(|| "connect-error".into())
-                    .child(crate::i18n::shared(error.into())),
-            )
+            this.child(crate::primitives::sheets::sheet_message(
+                p.destructive,
+                "connect-error",
+                crate::i18n::shared(error.into()),
+            ))
         })
         .into_any_element()
 }

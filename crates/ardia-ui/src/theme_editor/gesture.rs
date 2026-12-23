@@ -148,26 +148,24 @@ impl Drag {
             let snap = (next.look.stops.len() == 1 && !self.independent)
                 .then(|| {
                     magnets()
-                        .map(|(color, sx, sy)| (color, (sx - target.0).hypot(sy - target.1)))
-                        .filter(|(_, d)| *d * width <= 7.)
-                        .min_by(|a, b| a.1.total_cmp(&b.1))
-                        .map(|p| p.0)
+                        .map(|(color, x, y)| (color, (x, y), (x - target.0).hypot(y - target.1)))
+                        .filter(|(_, _, d)| *d * width <= 7.)
+                        .min_by(|a, b| a.2.total_cmp(&b.2))
                 })
                 .flatten();
-            if let Some(color) = snap {
-                if self.snapped != snap {
+            let color = snap.map(|s| s.0);
+            if let Some((_, (x, y), _)) = snap {
+                if self.snapped != color {
                     Tick::Snap.play(self.host.as_ref());
                 }
-                next.look = next
-                    .look
-                    .with_stop_color(index, ThemeColor::from_rgba(color.spec().swatch));
+                next.look = next.look.with_stop_at(index, x, y);
             } else {
                 let home = self.start.as_ref().and_then(|s| s.look.stops.get(index));
                 let target =
                     home.map_or(target, |s| snap_point_to_start(target, (s.x, s.y), width));
                 next.look = linked(&self.before.look, index, target, self.independent);
             }
-            self.snapped = snap;
+            self.snapped = color;
         } else {
             if (y - 0.5).abs() > 0.15 {
                 self.horizontal = false;

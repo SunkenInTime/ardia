@@ -35,6 +35,7 @@ pub(crate) mod suggestion;
 pub mod symbol_glyphs;
 pub mod text_editing;
 pub mod text_input;
+mod text_input_event;
 mod text_input_wrap;
 pub mod theme_bridge;
 pub mod toasts;

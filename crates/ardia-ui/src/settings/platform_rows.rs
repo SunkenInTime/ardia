@@ -37,9 +37,10 @@ pub(super) const fn address_bar_action_for(platform: Platform) -> Options {
 pub(super) const ADDRESS_BAR_ACTION: Options = address_bar_action_for(Platform::current());
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct InputCapabilities {
+pub struct DesktopCapabilities {
     pub global_shortcut: bool,
     pub haptics: bool,
+    pub keep_on_top: bool,
 }
 
 pub fn keys_for(text: &str, platform: Platform) -> String {
@@ -55,4 +56,24 @@ pub fn keys_for(text: &str, platform: Platform) -> String {
 
 pub fn shown_keys(text: &str) -> gpui::SharedString {
     keys_for(crate::i18n::tr(text), Platform::current()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ardia_state::commands::Command;
+
+    #[test]
+    fn the_address_bar_offers_share_only_where_the_command_runs() {
+        for platform in Platform::ALL {
+            let offered = address_bar_action_for(platform)
+                .iter()
+                .any(|(value, _)| *value == "share");
+            assert!(
+                !offered || Command::Share.refusal_on(platform).is_none(),
+                "{platform:?}"
+            );
+        }
+        assert!(Command::Share.refusal_on(Platform::Linux).is_some());
+    }
 }

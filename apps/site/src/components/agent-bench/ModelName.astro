@@ -1,0 +1,23 @@
+---
+import AgentMark from "../agents/AgentMark.astro";
+
+interface Props {
+  brand: "codex" | "antigravity";
+  model: string;
+}
+const { brand, model } = Astro.props;
+---
+
+<span class="model-name"><AgentMark agent={brand} size={brand === "antigravity" ? 21 : 17} />{model}</span>
+
+<style>
+  .model-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+  }
+  .model-name :global(svg) {
+    flex: none;
+  }
+</style>

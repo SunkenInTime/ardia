@@ -25,6 +25,7 @@
 //                             dist/<v>/export, else <out>/.templates), keyed by the app's version, build and code signature
 //                             hash, its bundled uBO, the bench bundle and the page port. A cached one is checked again
 //                             before use, and both sides' startup components must match
+//     --stored-templates      only use the templates in --template-cache, and stop when they can't be used
 //     --template-max-age <h>  a cached template older than this is made again (default 12; 0 never caches): the CRLSet
 //                             and uBO's lists move, so an old one would download them inside the runs
 //     --only <a,b>            phases (default launch,session,throttle,sample):
@@ -198,7 +199,7 @@ import { appEnv, isAlive, launchVariables, mergeLaunchEnv, sleep } from "../../l
 import { buildSeed } from "./seed.mjs";
 import { waitForUboEngine } from "./ubo-cache.mjs";
 import { launchedTree, listenerPid, quitTargets, signalIfSame, stopTree, survivors } from "./processes.mjs";
-import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents } from "./template-state.mjs";
+import { componentsMismatch, componentsState, jointProblems, templateProblems, templateSizes, uboVersionsDiffer, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
 import { parseSettings, profileSeed } from "./profile-seed.mjs";
 import { COLD_PROFILE_TABS, COLD_PROFILES_PHASE, NEXT_FRAMES_EXPRESSION, coldProfileCount, SWIPE_FORWARD_DX, SWIPE_PAINT_TIMEOUT_MS, SWIPE_SETTLE_MS, coldActiveMarker, coldProfileId, coldProfileIndex, coldProfilesProblems, coldProfilesSeed, pagePainted, percentiles, runLaps, swipeLatency } from "./cold-profiles.mjs";
 import { closeSample, countWindows, swipeStats } from "./vitals/invariants.mjs";
@@ -230,6 +231,7 @@ const { values: opt } = parseArgs({
     "launch-settle": { type: "string", default: "30" },
     "close-settle": { type: "string", default: "30" },
     "template-cache": { type: "string" },
+    "stored-templates": { type: "boolean" },
     "template-max-age": { type: "string", default: String(TEMPLATE_MAX_AGE_HOURS) },
     only: { type: "string", default: "launch,session,throttle,sample" },
     compare: { type: "string" },
@@ -330,13 +332,14 @@ function usageDelta(a, b) {
   const before = new Map(a.map((u) => [u.pid, u]));
   const kinds = {};
   let total = { cpu: 0, wakeups: 0 };
+  const countsEnergy = b.some((u) => u.energyNj > 0);
   for (const u of b) {
     const p = before.get(u.pid);
     if (!p) continue;
     const secs = (u.at - p.at) / 1000;
     const cpu = ((u.cpuNs - p.cpuNs) / 1e9 / secs) * 100;
     const wakeups = (u.idleWakeups + u.interruptWakeups - p.idleWakeups - p.interruptWakeups) / secs;
-    const milliwatts = Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : 0;
+    const milliwatts = countsEnergy && Number.isFinite(u.energyNj) && Number.isFinite(p.energyNj) ? (u.energyNj - p.energyNj) / 1e6 / secs : NaN;
     const k = (kinds[u.kind] ??= { cpu: 0, wakeups: 0, milliwatts: 0, count: 0 });
     k.cpu += cpu;
     k.wakeups += wakeups;
@@ -820,9 +823,10 @@ async function makeTemplates() {
         `cached ${cachedAgeHours(found[i].entry).toFixed(1)} h ago with the other side's, ${found[i].dir}`);
   } else {
     if (usable) log(`a cached template didn't copy cleanly (${copied.map((c, i) => `${sides[i].label}: ${c.ok ? "ok" : c.problems.join("; ")}`).join("; ")}): making both again`);
+    if (opt["stored-templates"]) throw new Error(`the stored templates can't be used (${found.map((f, i) => `${sides[i].label}: ${!f ? "not cached" : !f.hit ? f.problems.join("; ") : "stored"}`).join("; ")}), and --stored-templates never makes new ones: prepare again`);
     if (sides.some((s) => s.cache)) log(`making ${sides.length > 1 ? "both sides' templates together" : "the template"} (${found.map((f, i) => `${sides[i].label}: ${!f ? "not cached" : !f.hit ? f.problems.join("; ") : "cached, but not made with the other side's"}`).join("; ")})`);
     for (let attempt = 0; attempt < 2; attempt++) {
-      for (const side of sides) await makeTemplate(side);
+      for (const side of sides) await withNewCopies(() => makeTemplate(side), { log: (text) => log(`${side.label}: ${text}`) });
       if (!componentsMismatch(sides.map((s) => s.templateRecord).filter(Boolean)).length) break;
       log(`the sides' startup components differ (${componentsMismatch(sides.map((s) => s.templateRecord)).join("; ")}): making both again`);
     }
@@ -1247,6 +1251,15 @@ async function nextFrames(app, target) {
   return Number.isFinite(r?.result?.value) ? r.result.value : NaN;
 }
 
+async function pageAfterSwipe(app, marker, kept, at) {
+  if (kept) {
+    const framed = await nextFrames(app, kept);
+    const page = await app.cdp.state(kept);
+    if (page) return swipeLatency(page, at, framed);
+  }
+  return swipeLatency(await app.pageState(marker, SWIPE_PAINT_TIMEOUT_MS, (s) => Number.isFinite(swipeLatency(s, at).ms)), at);
+}
+
 async function timedSwipe(app, step, dx) {
   const marker = coldActiveMarker(step.to);
   const kept = await app.cdp.find(marker);
@@ -1254,13 +1267,7 @@ async function timedSwipe(app, step, dx) {
   await gpuiOps.swipeSidebar(app.ctl, step.forward ? dx : -dx);
   if (!(await landedOn(app, coldProfileId(step.to), 3000)))
     return { from: step.from, to: step.to, ms: NaN, loaded: null, via: null, landed: false, on: coldProfileIndex(await gpuiOps.windowProfile(app.ctl), +opt["profile-count"]) };
-  if (kept) {
-    const framed = await nextFrames(app, kept);
-    const page = await app.cdp.state(kept);
-    if (page) return { from: step.from, to: step.to, ...swipeLatency(page, at, framed), landed: true, on: step.to };
-  }
-  const page = await app.pageState(marker, SWIPE_PAINT_TIMEOUT_MS, (s) => Number.isFinite(swipeLatency(s, at).ms));
-  return { from: step.from, to: step.to, ...swipeLatency(page, at), landed: true, on: step.to };
+  return { from: step.from, to: step.to, ...(await pageAfterSwipe(app, marker, kept, at)), landed: true, on: step.to };
 }
 
 async function coldProfilesRun(side, i) {
@@ -1291,7 +1298,7 @@ async function coldProfilesRun(side, i) {
 
 const SESSION_PARTS = ["idle", "memory", "switch", "newtab", "newwindow"];
 
-const QUICK = { switches: 8, swipes: 6, windows: 4, swipeWindowMs: 700 };
+const QUICK = { switches: 8, swipes: 6, pageSwipes: 4, windows: 4, swipeWindowMs: 700 };
 
 async function readTurns(app) {
   const file = join(app.dataDir, "bench-turns.txt");
@@ -1307,7 +1314,7 @@ async function readTurns(app) {
   throw new Error("the app didn't write its run-loop turns (is acmark loaded with AC_BENCH_TURNS?)");
 }
 
-async function profileSwipes(app, count) {
+async function profileSwipes(app, count, marker) {
   const swipes = [];
   for (let k = 0; k < count; k++) {
     const from = await gpuiOps.windowProfile(app.ctl);
@@ -1321,10 +1328,38 @@ async function profileSwipes(app, count) {
   const completed = swipes.filter((w) => w.switched);
   const inSwipes = turns.filter(([start]) => completed.some((w) => start >= w.at && start < w.at + QUICK.swipeWindowMs)).map(([, ms]) => ms);
   const { displayHz } = JSON.parse(acperf("display").out);
-  return { ...swipeStats(inSwipes, completed.length * QUICK.swipeWindowMs, displayHz), switched: completed.length, swipes: swipes.length };
+  const [first] = swipes;
+  const unopened = first.switched ? swipeLatency(await app.pageState(WORK_PAGE, SWIPE_PAINT_TIMEOUT_MS, (s) => Number.isFinite(s.fcp)), first.at).ms : NaN;
+  const opened = [];
+  for (let k = 0; k < QUICK.pageSwipes; k++) opened.push(await swipeToPage(app, marker, (count + k) % 2 ? 300 : -300));
+  return { ...swipeStats(inSwipes, completed.length * QUICK.swipeWindowMs, displayHz), switched: completed.length, swipes: swipes.length, unopened, opened };
+}
+
+const WORK_PAGE = "id=work";
+
+async function swipeToPage(app, marker, dx) {
+  const to = (await gpuiOps.windowProfile(app.ctl)) === "work" ? { profile: "default", marker } : { profile: "work", marker: WORK_PAGE };
+  const kept = await app.cdp.find(to.marker);
+  const at = Date.now();
+  await gpuiOps.swipeSidebar(app.ctl, dx);
+  const landed = await landedOn(app, to.profile, 3000);
+  const ms = landed ? (await pageAfterSwipe(app, to.marker, kept, at)).ms : NaN;
+  await sleep(SWIPE_SETTLE_MS);
+  return ms;
 }
 
 const ENERGY_TABS = 3;
+
+function ownVideo() {
+  mkdirSync(toolDir, { recursive: true });
+  const file = join(toolDir, "bench-video.mp4");
+  if (!existsSync(file) && acperf("makevideo", file).code !== 0) {
+    rmSync(file, { force: true });
+    log("couldn't make the test video, so video power won't be measured");
+    return undefined;
+  }
+  return file;
+}
 
 function energySession(side) {
   const tabs = Array.from({ length: ENERGY_TABS }, (_, k) => `${base()}/static?id=${k ? `e${k}` : "seed"}`);
@@ -1409,9 +1444,10 @@ async function quickRun(side, i) {
     await openTabs(app, 1, 10);
     await sleep(3000);
     const tabs = (await tabIds(app)).filter(([, url]) => url.includes("/static?id=t"));
+    let marker = null;
     for (let k = 0; k < QUICK.switches; k++) {
       const [id, url] = tabs[(k * 7 + 3) % tabs.length];
-      const marker = url.match(/id=(t\d+)/)[1];
+      marker = url.match(/id=(t\d+)/)[1];
       const target = await app.cdp.find(`id=${marker}`);
       const before = (await app.cdp.state(target))?.shown?.length ?? 0;
       const at = await ops.switchTo(app, id);
@@ -1419,7 +1455,7 @@ async function quickRun(side, i) {
       r.tabSwitch.push(shown ? shown[1] - at : NaN);
       await sleep(300);
     }
-    r.swipe = await profileSwipes(app, QUICK.swipes);
+    r.swipe = await profileSwipes(app, QUICK.swipes, `id=${marker}`);
     for (let k = 0; k < QUICK.windows; k++) r.newWindow.push(await newWindow(app, `w${k}`));
   } finally {
     await app.done();
@@ -1763,6 +1799,7 @@ for (const [sig, code] of [["SIGINT", 130], ["SIGTERM", 143]])
   });
 
 try {
+  if (only.has("energy") && +opt["energy-video"] > 0) opt["video-file"] ??= ownVideo();
   server = await startServer();
   for (const side of sides) {
     if (opt.prepared) {

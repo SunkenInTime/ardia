@@ -107,6 +107,86 @@ import UniformTypeIdentifiers
     #expect(!Self.exists(folder))
   }
 
+  @Test func onlyListedSitesKeepTheirStoredIcon() async throws {
+    let folder = Self.scratch()
+    let picture = try Self.picture(side: 32)
+    let hosts = ["listed.example", "port.example", "gone.example"]
+    let web = Web(Dictionary(uniqueKeysWithValues: hosts.map { ("https://\($0)/favicon.ico", picture) }))
+    let files = FaviconFiles(folder: folder)
+    let loader = FaviconLoader(files: files, fetch: web.fetch)
+    for host in hosts { #expect(await loader.load(for: "https://\(host)/page", isPrivate: false) != nil) }
+    await loader.dropUnlisted { nil }
+    #expect(await files.data(for: "gone.example") != nil)
+    await loader.dropUnlisted { (sites: ["https://LISTED.example", "http://port.example:8080"], icons: []) }
+    #expect(await files.data(for: "listed.example") == picture)
+    #expect(await files.data(for: "port.example") == picture)
+    #expect(await files.data(for: "gone.example") == nil)
+    #expect(await loader.forget())
+  }
+
+  @Test func appsOnASharedHostHaveTheirOwnIcons() async throws {
+    let folder = Self.scratch()
+    let (document, sheet) = ("https://docs.example/document/d/1", "https://docs.example/spreadsheets/d/1")
+    let icons = [document: "https://images.example/document.ico", sheet: "https://images.example/sheet.ico"]
+    let web = Web([
+      "https://images.example/document.ico": try Self.picture(side: 32), "https://images.example/sheet.ico": try Self.picture(side: 48),
+      "https://news.example/favicon.ico": try Self.picture(side: 16),
+    ])
+    let files = FaviconFiles(folder: folder)
+    let loader = FaviconLoader(files: files, fetch: web.fetch)
+    loader.appIcon = { icons[$0] }
+    #expect(await loader.load(for: document, isPrivate: false)?.width == 32)
+    #expect(await loader.load(for: sheet, isPrivate: false)?.width == 48)
+    #expect(await loader.load(for: "https://news.example/", isPrivate: false)?.width == 16)
+    #expect(web.asked.withLock { $0 } == [
+      "https://images.example/document.ico", "https://images.example/sheet.ico",
+      "https://news.example/apple-touch-icon.png", "https://news.example/favicon.ico",
+    ])
+    await loader.dropUnlisted { (sites: ["https://news.example"], icons: ["https://images.example/document.ico"]) }
+    #expect(await files.data(for: "https://images.example/document.ico") != nil)
+    #expect(await files.data(for: "https://images.example/sheet.ico") == nil)
+    #expect(await files.data(for: "news.example") != nil)
+    #expect(await loader.forget())
+  }
+
+  @Test func anIconStillLoadingIsStoredOnlyForAListedSite() async throws {
+    let folder = Self.scratch()
+    let picture = try Self.picture(side: 32)
+    let sites = ["listed", "gone", "opened"].map { "https://\($0).example/" }
+    let web = Web(Dictionary(uniqueKeysWithValues: sites.map { ($0 + "apple-touch-icon.png", picture) }))
+    let (release, releaseNow) = AsyncStream.makeStream(of: Void.self)
+    let gate = Task.detached { for await _ in release {} }
+    let files = FaviconFiles(folder: folder)
+    let dropped = Mutex(false)
+    let loader = FaviconLoader(files: files) { address in
+      let answer = await web.fetch(address)
+      await gate.value
+      if address.host() == "gone.example", !dropped.withLock({ $0 }) { try? await Task.sleep(for: .seconds(20)) }
+      return answer
+    }
+    let loading = { (site: String) async -> Task<CGImage?, Never> in
+      let load = Task { await loader.load(for: site, isPrivate: false) }
+      while !web.asked.withLock({ $0.contains(site + "apple-touch-icon.png") }) { await Task.yield() }
+      return load
+    }
+    let listed = await loading(sites[0])
+    let gone = await loading(sites[1])
+    var opened: Task<CGImage?, Never>?
+    await loader.dropUnlisted {
+      opened = await loading(sites[2])
+      releaseNow.finish()
+      return (sites: [sites[0]], icons: [])
+    }
+    #expect(await listed.value != nil)
+    #expect(await gone.value == nil)
+    #expect(await opened?.value != nil)
+    #expect(await files.data(for: "listed.example") == picture)
+    #expect(await files.data(for: "gone.example") == nil)
+    dropped.withLock { $0 = true }
+    #expect(await loader.load(for: sites[1], isPrivate: false) != nil)
+    #expect(await loader.forget())
+  }
+
   @Test func storedIconsStayInTheirFolderAndUnderTheLimit() async throws {
     let folder = Self.scratch()
     let files = FaviconFiles(folder: folder, limit: 250)

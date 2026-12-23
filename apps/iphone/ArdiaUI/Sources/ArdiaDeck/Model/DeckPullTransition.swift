@@ -49,6 +49,12 @@ public final class DeckPullTransition: DeckTransition {
     hold.onValue = { [weak self] _ in self?.refreshBar() }
   }
 
+  func fit(_ geometry: DeckGeometry) {
+    screen = CGSize(width: geometry.width, height: geometry.height)
+    screenCorner = geometry.screenCorner
+    barTop = geometry.insets.barTopFromBottom
+  }
+
   public var progress: CGFloat { min(max(CGFloat(animator.value), 0), 1) }
 
   private var lift: CGFloat {

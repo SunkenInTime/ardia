@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const tool = join(root, "scripts/release/official-plugins.py");
@@ -61,7 +62,7 @@ function startFixtureServer(artifactsDir, handler) {
 }
 
 function tarball(dir, name, top, files, extra = () => {}) {
-  const work = mkdtempSync(join(tmpdir(), "ac-pin-src-"));
+  const work = testFolder("ac-pin-src-");
   for (const [path, body] of Object.entries(files)) {
     mkdirSync(join(work, top, path, ".."), { recursive: true });
     writeFileSync(join(work, top, path), body);
@@ -72,7 +73,7 @@ function tarball(dir, name, top, files, extra = () => {}) {
 }
 
 function scratch({ pluginVersion = "0.3.0", link = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "ac-pin-"));
+  const dir = testFolder("ac-pin-");
   const artifacts = join(dir, "artifacts");
   mkdirSync(artifacts);
   tarball(artifacts, "cli-plugin-0.3.0-macos-arm64.tar.gz", "cli", { "plugin.json": JSON.stringify({ manifest: 3, id: "cli", version: pluginVersion, contributes: { programs: [{ name: "ardia", path: "bin/ardia", claim: true }] } }), "bin/ardia": "#!/bin/sh\necho ardia 0.3.0\n" }, link ? (top) => symlinkSync("/etc/passwd", join(top, "bin/evil")) : undefined);
@@ -193,7 +194,7 @@ test("the program registry is the pin's reservations and legacy installs, with o
   run(["verify-registry", JSON.stringify(registry)]);
   assert.match(run(["verify-registry", JSON.stringify({ ...registry, claims: {} })], { ok: false }), /lost the pin's reservation of ardia/);
   assert.match(run(["verify-registry", JSON.stringify({ ...registry, legacyInstalls: [] })], { ok: false }), /doesn't match/);
-  const dir = mkdtempSync(join(tmpdir(), "ac-registry-"));
+  const dir = testFolder("ac-registry-");
   const unpublished = structuredClone(realPin);
   for (const plugin of unpublished.plugins) plugin.artifacts["macos-arm64"] = { file: plugin.artifacts["macos-arm64"]?.file ?? "x.tar.gz", sha256: null };
   writeFileSync(join(dir, "pin.json"), JSON.stringify(unpublished));
@@ -201,7 +202,7 @@ test("the program registry is the pin's reservations and legacy installs, with o
 });
 
 test("the pin's own fields are checked: preselected, anchor aliases and a legacy install under a known root", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ac-pin-fields-"));
+  const dir = testFolder("ac-pin-fields-");
   const bad = (change) => {
     const pin = structuredClone(realPin);
     change(pin.plugins[0]);
@@ -238,7 +239,7 @@ test("the history lists every release tag that pinned an official plugin still i
 });
 
 test("a history missing a pinned release fails the check, and a malformed one is refused", { skip: !hasTags && "no v* tags in this clone" }, () => {
-  const dir = mkdtempSync(join(tmpdir(), "ac-history-"));
+  const dir = testFolder("ac-history-");
   const history = JSON.parse(readFileSync(historyFile, "utf8"));
   const short = { ...history, plugins: { cli: history.plugins.cli.slice(1) } };
   writeFileSync(join(dir, "short.json"), JSON.stringify(short));

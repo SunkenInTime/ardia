@@ -1247,16 +1247,6 @@
   "synced": false
  },
  {
-  "key": "cliRemoteControl",
-  "schema": {
-   "type": "boolean"
-  },
-  "default": false,
-  "writable": false,
-  "why": "cliRemoteControl is set with nothing: a program can't enable remote control on its own",
-  "synced": false
- },
- {
   "key": "showCliPill",
   "schema": {
    "type": "boolean"
@@ -1736,6 +1726,15 @@
    "type": "boolean"
   },
   "default": false,
+  "writable": true,
+  "synced": false
+ },
+ {
+  "key": "littleArdiaStaysOnTop",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
   "writable": true,
   "synced": false
  },

@@ -22,7 +22,6 @@ on:
       - "apps/android/**"
       - "apps/bot/**"
       - "apps/dashboard/**"
-      - "apps/relay/**"
       - "apps/videos/**"
       - "packages/**"
       - "engine/**"
@@ -41,6 +40,7 @@ on:
       - "infra/docs/**"
       - "infra/vault/**"
       - "infra/hexclave-cli/**"
+      - "infra/lib.sh"
       - ".agents/**"
       - ".claude/**"
       - ".config/**"
@@ -196,7 +196,6 @@ jobs:
                 "apps/android/**",
                 "apps/bot/**",
                 "apps/dashboard/**",
-                "apps/relay/**",
                 "apps/videos/**",
                 "apps/browser/official-plugins.json",
                 "apps/browser/official-plugins-history.json",
@@ -209,6 +208,7 @@ jobs:
                 "infra/telemetry/collector/config.yaml",
                 "infra/docs/**",
                 "infra/hexclave-cli/**",
+                "infra/lib.sh",
                 ".agents/**",
                 ".claude/**",
                 ".config/**",

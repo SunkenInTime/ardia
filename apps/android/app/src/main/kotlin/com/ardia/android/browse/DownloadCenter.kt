@@ -1,9 +1,6 @@
 package com.ardia.android.browse
 
-import android.content.ContentUris
 import android.content.Context
-import android.net.Uri
-import android.provider.MediaStore
 import com.ardia.android.core.CoreStore
 import com.ardia.android.telemetry.Counted
 import com.ardia.android.telemetry.NativeTelemetry
@@ -25,12 +22,15 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-class DownloadCenter(
+class DownloadCenter internal constructor(
     private val context: Context,
-    private val store: CoreStore,
+    private val save: suspend (DownloadRecord) -> Unit,
     engine: () -> PageEngine?,
     private val scope: CoroutineScope,
 ) {
+    constructor(context: Context, store: CoreStore, engine: () -> PageEngine?, scope: CoroutineScope) :
+        this(context, { record -> store.downloads.put(record) }, engine, scope)
+
     private val system = SystemDownloads(context, engine)
     private val records = ConcurrentHashMap<Long, DownloadRecord>()
     private val countWindows = ConcurrentHashMap<Long, Long>()
@@ -101,20 +101,7 @@ class DownloadCenter(
     }
 
     private fun put(record: DownloadRecord) {
-        scope.launch { runCatching { store.downloads.put(record) } }
-    }
-
-    fun locate(fileName: String): Uri? {
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        return runCatching {
-            context.contentResolver.query(
-                collection,
-                arrayOf(MediaStore.MediaColumns._ID),
-                "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
-                arrayOf(fileName),
-                "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-            )?.use { cursor -> if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null }
-        }.getOrNull()
+        scope.launch { runCatching { save(record) } }
     }
 }
 

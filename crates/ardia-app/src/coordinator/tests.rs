@@ -22,25 +22,40 @@ fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) 
     unstarted_app_with(launch, CoordinatorConfig::default())
 }
 
+pub(crate) fn plain_app_on(
+    backend: ardia_engine::EngineBackend,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    let mock = MockBrowserEngine::started().reporting(backend);
+    let (app, mock) = unstarted_app_on("unit", CoordinatorConfig::default(), mock);
+    app.start();
+    app.pump();
+    app.take_effects();
+    (app, mock)
+}
+
 pub(crate) fn unstarted_app_with(
     launch: &str,
     config: CoordinatorConfig,
 ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    unstarted_app_on(launch, config, MockBrowserEngine::started())
+}
+
+fn unstarted_app_on(
+    launch: &str,
+    config: CoordinatorConfig,
+    mock: MockBrowserEngine,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch(launch),
     ));
-    let mock = Arc::new(MockBrowserEngine::started());
+    let mock = Arc::new(mock);
     let engine: Arc<dyn BrowserEngine> = mock.clone();
     let app = AppCoordinator::new(store, engine, config);
     (app, mock)
 }
 
-fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
-    let (app, mock) = unstarted_app("unit");
-    app.start();
-    app.pump();
-    app.take_effects();
-    (app, mock)
+pub(crate) fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    plain_app_on(ardia_engine::EngineBackend::Mock)
 }
 
 #[test]
@@ -256,6 +271,84 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
         ["forget()", "find away"],
         "a reopened bar starts over"
     );
+}
+
+#[test]
+fn a_search_never_lands_on_a_page_that_was_not_asked_about_its_field() {
+    use ardia_engine::OpenTab;
+    use ardia_engine::mock_gate::HeldKind;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let window = app.window_of(&tab).expect("the tab's window");
+    let host: &dyn UiHost = app.as_ref();
+    let move_to_a_new_page = || {
+        let engine_window = app.engine_window(&window).expect("an engine window");
+        let profile = app
+            .engine_profile(&ProfileId::default_profile())
+            .expect("a profile");
+        let request = OpenTab {
+            url: "https://moved.test/".into(),
+            profile,
+            foreground: false,
+            container: None,
+        };
+        let fresh = mock.open_tab(engine_window, request).expect("a new page");
+        app.bind_tab_in(&tab, fresh, &window, Some(profile));
+        fresh
+    };
+    let searched = |calls: &[MockCall]| {
+        calls
+            .iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    MockCall::Tab(_, ardia_engine::TabCommand::Find { .. })
+                )
+            })
+            .count()
+    };
+    search(host, &tab, "away", true);
+    assert_eq!(searched(&mock.take_calls()), 1, "a tab that stays searches");
+
+    let replace = || {
+        host.send(HostCommand::ReplaceInPage {
+            tab: tab.clone(),
+            query: "away".into(),
+            replacement: "here".into(),
+            all: true,
+        });
+    };
+    let find = || search(host, &tab, "away", true);
+    for (what, ask) in [("Find", &find as &dyn Fn()), ("Replace", &replace)] {
+        mock.gate()
+            .hold(|kind| matches!(kind, HeldKind::DevTools { .. }));
+        ask();
+        let fresh = move_to_a_new_page();
+        mock.gate().stop_holding();
+        mock.gate().release_all();
+        app.poll_parked();
+        assert_eq!(searched(&mock.take_calls()), 0, "{what} on the new page");
+
+        find();
+        let calls = mock.take_calls();
+        assert_eq!(searched(&calls), 1, "the next search after {what} runs");
+        let worlds: Vec<u64> = calls
+            .iter()
+            .filter_map(|call| match call {
+                MockCall::DevTools(_, method, params) if method == "Runtime.evaluate" => {
+                    params.as_ref()?["contextId"].as_u64()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            worlds,
+            [fresh.get() + 1000],
+            "only the new page's own world"
+        );
+    }
 }
 
 fn open_window(

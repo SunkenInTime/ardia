@@ -4,6 +4,10 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+#[cfg(test)]
+mod shipped_keys;
+mod text_fields;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Platform {
     Mac,

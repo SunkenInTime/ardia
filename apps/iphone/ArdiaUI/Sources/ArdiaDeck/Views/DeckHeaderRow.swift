@@ -59,6 +59,7 @@ struct DeckMoreMenu: View {
 struct DeckIncognitoSwitch: View {
   let deck: DeckModel
   let size: CGFloat
+  var handedOff = false
   let action: () -> Void
   @Environment(\.glassClarity) private var clarity
 
@@ -68,11 +69,12 @@ struct DeckIncognitoSwitch: View {
       IncognitoEyes(isOpen: !on, size: 20)
         .fontWeight(.medium)
         .foregroundStyle(SemanticColor.text.scheme.style)
+        .handedOff(handedOff)
         .frame(width: size, height: size)
         .contentShape(.circle)
     }
     .buttonStyle(.ardiaGlyphOnGlass)
-    .clarityGlass(GlassTokens.glass(clarity: clarity, interactive: true, tint: nil, incognito: on), clarity: clarity, in: .circle)
+    .materializedGlass(true, GlassTokens.glass(clarity: clarity, interactive: true, tint: nil, incognito: on), in: .circle, handedOff: handedOff, clarity: clarity)
     .incognitoGlassScheme(on)
     .contextMenu {
       if deck.hasIncognitoTabs {

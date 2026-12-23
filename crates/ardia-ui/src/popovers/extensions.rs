@@ -10,7 +10,9 @@ use gpui::{
 use crate::host_data::ExtensionPopupView;
 use crate::primitives::controls::{CardTone, card_surface};
 use crate::scale::px;
+use crate::site::seat::{PanelColumn, PanelPlace};
 use crate::window::chrome::Chrome;
+use crate::window::layout::Rect;
 use ardia_theme::tokens::radius;
 
 pub const POPUP_SLOT: &str = "extension-popup";
@@ -22,6 +24,15 @@ pub const WEB_STORE_URL: &str = "https://chromewebstore.google.com/category/exte
 
 crate::window::forget::window_state! {
     static ANCHORS: HashMap<(WindowId, String), Bounds<Pixels>>;
+}
+
+pub(crate) fn point_anchor(point: gpui::Point<Pixels>) -> Rect {
+    Rect::new(
+        crate::scale::points(point.x),
+        crate::scale::points(point.y),
+        0.0,
+        0.0,
+    )
 }
 
 pub fn record_anchor(window: &WindowId, slot: &str, bounds: Bounds<Pixels>) -> bool {
@@ -116,10 +127,10 @@ pub fn popup_origin(anchor: (f32, f32, f32, f32), width: f32, window_width: f32)
 
 pub fn fallback_anchor(
     layout: &crate::window::layout::ChromeLayout,
+    page: Rect,
     width: f32,
     window_width: f32,
 ) -> (f32, f32, f32, f32) {
-    let page = layout.page();
     let right = page.right() - panel::POPOVER_MARGIN;
     let (left, _) = popup_origin((right, page.y - POPUP_GAP, 0.0, 0.0), width, window_width);
     let edge =
@@ -133,6 +144,15 @@ pub fn fitted_width(width: f32, window_width: f32) -> f32 {
     } else {
         width
     }
+}
+
+pub fn fitted_top(top: f32, height: f32, window_height: f32) -> f32 {
+    let top = top.max(POPUP_EDGE);
+    if window_height <= 0.0 || top + POPUP_MIN.1 + POPUP_EDGE <= window_height {
+        return top;
+    }
+    let fitted = height.min((window_height - 2.0 * POPUP_EDGE).max(POPUP_MIN.1));
+    (window_height - fitted - POPUP_EDGE).max(POPUP_EDGE)
 }
 
 pub fn fitted_height(height: f32, top: f32, window_height: f32) -> f32 {
@@ -163,13 +183,18 @@ pub(crate) fn popup_body(
 pub fn extension_popup(
     c: &Chrome,
     popup: &ExtensionPopupView,
+    column: PanelColumn,
     window_width: f32,
     window_scale: f32,
     body: Option<AnyElement>,
 ) -> AnyElement {
     let (width, height) = popup_size(popup, window_scale);
     let width = fitted_width(width, window_width);
-    let anchor = anchor_of(&c.window.id, &popup.extension_id)
+    let active = c.active;
+    let in_split = active.is_some_and(|tab| c.state.split_of(tab.id.as_str()).is_some());
+    let live = (!in_split || c.layout.sidebar_shows_address())
+        .then(|| anchor_of(&c.window.id, &popup.extension_id))
+        .flatten()
         .map(|bounds| {
             (
                 crate::scale::points(bounds.origin.x),
@@ -177,9 +202,16 @@ pub fn extension_popup(
                 crate::scale::points(bounds.size.width),
                 crate::scale::points(bounds.size.height),
             )
-        })
-        .unwrap_or_else(|| fallback_anchor(c.layout, width, window_width));
+        });
+    let clicked = live.or_else(|| {
+        popup
+            .anchor
+            .map(|anchor| (anchor.x, anchor.y, anchor.w, anchor.h))
+    });
+    let anchor =
+        clicked.unwrap_or_else(|| fallback_anchor(c.layout, column.page, width, window_width));
     let (left, top) = popup_origin(anchor, width, window_width);
+    let top = fitted_top(top, height, c.layout.height);
     let height = fitted_height(height, top, c.layout.height);
     let sized = popup.sized;
     let card = card_surface(div(), CardTone::Page, c.p)
@@ -206,12 +238,19 @@ pub fn extension_popup(
     } else {
         card.into_any_element()
     };
-    div()
-        .absolute()
-        .left(px(left))
-        .top(px(top))
-        .child(card)
-        .into_any_element()
+    let drop = if clicked.is_some() {
+        0.0
+    } else {
+        column.drop_from(top)
+    };
+    let place = PanelPlace {
+        left,
+        top,
+        drop,
+        bottom: c.layout.height - POPUP_EDGE,
+        from_right: true,
+    };
+    place.hold(card)
 }
 
 #[cfg(test)]
@@ -221,6 +260,7 @@ mod tests {
     fn popup(size: (f32, f32), sized: bool) -> ExtensionPopupView {
         ExtensionPopupView {
             extension_id: "x".into(),
+            anchor: None,
             name: "X".into(),
             view: None,
             size,
@@ -366,5 +406,15 @@ mod tests {
             popup_origin((1180.0, 10.0, 28.0, 28.0), 300.0, 1200.0),
             (892.0, 44.0)
         );
+    }
+
+    #[test]
+    fn native_anchors_below_a_short_window_stay_inside_the_viewport() {
+        let (_, raw_top) = popup_origin((200.0, 410.0, 28.0, 32.0), 280.0, 800.0);
+        let top = fitted_top(raw_top, 220.0, 400.0);
+        let height = fitted_height(220.0, top, 400.0);
+        assert!(top >= POPUP_EDGE);
+        assert!(top + height <= 400.0 - POPUP_EDGE + 0.01);
+        assert_eq!(fitted_top(48.0, 400.0, 400.0), 48.0);
     }
 }

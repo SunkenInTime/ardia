@@ -32,3 +32,7 @@ The standalone command runs the thirty-first proof. It includes the production g
 ## Desktop lifecycles
 
 See [Desktop transition proofs](../ardia-ui/proofs/README.md) for the related fullscreen, focus, drag and group confirmation harnesses. Run `cargo test -p ardia-state --test model_check desktop::` for reducer traces covering tab selection and transfer, rejected group moves, Little Ardia promotion, and split closure with Peek and Cast.
+
+## Default keys
+
+`shortcuts/shipped_keys.rs` compares the default shortcuts of each OS, and which custom ones a text field gets first, with the list 0.2.53-nightly.5 shipped (`shipped_keys.json`). A key that changes needs the owner's own yes (golden rule 3) and an entry under `allowed` that says when and in which thread they said it. Never edit `keys` or `textFieldsFirst`. The check can't see a key whose command does something else than before: read the change for that, and list it under `results`.

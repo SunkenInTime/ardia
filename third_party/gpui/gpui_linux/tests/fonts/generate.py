@@ -56,7 +56,7 @@ def build(name, family, letters, *, weight=700, axis=None, mono=False, initial=F
 if __name__ == "__main__":
     cjk = "。のメーㄅ中한，Ａａ"
     arabic = "،؛؟بـ"
-    build("Primary", "Ardia Test Primary", " Im", axis=700)
+    build("Primary", "Ardia Test Primary", " Im…", axis=700)
     build("Fallback", "Ardia Test Fallback", " lmłαก฿" + arabic + cjk, axis=900)
     build("Static", "Ardia Test Static", " Imǀα")
     build("Han", "Noto Sans CJK SC", " Imǀ" + cjk)

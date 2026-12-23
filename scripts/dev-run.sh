@@ -223,7 +223,7 @@ build() {
     CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS:+$CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS }$link" \
     ARDIA_LINK_CHROMIUM_FRAMEWORK="$framework/Chromium Framework" \
     MACOSX_DEPLOYMENT_TARGET="$deployment" \
-    "${cargo_cmd[@]}" build -p ardia-app ${profile_flags[@]+"${profile_flags[@]}"} \
+    "${cargo_cmd[@]}" build -p ardia-app --bin ardia --features bin ${profile_flags[@]+"${profile_flags[@]}"} \
     ${features[@]+"${features[@]}"} ${codegen[@]+"${codegen[@]}"} --manifest-path "$repo/Cargo.toml"
 }
 

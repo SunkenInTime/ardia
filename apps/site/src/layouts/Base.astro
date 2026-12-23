@@ -2,10 +2,12 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import "../styles/fonts.css";
-import alloLatin from "../assets/fonts/allo-core.woff2?url";
-import martianLatin from "../assets/fonts/martian-mono-core.woff2?url";
+import geistLatin from "../assets/fonts/geist-core.woff2?url";
+import alloBrand from "../assets/fonts/allo-brand.woff2?url";
 import "../styles/global.css";
+import "../styles/theme.css";
 import Device from "../components/Device.astro";
+import SiteHints from "../components/SiteHints.astro";
 import { colour } from "../data/press";
 import { base, TAGLINE } from "../data/site";
 import { paintCss } from "../data/paint";
@@ -25,12 +27,12 @@ const OG_ALT = `Ardia. ${TAGLINE} Sunlight over snow-covered peaks.`;
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" data-look="ink">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <link rel="preload" href={alloLatin} as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href={martianLatin} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={geistLatin} as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href={alloBrand} as="font" type="font/woff2" crossorigin />
     <link rel="expect" blocking="render" href="#site-bar-end" />
     <title>{title}</title>
     <meta name="description" content={description} />
@@ -61,15 +63,26 @@ const OG_ALT = `Ardia. ${TAGLINE} Sunlight over snow-covered peaks.`;
     <style is:inline set:html={paintCss()} />
     <slot name="head" />
     <script is:inline>document.documentElement.classList.add("js");</script>
+    {import.meta.env.DEV && (
+      <script is:inline>
+        function preventPreviewDownload(event) {
+          if (event.target.closest('a[data-primary], a[data-track="download_clicked"], a[data-track="android_apk_clicked"], a[download]')) {
+            event.preventDefault();
+          }
+        }
+        document.addEventListener("click", preventPreviewDownload, true);
+        document.addEventListener("auxclick", preventPreviewDownload, true);
+      </script>
+    )}
     <Device />
   </head>
   <body>
     <slot />
+    <SiteHints />
     <script>
       import "../scripts/siteSeason";
       import "../scripts/analytics";
       import "../scripts/send-to-mac";
-      import "../scripts/lightbox";
     </script>
   </body>
 </html>

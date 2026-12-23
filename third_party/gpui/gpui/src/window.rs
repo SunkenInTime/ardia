@@ -411,6 +411,10 @@ thread_local! {
     static MOUSE_DOWN_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
+fn note_mouse_down() {
+    MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+}
+
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressMark {
@@ -671,6 +675,7 @@ pub(crate) struct FocusRef {
     pub(crate) ref_count: AtomicUsize,
     pub(crate) tab_index: isize,
     pub(crate) tab_stop: bool,
+    pub(crate) leaves_keys_to_pointer: bool,
 }
 
 impl FocusId {
@@ -726,6 +731,7 @@ impl FocusHandle {
             ref_count: AtomicUsize::new(1),
             tab_index: 0,
             tab_stop: false,
+            leaves_keys_to_pointer: false,
         });
 
         Self {
@@ -766,6 +772,14 @@ impl FocusHandle {
         self.tab_stop = tab_stop;
         if let Some(focus) = self.handles.write().handles.get_mut(self.id) {
             focus.tab_stop = tab_stop;
+        }
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn leaves_keys_to_pointer(self) -> Self {
+        if let Some(focus) = self.handles.write().handles.get_mut(self.id) {
+            focus.leaves_keys_to_pointer = true;
         }
         self
     }
@@ -2608,6 +2622,9 @@ pub struct Window {
     pub(crate) viewport_size: Size<Pixels>,
     pub(crate) layout_engine: Option<TaffyLayoutEngine>,
     prepaint_layout_id: Option<LayoutId>,
+    frame_stall: crate::fast::misc::frame_stall::FrameStall,
+    presents_submitted: u64,
+    owes_present: bool,
     pub(crate) fast_layout: crate::fast::layout_key::WindowLayout,
     pub(crate) root: Option<AnyView>,
     pub(crate) element_id_stack: ElementIdStack,
@@ -2711,6 +2728,7 @@ pub struct Window {
     pending_modifier: ModifierState,
     last_key_down_held: Option<bool>,
     pub(crate) pending_input_observers: SingleSubscriberSet<AnyObserver>,
+    key_sequence_interruptions: SingleSubscriberSet<AnyObserver>,
     prompt: Option<RenderablePromptHandle>,
     pub(crate) client_inset: Option<Pixels>,
     pub(crate) client_corner_radii: Corners<Pixels>,
@@ -3159,6 +3177,7 @@ impl Window {
     ) -> Result<Self> {
         let WindowOptions {
             window_bounds,
+            restore_position,
             titlebar,
             focus,
             show,
@@ -3213,6 +3232,7 @@ impl Window {
             handle,
             WindowParams {
                 bounds: window_bounds.get_bounds(),
+                restore_position,
                 titlebar,
                 kind,
                 is_movable,
@@ -4005,6 +4025,9 @@ impl Window {
             viewport_size: content_size,
             layout_engine: Some(TaffyLayoutEngine::new()),
             prepaint_layout_id: None,
+            frame_stall: Default::default(),
+            presents_submitted: 0,
+            owes_present: false,
             fast_layout: crate::fast::layout_key::WindowLayout::default(),
             root: None,
             element_id_stack: ElementIdStack::default(),
@@ -4105,6 +4128,7 @@ impl Window {
             pending_modifier: ModifierState::default(),
             last_key_down_held: None,
             pending_input_observers: SingleSubscriberSet::new(),
+            key_sequence_interruptions: SingleSubscriberSet::new(),
             prompt: None,
             client_inset: None,
             client_corner_radii: Corners::default(),
@@ -4556,7 +4580,7 @@ impl Window {
             self.retained_state.ambient_reads.focus_changed(previous);
         }
         self.retained_state.ambient_reads.focus_changed(handle.id);
-        self.sync_native_view_focus();
+        self.sync_native_view_focus(cx);
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.cancel_control_click(cx);
         self.clear_pending_keystrokes(cx);
@@ -4578,7 +4602,7 @@ impl Window {
             self.focus_generation = self.focus_generation.wrapping_add(1);
             self.cancel_control_click(cx);
         }
-        self.sync_native_view_focus();
+        self.sync_native_view_focus(cx);
         cx.ambient_changed::<crate::fast::dependencies::ambient::Focus>();
         self.request_redraw();
     }
@@ -4697,6 +4721,11 @@ impl Window {
     /// after it has been closed
     pub fn window_bounds(&self) -> WindowBounds {
         self.platform_window.window_bounds()
+    }
+
+    #[allow(missing_docs)]
+    pub fn confirm_window_bounds(&self) {
+        self.platform_window.confirm_window_bounds();
     }
 
     pub(crate) fn last_window_bounds(&self) -> WindowBounds {
@@ -5389,6 +5418,16 @@ impl Window {
     pub fn is_window_active(&self) -> bool {
         crate::fast::dependencies::read_window_active(self);
         self.active.get()
+    }
+
+    #[allow(missing_docs)]
+    pub fn keys_are_elsewhere(&self) -> bool {
+        self.platform_window.keys_are_elsewhere()
+    }
+
+    #[allow(missing_docs)]
+    pub fn tell_window_manager_focus_moved(&self) {
+        self.platform_window.tell_window_manager_focus_moved();
     }
 
     /// Returns whether this window is considered to be the window
@@ -6534,6 +6573,7 @@ impl Window {
         #[cfg(feature = "profiler")] frame_dirty: FrameDirtyAccumulator,
     ) {
         self.needs_present.set(true);
+        self.owes_present = true;
         self.presentation_retry = None;
 
         #[cfg(feature = "profiler")]
@@ -6594,6 +6634,9 @@ impl Window {
                 .set_native_view_input(&self.native_view_input_steps());
         }
         let submitted = crate::fast::composition::present(self);
+        if submitted {
+            self.note_submitted();
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(
             present_start,
@@ -6637,6 +6680,7 @@ impl Window {
             return;
         }
         self.needs_present.set(false);
+        self.note_submitted();
         self.defer(cx, move |window, cx| {
             window.report_frame_attempt(true, None, attempt, None, cx);
         });
@@ -10407,13 +10451,41 @@ impl Window {
         let _input = self
             .invalidator
             .scope_input(&event, &self.frame_presented_observers);
-        self.dispatch_scoped_event(event, cx)
+        let result = self.dispatch_scoped_event(event, cx);
+        self.recover_stalled_frames(cx);
+        result
+    }
+
+    fn owed_present(&self) -> Option<u64> {
+        (self.invalidator.is_dirty() || self.owes_present).then_some(self.presents_submitted)
+    }
+
+    pub(crate) fn recover_stalled_frames(&mut self, cx: &App) {
+        let owed = self.owed_present();
+        let now = cx.background_executor().now();
+        let threshold = crate::fast::misc::frame_stall::threshold(self.refresh_interval(cx));
+        if self.frame_stall.decide(owed, now, threshold)
+            != crate::fast::misc::frame_stall::Decision::Restart
+        {
+            return;
+        }
+        let restarted = self.platform_window.recover_frame_source();
+        self.frame_stall.restarted(restarted, now);
+        if restarted {
+            self.refresh();
+            self.invalidator.wake_platform();
+        }
+    }
+
+    fn note_submitted(&mut self) {
+        self.presents_submitted = self.presents_submitted.wrapping_add(1);
+        self.owes_present = false;
     }
 
     #[profiling::function]
     fn dispatch_scoped_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         if matches!(event, PlatformInput::MouseDown(_)) {
-            MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+            note_mouse_down();
         }
         if let Some(result) = crate::fast::beyond_window::outside_press::dispatch(self, &event, cx)
         {
@@ -10580,6 +10652,14 @@ impl Window {
             PlatformInput::BackGesture(back) => {
                 self.track_pointer(back.start_position);
                 PlatformInput::BackGesture(back)
+            }
+            PlatformInput::KeySequenceInterrupted => {
+                self.pending_modifier.saw_other_input = true;
+                self.clear_pending_keystrokes(cx);
+                self.key_sequence_interruptions
+                    .clone()
+                    .retain(|callback| callback(self, cx));
+                event
             }
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
         };
@@ -10821,6 +10901,7 @@ impl Window {
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
+                note_mouse_down();
                 self.track_pointer(up.position);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&down, cx);
@@ -11335,6 +11416,18 @@ impl Window {
         if self.pending_input.take().is_some() {
             self.defer_pending_input_changed(cx);
         }
+    }
+
+    #[allow(missing_docs)]
+    pub fn on_key_sequence_interrupted(
+        &self,
+        mut callback: impl FnMut(&mut Window, &mut App) + 'static,
+    ) -> Subscription {
+        self.key_sequence_interruptions
+            .insert(Box::new(move |window, cx| {
+                callback(window, cx);
+                true
+            }))
     }
 
     /// Returns pending input that can still complete a multi-stroke key binding. Input left over
@@ -13942,6 +14035,333 @@ mod tests {
         }
     }
 
+    fn stall_test_window(
+        cx: &mut TestAppContext,
+    ) -> (AnyWindowHandle, crate::platform::TestWindow) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView))
+            .expect("open test window");
+        let platform_window = cx.test_window(window.into());
+        platform_window.simulate_active_status_change(true);
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        while platform_window.simulate_scheduled_frame() {}
+        assert!(
+            platform_window.take_presents() > 0,
+            "the window drew its first frame"
+        );
+        (window.into(), platform_window)
+    }
+
+    struct TextTarget;
+
+    impl crate::InputHandler for TextTarget {
+        fn selected_text_range(
+            &mut self,
+            _: bool,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<crate::UTF16Selection> {
+            None
+        }
+
+        fn marked_text_range(
+            &mut self,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<std::ops::Range<usize>> {
+            None
+        }
+
+        fn text_for_range(
+            &mut self,
+            _: std::ops::Range<usize>,
+            _: &mut Option<std::ops::Range<usize>>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<String> {
+            None
+        }
+
+        fn replace_text_in_range(
+            &mut self,
+            _: Option<std::ops::Range<usize>>,
+            _: &str,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) {
+        }
+
+        fn replace_and_mark_text_in_range(
+            &mut self,
+            _: Option<std::ops::Range<usize>>,
+            _: &str,
+            _: Option<std::ops::Range<usize>>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) {
+        }
+
+        fn unmark_text(&mut self, _: &mut Window, _: &mut crate::App) {}
+
+        fn bounds_for_range(
+            &mut self,
+            _: std::ops::Range<usize>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<Bounds<Pixels>> {
+            None
+        }
+
+        fn character_index_for_point(
+            &mut self,
+            _: Point<Pixels>,
+            _: &mut Window,
+            _: &mut crate::App,
+        ) -> Option<usize> {
+            None
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Typing {
+        PlatformKeys,
+        InputMethodText,
+        MenuCommands,
+    }
+
+    fn type_for(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        platform_window: &mut crate::platform::TestWindow,
+        typing: Typing,
+        keys: u32,
+    ) {
+        let mut text = match typing {
+            Typing::PlatformKeys | Typing::MenuCommands => None,
+            Typing::InputMethodText => Some(
+                cx.update_window(window, |_, window, cx| {
+                    crate::PlatformInputHandler::new(window.to_async(cx), Box::new(TextTarget))
+                })
+                .expect("an input handler"),
+            ),
+        };
+        for _ in 0..keys {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            match &mut text {
+                Some(handler) => handler.replace_text_in_range(None, "a"),
+                None if matches!(typing, Typing::MenuCommands) => {
+                    cx.update(|cx| cx.dispatch_menu_action(&crate::NoAction));
+                }
+                None => {
+                    platform_window
+                        .simulate_dispatch(PlatformInput::KeyDown(KeyDownEvent {
+                            keystroke: Keystroke::parse("a").expect("a keystroke"),
+                            is_held: false,
+                            prefer_character_input: false,
+                        }))
+                        .expect("the window takes input");
+                }
+            }
+        }
+    }
+
+    fn recovers_once_then_presents(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        platform_window: &mut crate::platform::TestWindow,
+        typing: Typing,
+    ) {
+        type_for(cx, window, platform_window, typing, 10);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            0,
+            "input inside the threshold doesn't restart the frame source"
+        );
+        type_for(cx, window, platform_window, typing, 8);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            1,
+            "a window owing a present for the threshold while input arrives restarts its frame source"
+        );
+        type_for(cx, window, platform_window, typing, 60);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            1,
+            "no second restart inside the 2 s gap"
+        );
+        assert!(
+            platform_window.simulate_scheduled_frame(),
+            "the restarted frame source delivers a frame"
+        );
+        for _ in 0..8 {
+            if !platform_window.simulate_scheduled_frame() {
+                break;
+            }
+        }
+        assert!(
+            platform_window.take_presents() > 0,
+            "the window presents again"
+        );
+        type_for(cx, window, platform_window, typing, 60);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            1,
+            "a window that presented again is no longer stalled"
+        );
+    }
+
+    fn swallowed_requests_recover(cx: &mut TestAppContext, typing: Typing) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        platform_window.swallow_frame_requests();
+        cx.update_window(window, |_, window, _| window.refresh())
+            .expect("dirty the window");
+        assert!(
+            !platform_window.frame_scheduled(),
+            "the platform swallowed the request"
+        );
+        recovers_once_then_presents(cx, window, &mut platform_window, typing);
+    }
+
+    fn given_up_presents_recover(cx: &mut TestAppContext, typing: Typing) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        platform_window.set_skips_draws(true);
+        cx.update_window(window, |_, window, _| window.refresh())
+            .expect("dirty the window");
+        while platform_window.simulate_scheduled_frame() {}
+        cx.update_window(window, |_, window, _| {
+            assert!(!window.invalidator.is_dirty(), "the frame was drawn");
+            assert!(
+                !window.needs_present.get(),
+                "GPUI stopped retrying the present the platform refused"
+            );
+        })
+        .expect("inspect the window");
+        assert_eq!(
+            platform_window.take_presents(),
+            0,
+            "nothing reached the screen"
+        );
+        recovers_once_then_presents(cx, window, &mut platform_window, typing);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_frame_requests_are_swallowed_recovers_once_platform_keys_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        swallowed_requests_recover(cx, Typing::PlatformKeys);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_frame_requests_are_swallowed_recovers_once_input_method_text_keeps_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        swallowed_requests_recover(cx, Typing::InputMethodText);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_presents_were_given_up_recovers_once_platform_keys_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        given_up_presents_recover(cx, Typing::PlatformKeys);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_frame_requests_are_swallowed_recovers_once_menu_commands_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        swallowed_requests_recover(cx, Typing::MenuCommands);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_presents_were_given_up_recovers_once_menu_commands_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        given_up_presents_recover(cx, Typing::MenuCommands);
+    }
+
+    #[gpui::test]
+    fn an_idle_window_stays_idle_while_menu_commands_arrive(cx: &mut TestAppContext) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        type_for(cx, window, &mut platform_window, Typing::MenuCommands, 200);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            0,
+            "nothing was restarted"
+        );
+        assert!(
+            !platform_window.frame_scheduled(),
+            "nothing asked for a frame"
+        );
+        assert_eq!(platform_window.take_presents(), 0, "nothing was presented");
+        cx.update_window(window, |_, window, _| {
+            assert!(!window.invalidator.is_dirty(), "nothing was dirtied");
+        })
+        .expect("inspect the window");
+    }
+
+    #[gpui::test]
+    fn a_window_whose_presents_were_given_up_recovers_once_input_method_text_keeps_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        given_up_presents_recover(cx, Typing::InputMethodText);
+    }
+
+    #[gpui::test]
+    fn a_replacement_frame_the_platform_also_refuses_is_recovered_again(cx: &mut TestAppContext) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        platform_window.set_skips_draws(true);
+        cx.update_window(window, |_, window, _| window.refresh())
+            .expect("dirty the window");
+        while platform_window.simulate_scheduled_frame() {}
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 18);
+        assert_eq!(platform_window.frame_source_recoveries(), 1);
+        platform_window.set_skips_draws(true);
+        while platform_window.simulate_scheduled_frame() {}
+        assert_eq!(
+            platform_window.take_presents(),
+            0,
+            "the redraw the recovery asked for was refused too"
+        );
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 100);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            1,
+            "a second restart waits out the 2 s gap"
+        );
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 40);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            2,
+            "the stall is recovered again while input keeps arriving"
+        );
+        while platform_window.simulate_scheduled_frame() {}
+        assert!(
+            platform_window.take_presents() > 0,
+            "and the window presents the redrawn frame"
+        );
+    }
+
+    #[gpui::test]
+    fn a_hidden_window_never_restarts_its_frame_source(cx: &mut TestAppContext) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        platform_window.simulate_visibility_change(crate::WindowVisibility::Hidden);
+        platform_window.swallow_frame_requests();
+        cx.update_window(window, |_, window, _| window.refresh())
+            .expect("dirty the window");
+        type_for(cx, window, &mut platform_window, Typing::PlatformKeys, 120);
+        type_for(
+            cx,
+            window,
+            &mut platform_window,
+            Typing::InputMethodText,
+            120,
+        );
+        assert_eq!(platform_window.frame_source_recoveries(), 0);
+    }
+
     #[cfg(feature = "profiler")]
     #[gpui::test]
     fn test_frame_demand_survives_throttling(cx: &mut TestAppContext) {
@@ -14081,7 +14501,7 @@ mod tests {
             require_presentation: true,
             ..Default::default()
         };
-        let move_mouse = |platform_window: &mut crate::TestWindow, x| {
+        let move_mouse = |platform_window: &mut crate::platform::TestWindow, x| {
             platform_window.simulate_input(PlatformInput::MouseMove(MouseMoveEvent {
                 position: point(px(x), px(10.)),
                 pressed_button: None,
@@ -14849,7 +15269,10 @@ mod tests {
         }
     }
 
-    fn scroll_list(platform_window: &mut crate::TestWindow, dy: f32) -> crate::DispatchEventResult {
+    fn scroll_list(
+        platform_window: &mut crate::platform::TestWindow,
+        dy: f32,
+    ) -> crate::DispatchEventResult {
         let result = platform_window
             .simulate_dispatch(PlatformInput::Scroll(ScrollEvent {
                 position: point(px(10.), px(10.)),
@@ -14883,7 +15306,10 @@ mod tests {
     fn open_list(
         cx: &mut TestAppContext,
         content_height: Pixels,
-    ) -> (crate::WindowHandle<ScrollsList>, crate::TestWindow) {
+    ) -> (
+        crate::WindowHandle<ScrollsList>,
+        crate::platform::TestWindow,
+    ) {
         cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
         let window = cx
             .app
@@ -14913,7 +15339,7 @@ mod tests {
         cx: &mut TestAppContext,
         window: crate::WindowHandle<ScrollsList>,
         content_height: Pixels,
-        relayout: Option<&crate::TestWindow>,
+        relayout: Option<&crate::platform::TestWindow>,
     ) {
         window
             .update(cx, |list, _, cx| {
@@ -14936,7 +15362,7 @@ mod tests {
         range: Pixels,
     ) -> (
         crate::WindowHandle<ScrollsList>,
-        crate::TestWindow,
+        crate::platform::TestWindow,
         crate::ScrollHandle,
         Pixels,
     ) {

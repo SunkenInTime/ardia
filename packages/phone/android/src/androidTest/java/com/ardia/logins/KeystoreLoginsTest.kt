@@ -99,7 +99,7 @@ class KeystoreLoginsTest {
                 (android.os.Build.VERSION.SDK_INT >= 33 && cause is android.security.KeyStoreException && cause.requiresUserAuthentication())
         }
         assertTrue(causes.joinToString(" <- "), needsTheUser)
-        assertNull(store.dispatch(entry, keys.decrypter(activation)) { String(it) })
+        assertNull(store.open(entry, { keys.decrypter(activation) }))
         assertTrue(keys.exists(activation))
         assertTrue(store.revoke())
         assertFalse(keys.exists(activation))

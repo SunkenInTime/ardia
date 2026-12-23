@@ -1,4 +1,6 @@
 @import "./design-tokens.css";
+@import "./site-controls.css";
+@import "./site-layout.css";
 
 @property --ground {
   syntax: "<color>";
@@ -12,7 +14,9 @@
   --paper: #f1ece2;
   --paper-deep: #e6dfd1;
   --ink: #16130f;
-  --day-ink: #16130f;
+  --day-ink: var(--ink);
+  --day-ink-2: var(--ink-2);
+  --day-ink-3: var(--ink-3);
   --ink-2: #4d524a;
   --ink-3: #595d53;
   --ink-on: var(--paper);
@@ -55,21 +59,26 @@
   --edge-a: url("../assets/paint/edge-a.svg");
   --edge-b: url("../assets/paint/edge-b.svg");
 
-  --sans: "Allo", "Allo Fallback", -apple-system, "Helvetica Neue", sans-serif;
-  --poster: "Allo", "Allo Fallback", -apple-system, "Helvetica Neue", sans-serif;
-  --mono: "Martian Mono Variable", "Martian Mono Fallback", ui-monospace, "SF Mono", monospace;
+  --sans: "Allo", "Allo Fallback", "Helvetica Neue", sans-serif;
+  --poster: "Allo", "Allo Fallback", "Helvetica Neue", sans-serif;
+  --mono: "Martian Mono Variable", "Martian Mono Fallback", Menlo, monospace;
 
   --t-mega: clamp(3rem, 1.4rem + 5.6vw, 7.2rem);
   --t-h2: clamp(2.35rem, 1.3rem + 3.4vw, 4.65rem);
   --t-h3: clamp(1.55rem, 1.2rem + 1.2vw, 2.35rem);
   --t-lede: clamp(1.12rem, 1.02rem + 0.42vw, 1.36rem);
   --t-body: clamp(1rem, 0.96rem + 0.14vw, 1.08rem);
+  --t-caption: 0.8rem;
+  --t-fine: 0.84rem;
   --t-small: 0.9rem;
   --t-label: 0.7rem;
 
-  --gutter: clamp(var(--ardia-space-page), 3.2vw, 40px);
-  --max: 1440px;
-  --section: clamp(96px, 7rem + 6vw, 220px);
+  --gutter: var(--ardia-layout-gutter);
+  --column-gap: clamp(var(--ardia-space-page), 3.125vw, 40px);
+  --max: calc(var(--ardia-layout-content) + 2 * var(--gutter));
+  --section: var(--ardia-layout-section);
+  --section-head: var(--ardia-layout-section-head);
+  --section-stack: var(--ardia-layout-section-stack);
   --edge: clamp(28px, 3.4vw, 52px);
 
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
@@ -81,7 +90,6 @@
   --paper: #fbefe3;
   --paper-deep: #f0dcd8;
   --ink: #301e2b;
-  --day-ink: #301e2b;
   --ink-2: #55414e;
   --ink-3: #675462;
   --noon-start: #f9e6df;
@@ -100,7 +108,7 @@
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  scroll-padding-top: 72px;
+  scroll-padding-top: var(--navbar-height);
   overscroll-behavior-y: none;
 }
 
@@ -112,9 +120,7 @@ html {
 
 body {
   margin: 0;
-  background-color: var(--paper);
-  background-image: var(--grain);
-  background-size: 256px;
+  background: var(--paper) var(--paper-grain);
   background-blend-mode: soft-light;
   color: var(--ink);
   font-family: var(--sans);
@@ -175,19 +181,6 @@ h3 {
   color: inherit;
 }
 
-:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: 3px;
-  border-radius: 2px;
-}
-
-.wrap {
-  width: 100%;
-  max-width: var(--max);
-  margin-inline: auto;
-  padding-inline: var(--gutter);
-}
-
 .paint {
   position: relative;
   background-color: var(--bg, var(--paper));
@@ -227,6 +220,11 @@ h3 {
   line-height: 0.98;
   letter-spacing: -0.026em;
   font-kerning: normal;
+}
+
+.poster.display {
+  line-height: 0.95;
+  letter-spacing: -0.032em;
 }
 
 .label {
@@ -271,7 +269,7 @@ h3 {
 }
 
 .btn {
-  --h: 54px;
+  --h: var(--control-height-cta);
   --btn-bg: var(--ink);
   --btn-fg: var(--ink-on);
   --btn-wipe: var(--figure);
@@ -280,10 +278,10 @@ h3 {
   overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: var(--ardia-space-small);
   height: var(--h);
   padding: 0 22px 0 20px;
-  border-radius: 10px;
+  border-radius: var(--radius-control);
   background: var(--btn-bg);
   color: var(--btn-fg);
   font-family: var(--sans);
@@ -294,7 +292,7 @@ h3 {
   white-space: nowrap;
   transition:
     color 200ms var(--ease-out),
-    transform 150ms var(--ease-out);
+    transform var(--control-motion);
   touch-action: manipulation;
 }
 
@@ -324,11 +322,11 @@ h3 {
 
 .btn .btn-meta {
   font-family: var(--sans);
-  font-size: 0.78rem;
+  font-size: var(--t-caption);
   font-weight: 500;
   letter-spacing: -0.005em;
   opacity: 0.8;
-  padding-left: 12px;
+  padding-left: var(--ardia-space-small);
   border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent);
   align-self: stretch;
   display: inline-flex;
@@ -340,7 +338,7 @@ h3 {
   --btn-fg: var(--day-ink);
   --btn-wipe: var(--sun-pale);
   background-image: var(--impasto);
-  background-size: 220px;
+  background-size: var(--button-texture-size);
   background-blend-mode: soft-light;
 }
 
@@ -349,6 +347,21 @@ h3 {
   --btn-fg: currentColor;
   --btn-wipe: color-mix(in srgb, currentColor 18%, transparent);
   box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 55%, transparent);
+}
+
+.btn.build-btn {
+  --btn-bg: var(--download-fill);
+  --btn-fg: var(--download-ink);
+  --btn-wipe: var(--download-hover);
+  background-image: var(--download-texture);
+  background-size: var(--button-texture-size);
+  background-blend-mode: soft-light;
+  box-shadow: none;
+}
+
+.btn.build-btn:not([data-track-channel="nightly"]) {
+  --download-fill: var(--download-stable);
+  --download-hover: var(--download-stable-hover);
 }
 
 @media (max-width: 400px) {
@@ -362,7 +375,7 @@ h3 {
   text-decoration-thickness: 1px;
   text-underline-offset: 0.2em;
   text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
-  transition: text-decoration-color 160ms;
+  transition: text-decoration-color var(--control-motion);
 }
 
 .link:hover {
@@ -436,13 +449,5 @@ h3 {
     background-color: transparent;
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
-  }
-}
-
-@media (forced-colors: active) {
-  [data-frost]:focus-visible,
-  [data-frost] :focus-visible {
-    outline: 2px solid Highlight;
-    outline-offset: 2px;
   }
 }

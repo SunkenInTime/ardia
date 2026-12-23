@@ -37,6 +37,7 @@ class LivePageRoster<P : DiscardablePage>(limit: Int, private val kept: () -> Pa
         val page = pages[id] ?: return
         if (page.isLive) return
         val recent = mostRecent
+        if (recent != null && recent != id && !hasRoomBeside(recent)) return
         if (id !in recency) recency.add((recency.size - 1).coerceAtLeast(0), id)
         page.makeLive()
         trim(keeping = recent ?: id)
@@ -64,9 +65,17 @@ class LivePageRoster<P : DiscardablePage>(limit: Int, private val kept: () -> Pa
         if (except != null && pages[except]?.isLive == true) recency.add(except)
     }
 
+    private fun held(): Set<String> = kept().let { it.firm + it.whileMemoryAllows }
+
+    private fun hasRoomBeside(shown: String): Boolean {
+        val held = held()
+        val live = liveIds
+        return live.size < limit || live.any { it != shown && it !in held }
+    }
+
     private fun trim(keeping: String) {
         val live = liveIds.toMutableList()
-        val held = kept().let { it.firm + it.whileMemoryAllows }
+        val held = held()
         while (live.size > limit) {
             val oldest = live.firstOrNull { it != keeping && it !in held } ?: break
             pages[oldest]?.discard()

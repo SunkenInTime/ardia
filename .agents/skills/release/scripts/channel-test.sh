@@ -6,7 +6,8 @@ new="${2:-$old}"
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib/harness.sh"
 test_id="com.ardia.browser.channeltest"
-work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-channel-test.XXXXXX")" && pwd -P)"
+made="$(mktemp -d "${TMPDIR:-/tmp}/ac-channel-test.XXXXXX")" || exit 1
+work="$(cd "${made:?}" && pwd -P)" || exit 1
 server=""
 status=0
 cleanup() {
@@ -14,7 +15,7 @@ cleanup() {
   defaults delete "$test_id" >/dev/null 2>&1 || true
   rm -f "$HOME/Library/Preferences/$test_id.plist"
   ardia_ls_forget "$work"
-  rm -rf "$work"
+  if [[ "${work##*/}" == ac-channel-test.* ]]; then rm -rf "${work:?}"; else echo "error: not deleting $work: it isn't this script's own folder" >&2; fi
 }
 trap cleanup EXIT
 check() {

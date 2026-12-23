@@ -97,7 +97,9 @@ fun BrowsingSurface(browser: Browser, page: Page?, miniPlayer: MiniPlayerView, d
     val reduceMotion = LocalReduceMotion.current
     val pager = rememberTabSwipeController()
     val frozenSwipe by browser.frozenSwipe.collectAsState()
-    val line = remember(snapshot, selected?.isPrivate, frozenSwipe) {
+    val settings by browser.store.settingValues.collectAsState()
+    val grid = (settings[SettingKey.DECK_GRID] as? SettingValue.Bool)?.v1 == true
+    val line = remember(snapshot, selected?.isPrivate, frozenSwipe, grid) {
         selected?.let { browser.swipeLine(it.isPrivate) }.orEmpty()
     }
     val index = remember(line, selected?.id) {
@@ -361,8 +363,6 @@ fun barModel(browser: Browser, state: PageState, tabUrl: String, tabFavicon: Str
         isPrivate = isPrivate,
         insecure = state.security == PageSecurity.Insecure || state.security == PageSecurity.Mixed,
         tabCount = tabCount,
-        canGoBack = state.canGoBack,
-        canGoForward = state.canGoForward,
         progress = state.progress,
         loading = state.isLoading,
     )
@@ -423,8 +423,6 @@ fun BrowsingBar(
         tab.faviconUrl,
         state.isLoading,
         state.progress,
-        state.canGoBack,
-        state.canGoForward,
         state.security,
         tab.isPrivate,
         line.size,
@@ -511,12 +509,10 @@ fun BrowsingBar(
                                 recentTabs = recent,
                                 onTabs = browser::showDeck,
                                 onPickTab = browser::showTab,
-                                onNewTab = browser::newTab,
+                                onNewTab = { browser.newTabLike(tab) },
                                 onCloseTab = { browser.closeTab(tab.id) },
                                 onAddress = browser::editAddress,
                                 onMenu = browser::openPageMenu,
-                                onBack = { page?.goBack() },
-                                onForward = { page?.goForward() },
                                 onStep = browser::step,
                                 onSwipeUp = browser::showDeck,
                                 pager = pager,

@@ -62,7 +62,15 @@ Issue #717. Config files and themes are `spec/config.md`; page scripting over CD
   refused (a `{"id": null, "error": {"code": "refused", …}}` line, then close) when you choose Don't Allow, after 60 s,
   when nobody can see the question (no window on screen, or a background instance), or when control goes off; it's
   dropped without a word if the program leaves. After Don't Allow or a timeout the same program is refused without
-  asking for 30 s, and its other pending asks end with it. A grant checks every other waiting ask it lets in the same
+  asking for 30 s, and its other pending asks end with it; after a timeout each refusal says how many seconds are left.
+  A question that goes away unanswered refuses the program at once and never counts as a yes, and Ardia doesn't show it
+  again. If its window closed, the same 30 s apply. If another question took its place, the program may ask again right
+  away, but only once in a row; the next time the 30 s apply. The same waits apply
+  to a program that can only be allowed once. On Linux, where a window draws one question at a time, a program's question isn't shown over
+  one that is already open; the program hears that Ardia is asking something else, and the
+  rule for a question that lost its place applies. After two Don't Allow answers within a minute for programs
+  run by the same tool, such as `python3`, Ardia waits 30 s before it asks about that tool again and says so; an Allow
+  Once starts the count over. A grant checks every other waiting ask it lets in the same
   way as the one answered. At most 8 connections wait and 8 identity look-ups run at once (counted until each look-up returns,
   across stop and start); one that takes over 10 s is refused. When the JS bridge changes (a reload), its open asks
   end and Ardia takes their sheets away natively.

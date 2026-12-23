@@ -20,7 +20,7 @@ const email = `mailto:?subject=${encodeURIComponent("Ardia")}&body=${encodeURICo
   data-frost={main ? "compact" : undefined}
 >
   <div class="send-actions">
-    <a class="btn send-main" href={email} data-send="main">
+    <a class:list={["btn", "send-main", { "sun-btn": location === "closing" }]} href={email} data-send="main">
       <svg width="17" height="13" viewBox="0 0 18 14" fill="none" aria-hidden="true">
         <path d="M1.5 1.5h15v9h-15zM0 12.5h18" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
       </svg>
@@ -56,21 +56,21 @@ const email = `mailto:?subject=${encodeURIComponent("Ardia")}&body=${encodeURICo
     </a>
   </div>
   <div class="send-more" data-meadow-keep-out="copy">
-    <button type="button" class="send-link" data-send="share" hidden>Share</button>
-    <button type="button" class="send-link" data-send="copy"><span data-copy-label aria-live="polite">Copy link</span></button>
-    <a class="send-link" href={email} data-send="email">Email it to me</a>
+    <button type="button" class="link send-link" data-send="share" hidden>Share</button>
+    <button type="button" class="link send-link" data-send="copy"><span data-copy-label aria-live="polite">Copy link</span></button>
+    <a class="link send-link" href={email} data-send="email">Email it to me</a>
   </div>
 </div>
 
 <style>
   .send {
-    margin-top: 26px;
+    margin-top: var(--ardia-space-large);
     scroll-margin-top: 84px;
   }
   .send-actions {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: var(--ardia-space-small);
   }
   .send-main,
   .testflight {
@@ -91,9 +91,9 @@ const email = `mailto:?subject=${encodeURIComponent("Ardia")}&body=${encodeURICo
     flex: 1 1 136px;
     width: auto;
     padding: 0 14px;
-    font-size: 0.9rem;
+    font-size: var(--t-small);
     font-weight: 600;
-    gap: 8px;
+    gap: var(--ardia-space-tight);
   }
   .send-more {
     display: flex;
@@ -103,9 +103,7 @@ const email = `mailto:?subject=${encodeURIComponent("Ardia")}&body=${encodeURICo
     margin-top: 6px;
   }
   .send-compact .send-more {
-    justify-content: center;
-    gap: 0 22px;
-    margin-top: 8px;
+    margin-top: var(--ardia-space-tight);
   }
   .send-link {
     min-height: 40px;
@@ -117,10 +115,6 @@ const email = `mailto:?subject=${encodeURIComponent("Ardia")}&body=${encodeURICo
     color: var(--ink);
     font: inherit;
     font-size: var(--t-small);
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 0.2em;
-    text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
     cursor: pointer;
     touch-action: manipulation;
   }

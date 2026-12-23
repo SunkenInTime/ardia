@@ -819,9 +819,9 @@ async fn read_frame(
     }
 }
 
-fn attached_children(session: i64) -> Vec<(String, String)> {
+async fn attached_children(session: i64) -> Vec<(String, String)> {
     let mut children = Vec::new();
-    for (method, params) in inspection_events(session).unwrap_or_default() {
+    for (method, params) in inspection_events(session).await.unwrap_or_default() {
         if method != "Target.attachedToTarget" {
             continue;
         }
@@ -858,7 +858,7 @@ async fn read_all(session: &Session, expression: &str) -> Found {
         read_session(session, None, expression, &mut read),
         timer(SETTLE)
     );
-    for (child, url) in attached_children(session.session) {
+    for (child, url) in attached_children(session.session).await {
         if own_page(&url) {
             read.skip("webui");
             continue;

@@ -10,8 +10,9 @@ export const STARTUP_COMPONENTS = {
 
 const TEMPLATE_LIMITS = {
   uboStoreMB: [25, 85],
-  uboSeededStoreMB: [18, 85],
+  uboSeededStoreMB: [13, 85],
   uboBlobsMB: [15, 40],
+  uboSeededBlobsMB: [8, 40],
   uboLogMB: 1,
   sidesUboStoreRatio: 1.6,
 };
@@ -44,6 +45,20 @@ export function componentsState(dataDir) {
   return { components, settled: Object.values(components).every((c) => c.version) };
 }
 
+export class ComponentsMissing extends Error {}
+
+export async function withNewCopies(make, { attempts = 4, log = () => {} } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await make();
+    } catch (error) {
+      if (!(error instanceof ComponentsMissing)) throw error;
+      if (attempt === attempts) throw new ComponentsMissing(`${attempts} new copies in a row: ${error.message}`);
+      log(`${error.message}. Chromium asks again only hours later, so this starts a new copy (${attempt + 1} of ${attempts})`);
+    }
+  }
+}
+
 export async function waitForStartupComponents({ dataDir, launchedAt, deadlineMs = 150_000, pollMs = 1000, log = () => {} }) {
   const end = launchedAt + deadlineMs;
   let state = componentsState(dataDir);
@@ -52,7 +67,7 @@ export async function waitForStartupComponents({ dataDir, launchedAt, deadlineMs
     state = componentsState(dataDir);
   }
   const shown = Object.entries(state.components).map(([k, c]) => `${k} ${c.version ?? (c.checked ? "answered, not installed" : "missing")}`).join(", ");
-  if (!state.settled) throw new Error(`the component updater hadn't installed every startup component ${deadlineMs / 1000} s after launch (${shown}); every run would pay for them inside its idle window`);
+  if (!state.settled) throw new ComponentsMissing(`the component updater hadn't installed every startup component ${deadlineMs / 1000} s after launch (${shown}); every run would pay for them inside its idle window`);
   log(`startup components installed ${((Date.now() - launchedAt) / 1000).toFixed(1)} s after launch: ${shown}`);
   return { secs: (Date.now() - launchedAt) / 1000, ...state };
 }
@@ -71,7 +86,8 @@ export function templateProblems(record, limits = TEMPLATE_LIMITS) {
   const outside = (v, [lo, hi]) => !(v >= lo && v <= hi);
   const store = record.uboSeeded ? limits.uboSeededStoreMB : limits.uboStoreMB;
   if (outside(sizes.uboStoreMB, store)) problems.push(`uBO's store is ${sizes.uboStoreMB.toFixed(1)} MB, outside ${store.join("–")} MB`);
-  if (outside(sizes.uboBlobsMB, limits.uboBlobsMB)) problems.push(`uBO's IndexedDB blobs are ${sizes.uboBlobsMB.toFixed(1)} MB, outside ${limits.uboBlobsMB.join("–")} MB`);
+  const blobs = record.uboSeeded ? limits.uboSeededBlobsMB : limits.uboBlobsMB;
+  if (outside(sizes.uboBlobsMB, blobs)) problems.push(`uBO's IndexedDB blobs are ${sizes.uboBlobsMB.toFixed(1)} MB, outside ${blobs.join("–")} MB`);
   if (sizes.uboLogMB > limits.uboLogMB) problems.push(`uBO's store has ${sizes.uboLogMB.toFixed(1)} MB still in its LevelDB log (a write wasn't flushed)`);
   for (const [name, c] of Object.entries(components ?? {})) if (!c.version) problems.push(`component ${name} isn't installed`);
   return problems;

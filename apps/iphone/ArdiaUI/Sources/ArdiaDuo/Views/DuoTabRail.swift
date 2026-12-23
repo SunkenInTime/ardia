@@ -35,6 +35,7 @@ struct DuoTabRail: View {
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Tabs")
     .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: shown)
+    .animation(Motion.layout.animation(reduceMotion: reduceMotion), value: frame.minY)
     .animation(Motion.fade, value: isCovered)
   }
 
@@ -93,7 +94,7 @@ struct DuoTabRail: View {
     }
     .buttonStyle(.ardiaGlyphOnGlass)
     .clarityGlass(glass(incognito: incognito), clarity: clarity, in: .circle)
-    .accessibilityLabel(DuoTabTitle.newTab)
+    .accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))
   }
 }
 #endif

@@ -13,9 +13,11 @@ use gpui::{AnyWindowHandle, App, ExternalWindowHandle, Image, Window};
 pub use crate::onboarding::OnboardingRecord;
 use crate::pages::reader::ReaderStatus;
 pub use dispatched_new_tab::DispatchedNewTab;
+pub use extension_command::ExtensionCommand;
 pub use window_corner::WindowCorner;
 
 mod dispatched_new_tab;
+mod extension_command;
 mod window_corner;
 
 pub type PipTabs = smallvec::SmallVec<[TabId; 1]>;
@@ -99,47 +101,6 @@ pub enum ImportCommand {
         urls: Vec<String>,
     },
     NoteStorePagesOpened,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ExtensionCommand {
-    ExecuteAction {
-        tab: TabId,
-        extension_id: String,
-    },
-    SetPinned {
-        window: WindowId,
-        extension_id: String,
-        pinned: bool,
-    },
-    ClosePopup(WindowId),
-    FocusExtensionView(WindowId, ardia_engine::ViewToken),
-    Remove {
-        window: WindowId,
-        extension_id: String,
-    },
-    Move {
-        window: WindowId,
-        extension_id: String,
-        to: usize,
-    },
-    ToggleSidePanel {
-        window: WindowId,
-        extension_id: String,
-    },
-    CloseSidePanel(WindowId),
-    ResolveInstall {
-        request_id: String,
-        accepted: bool,
-    },
-    SetPinDialog {
-        window: WindowId,
-        open: bool,
-    },
-    InstallCrx {
-        window: WindowId,
-        path: String,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,7 +225,7 @@ pub enum HostCommand {
 pub type ConditionalDispatch =
     Box<dyn FnOnce(Action, Box<dyn FnOnce(&ardia_state::BrowserState) -> bool>) -> bool>;
 
-pub trait UiHost: Send + Sync + 'static {
+pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
     fn conditional_dispatch(&self) -> ConditionalDispatch {
@@ -621,6 +582,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn will_exit_page_full_screen(&self) {}
 
+    fn window_sight(&self, _window: &gpui::Window) -> crate::window::lost_screen::Sighting {
+        Default::default()
+    }
+
     fn window_transitions(&self, _window_id: &WindowId) -> u64 {
         0
     }
@@ -705,7 +670,7 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = (window_id, profile_id);
     }
 
-    fn profile_data_stays(&self, profile: &ProfileId) -> futures::channel::oneshot::Receiver<bool>;
+    fn data_deleted_with(&self, profile: &ProfileId) -> crate::settings::DeletedReply;
 
     fn confirm_attached(
         &self,

@@ -414,14 +414,9 @@ NSString *CornerName(int corner) {
 }
 
 - (void)screenChanged {
-  NSScreen *screen = [self homeScreen];
+  [self homeScreen];
   if (_animating) return;
   [self fitCorners:YES];
-  _lastScreenFit = @{
-    @"radius" : @([self cornerRadius]),
-    @"frame" : NSStringFromRect(_window.frame),
-    @"visibleFrame" : NSStringFromRect(screen.visibleFrame),
-  };
 }
 
 - (void)windowMoved {
@@ -695,7 +690,7 @@ NSString *CornerName(int corner) {
 }
 
 - (NSDictionary *)throwInfo {
-  return @{@"lastThrow" : _lastThrow ?: @{}, @"lastSwipe" : _lastSwipe ?: @{}, @"lastRelease" : _lastRelease ?: @{}, @"lastScreenFit" : _lastScreenFit ?: @{}, @"lastDrag" : _lastDrag ?: @{}, @"swiping" : @(_swiping)};
+  return @{@"lastThrow" : _lastThrow ?: @{}, @"lastSwipe" : _lastSwipe ?: @{}, @"lastRelease" : _lastRelease ?: @{}, @"lastDrag" : _lastDrag ?: @{}, @"swiping" : @(_swiping)};
 }
 
 @end

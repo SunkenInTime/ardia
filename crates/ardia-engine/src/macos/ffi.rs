@@ -215,6 +215,7 @@ unsafe extern "C" {
     ) -> Status;
     pub fn ardia_bridge_style_browser_window(window: *mut c_void) -> Status;
     pub fn ardia_bridge_prepare_little_link_window(window: *mut c_void);
+    pub fn ardia_bridge_bring_little_window_here(window: *mut c_void);
     pub fn ardia_bridge_close_foreign_window(window: *mut c_void) -> bool;
     pub fn ardia_bridge_hosted_hooks_install(hooks: *const HostedHookTable) -> Status;
     pub fn ardia_bridge_hosted_hooks_remove(restored: *mut u64) -> Status;

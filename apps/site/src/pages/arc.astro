@@ -1,5 +1,6 @@
 ---
 import { base, homeUrl, pagePath } from "../data/site";
+import "../styles/guides.css";
 import Base from "../layouts/Base.astro";
 import Header from "../components/Header.astro";
 import DownloadButton from "../components/DownloadButton.astro";
@@ -117,7 +118,7 @@ const jsonLd = [
 <Base title={title} description={description} jsonLd={jsonLd}>
   <Header home={`${base}/`} current="arc" />
   <main id="main">
-    <section class="intro" aria-labelledby="arc-title">
+    <section class="guide-intro" aria-labelledby="arc-title">
       <div class="wrap">
         <h1 class="poster" id="arc-title">Bring your Arc sidebar.</h1>
         <p class="lede">
@@ -134,7 +135,7 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="carried-title">
+    <section class="guide-block" aria-labelledby="carried-title">
       <div class="wrap">
         <h2 class="poster" id="carried-title">What Ardia imports</h2>
         <dl class="rows">
@@ -150,7 +151,7 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="compare-title">
+    <section class="guide-block" aria-labelledby="compare-title">
       <div class="wrap">
         <h2 class="poster" id="compare-title">Compare browsers</h2>
         <p class="note">
@@ -189,31 +190,31 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="same-title">
+    <section class="guide-block" aria-labelledby="same-title">
       <div class="wrap">
         <h2 class="poster" id="same-title">Where to find familiar features</h2>
-        <div class="cols">
-          <div class="col">
+        <div class="guide-columns">
+          <div>
             <h3>The sidebar</h3>
             <p>Find favorites at the top, pinned groups below and today’s tabs underneath. Choose the classic Arc layout in Settings.</p>
           </div>
-          <div class="col">
+          <div>
             <h3>Split view, Peek, Little Ardia</h3>
             <p>Up to three pages side by side. ⇧-click a link to peek at it. ⌥⌘N opens a Little Ardia quick window, just like Little Arc.</p>
           </div>
-          <div class="col">
+          <div>
             <h3>The command bar</h3>
             <p>⌘T and ⌘L open one fast box for tabs, history, settings, quick math, and search.</p>
           </div>
-          <div class="col">
+          <div>
             <h3>Gradient themes</h3>
             <p>Multi-color gradient themes per profile, grain included. Settings › Profiles › Theme › Import from Arc… brings any theme over on its own.</p>
           </div>
-          <div class="col">
+          <div>
             <h3>Extensions and ad blocking</h3>
             <p>Sites, Chrome Web Store extensions and DevTools work natively, with full uBlock Origin built in and Google’s background services removed.</p>
           </div>
-          <div class="col">
+          <div>
             <h3>Bring your own agent</h3>
             <p>Connect Claude Code or Codex through the <a class="link" href={pagePath("cli")}>ardia CLI</a> whenever you want automation.</p>
           </div>
@@ -221,14 +222,14 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="mobile-title">
+    <section class="guide-block" aria-labelledby="mobile-title">
       <div class="wrap">
         <h2 class="poster" id="mobile-title">Moving from Arc Search</h2>
         <p class="note">
           Arc Search lost sign-in and sync on November 23. Ardia ships native phone apps that sync privately with your desktop
           browser and include on-device Browse for Me, Talk to Me, and Pinch to Summarize.
         </p>
-        <div class="mobile-actions">
+        <div class="related-links">
           <a class="link" href={TESTFLIGHT} rel="noopener" data-track="testflight_clicked" data-track-location="arc">iPhone &amp; iPad on TestFlight →</a>
           <a class="link" href={ANDROID_APK} rel="noopener" data-track="android_apk_clicked" data-track-location="arc">Android signed APK (v{ANDROID_VERSION}) →</a>
           <a class="link" href={pagePath("downloads")}>Windows, Linux &amp; all platforms →</a>
@@ -236,7 +237,7 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="switch-title">
+    <section class="guide-block" aria-labelledby="switch-title">
       <div class="wrap">
         <h2 class="poster" id="switch-title">How to switch in four steps</h2>
         <ol class="steps">
@@ -254,7 +255,7 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="when-title">
+    <section class="guide-block" aria-labelledby="when-title">
       <div class="wrap">
         <h2 class="poster" id="when-title">Arc’s shutdown timeline</h2>
         <dl class="rows">
@@ -271,7 +272,7 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block last" aria-labelledby="arc-faq-title">
+    <section class="guide-block" aria-labelledby="arc-faq-title">
       <div class="wrap">
         <h2 class="poster" id="arc-faq-title">Questions from Arc switchers</h2>
         <dl class="rows">
@@ -293,149 +294,11 @@ const jsonLd = [
 </Base>
 
 <style>
-  .intro {
-    padding: clamp(36px, 5vw, 80px) 0 clamp(8px, 1.5vw, 24px);
+  .guide-intro {
+    --guide-lede-width: 34em;
   }
-  .intro h1 {
-    font-size: var(--t-mega);
-    margin-left: -0.04em;
-  }
-  .lede {
-    margin-top: clamp(20px, 2.4vw, 32px);
-    max-width: 34em;
-    font-size: var(--t-lede);
-    color: var(--ink-2);
-  }
-  .cta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 16px 28px;
-    margin-top: 32px;
-  }
-  .cta .link {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-  }
-  .fine {
-    margin-top: 18px;
-    color: var(--ink-3);
-  }
-  .block {
-    margin-top: clamp(56px, 7vw, 112px);
-  }
-  .block h2 {
-    font-size: var(--t-h3);
-  }
-  .rows {
-    margin: clamp(20px, 2.4vw, 32px) 0 0;
-    border-top: 2px solid var(--ink);
-    max-width: 60rem;
-  }
-  .row {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 8px var(--gutter);
-    padding: 16px 0;
-    border-bottom: 1px solid var(--rule);
-  }
-  .row dt {
-    font-weight: 620;
-  }
-  .row dd {
-    margin: 0;
-    color: var(--ink-2);
-  }
-  .table-wrap {
-    margin-top: 24px;
-    overflow-x: auto;
-    border-top: 2px solid var(--ink);
-  }
-  .cmp {
-    width: 100%;
-    border-collapse: collapse;
+  .guide-block .cmp {
     min-width: 680px;
-    font-size: var(--t-small);
-  }
-  .cmp th,
-  .cmp td {
-    text-align: left;
-    padding: 12px 14px 12px 0;
-    border-bottom: 1px solid var(--rule);
-    vertical-align: top;
-  }
-  .cmp thead th {
-    font-family: var(--mono);
-    font-size: var(--t-label);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--ink-3);
-  }
-  .cmp tbody th {
-    font-weight: 620;
-    color: var(--ink);
-  }
-  .cmp td {
-    color: var(--ink-2);
-  }
-  .cmp .us {
-    color: var(--forest-deep);
-    font-weight: 640;
-  }
-  .cols {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: clamp(24px, 3vw, 48px);
-    margin-top: clamp(20px, 2.4vw, 32px);
-    border-top: 2px solid var(--ink);
-    padding-top: 24px;
-  }
-  .col h3 {
-    font-weight: 640;
-    font-size: 1.25rem;
-    line-height: 1.25;
-    letter-spacing: -0.022em;
-  }
-  .col p {
-    margin-top: 10px;
-    color: var(--ink-2);
-  }
-  .steps {
-    margin: clamp(20px, 2.4vw, 32px) 0 0;
-    max-width: 44rem;
-    border-top: 2px solid var(--ink);
-    padding: 16px 0 0 1.4em;
-  }
-  .steps li {
-    padding: 8px 0;
-    color: var(--ink-2);
-  }
-  .steps strong {
-    color: var(--ink);
-    font-weight: 620;
-  }
-  .mobile-actions {
-    margin-top: 20px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px 28px;
-  }
-  .note {
-    margin-top: 20px;
-    max-width: 44rem;
-    color: var(--ink-2);
-  }
-  .block.last {
-    margin-bottom: var(--section);
-  }
-  @media (max-width: 820px) {
-    .cols {
-      grid-template-columns: 1fr;
-    }
-    .row {
-      grid-template-columns: 1fr;
-    }
   }
 </style>
 

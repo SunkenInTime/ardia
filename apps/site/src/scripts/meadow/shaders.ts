@@ -44,6 +44,7 @@ uniform float uHaze;
 uniform float uMist;
 uniform float uNight;
 uniform bool uWinter;
+uniform bool uInk;
 uniform float uTime;
 uniform vec2 uVeilFeather;
 uniform vec4 uTitleVeil;
@@ -660,8 +661,8 @@ void main() {
   vec3 col = albedo * (ambient + direct) + uKeyColor * rim * lit * 0.18 * (1.0 - wFar);
   if (uWinter) {
     float drift = smoothstep(-0.5, 0.5, patchNoise + curvature * 0.4);
-    vec3 snow = mix(vec3(0.76, 0.78, 0.98), vec3(1.0, 0.96, 0.94), drift);
-    vec3 shade = mix(skyLight, vec3(0.6, 0.58, 0.85), 0.48 * (1.0 - uNight));
+    vec3 snow = uInk ? mix(vec3(0.74, 0.83, 0.98), vec3(0.97, 0.98, 1.0), drift) : mix(vec3(0.76, 0.78, 0.98), vec3(1.0, 0.96, 0.94), drift);
+    vec3 shade = mix(skyLight, uInk ? vec3(0.54, 0.65, 0.86) : vec3(0.6, 0.58, 0.85), 0.48 * (1.0 - uNight));
     vec3 bounce = shade * (0.74 + 0.24 * ao) * uAmbient;
     vec3 sun = uKeyColor * wrap * lit * 0.38;
     float shadow = 0.0;
@@ -1207,6 +1208,8 @@ void main() {
 const FINAL_FS = `${HEADER}${COMMON}${STROKE_CELLS}
 uniform sampler2D uPaint;
 uniform sampler2D uSmear;
+uniform sampler2D uFlakes;
+uniform bool uSnowfall;
 uniform sampler2D uHorizonTex;
 uniform highp sampler2D uCellShape;
 uniform highp sampler2D uCellStroke;
@@ -1321,6 +1324,11 @@ void main() {
   float moonDistance = length(pixel - uMoonPx);
   color += vec3(0.55, 0.62, 0.8) * exp(-max(moonDistance - uSunRadiusPx * 0.8, 0.0) / (uSunRadiusPx * 1.4)) * 0.3 * uNight;
 
+  if (uSnowfall) {
+    vec4 flake = texture(uFlakes, uv);
+    color = flake.rgb + color * (1.0 - flake.a);
+  }
+
   if (uReveal < 1.0) {
     float py = 1.0 - pixel.y / uResolution.y;
     float px = pixel.x / uResolution.x;
@@ -1330,7 +1338,7 @@ void main() {
     float coverage = smoothstep(front - 0.06, front + 0.08, uReveal);
     float finish = smoothstep(0.92, 1.0, uReveal);
     coverage = clamp(max(coverage, finish), 0.0, 1.0);
-    vec3 linen = vec3(0.9451, 0.9255, 0.8863) * (1.0 + grain * 0.026);
+    vec3 linen = (uInk ? vec3(0.9569, 0.9647, 0.9804) : vec3(0.9451, 0.9255, 0.8863)) * (1.0 + grain * 0.026);
     vec3 paintedLayer = mix(base, color, smoothstep(0.15, 0.85, coverage));
     color = mix(linen, paintedLayer, coverage);
   }

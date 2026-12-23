@@ -4,11 +4,15 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
-import { EXTENSION_SETTINGS, LOAD_EXTENSION_SWITCH, PROBE_NAME, siteControlsPoint, verifyExtensionPopup, FIELD_COLOR, PAGE_COLOR, X11_COMMAND_BAR_SHOTS, X11_MENU_SHOTS, verifyX11CommandBar, backtraceCommand, displayLaunch, isTransientStartupTimeout, menuBoxOverPage, pagePressAway, verifyX11Menu, captureBacktrace, checkLayout, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, tryConnectUnix, unpackPackage, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
-import { test } from "node:test";
+import { availableParallelism } from "node:os";
+import { EXTENSION_SETTINGS, LOAD_EXTENSION_SWITCH, PROBE_NAME, siteControlsPoint, verifyExtensionPopup, FIELD_COLOR, PAGE_COLOR, X11_COMMAND_BAR_SHOTS, X11_MENU_SHOTS, verifyX11CommandBar, backtraceCommand, displayLaunch, isTransientStartupTimeout, menuBoxOverPage, pagePressAway, fieldPress, verifyX11Menu, captureBacktrace, checkLayout, crashedBeforeSocket, FIRST_PAGE_WAIT_LOG, firstPageHoldVerdict, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, tryConnectUnix, unpackPackage, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { describe, test } from "node:test";
 import { EXTENSION_UI, extensionDraw, extensionPress, paintedScreen, blankScreen, makeTempDir, killRecorded, fakeApp, alive, OUTPUT, PAGE_RECT, FIELD_RECT } from "./smoke-gpui-fixtures.mjs";
 import { writeSeededBlocker } from "../ubo/fixture.mjs";
 
+const SMOKE_CONCURRENCY = Math.min(4, availableParallelism());
+
+describe("isolated smoke checks", { concurrency: SMOKE_CONCURRENCY }, () => {
 test("release smokes reuse one complete extraction in independent trees", { skip: process.platform !== "linux" }, (t) => {
   const dir = makeTempDir(t);
   const cache = join(dir, "cache");
@@ -285,6 +289,21 @@ test("the debugger runs a launcher script through bash and wraps in xvfb-run whe
   assert.equal(crashedBeforeSocket({ code: 132, signal: null }), true);
   assert.equal(crashedBeforeSocket({ code: null, signal: "SIGILL" }), true);
   assert.equal(crashedBeforeSocket({ code: 1, signal: null }), false);
+});
+
+test("the smoke reports how long the first page waited for uBlock Origin", () => {
+  const says = (line) => firstPageHoldVerdict(`started\n[4511:4511:1222/180914.217055:ERROR:ardia/desktop/ac_desktop_ruleset_hold.cc:163] Ardia: ${line}\nquit`);
+  const id = "blockjmkbacgjkknlgpkjjiijinjdanf";
+  assert.equal(says(`held 1 navigations for ${id}, the first 812 ms (ready 1620 ms after the hold began)`), "PASS  first page: it waited 812 ms for uBlock Origin, which was ready 1620 ms after the hold began");
+  assert.equal(says(`${id} ready 1752 ms after the navigation hold began; no navigation waited`), "PASS  first page: uBlock Origin was ready after 1752 ms, before any page had to wait");
+  assert.equal(says(`navigation hold for ${id} ended before it was ready (uBlock Origin wasn't ready in time) after 10022 ms; 1 held navigations go ahead without its blocking`), "NOTE  first page: it stopped waiting for uBlock Origin after 10022 ms, before uBlock Origin was ready");
+  assert.equal(firstPageHoldVerdict("started\nquit"), "NOTE  first page: the log doesn't say whether it waited for uBlock Origin");
+});
+
+test("only a launch that reports the first page's wait turns its log on", () => {
+  const args = (options) => displayLaunch({ xvfb: false, ...options }, "/opt/ardia/bin/ardia", {}).args;
+  assert.deepEqual(args({ logsFirstPageWait: true }).slice(-2), FIRST_PAGE_WAIT_LOG);
+  assert.ok(!args({}).some((arg) => FIRST_PAGE_WAIT_LOG.includes(arg)));
 });
 
 test("an extracted .deb or .rpm root resolves to usr/lib/ardia and its ardia-launch", (t) => {
@@ -806,10 +825,40 @@ function compositedSetup(t, compositorBody, launcherBody = "printf '%s|' \"$@\""
   return { command, args, env, compositor, launched, display };
 }
 
-function compositedRun(t, compositorBody, launcherBody, options) {
+async function compositedRun(t, compositorBody, launcherBody, options) {
   const setup = compositedSetup(t, compositorBody, launcherBody, options);
-  const run = spawnSync(setup.command, setup.args, { encoding: "utf8", timeout: 20000, env: setup.env });
-  return { run, ...setup };
+  const child = spawn(setup.command, setup.args, { env: setup.env, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk;
+  });
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
+  const killChild = () => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      if (process.platform !== "win32") process.kill(-child.pid, "SIGKILL");
+      else child.kill("SIGKILL");
+    } catch {}
+  };
+  t.after(killChild);
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      killChild();
+      reject(new Error("compositedRun timed out after 20 s"));
+    }, 20_000);
+  });
+  try {
+    const [status, signal] = await Promise.race([once(child, "close"), timeout]);
+    return { run: { status, signal, stdout, stderr }, ...setup };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function readPublishedPid(path) {
@@ -854,51 +903,55 @@ async function endsWithin(ended, ms) {
 
 const TAKES_THE_SELECTION = ": > OWNED\nexec sleep 30";
 
-test("a composited launch starts xcompmgr, waits for it to own the selection, then runs the launcher with its arguments", (t) => {
-  const { run, compositor } = compositedRun(t, "sleep 0.3\n: > OWNED\nexec sleep 30");
+test("a composited launch starts xcompmgr, waits for it to own the selection, then runs the launcher with its arguments", async (t) => {
+  const { run, compositor } = await compositedRun(t, "sleep 0.3\n: > OWNED\nexec sleep 30");
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, "--a b|-n|");
   assert.equal(readFileSync(`${compositor}.args`, "utf8").trim(), "-n");
   assert.equal(alive(Number(readFileSync(`${compositor}.pid`, "utf8"))), false, "the compositor outlived the launch");
 });
 
-test("a compositing manager already on the display is used, not a second one", (t) => {
-  const { run, compositor } = compositedRun(t, TAKES_THE_SELECTION, undefined, { owned: true });
+test("a compositing manager already on the display is used, not a second one", async (t) => {
+  const { run, compositor } = await compositedRun(t, TAKES_THE_SELECTION, undefined, { owned: true });
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, "--a b|-n|");
   assert.equal(existsSync(`${compositor}.pid`), false, "xcompmgr started beside a running compositing manager");
 });
 
-test("a compositing manager the launch didn't start that leaves while it runs fails the launch", (t) => {
-  const { run } = compositedRun(t, TAKES_THE_SELECTION, "rm -f OWNED", { owned: true });
+test("a compositing manager the launch didn't start that leaves while it runs fails the launch", async (t) => {
+  const { run } = await compositedRun(t, TAKES_THE_SELECTION, "rm -f OWNED", { owned: true });
   assert.equal(run.status, 71, run.stderr);
   assert.match(run.stderr, /went away while the command ran/);
 });
 
-test("the selection probed is the one of the display's default screen", (t) => {
-  for (const screen of ["0", "1", "3"]) {
-    const { run, display } = compositedRun(t, TAKES_THE_SELECTION, undefined, { screen });
+test("the selection probed is the one of the display's default screen", async (t) => {
+  await Promise.all(["0", "1", "3"].map(async (screen) => {
+    const { run, display } = await compositedRun(t, TAKES_THE_SELECTION, undefined, { screen });
     assert.equal(run.status, 0, `${screen}: ${run.stderr}`);
     assert.deepEqual([...new Set(readFileSync(join(display, "selections"), "utf8").trim().split("\n"))], [`_NET_WM_CM_S${screen}`]);
-  }
+  }));
 });
 
-test("a composited launch keeps the launcher's exit status, a signal's included, and still stops the compositor", (t) => {
-  const failed = compositedRun(t, TAKES_THE_SELECTION, "exit 7");
+test("a composited launch keeps the launcher's exit status, a signal's included, and still stops the compositor", async (t) => {
+  const [failed, trapped] = await Promise.all([
+    compositedRun(t, TAKES_THE_SELECTION, "exit 7"),
+    compositedRun(t, TAKES_THE_SELECTION, "kill -TRAP $$"),
+  ]);
   assert.equal(failed.run.status, 7, failed.run.stderr);
   assert.equal(alive(Number(readFileSync(`${failed.compositor}.pid`, "utf8"))), false);
-  const trapped = compositedRun(t, TAKES_THE_SELECTION, "kill -TRAP $$");
   assert.equal(trapped.run.status, 128 + 5, trapped.run.stderr);
   assert.equal(crashedBeforeSocket({ code: trapped.run.status, signal: null }), true);
   assert.equal(alive(Number(readFileSync(`${trapped.compositor}.pid`, "utf8"))), false);
 });
 
-test("a composited launch fails instead of running uncomposited when the compositor never comes up", (t) => {
-  const died = compositedRun(t, "exit 1");
+test("a composited launch fails instead of running uncomposited when the compositor never comes up", async (t) => {
+  const [died, silent] = await Promise.all([
+    compositedRun(t, "exit 1"),
+    compositedRun(t, "exec sleep 10"),
+  ]);
   assert.equal(died.run.status, 70);
   assert.equal(died.run.stdout, "");
   assert.match(died.run.stderr, /xcompmgr exited before a compositing manager took _NET_WM_CM_S0/);
-  const silent = compositedRun(t, "exec sleep 10");
   assert.equal(silent.run.status, 70);
   assert.equal(silent.run.stdout, "");
   assert.match(silent.run.stderr, /no compositing manager took _NET_WM_CM_S0 within 3 s/);
@@ -916,7 +969,7 @@ test("a compositor that exits while the launcher runs stops the launcher and fai
 });
 
 test("a signal during startup ends the wrapper and stops the compositor it started", async (t) => {
-  for (const [signal, number] of [["SIGTERM", 15], ["SIGINT", 2], ["SIGHUP", 1]]) {
+  await Promise.all([["SIGTERM", 15], ["SIGINT", 2], ["SIGHUP", 1]].map(async ([signal, number]) => {
     const run = await compositedStart(t, "exec sleep 30", "echo $$ > LAUNCHED");
     const compositor = await appears(`${run.compositor}.pid`);
     run.child.kill(signal);
@@ -924,11 +977,11 @@ test("a signal during startup ends the wrapper and stops the compositor it start
     assert.equal(code, 128 + number, `${signal}: ${stderr}`);
     assert.equal(alive(compositor), false, `${signal} left the compositor running`);
     assert.equal(existsSync(run.launched), false, `${signal} still started the launcher`);
-  }
+  }));
 });
 
 test("a signal while the launcher runs reaches it, SIGINT included, and the compositor is stopped after", async (t) => {
-  for (const [signal, number] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]]) {
+  await Promise.all([["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]].map(async ([signal, number]) => {
     const run = await compositedStart(t, TAKES_THE_SELECTION, "echo $$ > LAUNCHED\nexec sleep 30");
     const launcher = await appears(run.launched);
     const compositor = await appears(`${run.compositor}.pid`);
@@ -937,7 +990,8 @@ test("a signal while the launcher runs reaches it, SIGINT included, and the comp
     assert.equal(code, 128 + number, `${signal}: ${stderr}`);
     assert.equal(alive(launcher), false, `${signal} didn't reach the launcher`);
     assert.equal(alive(compositor), false, `${signal} left the compositor running`);
-  }
+  }));
+});
 });
 
 const ON_PATH = (tool) => spawnSync("sh", ["-c", `command -v ${tool}`]).status === 0;
@@ -1014,6 +1068,7 @@ test("the selection probe names a missing display once and stops instead of retr
   }
 });
 
+describe("isolated X11 and extension checks", { concurrency: SMOKE_CONCURRENCY }, () => {
 test("every X11 helper checks that XOpenDisplay opened the display before using it", () => {
   const sources = [
     ["the selection probe", SELECTION_OWNED],
@@ -1108,7 +1163,7 @@ test("the X11 menu check fails when the click that closes the menu also reaches 
   assert.equal(results.length, 1);
 });
 
-function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesField = false }) {
+function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesField = false, keyReachesField = false }) {
   const outRoot = makeTempDir(t);
   const presses = [];
   const chords = [];
@@ -1124,7 +1179,7 @@ function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesF
   const keys = (chord) => {
     chords.push(chord);
     bar = settings.some((values) => values.newTabOpens === "commandBar");
-    if (chordReachesField) events.push({ type: "input", seq: events.length });
+    if (chordReachesField || (keyReachesField && chord === "z")) events.push({ type: "input", seq: events.length });
   };
   const setSettings = async (values) => {
     settings.push(values);
@@ -1148,8 +1203,8 @@ test("the X11 command bar check opens the bar with Ctrl+T and passes once a clic
   const { run, results, presses, chords, settings, outRoot } = x11CommandBarRun(t, { pageClickClosesBar: true });
   await run;
   assert.deepEqual(settings, [{ newTabOpens: "commandBar" }]);
-  assert.deepEqual(chords, ["ctrl+t"]);
-  assert.deepEqual(presses, [{ ...pagePressAway(PAGE_RECT), button: 1 }]);
+  assert.deepEqual(chords, ["ctrl+t", "z"]);
+  assert.deepEqual(presses, [{ ...fieldPress(PAGE_RECT, 1), button: 1 }, { ...pagePressAway(PAGE_RECT), button: 1 }]);
   assert.match(results[0], /^PASS {2}command bar: Ctrl\+T over the page opened the command bar over it on X11, covering 40000 of the page's pixels/);
   assert.match(results[1], /^PASS {2}command bar: a click on the page at \(990,775\) closed it and the page shows whole again, and the page took that click once/);
   assert.ok(existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.open)) && existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.pageClick)));
@@ -1162,13 +1217,17 @@ test("the X11 command bar check fails when a click on the page leaves the comman
   assert.equal(results.length, 1);
 });
 
-test("the X11 command bar check fails when the click reaches the page other than once or the chord reaches its field", async (t) => {
+test("the X11 command bar check fails when the click reaches the page other than once or a key reaches its field", async (t) => {
   const twice = x11CommandBarRun(t, { pageClickClosesBar: true, pageClicks: 2 });
-  await assert.rejects(twice.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 2 times, not once/);
   const never = x11CommandBarRun(t, { pageClickClosesBar: true, pageClicks: 0 });
-  await assert.rejects(never.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 0 times, not once/);
   const typed = x11CommandBarRun(t, { pageClickClosesBar: true, chordReachesField: true });
-  await assert.rejects(typed.run, /command bar: Ctrl\+T and the click reached the page's field/);
+  const leaked = x11CommandBarRun(t, { pageClickClosesBar: true, keyReachesField: true });
+  await Promise.all([
+    assert.rejects(twice.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 2 times, not once/),
+    assert.rejects(never.run, /command bar: a click on the page at \(990,775\) closed the command bar but reached the page 0 times, not once/),
+    assert.rejects(typed.run, /command bar: a key typed in the open command bar/),
+    assert.rejects(leaked.run, /command bar: a key typed in the open command bar .* reached that field \(#13230\)/),
+  ]);
 });
 
 test("displayLaunch loads the probe extension in the first launch only, with the switch Chromium needs for --load-extension", () => {
@@ -1267,4 +1326,5 @@ test("runSmoke retries hello and status when Ardia transiently times out during 
   assert.equal(report.ok, true);
   assert.match(report.results.join("\n"), /PASS {2}hello -> Ardia 0\.2\.50-nightly\.9/);
   assert.match(report.results.join("\n"), /PASS {2}status -> started=true/);
+});
 });

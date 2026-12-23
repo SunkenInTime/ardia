@@ -36,6 +36,7 @@ import {
   warmPaths,
   withCargoPath,
 } from "./warm-main-lib.mjs";
+import "../lib/scratch-git.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, "warm-main");
@@ -531,7 +532,7 @@ test("the shell helper seeds an empty target and turns sccache off unless the ca
 
 test("locked cargo seeds a fresh CARGO_TARGET_DIR before the command runs", { skip: (!onMac && "APFS clones need macOS") || (!canLock && "needs lockf or flock") }, () => {
   const base = fresh("locked");
-  const env = { ...envFor(base), AC_LOCK_ROOT: path.join(base, "locks"), AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_OWNER_MAC_MARKER: path.join(base, "no-owner") };
+  const env = { ...envFor(base), AC_LOCK_ROOT: path.join(base, "locks"), AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: path.join(base, "no-cap"), AC_OWNER_MAC_MARKER: path.join(base, "no-owner") };
   for (const name of ["RUSTC_WRAPPER", "AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "AC_LOCKED_WRAPPER_AUTO", "ARDIA_WARM_SEED"]) delete env[name];
   fs.mkdirSync(env.AC_LOCK_ROOT, { recursive: true });
   makeSnapshot(env.ARDIA_WARM_ROOT);
@@ -670,7 +671,7 @@ test("locked cargo still finds ~/.cargo/bin/cargo when a warm target turns sccac
   write(path.join(home, ".cargo", "bin", "cargo"), "#!/bin/bash\necho fake-cargo\n");
   fs.chmodSync(path.join(home, ".cargo", "bin", "cargo"), 0o755);
   const lockDir = path.dirname(spawnSync("bash", ["-c", "command -v lockf || command -v flock"], { encoding: "utf8" }).stdout.trim());
-  const env = { ...envFor(base), HOME: home, PATH: `${path.dirname(process.execPath)}:${lockDir}:/usr/bin:/bin:/usr/sbin:/sbin`, AC_LOCK_ROOT: path.join(base, "locks"), AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_OWNER_MAC_MARKER: path.join(base, "no-owner") };
+  const env = { ...envFor(base), HOME: home, PATH: `${path.dirname(process.execPath)}:${lockDir}:/usr/bin:/bin:/usr/sbin:/sbin`, AC_LOCK_ROOT: path.join(base, "locks"), AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: path.join(base, "no-cap"), AC_OWNER_MAC_MARKER: path.join(base, "no-owner") };
   for (const name of ["RUSTC_WRAPPER", "AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "AC_LOCKED_WRAPPER_AUTO", "ARDIA_WARM_SEED", "CARGO_TARGET_DIR"]) delete env[name];
   fs.mkdirSync(env.AC_LOCK_ROOT, { recursive: true });
   makeSnapshot(env.ARDIA_WARM_ROOT);
@@ -1008,15 +1009,24 @@ const until = async (check, what) => {
   assert.fail(`timed out waiting until ${what}`);
 };
 
-test("killing a sync outright stops its build and removes its temporary folders, and the snapshot stays", { skip: process.platform === "win32" && "needs process groups" }, async () => {
+test("killing a sync outright stops its build and removes its temporary folders, and the snapshot stays", { skip: process.platform === "win32" && "needs process groups" }, async (t) => {
   const base = fresh("killed");
   const env = envFor(base);
   const { main } = makeCargoRepo(base);
   makeSnapshot(env.ARDIA_WARM_ROOT, "test");
   const pidFile = path.join(base, "builder.pid");
-  const build = ["bash", "-c", 'echo $$ >"$0.part"; mv "$0.part" "$0"; while :; do echo x >>"$CARGO_TARGET_DIR/grow"; sleep 0.05; done', pidFile];
+  const build = ["bash", "-c", 'echo $$ >"$0.part"; mv "$0.part" "$0"; while [ $SECONDS -lt 60 ]; do echo x >>"$CARGO_TARGET_DIR/grow"; sleep 0.05; done', pidFile];
   const script = `import { syncWarm } from ${JSON.stringify(path.join(here, "warm-main-lib.mjs"))}; syncWarm({ repo: ${JSON.stringify(main)}, fetch: false, commandsFor: () => [${JSON.stringify(build)}], available: () => true, shadersNeeded: () => false });`;
   const sync = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...env, HOME: base }, stdio: "ignore" });
+  t.after(() => {
+    sync.kill("SIGKILL");
+    if (!fs.existsSync(pidFile)) return;
+    try {
+      process.kill(-Number(fs.readFileSync(pidFile, "utf8")), "SIGKILL");
+    } catch (error) {
+      if (error.code !== "ESRCH") throw error;
+    }
+  });
   await until(() => fs.existsSync(pidFile), "the build starts");
   const builder = Number(fs.readFileSync(pidFile, "utf8"));
   assert.deepEqual(stagingIn(env.ARDIA_WARM_ROOT).sort(), [`.app-${sync.pid}`, `.test.building-${sync.pid}`]);

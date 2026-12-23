@@ -624,8 +624,8 @@ pub struct OpenTab {
 pub struct NavigationEntry {
     pub url: String,
     pub title: String,
-    #[serde(deserialize_with = "lenient_bool")]
-    pub committed: bool,
+    #[serde(rename = "committed", deserialize_with = "lenient_bool")]
+    pub last_committed: bool,
     #[serde(deserialize_with = "lenient_bool")]
     pub current: bool,
 }

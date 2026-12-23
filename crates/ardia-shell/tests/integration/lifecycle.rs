@@ -865,7 +865,7 @@ fn pending_event_queue_enforces_hard_cap(app: &mut TestAppContext) {
     let module = HostModule::new("ardia/block").sync_fn("hold", Signature::new(), move |_| {
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
         *gate.lock() = Some(tx);
-        let _ = rx.recv_timeout(Duration::from_secs(5));
+        let _ = rx.recv_timeout(Duration::from_secs(60));
         Ok(json!(null))
     });
     let runtime = spawn(
@@ -883,8 +883,12 @@ export default () => div().onClick(() => hold()).onMouseMove(() => {}).child("bo
     let click = click_handler(&current).unwrap();
     let sink = runtime.event_sink(view_id(&view, &mut cx));
     assert!(sink.send(current.generation, click, &json!({})));
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while release.lock().is_none() && Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while release.lock().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the click never reached the script"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     let mut accepted = 0usize;

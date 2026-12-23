@@ -592,11 +592,11 @@ impl<'a> Tx<'a> {
                 tabs,
                 last_closes_window,
             } => {
-                self.close_tabs(&tabs, last_closes_window);
+                self.close_asked_tabs(&tabs, last_closes_window);
                 Ok(())
             }
             Action::CloseSyncedTabs { tabs } => {
-                self.close_tabs_recording(&tabs, false, false);
+                self.close_synced_tabs(&tabs);
                 Ok(())
             }
             Action::CloseTabsClosedElsewhere { tabs } => {
@@ -604,7 +604,7 @@ impl<'a> Tx<'a> {
                 Ok(())
             }
             Action::ForgetTabs { tabs } => {
-                self.close_tabs_recording(&tabs, false, false);
+                self.forget_tabs(&tabs);
                 Ok(())
             }
             Action::CancelFreshTab { tab, previous } => self.cancel_fresh_tab(&tab, &previous),

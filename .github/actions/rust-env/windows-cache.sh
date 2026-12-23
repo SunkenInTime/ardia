@@ -78,8 +78,8 @@ done <<< "$CACHE_PATHS"
 if [[ $1 == pack ]]; then
   mkdir -p target
   if [[ ${WINDOWS_CACHE_ZSTD:-true} == true ]] && command -v zstd.exe >/dev/null; then
-    if [[ ! -x $native_tar ]] || ! ("$native_tar" --format=pax -cf - -C "$stage" . | zstd.exe -T0 -3 --long=27 -q > "$archive.zst"); then
-      tar --format=pax -cf - -C "$stage" . | zstd.exe -T0 -3 --long=27 -q > "$archive.zst"
+    if [[ ! -x $native_tar ]] || ! ("$native_tar" --format=pax -cf - -C "$stage" . | zstd.exe -T0 -1 --long=27 -q > "$archive.zst"); then
+      tar --format=pax -cf - -C "$stage" . | zstd.exe -T0 -1 --long=27 -q > "$archive.zst"
     fi
   else
     windows_tar --format=pax -cf "$archive" -C "$stage" .

@@ -112,7 +112,6 @@ typedef NS_ENUM(NSInteger, ArdiaPiPEdge) { ArdiaPiPEdgeNone = 0, ArdiaPiPEdgeLef
   NSInteger _skips;
   NSDictionary *_lastSwipe;
   NSMutableDictionary *_lastThrow;
-  NSDictionary *_lastScreenFit;
   __weak NSScreen *_lastScreen;
   __weak NSScreen *_swipeHome;
   __weak NSScreen *_stashScreen;

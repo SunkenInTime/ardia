@@ -9,6 +9,8 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
 
+const LATE_SECURE_OBJECTS = ["MediaKeySystemAccess", "MediaKeys", "MediaKeySession", "MediaKeyStatusMap", "Notification", "ServiceWorkerRegistration"];
+
 function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
@@ -25,6 +27,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   const openCalls = [];
   let drmReject = null;
   let keysReject = null;
+  let keysAnswer = null;
   let pageMedia = [];
   let pageHosts = [];
 
@@ -451,6 +454,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return this._keySystem;
     }
     createMediaKeys() {
+      if (keysAnswer) return keysAnswer;
       if (keysReject) return Promise.reject(keysReject);
       return Promise.resolve(new MediaKeys());
     }
@@ -571,10 +575,6 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     UIEvent,
     Navigator,
     DOMException,
-    MediaKeySystemAccess,
-    MediaKeys,
-    MediaKeySession,
-    MediaKeyStatusMap,
     URL: PageURL,
     MutationObserver,
     isSecureContext: false,
@@ -618,12 +618,18 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   sandbox.parent = sandbox.top;
   sandbox.self = sandbox;
 
+  const readTooEarly = new Set();
+  const lateNames = LATE_SECURE_OBJECTS.filter((name) => !(name in sandbox));
+  for (const name of lateNames) Object.defineProperty(sandbox, name, { get: () => void readTooEarly.add(name), configurable: true });
+
   const context = vm.createContext(sandbox);
   contextGlobal = vm.runInContext("globalThis", context);
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
   });
+  for (const name of lateNames) delete sandbox[name];
+  Object.assign(sandbox, { MediaKeySystemAccess, MediaKeys, MediaKeySession, MediaKeyStatusMap });
 
   const runFrames = () => {
     for (const fn of frames.splice(0)) fn(nowMs);
@@ -690,6 +696,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     frames,
     observed,
     pendingDelays,
+    readTooEarly,
     listenerTypes,
     dispatchAlong,
     layoutReads: () => layoutReads,
@@ -705,6 +712,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     setKeysReject: (error) => {
       keysReject = error;
+    },
+    setKeysAnswer: (answer) => {
+      keysAnswer = answer;
     },
     setPageMedia: (media) => {
       pageMedia = media;
@@ -1139,6 +1149,141 @@ test("a shadow-root video playing cancels the offer a click armed in a subframe"
   assert.equal(graceTimers(env), 0);
   env.flushTimers();
   assert.deepEqual(drmReports(env), []);
+});
+
+test("asking for Widevine without creating keys stays quiet, clicked or not", async () => {
+  for (const clicked of [true, false]) {
+    const env = loadPageScript();
+    env.setPageMedia([shownVideo(env)]);
+    env.setUserActive(clicked);
+    await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+    env.flushTimers();
+    assert.deepEqual(drmReports(env), [], `clicked: ${clicked}`);
+  }
+});
+
+test("keys that are created stay quiet", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  const access = await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  assert.ok(await access.createMediaKeys());
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("keys refused after a click stay quiet on a page without a video and in a hidden frame", async () => {
+  const videoless = loadPageScript();
+  await refuseKeys(videoless, "com.widevine.alpha", 1, { clicked: true });
+  videoless.flushTimers();
+  assert.deepEqual(drmReports(videoless), []);
+
+  const hidden = loadPageScript({ top: false, viewport: { width: 0, height: 0 } });
+  hidden.setPageMedia([shownVideo(hidden)]);
+  await refuseKeys(hidden, "com.widevine.alpha", 1, { clicked: true });
+  hidden.flushTimers();
+  assert.deepEqual(drmReports(hidden), []);
+});
+
+const pressPlay = (env, video, fields = {}) => {
+  Object.assign(video, { _paused: false, ended: false, ...fields });
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("play", video));
+};
+
+test("a stalled video offers after refused keys, but not in a hidden frame", async () => {
+  for (const [viewport, wanted] of [[{ width: 640, height: 360 }, 1], [{ width: 0, height: 0 }, 0]]) {
+    const env = loadPageScript({ top: false, viewport });
+    const video = shownVideo(env);
+    env.setPageMedia([video]);
+    await refuseWidevineKeys(env);
+    pressPlay(env, video);
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, `${viewport.width} px wide`);
+  }
+});
+
+test("an ordinary file that loads slowly after refused keys stays quiet, a stream that needs them offers", async () => {
+  for (const [currentSrc, wanted] of [["https://site.example/clip.mp4", 0], ["blob:https://site.example/1", 1]]) {
+    const env = loadPageScript();
+    const video = shownVideo(env);
+    env.setPageMedia([video]);
+    await refuseWidevineKeys(env);
+    pressPlay(env, video, { networkState: 2, currentSrc });
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, currentSrc);
+  }
+});
+
+test("an ordinary file that loads slowly inside an open shadow root stays quiet too", async () => {
+  for (const [currentSrc, wanted] of [["https://site.example/clip.mp4", 0], ["blob:https://site.example/1", 1]]) {
+    const env = loadPageScript();
+    const video = Object.assign(shownVideo(env), { networkState: 2, currentSrc });
+    env.setPageHosts([shadowHostOf([video])]);
+    await refuseWidevineKeys(env);
+    env.flushTimers();
+    assert.equal(drmReports(env).length, wanted, currentSrc);
+  }
+});
+
+test("a page reports refused keys once", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  await refuseKeys(env, "com.widevine.alpha", 2, { clicked: true });
+  env.flushTimers();
+  assert.equal(drmReports(env).length, 1);
+});
+
+const keyMethods = (env) => [
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeySystemAccess.prototype, "createMediaKeys"),
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeys.prototype, "createSession"),
+  Object.getOwnPropertyDescriptor(env.sandbox.MediaKeySession.prototype, "update"),
+];
+
+test("a page that never asks for protected playback keeps the browser's own key methods", async () => {
+  const env = loadPageScript();
+  const before = keyMethods(env);
+  env.flushTimers();
+  await env.navigator.requestMediaKeySystemAccess("org.w3.clearkey", [{}]);
+  assert.deepEqual(keyMethods(env), before);
+});
+
+test("a page that replaces the object functions doesn't see or stop the watching of refused keys", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  vm.runInContext(
+    `globalThis.seen = []; for (const name of ["defineProperty", "getOwnPropertyDescriptor", "getPrototypeOf"]) Object[name] = () => { seen.push(name); throw new Error(name); };`,
+    env.context,
+  );
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  assert.equal(env.sandbox.seen.length, 0);
+  assert.equal(drmReports(env).length, 1);
+});
+
+test("the watched key methods look and answer like the browser's own", async () => {
+  const env = loadPageScript();
+  const before = keyMethods(env);
+  const error = new Error("CDM Factory creation failed.");
+  const asked = env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  const watchedByThen = asked.then(() => keyMethods(env)[0].value !== before[0].value);
+  const access = await asked;
+  assert.equal(await watchedByThen, true);
+  keyMethods(env).forEach(({ value, ...flags }, i) => {
+    const { value: native, ...nativeFlags } = before[i];
+    assert.deepEqual(flags, nativeFlags);
+    assert.equal(value.name, native.name);
+    assert.equal(value.length, native.length);
+    assert.match(Function.prototype.toString.call(value), /\[native code\]/);
+  });
+  const answer = Promise.reject(error);
+  env.setKeysAnswer(answer);
+  assert.equal(access.createMediaKeys(), answer);
+  await assert.rejects(answer, error);
+});
+
+test("the script reads no object at start that a secure page only gets later, except ones it asks for again", () => {
+  assert.deepEqual([...loadPageScript().readTooEarly], ["Notification"]);
 });
 
 test("a Widevine probe refused without a click stays quiet", async () => {
@@ -1710,7 +1855,8 @@ function scrollingPage(scriptPath) {
   reads.hits = 0;
   reads.xs = [];
   const scrollStates = () => env.messages.filter((m) => m.kind === "scroll").map((m) => m.data.state);
-  const page = { env, reads, gesture, settle, scrollStates, framesAsked: 0 };
+  const moveTo = (top) => void (y = top);
+  const page = { env, reads, gesture, settle, scrollStates, moveTo, framesAsked: 0 };
   return page;
 }
 
@@ -1773,6 +1919,95 @@ test("a page back from the cache or out of a prerender asks for the scroll direc
   page.gesture(10, 40);
   page.settle(400);
   assert.deepEqual(page.scrollStates(), ["down"]);
+});
+
+const openedPage = ({ type, top = 0, readyState = "complete" }) => {
+  const page = scrollingPage();
+  page.env.sandbox.performance.getEntriesByType = (kind) => (kind === "navigation" ? [{ type }] : []);
+  page.env.document.readyState = readyState;
+  page.moveTo(top);
+  return page;
+};
+
+test("a newly opened page says it starts at the top, once, even when its address points further down", () => {
+  for (const top of [0, 900]) {
+    const page = openedPage({ type: "navigate", top, readyState: "loading" });
+    assert.deepEqual(page.scrollStates(), [], "nothing is said while the setting is off");
+    page.env.receive("scrollDirection", "true");
+    assert.deepEqual(page.scrollStates(), ["top"]);
+    page.env.receive("scrollDirection", "false");
+    page.env.receive("scrollDirection", "true");
+    assert.deepEqual(page.scrollStates(), ["top"]);
+    page.gesture(10, 40);
+    assert.deepEqual(page.scrollStates(), ["top", "down"]);
+  }
+});
+
+test("a reloaded page or one gone back to says it is at the top only when it is, once its place is restored", () => {
+  for (const type of ["reload", "back_forward"]) {
+    for (const [top, said] of [[0, ["top"]], [900, []]]) {
+      const page = openedPage({ type, readyState: "loading" });
+      page.env.receive("scrollDirection", "true");
+      page.env.sandbox.dispatchEvent(new page.env.sandbox.Event("load", { isTrusted: false }));
+      page.settle(100);
+      assert.deepEqual(page.scrollStates(), [], "a page's own load event is ignored");
+      page.moveTo(top);
+      page.env.sandbox.dispatchEvent(new page.env.sandbox.Event("load"));
+      page.settle(100);
+      assert.deepEqual(page.scrollStates(), said, `${type} at ${top}`);
+    }
+  }
+});
+
+test("a page back from the cache says it is at the top only when it is, whether or not it was listening", () => {
+  for (const listening of [true, false]) {
+    for (const [top, said] of [[0, ["top"]], [900, []]]) {
+      const page = openedPage({ type: "navigate" });
+      if (listening) page.env.receive("scrollDirection", "true");
+      const before = page.scrollStates().length;
+      page.moveTo(top);
+      page.env.sandbox.dispatchEvent(new page.env.sandbox.PageTransitionEvent("pageshow", { persisted: true }));
+      page.env.receive("scrollDirection", "true");
+      assert.deepEqual(page.scrollStates().slice(before), said, `listening ${listening} at ${top}`);
+    }
+  }
+});
+
+test("a page back from the cache whose content scrolls in its own area counts as scrolled down", () => {
+  for (const known of [true, false]) {
+    for (const [top, said] of [[900, []], [0, ["top"]]]) {
+      const page = openedPage({ type: "navigate" });
+      const { HTMLElement, WheelEvent, Event, PageTransitionEvent } = page.env.sandbox;
+      const area = new HTMLElement({ localName: "main" });
+      Object.assign(area, { scrollTop: 0, scrollHeight: 9000, clientHeight: 700, clientWidth: 1000 });
+      const inside = new HTMLElement({ localName: "p", parentElement: area });
+      page.env.document.elementFromPoint = () => (known ? null : inside);
+      if (known) {
+        page.env.receive("scrollDirection", "true");
+        page.env.sandbox.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+        area.scrollTop = 40;
+        page.env.sandbox.dispatchEvent(new Event("scroll", { target: area }));
+        page.settle(400);
+      }
+      area.scrollTop = top;
+      const before = page.scrollStates().length;
+      page.env.sandbox.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      page.env.receive("scrollDirection", "true");
+      assert.deepEqual(page.scrollStates().slice(before), said, `scroller known ${known}, at ${top}`);
+    }
+  }
+});
+
+test("a jump inside the page or an address change without a load says nothing about the toolbar", () => {
+  const page = openedPage({ type: "navigate" });
+  page.env.receive("scrollDirection", "true");
+  page.gesture(10, 40);
+  assert.deepEqual(page.scrollStates(), ["top", "down"]);
+  page.settle(2000);
+  page.moveTo(1500);
+  for (const type of ["hashchange", "popstate", "scroll"]) page.env.sandbox.dispatchEvent(new page.env.sandbox.Event(type));
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["top", "down"]);
 });
 
 test("the toolbar tint is sampled at once when the page returns to the top and never mid-page without a translucent header", () => {

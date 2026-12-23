@@ -73,27 +73,55 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Parallel checkout
+        run: git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - name: Engine CI's helpers
-        run: python3 -m unittest discover -s scripts/engine/ci/tests -v
-      - name: Profile generation and selection
+      - name: Engine CI checks
         run: |
-          python3 -m unittest discover -s scripts/engine/pgo -v
-          if [ ! -x /usr/lib/llvm-18/bin/llvm-profdata ]; then
-            sudo apt-get update -qq --allow-releaseinfo-change
-            sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
-          fi
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          ARDIA_REQUIRE_PGO_TOOLS=1 node --test scripts/engine/pgo/*.test.mjs scripts/benchmarks/desktop/pgo-train.test.mjs
-      - name: The engine gate's policy
-        run: node --test .github/vouch/engine.test.cjs
-      - name: The path filter covers every engine-key input
-        run: python3 -I scripts/engine/ci/paths_check.py
+          set -uo pipefail
+          dir="$RUNNER_TEMP/engine-checks"
+          mkdir -p "$dir"
+          pids=()
+          names=()
+          logs=()
+          trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
+          python3 -m unittest discover -s scripts/engine/ci/tests -v >"$dir/helpers.log" 2>&1 &
+          pids+=($!); names+=("Engine CI's helpers"); logs+=("$dir/helpers.log")
+          python3 -m unittest discover -s scripts/engine/pgo -v >"$dir/pgo-py.log" 2>&1 &
+          pids+=($!); names+=("PGO Python tests"); logs+=("$dir/pgo-py.log")
+          node --test .github/vouch/engine.test.cjs >"$dir/vouch.log" 2>&1 &
+          pids+=($!); names+=("The engine gate's policy"); logs+=("$dir/vouch.log")
+          python3 -I scripts/engine/ci/paths_check.py >"$dir/paths.log" 2>&1 &
+          pids+=($!); names+=("The path filter covers every engine-key input"); logs+=("$dir/paths.log")
+          (
+            set -e
+            if [ ! -x /usr/lib/llvm-18/bin/llvm-profdata ]; then
+              sudo apt-get update -qq --allow-releaseinfo-change
+              sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
+            fi
+            export PATH="/usr/lib/llvm-18/bin:$PATH"
+            ARDIA_REQUIRE_PGO_TOOLS=1 node --test scripts/engine/pgo/*.test.mjs scripts/benchmarks/desktop/pgo-train.test.mjs
+          ) >"$dir/pgo-node.log" 2>&1 &
+          pids+=($!); names+=("Profile generation and selection"); logs+=("$dir/pgo-node.log")
+          failed=0
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            echo "::group::${names[$i]} (exit $rc)"
+            cat "${logs[$i]}"
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::${names[$i]} failed with exit $rc"
+              failed=1
+            fi
+          done
+          trap - EXIT
+          exit "$failed"
 
   gate:
     if: vars.ENGINE_CI_ENABLED == 'true' && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)
@@ -337,7 +365,7 @@ jobs:
   pr-mac:
     needs: [gate, plan]
     if: ${{ !cancelled() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main')) && needs.plan.result == 'success' && needs.plan.outputs.mac == 'true' }}
-    runs-on: blacksmith-12vcpu-macos-27
+    runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 150
     concurrency:
       group: engine-pr-${{ github.event.pull_request.number || github.ref_name }}-mac-arm64
@@ -534,7 +562,7 @@ jobs:
 
   main-tree-verdict:
     needs: [plan, main-tree]
-    if: ${{ always() && needs.main-tree.result != 'skipped' }}
+    if: ${{ always() && !cancelled() && needs.main-tree.result != 'skipped' && needs.main-tree.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

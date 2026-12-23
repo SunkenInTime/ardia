@@ -269,6 +269,8 @@
     "app_stuck.platform_main": "Whether the platform had this window as its main window at the last health refresh",
     "app_stuck.queued_keys": "How many keys the window's address bar held while its suggestion index was still building",
     "app_stuck.stage": "How far the missed expectation got: started, queued (the bar held the Enter while its suggestion index was still building) or provider (the bar held the Enter for a search provider's answer)",
+    "app_stuck.stall_recoveries": "How many times the window restarted its frame source because it stayed waiting to draw for several refreshes while input kept arriving (macOS; 0 elsewhere)",
+    "app_stuck.stalled_with": "The presentation flags that were set at the last such restart, as one number whose bits are fixed flags: 1 display_link_attached, 2 display_link_paused, 4 frame_demand_pending, 8 gesture_mode, 16 pending_material_motion, 32 presents_with_transaction, 64 uses_chrome_surfaces, 128 chrome_surfaces_bound, 256 observing_commit, 512 deferred_presents_pending; 0 when it never restarted",
     "app_stuck.visible": "Whether the window was ordered in and its frames were being presented at the last health refresh",
     "app_stuck.window_kind": "The window category the expectation belonged to: main, little, private, settings, onboarding, import, intro or inspector; never a window id, title or URL (a private window adds to counts only)",
     "perf_launch.premain_ms": "Milliseconds from the OS creating Ardia's process to the first line of its main(), read once at main() (macOS proc_pidinfo, Linux /proc/self/stat on the boot clock, Windows GetProcessTimes): the time the OS spent loading, mapping and checking the app and its libraries before any Ardia code ran; empty when the platform gave no start time or the app was started by the engine",
@@ -434,7 +436,6 @@
     "usage_counts.linux_update_offers_package": "Linux update alerts shown to an install another package manager owns but that names none Ardia knows, with generic steps",
     "usage_counts.linux_update_offers_pacman": "Linux update alerts shown for an ardia-bin install managed by pacman",
     "usage_counts.linux_update_offers_rpm": "Linux update alerts shown to an .rpm install, naming dnf or zypper only where Ardia's repository is enabled",
-    "usage_counts.linux_update_relaunches": "Relaunches started after a Linux update installed, once Ardia had quit",
     "usage_counts.linux_update_release_page_opens": "Release pages opened from a Linux update alert",
     "usage_counts.linux_wayland_fallback_x11": "Launches on Linux that started again on X11 (XWayland) because the native Wayland start failed",
     "usage_counts.linux_wayland_native_started": "Launches on Linux where the app and its pages started natively on Wayland, sharing one connection to the compositor",
@@ -602,8 +603,7 @@
     "usage_counts.windows_update_checks": "Windows update checks the GPUI app started against its channel's signed feed, scheduled or from Check Now, Update or a channel switch",
     "usage_counts.windows_update_download_failures": "Windows installer downloads that failed or whose size or SHA-256 didn't match the signed feed, so the file was deleted",
     "usage_counts.windows_update_downloads": "Windows installers downloaded and matched against the signed size and SHA-256, ready for Restart to Update",
-    "usage_counts.windows_update_install_failures": "Windows Update clicks whose verified installer changed on disk or didn't start, so the update was dropped",
-    "usage_counts.windows_update_installs": "Windows installers started silently with relaunch from the Update button, after which Ardia quits",
+    "usage_counts.windows_update_install_failures": "Windows Update clicks whose verified installer changed on disk, so the update was dropped",
     "$exception.crash_gpu_compositor_hang": "On a GPU helper crash report, true when the GPU process crashed itself because its compositor thread ran no task for at least one GPU watchdog timeout (25 s on macOS) while its main thread kept running, so the report also carries that thread's frames as a StalledCompositor entry"
   }
 }

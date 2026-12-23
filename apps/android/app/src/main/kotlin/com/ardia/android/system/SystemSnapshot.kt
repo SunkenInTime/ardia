@@ -141,9 +141,9 @@ class SystemStore(val directory: File) {
 
         fun demo(context: Context): SystemStore = SystemStore(File(context.applicationContext.cacheDir, DEMO_FOLDER))
 
-        fun faviconName(host: String): String {
+        fun faviconName(source: String): String {
             var hash = -0x340d631b7bdddcdbL
-            for (byte in host.lowercase().toByteArray(Charsets.UTF_8)) {
+            for (byte in source.lowercase().toByteArray(Charsets.UTF_8)) {
                 hash = hash xor (byte.toLong() and 0xFF)
                 hash *= 0x100000001b3L
             }

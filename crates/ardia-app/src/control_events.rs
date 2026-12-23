@@ -2,7 +2,6 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 
 use ardia_state::actions::Topics;
@@ -78,7 +77,6 @@ const MAX_THRESHOLDS: usize = 8;
 const MAX_SERVED_HOOKS: usize = 100;
 const LAUNCH_REPLAY: Duration = Duration::from_secs(120);
 const IDLE_SCAN: Duration = Duration::from_secs(30);
-const QUEUE: usize = 1024;
 const LINE_BYTE_LIMIT: usize = 1024 * 1024;
 const DROPPED_MARKER_ROOM: usize = 64;
 
@@ -189,14 +187,11 @@ pub type Writer = Arc<Mutex<Box<dyn Write + Send>>>;
 
 pub type Permit = Arc<dyn Fn() -> bool + Send + Sync>;
 
-struct Queue {
-    sender: SyncSender<crate::counted::Counted<String>>,
-    alive: Arc<AtomicBool>,
-}
+struct Queue(Arc<Outbox>);
 
 impl Drop for Queue {
     fn drop(&mut self) {
-        self.alive.store(false, Ordering::Release);
+        self.0.close();
     }
 }
 
@@ -519,39 +514,39 @@ pub fn redacted(data: &Value) -> Value {
     out
 }
 
-fn queue_for(
-    book: &mut Book,
-    connection: u64,
-) -> Option<SyncSender<crate::counted::Counted<String>>> {
+fn queue_for(book: &mut Book, connection: u64) -> Option<Arc<Outbox>> {
     if let Some(queue) = book.queues.get(&connection) {
-        return Some(queue.sender.clone());
+        return Some(queue.0.clone());
     }
     let (writer, permit) = book.writers.get(&connection)?.clone();
-    let (sender, receiver) = sync_channel::<crate::counted::Counted<String>>(QUEUE);
-    let alive = Arc::new(AtomicBool::new(true));
-    let open = alive.clone();
+    let outbox = Arc::new(Outbox::within(outbox::CLIENT));
+    let waiting = outbox.clone();
     let spawned = std::thread::Builder::new()
         .name("ardia-control-events".into())
         .spawn(move || {
-            while let Ok(line) = receiver.recv() {
+            while let Some(line) = waiting.next() {
                 let _counting = line.enter();
-                if !open.load(Ordering::Acquire) || !write_permitted(&writer, &*permit, line.get())
-                {
-                    return;
+                if !write_permitted(&writer, &*permit, line.get()) {
+                    return waiting.close();
                 }
             }
         });
     if spawned.is_err() {
         return None;
     }
-    book.queues.insert(
-        connection,
-        Queue {
-            sender: sender.clone(),
-            alive,
-        },
-    );
-    Some(sender)
+    book.queues.insert(connection, Queue(outbox.clone()));
+    Some(outbox)
+}
+
+fn enqueue(book: &mut Book, connection: u64, line: String) -> bool {
+    let Some(outbox) = queue_for(book, connection) else {
+        return false;
+    };
+    let sent = outbox.send(crate::counted::Counted::new(line));
+    if sent == Sent::Closed {
+        book.queues.remove(&connection);
+    }
+    sent == Sent::Queued
 }
 
 fn deliver_to(book: &mut Book, connection: u64, name: &'static str, data: &Value, time: i64) {
@@ -577,15 +572,8 @@ fn deliver_to(book: &mut Book, connection: u64, name: &'static str, data: &Value
     } else {
         event_line(name, time, &redacted(data))
     };
-    let Some(queue) = queue_for(book, connection) else {
-        return;
-    };
-    match queue.try_send(crate::counted::Counted::new(line)) {
-        Ok(()) => ardia_telemetry::counts::count("cli_events_sent"),
-        Err(TrySendError::Full(_)) => ardia_telemetry::counts::count("cli_events_dropped"),
-        Err(TrySendError::Disconnected(_)) => {
-            book.queues.remove(&connection);
-        }
+    if enqueue(book, connection, line) {
+        ardia_telemetry::counts::count("cli_events_sent");
     }
 }
 
@@ -635,22 +623,7 @@ pub fn wanted(name: &str) -> bool {
 }
 
 pub fn send_line(connection: u64, line: String) -> bool {
-    with_book(|book| {
-        let Some(queue) = queue_for(book, connection) else {
-            return false;
-        };
-        match queue.try_send(crate::counted::Counted::new(line)) {
-            Ok(()) => true,
-            Err(TrySendError::Full(_)) => {
-                ardia_telemetry::counts::count("cli_events_dropped");
-                false
-            }
-            Err(TrySendError::Disconnected(_)) => {
-                book.queues.remove(&connection);
-                false
-            }
-        }
-    })
+    with_book(|book| enqueue(book, connection, line))
 }
 
 fn shown_url(url: &str) -> String {
@@ -1474,7 +1447,10 @@ pub fn diff(
 }
 
 mod bookmarks;
+mod outbox;
+
 pub use bookmarks::bookmark_changes;
+use outbox::{Outbox, Sent};
 
 fn shown_tabs(state: &BrowserState) -> HashSet<TabId> {
     crate::menu_bridge::focused_window(state)
@@ -1905,11 +1881,7 @@ impl AppCoordinator {
         use ardia_engine::EngineEvent;
         match event {
             EngineEvent::RendererGone { tab, status, code } => {
-                if self
-                    .shutting_down
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    || !wanted("tab.crashed")
-                {
+                if self.pages_end_with_the_app() || !wanted("tab.crashed") {
                     return;
                 }
                 if let Some(state_tab) = self.state_tab(*tab) {
@@ -2038,7 +2010,7 @@ pub fn subscribed(connection: u64) -> bool {
 pub(crate) mod regressions;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2179,6 +2151,10 @@ mod tests {
             redacted(&json!({"url": "https://a.test/p?token=1#x", "urls": ["https://b.test/?q"]})),
             json!({"url": "https://a.test/p", "urls": ["https://b.test/"]})
         );
+    }
+
+    pub(crate) fn last_reported_url(tab: &TabId) -> Option<String> {
+        with_book(|book| book.commits.get(tab).map(|commit| commit.url.clone()))
     }
 
     struct Lines(Arc<Mutex<Vec<u8>>>);

@@ -2721,10 +2721,14 @@ impl App {
                 if matches!(self.mode, GpuiMode::Test { .. }) {
                     let dirty_windows: SmallVec<[AnyWindowHandle; 2]> = self
                         .windows
-                        .values()
+                        .values_mut()
                         .filter_map(|window| {
-                            let window = window.as_deref()?;
-                            window.invalidator.is_dirty().then_some(window.handle)
+                            let window = window.as_deref_mut()?;
+                            let loses_draws = window
+                                .platform_window
+                                .as_test()
+                                .is_some_and(|window| window.loses_draws());
+                            (window.invalidator.is_dirty() && !loses_draws).then_some(window.handle)
                         })
                         .collect();
                     if !dirty_windows.is_empty() {
@@ -3463,6 +3467,11 @@ impl App {
         }))
     }
 
+    #[expect(missing_docs)]
+    pub fn on_session_end(&self, callback: impl FnMut(crate::SessionEnd) + 'static) {
+        self.platform.on_session_end(Box::new(callback));
+    }
+
     /// Register a callback to be invoked when the application is about to restart.
     ///
     /// These callbacks are called before any `on_app_quit` callbacks.
@@ -3543,6 +3552,13 @@ impl App {
         entries: Vec<SmallVec<[PathBuf; 2]>>,
     ) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
         self.platform.update_jump_list(menus, entries)
+    }
+
+    pub(crate) fn dispatch_menu_action(&mut self, action: &dyn Action) {
+        self.dispatch_action(action);
+        for window in self.windows() {
+            let _ = window.update(self, |_, window, cx| window.recover_stalled_frames(cx));
+        }
     }
 
     /// Dispatch an action to the currently active window or global action handler
@@ -4003,6 +4019,11 @@ impl App {
                 invalidator.invalidate_view(entity_id, self);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_window_invalidator_entry(&self, entity_id: EntityId) -> bool {
+        self.window_invalidators_by_entity.contains_key(&entity_id)
     }
 
     /// Returns the name for this [`App`].

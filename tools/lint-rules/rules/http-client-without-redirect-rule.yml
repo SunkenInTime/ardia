@@ -19,6 +19,10 @@ rule:
         - pattern: reqwest::ClientBuilder::new()
         - pattern: reqwest::get($$$)
         - pattern: reqwest_client::ReqwestClient::$NEW($$$)
+        - pattern: <reqwest::Client>::builder()
+        - pattern: <reqwest::Client>::new()
+        - pattern: <reqwest::ClientBuilder>::new()
+        - pattern: <reqwest_client::ReqwestClient>::$NEW($$$)
     - not:
         inside:
           stopBy: end

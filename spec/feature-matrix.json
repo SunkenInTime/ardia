@@ -194,7 +194,7 @@
       "windows": "tracked:#8567",
       "linux": "tracked:#8567",
       "iphone": "implemented",
-      "android": "tracked:#11988"
+      "android": "tracked:#13902"
     },
     "plugin-host-contract": {
       "title": "Platform-agnostic plugin host capabilities and command contract",
@@ -359,7 +359,7 @@
       "windows": "tracked:#8567",
       "linux": "tracked:#8567",
       "iphone": "implemented",
-      "android": "tracked:#11988",
+      "android": "tracked:#13902",
       "mobileKey": "media.autoPictureInPicture"
     },
     "balancedTopApps": {
@@ -445,13 +445,6 @@
       "linux": "implemented",
       "iphone": "desktop-only:desktop-windowing",
       "android": "desktop-only:desktop-windowing"
-    },
-    "cliRemoteControl": {
-      "macos": "implemented",
-      "windows": "implemented",
-      "linux": "implemented",
-      "iphone": "desktop-only:desktop-cli-and-automation",
-      "android": "desktop-only:desktop-cli-and-automation"
     },
     "closedTopAppTiles": {
       "macos": "implemented",
@@ -638,7 +631,7 @@
       "macos": "implemented",
       "windows": "tracked:#8163",
       "linux": "tracked:#8164",
-      "iphone": "implemented",
+      "iphone": "tracked:#11177",
       "android": "implemented",
       "mobileKey": "settings.barMatchesPage"
     },
@@ -682,7 +675,7 @@
       "macos": "implemented",
       "windows": "not-applicable:liquid-glass-is-an-apple-material",
       "linux": "not-applicable:liquid-glass-is-an-apple-material",
-      "iphone": "implemented",
+      "iphone": "tracked:#11177",
       "android": "desktop-only:liquid-glass-apple-only",
       "mobileKey": "settings.barTint"
     },
@@ -690,7 +683,7 @@
       "macos": "implemented",
       "windows": "tracked:#13138",
       "linux": "tracked:#13138",
-      "iphone": "implemented",
+      "iphone": "tracked:#13266",
       "android": "implemented",
       "mobileKey": "settings.collapseBottomBar",
       "needs": [
@@ -708,7 +701,7 @@
       "macos": "implemented",
       "windows": "not-applicable:liquid-glass-is-an-apple-material",
       "linux": "not-applicable:liquid-glass-is-an-apple-material",
-      "iphone": "implemented",
+      "iphone": "tracked:#11177",
       "android": "implemented",
       "mobileKey": "settings.interfaceStyle"
     },
@@ -748,6 +741,13 @@
       "android": "desktop-only:desktop-little-ardia"
     },
     "littleArdiaSize": {
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
+      "iphone": "desktop-only:desktop-little-ardia",
+      "android": "desktop-only:desktop-little-ardia"
+    },
+    "littleArdiaStaysOnTop": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
@@ -1047,8 +1047,8 @@
       "macos": "implemented",
       "windows": "tracked:#8567",
       "linux": "implemented",
-      "iphone": "tracked:#11988",
-      "android": "tracked:#11988",
+      "iphone": "desktop-only:phones-pause-a-closed-picture-in-picture",
+      "android": "desktop-only:phones-pause-a-closed-picture-in-picture",
       "needs": [
         "op:engine.setPictureInPictureClosePausesVideo"
       ]
@@ -1688,9 +1688,8 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "shared",
-      "android": "shared",
-      "mobileBasis": "mobile-store-tab-groups"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "copyDiagnostics": {
       "macos": "implemented",
@@ -1717,8 +1716,8 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#11987",
-      "android": "tracked:#11987"
+      "iphone": "implemented",
+      "android": "implemented"
     },
     "devTools": {
       "macos": "implemented",
@@ -1739,9 +1738,8 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "shared",
-      "android": "shared",
-      "mobileAction": "Open"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "emailPageLocation": {
       "macos": "implemented",
@@ -1810,8 +1808,8 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "implemented",
-      "android": "implemented"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "forward": {
       "macos": "implemented",
@@ -1996,9 +1994,8 @@
       "macos": "shared",
       "windows": "shared",
       "linux": "shared",
-      "iphone": "shared",
-      "android": "shared",
-      "mobileBasis": "mobile-store-tab-groups"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "newWindow": {
       "macos": "implemented",
@@ -2118,7 +2115,7 @@
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "implemented",
-      "android": "tracked:#11988"
+      "android": "implemented"
     },
     "printWithSystemDialog": {
       "macos": "implemented",
@@ -2167,8 +2164,8 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "implemented",
-      "android": "implemented"
+      "iphone": "tracked:#11987",
+      "android": "tracked:#11987"
     },
     "restoreArcFolders": {
       "macos": "implemented",

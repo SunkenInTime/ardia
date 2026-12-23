@@ -9,8 +9,15 @@ use ardia_ui::sync_api::{SyncAction, SyncAnswer, SyncReply};
 
 use super::SyncEngine;
 use crate::coordinator::AppCoordinator;
+use crate::shared_folders::SharedFolders;
+
+mod folders;
+pub(crate) use folders::start_shared_folders;
 
 type Waiter = Box<dyn FnOnce(Option<Arc<SyncEngine>>) + Send>;
+
+mod at_quit;
+pub use at_quit::{save_returned_choices_by, shutdown_by, stop_before_returned_choices_by};
 
 pub struct HeldChoice {
     choice: SyncChoice,
@@ -303,8 +310,7 @@ fn warm(coordinator: &AppCoordinator) {
                 engine.prepare();
                 folder_watch.start(&engine);
             });
-            let shared =
-                crate::shared_folders::SharedFolders::new(&data_dir, scratch, store, me.clone());
+            let shared = SharedFolders::new(&data_dir, scratch, store, me.clone());
             ardia_telemetry::counts::add_for(
                 consent.as_ref(),
                 "sync_cold_init_ms",
@@ -334,11 +340,7 @@ fn answer_waiters(coordinator: &AppCoordinator, engine: Option<Arc<SyncEngine>>)
     }
 }
 
-fn install(
-    coordinator: &AppCoordinator,
-    engine: Arc<SyncEngine>,
-    shared: Arc<crate::shared_folders::SharedFolders>,
-) {
+fn install(coordinator: &AppCoordinator, engine: Arc<SyncEngine>, shared: Arc<SharedFolders>) {
     let (known, closed) = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_init.building = false;
@@ -356,23 +358,22 @@ fn install(
         return;
     }
     let me = coordinator.weak();
-    engine.set_sink(Arc::new(move |engine| {
+    engine.set_sink(Arc::new(move |_| {
         if let Some(coordinator) = me.upgrade() {
-            super::folder_watch::SyncFolderWatch::sync_coordinator(&coordinator, engine);
+            super::folder_watch::SyncFolderWatch::sync_coordinator(&coordinator);
             coordinator.signal.emit(HostTopics::SYNC);
         }
     }));
     let held = {
         let mut bridge = coordinator.bridge.lock();
         bridge.sync_engine = Some(engine.clone());
-        bridge.shared_folders = Some(shared.clone());
         std::mem::take(&mut bridge.sync_init.choices)
     };
     for choice in held {
         apply_choice(&engine, choice);
     }
     super::recovery_kit::remove_temporary_kits_in_background();
-    shared.start();
+    start_shared_folders(coordinator, shared);
     watch_store(coordinator, &engine);
     engine.start_loop();
     coordinator.signal.emit(HostTopics::SYNC);
@@ -381,17 +382,6 @@ fn install(
 
 pub fn running(coordinator: &AppCoordinator) -> Option<Arc<SyncEngine>> {
     coordinator.bridge.lock().sync_engine.clone()
-}
-
-pub fn shutdown_by(
-    coordinator: &AppCoordinator,
-    deadline: std::time::Instant,
-) -> ardia_state::settled::Settled {
-    shutdown_saving_choices_by(
-        coordinator,
-        leaving_time_to_save_choices(deadline),
-        deadline,
-    )
 }
 
 pub fn shutdown_saving_choices_by(
@@ -414,12 +404,13 @@ pub fn shutdown_saving_choices_by(
     }
     let built_in_time =
         cold_start_finished_by(cold_start.as_deref(), choices_by.min(deadline), false).finished;
-    let (mut choices_saved, unretried_error) = {
+    let mut choices_saved = {
         let _serial = drain_save.lock();
         let held = take_choices(coordinator);
         let saved = save_choices_then(coordinator, held, true);
+        let first = at_quit::ChoiceSaves::first(&saved);
         restore_choices(coordinator, saved.remaining);
-        (saved.ok, saved.unretried_error)
+        first
     };
     super::folder_watch::SyncFolderWatch::stop(folder_watcher);
     let cold_start_settled = if built_in_time {
@@ -430,27 +421,23 @@ pub fn shutdown_saving_choices_by(
             let _serial = drain_save.lock();
             let pending = take_choices(coordinator);
             let saved = save_choices_then(coordinator, pending, true);
+            choices_saved = choices_saved.then(&saved);
             restore_choices(coordinator, saved.remaining);
-            choices_saved = !unretried_error && saved.ok;
         }
         late
     };
     let folders =
         shared_folders(coordinator).map_or(Settled::DONE, |shared| shared.stop_by(deadline));
     let engine = running(coordinator).map_or(Settled::DONE, |engine| engine.shutdown_by(deadline));
-    Settled::of(true, choices_saved)
+    let came_back = !coordinator.bridge.lock().sync_init.choices.is_empty();
+    choices_saved
+        .settled(came_back)
         .and(cold_start_settled)
         .and(folders)
         .and(engine)
 }
 
 pub const COLD_STARTS_PENDING_AT_QUIT: &str = "sync_cold_inits_pending_at_quit";
-const CHOICES_SAVE_TIME: std::time::Duration = std::time::Duration::from_secs(1);
-
-fn leaving_time_to_save_choices(deadline: std::time::Instant) -> std::time::Instant {
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
-    deadline - CHOICES_SAVE_TIME.min(left / 2)
-}
 
 pub fn note_cold_start_at_quit(coordinator: &AppCoordinator) {
     let still_building = coordinator
@@ -484,9 +471,7 @@ fn cold_start_finished_by(
     }
 }
 
-pub fn shared_folders(
-    coordinator: &AppCoordinator,
-) -> Option<Arc<crate::shared_folders::SharedFolders>> {
+pub fn shared_folders(coordinator: &AppCoordinator) -> Option<Arc<SharedFolders>> {
     coordinator.bridge.lock().shared_folders.clone()
 }
 
@@ -498,7 +483,6 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
             .read(ardia_state::BrowserState::tab_diff_snapshot),
     );
     let weak = Arc::downgrade(engine);
-    let shared = shared_folders(coordinator).map(|s| Arc::downgrade(&s));
     let topics = Topics::TABS
         | Topics::BOOKMARKS
         | Topics::SETTINGS
@@ -511,14 +495,6 @@ fn watch_store(coordinator: &AppCoordinator, engine: &Arc<SyncEngine>) {
         coordinator
             .store
             .subscribe(ardia_state::Interest::Topics(topics), move |update| {
-                if let Some(shared) = shared.as_ref().and_then(std::sync::Weak::upgrade)
-                    && update
-                        .changes
-                        .topics
-                        .intersects(Topics::TABS | Topics::GROUPS | Topics::WINDOWS | Topics::FOCUS)
-                {
-                    shared.note_store_change();
-                }
                 let Some(engine) = weak.upgrade() else { return };
                 let next = update.state.tab_diff_snapshot();
                 let prev = std::mem::replace(&mut *previous.lock(), next);
@@ -649,10 +625,7 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
         SyncAnswer::Failed("Sync isn’t available in this build.".to_owned()),
         move |engine| {
             super::actions::run(
-                &super::actions::ActionContext {
-                    engine: engine.clone(),
-                    app,
-                },
+                &super::actions::ActionContext::new(engine.clone(), app),
                 action,
             )
         },
@@ -753,6 +726,7 @@ mod deferred_choice_tests {
         assert!(cold.wait_by(deadline));
         assert!(running(&app).is_none());
         let watch = app.bridge.lock().sync_init.folder_watch.clone();
+        watch.settle();
         assert_eq!(watch.watched().as_deref(), folder.path().to_str());
         let (saved, receipt) = std::sync::mpsc::channel();
         let during_save = watch.clone();
@@ -767,6 +741,7 @@ mod deferred_choice_tests {
         let (landed, watched) = receipt.try_recv().unwrap();
         assert!(landed);
         assert_eq!(watched.as_deref(), folder.path().to_str());
+        watch.wait_for_end();
         assert!(watch.watched().is_none());
     }
 

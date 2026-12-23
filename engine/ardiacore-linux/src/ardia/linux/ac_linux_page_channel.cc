@@ -69,9 +69,11 @@ class LinuxPageDropTrack : public aura::client::DragDropDelegate, public aura::W
   aura::Window* window() const { return window_; }
   bool Over() const { return over_.Over(); }
   void ResetOver() { over_.Reset(); }
-  void Remove() {
+  void Detach() {
+    if (!inner_) return;
     if (aura::client::GetDragDropDelegate(window_) == this) aura::client::SetDragDropDelegate(window_, inner_);
-    delete this;
+    inner_ = nullptr;
+    weak_factory_.InvalidateWeakPtrs();
   }
 
  private:
@@ -80,20 +82,30 @@ class LinuxPageDropTrack : public aura::client::DragDropDelegate, public aura::W
   }
   ~LinuxPageDropTrack() override = default;
   void OnDragEntered(const ui::DropTargetEvent& event) override {
+    if (!inner_) return;
     over_.Entered();
     inner_->OnDragEntered(event);
   }
   aura::client::DragUpdateInfo OnDragUpdated(const ui::DropTargetEvent& event) override {
+    if (!inner_) return aura::client::DragUpdateInfo();
     over_.Entered();
     return inner_->OnDragUpdated(event);
   }
   void OnDragExited() override {
+    if (!inner_) return;
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&LinuxPageDropTrack::Settle, weak_factory_.GetWeakPtr(), over_.Exited()));
     inner_->OnDragExited();
   }
-  DropCallback GetDropCallback(const ui::DropTargetEvent& event) override { return inner_->GetDropCallback(event); }
-  void OnWindowDestroying(aura::Window*) override { Remove(); }
+  DropCallback GetDropCallback(const ui::DropTargetEvent& event) override {
+    return inner_ ? inner_->GetDropCallback(event) : DropCallback();
+  }
+  void OnWindowDestroying(aura::Window*) override { Detach(); }
+  void OnWindowDestroyed(aura::Window*) override {
+    observation_.Reset();
+    window_ = nullptr;
+    delete this;
+  }
   void Settle(uint64_t exit) { over_.Settle(exit); }
 
   raw_ptr<aura::Window> window_;
@@ -538,7 +550,7 @@ void LinuxPageChannel::PrimaryPageChanged(content::Page& page) {
 }
 
 void LinuxPageChannel::WebContentsDestroyed() {
-  if (drop_track_) drop_track_->Remove();
+  if (drop_track_) drop_track_->Detach();
   hooks_.reset();
   ForgetDocument();
   Gate().Forget(surface_);

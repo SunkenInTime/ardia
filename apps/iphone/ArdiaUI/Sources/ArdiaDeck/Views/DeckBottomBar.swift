@@ -6,6 +6,8 @@ import SwiftUI
 struct DeckBottomBar: View {
   let deck: DeckModel
   let gap: CGFloat
+  let strip: BarStrip?
+  let raisedHandedOff: Bool
   let onIncognito: () -> Void
   let onNewTab: (Bool) -> Void
 
@@ -15,13 +17,14 @@ struct DeckBottomBar: View {
   private var incognito: Bool { deck.side.isIncognito }
 
   var body: some View {
+    let layout = AnyLayout.bar(strip: strip, gap: gap)
     GlassEffectContainer(spacing: GlassTokens.barMergeSpacing) {
-      HStack(spacing: gap) {
+      layout {
         if deck.snapshot.syncOn {
           Button {
             app.present(.spaces, from: .spaces)
           } label: {
-            DeckGlassCircle(size: BarInsets.control, incognito: incognito, tint: nil) {
+            DeckGlassCircle(size: BarInsets.control, incognito: incognito, tint: nil, handedOff: raisedHandedOff) {
               Image(systemName: "laptopcomputer")
                 .fixedFont(.init(size: 18, weight: .medium))
                 .dynamicTypeSize(.large)
@@ -33,10 +36,13 @@ struct DeckBottomBar: View {
           .buttonStyle(.ardiaGlyphOnGlass)
           .accessibilityLabel("Spaces")
           .accessibilityHint("Shows your Mac’s spaces.")
+          .raisedInBarStrip(strip)
         } else {
-          DeckIncognitoSwitch(deck: deck, size: BarInsets.control, action: onIncognito)
+          DeckIncognitoSwitch(deck: deck, size: BarInsets.control, handedOff: raisedHandedOff, action: onIncognito)
+            .raisedInBarStrip(strip)
         }
         DeckSearchField(deck: deck)
+          .besideBarStrip(strip)
         DeckPlusButton(deck: deck, onNewTab: onNewTab)
       }
     }
@@ -122,7 +128,7 @@ struct DeckPlusButton: View {
     .searchAnchor(.deckPlus, shape: .circle, glyph: .symbol("plus"), tint: SpaceInk.glassTint(for: app.spaceLook, incognito: incognito))
     .contextMenu { menu }
     .roundMenuPreview()
-    .accessibilityLabel("New Tab")
+    .accessibilityLabel(incognito ? "New Incognito Tab" : "New Tab")
     .confirmationDialog(
       deck.confirmation?.title ?? "",
       isPresented: confirmationShown,

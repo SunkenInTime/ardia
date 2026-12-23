@@ -93,11 +93,12 @@ impl MockBrowserEngine {
             entry.history.truncate(keep);
             for item in &mut entry.history {
                 item.current = false;
+                item.last_committed = false;
             }
             entry.history.push(NavigationEntry {
                 url: url.to_owned(),
                 title: title_for(url),
-                committed: true,
+                last_committed: true,
                 current: true,
             });
             entry.index = entry.history.len() - 1;

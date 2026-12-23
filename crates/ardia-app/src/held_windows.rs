@@ -131,8 +131,9 @@ impl AppCoordinator {
     }
 
     pub(crate) fn dispatch_to_store(&self, action: Action) -> Result<Outcome, ActionError> {
+        self.forget_pages_deleted_by(&action);
         if !self.holds_windows() {
-            return self.store().dispatch(action);
+            return self.commit_action(action);
         }
         let from_sync = FROM_SYNC.get();
         let (action, opens_held) = match action {
@@ -148,7 +149,7 @@ impl AppCoordinator {
             other => (other, false),
         };
         let before = self.store().snapshot();
-        let outcome = self.store().dispatch(action)?;
+        let outcome = self.commit_action(action)?;
         if opens_held && let Some(window) = outcome.window.clone() {
             self.held_windows.lock().insert(window);
         }

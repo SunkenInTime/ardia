@@ -391,13 +391,39 @@ impl DirectXRenderer {
         })
     }
 
-    fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+    pub(crate) fn release_lost_device(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         crate::fast::layers::release_tiles(self);
         crate::fast::composition::release(self);
-        let disable_direct_composition = self.disable_direct_composition;
         self.target_generation = self.target_generation.wrapping_add(1);
         self.pending_backdrop = None;
         self.settled_backdrop.clear();
+        self.resources = None;
+        self.direct_composition = None;
+        crate::fast::draw_state::DrawState::forget(&mut self.fast_frame.state);
+        crate::fast::frame::FrameState::adapter_changed(
+            &mut self.fast_frame,
+            &self.atlas,
+            &directx_devices.adapter,
+        );
+        self.fast_partial = crate::fast::partial::Partial::for_adapter(&directx_devices.adapter);
+        self.atlas
+            .handle_device_lost(&directx_devices.device, &directx_devices.device_context);
+        crate::fast::atlas_pool::connect(&directx_devices.fast_idle_flush, &self.atlas);
+        let moved = self.move_pipelines(&directx_devices.device);
+        self.devices = None;
+        moved
+    }
+
+    fn move_pipelines(&mut self, device: &ID3D11Device) -> Result<()> {
+        self.globals =
+            DirectXGlobalElements::new(device).context("Creating DirectXGlobalElements")?;
+        self.pipelines =
+            DirectXRenderPipelines::new(device).context("Creating DirectXRenderPipelines")?;
+        Ok(())
+    }
+
+    fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
+        let disable_direct_composition = self.disable_direct_composition;
 
         #[cfg(debug_assertions)]
         let old_device = self.devices.as_ref().map(|devices| devices.device.clone());
@@ -408,9 +434,7 @@ impl DirectXRenderer {
                 .log_err();
         }
 
-        self.resources.take();
-        self.direct_composition.take();
-        self.devices.take();
+        self.release_lost_device(directx_devices)?;
 
         #[cfg(debug_assertions)]
         if let Some(device) = old_device {
@@ -421,12 +445,6 @@ impl DirectXRenderer {
 
         let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
             .context("Recreating DirectX devices")?;
-        crate::fast::frame::FrameState::adapter_changed(
-            &mut self.fast_frame,
-            &self.atlas,
-            &devices.adapter,
-        );
-        self.fast_partial = crate::fast::partial::Partial::for_adapter(&devices.adapter);
         let resources = DirectXResources::new(
             &devices,
             self.width.max(1),
@@ -435,10 +453,6 @@ impl DirectXRenderer {
             disable_direct_composition,
         )
         .context("Creating DirectX resources")?;
-        let globals = DirectXGlobalElements::new(&devices.device)
-            .context("Creating DirectXGlobalElements")?;
-        let pipelines = DirectXRenderPipelines::new(&devices.device)
-            .context("Creating DirectXRenderPipelines")?;
 
         let direct_composition = if disable_direct_composition {
             None
@@ -449,10 +463,6 @@ impl DirectXRenderer {
             Some(composition)
         };
 
-        self.atlas
-            .handle_device_lost(&devices.device, &devices.device_context);
-        crate::fast::atlas_pool::connect(&directx_devices.fast_idle_flush, &self.atlas);
-
         unsafe {
             devices.device_context.OMSetRenderTargets(
                 Some(slice::from_ref(&resources.render_target_view)),
@@ -461,8 +471,6 @@ impl DirectXRenderer {
         }
         self.devices = Some(devices);
         self.resources = Some(resources);
-        self.globals = globals;
-        self.pipelines = pipelines;
         self.direct_composition = direct_composition;
         crate::fast::composition::recreate(self)?;
         self.skip_draws = true;
@@ -508,11 +516,11 @@ impl DirectXRenderer {
         &mut self,
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
-    ) -> Result<()> {
-        if let Some(frame) = self.render_frame(scene, background_appearance, &|_| false)? {
-            self.present_frame(frame)?;
-        }
-        Ok(())
+    ) -> Result<bool> {
+        let Some(frame) = self.render_frame(scene, background_appearance, &|_| false)? else {
+            return Ok(false);
+        };
+        Ok(self.present_frame(frame)?.presented)
     }
 
     pub(crate) fn present_frame(&mut self, frame: RenderedFrame) -> Result<PresentedFrame> {

@@ -76,8 +76,37 @@ nonisolated public enum DownloadName {
 
 nonisolated public enum ResponseDownload {
   public static func wanted(canShow: Bool, isMainFrame: Bool, disposition: String?) -> Bool {
-    guard isMainFrame else { return false }
     if let disposition, disposition.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment") { return true }
-    return !canShow
+    return isMainFrame && !canShow
+  }
+
+  public static func isMedia(_ mimeType: String?) -> Bool {
+    guard let kind = mimeType?.lowercased() else { return false }
+    return kind.hasPrefix("video/") || kind.hasPrefix("audio/") || kind.hasSuffix("mpegurl")
+  }
+
+  public static func isRefused(_ response: URLResponse) -> Bool {
+    guard let status = (response as? HTTPURLResponse)?.statusCode else { return false }
+    return !(200...299).contains(status)
+  }
+}
+
+nonisolated public enum DownloadReferrer {
+  public static func value(from page: URL?, to target: URL) -> String? {
+    guard let page, NavigationPolicy.isWebPage(page), var parts = URLComponents(url: page, resolvingAgainstBaseURL: true) else { return nil }
+    if page.scheme?.lowercased() == "https", target.scheme?.lowercased() != "https" { return nil }
+    parts.fragment = nil
+    parts.user = nil
+    parts.password = nil
+    if origin(page) != origin(target) {
+      parts.path = "/"
+      parts.query = nil
+    }
+    return parts.string
+  }
+
+  private static func origin(_ url: URL) -> [String?] {
+    let scheme = url.scheme?.lowercased()
+    return [scheme, url.host()?.lowercased(), String(url.port ?? (scheme == "https" ? 443 : 80))]
   }
 }

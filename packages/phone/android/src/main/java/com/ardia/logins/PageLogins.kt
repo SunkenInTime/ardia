@@ -13,6 +13,7 @@ import com.ardia.phone.PendingCounts
 import com.ardia.phone.UsageConsent
 import com.ardia.sync.SyncController
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -67,6 +68,8 @@ class PageLogins(
     private val authenticator: LoginAuthenticator = SystemLoginAuthenticator,
     private val chooser: LoginChooser = DialogLoginChooser,
     tabId: String? = null,
+    private val worker: (() -> Unit) -> Unit = { Thread(it, "ardia-login-open").start() },
+    private val lab: (String) -> Unit = { line -> if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line") },
 ) {
     class Offer internal constructor(
         val origin: PageOrigin,
@@ -88,6 +91,8 @@ class PageLogins(
     private var filling: CancellationSignal? = null
     private var fillingActivation: String? = null
     private var held: Cipher? = null
+    internal var opening: LoginOpening? = null
+        private set
     private var pending: Pending? = null
     private var lastReport: Pair<String, Long>? = null
     private val reports = ArrayDeque<Long>()
@@ -113,7 +118,7 @@ class PageLogins(
         synchronized(live) { live[this] = Unit }
     }
 
-    val holdsAuthorizedKey: Boolean get() = held != null
+    val holdsAuthorizedKey: Boolean get() = held != null || opening != null
 
     fun heard(data: String?, frameOrigin: String, isMainFrame: Boolean, reply: JavaScriptReplyProxy, view: Any): Boolean {
         if (saves.heard(data, frameOrigin, isMainFrame, view) { reply.postMessage(it) }) return true
@@ -264,8 +269,14 @@ class PageLogins(
         filling?.cancel()
         filling = null
         fillingActivation = null
-        held = null
+        dropKeys()
         mutableOffer.value = null
+    }
+
+    private fun dropKeys() {
+        held = null
+        opening?.drop()
+        opening = null
     }
 
     private fun activationMoved(activation: String?) {
@@ -330,7 +341,7 @@ class PageLogins(
         val dismiss = chooser.show(activity, offer.origin.serialized, entries, onPick = { entry ->
             put(offer, view, entry, cancellation, PendingCounts.AUTOFILL_FILLS_LIST)
         }, onDismiss = {
-            if (filling === cancellation) ended(cancellation, if (offer.usernameOnly) null else PendingCounts.AUTOFILL_AUTH_CANCELLED)
+            if (filling === cancellation && opening == null) ended(cancellation, if (offer.usernameOnly) null else PendingCounts.AUTOFILL_AUTH_CANCELLED)
         })
         if (dismiss == null) return ended(cancellation, null)
         cancellation.setOnCancelListener { dismiss() }
@@ -354,24 +365,57 @@ class PageLogins(
             }
             return
         }
+        if (opening != null) return
         val authorized = held
-        if (authorized == null || filling !== cancellation || cancellation.isCanceled || !current(offer, view) || !offer.origin.admits(entry.origin) || entry.activation != offer.activation) {
-            return ended(cancellation, null)
-        }
-        val sent = store().dispatch(entry, authorized, authorizedFor = offer.activation, countEvents = !isPrivate, broken = ::fillFailed) { password ->
-            if (filling !== cancellation || cancellation.isCanceled || !current(offer, view)) return@dispatch null
-            runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, offer.field, entry.username, password)) }.isSuccess.takeIf { it }
-        }
+        if (authorized == null || !wanted(offer, view, entry, cancellation)) return ended(cancellation, null)
+        cancellation.setOnCancelListener(null)
+        val logins = store()
+        val opens = LoginOpening(authorized)
         held = null
-        if (sent == true) {
-            pending = Pending(offer.token, offer.field, via, clock())
-            filling = null
-            fillingActivation = null
-            mutableOffer.value = null
-            lab("fill handed to the page's isolated world (${if (via == PendingCounts.AUTOFILL_FILLS_LIST) "picked" else "one login"})")
-        } else {
+        opening = opens
+        val told = AtomicBoolean()
+        val failed = { if (told.compareAndSet(false, true)) main.post { if (wanted(offer, view, entry, cancellation)) fillFailed() } }
+        val started = runCatching {
+            worker {
+                try {
+                    opens.arrived(logins.open(entry, opens::takeKey, authorizedFor = offer.activation, countEvents = !isPrivate, broken = failed))
+                } catch (error: Exception) {
+                    lab("the store failed after opening: ${error.javaClass.simpleName}")
+                    failed()
+                    fetchAgain()
+                } finally {
+                    main.post { handOver(logins, opens, offer, view, entry, cancellation, via) }
+                }
+            }
+        }
+        started.exceptionOrNull()?.let { error ->
+            lab("the login's worker didn't start: ${error.javaClass.simpleName}")
+            fillFailed()
+            fetchAgain()
             ended(cancellation, null)
         }
+    }
+
+    private fun wanted(offer: Offer, view: Any?, entry: LoginEntry, cancellation: CancellationSignal): Boolean =
+        filling === cancellation && !cancellation.isCanceled && current(offer, view) && offer.origin.admits(entry.origin) && entry.activation == offer.activation
+
+    private fun handOver(logins: LoginStore, opens: LoginOpening, offer: Offer, view: Any?, entry: LoginEntry, cancellation: CancellationSignal, via: String) {
+        if (opening !== opens) return
+        val opened = opens.login()?.takeIf { wanted(offer, view, entry, cancellation) }
+        val sent = opened?.let { login ->
+            logins.handOver(login) { password ->
+                runCatching { offer.reply.postMessage(LoginFields.fill(offer.token, offer.field, entry.username, password)) }.isSuccess.takeIf { it }
+            }
+        }
+        ended(cancellation, null)
+        if (sent != true) return
+        pending = Pending(offer.token, offer.field, via, clock())
+        mutableOffer.value = null
+        lab("fill handed to the page's isolated world (${if (via == PendingCounts.AUTOFILL_FILLS_LIST) "picked" else "one login"})")
+    }
+
+    private fun fetchAgain() {
+        runCatching { SyncController.active?.refreshLogins(countEvents = !isPrivate) }
     }
 
     private fun fillFailed() {
@@ -395,12 +439,8 @@ class PageLogins(
         if (filling !== cancellation) return
         filling = null
         fillingActivation = null
-        held = null
+        dropKeys()
         counted?.let(::count)
-    }
-
-    private fun lab(line: String) {
-        if (com.ardia.phone.PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB logins $line")
     }
 
     private fun count(field: String) {

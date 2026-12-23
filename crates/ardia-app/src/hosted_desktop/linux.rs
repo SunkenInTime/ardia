@@ -1,9 +1,16 @@
 use std::any::Any;
+use std::sync::Arc;
 
 use crate::cli::LaunchConfig;
 pub(crate) use crate::control_peer::remember_own_executable;
+use crate::coordinator::AppCoordinator;
 
 pub(crate) const ENGINE_READS_ENV_DATA_DIR: bool = false;
+
+pub(crate) fn save_before_the_session_ends(app: &Arc<AppCoordinator>) -> Option<Box<dyn Any>> {
+    crate::platform::logout_announced::save_first(app.weak());
+    crate::platform::session_end::save_first(app)
+}
 
 pub(crate) fn sync_native_messaging(config: &LaunchConfig) -> Option<Box<dyn Any>> {
     crate::native_messaging::sync_at_launch(&config.chromium_data_dir())

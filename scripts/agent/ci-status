@@ -12,10 +12,11 @@ of this script, so a poller left running from other code never answers this copy
 a repository on a Mac starts its one poller (`ci-status --serve`, held by a file lock, gone after 20 idle minutes);
 a reader that finds the poller gone starts it again. Every 60 s the poller makes one GraphQL call, for the 30 most
 recently updated open PRs and full checks and unresolved threads for up to 15 PRs readers asked about in the last 30
-minutes, and one REST call for the 50 latest Actions runs plus up to 10 older runs readers wait on; watched items
+minutes, and two REST calls for the queued and the running Actions runs, up to 100 each, plus one for each of up to 10 watched
+runs in neither list, which are mostly the ones that just finished; watched items
 beyond those take turns, least recently fetched first (AC_CI_DETAILED_PER_POLL, AC_CI_OLD_RUNS_PER_POLL), and a reader
-waits through its turn as long as the poller keeps writing. That is about 60 REST calls and 60 GraphQL points an hour for
-every agent on the Mac together, instead of one polling loop each.
+waits through its turn as long as the poller keeps writing. That is about 120 REST calls and 60 GraphQL points an
+hour for every agent on the Mac together, plus about one call for each watched run that finishes, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; Land's own jobs serve every PR at once, so only the Land gate check
@@ -27,15 +28,16 @@ fetched at least AC_CI_SETTLE seconds (default 120) after it was first seen (by 
 older poller doesn't record it), since GitHub registers a new head's checks over its first
 minute or two and a rollup of the few that exist can look green. One --deadline (default 540 s) covers the whole call.
 
-While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until it
-resets and keeps polling the other; it pauses entirely only when both are spent. A wait that needs the spent API keeps
+While one of GitHub's API limits is spent (GraphQL for PRs, REST for runs), the poller stops calling that API until the
+reset GitHub names in its refusal, at most 5 minutes at a time, and keeps polling the other. GitHub counts each API twice
+and `gh api rate_limit` shows only one of the two, so neither the pause nor the retry relies on it; it pauses entirely only when both are spent. A wait that needs the spent API keeps
 waiting, since asking GitHub directly would fail too and every fallback would only dig the hole deeper; a plain read
 says when to retry. A wait gives up on the cache (exit 2) once its record has gone unrefreshed for its queue's turns
 plus three completed polls while the poller keeps writing.
 
 Exits: 0 when the PR or run is found (or the wait is met); 1 when a wait ends the other way (red while waiting for
 green, a run that didn't succeed); 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record
-older than three polls, a wait whose record goes unrefreshed as above, such as under a poller left running from older
+older than three polls, an error in this script, a pull request number GitHub doesn't know, a wait whose record goes unrefreshed as above, such as under a poller left running from older
 code, or a plain read while the API it needs is spent); 124 at the deadline.
 """
 import argparse
@@ -47,6 +49,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 
 CACHE_ROOT = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
 with open(os.path.abspath(__file__), "rb") as own_source:
@@ -59,6 +62,8 @@ DETAILED_PER_POLL = int(os.environ.get("AC_CI_DETAILED_PER_POLL", "15"))
 OLD_RUNS_PER_POLL = int(os.environ.get("AC_CI_OLD_RUNS_PER_POLL", "10"))
 SETTLE = float(os.environ.get("AC_CI_SETTLE", "120"))
 HEADS_FIRST_READ = {}
+SMALLEST_RUN_ID = 10**9
+LONGEST_PAUSE = 300
 LAND_WORKFLOW = "Land"
 LAND_GATE = "Land gate"
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
@@ -89,17 +94,47 @@ class Paths:
         self.watch = os.path.join(self.dir, "watch")
 
 
+class Refused(RuntimeError):
+    def __init__(self, text, resets_at=None):
+        super().__init__(text)
+        self.resets_at = resets_at
+
+
+def ask(*args, timeout=60):
+    done = subprocess.run(["gh", "api", *args, "-i"], capture_output=True, text=True, timeout=timeout)
+    text = done.stdout.replace("\r\n", "\n")
+    head, _, body = text.partition("\n\n") if text.startswith("HTTP/") else ("", "", text)
+    headers = {name.strip().lower(): value.strip() for name, _, value in (line.partition(":") for line in head.split("\n"))}
+    spent = headers.get("x-ratelimit-remaining") == "0" and headers.get("x-ratelimit-reset")
+    refusal = Refused((done.stderr or body).strip()[:300], float(headers["x-ratelimit-reset"]) if spent else None)
+    return done.returncode, body, refusal
+
+
 def gh(*args, timeout=60):
-    done = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
-    if done.returncode != 0:
-        raise RuntimeError((done.stderr or done.stdout).strip()[:300])
-    return json.loads(done.stdout)
+    code, body, refusal = ask(*args, timeout=timeout)
+    if code != 0:
+        raise refusal
+    return json.loads(body)
+
+
+def graphql(text):
+    code, body, refusal = ask("graphql", "-f", f"query={text}")
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = {}
+    problems = answer.get("errors") or []
+    unknown = {(problem.get("path") or [""])[-1] for problem in problems if problem.get("type") == "NOT_FOUND"}
+    only_unknown_prs = len(unknown) == len(problems) and all(re.fullmatch(r"w\d+", str(alias)) for alias in unknown)
+    if not answer.get("data") or (code != 0 and not problems) or not only_unknown_prs:
+        raise refusal
+    return answer["data"], {int(alias[1:]) for alias in unknown}
 
 
 def touch(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a"):
-        os.utime(path, None)
+    with open(path, "a") as file:
+        os.utime(file.fileno(), None)
 
 
 def watched(paths, kind):
@@ -122,6 +157,13 @@ def watched(paths, kind):
         except OSError:
             pass
     return found
+
+
+def unwatch(paths, name):
+    try:
+        os.unlink(os.path.join(paths.watch, name))
+    except OSError:
+        pass
 
 
 def least_recently_tried(ids, kind, tried, limit):
@@ -230,6 +272,8 @@ def write_status(paths, status):
 
 def poll(paths, previous):
     now = time.time()
+    resets = {}
+    finished = []
     previous = previous or {}
     old_prs = previous.get("prs", {})
     old_runs = previous.get("runs", {})
@@ -240,15 +284,19 @@ def poll(paths, previous):
     status["tried"] = tried
     status["prs"] = {key: value for key, value in old_prs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
     status["runs"] = {key: value for key, value in old_runs.items() if now - value.get("fetched_at", 0) < WATCH_FOR}
+    status["unknown_prs"] = {key: at for key, at in previous.get("unknown_prs", {}).items() if now - at < WATCH_FOR}
     detailed = least_recently_tried(watched(paths, "pr"), "pr", tried, DETAILED_PER_POLL)
     for number in detailed:
         tried[f"pr-{number}"] = now
     try:
         if "graphql" in limited:
             raise RuntimeError("GitHub's GraphQL limit is spent; paused until it resets")
-        data = gh("api", "graphql", "-f", f"query={query(paths.repo, detailed)}")["data"]
+        data, unknown = graphql(query(paths.repo, detailed))
         received = time.time()
         status["graphql_cost"] = data["rateLimit"]["cost"]
+        for number in unknown:
+            status["unknown_prs"][str(number)] = now
+            unwatch(paths, f"pr-{number}")
         for node in data["recent"]["nodes"]:
             if node and node.get("number"):
                 status["prs"][str(node["number"])] = pr_entry(node, received, old_prs.get(str(node["number"])), now)
@@ -257,32 +305,39 @@ def poll(paths, previous):
             if node:
                 status["prs"][str(number)] = pr_entry(node, received, old_prs.get(str(number)), now)
     except Exception as error:
+        resets["graphql"] = getattr(error, "resets_at", None)
         status["errors"].append(f"graphql: {error}")
         status["failed"].append("graphql")
     try:
         if "core" in limited:
             raise RuntimeError("GitHub's REST limit is spent; paused until it resets")
-        for run in gh("api", f"repos/{paths.repo}/actions/runs?per_page=50")["workflow_runs"]:
-            status["runs"][str(run["id"])] = run_entry(run, now)
+        for state in ("queued", "in_progress"):
+            for run in gh(f"repos/{paths.repo}/actions/runs?status={state}&per_page=100")["workflow_runs"]:
+                status["runs"][str(run["id"])] = run_entry(run, now)
         older = [run_id for run_id in watched(paths, "run") if status["runs"].get(str(run_id), {}).get("fetched_at") != now]
         for run_id in least_recently_tried(older, "run", tried, OLD_RUNS_PER_POLL):
             tried[f"run-{run_id}"] = now
             try:
-                status["runs"][str(run_id)] = run_entry(gh("api", f"repos/{paths.repo}/actions/runs/{run_id}"), now)
+                status["runs"][str(run_id)] = run_entry(gh(f"repos/{paths.repo}/actions/runs/{run_id}"), now)
             except Exception as error:
+                resets["core"] = getattr(error, "resets_at", None) or resets.get("core")
                 status["errors"].append(f"run {run_id}: {error}")
                 status["failed"].append(f"run-{run_id}")
         keep = {str(run_id) for run_id in watched(paths, "run")}
         newest = dict(sorted(status["runs"].items(), key=lambda item: -int(item[0]))[:400])
         status["runs"] = {**newest, **{key: value for key, value in status["runs"].items() if key in keep}}
+        for key in keep:
+            if status["runs"].get(key, {}).get("status") == "completed" and status["runs"][key]["fetched_at"] == now:
+                finished.append(f"run-{key}")
     except Exception as error:
+        resets["core"] = getattr(error, "resets_at", None)
         status["errors"].append(f"runs: {error}")
         status["failed"].append("runs")
-    limited.update(spent_limits(status["errors"], limited))
-    return status
+    limited.update(spent_limits(status["errors"], limited, resets))
+    return status, finished
 
 
-def spent_limits(errors, already):
+def spent_limits(errors, already, resets):
     hit = {
         kind
         for kind, prefixes in (("graphql", ("graphql:",)), ("core", ("runs:", "run ")))
@@ -291,15 +346,8 @@ def spent_limits(errors, already):
     hit -= set(already)
     if not hit:
         return {}
-    try:
-        resources = gh("api", "rate_limit", timeout=20)["resources"]
-    except Exception:
-        resources = {}
-    found = {}
-    for api in hit:
-        budget = resources.get(api) or {}
-        found[api] = float(budget["reset"]) if budget.get("remaining") == 0 and budget.get("reset") else time.time() + 120
-    return found
+    now = time.time()
+    return {api: min(resets.get(api) or now + 120, now + LONGEST_PAUSE) for api in hit}
 
 
 def serve(paths):
@@ -315,8 +363,10 @@ def serve(paths):
         if not os.path.isdir(paths.dir):
             return 0
         started = time.time()
-        status = poll(paths, read_status(paths))
+        status, finished = poll(paths, read_status(paths))
         write_status(paths, status)
+        for name in finished:
+            unwatch(paths, name)
         if os.environ.get("AC_CI_ONCE"):
             return 0
         try:
@@ -459,12 +509,14 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
     counter_kind = None
     record = None
     needs = "core" if watch_name.startswith("run-") else "graphql"
+    turns = 1
     while time.time() <= deadline_at + 0.5:
         now = time.time()
         touch(os.path.join(paths.watch, watch_name))
         touch(paths.last_read)
         ensure_poller(paths)
         status = read_status(paths)
+        turns = max(turns, queue_polls(paths, watch_name))
         both_spent = bool(status) and {"graphql", "core"} <= {api for api, until in status.get("limited", {}).items() if until > now}
         current = bool(status) and (now - status.get("fetched_at", 0) < STALE_AFTER or both_spent)
         if current:
@@ -492,14 +544,17 @@ def follow(paths, watch_name, pick, verdict, until, deadline_at, waiting, what):
                 reset = time.strftime("%H:%M", time.localtime(status["limited"][needs]))
                 print(f"ci-status: GitHub's API limit is spent until {reset}; asking GitHub directly would fail too", file=sys.stderr)
                 return status, 2
-        elif current and lookup_failed(status, watch_name):
+        elif current and status.get("unknown_prs", {}).get(watch_name.removeprefix("pr-"), 0) >= started:
+            print(f"ci-status: {paths.repo} has no pull request {what}; for an Actions run use --run <id>", file=sys.stderr)
+            return None, 2
+        elif current and not waiting and lookup_failed(status, watch_name):
             return status, no_answer(status, what)
         elif not current and now >= writing_by:
             return status, no_answer(status, what)
-        elif current and not waiting and now >= started + queue_polls(paths, watch_name) * POLL + 15:
+        elif current and not waiting and now >= started + turns * POLL + 15:
             print(f"ci-status: {what} isn't in the cache yet; it is watched now, ask again in a minute", file=sys.stderr)
             return None, 2
-        elif current and waiting and refreshed_poll is not None and poll_number - refreshed_poll >= queue_polls(paths, watch_name) + 2:
+        elif current and waiting and refreshed_poll is not None and poll_number - refreshed_poll >= turns + 2:
             print(f"ci-status: the poller kept writing but never refreshed {what}; ask GitHub instead", file=sys.stderr)
             return None, 2
         if now >= deadline_at:
@@ -567,6 +622,9 @@ def main():
             print(f"#{key:<6} {pr_verdict(entry):<8} {(entry.get('head') or '')[:9]} {entry.get('merge_state') or '':<9} {tally}")
         return 0
 
+    if number >= SMALLEST_RUN_ID:
+        print(f"ci-status: {number} is too big for a pull request; for an Actions run use --run {number}", file=sys.stderr)
+        return 2
     key = str(number)
 
     def detailed_entry(status):
@@ -600,4 +658,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except Exception:
+        traceback.print_exc()
+        code = 2
+    sys.exit(code)

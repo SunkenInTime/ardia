@@ -34,6 +34,7 @@ mod reader;
 mod recently_closed;
 mod route_shortcut_parity;
 mod selection_search;
+mod shared_tab_hand_over;
 mod shutdown_exit;
 mod state_invariants;
 mod strip_follow;

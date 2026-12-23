@@ -68,7 +68,20 @@ engine `prebuilt.json` pins, which sends `quitCancelled`, so the installer never
 quit. An installer Windows refuses to start leaves a note in the update settings, and the next launch says so in a
 toast. It never starts while
 Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s for Ardia to exit, stops without changing
-anything when it is still running, and otherwise installs and starts it again. The automatic toggle, the channel and
+anything when it is still running or another program keeps its files from being replaced, and otherwise installs and
+starts it again. A program that only reads them and allows a replacement, such as a virus scanner, doesn't stop it: for a file
+somebody has open, it checks that Windows opens it for replacing and would delete a temporary second name for it, which
+Windows refuses for a running program, and it never marks the real file (#11298). Setup closes programs that use its files
+only when one of them blocks a program file. When it stops, it opens Ardia again on the version it had, unless Windows
+is shutting down or Ardia's main process still runs from that folder, which it asks Windows (WMI) (#14181). Before it replaces a file, every install
+unpacks `Ardia.exe`, `ArdiaApp.dll`, `chrome_elf.dll` and `chrome.dll` to its temporary folder and opens each as an image
+section (`CreateFileMappingW` with `SEC_IMAGE`), which runs no code. If that fails with an app-control error (4551 and its
+siblings), nothing is changed, and an update starts the installed Ardia again unless Windows is shutting down. Files setup can't
+unpack stop it the same way; any other error lets the install go on. An app-control block, found by setup or when Windows
+refuses the installer, is noted as `Updates\Ardia-Setup-<build>.exe.blocked` with the Windows error in it (-1 for
+files setup can't unpack), and the next
+launch explains it. An update only installs after the user asks for it, so a blocked one isn't retried on its own. The
+automatic toggle, the channel and
 the check times live in `<data dir>\update-settings.json`, written in order by a writer thread through a uniquely named
 staging file and flushed when Ardia stops. Builds before this one have no updater, so they need one manual install. The installers carry no
 Authenticode signature yet (#7402, #2109): they are trusted through the pinned Ed25519 key and SHA-256 only. The Release
@@ -242,7 +255,15 @@ The bullets below that name the React Native app describe what it did, for an up
   to `Recovery\<date-time>` in the data folder, deletes Chromium's graphics caches (`GrShaderCache`,
   `GraphiteDawnCache`, `ShaderCache`, `GPUPersistentCache` and the profile's `GPUCache`, `DawnGraphiteCache`,
   `DawnWebGPUCache`: a relaunch differs from a first run in what the first session wrote there), and says so once it
-  has opened, so a profile that crashes Ardia at every start opens again on its own. Chromium's profile (bookmarks,
+  has opened, so a profile that crashes Ardia at every start opens again on its own. The app then copies the newest
+  set-aside `session.json` back and opens it with its tabs unloaded (`crates/ardia-state/src/launch_rescue.rs`), since
+  Task Manager or a power cut counts as an unfinished start too. It notes the folder it tried in `launch-rescue.json`
+  first, and forgets it once a start has settled. If the guard fires again before that, the app opens empty, so a session
+  that crashes Ardia every time gets an empty start after at most four crashes. When Windows asks before a sign-out, the
+  app saves and then renames `launch-starts.txt` to `launch-starts-before-sign-out.txt` (`launch_rescue::SignOut`): the
+  guard reads a missing file as 0, so that start doesn't count. If the sign-out is cancelled, the file gets its name back,
+  unless the guard has written a new one because the start has finished meanwhile (#14549). Nothing in `Recovery` is changed or
+  deleted. The other three files are caches or looks that Ardia rebuilds, so they stay there. Chromium's profile (bookmarks,
   history, passwords, cookies) isn't touched. #2097's recording (the app gone about 4 s after its window appears, at
   every launch after onboarding) is that shape; the launch log now kept in `Logs` says what ended it.
 - **Crash reports.** The GPUI app reads `<profile>\Crashpad\reports`, where the profile is the one the engine reports (`crates/ardia-telemetry/src/native_crash/dump_folder.rs`), and nothing when `BREAKPAD_DUMP_LOCATION` is set or `host.info` doesn't say `crashesStayInProfile` (#13317). The module and `.ts` files below served the retired shell. `ArdiaApp.crashReports(since)` lists the minidumps Chromium's crash handler (Crashpad) wrote after

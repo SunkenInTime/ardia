@@ -15,6 +15,7 @@ use crate::chrome_slots::SlotId;
 use crate::msg::{MenuTarget, Msg};
 use crate::popovers::downloads::ButtonSpot;
 use crate::primitives::controls::EmptyDrag;
+use crate::reorder_row::trade_index;
 use crate::sidebar::header::{
     DOWNLOADS_SIZE, downloads_button, downloads_in_footer, footer_downloads_inset, has_downloads,
     reserve_downloads_space, window_drag,
@@ -123,34 +124,21 @@ pub struct DotDrag {
 }
 
 pub fn dot_drag(widths: &[f32], from: usize, dx: f32) -> DotDrag {
-    let starts: Vec<f32> = widths
+    let cells: Vec<(f32, f32)> = widths
         .iter()
         .scan(0.0, |sum, w| {
             let start = *sum;
             *sum += w;
-            Some(start)
+            Some((start, *w))
         })
         .collect();
-    let width = widths.get(from).copied().unwrap_or(0.0);
-    let start = starts.get(from).copied().unwrap_or(0.0);
+    let (start, width) = cells.get(from).copied().unwrap_or((0.0, 0.0));
     let total: f32 = widths.iter().sum();
     let shift = dx.max(-start).min(total - start - width);
-    let center = start + width / 2.0 + shift;
-    let to = widths
-        .iter()
-        .enumerate()
-        .filter(|(j, w)| {
-            *j != from && {
-                let mid = starts[*j] + *w / 2.0;
-                if *j < from {
-                    mid < center
-                } else {
-                    mid <= center
-                }
-            }
-        })
-        .count();
-    DotDrag { shift, to }
+    DotDrag {
+        shift,
+        to: trade_index(&cells, from, shift),
+    }
 }
 
 pub fn dot_shifts(widths: &[f32], from: usize, to: usize) -> Vec<f32> {
@@ -965,6 +953,30 @@ mod tests {
         assert_eq!(dots_row_left_inset(240.0, 48.0, 43.0), 0.0);
         assert_eq!(dots_row_left_inset(160.0, 104.0, 43.0), 30.0);
         assert_eq!(dots_row_left_inset(100.0, 104.0, 43.0), 43.0);
+    }
+
+    #[test]
+    fn an_icon_and_a_dot_trade_places_at_both_ends_and_in_the_middle() {
+        let (dot, icon) = (switcher_cell(false), switcher_cell(true));
+        for widths in [
+            vec![dot, icon, dot],
+            vec![icon, dot, dot],
+            vec![dot, dot, icon],
+            vec![icon, dot],
+            vec![dot, icon, icon, dot],
+            vec![dot, SWITCHER_ICON_CELL_MIN, dot],
+        ] {
+            for from in 0..widths.len() {
+                assert_eq!(dot_drag(&widths, from, -500.0).to, 0, "{widths:?} {from}");
+                assert_eq!(
+                    dot_drag(&widths, from, 500.0).to,
+                    widths.len() - 1,
+                    "{widths:?} {from}"
+                );
+            }
+        }
+        assert_eq!(dot_drag(&[icon, dot, dot], 0, dot).to, 1);
+        assert_eq!(dot_drag(&[dot, dot, icon], 2, -dot).to, 1);
     }
 
     #[test]

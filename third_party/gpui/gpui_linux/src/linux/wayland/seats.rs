@@ -6,6 +6,7 @@ use wayland_client::protocol::wl_seat;
 pub(crate) struct SeatDevices {
     pub(crate) keyboard: bool,
     pub(crate) pointer: bool,
+    pub(crate) touch: bool,
 }
 
 impl SeatDevices {
@@ -13,11 +14,8 @@ impl SeatDevices {
         Self {
             keyboard: capabilities.contains(wl_seat::Capability::Keyboard),
             pointer: capabilities.contains(wl_seat::Capability::Pointer),
+            touch: capabilities.contains(wl_seat::Capability::Touch),
         }
-    }
-
-    fn any(self) -> bool {
-        self.keyboard || self.pointer
     }
 }
 
@@ -40,6 +38,7 @@ pub(crate) struct SeatChange<S> {
     pub(crate) release: SeatDevices,
     pub(crate) keyboard_from: Option<S>,
     pub(crate) pointer_from: Option<S>,
+    pub(crate) touch_from: Option<S>,
 }
 
 impl<S> Default for Seats<S> {
@@ -88,9 +87,13 @@ impl<S: Clone + PartialEq> Seats<S> {
     }
 
     fn first_usable(&self) -> Option<&AdvertisedSeat<S>> {
-        self.advertised
-            .iter()
-            .find(|advertised| advertised.devices.any())
+        let first = |usable: fn(SeatDevices) -> bool| {
+            self.advertised
+                .iter()
+                .find(|advertised| usable(advertised.devices))
+        };
+        first(|devices| devices.keyboard || devices.pointer)
+            .or_else(|| first(|devices| devices.touch))
     }
 
     fn settle(&mut self) -> SeatChange<S> {
@@ -111,9 +114,11 @@ impl<S: Clone + PartialEq> Seats<S> {
             release: SeatDevices {
                 keyboard: held.keyboard && (moved || !wanted.keyboard),
                 pointer: held.pointer && (moved || !wanted.pointer),
+                touch: held.touch && (moved || !wanted.touch),
             },
             keyboard_from: from(wanted.keyboard, held.keyboard),
             pointer_from: from(wanted.pointer, held.pointer),
+            touch_from: from(wanted.touch, held.touch),
         }
     }
 }
@@ -144,10 +149,12 @@ mod tests {
     const NONE: SeatDevices = SeatDevices {
         keyboard: false,
         pointer: false,
+        touch: false,
     };
     const BOTH: SeatDevices = SeatDevices {
         keyboard: true,
         pointer: true,
+        touch: false,
     };
 
     #[derive(Clone, Copy, Debug)]
@@ -162,6 +169,7 @@ mod tests {
         seats: Seats<u32>,
         keyboard: Option<u32>,
         pointer: Option<u32>,
+        touch: Option<u32>,
     }
 
     impl Client {
@@ -177,6 +185,7 @@ mod tests {
                     change.release.pointer,
                     change.pointer_from,
                 ),
+                (&mut self.touch, change.release.touch, change.touch_from),
             ] {
                 if release {
                     assert!(held.take().is_some(), "released a device nobody held");
@@ -216,7 +225,14 @@ mod tests {
                     events.push(Event::Removed(global));
                     for keyboard in [false, true] {
                         for pointer in [false, true] {
-                            events.push(Event::Devices(global, SeatDevices { keyboard, pointer }));
+                            for touch in [false, true] {
+                                let devices = SeatDevices {
+                                    keyboard,
+                                    pointer,
+                                    touch,
+                                };
+                                events.push(Event::Devices(global, devices));
+                            }
                         }
                     }
                 } else {
@@ -228,7 +244,10 @@ mod tests {
 
         fn check(&self, trace: Event) {
             let listed = &self.seats.advertised;
-            let owner = listed.iter().find(|seat| seat.devices != NONE);
+            let owner = listed
+                .iter()
+                .find(|seat| seat.devices.keyboard || seat.devices.pointer)
+                .or_else(|| listed.iter().find(|seat| seat.devices.touch));
             assert_eq!(
                 self.keyboard,
                 owner
@@ -244,8 +263,15 @@ mod tests {
                 "after {trace:?} the pointer is not the first usable seat's: {self:?}"
             );
             assert_eq!(
-                owner.is_some(),
-                self.keyboard.is_some() || self.pointer.is_some(),
+                self.touch,
+                owner
+                    .filter(|seat| seat.devices.touch)
+                    .map(|seat| seat.global),
+                "after {trace:?} the touchscreen is not the first usable seat's: {self:?}"
+            );
+            assert_eq!(
+                listed.iter().any(|seat| seat.devices != NONE),
+                self.keyboard.is_some() || self.pointer.is_some() || self.touch.is_some(),
                 "after {trace:?} a seat has input and the window hears none: {self:?}"
             );
             assert_eq!(
@@ -269,7 +295,7 @@ mod tests {
                 }
             }
         }
-        let orders_of_seats_with_devices = 1 + 3 * 4 + 6 * 16 + 6 * 64;
+        let orders_of_seats_with_devices = 1 + 3 * 8 + 6 * 64 + 6 * 512;
         assert_eq!(seen.len(), orders_of_seats_with_devices);
     }
 
@@ -299,7 +325,19 @@ mod tests {
                 release: NONE,
                 keyboard_from: None,
                 pointer_from: None,
+                touch_from: None,
             }
         );
+    }
+
+    #[test]
+    fn every_kind_of_device_a_seat_can_announce_is_one_the_client_takes() {
+        for capability in wl_seat::Capability::all().iter() {
+            assert_ne!(
+                SeatDevices::of(capability),
+                NONE,
+                "input from {capability:?} never reaches a window"
+            );
+        }
     }
 }
