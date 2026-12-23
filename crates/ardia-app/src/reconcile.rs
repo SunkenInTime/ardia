@@ -609,8 +609,7 @@ impl AppCoordinator {
             if let Some(coordinator) = coordinator.upgrade() {
                 coordinator.dispatch_quietly(Action::SetWindowFrame {
                     window,
-                    frame: Some(frame),
-                    maximized: false,
+                    placement: Some(frame.into()),
                     fitted,
                 });
             }

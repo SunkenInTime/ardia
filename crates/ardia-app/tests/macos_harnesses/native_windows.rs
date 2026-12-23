@@ -1127,8 +1127,7 @@ mod macos {
                 if let Some(app) = reporter.upgrade() {
                     let _ = app.dispatch_action(Action::SetWindowFrame {
                         window,
-                        frame: Some(frame),
-                        maximized: false,
+                        placement: Some(frame.into()),
                         fitted,
                     });
                 }

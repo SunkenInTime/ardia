@@ -34,6 +34,7 @@ impl Tx<'_> {
         };
         let placement = WindowPlacement {
             frame,
+            display: w.frame_display,
             maximized: w.maximized,
         };
         if let Ok(saved) = serde_json::to_value(placement) {

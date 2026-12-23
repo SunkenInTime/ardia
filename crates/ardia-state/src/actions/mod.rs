@@ -523,10 +523,9 @@ impl<'a> Tx<'a> {
             Action::FocusWindow { window } => self.focus_window(&window),
             Action::SetWindowFrame {
                 window,
-                frame,
-                maximized,
+                placement,
                 fitted,
-            } => self.set_window_frame(&window, frame, maximized, fitted),
+            } => self.set_window_frame(&window, placement, fitted),
             Action::SetFullScreen {
                 window,
                 on,

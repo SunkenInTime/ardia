@@ -130,6 +130,12 @@ pub struct ClosedWindowFrame {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "json::lenient_option"
     )]
+    pub frame_display: Option<crate::windows::DisplayUuid>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
     pub restored_frame: Option<Frame>,
     #[serde(
         default,

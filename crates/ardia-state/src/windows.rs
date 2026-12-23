@@ -241,6 +241,12 @@ pub struct BrowserWindow {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub frame_display: Option<DisplayUuid>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "frame"
     )]
     pub restored_frame: Option<Frame>,
@@ -302,13 +308,31 @@ pub struct EmptiedProfile {
     pub window_id: WindowId,
 }
 
+pub type DisplayUuid = [u8; 16];
+
 pub const LAST_WINDOW_PLACEMENT: &str = "lastWindowPlacement";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlacement {
     pub frame: Frame,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub display: Option<DisplayUuid>,
     #[serde(default)]
     pub maximized: bool,
+}
+
+impl From<Frame> for WindowPlacement {
+    fn from(frame: Frame) -> Self {
+        Self {
+            frame,
+            display: None,
+            maximized: false,
+        }
+    }
 }
 
 pub const LEGACY_WINDOW_KEYS: [&str; 3] = ["incognito", "sidebarOpen", "chromeWindow"];
@@ -333,6 +357,7 @@ impl BrowserWindow {
             tab_layout: None,
             auto_hide_tabs: None,
             frame: None,
+            frame_display: None,
             restored_frame: None,
             maximized: false,
             full_screen: None,
@@ -361,6 +386,7 @@ impl BrowserWindow {
             tab_layout,
             auto_hide_tabs,
             frame,
+            frame_display,
             restored_frame,
             maximized,
             full_screen,
@@ -381,6 +407,7 @@ impl BrowserWindow {
             && *tab_layout == other.tab_layout
             && *auto_hide_tabs == other.auto_hide_tabs
             && *frame == other.frame
+            && *frame_display == other.frame_display
             && *restored_frame == other.restored_frame
             && *maximized == other.maximized
             && *full_screen == other.full_screen
@@ -478,6 +505,7 @@ mod tests {
             with("tab_layout", |w| w.tab_layout = Some(TabLayout::Top)),
             with("auto_hide_tabs", |w| w.auto_hide_tabs = Some(true)),
             with("frame", |w| w.frame = Some(Frame::new(1.0, 2.0, 3.0, 4.0))),
+            with("frame_display", |w| w.frame_display = Some([7; 16])),
             with("restored_frame", |w| {
                 w.restored_frame = Some(Frame::new(1.0, 2.0, 3.0, 4.0))
             }),
@@ -618,6 +646,11 @@ mod tests {
         assert_eq!(out["kind"], json!("main"));
         assert_eq!(out["frame"], json!([0, 90, 1512, 859]));
         assert!(out.get("maximized").is_none());
+        assert!(out.get("frameDisplay").is_none());
+        let mut malformed = out;
+        malformed["frameDisplay"] = json!([1, 2]);
+        let back: BrowserWindow = serde_json::from_value(malformed).unwrap();
+        assert_eq!(back, webui);
     }
 
     #[test]

@@ -192,6 +192,7 @@ fn window_equality_ignores_only_the_command_bar() {
             tab_layout: None,
             auto_hide_tabs: kani::any(),
             frame: None,
+            frame_display: kani::any::<bool>().then_some([7; 16]),
             restored_frame: None,
             maximized: kani::any(),
             full_screen: kani::any(),
@@ -207,6 +208,7 @@ fn window_equality_ignores_only_the_command_bar() {
         if kani::any() {
             window.tab_ids.push(TabId::new("t"));
         }
+        window.chrome.frame_from_drop = kani::any();
         window.chrome.sidebar_peeking = kani::any();
         window.chrome.pager_offset = kani::any();
         window.chrome.popover_generation = kani::any();

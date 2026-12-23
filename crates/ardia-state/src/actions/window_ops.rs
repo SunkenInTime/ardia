@@ -172,11 +172,12 @@ impl Tx<'_> {
     pub(super) fn set_window_frame(
         &mut self,
         window: &WindowId,
-        frame: Option<Frame>,
-        maximized: bool,
+        placement: Option<crate::windows::WindowPlacement>,
         fitted: bool,
     ) -> Result<(), ActionError> {
-        let frame = frame.filter(Frame::is_valid);
+        let maximized = placement.is_some_and(|p| p.maximized);
+        let placement = placement.filter(|p| p.frame.is_valid());
+        let frame = placement.map(|p| p.frame);
         let current = self.require_window(window)?;
         let resized = match (current.frame, frame) {
             (Some(was), Some(now)) => was.width != now.width || was.height != now.height,
@@ -189,6 +190,7 @@ impl Tx<'_> {
                 w.restored_frame = w.frame;
             }
             w.frame = frame;
+            w.frame_display = placement.and_then(|p| p.display);
             w.chrome.frame_from_drop = false;
             w.maximized = maximized;
         })?;
@@ -306,6 +308,7 @@ impl Tx<'_> {
             window: ClosedWindowFrame {
                 profile_id: Some(w.profile_id.clone()),
                 frame: w.frame,
+                frame_display: w.frame_display,
                 restored_frame: w.restored_frame,
                 maximized: w.maximized,
                 tab_layout: w.tab_layout,

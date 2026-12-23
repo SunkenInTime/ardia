@@ -18,8 +18,7 @@ fn little(w: &mut World) -> WindowId {
 fn framed(window: &WindowId, frame: Frame, fitted: bool) -> Action {
     Action::SetWindowFrame {
         window: window.clone(),
-        frame: Some(frame),
-        maximized: false,
+        placement: Some(frame.into()),
         fitted,
     }
 }
@@ -109,16 +108,17 @@ fn resizing_a_main_window_leaves_the_little_ardia_size_alone() {
 
 fn maximized(w: &mut World, window: &WindowId) -> WindowPlacement {
     let frame = Frame::new(100.0, 162.0, 1100.0, 700.0);
+    let placement = WindowPlacement {
+        frame,
+        display: Some([8; 16]),
+        maximized: true,
+    };
     w.act(Action::SetWindowFrame {
         window: window.clone(),
-        frame: Some(frame),
-        maximized: true,
+        placement: Some(placement),
         fitted: false,
     });
-    WindowPlacement {
-        frame,
-        maximized: true,
-    }
+    placement
 }
 
 #[test]
@@ -158,6 +158,7 @@ fn only_the_last_window_to_close_sets_the_placement() {
         w.state.last_window_placement(),
         Some(WindowPlacement {
             frame,
+            display: None,
             maximized: false
         })
     );
