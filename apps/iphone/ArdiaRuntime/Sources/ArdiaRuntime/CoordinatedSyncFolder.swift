@@ -1,7 +1,11 @@
 import ArdiaCoreKit
+import ArdiaDesign
 import Foundation
+import os
 
 nonisolated public final class CoordinatedSyncFolder: SyncFolder {
+  private static let log = Logger(subsystem: AppIdentity.current.bundleRoot, category: "sync")
+
   public let root: URL
   public let watcher: SyncFolderWatcher
   private let scope: URL
@@ -60,6 +64,14 @@ nonisolated public final class CoordinatedSyncFolder: SyncFolder {
 
   static func folderError(_ error: any Error) -> SyncFolderError {
     let error = error as NSError
+    let mapped = mappedError(error)
+    if mapped == .Unavailable || mapped == .Unexpected {
+      log.error("sync.folder.access domain=\(error.domain, privacy: .public) code=\(error.code, privacy: .public)")
+    }
+    return mapped
+  }
+
+  private static func mappedError(_ error: NSError) -> SyncFolderError {
     if error.domain == NSCocoaErrorDomain {
       switch error.code {
       case NSFileNoSuchFileError, NSFileReadNoSuchFileError: return .Missing

@@ -29,7 +29,7 @@ struct SearchPinsRow: View {
       }
       .buttonStyle(.ardiaRow)
       .containerShape(.rect(cornerRadius: RowMetrics.corner))
-      .draggableLink(url)
+      .draggableLink(url) { actions.cleanLink($0) }
       .contextMenu {
         Button("Open", systemImage: "arrow.up.forward") { actions.open(link) }
         Button("Copy Link", systemImage: "link") { actions.copyLink(url) }

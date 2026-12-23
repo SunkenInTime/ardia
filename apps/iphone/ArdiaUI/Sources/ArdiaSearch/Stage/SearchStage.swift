@@ -153,7 +153,7 @@ struct SearchStage: View {
       maxHeight: maxHeight,
       opensDownward: opensDownward,
       rowActions: rowActions,
-      pinActions: SearchPinActions(open: openPin, copyLink: copyLink, share: share),
+      pinActions: SearchPinActions(open: openPin, copyLink: copyLink, share: share, cleanLink: { model.core.cleanLink($0).url }),
       close: { close(fromDrag: false) },
       scrolled: { listScroll = $0 }
     )

@@ -399,19 +399,80 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
-  @Test("An Expo pairing whose key couldn't be read at launch carries over once it can be")
-  func unreadExpoKey() async throws {
-    let scratch = try Scratch()
-    defer { scratch.remove() }
-    let (runtime, _) = await scratch.openRuntime()
+  func writeExpo(_ scratch: Scratch) throws -> Data {
     let bookmark = try pair(scratch).folderBookmark
     SyncPairingStore(directory: scratch.paths.sync).remove()
     let expo: [String: Any] = [
       "deviceId": device, "enabled": true, "folder": ["bookmark": bookmark.base64EncodedString(), "name": "Ardia Sync"],
     ]
-    try JSONSerialization.data(withJSONObject: expo)
-      .write(to: scratch.paths.sync.appending(path: LegacySyncPairing.expoFile))
+    let data = try JSONSerialization.data(withJSONObject: expo)
+    try data.write(to: scratch.paths.sync.appending(path: LegacySyncPairing.expoFile))
     try items.write(entropy, to: .expoSyncEntropy(deviceId: device))
+    return data
+  }
+
+  func setReadable(_ readable: Bool, _ name: String, _ scratch: Scratch) throws {
+    try FileManager.default.setAttributes(
+      [.posixPermissions: readable ? 0o600 : 0], ofItemAtPath: scratch.paths.sync.appending(path: name).path(percentEncoded: false))
+  }
+
+  @Test("An Expo sync file that couldn't be read at launch is read again, and the pairing carries over")
+  func unreadExpoFile() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
+    try setReadable(false, LegacySyncPairing.expoFile, scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    #expect(sync.health == .off)
+    try setReadable(true, LegacySyncPairing.expoFile, scratch)
+    await sync.cycleNow()
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.session != nil)
+    await runtime.close()
+  }
+
+  @Test("An Expo pairing that was already handled isn't carried over again when its marker can't be read")
+  func unreadHandledMarker() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let expo = try writeExpo(scratch)
+    try Data(LegacySyncPairing.fingerprint(expo).utf8).write(to: scratch.paths.sync.appending(path: LegacySyncPairing.handledFile))
+    try setReadable(false, LegacySyncPairing.handledFile, scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing == nil)
+    #expect(sync.health == .off)
+    await runtime.close()
+  }
+
+  @Test("A pairing isn't stamped as if the Expo sync file were missing when that file can't be read")
+  func unreadExpoStamp() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
+    var pairing = try pair(scratch)
+    pairing.expoSeen = nil
+    try SyncPairingStore(directory: scratch.paths.sync).save(pairing)
+    try items.write(try derived(entropy), to: material)
+    try setReadable(false, LegacySyncPairing.expoFile, scratch)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.pairing?.expoSeen == nil)
+    await runtime.close()
+  }
+
+  @Test("An Expo pairing whose key couldn't be read at launch carries over once it can be")
+  func unreadExpoKey() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try writeExpo(scratch)
     items.state.withLock { $0.readProblem = .unavailable }
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
     await sync.start()
@@ -454,6 +515,58 @@ struct SyncSecretsTests {
     #expect(sync.health != .offline)
     #expect(try !FileManager.default.contentsOfDirectory(atPath: new.path(percentEncoded: false)).isEmpty)
     #expect(try FileManager.default.contentsOfDirectory(atPath: old.path(percentEncoded: false)).isEmpty)
+    await runtime.close()
+  }
+
+  func syncing(_ scratch: Scratch) async throws -> (CoreRuntime, SyncCoordinator) {
+    let (runtime, _) = await scratch.openRuntime()
+    _ = try pair(scratch)
+    let chain = scratch.root.appending(path: "Ardia Sync/zseyjilvl6xq2alynk5nzp5suy", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: chain, withIntermediateDirectories: true)
+    try syncPrepareFresh(store: ProtectedLocalStore(directory: scratch.paths.sync), deviceId: device, ghosts: [])
+    try items.write(try derived(entropy), to: material)
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone", secrets: secrets)
+    await sync.start()
+    guard case .ok = sync.health else {
+      Issue.record("sync didn't start: \(sync.health)")
+      return (runtime, sync)
+    }
+    return (runtime, sync)
+  }
+
+  @Test("Sync follows its folder when it moves while Ardia is open", .timeLimit(.minutes(1)))
+  func folderMovesWhileSyncing() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync) = try await syncing(scratch)
+    let moved = scratch.root.appending(path: "Moved Sync", directoryHint: .isDirectory)
+    try FileManager.default.moveItem(at: scratch.root.appending(path: "Ardia Sync"), to: moved)
+    #expect(await sync.cycleNow())
+    #expect(sync.pairing?.deviceId == device)
+    #expect(sync.session?.deviceId == device)
+    guard case .ok = sync.health else {
+      Issue.record("sync stayed at \(sync.health)")
+      return
+    }
+    #expect(await sync.stop())
+    #expect(items[material] == nil)
+    await runtime.close()
+  }
+
+  @Test("A sync folder that is gone is reported as missing, and sync resumes when it is back", .timeLimit(.minutes(1)))
+  func folderGoneWhileSyncing() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync) = try await syncing(scratch)
+    let folder = scratch.root.appending(path: "Ardia Sync", directoryHint: .isDirectory)
+    let copy = scratch.root.appending(path: "Copy", directoryHint: .isDirectory)
+    try FileManager.default.copyItem(at: folder, to: copy)
+    try FileManager.default.removeItem(at: folder)
+    #expect(await sync.cycleNow() == false)
+    #expect(sync.health == .folderProblem)
+    #expect(sync.session != nil)
+    try FileManager.default.moveItem(at: copy, to: folder)
+    #expect(await sync.cycleNow())
     await runtime.close()
   }
 

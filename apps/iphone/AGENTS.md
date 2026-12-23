@@ -128,7 +128,10 @@ Storage
   updates in place and falls back to add.
 - At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
   keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
-  again too, with Connect still on screen in case it never can be.
+  again too, with Connect still on screen in case it never can be. The same goes for the old Expo `sync.json`,
+  `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
+  launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
+  it is, and the next launch adds the old device ids unless sync was connected again before that.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
@@ -184,6 +187,9 @@ Sync
   stays unapplied. The file becomes eligible for retry when the stamp enters range or the replica reloads.
   Malformed stamps wait until reload. The clock ignores both, and compaction drops tombstones stamped beyond
   the lead. Change both sides together.
+- A session keeps the folder it opened. When a cycle can't list it, `SyncCoordinator.reopenFolder` resolves the saved
+  bookmark again and starts a new session only if that folder has the sync data. It never uses `change_folder`, which
+  is for a different folder and resets what the phone knows about it (#15347).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark
   outbox item and never edits, moves or deletes.
 - Not in this pass: Google Drive transport and compaction on the phone.
@@ -292,8 +298,10 @@ Security (every external input is untrusted)
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
-- Copied and shared page links lose their trackers through `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the
-  desktop's rule). `LinkPasteboard` takes only a `CleanLink`. Files and links that aren't http or https stay as they are.
+- Copied and shared page links, and links dragged out of Tabs, the library and search, lose their trackers through
+  `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
+  `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)
+  stay as they are.
 
 ## Release
 

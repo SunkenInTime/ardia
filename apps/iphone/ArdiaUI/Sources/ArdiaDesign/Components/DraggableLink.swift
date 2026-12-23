@@ -15,9 +15,9 @@ nonisolated public enum DroppedLink {
 
 extension View {
   @ViewBuilder
-  public func draggableLink(_ text: String) -> some View {
+  public func draggableLink(_ text: String, cleanLink: @escaping (URL) -> URL) -> some View {
     if let url = DroppedLink.url(text) {
-      draggable(url)
+      draggable(cleanLink(url))
     } else {
       self
     }
