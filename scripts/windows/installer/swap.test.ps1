@@ -323,8 +323,8 @@ end;
   Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after one killed on the way back"
   Assert-Same $was "a setup that can't install after one killed on the way back"
   Reset-ToOld
-  $holder = Start-Holder "Ardia.update\swap.txt" "any" 20
-  Assert-Equal (Invoke-Setup $new) 0 "an update whose list is held"
+  $holder = Start-Holder "Ardia.update\swap.txt" "any" 30
+  Assert-Equal (Invoke-Setup $paused) 0 "an update whose list is held"
   if (-not (Test-Path -LiteralPath (Join-Path $staging "swap.txt"))) { throw "the list wasn't held after the update" }
   Assert-Equal (Invoke-Setup $needy) 7 "a setup that can't install after an update whose list was held"
   if (-not (Get-Said).Contains("the list of files is in use")) { throw "the list wasn't held any more for the second setup" }
