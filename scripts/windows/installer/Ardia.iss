@@ -690,6 +690,11 @@ begin
   Result := RelaunchAsked and not SwapRefused;
 end;
 
+function VersionComplete: Boolean;
+begin
+  Result := not FileExists(StagingFolder + '\swap.txt') or FileExists(StagingFolder + '\done.txt');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Waited, Block: Integer;
@@ -706,13 +711,13 @@ begin
   begin
     Log('Ardia was still running, or another program kept its files from being replaced, for 30 s, so the update stops without changing it');
     Result := InUseText;
-    ReopenArdia;
+    if VersionComplete then ReopenArdia;
     Exit;
   end;
   if not InterruptedSwapUndone then
   begin
     Result := InUseText;
-    if RelaunchAsked and (not FileExists(StagingFolder + '\swap.txt') or FileExists(StagingFolder + '\done.txt')) then ReopenArdia;
+    if RelaunchAsked and VersionComplete then ReopenArdia;
     Exit;
   end;
 #ifdef NeededMB

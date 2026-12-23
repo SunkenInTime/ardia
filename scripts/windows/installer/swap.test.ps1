@@ -240,6 +240,7 @@ end;
   $null = $setup.Handle
   $deadline = (Get-Date).AddSeconds(60)
   while (-not (Test-Path -LiteralPath (Join-Path $staging "paused.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }
+  if (-not (Test-Path -LiteralPath (Join-Path $staging "paused.txt"))) { throw "the setup didn't stop in the middle of the swap" }
   $holder = Start-Holder "chrome.dll" "loaded" 20
   Wait-Holding
   $setup.WaitForExit()
