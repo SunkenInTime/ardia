@@ -1,0 +1,7 @@
+id: unix-random-device
+valid:
+  - "fn id() -> Option<String> { crate::random::hex(16) }"
+  - "const NAME: &str = \"/dev/null\";"
+invalid:
+  - "fn id() { std::fs::File::open(\"/dev/urandom\").ok(); }"
+  - "fn id() { std::fs::File::open(\"/dev/random\").ok(); }"

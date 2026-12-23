@@ -77,13 +77,7 @@ fn refusal(r: &Refusal) -> ControlError {
 }
 
 fn arm_id() -> Option<String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut bytes))
-        .ok()?;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    Some(format!("f-{hex}"))
+    crate::random::hex(16).map(|hex| format!("f-{hex}"))
 }
 
 fn id_list(p: &Value) -> Option<Vec<String>> {

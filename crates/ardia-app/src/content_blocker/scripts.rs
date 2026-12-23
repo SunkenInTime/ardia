@@ -380,7 +380,7 @@ pub struct PickerKeys {
 impl PickerKeys {
     pub fn new() -> PickerKeys {
         let mut bytes = [0u8; 8];
-        let filled = getrandom_bytes(&mut bytes);
+        let filled = crate::random::fill(&mut bytes);
         let word = |b: &[u8]| (u32::from_le_bytes([b[0], b[1], b[2], b[3]]) % (1 << 30)) + 1;
         if filled {
             PickerKeys {
@@ -408,13 +408,6 @@ impl Default for PickerKeys {
     fn default() -> Self {
         PickerKeys::new()
     }
-}
-
-fn getrandom_bytes(bytes: &mut [u8]) -> bool {
-    use std::io::Read;
-    std::fs::File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(bytes))
-        .is_ok()
 }
 
 fn edited(source: &str, edits: &[(&str, String)]) -> Option<String> {
