@@ -76,6 +76,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "hidden_pages/macos.rs follow_shown_pages block",
         "no-telemetry",
     ),
+    ("hosted_desktop/mod.rs start executor", "no-telemetry"),
     ("import.rs save_imported_folders thread", "no-telemetry"),
     (
         "import_readers/dia_tabs/macos.rs drain thread",
