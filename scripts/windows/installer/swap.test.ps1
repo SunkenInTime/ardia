@@ -167,6 +167,9 @@ end;
   $limit = "GetTickCount64 + 60000"
   if ($script.Split($limit).Count -ne 2) { throw "Ardia.iss doesn't limit the way back exactly once" }
   $impatient = New-Setup "impatient" $after $script.Replace($limit, "GetTickCount64 + 2000")
+  $unpacks = "    Result := StagingFolder + '\new'"
+  if ($script.Split($unpacks).Count -ne 2) { throw "Ardia.iss doesn't name the folder for the new files exactly once" }
+  $unpackable = New-Setup "unpackable" $after $script.Replace($unpacks, "  begin`r`n    if Installing then RaiseException('no space left');`r`n    Result := StagingFolder + '\new';`r`n  end")
   $keeps = "    OldKept := KeepOldFiles(Names);"
   if ($script.Split($keeps).Count -ne 2) { throw "Ardia.iss doesn't keep the old files exactly once" }
   $unkept = New-Setup "unkept" $after $script.Replace($keeps, "    OldKept := KeepOldFiles(Names) and (Names.Count < 0);")
@@ -266,6 +269,16 @@ end;
   Assert-Same $was "an update that can't keep the old files"
   Assert-Equal ([System.IO.File]::ReadAllText("$unkept.blocked")) "-1" "the note of an update that can't keep the old files"
   Write-Host "swap: an update that can't keep the old files changes nothing and names the disk, not a running Ardia"
+
+  Remove-Item -LiteralPath (Join-Path $folder "reopened.txt") -ErrorAction SilentlyContinue
+  $code = Invoke-Setup $unpackable "/NOCLOSEAPPLICATIONS", "/relaunch=1"
+  if ($code -eq 0) { throw "an update that can't unpack its files reports success" }
+  Assert-Same $was "an update that can't unpack its files"
+  Assert-Equal ([System.IO.File]::ReadAllText("$unpackable.blocked")) "-1" "the note of an update that can't unpack its files"
+  $deadline = (Get-Date).AddSeconds(30)
+  while (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt")) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 100 }
+  if (-not (Test-Path -LiteralPath (Join-Path $folder "reopened.txt"))) { throw "Ardia doesn't open again after an update that can't unpack its files" }
+  Write-Host "swap: an update that can't unpack its files changes nothing, leaves a note and opens Ardia again"
 
   $held = [System.IO.File]::Open((Join-Path $folder "resources.pak"), "Open", "Read", "Read")
   $holder = Start-Holder "ArdiaApp.dll" "new" 10

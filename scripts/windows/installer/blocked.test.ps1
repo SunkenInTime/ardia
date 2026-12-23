@@ -63,7 +63,7 @@ end;
     [System.IO.File]::WriteAllText((Join-Path $folder "ArdiaApp.dll"), "old")
     Remove-Item -LiteralPath "$setup.blocked" -Force -ErrorAction SilentlyContinue
     $run = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1" -Wait -PassThru
-    if ($run.ExitCode -ne 7) { throw "$($case.Name): setup exited with $($run.ExitCode), not 7" }
+    if ($run.ExitCode -ne 4) { throw "$($case.Name): setup exited with $($run.ExitCode), not 4" }
     $note = [System.IO.File]::ReadAllText("$setup.blocked")
     if ($note -ne "$($case.Code)") { throw "$($case.Name): the note says '$note'" }
     $reopened = Join-Path $folder "reopened.txt"

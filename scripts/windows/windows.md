@@ -73,11 +73,11 @@ starts it again. A program that only reads them and allows a replacement, such a
 somebody has open, it checks that Windows opens it for replacing and would delete a temporary second name for it, which
 Windows refuses for a running program, and it never marks the real file (#11298). Setup closes programs that use its files
 only when one of them blocks a program file. When it stops, it opens Ardia again on the version it had, unless Windows
-is shutting down or Ardia's main process still runs from that folder, which it asks Windows (WMI) (#14181). Before it replaces a file, every install
-unpacks `Ardia.exe`, `ArdiaApp.dll`, `chrome_elf.dll` and `chrome.dll` to its temporary folder and opens each as an image
-section (`CreateFileMappingW` with `SEC_IMAGE`), which runs no code. If that fails with an app-control error (4551 and its
-siblings), nothing is changed, and an update starts the installed Ardia again unless Windows is shutting down. Files setup can't
-unpack stop it the same way; any other error lets the install go on.
+is shutting down or Ardia's main process still runs from that folder, which it asks Windows (WMI) (#14181). Once the new files are unpacked,
+and before an update swaps them in, every install opens `Ardia.exe`, `ArdiaApp.dll`, `chrome_elf.dll` and `chrome.dll` as an
+image section (`CreateFileMappingW` with `SEC_IMAGE`), which runs no code. If that fails with an app-control error (4551 and its
+siblings), setup takes the new files away again, and an update starts the installed Ardia unless Windows is shutting down. An
+update that can't unpack its files ends the same way; any other error lets the install go on.
 An update goes in completely or not at all: setup unpacks the new version into `Ardia.update\new` in Ardia's folder, keeps the old
 files as hard links in `Ardia.update\old` (names of new ones in `added`), writes `Ardia.update\swap.txt`, and only then renames
 the new files into place. Small files that don't differ stay. `ArdiaApp.dll` and `chrome.dll` go first and `Ardia.build.json` last,
