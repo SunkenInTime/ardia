@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,22 +51,20 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
     let Some(WindowBounds::Windowed(mut bounds)) = options.window_bounds else {
         return;
     };
-    if saved.frame.is_some()
-        && let Some((display, fitted)) = fit_placement(fit_rect(bounds), Coordinates::Workspace, cx)
-    {
-        bounds = pixel_bounds(fitted);
-        options.display_id = Some(display);
+    if saved.frame.is_some() {
+        let displays = cx.displays();
+        let (mut shapes, primary) = display_shapes(&displays, cx);
+        use_workspace_origins(&mut shapes);
+        if let Some((index, fitted)) = fit_on_displays(fit_rect(bounds), &shapes, primary) {
+            bounds = pixel_bounds(fitted);
+            options.display_id = Some(displays[index].id());
+        }
     }
     options.window_bounds = Some(if saved.maximized {
         WindowBounds::Maximized(bounds)
     } else {
         WindowBounds::Windowed(bounds)
     });
-}
-
-enum Coordinates {
-    Screen,
-    Workspace,
 }
 
 pub(super) fn placement_for_drop(screen: Frame, cx: &App) -> Frame {
@@ -75,14 +74,17 @@ pub(super) fn placement_for_drop(screen: Frame, cx: &App) -> Frame {
         w: screen.width,
         h: screen.height,
     };
-    let Some((_, fitted)) = fit_placement(rect, Coordinates::Screen, cx) else {
+    let (shapes, primary) = display_shapes(&cx.displays(), cx);
+    let Some((_, fitted)) = fit_drop(rect, &shapes, primary) else {
         return screen;
     };
     Frame::new(fitted.x, fitted.y, fitted.w, fitted.h)
 }
 
-fn fit_placement(frame: Rect, space: Coordinates, cx: &App) -> Option<(gpui::DisplayId, Rect)> {
-    let displays = cx.displays();
+fn display_shapes(
+    displays: &[Rc<dyn gpui::PlatformDisplay>],
+    cx: &App,
+) -> (Vec<Display>, Option<usize>) {
     let shapes = displays
         .iter()
         .map(|display| Display {
@@ -94,24 +96,18 @@ fn fit_placement(frame: Rect, space: Coordinates, cx: &App) -> Option<(gpui::Dis
     let primary = displays
         .iter()
         .position(|display| Some(display.id()) == primary);
-    let (index, fitted) = fit_workspace(frame, space, shapes, primary)?;
-    Some((displays[index].id(), fitted))
+    (shapes, primary)
 }
 
-fn fit_workspace(
-    frame: Rect,
-    space: Coordinates,
-    mut displays: Vec<Display>,
-    primary: Option<usize>,
-) -> Option<(usize, Rect)> {
-    if matches!(space, Coordinates::Workspace) {
-        for display in &mut displays {
-            display.visible.x = display.bounds.x;
-            display.visible.y = display.bounds.y;
-        }
-        return fit_on_displays(frame, &displays, primary);
+fn use_workspace_origins(displays: &mut [Display]) {
+    for display in displays {
+        display.visible.x = display.bounds.x;
+        display.visible.y = display.bounds.y;
     }
-    let (index, mut fitted) = fit_on_displays(frame, &displays, primary)?;
+}
+
+fn fit_drop(frame: Rect, displays: &[Display], primary: Option<usize>) -> Option<(usize, Rect)> {
+    let (index, mut fitted) = fit_on_displays(frame, displays, primary)?;
     let display = displays[index];
     fitted.x -= display.visible.x - display.bounds.x;
     fitted.y -= display.visible.y - display.bounds.y;
@@ -242,8 +238,9 @@ mod tests {
                         h: 1000. - top - bottom,
                     },
                 };
-                let fit =
-                    |frame, space| fit_workspace(frame, space, vec![primary, target], Some(0));
+                let screens = [primary, target];
+                let mut workspaces = screens;
+                use_workspace_origins(&mut workspaces);
                 for (dx, dy) in [(0., 0.), (5., 8.), (180., 120.)] {
                     let drop = Rect {
                         x: target.visible.x + dx,
@@ -256,15 +253,15 @@ mod tests {
                         y: y + dy,
                         ..drop
                     };
-                    assert_eq!(fit(drop, Coordinates::Screen), Some((1, saved)));
-                    assert_eq!(fit(saved, Coordinates::Workspace), Some((1, saved)));
+                    assert_eq!(fit_drop(drop, &screens, Some(0)), Some((1, saved)));
+                    assert_eq!(
+                        fit_on_displays(saved, &workspaces, Some(0)),
+                        Some((1, saved))
+                    );
                 }
             }
         }
-        assert_eq!(
-            fit_workspace(screen(0., 0.), Coordinates::Screen, vec![], None),
-            None
-        );
+        assert_eq!(fit_drop(screen(0., 0.), &[], None), None);
     }
 
     fn bounds() -> Bounds<gpui::Pixels> {
