@@ -5,6 +5,8 @@ use ardia_state::persistence::DataDir;
 
 use super::PreparedIcon;
 
+pub(super) const WINDOW_ICON_FRAME: u32 = crate::app_icon_choice::MAC_TILE_SIDE;
+
 pub(super) fn prepare(
     image: Arc<image::RgbaImage>,
     dir: Option<&DataDir>,

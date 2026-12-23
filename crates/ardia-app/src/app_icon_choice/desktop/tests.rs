@@ -41,6 +41,10 @@ fn a_pick_is_checked_at_once_saved_and_read_back_on_the_next_launch() {
     assert!(super::window_icon("default").is_none());
     let icon = super::window_icon("plum-flat").unwrap();
     assert_eq!((icon.width(), icon.height()), (128, 128));
+    let tile = (0..128)
+        .filter(|x| icon.get_pixel(*x, 64)[3] >= 128)
+        .count();
+    assert!(tile >= 117, "the window icon's tile is only {tile} px wide");
 }
 
 #[test]
