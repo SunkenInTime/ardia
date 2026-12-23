@@ -235,7 +235,7 @@ pub(crate) fn web_for_profile(profile: &str, private: bool, run: WhenWeb) {
     let owned = profile.to_owned();
     controller(host, profile, private, move |live| {
         let Some(live) = live else {
-            window::destroy(host);
+            window::retire(host, None);
             return run(None);
         };
         let _ = unsafe { live.controller.SetIsVisible(false) };
@@ -267,7 +267,7 @@ pub(crate) fn blocker_page(
     let address = HSTRING::from(address);
     controller(host, profile, false, move |live| {
         let Some(live) = live else {
-            window::destroy(host);
+            window::retire(host, None);
             return done(None);
         };
         let slot = std::rc::Rc::new(RefCell::new(Some((code, done, live.clone()))));
@@ -293,9 +293,8 @@ pub(crate) fn blocker_page(
                         let answer = reply.and_then(|reply| {
                             reply.pointer("/result/value")?.as_str().map(str::to_owned)
                         });
+                        window::retire(host, Some(live));
                         done(answer);
-                        let _ = unsafe { live.controller.Close() };
-                        window::destroy(host);
                     },
                 );
                 Ok(())
@@ -308,10 +307,10 @@ pub(crate) fn blocker_page(
         };
         if asked.is_err() {
             let taken = slot.borrow_mut().take();
-            if let Some((_, done, _)) = taken {
+            if let Some((_, done, live)) = taken {
+                window::retire(host, Some(live));
                 done(None);
             }
-            window::destroy(host);
         }
     });
 }

@@ -181,6 +181,7 @@ fn prepare(web: &ICoreWebView2, session: Session, ready: impl FnOnce() + 'static
     let session = session.as_deref();
     let quiet = |method: &str, arguments: Value| ask(web, session, method, &arguments, |_| {});
     quiet("Page.enable", json!({}));
+    quiet("Runtime.enable", json!({}));
     quiet(
         "Runtime.addBinding",
         json!({ "name": BINDING, "executionContextName": WORLD }),
@@ -271,6 +272,10 @@ impl Page {
         if !autofill && !OWNED_KINDS.contains(&kind.as_str()) {
             return;
         }
+        log::debug!(
+            "a page in Edge reports {kind} {}, main frame {main}",
+            data.get("event").and_then(Value::as_str).unwrap_or("")
+        );
         let Some(tab) = self.tab.borrow().clone() else {
             return;
         };

@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HD
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, PostMessageW, RegisterClassW,
-    WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_NCDESTROY, WM_SETFOCUS, WM_SIZE, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
+    SW_HIDE, ShowWindow, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_NCDESTROY, WM_SETFOCUS, WM_SIZE,
+    WNDCLASSW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, w};
 
@@ -126,6 +126,16 @@ pub(super) fn remember(page: &Rc<Page>) {
     });
 }
 
+pub(super) fn retire(host: HWND, live: Option<Live>) {
+    let _ = unsafe { ShowWindow(host, SW_HIDE) };
+    super::jobs::after(0, move || {
+        if let Some(live) = live {
+            let _ = unsafe { live.controller.Close() };
+        }
+        destroy(host);
+    });
+}
+
 pub(super) fn destroy(host: HWND) {
     let _ = unsafe { DestroyWindow(host) };
 }
@@ -168,8 +178,7 @@ const HELPER_LIFE_MS: u32 = 10_000;
 fn close_helper(host: HWND) {
     let helper = HELPERS.with_borrow_mut(|helpers| helpers.remove(&(host.0 as isize)));
     if let Some(helper) = helper {
-        let _ = unsafe { helper.live.controller.Close() };
-        destroy(host);
+        retire(host, Some(helper.live));
     }
 }
 

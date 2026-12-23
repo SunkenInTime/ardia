@@ -66,6 +66,10 @@ fn line(entry: Entry, allowed: &dyn Fn(&str) -> bool) -> Option<Line> {
     Some(match entry {
         Entry::Separator => Line::Separator,
         Entry::Submenu { title, .. } if title == "Writing Direction" => return None,
+        Entry::Item {
+            act: Act::Page(action),
+            ..
+        } if !allowed(action_command(action)) => return None,
         Entry::Submenu { title, children } => Line::Group {
             title: title.to_owned(),
             lines: children

@@ -115,6 +115,7 @@ fn collect(
                 }
                 continue;
             }
+            log::debug!("Edge menu item {name:?} {:?}", text(|out| item.Label(out)));
             commands.insert(name, (command, flag(|out| item.IsEnabled(out))));
         }
     }

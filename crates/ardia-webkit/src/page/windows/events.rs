@@ -322,6 +322,7 @@ impl Page {
         *self.committed.borrow_mut() = url.clone();
         self.theme.borrow_mut().take();
         self.documents.set(self.documents.get().saturating_add(1));
+        self.apply_backdrop();
         self.emit(WebKitEvent::Committed {
             url,
             finished_pending: true,
@@ -460,7 +461,9 @@ impl Page {
         super::runtime::controller(self.host, &self.profile, self.private, move |live| {
             let Some(page) = page.upgrade().filter(|page| !page.closed.get()) else {
                 if let Some(live) = live {
-                    let _ = unsafe { live.controller.Close() };
+                    super::jobs::after(0, move || {
+                        let _ = unsafe { live.controller.Close() };
+                    });
                 }
                 return then(None);
             };

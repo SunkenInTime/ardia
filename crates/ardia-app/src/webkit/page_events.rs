@@ -30,6 +30,7 @@ impl AppCoordinator {
             std::env::var(crate::control_peer::TEST_ENV).ok().as_deref(),
         ));
         self.install_webkit_notifications();
+        self.load_never_saved_logins();
         let me = self.weak();
         let report: downloads::Reporter = Arc::new(move |profile: String, item: Value| {
             if let Some(coordinator) = me.upgrade() {

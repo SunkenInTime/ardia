@@ -199,7 +199,9 @@ impl Page {
         runtime::controller(self.host, &self.profile, self.private, move |live| {
             let Some(page) = page.upgrade().filter(|page| !page.closed.get()) else {
                 if let Some(live) = live {
-                    let _ = unsafe { live.controller.Close() };
+                    jobs::after(0, move || {
+                        let _ = unsafe { live.controller.Close() };
+                    });
                 }
                 return;
             };
@@ -323,7 +325,18 @@ impl Page {
     }
 
     fn apply_backdrop(&self) {
-        let (Some(color), Some(live)) = (self.backdrop.get(), self.live()) else {
+        const PAGE_WHITE: Rgba = Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        let color = if self.documents.get() > 0 {
+            Some(PAGE_WHITE)
+        } else {
+            self.backdrop.get()
+        };
+        let (Some(color), Some(live)) = (color, self.live()) else {
             return;
         };
         if let Ok(controller) = live.controller.cast::<ICoreWebView2Controller2>() {
@@ -360,13 +373,11 @@ impl Page {
         if self.closed.replace(true) {
             return;
         }
-        if let Some(live) = self.live.borrow_mut().take() {
-            let _ = unsafe { live.controller.Close() };
-        }
+        let live = self.live.borrow_mut().take();
         for waiter in self.exit_waiters.take() {
             waiter();
         }
-        window::destroy(self.host);
+        window::retire(self.host, live);
     }
 }
 
@@ -569,6 +580,7 @@ pub fn close_main_pump() {
     for page in pages {
         page.close();
     }
+    jobs::run_all_now();
     runtime::close();
 }
 

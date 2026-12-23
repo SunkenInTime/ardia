@@ -176,6 +176,17 @@ mod tests {
     }
 
     #[test]
+    fn every_login_message_that_acts_names_its_origin() {
+        for posted in super::LOGINS_SCRIPT.split("post(\"login").skip(1) {
+            let body = &posted[..posted.find("});").unwrap_or(posted.len())];
+            assert!(
+                body.contains("location.origin") || body.contains("event: \"hide\""),
+                "the app drops a login message without its origin: {body}"
+            );
+        }
+    }
+
+    #[test]
     fn a_long_lived_page_keeps_only_its_latest_frames() {
         use super::{FRAMES_PER_TAB, FrameOrder, TabId};
         let tab = TabId::new("frames-tab");

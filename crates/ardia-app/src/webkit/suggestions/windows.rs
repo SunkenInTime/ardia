@@ -17,7 +17,6 @@ struct Shown {
     selected: Option<usize>,
     pick: fn(&AppCoordinator, &TabId, Row),
     sync: fn(&TabId),
-    dismiss: fn(),
 }
 
 static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
@@ -60,7 +59,7 @@ pub(crate) fn show(
     rect: (f64, f64, f64, f64),
     pick: fn(&AppCoordinator, &TabId, Row),
     sync: fn(&TabId),
-    dismiss: fn(),
+    _: fn(),
 ) -> Result<(), ()> {
     with_shown(|shown| {
         *shown = Some(Shown {
@@ -71,7 +70,6 @@ pub(crate) fn show(
             selected: None,
             pick,
             sync,
-            dismiss,
         });
     });
     app.signal.emit(HostTopics::PAGE);
@@ -170,20 +168,5 @@ impl AppCoordinator {
             pick(app, &tab, row);
             let _ = crate::webkit::page::focus(&tab);
         });
-    }
-
-    pub(crate) fn dismiss_page_suggestions(&self, tab: &TabId) {
-        let gone = with_shown(|shown| {
-            shown
-                .as_ref()
-                .is_some_and(|shown| shown.tab == *tab)
-                .then(|| shown.take())
-                .flatten()
-        });
-        if let Some(shown) = gone {
-            (shown.sync)(&shown.tab);
-            (shown.dismiss)();
-            redraw(&shown.app);
-        }
     }
 }

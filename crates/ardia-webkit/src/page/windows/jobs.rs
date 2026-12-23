@@ -90,6 +90,14 @@ pub(crate) fn after(milliseconds: u32, then: impl FnOnce() + 'static) {
     }
 }
 
+pub(super) fn run_all_now() {
+    let timed: Vec<Box<dyn FnOnce()>> =
+        TIMED.with_borrow_mut(|timed| timed.drain().map(|(_, then)| then).collect());
+    for then in timed {
+        then();
+    }
+}
+
 pub(super) fn rang(timer: usize) {
     let id = (timer - window::FIRST_TIMER) as u64;
     if let Some(port) = port() {

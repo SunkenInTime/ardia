@@ -127,6 +127,32 @@ impl AppCoordinator {
         });
     }
 
+    fn webkit_read_stored_logins<T: 'static>(
+        &self,
+        tab: &TabId,
+        read: impl FnOnce(&Value) -> T + 'static,
+        done: impl FnOnce(&AppCoordinator, Option<T>) + 'static,
+    ) {
+        let (Some(engine), Some(dir)) = (self.engine(), self.webkit_profile_dir(tab)) else {
+            return;
+        };
+        let reply =
+            engine.call_service_secret("ac_passwords_logins", &dir, Zeroizing::new("{}".into()));
+        let me = self.weak();
+        self.spawn(async move {
+            let found = match reply.await {
+                Ok(all) if all.expose().get("error").is_none() => Some(read(all.expose())),
+                _ => {
+                    log::info!("the saved logins couldn't be read for a page in Edge");
+                    None
+                }
+            };
+            if let Some(coordinator) = me.upgrade() {
+                done(&coordinator, found);
+            }
+        });
+    }
+
     pub(crate) fn webkit_login_field(&self, tab: &TabId, message: &PageMessage) {
         let data = &message.data;
         let claimed = data.get("origin").and_then(Value::as_str).map(normalized);
@@ -185,6 +211,8 @@ impl AppCoordinator {
                 .map(|(_, logins)| logins.clone())
         });
         let call_tab = tab.clone();
+        let listed_tab = tab.clone();
+        let listed_origin = origin.to_owned();
         let tab = tab.clone();
         let origin = origin.to_owned();
         let present = move |c: &AppCoordinator, logins: Vec<Login>| {
@@ -211,12 +239,30 @@ impl AppCoordinator {
             "ac_passwords_page_logins",
             json!({ "url": url }),
             move |c, reply| {
-                let logins = logins_from(&reply);
-                if reply.get("error").is_none() {
+                let keep = |logins: &Vec<Login>| {
                     with_book(|book| {
                         book.listings
                             .insert(listing, (Instant::now(), logins.clone()));
                     });
+                };
+                if lacks_call(&reply) {
+                    c.webkit_read_stored_logins(
+                        &listed_tab,
+                        move |all| {
+                            stored_logins(all, &listed_origin, super::site_data::site_of_host)
+                        },
+                        move |c, logins| {
+                            if let Some(logins) = &logins {
+                                keep(logins);
+                            }
+                            present(c, logins.unwrap_or_default());
+                        },
+                    );
+                    return;
+                }
+                let logins = logins_from(&reply);
+                if reply.get("error").is_none() {
+                    keep(&logins);
                 }
                 present(c, logins);
             },
@@ -294,18 +340,21 @@ impl AppCoordinator {
             args,
             move |c, reply| {
                 if lacks_call(&reply) {
-                    let args = Zeroizing::new(
-                        json!({ "origin": field.origin, "username": login.username }).to_string(),
-                    );
-                    let username = login.username.clone();
-                    let origin = field.origin.clone();
-                    c.webkit_secret_call(
+                    let (realm, username) = (login.realm.clone(), login.username.clone());
+                    c.webkit_read_stored_logins(
                         &tab.clone(),
-                        "ac_passwords_reveal",
-                        args,
-                        move |c, reply| {
-                            if let Some(password) = reply.get("password").and_then(Value::as_str) {
-                                c.webkit_fill_login(&tab, &origin, &username, password);
+                        move |all| {
+                            stored_password(all, &realm, &username)
+                                .map(|password| Zeroizing::new(password.to_owned()))
+                        },
+                        move |c, password| {
+                            if let Some(password) = password.flatten() {
+                                c.webkit_fill_login(
+                                    &tab,
+                                    &field.origin,
+                                    &login.username,
+                                    &password,
+                                );
                             }
                         },
                     );

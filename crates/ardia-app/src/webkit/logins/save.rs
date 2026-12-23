@@ -1,4 +1,5 @@
 use super::*;
+use crate::counted::token;
 
 impl AppCoordinator {
     pub(crate) fn webkit_login_submitted(&self, tab: &TabId, message: &PageMessage) {
@@ -47,52 +48,74 @@ impl AppCoordinator {
         let args = Zeroizing::new(
             json!({ "url": url, "username": username, "password": password.as_str() }).to_string(),
         );
+        let landing = Pending {
+            url,
+            origin: origin.clone(),
+            username: username.clone(),
+            password: password.clone(),
+            update: false,
+            field,
+            usernames: vec![username.clone()],
+        };
         let tab = tab.clone();
         self.webkit_secret_call(
             &tab.clone(),
             "ac_passwords_page_submitted",
             args,
             move |c, reply| {
-                let state = reply
-                    .get("state")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let pending = |update: bool, username: String, usernames: Vec<String>| Pending {
-                    url: url.clone(),
-                    origin: origin.clone(),
-                    username,
-                    password: password.clone(),
-                    update,
-                    field: field.clone(),
-                    usernames,
-                };
-                match state {
-                    "save" => c.webkit_offer_save(
-                        &tab,
-                        pending(false, username.clone(), vec![username.clone()]),
-                    ),
-                    "update" => {
-                        let saved = reply
-                            .get("username")
-                            .and_then(Value::as_str)
-                            .unwrap_or(&username)
-                            .to_owned();
-                        let usernames = reply
-                            .get("usernames")
-                            .and_then(Value::as_array)
-                            .map(|list| {
-                                list.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_else(|| vec![saved.clone()]);
-                        c.webkit_offer_save(&tab, pending(true, saved, usernames));
-                    }
-                    _ => {}
+                if lacks_call(&reply) {
+                    let (name, secret, from) = (username.clone(), password.clone(), origin.clone());
+                    c.webkit_read_stored_logins(
+                        &tab.clone(),
+                        move |all| submitted_state(all, &from, &name, &secret),
+                        move |c, told| {
+                            if let Some(told) = told {
+                                c.webkit_offer_submitted(&tab, &told, landing);
+                            }
+                        },
+                    );
+                    return;
                 }
+                c.webkit_offer_submitted(&tab, &reply, landing);
             },
         );
+    }
+
+    fn webkit_offer_submitted(&self, tab: &TabId, reply: &Value, landing: Pending) {
+        let state = reply
+            .get("state")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match state {
+            "save" => self.webkit_offer_save(tab, landing),
+            "update" => {
+                let saved = reply
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&landing.username)
+                    .to_owned();
+                let usernames = reply
+                    .get("usernames")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_else(|| vec![saved.clone()]);
+                self.webkit_offer_save(
+                    tab,
+                    Pending {
+                        update: true,
+                        username: saved,
+                        usernames,
+                        ..landing
+                    },
+                );
+            }
+            _ => {}
+        }
     }
 
     fn webkit_offer_save(&self, tab: &TabId, pending: Pending) {
@@ -283,9 +306,9 @@ impl AppCoordinator {
                     tab,
                     "ac_passwords_page_never",
                     json!({ "url": login.url }),
-                    move |_, reply| {
+                    move |c, reply| {
                         if lacks_call(&reply) {
-                            with_book(|book| book.never.insert(origin));
+                            c.webkit_never_save(origin);
                         }
                     },
                 );
@@ -295,6 +318,49 @@ impl AppCoordinator {
             | PasswordPromptAction::Dismiss => {}
         }
         true
+    }
+
+    fn never_saved_file(&self) -> Option<std::path::PathBuf> {
+        Some(
+            self.config()
+                .data_dir
+                .as_ref()?
+                .join("never-save-logins.json"),
+        )
+    }
+
+    pub(crate) fn load_never_saved_logins(&self) {
+        let Some(file) = self.never_saved_file() else {
+            return;
+        };
+        let _ = crate::counted::thread_under("never-saved-logins", token(), move || {
+            let origins: Vec<String> = std::fs::read(file)
+                .ok()
+                .and_then(|data| serde_json::from_slice(&data).ok())
+                .unwrap_or_default();
+            with_book(|book| book.never.extend(origins));
+        });
+    }
+
+    fn webkit_never_save(&self, origin: String) {
+        let origins = with_book(|book| {
+            book.never.insert(origin);
+            let mut origins: Vec<String> = book.never.iter().cloned().collect();
+            origins.sort();
+            origins
+        });
+        let Some(file) = self.never_saved_file() else {
+            return;
+        };
+        let _ = crate::counted::thread_under("never-saved-logins", token(), move || {
+            let Ok(data) = serde_json::to_vec(&origins) else {
+                return;
+            };
+            let partial = file.with_extension("partial");
+            if std::fs::write(&partial, data).is_ok() && std::fs::rename(&partial, &file).is_err() {
+                let _ = std::fs::remove_file(&partial);
+            }
+        });
     }
 
     pub(crate) fn webkit_logins_committed(&self, tab: &TabId) {
