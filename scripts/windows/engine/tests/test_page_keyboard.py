@@ -90,6 +90,18 @@ class WebContents {
 };
 }
 ''',
+    'components/web_modal/web_contents_modal_dialog_manager.h': r'''
+#pragma once
+#include "content/public/browser/web_contents.h"
+namespace web_modal {
+struct WebContentsModalDialogManager {
+  bool open = false;
+  bool IsDialogActive() const { return open; }
+  static WebContentsModalDialogManager* FromWebContents(content::WebContents*) { return over_the_tab; }
+  static inline WebContentsModalDialogManager* over_the_tab = nullptr;
+};
+}
+''',
 }
 
 CASES = r'''
@@ -97,6 +109,7 @@ CASES = r'''
 
 #include <iostream>
 
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/web_contents.h"
 
 struct Tab {
@@ -144,6 +157,15 @@ int main() {
     Expect(!TellPageItHasTheKeyboard(&asking.contents) && asking.Told() == 0, "nothing happens while the question is open");
     asking.view.page.process.blocked = false;
     Expect(TellPageItHasTheKeyboard(&asking.contents) && asking.Told() == 1, "it's told after the answer");
+  }
+  {
+    Tab covered;
+    web_modal::WebContentsModalDialogManager login{true};
+    web_modal::WebContentsModalDialogManager::over_the_tab = &login;
+    Expect(!TellPageItHasTheKeyboard(&covered.contents) && covered.Told() == 0 && !covered.typing.client, "nothing happens under a login window");
+    login.open = false;
+    Expect(TellPageItHasTheKeyboard(&covered.contents) && covered.Told() == 1, "a manager without an open window changes nothing");
+    web_modal::WebContentsModalDialogManager::over_the_tab = nullptr;
   }
   {
     Tab closed;

@@ -1,5 +1,6 @@
 #include "ardia/win/page_keyboard.h"
 
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -14,6 +15,11 @@ bool TellPageItHasTheKeyboard(content::WebContents* contents) {
   content::RenderWidgetHostView* view =
       contents ? contents->GetRenderWidgetHostView() : nullptr;
   if (!view || !view->HasFocus()) {
+    return false;
+  }
+  auto* dialogs =
+      web_modal::WebContentsModalDialogManager::FromWebContents(contents);
+  if (dialogs && dialogs->IsDialogActive()) {
     return false;
   }
   content::RenderWidgetHost* page = view->GetRenderWidgetHost();
