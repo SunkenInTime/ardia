@@ -136,15 +136,18 @@ std::string AccountText(const std::wstring& sid) {
   DWORD domain_size = static_cast<DWORD>(domain.size());
   SID_NAME_USE use = SidTypeUnknown;
   PSID raw = nullptr;
+  bool missing = false;
   if (policy::BelongsToThisPc(sid, ThisPcSid()) &&
       ::ConvertStringSidToSidW(sid.c_str(), &raw)) {
     const Local owned(raw);
     if (!::LookupAccountSidW(nullptr, raw, name.data(), &name_size,
                              domain.data(), &domain_size, &use)) {
+      missing = ::GetLastError() == ERROR_NONE_MAPPED;
       name[0] = L'\0';
     }
   }
-  return base::WideToUTF8(policy::AccountText(sid, domain.data(), name.data()));
+  return base::WideToUTF8(
+      policy::AccountText(sid, domain.data(), name.data(), missing));
 }
 
 std::wstring TokenSid(HANDLE token, TOKEN_INFORMATION_CLASS what) {

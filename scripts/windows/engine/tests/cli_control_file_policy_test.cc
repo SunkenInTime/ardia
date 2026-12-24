@@ -239,12 +239,13 @@ void TestRefusalNamesTheAccount() {
   assert(!BelongsToThisPc(L"S-1-12-1-1-2-3-4", pc));
   assert(!BelongsToThisPc(L"", pc));
 
-  assert(AccountText(kOtherUser, L"PC", L"SandboxUsers") ==
+  assert(AccountText(kOtherUser, L"PC", L"SandboxUsers", false) ==
          L": PC\\SandboxUsers.");
-  assert(AccountText(kEveryone, L"", L"Everyone") == L": Everyone.");
-  assert(AccountText(kOtherUser, L"", L"") ==
+  assert(AccountText(kEveryone, L"", L"Everyone", false) == L": Everyone.");
+  assert(AccountText(kOtherUser, L"", L"", false) == L": " + kOtherUser + L".");
+  assert(AccountText(kOtherUser, L"", L"", true) ==
          L": " + kOtherUser + L", which isn't an account on this PC.");
-  assert(AccountText(L"", L"", L"") == L".");
+  assert(AccountText(L"", L"", L"", false) == L".");
 }
 
 void TestFileStaysOwnerOnly() {

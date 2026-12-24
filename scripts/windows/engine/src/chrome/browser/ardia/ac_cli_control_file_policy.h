@@ -95,12 +95,14 @@ inline bool BelongsToThisPc(std::wstring_view sid, const std::wstring& pc) {
 
 inline std::wstring AccountText(const std::wstring& sid,
                                 const std::wstring& domain,
-                                const std::wstring& name) {
+                                const std::wstring& name,
+                                bool missing) {
   if (!ValidSid(sid)) {
     return L".";
   }
   if (name.empty()) {
-    return L": " + sid + L", which isn't an account on this PC.";
+    return L": " + sid +
+           (missing ? L", which isn't an account on this PC." : L".");
   }
   return L": " + (domain.empty() ? name : domain + L"\\" + name) + L".";
 }
