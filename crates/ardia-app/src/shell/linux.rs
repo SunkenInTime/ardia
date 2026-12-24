@@ -1,13 +1,12 @@
 use crate::shell::Shell;
 #[cfg(not(windows))]
 use crate::shell::ShellBackend;
-use crate::shell::{DownloadsQuestion, ShellMode};
+use crate::shell::ShellMode;
 #[cfg(not(windows))]
 use ardia_state::{WindowId, windows::WindowKind};
 #[cfg(not(windows))]
 use gpui::AnyWindowHandle;
 use gpui::App;
-use gpui::Window;
 use std::sync::Arc;
 impl ShellBackend for Shell {
     fn install_controls(cx: &mut App, _: ShellMode) {
@@ -30,20 +29,6 @@ impl ShellBackend for Shell {
         cx: &App,
     ) -> Option<ardia_ui::UtilityPlacement> {
         crate::window_frames::saved_utility_placement(kind, data_dir, false, cx)
-    }
-
-    fn show_downloads(
-        question: &DownloadsQuestion,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> futures::channel::oneshot::Receiver<usize> {
-        ardia_ui::host::confirmation_prompt(
-            false,
-            &question.detail,
-            &question.leave,
-            &question.keep,
-        )
-        .show(window, cx, &question.title)
     }
 }
 

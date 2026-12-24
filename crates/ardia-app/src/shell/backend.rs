@@ -37,13 +37,13 @@ pub(crate) trait ShellBackend {
         window: &mut Window,
         cx: &mut App,
     ) -> futures::channel::oneshot::Receiver<usize> {
-        window.prompt(
-            gpui::PromptLevel::Warning,
-            &question.title,
-            Some(&question.detail),
-            &[question.leave.as_str(), question.keep.as_str()],
-            cx,
+        ardia_ui::host::confirmation_prompt(
+            false,
+            &question.detail,
+            &question.leave,
+            &question.keep,
         )
+        .show(window, cx, &question.title)
     }
 
     fn ask_without_a_window(

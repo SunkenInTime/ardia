@@ -54,8 +54,10 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
         item(state, Command::NewTab, "plus.app"),
         item(state, Command::NewWindow, "macwindow.badge.plus"),
         item(state, Command::NewIncognitoWindow, "eyeglasses"),
+        item(state, Command::ReopenClosedTab, "arrow.uturn.backward"),
         MenuEntry::Separator,
         item(state, Command::ShowHistory, "clock"),
+        item(state, Command::ManageBookmarks, "bookmark"),
         item(state, Command::Downloads, "arrow.down.circle"),
         item(state, Command::ManageExtensions, "puzzlepiece.extension"),
         MenuEntry::Separator,
@@ -68,7 +70,13 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
         MenuEntry::Separator,
         item(state, Command::FindInPage, "magnifyingglass"),
         item(state, Command::Print, "printer"),
+        item(
+            state,
+            Command::DevTools,
+            "chevron.left.forwardslash.chevron.right",
+        ),
         MenuEntry::Separator,
+        item(state, Command::ImportBrowserData, "square.and.arrow.down"),
         item(state, Command::OpenSettings, "gearshape"),
         MenuEntry::submenu(
             "help",
@@ -79,6 +87,11 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
                 item(state, Command::ReleaseNotes, "sparkles"),
                 item(state, Command::CopyDiagnostics, "clipboard"),
                 item(state, Command::ReportProblem, "exclamationmark.triangle"),
+                MenuEntry::Separator,
+                MenuItem::new("about", "About Ardia")
+                    .symbol("info.circle")
+                    .msg(Msg::command("about"))
+                    .entry(),
             ],
         )
         .symbol("questionmark.circle"),
