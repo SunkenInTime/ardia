@@ -6,7 +6,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CapturePreviewCompletedHandler, ClearBrowsingDataCompletedHandler,
     FindActiveMatchIndexChangedEventHandler, FindMatchCountChangedEventHandler,
-    FindStartCompletedHandler,
+    FindStartCompletedHandler, ShowSaveAsUICompletedHandler,
 };
 use windows::Win32::System::Com::{IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -25,13 +25,19 @@ pub fn load(tab: &TabId, url: &str) {
 }
 
 pub fn go_back(tab: &TabId) {
-    if let Some((_, live)) = live_of(tab) {
+    let Some((page, live)) = live_of(tab) else {
+        return;
+    };
+    if super::flag(|out| unsafe { live.web.CanGoBack(out) }) || !page.step(true) {
         let _ = unsafe { live.web.GoBack() };
     }
 }
 
 pub fn go_forward(tab: &TabId) {
-    if let Some((_, live)) = live_of(tab) {
+    let Some((page, live)) = live_of(tab) else {
+        return;
+    };
+    if super::flag(|out| unsafe { live.web.CanGoForward(out) }) || !page.step(false) {
         let _ = unsafe { live.web.GoForward() };
     }
 }
@@ -44,16 +50,46 @@ pub fn reload(tab: &TabId, ignore_cache: bool) {
         page.start();
         return;
     };
-    if ignore_cache {
-        protocol(
-            &live.web,
-            "Page.reload",
-            &serde_json::json!({ "ignoreCache": true }),
-            |_| {},
-        );
-    } else {
-        let _ = unsafe { live.web.Reload() };
+    page.once_rules_known(&page.source(), move || {
+        if ignore_cache {
+            protocol(
+                &live.web,
+                "Page.reload",
+                &serde_json::json!({ "ignoreCache": true }),
+                |_| {},
+            );
+        } else {
+            let _ = unsafe { live.web.Reload() };
+        }
+    });
+}
+
+pub(crate) fn print_page(tab: &TabId) -> bool {
+    let Some((page, live)) = live_of(tab) else {
+        return false;
+    };
+    page.give_focus();
+    let shown = live
+        .web
+        .cast::<ICoreWebView2_16>()
+        .and_then(|web| unsafe { web.ShowPrintUI(COREWEBVIEW2_PRINT_DIALOG_KIND_BROWSER) });
+    if let Err(problem) = &shown {
+        log::warn!("the print dialog of a page in Edge didn't open: {problem}");
     }
+    shown.is_ok()
+}
+
+pub(crate) fn open_developer_tools(tab: &TabId) -> bool {
+    live_of(tab).is_some_and(|(_, live)| unsafe { live.web.OpenDevToolsWindow() }.is_ok())
+}
+
+pub(crate) fn save_page_as(tab: &TabId) -> bool {
+    live_of(tab)
+        .and_then(|(_, live)| live.web.cast::<ICoreWebView2_25>().ok())
+        .is_some_and(|web| {
+            let done = ShowSaveAsUICompletedHandler::create(Box::new(|_, _| Ok(())));
+            unsafe { web.ShowSaveAsUI(&done) }.is_ok()
+        })
 }
 
 pub fn stop(tab: &TabId) {
@@ -84,6 +120,7 @@ pub fn set_zoom(tab: &TabId, zoom: f64) {
         return;
     };
     page.zoom.set(zoom);
+    page.follows_default_zoom.set(super::at_default_zoom(zoom));
     if let Some(live) = page.live() {
         let _ = unsafe { live.controller.SetZoomFactor(zoom) };
     }
@@ -272,10 +309,14 @@ pub fn set_visible(tab: &TabId, visible: bool) {
     }
 }
 
-pub fn stop_capture(tab: &TabId, _: &str) {
-    if let Some((_, live)) = live_of(tab) {
-        let _ = unsafe { live.web.Reload() };
-    }
+pub fn stop_capture(tab: &TabId, kind: &str) {
+    super::bridge::tell_every_frame(
+        tab,
+        &format!(
+            "document.dispatchEvent(new CustomEvent(\"ardia:stop-capture\", {{ detail: {} }}))",
+            serde_json::json!(kind)
+        ),
+    );
 }
 
 pub fn focus(tab: &TabId) -> Option<bool> {
@@ -342,6 +383,9 @@ pub fn clear_browsing_data(
     }
     if cache {
         kinds.0 |= COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE.0;
+    }
+    if history {
+        super::past::forget_all(profile);
     }
     if kinds.0 == 0 || !runtime::available() || !runtime::used_before() {
         return done(true);

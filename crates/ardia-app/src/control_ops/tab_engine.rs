@@ -75,6 +75,17 @@ pub fn engine_failure(problem: impl std::fmt::Display) -> ControlError {
     failed(problem.to_string())
 }
 
+fn in_the_second_engine(tab: &TabId) -> ControlError {
+    let engine = if ardia_state::engines::second_engine_is_edge() {
+        "Edge"
+    } else {
+        "WebKit"
+    };
+    failed(format!(
+        "Tab {tab} is open in {engine}, where programs can't read or control pages. Open it in Chromium first."
+    ))
+}
+
 fn no_page(tab: &TabId) -> ControlError {
     failed(format!("Tab {tab} has no page open."))
 }
@@ -140,7 +151,13 @@ fn target_tab(
 ) -> Result<(EngineTab, Serving), ControlError> {
     let state = c.store().snapshot();
     let tab = tab_of(&state, params.get("tab"))?;
-    let target = engine_tab(c, &tab).ok_or_else(|| no_page(&tab))?;
+    let target = engine_tab(c, &tab).ok_or_else(|| {
+        if crate::webkit::page::has(&tab) {
+            in_the_second_engine(&tab)
+        } else {
+            no_page(&tab)
+        }
+    })?;
     Ok((target, Serving::new(c, connection, method)))
 }
 

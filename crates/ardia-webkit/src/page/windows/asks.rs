@@ -130,6 +130,20 @@ impl Page {
         if let Ok(args) = args.cast::<ICoreWebView2PermissionRequestedEventArgs2>() {
             unsafe { args.SetHandled(true) }?;
         }
+        if kind == "clipboard"
+            && let "allow" | "block" = crate::site_settings::policy(&self.profile, &origin)
+                .clipboard
+                .as_str()
+        {
+            let allowed = crate::site_settings::policy(&self.profile, &origin).clipboard == "allow";
+            return unsafe {
+                args.SetState(if allowed {
+                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                } else {
+                    COREWEBVIEW2_PERMISSION_STATE_DENY
+                })
+            };
+        }
         let later = unsafe { args.GetDeferral() }?;
         let args = args.clone();
         crate::permissions::request(

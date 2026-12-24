@@ -27,6 +27,8 @@ pub(crate) fn second_engine_ready(backend: ardia_engine::EngineBackend) -> bool 
 }
 
 impl AppCoordinator {
+    pub(crate) fn install_webkit_site_rules(&self) {}
+
     pub(crate) fn place_webkit_pages(
         &self,
         _: &ardia_state::WindowId,

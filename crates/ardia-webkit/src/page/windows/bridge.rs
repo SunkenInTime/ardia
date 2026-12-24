@@ -374,6 +374,29 @@ pub(super) fn evaluate_main(
     });
 }
 
+pub(super) fn tell_every_frame(tab: &TabId, code: &str) {
+    let Some((_, live)) = super::live_of(tab) else {
+        return;
+    };
+    evaluate_main(&live.web, code.to_owned(), |_| {});
+    let frames: Vec<Frame> = FRAMES.with_borrow(|frames| {
+        frames
+            .iter()
+            .filter(|((owner, _), frame)| owner == tab && !frame.main)
+            .map(|(_, frame)| frame.clone())
+            .collect()
+    });
+    for frame in frames {
+        evaluate_in(
+            &live.web,
+            frame.session.as_deref(),
+            frame.context,
+            code,
+            |_| {},
+        );
+    }
+}
+
 pub(crate) fn run(
     tab: &TabId,
     frame: Option<&str>,

@@ -223,8 +223,12 @@ fn place(id: &str, folder: Option<PathBuf>, ask: bool) {
     };
     let folder = folder.unwrap_or_else(downloads_folder);
     if !ask || background() {
-        let free = placed_candidates(&folder.join(name)).find(|path| !path.exists());
-        return start(id, free);
+        let id = id.to_owned();
+        return crate::page::off_the_main_thread(
+            "edge-download-name",
+            move || placed_candidates(&folder.join(name)).find(|path| !path.exists()),
+            move |free| start(&id, free.flatten()),
+        );
     }
     let id = id.to_owned();
     crate::page::off_the_main_thread(

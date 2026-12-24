@@ -821,6 +821,9 @@ impl AppCoordinator {
                 finished_pending,
             } => {
                 self.apply_webkit_commit(&listed, &url);
+                if self.bridge.lock().prompts.forget_popups(&tab) {
+                    self.publish_prompts(&tab);
+                }
                 if !listed.is_incognito() {
                     self.note_webkit_commit(&tab, &state.engine_profile(&listed.profile_id), &url);
                 }

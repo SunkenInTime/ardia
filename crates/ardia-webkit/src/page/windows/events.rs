@@ -12,7 +12,7 @@ use webview2_com::{
     SourceChangedEventHandler, WindowCloseRequestedEventHandler, ZoomFactorChangedEventHandler,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_MBUTTON, VK_SHIFT,
+    GetAsyncKeyState, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MBUTTON, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
 use windows::core::Interface as _;
@@ -90,6 +90,7 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
                 let Some(args) = args else { return Ok(()) };
                 let url = text(|out| args.Uri(out));
                 with(&me, |page| {
+                    page.follow_rules(&url);
                     *page.provisional.borrow_mut() = Some(url);
                     page.loading.set(true);
                     page.emit(WebKitEvent::Progress(STARTED));
@@ -101,7 +102,10 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
         let me = Rc::downgrade(page);
         web.add_ContentLoading(
             &ContentLoadingEventHandler::create(Box::new(move |_, _| {
-                with(&me, |page| page.committed_document())
+                with(&me, |page| {
+                    page.committed_document();
+                    page.arrived();
+                })
             })),
             &mut token,
         )?;
@@ -119,7 +123,7 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
         web.add_HistoryChanged(
             &HistoryChangedEventHandler::create(Box::new(move |_, _| {
                 with(&me, |page| {
-                    page.read_history();
+                    page.read_past();
                     page.queue_navigation();
                 })
             })),
@@ -309,6 +313,11 @@ impl Page {
     pub(super) fn took(&self, kind: &str, data: &serde_json::Value, main: bool) -> bool {
         match kind {
             "press" => self.emit(WebKitEvent::PersonInput),
+            "windowsKey" => {
+                let down = data.get("down").and_then(serde_json::Value::as_bool) == Some(true);
+                let message = if down { WM_KEYDOWN } else { WM_KEYUP };
+                window::key_taken(self.host, message, usize::from(VK_LWIN.0), 0);
+            }
             "key" => {
                 if let Some(key) = unclaimed_key(data) {
                     self.emit(WebKitEvent::UnclaimedKey(key));
@@ -333,8 +342,14 @@ impl Page {
     fn committed_document(&self) {
         let url = self.source();
         *self.committed.borrow_mut() = url.clone();
+        if let Some(origin) = crate::site_settings::origin_of(&url) {
+            crate::site_data::note_ported_origin(&self.profile, &origin);
+        }
         self.theme.borrow_mut().take();
         self.documents.set(self.documents.get().saturating_add(1));
+        if let Some(tab) = self.tab.borrow().as_ref() {
+            BLOCKED.with_borrow_mut(|asks| asks.retain(|_, (from, _)| from != tab));
+        }
         self.apply_backdrop();
         self.emit(WebKitEvent::Committed {
             url,
@@ -367,8 +382,10 @@ impl Page {
             url,
             committed_url: committed,
             title: text(|out| unsafe { live.web.DocumentTitle(out) }),
-            can_go_back: flag(|out| unsafe { live.web.CanGoBack(out) }),
-            can_go_forward: flag(|out| unsafe { live.web.CanGoForward(out) }),
+            can_go_back: self.past.borrow().has_earlier()
+                || flag(|out| unsafe { live.web.CanGoBack(out) }),
+            can_go_forward: self.past.borrow().has_later()
+                || flag(|out| unsafe { live.web.CanGoForward(out) }),
             loading: self.loading.get(),
             theme_color: self.theme.borrow().clone(),
         }));
@@ -419,10 +436,14 @@ impl Page {
         if let Some(size) = self.floats(&url) {
             return self.open_floating(args, size);
         }
-        if popup_blocked(wanted, flag(|out| unsafe { args.IsUserInitiated(out) })) {
+        let asking = crate::site_settings::origin_of(&self.committed.borrow());
+        let allowed = asking.as_deref().is_some_and(|origin| {
+            crate::site_answers::answer(&self.profile, origin, crate::site_answers::POPUPS)
+                == Some(true)
+        });
+        if !allowed && popup_blocked(wanted, flag(|out| unsafe { args.IsUserInitiated(out) })) {
             let id = uuid::Uuid::new_v4().to_string();
-            let origin =
-                crate::site_settings::origin_of(&self.committed.borrow()).unwrap_or_default();
+            let origin = asking.unwrap_or_default();
             if let Some(tab) = self.tab.borrow().clone() {
                 BLOCKED.with_borrow_mut(|asks| asks.insert(id.clone(), (tab, url.clone())));
             }

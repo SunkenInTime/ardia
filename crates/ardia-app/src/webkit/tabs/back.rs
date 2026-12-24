@@ -50,6 +50,25 @@ impl AppCoordinator {
             .collect()
     }
 
+    pub(crate) fn carry_history_of_reopened(&self, reopened: &[(TabId, TabId)]) {
+        if reopened.is_empty() {
+            return;
+        }
+        let state = self.store().snapshot();
+        for (closed, tab) in reopened.iter().filter(|(closed, tab)| closed != tab) {
+            if let Some(listed) = state.tab(tab.as_str())
+                && !listed.is_incognito()
+                && self.page_engine_of(&state, tab) == PageEngine::Webkit
+            {
+                crate::webkit::page::copy_history(
+                    tab,
+                    closed,
+                    &state.engine_profile(&listed.profile_id),
+                );
+            }
+        }
+    }
+
     pub(crate) fn opening_history(&self, tab: &TabId) -> OpeningHistory {
         let bridge = self.bridge.lock();
         let book = &bridge.webkit;

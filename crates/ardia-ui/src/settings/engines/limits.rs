@@ -76,6 +76,14 @@ const EDGE_LIMITS: [LimitGroup; 3] = [
                 label: "Offline Data",
                 detail: "Kept per engine, so some apps sign out",
             },
+            Limit {
+                label: "Autoplay Rules",
+                detail: "Not applied",
+            },
+            Limit {
+                label: "Blocked Cookies",
+                detail: "The site opens in Chromium instead",
+            },
         ],
         only_while_blocking: false,
     },
