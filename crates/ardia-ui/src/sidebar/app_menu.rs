@@ -77,6 +77,7 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
             vec![
                 item(state, Command::KeyboardShortcuts, "keyboard"),
                 item(state, Command::ReleaseNotes, "sparkles"),
+                item(state, Command::CopyDiagnostics, "clipboard"),
                 item(state, Command::ReportProblem, "exclamationmark.triangle"),
             ],
         )

@@ -955,7 +955,8 @@ hermes) is built at start, the dyld shared cache's range is "system", anything e
 into a freeze the watchdog writes the record into one of 20 fixed 4 KB slots (frames stop short of the slot's last 640 bytes, so the images and end marker always fit) of `freezes.txt` in the data folder,
 preformatted into a static buffer with `pwrite` to a file opened at start, so a force quit still leaves it; the frozen
 thread's recovery rewrites the slot with its length, and JS adds the job that was running. Help › Copy Last Freeze
-copies the latest; Copy Diagnostics carries one line (count today, longest, last cause). Hermes's offsets name GC
+copies the latest on macOS. Help › Copy Diagnostics copies the app version, engine, window, tab and profile counts,
+and the WebKit fault summary. It is available on macOS, Linux and Windows. Hermes's offsets name GC
 (`HadesGC::*`) or the interpreter (`Interpreter::interpretFunction`) from the release framework's own local symbols.
 
 Idle cost of the watchdog, 2026-11-17: native-bench `--only idle` on a Release build with `ARDIA_TEST=freezeWatchActive=1`

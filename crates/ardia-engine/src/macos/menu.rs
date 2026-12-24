@@ -1213,6 +1213,22 @@ mod tests {
     }
 
     #[test]
+    fn help_keeps_copy_diagnostics_routed_to_its_command() {
+        let bar = dia_menu_bar(&context());
+        let commands = bar.commands();
+        let diagnostics = commands
+            .iter()
+            .find(|command| command.command == "copyDiagnostics")
+            .expect("Help lists Copy Diagnostics");
+        assert_eq!(diagnostics.title, "Copy Diagnostics");
+        assert!(
+            commands
+                .iter()
+                .any(|command| command.command == "copyLastFreeze")
+        );
+    }
+
+    #[test]
     fn dynamic_lists_fill_their_menus() {
         let bar = dia_menu_bar(&context());
         let commands = bar.commands();

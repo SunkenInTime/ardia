@@ -104,6 +104,7 @@ fn the_windows_and_linux_app_menu_offers_browser_layout_with_the_toggle_hint(
         Command::ShowHistory,
         Command::Downloads,
         Command::ManageExtensions,
+        Command::CopyDiagnostics,
         Command::Quit,
     ] {
         assert!(
