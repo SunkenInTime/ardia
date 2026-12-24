@@ -3,9 +3,7 @@
 use std::{
     cell::{Cell, RefCell},
     num::NonZeroIsize,
-    path::PathBuf,
     rc::{Rc, Weak},
-    str::FromStr,
     sync::{Arc, Once, atomic::AtomicBool},
     time::{Duration, Instant},
 };
@@ -14,7 +12,6 @@ use anyhow::{Context as _, Result};
 use futures::channel::oneshot::{self, Receiver};
 use gpui_util::ResultExt;
 use raw_window_handle as rwh;
-use smallvec::SmallVec;
 use windows::{
     Win32::{
         Foundation::*,
@@ -23,7 +20,7 @@ use windows::{
         System::{
             Com::*, Diagnostics::Debug::MessageBeep, LibraryLoader::*, Ole::*, SystemServices::*,
         },
-        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
+        UI::{Controls::*, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::*,
 };
@@ -120,6 +117,7 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) platform_window_handle: HWND,
     pub(crate) parent_hwnd: Option<HWND>,
     pub(crate) native_views: NativeViews,
+    pub(crate) fingers: crate::touch::Fingers,
     pub(crate) foreign_shades: crate::foreign_window_shade::ForeignShades,
 }
 
@@ -329,6 +327,7 @@ impl WindowsWindowInner {
             system_settings: WindowsSystemSettings::new(),
             parent_hwnd: context.parent_hwnd,
             native_views: NativeViews::default(),
+            fingers: Default::default(),
             foreign_shades: Default::default(),
         }))
     }
@@ -1110,11 +1109,7 @@ impl PlatformWindow for WindowsWindow {
             .spawn(async move {
                 unsafe { ReleaseCapture().log_err() };
                 handed.drag_from(window.hwnd).log_err();
-                let input = PlatformInput::FileDrop(FileDropEvent::Ended);
-                if let Some(mut func) = window.state.callbacks.input.take() {
-                    func(input);
-                    window.state.callbacks.input.set(Some(func));
-                }
+                window.dispatch_input(PlatformInput::FileDrop(FileDropEvent::Ended));
             })
             .detach();
         true

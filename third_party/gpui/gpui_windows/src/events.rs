@@ -10,7 +10,7 @@ use windows::{
         UI::{
             Controls::*,
             HiDpi::*,
-            Input::{Ime::*, KeyboardAndMouse::*},
+            Input::{Ime::*, KeyboardAndMouse::*, Pointer::GetPointerType},
             WindowsAndMessaging::*,
         },
     },
@@ -32,6 +32,7 @@ pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 11;
 pub(crate) const WM_GPUI_ATTACHED_QUIT: u32 = WM_USER + 12;
 
 pub(crate) const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
+const TOUCH_HOLD_TIMER_ID: usize = 2;
 
 /// Coordinates window draws on the UI thread. Owned by the platform and
 /// shared with every window (like `WindowsPlatformState::cursor_visible`),
@@ -190,6 +191,10 @@ impl WindowsWindowInner {
             WM_INPUTLANGCHANGE => self.handle_input_language_changed(),
             WM_SHOWWINDOW => self.handle_window_visibility_changed(handle, wparam),
             DM_POINTERHITTEST => self.handle_dm_pointer_hit_test(wparam),
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
+                self.handle_finger_msg(handle, msg, wparam, lparam)
+            }
+            WM_POINTERCAPTURECHANGED => self.handle_finger_lost_msg(handle, wparam),
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
             WM_GPUI_CURSOR_STYLE_CHANGED
@@ -352,9 +357,81 @@ impl WindowsWindowInner {
                 WindowsDispatcher::execute_runnable(runnable);
             }
             self.handle_paint_msg(handle)
+        } else if wparam.0 == TOUCH_HOLD_TIMER_ID {
+            unsafe { KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).log_err() };
+            for input in self.fingers.held().into_iter().flatten() {
+                self.dispatch_input(input);
+            }
+            Some(0)
         } else {
             None
         }
+    }
+
+    /// Follows fingers itself, so that a swipe scrolls instead of dragging what
+    /// is under it. Pens keep the mouse messages Windows makes from them.
+    fn handle_finger_msg(
+        &self,
+        handle: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<isize> {
+        let pointer = wparam.loword() as u32;
+        if message == WM_POINTERDOWN {
+            let mut kind = POINTER_INPUT_TYPE::default();
+            if unsafe { GetPointerType(pointer, &mut kind) }.is_err() || kind != PT_TOUCH {
+                return None;
+            }
+        } else if !self.fingers.follows(pointer) {
+            return None;
+        }
+        let mut at = POINT {
+            x: lparam.signed_loword().into(),
+            y: lparam.signed_hiword().into(),
+        };
+        unsafe { ScreenToClient(handle, &mut at).ok().log_err() };
+        let at = logical_point(at.x as f32, at.y as f32, self.state.scale_factor.get());
+        let input = match message {
+            WM_POINTERDOWN => {
+                let (input, alone) = self.fingers.lands(pointer, at);
+                unsafe {
+                    if alone {
+                        SetTimer(
+                            Some(handle),
+                            TOUCH_HOLD_TIMER_ID,
+                            crate::touch::HOLD_MILLISECONDS,
+                            None,
+                        );
+                    } else {
+                        KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).ok();
+                    }
+                }
+                Some(input)
+            }
+            WM_POINTERUPDATE => self.fingers.moves(pointer, at),
+            _ => {
+                unsafe { KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).ok() };
+                let canceled = wparam.hiword() as u32 & POINTER_MESSAGE_FLAG_CANCELED != 0;
+                self.fingers.lifts(pointer, canceled)
+            }
+        };
+        if let Some(input) = input {
+            self.dispatch_input(input);
+        }
+        Some(0)
+    }
+
+    fn handle_finger_lost_msg(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
+        let pointer = wparam.loword() as u32;
+        if !self.fingers.follows(pointer) {
+            return None;
+        }
+        unsafe { KillTimer(Some(handle), TOUCH_HOLD_TIMER_ID).ok() };
+        if let Some(input) = self.fingers.lifts(pointer, true) {
+            self.dispatch_input(input);
+        }
+        Some(0)
     }
 
     fn handle_paint_msg(&self, handle: HWND) -> Option<isize> {
