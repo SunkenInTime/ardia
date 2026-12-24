@@ -1,8 +1,10 @@
-use ardia_engine::{EngineBackend, EngineWindowId, TabOffer};
-use ardia_state::WindowId;
+use ardia_engine::desktop::original_of_private_profile;
+use ardia_engine::{EngineBackend, EngineTabId, EngineWindowId, TabInfo, TabOffer};
+use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::windows::WindowKind;
+use ardia_state::{TabId, WindowId};
 
-use crate::coordinator::AppCoordinator;
+use crate::coordinator::{AppCoordinator, Owner};
 
 const CHROMIUM_NEW_TAB_HOSTS: [&str; 3] = ["newtab", "new-tab-page", "new-tab-page-third-party"];
 
@@ -56,6 +58,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             if !inserted {
                 bridge.extension_windows.placements.remove(&tab);
+                bridge.held_private_offers.remove(&tab);
             }
             let adopted = bridge.adopting_offers.remove(&tab);
             let new_tab_page = if inserted {
@@ -80,10 +83,7 @@ impl AppCoordinator {
 
     pub(crate) fn take_tab_offer(&self, offer: TabOffer) {
         if !adopts_engine_offers(self.backend()) {
-            log::info!(
-                "the engine offered a tab for {} that this host doesn't adopt",
-                offer.url
-            );
+            log::info!("the engine offered a tab that this host doesn't adopt");
             return;
         }
         let Some(engine) = self.engine() else {
@@ -95,11 +95,15 @@ impl AppCoordinator {
             }
         };
         let new_tab_page = is_chromium_new_tab_page(&offer.url);
+        let mut held = false;
         let target = if new_tab_page {
             self.window_for_new_tab_offer(&offer)
                 .and_then(|window| self.engine_window(&window).map(|engine| (engine, window)))
         } else {
-            self.window_for_offer(&offer)
+            self.window_for_offer(&offer).or_else(|| {
+                held = true;
+                self.window_holding_private_offer(&offer)
+            })
         };
         let Some((engine_window, window)) = target else {
             log::info!("the engine offered a tab while no Ardia window takes tabs");
@@ -111,6 +115,9 @@ impl AppCoordinator {
             Ok(tab) => {
                 let mut bridge = self.bridge.lock();
                 bridge.adopting_offers.insert(tab);
+                if held {
+                    bridge.held_private_offers.insert(tab);
+                }
                 if new_tab_page {
                     bridge.new_tab_offers.insert(tab);
                 }
@@ -158,7 +165,12 @@ impl AppCoordinator {
 
     fn offer_privacy(&self, offer: &TabOffer) -> OfferPrivacy {
         let Some(profile) = offer.profile_id else {
-            return OfferPrivacy::Regular;
+            let private = original_of_private_profile(&offer.profile).is_some();
+            return if private {
+                OfferPrivacy::Unknown
+            } else {
+                OfferPrivacy::Regular
+            };
         };
         match self.profile_owner(profile) {
             Some(known) if known.owner.is_private() => OfferPrivacy::Private,
@@ -189,6 +201,78 @@ impl AppCoordinator {
                     .then(|| self.front_regular_window_taking_tabs())
                     .flatten()
             })
+    }
+
+    pub(crate) fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo) {
+        let Some((window, Some(placeholder))) =
+            self.open_window_for(WindowKind::Incognito, Some(known), info.profile)
+        else {
+            log::warn!("{tab} is private but has no private window, so it closes");
+            self.bridge.lock().closing_tabs.insert(tab);
+            if let Some(engine) = self.engine() {
+                let _ = engine.close_now(tab);
+            }
+            return;
+        };
+        log::info!("{tab} is private, so it moves to its own private window");
+        self.mute_until_shown(tab);
+        self.bridge.lock().strays.insert(window, tab);
+        if !info.url.is_empty() {
+            self.dispatch_quietly(Action::UpdatePage {
+                tab: placeholder,
+                update: PageUpdate {
+                    url: Some(info.url.clone()),
+                    title: (!info.title.is_empty()).then(|| info.title.clone()),
+                    ..PageUpdate::default()
+                },
+            });
+        }
+        self.mark_dirty();
+    }
+
+    fn mute_until_shown(&self, tab: EngineTabId) {
+        if adopts_engine_offers(self.backend())
+            && self
+                .engine()
+                .is_some_and(|engine| engine.set_muted(tab, true).is_ok())
+        {
+            self.bridge.lock().muted_strays.insert(tab);
+        }
+    }
+
+    pub(crate) fn close_unless_private(&self, tab: EngineTabId, private: bool) -> bool {
+        let held = self.bridge.lock().held_private_offers.remove(&tab);
+        if !held || private {
+            return false;
+        }
+        log::warn!("{tab} came from a private link but its profile is gone, so it closes");
+        self.bridge.lock().closing_tabs.insert(tab);
+        if let Some(engine) = self.engine() {
+            let _ = engine.close_now(tab);
+        }
+        true
+    }
+
+    pub(crate) fn private_page_has_its_window(&self, page: EngineTabId, tab: Option<&TabId>) {
+        let muted = self.bridge.lock().muted_strays.remove(&page);
+        match (muted, tab) {
+            (false, _) => {}
+            (true, Some(tab)) => self.send_mute_again(tab),
+            (true, None) => {
+                if let Some(engine) = self.engine() {
+                    let _ = engine.set_muted(page, false);
+                }
+            }
+        }
+    }
+
+    fn window_holding_private_offer(&self, offer: &TabOffer) -> Option<(EngineWindowId, WindowId)> {
+        self.profile_owner(offer.profile_id?)
+            .filter(|known| known.certain && known.owner.is_private())?;
+        offer
+            .window
+            .and_then(|window| self.attached_window_of_kind(window, WindowKind::has_tabs))
+            .or_else(|| self.front_regular_window_taking_tabs())
     }
 
     fn attached_window_of_kind(

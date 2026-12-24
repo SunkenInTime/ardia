@@ -703,9 +703,13 @@ impl AppCoordinator {
             match (adoption, placeholder) {
                 (Ok(Adoption::Adopted), Some(placeholder)) => {
                     self.bind_tab(&placeholder, stray, &window);
+                    self.private_page_has_its_window(stray, Some(&placeholder));
                     self.apply_stray_rewrite(stray, Some(&placeholder));
                 }
-                (Ok(Adoption::Adopted), None) => self.apply_stray_rewrite(stray, None),
+                (Ok(Adoption::Adopted), None) => {
+                    self.private_page_has_its_window(stray, None);
+                    self.apply_stray_rewrite(stray, None);
+                }
                 _ => {
                     self.forget_stray_rewrite(stray);
                     log::info!(
@@ -5133,7 +5137,8 @@ mod tests {
         calls: Mutex<Vec<(String, Value)>>,
         call_windows: Mutex<Vec<u64>>,
         fail_shows: Mutex<VecDeque<String>>,
-        hold_creates: bool,
+        hold_creates: AtomicBool,
+        forgets_private: AtomicBool,
         held_creates: Mutex<Vec<Done>>,
         next_tab: AtomicUsize,
         next_view: AtomicUsize,
@@ -5157,7 +5162,7 @@ mod tests {
         fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done) {
             self.0.calls.lock().push((verb.to_owned(), args.clone()));
             self.0.call_windows.lock().push(window);
-            if verb == "tab.create" && self.0.hold_creates {
+            if verb == "tab.create" && self.0.hold_creates.load(Ordering::Relaxed) {
                 self.0.held_creates.lock().push(done);
                 return;
             }
@@ -5174,6 +5179,17 @@ mod tests {
                     Some(error) => json!({ "error": error }),
                     None => json!({ "ok": true }),
                 },
+                "profile.op" if args["op"] == "info" => {
+                    let name = args["profile"].as_str().unwrap_or_default();
+                    let folder = name.split_once('@').map_or(name, |(_, of)| of);
+                    let folder = if folder.is_empty() { "Default" } else { folder };
+                    json!({
+                        "name": folder,
+                        "path": format!("/data/{folder}"),
+                        "offTheRecord": name.contains('@')
+                            && !self.0.forgets_private.load(Ordering::Relaxed)
+                    })
+                }
                 "tab.op" if args["op"] == "nativeView" => json!({
                     "handle": (self.0.next_view.fetch_add(1, Ordering::Relaxed) + 4096).to_string()
                 }),
@@ -5213,12 +5229,29 @@ mod tests {
 
     impl SlotApp {
         fn build(backend: EngineBackend, hold_creates: bool) -> Self {
+            Self::build_on(
+                backend,
+                hold_creates,
+                crate::test_fixtures::fresh_store(ardia_state::ids::IdGen::with_launch(
+                    "slot-reconcile",
+                )),
+                None,
+            )
+        }
+
+        fn build_on(
+            backend: EngineBackend,
+            hold_creates: bool,
+            store: ardia_state::BrowserStore,
+            data_dir: Option<std::path::PathBuf>,
+        ) -> Self {
             let transport = Arc::new(SlotTransport {
                 backend,
                 calls: Mutex::new(Vec::new()),
                 call_windows: Mutex::new(Vec::new()),
                 fail_shows: Mutex::new(VecDeque::new()),
-                hold_creates,
+                hold_creates: AtomicBool::new(hold_creates),
+                forgets_private: AtomicBool::new(false),
                 held_creates: Mutex::new(Vec::new()),
                 next_tab: AtomicUsize::new(0),
                 next_view: AtomicUsize::new(0),
@@ -5230,14 +5263,12 @@ mod tests {
             let engine: Arc<dyn BrowserEngine> =
                 Arc::new(DesktopEngine::new(SharedTransport(transport.clone())).unwrap());
             engine.run_with_args(&[]).unwrap();
-            let store = Arc::new(crate::test_fixtures::fresh_store(
-                ardia_state::ids::IdGen::with_launch("slot-reconcile"),
-            ));
             let app = AppCoordinator::new(
-                store,
+                Arc::new(store),
                 engine,
                 crate::coordinator::CoordinatorConfig {
                     scratch: true,
+                    data_dir,
                     ..Default::default()
                 },
             );
@@ -6990,6 +7021,352 @@ mod tests {
                 "{backend:?}: it isn't taken over as Ardia's New Tab"
             );
             assert!(h.app.bridge.lock().new_tab_offers.is_empty());
+        }
+    }
+
+    fn chromiums_private_profile(backend: EngineBackend, original: &str) -> String {
+        let session = match backend {
+            EngineBackend::Windows => "private",
+            _ => "",
+        };
+        format!("{session}@{original}")
+    }
+
+    fn offer_private_link(h: &SlotApp, id: &str, profile: &str) {
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": id, "url": "https://once.test/token", "foreground": true,
+                "window": true, "profile": profile, "opener": "", "parent": "0", "fromClick": false
+            }),
+        );
+    }
+
+    fn mutes(h: &SlotApp) -> Vec<bool> {
+        h.calls_of("tab.call")
+            .iter()
+            .filter(|args| args["method"] == "setMuted")
+            .filter_map(|args| args["muted"].as_bool())
+            .collect()
+    }
+
+    #[test]
+    fn a_private_link_with_no_private_window_opens_one_around_the_page_that_already_loads() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let h = SlotApp::build(backend, false);
+            h.transport.speaks_v2.store(true, Ordering::Relaxed);
+            let listed_in_main = || {
+                h.app
+                    .store()
+                    .snapshot()
+                    .window(h.window.as_str())
+                    .map(|main| main.tab_ids.clone())
+            };
+            let before = listed_in_main();
+            offer_private_link(&h, "ardiacore:90", &chromiums_private_profile(backend, ""));
+            let private = || {
+                h.app
+                    .store()
+                    .snapshot()
+                    .windows
+                    .values()
+                    .find(|window| window.kind == WindowKind::Incognito)
+                    .cloned()
+            };
+            h.wait_until(|_| private().is_some());
+            let window = private().expect("the link opened a private window");
+            assert_eq!(mutes(&h), [true], "{backend:?}: no window, no sound");
+            h.app.attach_app_window(
+                &window.id,
+                NativeWindowHandle(0x90 as *mut std::ffi::c_void),
+                h.frame,
+            );
+            h.wait_until(|h| mutes(h).len() == 2);
+            assert_eq!(mutes(&h), [true, false], "{backend:?}");
+            let state = h.app.store().snapshot();
+            let tabs = &state
+                .window(window.id.as_str())
+                .expect("still open")
+                .tab_ids;
+            let urls: Vec<&str> = tabs
+                .iter()
+                .filter_map(|tab| state.tab(tab.as_str()))
+                .map(|tab| tab.url.as_str())
+                .collect();
+            assert_eq!(urls, ["https://once.test/token"], "{backend:?}");
+            let adopted = h
+                .calls_of("tab.create")
+                .iter()
+                .filter(|args| args["adopt"] == "ardiacore:90")
+                .count();
+            assert_eq!(adopted, 1, "{backend:?}: the page is taken over once");
+            assert!(
+                h.calls_of("tab.create")
+                    .iter()
+                    .all(|args| args["url"] != "https://once.test/token"),
+                "{backend:?}: the link never loads a second time"
+            );
+            assert!(h.calls_of("tab.discard").is_empty(), "{backend:?}");
+            assert!(
+                h.calls_of("profile.op")
+                    .iter()
+                    .all(|args| args["op"] != "offTheRecord"),
+                "{backend:?}: the window uses the page's own private session"
+            );
+            assert_eq!(
+                listed_in_main(),
+                before,
+                "{backend:?}: the regular window keeps only its own tabs"
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_page_of_a_muted_site_is_never_heard_on_the_way_to_its_window() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.app
+            .dispatch_action(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("mutedSites", json!(["once.test"])),
+                from_sync: false,
+            })
+            .unwrap();
+        offer_private_link(
+            &h,
+            "ardiacore:95",
+            &chromiums_private_profile(EngineBackend::Linux, ""),
+        );
+        let private = || {
+            h.app
+                .store()
+                .snapshot()
+                .windows
+                .values()
+                .find(|window| window.kind == WindowKind::Incognito)
+                .map(|window| window.id.clone())
+        };
+        h.wait_until(|_| private().is_some());
+        h.app.attach_app_window(
+            &private().expect("a private window"),
+            NativeWindowHandle(0x95 as *mut std::ffi::c_void),
+            h.frame,
+        );
+        h.wait_until(|h| h.app.bridge.lock().strays.is_empty());
+        h.pump_all();
+        assert_eq!(mutes(&h).first(), Some(&true));
+        assert!(mutes(&h).iter().all(|muted| *muted), "{:?}", mutes(&h));
+    }
+
+    fn files_naming(folder: &std::path::Path, address: &str) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_naming(&path, address));
+            } else if std::fs::read(&path).is_ok_and(|bytes| {
+                bytes
+                    .windows(address.len())
+                    .any(|part| part == address.as_bytes())
+            }) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    fn assert_nothing_kept(h: &SlotApp, folder: &std::path::Path, step: &str) {
+        assert!(
+            h.app.store().flush(Duration::from_secs(30)),
+            "{step}: saved"
+        );
+        for address in ["once.test", "token"] {
+            assert_eq!(
+                files_naming(folder, address),
+                Vec::<std::path::PathBuf>::new(),
+                "{step}: a kill here leaves {address} on disk"
+            );
+        }
+        let state = h.app.store().snapshot();
+        let regular = state
+            .tabs
+            .values()
+            .filter(|tab| !tab.profile_id.is_incognito());
+        for tab in regular {
+            assert!(!tab.url.contains("once.test"), "{step}: a regular tab");
+        }
+        let closed = &state.closed;
+        assert!(
+            closed
+                .tabs
+                .iter()
+                .all(|closed| !closed.tab.url.contains("once.test")),
+            "{step}: Recently Closed"
+        );
+    }
+
+    fn desktop_app_on_disk(
+        backend: EngineBackend,
+        folder: &std::path::Path,
+        hold_creates: bool,
+    ) -> SlotApp {
+        let (store, _) = ardia_state::BrowserStore::open(
+            ardia_state::DataDir::new(folder),
+            ardia_state::persistence::session::LoadOptions::default(),
+        )
+        .unwrap();
+        let h = SlotApp::build_on(backend, hold_creates, store, Some(folder.to_owned()));
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h
+    }
+
+    #[test]
+    fn a_private_page_leaves_nothing_on_disk_at_any_step_on_the_way_to_its_window() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().unwrap();
+            let h = desktop_app_on_disk(backend, dir.path(), false);
+            assert_nothing_kept(&h, dir.path(), "before the link");
+            assert!(
+                !files_naming(dir.path(), "slot-reconcile.test").is_empty(),
+                "a regular tab's address is found, so the search works"
+            );
+            h.transport.hold_creates.store(true, Ordering::Relaxed);
+            offer_private_link(&h, "ardiacore:92", &chromiums_private_profile(backend, ""));
+            assert_nothing_kept(&h, dir.path(), "the engine offered the tab");
+            h.transport.hold_creates.store(false, Ordering::Relaxed);
+            let creates = std::mem::take(&mut *h.transport.held_creates.lock());
+            for held in creates {
+                held(Ok(json!({ "tab": 92 })));
+            }
+            let private = || {
+                h.app
+                    .store()
+                    .snapshot()
+                    .windows
+                    .values()
+                    .find(|window| window.kind == WindowKind::Incognito)
+                    .map(|window| window.id.clone())
+            };
+            h.wait_until(|_| private().is_some());
+            let window = private().expect("a private window");
+            assert_nothing_kept(&h, dir.path(), "the tab waits for its window");
+            let key = h
+                .calls_of("tab.create")
+                .iter()
+                .find(|args| args["adopt"] == "ardiacore:92")
+                .and_then(|args| args["key"].as_str().map(str::to_owned))
+                .expect("the tab was taken over");
+            h.engine_sends(
+                "tab",
+                json!({ "key": key, "name": "navigation", "data": {
+                    "url": "https://once.test/token", "title": "once.test token",
+                    "canGoBack": false, "canGoForward": false, "isLoading": false,
+                    "committedUrl": "https://once.test/token"
+                } }),
+            );
+            assert_nothing_kept(&h, dir.path(), "the waiting page changed its title");
+            h.app.attach_app_window(
+                &window,
+                NativeWindowHandle(0x92 as *mut std::ffi::c_void),
+                h.frame,
+            );
+            h.wait_until(|h| h.app.bridge.lock().strays.is_empty());
+            assert_nothing_kept(&h, dir.path(), "the page is in its window");
+            h.app
+                .dispatch_action(Action::CloseWindow { window })
+                .unwrap();
+            h.pump_all();
+            assert_nothing_kept(&h, dir.path(), "the private window closed");
+            assert!(crate::boot::drain_profile_writers(&h.app));
+            assert!(
+                files_naming(dir.path(), "once.test").is_empty(),
+                "{backend:?}: a quit"
+            );
+        }
+    }
+
+    #[test]
+    fn a_quit_while_a_private_page_waits_for_its_window_leaves_nothing_on_disk() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().unwrap();
+            let h = desktop_app_on_disk(backend, dir.path(), false);
+            offer_private_link(&h, "ardiacore:93", &chromiums_private_profile(backend, ""));
+            assert!(!h.app.bridge.lock().strays.is_empty(), "it still waits");
+            assert!(crate::boot::drain_profile_writers(&h.app));
+            assert!(
+                files_naming(dir.path(), "once.test").is_empty(),
+                "{backend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_held_page_whose_profile_is_no_longer_private_closes_and_is_never_listed() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let dir = tempfile::tempdir().unwrap();
+            let h = desktop_app_on_disk(backend, dir.path(), false);
+            h.transport.hold_creates.store(true, Ordering::Relaxed);
+            offer_private_link(&h, "ardiacore:94", &chromiums_private_profile(backend, ""));
+            h.transport.hold_creates.store(false, Ordering::Relaxed);
+            {
+                let mut bridge = h.app.bridge.lock();
+                let private = bridge
+                    .profiles
+                    .engine_profiles()
+                    .into_iter()
+                    .find(|id| {
+                        bridge
+                            .profiles
+                            .owner(*id)
+                            .is_some_and(crate::maps::ProfileOwner::is_private)
+                    })
+                    .expect("the offer named a private profile");
+                bridge.profiles.forget_engine(private);
+            }
+            h.transport.forgets_private.store(true, Ordering::Relaxed);
+            let creates = std::mem::take(&mut *h.transport.held_creates.lock());
+            for held in creates {
+                held(Ok(json!({ "tab": 94 })));
+            }
+            h.pump_all();
+            assert_nothing_kept(&h, dir.path(), "the profile went away");
+            assert!(
+                !h.calls_of("tab.close").is_empty(),
+                "{backend:?}: the page closes"
+            );
+        }
+    }
+
+    #[test]
+    fn an_offer_no_window_can_take_is_refused_at_once() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            for profile in [
+                chromiums_private_profile(backend, "Nobody"),
+                "private-7@Nobody".to_owned(),
+            ] {
+                let _scope = crate::control_scope::ControlScope::isolated();
+                let h = SlotApp::build(backend, false);
+                h.transport.speaks_v2.store(true, Ordering::Relaxed);
+                offer_private_link(&h, "ardiacore:91", &profile);
+                assert_eq!(
+                    h.calls_of("tab.discard"),
+                    [json!({ "adopt": "ardiacore:91" })],
+                    "{backend:?} {profile}: a page nobody can show never plays on unseen"
+                );
+                assert!(
+                    h.app
+                        .store()
+                        .snapshot()
+                        .windows
+                        .values()
+                        .all(|window| window.kind != WindowKind::Incognito)
+                );
+            }
         }
     }
 

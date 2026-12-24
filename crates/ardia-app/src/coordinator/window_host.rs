@@ -151,6 +151,17 @@ impl AppCoordinator {
         if path.is_empty() {
             return None;
         }
+        if let Some(original) = ardia_engine::desktop::original_of_private_profile(path) {
+            return state
+                .profile_order
+                .iter()
+                .filter(|profile| !profile.is_incognito())
+                .find(|profile| {
+                    let folder = state.engine_profile(profile);
+                    ardia_engine::desktop::wire_profile_name(&folder) == original
+                })
+                .cloned();
+        }
         let private = std::path::Path::new(path);
         let by_path = state
             .profile_order

@@ -215,6 +215,14 @@ pub fn wire_profile_name(folder: &str) -> &str {
     }
 }
 
+pub fn original_of_private_profile(name: &str) -> Option<&str> {
+    let (session, original) = name.split_once('@')?;
+    let issued = session
+        .strip_prefix("private-")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
+    (matches!(session, "" | "private") || issued).then_some(original)
+}
+
 fn service_profile(profile_dir: &str) -> &str {
     let folder = profile_dir
         .rsplit(['/', '\\'])
@@ -1298,18 +1306,27 @@ impl DesktopShared {
         };
         let (opener, window, profile_id, target_window, before) = {
             let mut state = self.state.lock();
-            let Some(profile_id) = state.profile_id(&profile) else {
+            let private = original_of_private_profile(&profile);
+            let original = private.and_then(|name| state.profile_id(name));
+            let known = state.profile_id(&profile);
+            if known.is_none() && private.is_none() {
                 drop(state);
                 return self.reject("a tab offer in a profile the app never loaded");
-            };
+            }
             let opener = state.keys.get(&text("opener")).copied();
-            if opener
+            let opener_profile = opener
                 .and_then(|tab| state.tabs.get(&tab))
-                .is_some_and(|tab| tab.info.profile != Some(profile_id))
-            {
+                .map(|tab| tab.info.profile);
+            let from_elsewhere = opener_profile.is_some_and(|of| of.is_none() || of != known);
+            if from_elsewhere && private.is_none() {
                 drop(state);
                 return self.reject("a tab offer whose opener is in another profile");
             }
+            let belongs = (known.is_some() || original.is_some())
+                && (!from_elsewhere || opener_profile == Some(original));
+            let opener = opener.filter(|_| !from_elsewhere);
+            let profile_id =
+                belongs.then(|| known.unwrap_or_else(|| state.profile_named(&profile)));
             let target_window = opener
                 .and_then(|tab| state.tabs.get(&tab))
                 .and_then(|tab| tab.window)
@@ -1348,7 +1365,7 @@ impl DesktopShared {
             url: text("url"),
             foreground: flag("foreground"),
             profile,
-            profile_id: Some(profile_id),
+            profile_id,
             opener,
             window,
             wants_window: flag("window"),
@@ -6284,6 +6301,46 @@ mod tests {
             events.drain().as_slice(),
             [EngineEvent::TabOffered { offer }] if offer.profile == "Work"
         ));
+    }
+
+    #[test]
+    fn a_private_offer_names_its_profile_only_when_it_belongs_to_a_loaded_one() {
+        let (engine, host, window, profile) = desktop();
+        let opener = key_of(&engine, open(&engine, window, profile, true));
+        block_on(engine.load_profile("Work")).unwrap();
+        let events = engine.subscribe();
+        let offered = |private: &str, opener: &str| {
+            send(
+                &host,
+                "tab.opened",
+                json!({ "adopt": "offered:40", "url": "x", "profile": private, "opener": opener }),
+            );
+            match events.drain().as_slice() {
+                [EngineEvent::TabOffered { offer }] => Some((offer.profile_id, offer.opener)),
+                _ => None,
+            }
+        };
+        for (private, from) in [
+            ("@Ghost", ""),
+            ("private@Ghost", ""),
+            ("private-3@Ghost", ""),
+            ("@Work", opener.as_str()),
+        ] {
+            assert_eq!(
+                offered(private, from),
+                Some((None, None)),
+                "{private} has no home, so the app refuses it"
+            );
+        }
+        for name in ["someone@", "private-@", "private-x@"] {
+            assert_eq!(offered(name, ""), None, "{name} isn't a private profile");
+        }
+        for private in ["@", "private@", "private-3@"] {
+            let (id, from) = offered(private, &opener).expect("offered");
+            assert!(id.is_some_and(|id| id != profile), "{private}");
+            assert_eq!(from, None, "{private} never names a regular opener");
+        }
+        assert_eq!(engine.rejected_host_input(), 3);
     }
 
     #[test]

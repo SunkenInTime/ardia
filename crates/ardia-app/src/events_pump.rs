@@ -1736,7 +1736,7 @@ impl AppCoordinator {
         }
     }
 
-    fn open_window_for(
+    pub(crate) fn open_window_for(
         &self,
         kind: WindowKind,
         known: Option<&Owner>,
@@ -1854,32 +1854,6 @@ impl AppCoordinator {
         }
     }
 
-    fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo) {
-        let Some((window, Some(placeholder))) =
-            self.open_window_for(WindowKind::Incognito, Some(known), info.profile)
-        else {
-            log::warn!("{tab} is private but has no private window, so it closes");
-            self.bridge.lock().closing_tabs.insert(tab);
-            if let Some(engine) = self.engine() {
-                let _ = engine.close_now(tab);
-            }
-            return;
-        };
-        log::info!("{tab} is private, so it moves to its own private window");
-        self.bridge.lock().strays.insert(window, tab);
-        if !info.url.is_empty() {
-            self.dispatch_quietly(Action::UpdatePage {
-                tab: placeholder,
-                update: PageUpdate {
-                    url: Some(info.url.clone()),
-                    title: (!info.title.is_empty()).then(|| info.title.clone()),
-                    ..PageUpdate::default()
-                },
-            });
-        }
-        self.mark_dirty();
-    }
-
     pub(crate) fn note_shown_tab_closing(&self, tab: EngineTabId) {
         let now = self.clock_now();
         let mut bridge = self.bridge.lock();
@@ -1915,6 +1889,7 @@ impl AppCoordinator {
         }
         let Some(state_window) = self.state_window(window) else {
             log::debug!("{tab} arrived in {window}, which has no Ardia window");
+            self.close_unless_private(tab, false);
             return;
         };
         if let Some(known) = self.state_tab(tab) {
@@ -1974,6 +1949,12 @@ impl AppCoordinator {
         };
         let info = engine.tab_info(tab).unwrap_or_default();
         let known = info.profile.and_then(|profile| self.profile_owner(profile));
+        if self.close_unless_private(
+            tab,
+            known.as_ref().is_some_and(|known| known.owner.is_private()),
+        ) {
+            return;
+        }
         let (window_private, window_engine_profile) = {
             let state = self.store.snapshot();
             let listed = state.window(state_window.as_str());
@@ -2590,6 +2571,7 @@ impl AppCoordinator {
         }
         let sheltered = {
             let mut bridge = self.bridge.lock();
+            bridge.muted_strays.remove(&tab);
             let window = bridge
                 .strays
                 .iter()
