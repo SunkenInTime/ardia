@@ -740,7 +740,7 @@ struct DesktopTab {
     key: String,
     window: Option<EngineWindowId>,
     info: TabInfo,
-    discarded: bool,
+    reannounce_url: bool,
     phase: Phase,
     frame: Option<Rect>,
     frame_request: u64,
@@ -1411,7 +1411,7 @@ impl DesktopShared {
                     if loading && !entry.info.loading {
                         events.push(EngineEvent::LoadingChanged { tab, loading: true });
                     }
-                    if url != entry.info.url {
+                    if std::mem::take(&mut entry.reannounce_url) || url != entry.info.url {
                         entry.info.url = url.clone();
                         events.push(EngineEvent::UrlChanged { tab, url });
                     }
@@ -1535,7 +1535,7 @@ impl DesktopShared {
                     }
                 }
                 "discarded" => {
-                    entry.discarded = true;
+                    entry.reannounce_url = false;
                     entry.info.discarded = true;
                     events.push(EngineEvent::DiscardedChanged {
                         tab,
@@ -1544,8 +1544,8 @@ impl DesktopShared {
                     });
                 }
                 "ready" => {
-                    if std::mem::take(&mut entry.discarded) {
-                        entry.info.discarded = false;
+                    if std::mem::take(&mut entry.info.discarded) {
+                        entry.reannounce_url = true;
                         events.push(EngineEvent::DiscardedChanged {
                             tab,
                             discarded: false,
@@ -4049,6 +4049,60 @@ mod tests {
             1
         );
         assert_eq!(drained.last(), Some(&EngineEvent::quiet_zoom(tab, 1.25)));
+    }
+
+    #[test]
+    fn a_woken_discarded_tab_reports_its_url_again() {
+        let (engine, host, window, profile) = desktop();
+        let events = engine.subscribe();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let page = json!({ "url": "https://a.test/", "title": "A", "canGoBack": false, "canGoForward": false, "isLoading": false, "committedUrl": "https://a.test/" });
+        navigate(&host, &key, page.clone());
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "discarded", "data": {} }),
+        );
+        assert!(engine.tab_info(tab).unwrap().discarded);
+        events.drain();
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "ready", "data": {} }),
+        );
+        assert!(!engine.tab_info(tab).unwrap().discarded);
+        let urls = || {
+            events
+                .drain()
+                .into_iter()
+                .filter(|e| matches!(e, EngineEvent::UrlChanged { .. }))
+                .collect::<Vec<_>>()
+        };
+        assert!(urls().is_empty());
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "discarded", "data": {} }),
+        );
+        navigate(&host, &key, page.clone());
+        assert!(urls().is_empty());
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "ready", "data": {} }),
+        );
+        assert!(urls().is_empty());
+        navigate(&host, &key, page.clone());
+        assert_eq!(
+            urls(),
+            vec![EngineEvent::UrlChanged {
+                tab,
+                url: "https://a.test/".into()
+            }]
+        );
+        navigate(&host, &key, page);
+        assert!(urls().is_empty());
     }
 
     fn container_tab(
