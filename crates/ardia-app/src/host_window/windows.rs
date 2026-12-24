@@ -13,7 +13,8 @@ use ardia_ui::host::UtilityWindowKind;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, GetWindowRgnBox, MONITOR_DEFAULTTONULL, MonitorFromRect, NULLREGION,
+    ClientToScreen, GetMonitorInfoW, GetWindowRgnBox, MONITOR_DEFAULTTONULL, MONITORINFO,
+    MONITORINFOEXW, MonitorFromRect, MonitorFromWindow, NULLREGION,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -161,6 +162,20 @@ pub(crate) fn page_missing(
     }
 }
 
+fn display_of(hwnd: HWND) -> Option<String> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) };
+    if monitor.is_null()
+        || unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) } == 0
+    {
+        return None;
+    }
+    let end = info.szDevice.iter().position(|unit| *unit == 0)?;
+    let name = String::from_utf16_lossy(&info.szDevice[..end]);
+    Some(name.trim_start_matches(r"\\.\").to_owned()).filter(|name| !name.is_empty())
+}
+
 pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<WindowGeometry> {
     let state = coordinator.store().snapshot();
     let row = state.window(window.as_str())?;
@@ -188,7 +203,7 @@ pub fn geometry(coordinator: &AppCoordinator, window: &WindowId) -> Option<Windo
         return Some(WindowGeometry {
             frame,
             flags,
-            display: None,
+            display: display_of(hwnd),
         });
     }
     coordinator.gpui_window(window)?;
