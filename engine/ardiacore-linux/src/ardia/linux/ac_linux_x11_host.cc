@@ -363,7 +363,7 @@ void FocusX11PageWindow(uint32_t page_xid) {
   }
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
   x11::Connection* connection = ActiveX11Connection();
-  if (!connection) {
+  if (!connection || FocusedX11Window() == page_xid) {
     return;
   }
   connection->SetInputFocus({

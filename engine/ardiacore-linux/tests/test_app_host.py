@@ -784,6 +784,16 @@ int main() {
         presents = source[source.index('bool PresentsHostedPage('):]
         self.assertIn('? "leave"', presents[:presents.index('\n  }\n')])
 
+    def test_a_page_that_has_the_x11_keyboard_is_not_given_it_again(self):
+        folder = REPO / 'engine/ardiacore-linux/src/ardia/linux'
+        sources = {path.name: path.read_text() for path in folder.glob('*.cc')}
+        moving = {name: text.count('SetInputFocus(') for name, text in sources.items() if 'SetInputFocus(' in text}
+        self.assertEqual({'ac_linux_x11_host.cc': 1}, moving)
+        source = sources['ac_linux_x11_host.cc']
+        give = source[source.index('void FocusX11PageWindow('):]
+        give = give[:give.index('\n}\n')]
+        self.assertRegex(give, r'FocusedX11Window\(\) == page_xid\) \{\s+return;[\s\S]+SetInputFocus\(')
+
     def test_a_page_takes_the_x11_keyboard_only_when_no_other_program_has_it(self):
         source = (REPO / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc').read_text()
         callers = []
