@@ -22,6 +22,8 @@ const SHIM: &str = include_str!("../../../assets/edge/bridge.js");
 const KEYS_SCRIPT: &str = include_str!("../../../assets/edge/page.js");
 const MAIN_WORLD_SCRIPT: &str = include_str!("../../../assets/edge/main_world.js");
 
+const QUIET: &str = "document.dispatchEvent(new CustomEvent(\"ardia:quiet\"));";
+
 pub(super) type Session = Option<String>;
 
 #[derive(Clone)]
@@ -132,12 +134,18 @@ pub(super) fn connect(
     )?;
     ask(web, None, "Security.enable", &json!({}), |_| {});
     let source = web.clone();
+    let me = Rc::downgrade(page);
     listen(web, "Target.attachedToTarget", move |_, event| {
         let Some(session) = event.get("sessionId").and_then(Value::as_str) else {
             return;
         };
         let (web, child) = (source.clone(), session.to_owned());
+        let quiet = me.upgrade().is_some_and(|page| page.quiet.get());
         prepare(&source, Some(session.to_owned()), move || {
+            if quiet {
+                let source = json!({ "source": QUIET });
+                ask(&web, Some(&child), NEW_DOCUMENT, &source, |_| {});
+            }
             ask(
                 &web,
                 Some(&child),
@@ -149,6 +157,53 @@ pub(super) fn connect(
     })?;
     prepare(web, None, ready);
     Ok(())
+}
+
+const NEW_DOCUMENT: &str = "Page.addScriptToEvaluateOnNewDocument";
+
+pub(super) fn keep_quiet(page: &Rc<Page>, web: &ICoreWebView2, quiet: bool) {
+    if page.quiet.replace(quiet) == quiet {
+        return;
+    }
+    let forget = |web: &ICoreWebView2, script: String| {
+        let script = json!({ "identifier": script });
+        let method = "Page.removeScriptToEvaluateOnNewDocument";
+        ask(web, None, method, &script, |_| {});
+    };
+    if !quiet {
+        if let Some(script) = page.quiet_script.take() {
+            forget(web, script);
+        }
+        return;
+    }
+    let (me, source) = (Rc::downgrade(page), web.clone());
+    ask(
+        web,
+        None,
+        NEW_DOCUMENT,
+        &json!({ "source": QUIET }),
+        move |added| {
+            let Some(script) = added
+                .as_ref()
+                .and_then(|added| added.get("identifier")?.as_str())
+                .map(str::to_owned)
+            else {
+                return;
+            };
+            let wanted = me.upgrade().filter(|page| page.quiet.get());
+            let extra = match wanted {
+                Some(page) => page.quiet_script.replace(Some(script)),
+                None => Some(script),
+            };
+            if let Some(extra) = extra {
+                forget(&source, extra);
+            }
+        },
+    );
+}
+
+pub(super) fn quiet_now(tab: &TabId) {
+    tell_every_frame(tab, QUIET);
 }
 
 fn listen(

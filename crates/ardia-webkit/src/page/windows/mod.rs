@@ -93,6 +93,8 @@ struct Page {
     placed: RefCell<Option<Placed>>,
     owner: Cell<isize>,
     resting: Cell<bool>,
+    quiet: Cell<bool>,
+    quiet_script: RefCell<Option<String>>,
     focus_wanted: Cell<bool>,
     giving_focus: Cell<bool>,
     navigation_queued: Cell<bool>,
@@ -172,6 +174,8 @@ impl Page {
             placed: RefCell::default(),
             owner: Cell::new(0),
             resting: Cell::new(false),
+            quiet: Cell::new(false),
+            quiet_script: RefCell::default(),
             focus_wanted: Cell::new(false),
             giving_focus: Cell::new(false),
             navigation_queued: Cell::new(false),
@@ -305,10 +309,11 @@ impl Page {
             let Some(page) = current() else {
                 return;
             };
-            page.once_rules_known(&going_to, move || {
+            page.once_rules_known(&going_to.clone(), move || {
                 let Some(page) = current() else {
                     return;
                 };
+                page.follow_autoplay_rule(&going_to);
                 if let Err(problem) = unsafe { live.web.Navigate(&address) } {
                     log::debug!("a page in Edge couldn't start loading: {problem}");
                     page.emit(WebKitEvent::PendingLoadEnded);

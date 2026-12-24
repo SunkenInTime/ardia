@@ -3,6 +3,45 @@
     delete window.chrome.webview;
   } catch {}
   const listen = EventTarget.prototype.addEventListener;
+  const media = window.HTMLMediaElement?.prototype;
+  if (typeof media?.play === "function") {
+    const { play, pause } = media;
+    const call = Reflect.apply;
+    const Refusal = DOMException;
+    const refuse = Promise.reject.bind(Promise);
+    const now = performance.now.bind(performance);
+    const active = Object.getOwnPropertyDescriptor(window.UserActivation?.prototype ?? {}, "isActive")?.get;
+    const activation = navigator.userActivation;
+    const SETTLED_MS = 1000;
+    let quiet = false;
+    let used = false;
+    const noteUse = (event) => {
+      if (!event.isTrusted || (event.type === "keydown" && (event.key === "Escape" || event.metaKey))) return;
+      used = true;
+    };
+    for (const type of ["pointerdown", "keydown"]) listen.call(window, type, noteUse, true);
+    const started = now();
+    const asked = () => used || (!!active && now() - started > SETTLED_MS && call(active, activation, []));
+    const playing = new Set();
+    listen.call(document, "play", (event) => {
+      if (!(event.target instanceof HTMLMediaElement)) return;
+      if (quiet && !asked()) call(pause, event.target, []);
+      else playing.add(event.target);
+    }, true);
+    listen.call(document, "pause", (event) => playing.delete(event.target), true);
+    media.play = new Proxy(play, {
+      apply(target, self, args) {
+        if (quiet && self instanceof HTMLMediaElement && !asked()) {
+          return refuse(new Refusal("play() failed because the user didn't interact with the document first.", "NotAllowedError"));
+        }
+        return call(target, self, args);
+      },
+    });
+    listen.call(document, "ardia:quiet", () => {
+      quiet = true;
+      if (!asked()) for (const held of playing) call(pause, held, []);
+    });
+  }
   const capture = window.MediaDevices?.prototype;
   const captured = new Set();
   if (typeof capture?.getUserMedia === "function") {

@@ -3,11 +3,11 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
-use webview2_com::{SetPermissionStateCompletedHandler, WebResourceRequestedEventHandler};
+use webview2_com::WebResourceRequestedEventHandler;
 use windows::core::{HSTRING, Interface as _};
 
 use super::{Live, PAGES, Page};
-use crate::site_settings::{Autoplay, SitePolicy, is_private, origin_of, policy};
+use crate::site_settings::{SitePolicy, is_private, origin_of, policy};
 
 const LONGEST_WAIT_MS: u32 = 1500;
 
@@ -49,11 +49,12 @@ impl Page {
 
     pub(super) fn follow_rules(self: &Rc<Self>, url: &str) {
         let Some(origin) = origin_of(url) else {
+            self.apply_autoplay(&SitePolicy::default());
             return self.apply_rules(&SitePolicy::default());
         };
         let applied = policy(&self.profile, &origin);
         self.apply_rules(&applied);
-        self.apply_autoplay(&origin, &applied);
+        self.apply_autoplay(&applied);
         let me = Rc::downgrade(self);
         when_known(&self.profile, url, move || {
             let Some(page) = me.upgrade().filter(|page| !page.closed.get()) else {
@@ -61,7 +62,10 @@ impl Page {
             };
             let now = policy(&page.profile, &origin);
             let still_there = origin_of(&page.source()).as_deref() == Some(origin.as_str());
-            page.apply_autoplay(&origin, &now);
+            if still_there {
+                page.apply_autoplay(&now);
+                page.stay_quiet();
+            }
             if still_there && (now.javascript, now.images) != (applied.javascript, applied.images) {
                 page.apply_rules(&now);
                 if let Some(live) = page.live() {
@@ -93,31 +97,23 @@ impl Page {
 }
 
 impl Page {
-    fn apply_autoplay(&self, origin: &str, rules: &SitePolicy) {
-        let state = if rules.blocks_autoplay() {
-            COREWEBVIEW2_PERMISSION_STATE_DENY
-        } else if rules.autoplay == Some(Autoplay::Allow) {
-            COREWEBVIEW2_PERMISSION_STATE_ALLOW
-        } else {
-            COREWEBVIEW2_PERMISSION_STATE_DEFAULT
-        };
-        let Some(live) = self.live() else {
-            return;
-        };
-        let set = || unsafe {
-            live.web
-                .cast::<ICoreWebView2_13>()?
-                .Profile()?
-                .cast::<ICoreWebView2Profile4>()?
-                .SetPermissionState(
-                    COREWEBVIEW2_PERMISSION_KIND_AUTOPLAY,
-                    &HSTRING::from(origin),
-                    state,
-                    &SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(()))),
-                )
-        };
-        if let Err(problem) = set() {
-            log::warn!("Edge can't follow a site's autoplay rule: {problem}");
+    fn apply_autoplay(self: &Rc<Self>, rules: &SitePolicy) {
+        if let Some(live) = self.live() {
+            super::bridge::keep_quiet(self, &live.web, rules.blocks_autoplay());
+        }
+    }
+
+    pub(super) fn follow_autoplay_rule(self: &Rc<Self>, url: &str) {
+        if let Some(origin) = origin_of(url) {
+            self.apply_autoplay(&policy(&self.profile, &origin));
+        }
+    }
+
+    pub(super) fn stay_quiet(&self) {
+        if self.quiet.get()
+            && let Some(tab) = self.tab.borrow().clone()
+        {
+            super::bridge::quiet_now(&tab);
         }
     }
 }
@@ -125,9 +121,11 @@ impl Page {
 pub fn follow_autoplay_rules() {
     let pages: Vec<Rc<Page>> = PAGES.with_borrow(|pages| pages.values().cloned().collect());
     for page in pages {
-        if let Some(origin) = origin_of(&page.source()) {
-            page.apply_autoplay(&origin, &policy(&page.profile, &origin));
-        }
+        let Some(origin) = origin_of(&page.source()) else {
+            continue;
+        };
+        page.apply_autoplay(&policy(&page.profile, &origin));
+        page.stay_quiet();
     }
 }
 
