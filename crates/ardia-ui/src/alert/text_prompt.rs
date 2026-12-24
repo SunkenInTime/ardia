@@ -127,6 +127,7 @@ impl Render for TextPromptView {
                 )
         });
         let dialog = Dialog::sheet(("text-prompt", cx.entity_id()), SheetSize::S, &p)
+            .backdrop_closes(false)
             .max_width(available)
             .when(narrow, |dialog| dialog.pad(space::L))
             .on_dismiss(cancel)
@@ -196,11 +197,13 @@ mod tests {
     use super::*;
     use crate::primitives::text_input::bindings;
 
-    struct Page;
+    struct Page {
+        focus: FocusHandle,
+    }
 
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full()
+            div().track_focus(&self.focus).size_full()
         }
     }
 
@@ -219,7 +222,9 @@ mod tests {
         prompt: TextPrompt,
     ) -> (&mut VisualTestContext, oneshot::Receiver<Option<String>>) {
         cx.update(|cx| cx.bind_keys(bindings()));
-        let (_, cx) = cx.add_window_view(|_, _| Page);
+        let (_, cx) = cx.add_window_view(|_, cx| Page {
+            focus: cx.focus_handle(),
+        });
         let reply = cx.update(|window, cx| prompt_text(window, cx, &prompt));
         cx.run_until_parked();
         (cx, reply)
@@ -270,6 +275,28 @@ mod tests {
             .expect("confirm button painted");
         cx.simulate_click(confirm.center(), gpui::Modifiers::none());
         assert_eq!(answered(cx, reply), Some(Some("Work".into())));
+    }
+
+    #[gpui::test]
+    fn a_click_beside_the_prompt_keeps_it_open_and_typing_in_its_field(cx: &mut TestAppContext) {
+        let (cx, mut reply) = shown(cx, rename("Work"));
+        let field = cx
+            .debug_bounds("text-prompt-field")
+            .expect("text field painted");
+        let beside = gpui::point(px(5.), field.center().y);
+        cx.simulate_input("Pro");
+        for (button, typed) in [
+            (gpui::MouseButton::Left, "jec"),
+            (gpui::MouseButton::Right, "ts"),
+        ] {
+            cx.simulate_mouse_down(beside, button, gpui::Modifiers::none());
+            cx.simulate_mouse_up(beside, button, gpui::Modifiers::none());
+            assert_eq!(reply.try_recv(), Ok(None), "{button:?} click");
+            assert!(cx.update(|window, _| window.has_active_prompt()));
+            cx.simulate_input(typed);
+        }
+        cx.simulate_keystrokes("enter");
+        assert_eq!(answered(cx, reply), Some(Some("Projects".into())));
     }
 
     #[gpui::test]
