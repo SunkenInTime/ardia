@@ -295,13 +295,36 @@ pub(crate) fn show_default() {
 
 pub const TASKBAR_ICON_SIDES: [u32; 7] = [16, 20, 24, 32, 48, 64, 256];
 
+pub const MAC_TILE_SIDE: u32 = 412;
+
+fn tile_shape() -> Option<image::RgbaImage> {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><path d="{}"/></svg>"#,
+        ardia_theme::winter_icon::SQUIRCLE_PATH
+    );
+    ardia_ui::winter_icon::rasterize_svg_rgba(&svg, MAC_TILE_SIDE)
+}
+
+pub fn tile_in_frame(id: &str, frame: u32) -> Option<image::RgbaImage> {
+    let artwork = VARIANTS.iter().find(|variant| variant.id == id)?.artwork?;
+    let mac = image::load_from_memory_with_format(artwork, image::ImageFormat::Png)
+        .ok()?
+        .to_rgba8();
+    let mac_margin = mac.width().checked_sub(MAC_TILE_SIDE)? / 2;
+    let margin = frame.checked_sub(MAC_TILE_SIDE)? / 2;
+    let mut framed = image::RgbaImage::new(frame, frame);
+    for (x, y, shape) in tile_shape()?.enumerate_pixels() {
+        let mut pixel = *mac.get_pixel(mac_margin + x, mac_margin + y);
+        pixel[3] = pixel[3].min(shape[3]);
+        framed.put_pixel(margin + x, margin + y, pixel);
+    }
+    Some(framed)
+}
+
 pub fn taskbar_ico(id: &str) -> Option<Vec<u8>> {
     use image::codecs::ico::{IcoEncoder, IcoFrame};
 
-    let artwork = VARIANTS.iter().find(|variant| variant.id == id)?.artwork?;
-    let source = image::load_from_memory_with_format(artwork, image::ImageFormat::Png)
-        .ok()?
-        .to_rgba8();
+    let source = tile_in_frame(id, MAC_TILE_SIDE)?;
     let frames = TASKBAR_ICON_SIDES
         .iter()
         .map(|side| {

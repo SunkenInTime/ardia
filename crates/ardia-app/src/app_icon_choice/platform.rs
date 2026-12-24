@@ -5,7 +5,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use ardia_state::persistence::DataDir;
 use ardia_state::settled::Settled;
 
-use super::VARIANTS;
 use crate::control_scope::{ControlScope, PerScope};
 
 #[cfg(any(windows, test))]
@@ -229,10 +228,9 @@ pub fn forget() {
 }
 
 pub fn window_icon(id: &str) -> Option<Arc<image::RgbaImage>> {
-    let artwork = VARIANTS.iter().find(|variant| variant.id == id)?.artwork?;
-    let decoded = image::load_from_memory_with_format(artwork, image::ImageFormat::Png).ok()?;
+    let artwork = super::tile_in_frame(id, backend::WINDOW_ICON_FRAME)?;
     Some(Arc::new(super::shrink_premultiplied(
-        &decoded.to_rgba8(),
+        &artwork,
         WINDOW_ICON_PIXELS,
     )))
 }

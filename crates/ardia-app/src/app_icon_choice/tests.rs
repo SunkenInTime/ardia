@@ -50,6 +50,23 @@ fn every_picked_icon_has_a_taskbar_icon_with_every_windows_size() {
 }
 
 #[test]
+fn a_picked_taskbar_icon_fills_its_frame_without_the_mac_margin_or_shadow() {
+    for variant in VARIANTS.iter().filter(|variant| variant.artwork.is_some()) {
+        let ico = taskbar_ico(variant.id).unwrap();
+        let icon = image::load_from_memory_with_format(&ico, image::ImageFormat::Ico)
+            .unwrap()
+            .to_rgba8();
+        let (middle, last) = (icon.width() / 2, icon.width() - 1);
+        for (x, y) in [(0, middle), (last, middle), (middle, 0), (middle, last)] {
+            assert!(icon.get_pixel(x, y)[3] >= 128, "{} at {x},{y}", variant.id);
+        }
+        for x in (0..=36).chain(last - 36..=last) {
+            assert_eq!(icon.get_pixel(x, last)[3], 0, "{} at {x}", variant.id);
+        }
+    }
+}
+
+#[test]
 fn shrinking_keeps_the_colour_of_edges_that_fade_into_transparency() {
     let half_red = image::RgbaImage::from_fn(8, 8, |x, _| {
         if x < 4 {
