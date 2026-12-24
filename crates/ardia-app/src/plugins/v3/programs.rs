@@ -281,7 +281,7 @@ impl Linker {
             adoption.as_ref(),
             pinned.clone(),
         )?;
-        programs::settle_bin(&places);
+        programs::launcher::settle_bin(&places);
         if linked.adoption == Adoption::Busy {
             return Err(ADOPTION_BUSY.into());
         }
@@ -434,7 +434,7 @@ impl Linker {
         } else {
             programs::withdraw(id, &places, false);
         }
-        programs::settle_bin(&places);
+        programs::launcher::settle_bin(&places);
     }
 
     pub fn reconcile(&self, eligible: &BTreeSet<String>, installed: &BTreeSet<String>) {
@@ -463,7 +463,7 @@ impl Linker {
         for id in stale.iter().filter(|id| !installed.contains(*id)) {
             programs::remove(id, &places);
         }
-        programs::settle_bin(&places);
+        programs::launcher::settle_bin(&places);
     }
 
     pub fn status(&self, id: &str, manifest: &ManifestV3) -> Value {

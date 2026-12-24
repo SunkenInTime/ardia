@@ -1313,7 +1313,7 @@ fn a_windows_program_runs_by_name_through_updates_and_leaves_nothing_when_remove
             &s.places,
         )
         .unwrap();
-        settle_bin(&s.places);
+        launcher::settle_bin(&s.places);
         assert_eq!(linked.linked, ["kit"], "{:?}", linked.refused);
         linked.version
     };
@@ -1331,7 +1331,7 @@ fn a_windows_program_runs_by_name_through_updates_and_leaves_nothing_when_remove
         );
     }
     assert!(remove("kit", &s.places));
-    settle_bin(&s.places);
+    launcher::settle_bin(&s.places);
     let left: Vec<String> = std::fs::read_dir(&s.places.bin_dir)
         .unwrap()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
