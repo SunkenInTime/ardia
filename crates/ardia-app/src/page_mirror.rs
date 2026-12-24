@@ -17,6 +17,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UnhookWindowsHookEx, WH_CALLWNDPROCRET, WM_NCDESTROY, WM_WINDOWPOSCHANGED,
 };
 
+use crate::covered_pages;
+
 const CHROMIUM_PAGE_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
 
 type Edges = [i32; 4];
@@ -32,6 +34,7 @@ struct Mirrors {
     owners: HashSet<isize>,
     pages: HashMap<isize, Mirror>,
     hook: isize,
+    dropped: Vec<isize>,
 }
 
 thread_local! {
@@ -116,6 +119,7 @@ impl Mirrors {
     fn drop_page(&mut self, page: isize) {
         if let Some(mirror) = self.pages.remove(&page) {
             unsafe { DwmUnregisterThumbnail(mirror.thumbnail) };
+            self.dropped.push(page);
         }
     }
 
@@ -160,6 +164,7 @@ impl Mirrors {
                 placed,
             },
         );
+        covered_pages::page_shown();
     }
 
     fn follow_all_of(&mut self, owner: isize) {
@@ -234,11 +239,18 @@ unsafe extern "system" fn window_moved(code: i32, wparam: WPARAM, lparam: LPARAM
     if code == HC_ACTION as i32 && lparam != 0 {
         let sent = unsafe { std::ptr::read_unaligned(lparam as *const CWPRETSTRUCT) };
         if matches!(sent.message, WM_WINDOWPOSCHANGED | WM_NCDESTROY) {
-            let _ = MIRRORS.try_with(|mirrors| {
-                if let Ok(mut mirrors) = mirrors.try_borrow_mut() {
-                    note(&mut mirrors, sent.hwnd, sent.message == WM_NCDESTROY);
-                }
+            let dropped = MIRRORS.try_with(|mirrors| {
+                mirrors.try_borrow_mut().map_or_else(
+                    |_| Vec::new(),
+                    |mut mirrors| {
+                        note(&mut mirrors, sent.hwnd, sent.message == WM_NCDESTROY);
+                        std::mem::take(&mut mirrors.dropped)
+                    },
+                )
             });
+            for page in dropped.unwrap_or_default() {
+                covered_pages::page_gone(page);
+            }
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
@@ -256,6 +268,16 @@ fn note(mirrors: &mut Mirrors, window: HWND, gone: bool) {
     } else {
         mirrors.follow(window);
     }
+}
+
+pub(crate) fn copied() -> Vec<(isize, isize)> {
+    MIRRORS.with_borrow(|mirrors| {
+        mirrors
+            .pages
+            .iter()
+            .map(|(page, mirror)| (*page, mirror.owner))
+            .collect()
+    })
 }
 
 pub fn watch(owner: isize) {

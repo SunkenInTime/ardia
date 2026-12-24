@@ -54,6 +54,8 @@ pub mod control_targets;
 pub mod control_workspace;
 pub mod coordinator;
 mod counted;
+#[cfg(windows)]
+mod covered_pages;
 #[path = "dev_hot_tokens/mod.rs"]
 mod dev_hot_tokens_shared;
 pub use platform::dev_hot_tokens;
@@ -152,6 +154,7 @@ pub use ardia_import_readers::opened_file;
 mod mac_switcher_keys;
 pub use platform::os_secrets;
 pub mod page_actions;
+mod page_calls;
 mod page_first;
 pub mod page_icons;
 #[cfg(windows)]

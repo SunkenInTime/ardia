@@ -159,6 +159,9 @@ fn answer_parsed(
     };
     let _span = ardia_profile::span(ardia_profile::Span::ControlRequest);
     let socket_family = socket_call_field(&method);
+    if socket_family == "cli_socket_calls_tabs" {
+        crate::page_calls::note();
+    }
     if method == crate::control_protocol::OPEN_QUEUED {
         let answer = coordinator
             .control_admits(connection, &method)
