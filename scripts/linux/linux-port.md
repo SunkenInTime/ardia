@@ -2093,6 +2093,12 @@ longer reached from the GPUI app.
   0 to 7 days. Test: `engine/ardiacore-linux/tests/test_tab_sleep.py`.
 - **Memory pressure.** Read from PSI, falling back to `MemAvailable`. Power state comes from UPower and
   power-profiles-daemon signals.
+- **Active tabs.** Chrome never discards the active tab of a window, and Ardia hosts most tabs as the only tab of
+  their own hidden Browser. `DesktopHostCore::KeepActiveOnlyWhileShown`, shared with Windows, corrects Chrome's flag
+  after every tab strip change: a hosted tab is active only while the app shows it, so a background tab nobody has
+  visited can sleep. While `ShowTab` runs the correction waits for its end, so showing a tab counts as one visit.
+  Chrome's tab strips keep their own selection, which extensions read. Test:
+  `engine/ardiacore-desktop/tests/test_desktop_layer.py`.
 
 ### Calendar (Evolution Data Server)
 

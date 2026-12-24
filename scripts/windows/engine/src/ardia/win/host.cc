@@ -1032,6 +1032,7 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (!::IsWindow(parent)) {
     return Error("no window");
   }
+  const base::ScopedClosureRunner settle = core_.SettleActiveOnceShown();
   if (!Fits(found->second, parent, key)) {
     Browser* page = FreePageFor(
         parent, Profile::FromBrowserContext(contents->GetBrowserContext()),
@@ -2225,6 +2226,7 @@ void Host::OnTabStripModelChanged(TabStripModel* tab_strip_model,
   if (!browser) {
     return;
   }
+  core_.KeepActiveOnlyWhileShown(browser, change, selection);
   if (change.type() == TabStripModelChange::kInserted) {
     for (const auto& inserted : change.GetInsert()->contents) {
       WatchAutoplay(inserted.contents);
