@@ -1330,15 +1330,14 @@ impl AppCoordinator {
                 sender,
                 mut activation,
             } => {
-                if let Some(sender) = sender {
-                    crate::link_sources::remember(
-                        &urls,
-                        &ardia_state::air_traffic::LinkSource {
-                            bundle_id: sender.bundle_id,
-                            app_name: sender.app_name,
-                        },
-                    );
-                }
+                let source = match sender {
+                    Some(sender) => ardia_state::air_traffic::LinkSource {
+                        bundle_id: sender.bundle_id,
+                        app_name: sender.app_name,
+                    },
+                    None => crate::link_sources::current_sender(),
+                };
+                crate::link_sources::remember(&urls, &source);
                 let len = urls.len();
                 let id = self.new_link_batch();
                 let front_incognito = crate::links::front_incognito(&self.store.snapshot());

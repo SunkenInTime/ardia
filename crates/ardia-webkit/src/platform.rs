@@ -20,7 +20,8 @@ pub(crate) mod media;
 pub mod notification_hub;
 #[path = "notification_workers/platform.rs"]
 pub(crate) mod notification_workers;
-#[path = "page_file/platform.rs"]
+#[cfg_attr(windows, path = "page_file/windows.rs")]
+#[cfg_attr(not(windows), path = "page_file/platform.rs")]
 pub(crate) mod page_file;
 #[cfg_attr(windows, path = "platform/passkeys_windows.rs")]
 #[cfg_attr(not(windows), path = "platform/passkeys.rs")]
@@ -77,6 +78,9 @@ pub mod site_data {
     mod writes;
     #[cfg(any(test, feature = "test-hooks"))]
     pub use storage::*;
+
+    #[cfg(windows)]
+    pub(crate) use platform::note_ported_origin;
 
     include!("site_data.rs");
 }

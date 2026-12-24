@@ -250,6 +250,7 @@ pub(super) fn cancel_queued_writes(_: &str) -> usize {
 }
 
 pub struct WebKitClearSnapshot {
+    profile: String,
     web: Option<ICoreWebView2>,
     cookies: Vec<ICoreWebView2Cookie>,
 }
@@ -261,6 +262,7 @@ pub fn snapshot_webkit_site_clear(
     let target = bare_domain(target_site);
     let nothing = |ok| {
         let empty = WebKitClearSnapshot {
+            profile: String::new(),
             web: None,
             cookies: Vec::new(),
         };
@@ -286,9 +288,50 @@ pub fn snapshot_webkit_site_clear(
             .iter()
             .filter_map(|cookie| suffix_subdomain_of(&entry(cookie).domain, &target))
             .collect();
-        (WebKitClearSnapshot { web, cookies }, hosts, ok)
+        (
+            WebKitClearSnapshot {
+                profile,
+                web,
+                cookies,
+            },
+            hosts,
+            ok,
+        )
     }
     .boxed_local()
+}
+
+thread_local! {
+    static ON_OTHER_PORTS: RefCell<HashMap<String, BTreeSet<String>>> = RefCell::default();
+}
+
+pub(crate) fn note_ported_origin(profile: &str, origin: &str) {
+    let on_a_port = url::Url::parse(origin).is_ok_and(|origin| origin.port().is_some());
+    if on_a_port && !kept_apart(profile) {
+        ON_OTHER_PORTS.with_borrow_mut(|origins| {
+            origins
+                .entry(profile.to_owned())
+                .or_default()
+                .insert(origin.to_owned())
+        });
+    }
+}
+
+fn origins_on_other_ports(profile: &str, here: impl Fn(&str) -> bool) -> Vec<String> {
+    ON_OTHER_PORTS.with_borrow(|origins| {
+        origins
+            .get(profile)
+            .into_iter()
+            .flatten()
+            .filter(|origin| {
+                url::Url::parse(origin)
+                    .ok()
+                    .and_then(|origin| origin.host_str().map(&here))
+                    == Some(true)
+            })
+            .cloned()
+            .collect()
+    })
 }
 
 pub fn execute_webkit_site_clear(
@@ -302,6 +345,7 @@ pub fn execute_webkit_site_clear(
     };
     let resolved = resolved.clone();
     let cookies = snapshot.cookies;
+    let profile = snapshot.profile;
     async move {
         let Some(jar) = manager(&web) else {
             return (0, false);
@@ -322,9 +366,13 @@ pub fn execute_webkit_site_clear(
             }
         }
         let mut ok = true;
+        let on_other_ports = origins_on_other_ports(&profile, |host| {
+            hosts.contains(&bare_domain(host)) || same_registrable_site_in(host, &target, &resolved)
+        });
         for origin in hosts
             .iter()
             .flat_map(|host| [format!("https://{host}"), format!("http://{host}")])
+            .chain(on_other_ports)
         {
             let (answer, reply) = oneshot::channel();
             protocol(

@@ -10,6 +10,13 @@
     const [width, height] = String(event.detail).split("x").map(Number);
     post("floatingWindow", { width, height });
   });
+  for (const type of ["keydown", "keyup"]) {
+    addEventListener(type, (event) => {
+      if (event.isTrusted && event.key === "Meta" && !event.repeat) {
+        post("windowsKey", { down: type === "keydown" });
+      }
+    }, { capture: true, passive: true });
+  }
   addEventListener("keydown", (event) => {
     const command = event.ctrlKey || event.altKey || event.metaKey;
     const func = event.keyCode >= 112 && event.keyCode <= 135;

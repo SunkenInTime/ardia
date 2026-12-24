@@ -752,7 +752,7 @@ impl WindowsWindowInner {
         }
     }
 
-    fn dispatch_input(&self, input: PlatformInput) {
+    pub(crate) fn dispatch_input(&self, input: PlatformInput) {
         if let Some(mut callback) = self.state.callbacks.input.take() {
             callback(input);
             self.state.callbacks.input.set(Some(callback));

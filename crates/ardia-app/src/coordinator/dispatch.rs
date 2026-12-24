@@ -237,6 +237,7 @@ impl AppCoordinator {
     }
 
     fn follow_through(&self, intent: Intent, outcome: &Outcome) {
+        self.carry_history_of_reopened(&outcome.reopened_tabs);
         for tab in &outcome.replacement_tabs {
             self.open_new_tab_home_in(tab);
         }

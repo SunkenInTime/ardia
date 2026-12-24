@@ -30,6 +30,7 @@ impl AppCoordinator {
             std::env::var(crate::control_peer::TEST_ENV).ok().as_deref(),
         ));
         self.install_webkit_notifications();
+        self.install_webkit_site_rules();
         self.load_never_saved_logins();
         let me = self.weak();
         let report: downloads::Reporter = Arc::new(move |profile: String, item: Value| {
@@ -101,10 +102,14 @@ impl AppCoordinator {
         engine_profile: &str,
         answer: downloads::Answer,
     ) {
-        let (Some(engine), Some(dir)) = (
-            self.engine(),
-            self.service_dir_for_engine_profile(engine_profile),
-        ) else {
+        let base = page::private_base(engine_profile).to_owned();
+        self.with_webkit_profile_dir(&base, move |app, dir| {
+            app.answer_webkit_download_folder(dir, answer)
+        });
+    }
+
+    fn answer_webkit_download_folder(&self, dir: Option<String>, answer: downloads::Answer) {
+        let (Some(engine), Some(dir)) = (self.engine(), dir) else {
             answer(None, false);
             return;
         };
@@ -196,8 +201,9 @@ impl AppCoordinator {
         }
         let popup = self.bridge.lock().prompts.take_popup(tab, popup_id);
         let chooser = page::profile_of(tab).zip(
-            crate::webkit::services::page_url(tab)
-                .and_then(|url| crate::webkit::site_settings::origin_of(&url)),
+            popup
+                .as_ref()
+                .and_then(|popup| crate::webkit::site_settings::origin_of(&popup.origin)),
         );
         let opened = popup.is_some_and(|popup| page::open_blocked(tab, &popup.id, always));
         if opened

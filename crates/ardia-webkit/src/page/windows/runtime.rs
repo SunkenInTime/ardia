@@ -48,8 +48,12 @@ pub fn available() -> bool {
     })
 }
 
+pub(super) fn folder_beside(chromium: &std::path::Path) -> PathBuf {
+    chromium.with_file_name(FOLDER)
+}
+
 pub(super) fn set_folder(chromium: Option<PathBuf>) {
-    let folder = chromium.map(|dir| dir.with_file_name(FOLDER));
+    let folder = chromium.as_deref().map(folder_beside);
     let begin = RUNTIME.with_borrow_mut(|runtime| {
         runtime.folder = folder;
         !runtime.waiting.is_empty()

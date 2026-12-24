@@ -774,8 +774,10 @@ fn tile(
             transition: fx,
         },
     )
-    .a11y_button(crate::sidebar::tab_row::shown_title(c, tab))
-    .aria_selected(active)
+    .map(|tile| {
+        let title = crate::sidebar::tab_row::shown_title(c, tab).into();
+        crate::sidebar::tab_row::spoken_as_tab(tile, c, tab, title)
+    })
     .debug_selector({
         let id = tab.id.clone();
         move || format!("tile:{}", id.as_str())

@@ -22,6 +22,7 @@ mod system_notifications;
 mod system_settings;
 mod taskbar_icon;
 mod taskbar_progress;
+mod touch;
 mod util;
 mod vsync;
 mod window;

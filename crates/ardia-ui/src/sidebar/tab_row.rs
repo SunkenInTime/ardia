@@ -1027,6 +1027,30 @@ pub fn row_in_motion(c: &Chrome, key: &TabId) -> bool {
         || list_motion::appearing(window, key).is_some()
 }
 
+pub(crate) fn spoken_as_tab<E: crate::primitives::a11y::Accessible>(
+    element: E,
+    c: &Chrome,
+    tab: &Tab,
+    title: SharedString,
+) -> E {
+    let emit = c.emit.clone();
+    let id = tab.id.clone();
+    element
+        .a11y_raw(crate::primitives::a11y::Role::Tab, title)
+        .aria_selected(c.is_active(&tab.id))
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            emit.send(
+                Msg::PickTab {
+                    tab: id.clone(),
+                    toggle: false,
+                    range: false,
+                },
+                window,
+                cx,
+            );
+        })
+}
+
 pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     note_row_built();
     let active = c.is_active(&tab.id);
@@ -1043,8 +1067,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     let split_half = drag::split_half(c, &tab.id);
     let row = div()
         .id(row_id("tab", tab.id.as_str()))
-        .a11y_button(title.clone())
-        .aria_selected(active)
+        .map(|row| spoken_as_tab(row, c, tab, title.clone()))
         .debug_selector({
             let id = tab.id.clone();
             move || format!("tab-row:{}", id.as_str())

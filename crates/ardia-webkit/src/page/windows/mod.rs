@@ -26,7 +26,9 @@ mod events;
 mod floating;
 mod jobs;
 mod menu;
+mod past;
 mod place;
+mod rules;
 mod runtime;
 mod spelling;
 mod window;
@@ -38,6 +40,7 @@ pub use place::{is_in_fullscreen, shown_in_window};
 pub(super) mod presentation {
     pub(crate) use super::bridge;
     pub(crate) use super::commands::protocol;
+    pub(crate) use super::commands::{open_developer_tools, print_page, save_page_as};
     pub(crate) use super::jobs::{after, off_the_main_thread};
     pub use super::menu::{
         action_command, answer_menu, lists, native_command, offers, responder_command,
@@ -45,6 +48,7 @@ pub(super) mod presentation {
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::paint::PaintMark;
     pub use super::place::{Placed, place};
+    pub use super::rules::load_site_rules_with;
     pub use super::runtime::available;
     pub(crate) use super::runtime::{blocker_page, open_webs, with_environment as reached};
     pub(crate) use super::runtime::{used_before, web_for_profile};
@@ -72,11 +76,14 @@ struct Page {
     wanted: RefCell<Option<String>>,
     provisional: RefCell<Option<String>>,
     committed: RefCell<String>,
-    before: RefCell<Vec<String>>,
+    past: RefCell<past::Past>,
+    scripts_off: Cell<bool>,
+    image_guard: Cell<Option<i64>>,
     loading: Cell<bool>,
     documents: Cell<i32>,
     theme: RefCell<Option<String>>,
     zoom: Cell<f64>,
+    follows_default_zoom: Cell<bool>,
     muted: Cell<bool>,
     backdrop: Cell<Option<Rgba>>,
     fullscreen: Cell<bool>,
@@ -117,6 +124,10 @@ fn flag(read: impl FnOnce(*mut BOOL) -> windows::core::Result<()>) -> bool {
     read(&mut value).is_ok() && value.as_bool()
 }
 
+fn at_default_zoom(zoom: f64) -> bool {
+    (zoom - default_zoom()).abs() < 0.001
+}
+
 fn page_of(tab: &TabId) -> Option<Rc<Page>> {
     PAGES.with_borrow(|pages| pages.get(tab).cloned())
 }
@@ -143,11 +154,14 @@ impl Page {
             wanted: RefCell::default(),
             provisional: RefCell::default(),
             committed: RefCell::default(),
-            before: RefCell::default(),
+            past: RefCell::default(),
+            scripts_off: Cell::new(false),
+            image_guard: Cell::new(None),
             loading: Cell::new(false),
             documents: Cell::new(0),
             theme: RefCell::default(),
             zoom: Cell::new(zoom),
+            follows_default_zoom: Cell::new(at_default_zoom(zoom)),
             muted: Cell::new(muted),
             backdrop: Cell::new(None),
             fullscreen: Cell::new(false),
@@ -175,6 +189,7 @@ impl Page {
         *self.sink.borrow_mut() = Some(spec.sink.clone());
         self.generation.set(spec.generation);
         self.zoom.set(spec.zoom);
+        self.follows_default_zoom.set(at_default_zoom(spec.zoom));
         self.muted.set(spec.muted);
         self.backdrop.set(spec.backdrop);
     }
@@ -278,17 +293,24 @@ impl Page {
         self.navigation_asked.set(asked);
         let page = Rc::downgrade(self);
         let address = HSTRING::from(url);
+        let going_to = url.to_owned();
         let proceed: crate::site_gate::Proceed = Box::new(move || {
-            let Some(page) = page
-                .upgrade()
-                .filter(|page| !page.closed.get() && page.navigation_asked.get() == asked)
-            else {
+            let current = move || {
+                page.upgrade()
+                    .filter(|page| !page.closed.get() && page.navigation_asked.get() == asked)
+            };
+            let Some(page) = current() else {
                 return;
             };
-            if let Err(problem) = unsafe { live.web.Navigate(&address) } {
-                log::debug!("a page in Edge couldn't start loading: {problem}");
-                page.emit(WebKitEvent::PendingLoadEnded);
-            }
+            page.once_rules_known(&going_to, move || {
+                let Some(page) = current() else {
+                    return;
+                };
+                if let Err(problem) = unsafe { live.web.Navigate(&address) } {
+                    log::debug!("a page in Edge couldn't start loading: {problem}");
+                    page.emit(WebKitEvent::PendingLoadEnded);
+                }
+            });
         });
         let current = Some(self.committed.borrow().clone()).filter(|url| !url.is_empty());
         let owner = self
@@ -394,6 +416,7 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
     }
     let page = Page::new(spec.profile.clone(), spec.private, spec.zoom, spec.muted)?;
     page.take_spec(&spec);
+    page.restore_past(&spec);
     *page.wanted.borrow_mut() = Some(spec.url.clone()).filter(|url| !url.is_empty());
     let handle = NativeViewHandle(page.host.0);
     PAGES.with_borrow_mut(|pages| pages.insert(spec.tab.clone(), page.clone()));
@@ -513,41 +536,7 @@ pub fn document_count(tab: &TabId) -> i32 {
 }
 
 pub fn pages_before(tab: &TabId) -> Vec<String> {
-    page_of(tab).map_or_else(Vec::new, |page| page.before.borrow().clone())
-}
-
-fn listed_before(history: &serde_json::Value) -> Option<Vec<String>> {
-    let shown = usize::try_from(history.get("currentIndex")?.as_i64()?).ok()?;
-    let entries = history.get("entries")?.as_array()?;
-    Some(
-        entries
-            .iter()
-            .take(shown)
-            .filter_map(|entry| Some(entry.get("url")?.as_str()?.to_owned()))
-            .collect(),
-    )
-}
-
-impl Page {
-    fn read_history(self: &Rc<Self>) {
-        let Some(live) = self.live() else {
-            return;
-        };
-        let me = Rc::downgrade(self);
-        bridge::ask(
-            &live.web,
-            None,
-            "Page.getNavigationHistory",
-            &serde_json::json!({}),
-            move |history| {
-                if let (Some(page), Some(before)) =
-                    (me.upgrade(), history.as_ref().and_then(listed_before))
-                {
-                    *page.before.borrow_mut() = before;
-                }
-            },
-        );
-    }
+    page_of(tab).map_or_else(Vec::new, |page| page.past.borrow().before())
 }
 
 pub fn committed_document(tab: &TabId) -> Option<(i32, String)> {
@@ -604,6 +593,7 @@ pub fn open_blocked(tab: &TabId, id: &str, _: bool) -> bool {
 }
 
 pub fn set_history_dir(dir: Option<PathBuf>) {
+    past::keep_in(dir.as_deref().map(runtime::folder_beside).as_deref());
     runtime::set_folder(dir);
 }
 
@@ -611,7 +601,9 @@ pub fn flush_history() {}
 
 pub fn capture_history() {}
 
-pub fn copy_history(_: &TabId, _: &TabId, _: &str) {}
+pub fn copy_history(copy: &TabId, source: &TabId, profile: &str) {
+    past::copy(copy, source, profile);
+}
 
 pub fn keep_copied_history(_: impl Fn(&TabId) -> bool) {}
 
@@ -644,28 +636,18 @@ pub(super) fn apply_fraud_warnings(on: bool) {
     }
 }
 
-pub(super) fn follow_default_zoom(_: f64) {}
-
-#[cfg(test)]
-mod history_tests {
-    use super::listed_before;
-    use serde_json::json;
-
-    #[test]
-    fn only_the_pages_before_the_shown_one_are_listed_oldest_first() {
-        let entries = json!([
-            { "url": "https://a.test/" },
-            { "url": "https://b.test/" },
-            { "url": "https://c.test/" },
-        ]);
-        assert_eq!(
-            listed_before(&json!({ "currentIndex": 2, "entries": entries })),
-            Some(vec!["https://a.test/".into(), "https://b.test/".into()])
-        );
-        assert_eq!(
-            listed_before(&json!({ "currentIndex": 0, "entries": entries })),
-            Some(Vec::new())
-        );
-        assert_eq!(listed_before(&json!({ "currentIndex": -1 })), None);
+pub(super) fn follow_default_zoom(zoom: f64) {
+    let tabs: Vec<(TabId, Rc<Page>)> = PAGES.with_borrow(|pages| {
+        pages
+            .iter()
+            .map(|(tab, page)| (tab.clone(), page.clone()))
+            .collect()
+    });
+    for (tab, page) in tabs {
+        if page.follows_default_zoom.get() {
+            set_zoom(&tab, zoom);
+            page.follows_default_zoom.set(true);
+            page.emit(WebKitEvent::Zoom(zoom));
+        }
     }
 }

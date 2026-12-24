@@ -76,7 +76,7 @@ pub fn app_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> 
             "chevron.left.forwardslash.chevron.right",
         ),
         MenuEntry::Separator,
-        item(state, Command::ImportBrowserData, "square.and.arrow.down"),
+        item(state, Command::ImportBrowserData, "arrow.down.doc"),
         item(state, Command::OpenSettings, "gearshape"),
         MenuEntry::submenu(
             "help",

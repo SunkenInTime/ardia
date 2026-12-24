@@ -8,6 +8,8 @@ pub(crate) fn second_engine_ready(_: EngineBackend) -> bool {
 }
 
 impl AppCoordinator {
+    pub(crate) fn install_webkit_site_rules(&self) {}
+
     pub(crate) fn place_webkit_pages(&self, _: &WindowId, _: EngineWindowId) {}
 
     pub(crate) fn webkit_menu_asked(

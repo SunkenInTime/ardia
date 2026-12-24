@@ -600,7 +600,7 @@ fn set_full_screen(c: &AppCoordinator, connection: u64, params: Value, done: Don
     let before = or_done!(on_screen(c, &w), done);
     if !before.is_visible() || before.is_miniaturized() {
         return done(Err(refused(format!(
-            "Window {w} is hidden or in the Dock; show it first (windows.focus)."
+            "Window {w} is hidden or minimized; show it first (windows.focus)."
         ))));
     }
     let page_refusal = || {
@@ -767,7 +767,7 @@ pub const METHODS: &[SocketMethod] = &[
     },
     method! {
         "windows.geometry", false, Now(geometry), "{frame, zoomed, fullScreen, miniaturized, visible, display}",
-        "Where a window is on screen: its frame, whether it's zoomed, full screen or in the Dock, and its display",
+        "Where a window is on screen: its frame, whether it's zoomed, full screen or minimized, and its display",
         window_schema()
     },
     method! {
@@ -777,7 +777,7 @@ pub const METHODS: &[SocketMethod] = &[
             "window": { "type": "string", "description": "A window id from windows" },
             "frame": {
                 "type": "array",
-                "description": "[x, y, width, height] in screen points, from the bottom-left of the main display, as windows reports it; it has to overlap a display",
+                "description": "[x, y, width, height] in screen points, from the main display's bottom-left on macOS and its top-left on Windows and Linux, as windows reports it; it has to overlap a display",
                 "prefixItems": [coordinate(-(COORDINATE as i64)), coordinate(-(COORDINATE as i64)), coordinate(1), coordinate(1)],
                 "minItems": 4,
                 "maxItems": 4

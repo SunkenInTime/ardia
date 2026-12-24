@@ -312,6 +312,10 @@ impl PromptBook {
         self.popups.retain(|tab, _| open(tab));
     }
 
+    pub(crate) fn forget_popups(&mut self, tab: &TabId) -> bool {
+        self.popups.remove(tab).is_some()
+    }
+
     pub fn has_blocked_popups(&self, tab: &TabId) -> bool {
         self.popups.contains_key(tab)
     }
