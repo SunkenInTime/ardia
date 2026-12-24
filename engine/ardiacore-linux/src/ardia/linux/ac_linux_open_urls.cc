@@ -26,23 +26,24 @@ bool Printable(std::string_view text) {
   });
 }
 
+bool SchemeGoesToShell(std::string_view url, LinkScope scope) {
+  const size_t colon = url.find(':');
+  if (colon == std::string_view::npos || colon == 0) return false;
+  std::string scheme(url.substr(0, colon));
+  std::ranges::transform(scheme, scheme.begin(), Lower);
+  if (std::ranges::find(kShellSchemes, std::string_view(scheme)) == std::end(kShellSchemes)) return false;
+  if (scope == LinkScope::kWebOnly && (scheme == "file" || url.size() <= colon + 3)) return false;
+  return url.substr(colon + 1).starts_with("//");
+}
+
 }
 
 bool SwitchKeepsChromiumOpening(std::string_view name) {
   return std::ranges::find(kChromiumSwitches, name) != std::end(kChromiumSwitches);
 }
 
-bool SchemeGoesToShell(std::string_view url) {
-  const size_t colon = url.find(':');
-  if (colon == std::string_view::npos || colon == 0) return false;
-  std::string scheme(url.substr(0, colon));
-  std::ranges::transform(scheme, scheme.begin(), Lower);
-  if (std::ranges::find(kShellSchemes, std::string_view(scheme)) == std::end(kShellSchemes)) return false;
-  return url.substr(colon + 1).starts_with("//");
-}
-
-bool ShellTakesUrl(std::string_view url) {
-  return !url.empty() && url.size() <= kUrlBytes && Printable(url) && SchemeGoesToShell(url);
+bool ShellTakesUrl(std::string_view url, LinkScope scope) {
+  return !url.empty() && url.size() <= kUrlBytes && Printable(url) && SchemeGoesToShell(url, scope);
 }
 
 bool ShellTakesLaunch(const Launch& launch) {

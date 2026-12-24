@@ -1,0 +1,233 @@
+.guide-intro,
+.guide-block {
+  --guide-measure: 44rem;
+}
+
+.guide-intro {
+  padding-block: var(--section) 0;
+}
+
+.guide-intro h1 {
+  margin-left: -0.04em;
+  font-size: var(--t-mega);
+}
+
+.guide-intro .lede {
+  margin-top: var(--section-stack);
+  max-width: var(--guide-lede-width, 36em);
+  font-size: var(--t-lede);
+  color: var(--ink-2);
+}
+
+.guide-intro .fine {
+  margin-top: var(--section-stack);
+  color: var(--ink-3);
+}
+
+.guide-intro .cta,
+.guide-block .related-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ardia-space-small) var(--ardia-space-large);
+  margin-top: var(--section-stack);
+}
+
+.guide-block .related-links {
+  margin-top: var(--section-head);
+}
+
+.guide-intro .cta .link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+}
+
+.guide-intro .highlights {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--ardia-space-medium) var(--column-gap);
+  list-style: none;
+  margin: var(--section-head) 0 0;
+  padding: var(--ardia-space-large) 0 0;
+  border-top: 2px solid var(--ink);
+}
+
+.guide-intro .highlights li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ardia-space-tight);
+}
+
+.guide-intro .fig {
+  font-size: clamp(1.6rem, 1.1rem + 1.4vw, 2.3rem);
+  color: var(--forest-deep);
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-intro .sub {
+  font-size: var(--t-small);
+  color: var(--ink-2);
+}
+
+.guide-block {
+  margin-top: var(--section);
+}
+
+.guide-block:not(:has(+ .guide-block, + .cu)) {
+  margin-bottom: var(--section);
+}
+
+main > section:not(.guide-intro, .guide-block) + .guide-block {
+  margin-top: 0;
+}
+
+.guide-block h2.poster {
+  font-size: var(--t-h3);
+}
+
+.guide-block .note {
+  margin-top: var(--section-stack);
+  max-width: var(--guide-measure);
+  color: var(--ink-2);
+}
+
+.guide-block .rows,
+.guide-block .steps {
+  margin: var(--section-head) 0 0;
+  border-top: 2px solid var(--ink);
+}
+
+.guide-block .rows {
+  max-width: 60rem;
+}
+
+.guide-block .row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--ardia-space-tight) var(--column-gap);
+  padding-block: var(--ardia-space-page);
+  border-bottom: 1px solid var(--rule);
+}
+
+.guide-block .row dt,
+.guide-block .steps strong {
+  font-weight: 620;
+  color: var(--ink);
+}
+
+.guide-block .row dd {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.guide-block .steps {
+  max-width: var(--guide-measure);
+  padding: var(--ardia-space-page) 0 0 1.4em;
+}
+
+.guide-block .steps li {
+  padding-block: var(--ardia-space-tight);
+  color: var(--ink-2);
+}
+
+.guide-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(var(--ardia-space-large), 3vw, 48px);
+  margin-top: var(--section-head);
+  border-top: 2px solid var(--ink);
+  padding-top: var(--ardia-space-large);
+}
+
+.guide-columns h3 {
+  font-weight: 640;
+  font-size: 1.25rem;
+  line-height: 1.25;
+  letter-spacing: -0.022em;
+}
+
+.guide-columns p {
+  margin-top: var(--ardia-space-tight);
+  color: var(--ink-2);
+}
+
+.guide-block .table-wrap {
+  margin-top: var(--section-head);
+  overflow-x: auto;
+  border-top: 2px solid var(--ink);
+}
+
+.guide-block .cmp {
+  width: 100%;
+  min-width: 560px;
+  border-collapse: collapse;
+  font-size: var(--t-small);
+}
+
+.guide-block .cmp :is(th, td) {
+  text-align: left;
+  padding: var(--ardia-space-small) var(--ardia-space-page) var(--ardia-space-small) 0;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+
+.guide-block .cmp thead th {
+  font-family: var(--mono);
+  font-size: var(--t-label);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-3);
+}
+
+.guide-block .cmp tbody th {
+  font-weight: 620;
+  color: var(--ink);
+}
+
+.guide-block .cmp td {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.guide-block .cmp :is(.us, .win) {
+  color: var(--forest-deep);
+  font-weight: 640;
+}
+
+.guide-block .cmp:is(.feature-table, .num-table) {
+  table-layout: fixed;
+}
+
+.guide-block .feature-table thead th:first-child {
+  width: 26%;
+}
+
+.guide-block .feature-table thead th:nth-child(2) {
+  width: 46%;
+}
+
+.guide-block .num-table thead th:first-child {
+  width: 40%;
+}
+
+.guide-block .num-table thead th:is(:nth-child(2), :nth-child(3)) {
+  width: 18%;
+}
+
+@media (max-width: 900px) {
+  .guide-intro .highlights {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .guide-columns,
+  .guide-block .row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .guide-intro .highlights {
+    grid-template-columns: 1fr;
+  }
+}

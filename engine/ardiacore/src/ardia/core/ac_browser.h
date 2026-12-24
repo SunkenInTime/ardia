@@ -98,6 +98,7 @@ class WindowHost : public TabStripModelObserver,
   static bool AnyTabAskingBeforeLeaving();
   static void ResumeClosesAfterLeaveAsk();
   static void CloseBrowserlessWindows();
+  static void HoldStartingProfile(Profile* profile);
   static void ReleaseProfileKeepAlives(const Profile* profile);
   static void ReleaseAllProfileKeepAlives();
   void SetActiveProfile(Profile* profile);

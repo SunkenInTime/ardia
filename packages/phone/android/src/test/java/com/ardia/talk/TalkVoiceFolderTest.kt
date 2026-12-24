@@ -333,6 +333,12 @@ class TalkVoiceFolderTest {
         root.deleteRecursively()
     }
 
+    private fun tamper(file: File, text: String) {
+        val later = FileTime.fromMillis(file.lastModified() + 5_000)
+        file.writeText(text)
+        Files.setLastModifiedTime(file.toPath(), later)
+    }
+
     @Test
     fun stagedRejectsAndCleansUpTamperedOrCorruptedFilesWithMatchingSize() {
         val root = Files.createTempDirectory("talk-tamper").toFile()
@@ -341,13 +347,13 @@ class TalkVoiceFolderTest {
             val installed = TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }.use { it.folder }
             assertEquals(installed, TalkVoiceFolder.staged(store, pinned))
 
-            File(installed, "model.q8.gguf").writeText("weightz")
+            tamper(File(installed, "model.q8.gguf"), "weightz")
             assertNull(TalkVoiceFolder.staged(store, pinned))
             assertFalse(installed.exists())
             assertTrue(entries(store).isEmpty())
 
             val second = TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }.use { it.folder }
-            File(second, "voices/Harper.safetensors").writeText("harpez")
+            tamper(File(second, "voices/Harper.safetensors"), "harpez")
             assertNull(TalkVoiceFolder.use(store, pinned))
             assertFalse(second.exists())
             assertTrue(entries(store).isEmpty())
@@ -358,7 +364,7 @@ class TalkVoiceFolderTest {
             assertFalse(third.exists())
 
             val leased = TalkVoiceFolder.install(store, pinned) { contents.getValue(it.path).byteInputStream() }
-            File(leased.folder, "model.q8.gguf").writeText("weightz")
+            tamper(File(leased.folder, "model.q8.gguf"), "weightz")
             assertNull(TalkVoiceFolder.staged(store, pinned))
             assertTrue(leased.folder.exists())
             leased.close()

@@ -73,7 +73,7 @@ impl BrowserWindowView {
                 bar.new_tab.is_some() || bar.placement != CommandBarPlacementState::Centred
             })
             || self.ui.rename.is_some()
-            || self.menu_or_prompt_holds_keys()
+            || self.menu_or_prompt_holds_keys(cx)
             || self.overlay_state.occludes_page
             || self.report_sheet.is_some()
             || self.switch_hold.is_some()

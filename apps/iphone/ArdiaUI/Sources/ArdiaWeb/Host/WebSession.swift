@@ -346,6 +346,7 @@ public final class WebSession {
     configuration.allowsPictureInPictureMediaPlayback = true
     configuration.allowsAirPlayForMediaPlayback = true
     configuration.mediaTypesRequiringUserActionForPlayback = .audio
+    configuration.ignoresViewportScaleLimits = true
     configuration.upgradeKnownHostsToHTTPS = true
     configuration.preferences = preferences
     configuration.dataDetectorTypes = [.phoneNumber, .address, .calendarEvent, .trackingNumber, .flightNumber]
@@ -432,9 +433,11 @@ public final class WebSession {
     guard let model, NavigationPolicy.isWebPage(url) else { return }
     do {
       let validated = try model.core.validateExternalUrl(url.absoluteString, source: .page)
-      let previous = model.selectedTab?.id
-      model.openPage(validated, isPrivate: tab.isPrivate)
-      if background, let previous { model.selectTab(id: previous) }
+      if background {
+        model.openPageInBackground(validated, isPrivate: tab.isPrivate)
+      } else {
+        model.openPage(validated, isPrivate: tab.isPrivate)
+      }
     } catch {
       model.toasts.show(.noAppCanOpen())
     }
@@ -445,7 +448,7 @@ public final class WebSession {
       if peek?.tab === tab { closePeek() }
       return
     }
-    model?.closeTab(id: tab.id)
+    model?.closeTab(id: tab.id, by: .app)
   }
 
   func openExternal(_ url: URL) {
@@ -455,8 +458,9 @@ public final class WebSession {
   }
 
   func copyLink(_ url: URL, isPrivate: Bool) {
-    LinkPasteboard.copy(url, isPrivate: isPrivate)
-    model?.toasts.show(.copiedLink())
+    guard let model else { return }
+    LinkPasteboard.copy(model.core.cleanLink(url), isPrivate: isPrivate)
+    model.toasts.show(.copiedLink())
   }
 
   func share(_ url: URL) {
@@ -479,7 +483,7 @@ extension WebSession {
   }
 
   func commitNavigation(_ tab: WebTab, navigationId: UInt64, transition: CoreTransition) {
-    guard !tab.isPeek, let model, let navigation = model.core.navigation, let url = tab.state.url, NavigationPolicy.isWebPage(url) else { return }
+    guard !tab.isPeek, let model, let navigation = model.core.navigation, let url = tab.lastCommittedURL, NavigationPolicy.isWebPage(url) else { return }
     let commit = CoreNavigationCommit(
       tabId: tab.id,
       navigationId: navigationId,
@@ -491,7 +495,11 @@ extension WebSession {
       canGoForward: tab.state.canGoForward,
       committedMs: Int64(Date().timeIntervalSince1970 * 1000)
     )
-    Task { _ = try? await navigation.commitNavigation(commit) }
+    let earlier = tab.lastNavigationCommit
+    tab.lastNavigationCommit = Task {
+      await earlier?.value
+      _ = try? await navigation.commitNavigation(commit)
+    }
   }
 
   func holdPendingSave(_ offer: SaveOffer, password: String) {

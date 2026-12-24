@@ -45,6 +45,16 @@ class PageMessageTests(unittest.TestCase):
     def test_a_subframe_press_is_kept_per_origin_bounded_and_reset_with_the_page(self):
         self.run_case('trusted-inputs')
 
+    def test_a_closing_page_lets_go_of_its_drag_target(self):
+        channel = (SOURCE / 'ardia/linux/ac_linux_page_channel.cc').read_text()
+        track = channel[channel.index('class LinuxPageDropTrack : public'):]
+        track = track[:track.index('\n};\n')]
+        self.assertEqual(track.count('delete this;'), 1)
+        self.assertIn('void OnWindowDestroying(aura::Window*) override { Detach(); }', track)
+        self.assertIn('delete this;', track[track.index('void OnWindowDestroyed(aura::Window*) override {'):])
+        gone = channel[channel.index('void LinuxPageChannel::WebContentsDestroyed() {'):]
+        self.assertIn('if (drop_track_) drop_track_->Detach();', gone[:gone.index('\n}\n')])
+
     def test_a_new_primary_page_forgets_presses_before_greeting_its_frames(self):
         channel = (SOURCE / 'ardia/linux/ac_linux_page_channel.cc').read_text()
         body = channel[channel.index('void LinuxPageChannel::PrimaryPageChanged('):]

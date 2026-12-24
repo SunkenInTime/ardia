@@ -1,6 +1,7 @@
 import ArdiaCoreKit
 import ArdiaSettings
 import ArdiaShell
+import ArdiaTestSupport
 import ArdiaWeb
 import Foundation
 import Synchronization
@@ -27,11 +28,10 @@ nonisolated final class ListServer: Sendable {
 struct CustomFilterListsTests {
   let scratch: Scratch
   let defaults: UserDefaults
-  let suite = "ardia.tests.lists.\(UUID().uuidString)"
 
   init() throws {
     scratch = try Scratch()
-    defaults = try #require(UserDefaults(suiteName: suite))
+    defaults = ScratchDefaults()
   }
 
   func lists(_ server: ListServer) -> CustomFilterLists {
@@ -51,7 +51,6 @@ struct CustomFilterListsTests {
     #expect(reopened.ruleTexts[added]?.contains("||ads.example^") == true)
     reopened.remove(added)
     #expect(lists(server).ids.isEmpty)
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 
@@ -74,7 +73,6 @@ struct CustomFilterListsTests {
     #expect(await store.add("https://lists.example.com/ok", known: []) == .failure(.alreadyAdded))
     #expect(await store.add("https://lists.example.com/ok", known: [id]) == .failure(.alreadyAdded))
     #expect(store.ids == [id])
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 
@@ -86,7 +84,6 @@ struct CustomFilterListsTests {
     await gone.refresh()
     #expect(gone.ruleTexts[id] == "||a.example^")
     #expect(gone.failures[id] == .cannotFindHost)
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 
@@ -95,7 +92,6 @@ struct CustomFilterListsTests {
     let entries = [CustomListEntry(id: "custom-000000000000", url: try #require(URL(string: "https://a.example/x")), title: "x")]
     defaults.set(try JSONEncoder().encode(entries), forKey: CustomFilterLists.defaultsKey)
     #expect(lists(ListServer(answers: [:])).ids.isEmpty)
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 }
@@ -140,9 +136,7 @@ struct PageMenuGapTests {
     try client.settings.set(key: .blockingCookieBanners, value: .bool(false))
 
     let customDir = scratch.root.appending(path: "custom-lists", directoryHint: .isDirectory)
-    let suiteName = "cold-launch-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suiteName))
-    defer { defaults.removePersistentDomain(forName: suiteName) }
+    let defaults = ScratchDefaults()
     let listURL = try #require(URL(string: "https://lists.example.test/custom.txt"))
     let listId = CustomFilterList.id(for: listURL)
     let entry = CustomListEntry(id: listId, url: listURL, title: "Custom")
@@ -211,8 +205,7 @@ struct PageMenuGapTests {
 
   @Test("Translation remembers the language and the first confirmation")
   func translationPreferences() throws {
-    let suite = "ardia.tests.translate.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = ScratchDefaults()
     let preferences = TranslationPreferences(runtime: nil, defaults: defaults)
     #expect(!preferences.confirmed)
     preferences.confirm()
@@ -221,13 +214,11 @@ struct PageMenuGapTests {
     let reopened = TranslationPreferences(runtime: nil, defaults: defaults)
     #expect(reopened.confirmed)
     #expect(reopened.target == "fr")
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("Night Shade resolves per site over the global mode and installs once")
   func nightShade() throws {
-    let suite = "ardia.tests.shade.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = ScratchDefaults()
     let sites = SiteStore(defaults: defaults)
     var global = SiteNightShade.automatic
     let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
@@ -254,7 +245,6 @@ struct PageMenuGapTests {
     #expect(NightShadeScript.source(nil).contains("invert(0.87)"))
     #expect(NightShadeScript.source(nil).contains("if (wanted() && !knownDark)"))
     #expect(NightShadeScript.apply(.always) == "window.__ardiaNightShade && window.__ardiaNightShade(\"always\")")
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("Blocking category toggles filter bundled lists and fall back to built-in rules")

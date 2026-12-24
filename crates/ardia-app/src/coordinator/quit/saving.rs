@@ -1,9 +1,10 @@
 use std::path::Path;
-use std::time::Duration;
+use std::sync::mpsc::sync_channel;
+use std::time::{Duration, Instant};
 
 use ardia_fs::durable::Ended;
-use ardia_state::BrowserStore;
 use ardia_state::settled::Settled;
+use ardia_state::{BrowserStore, DataDir};
 
 use super::AppCoordinator;
 
@@ -17,17 +18,31 @@ pub(crate) fn finish_session(store: &BrowserStore) -> bool {
     store.flush_before_quit(SAVE_LIMIT)
 }
 
+fn state_files_saved(folder: Option<&Path>, limit: Duration) -> bool {
+    folder.is_none_or(|folder| ardia_fs::durable::flush_folder(folder, limit))
+}
+
 pub(super) fn finish(store: &BrowserStore, folder: Option<&Path>) -> bool {
-    let session = finish_session(store);
-    let state_files =
-        folder.is_none_or(|folder| ardia_fs::durable::flush_folder(folder, SAVE_LIMIT));
+    finish_after(store, folder, Duration::ZERO)
+}
+
+fn left_after(waited: Duration) -> Duration {
+    (SAVE_LIMIT * 2).saturating_sub(waited)
+}
+
+pub(super) fn finish_after(store: &BrowserStore, folder: Option<&Path>, waited: Duration) -> bool {
+    let started = Instant::now();
+    let session = store.flush_before_quit(left_after(waited).min(SAVE_LIMIT));
+    let state_files = state_files_saved(
+        folder,
+        left_after(waited + started.elapsed()).min(SAVE_LIMIT),
+    );
     session && state_files
 }
 
 fn start(store: &BrowserStore, folder: Option<&Path>) -> bool {
     let session = store.flush_before_quit(Duration::ZERO);
-    let state_files =
-        folder.is_none_or(|folder| ardia_fs::durable::flush_folder(folder, Duration::ZERO));
+    let state_files = state_files_saved(folder, Duration::ZERO);
     session && state_files
 }
 
@@ -59,7 +74,81 @@ pub(super) fn then_answer(app: &AppCoordinator, id: u64) {
     }
 }
 
-pub(crate) fn end_state_files_by(app: &AppCoordinator, deadline: std::time::Instant) -> Settled {
+pub(crate) fn save_everything_by(app: &AppCoordinator, deadline: Instant) -> bool {
+    let left = || deadline.saturating_duration_since(Instant::now());
+    app.store.flush_before_quit(left());
+    app.flush_all_deferred_visits();
+    let session = app.store.flush_before_quit(left());
+    let state_files = state_files_saved(app.config.data_dir.as_deref(), left());
+    session && state_files
+}
+
+pub(super) fn before_the_session_ends(app: &AppCoordinator) {
+    if app.store.is_shut_down() {
+        return;
+    }
+    app.sign_out.asked();
+    let asked = Instant::now();
+    let deadline = asked + SAVE_LIMIT;
+    let me = app.weak();
+    let (done, answer) = sync_channel(1);
+    let started =
+        crate::counted::thread_under("ardia-session-save", crate::counted::token(), move || {
+            if let Some(app) = me.upgrade() {
+                let saved = save_everything_by(&app, deadline);
+                tell_the_launch_guard(&app);
+                let _ = done.send(saved);
+            }
+        });
+    let saved = match started {
+        Ok(()) => answer
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or(false),
+        Err(problem) => {
+            log::warn!("the session is saved on the main thread: {problem}");
+            finish_session(&app.store)
+        }
+    };
+    *app.waited_for_session_end.lock() += asked.elapsed();
+    if !saved {
+        log::warn!("not everything was saved or noted before the system session ends");
+    }
+}
+
+fn tell_the_launch_guard(app: &AppCoordinator) {
+    let Some(folder) = app.config.data_dir.as_deref() else {
+        return;
+    };
+    let noted = app.store.write_fenced(|| {
+        app.sign_out
+            .note_the_latest(&DataDir::new(folder))
+            .map_err(std::io::Error::other)
+    });
+    if let Err(problem) = noted {
+        log::warn!("couldn't tell the launch guard about the sign-out: {problem}");
+    }
+}
+
+pub(super) fn after_the_session_goes_on(app: &AppCoordinator) {
+    if !app.sign_out.cancelled() {
+        return;
+    }
+    let me = app.weak();
+    let started = crate::counted::thread_under(
+        "ardia-session-goes-on",
+        crate::counted::token(),
+        move || {
+            if let Some(app) = me.upgrade() {
+                tell_the_launch_guard(&app);
+            }
+        },
+    );
+    if let Err(problem) = started {
+        log::warn!("the launch guard won't hear that the sign-out was cancelled: {problem}");
+    }
+}
+
+pub(crate) fn end_state_files_by(app: &AppCoordinator, deadline: Instant) -> Settled {
     let Some(folder) = app.config.data_dir.as_deref() else {
         return Settled::DONE;
     };

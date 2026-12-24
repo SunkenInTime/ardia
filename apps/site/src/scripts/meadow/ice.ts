@@ -13,6 +13,27 @@ function smooth(start: number, end: number, value: number) {
 
 const freezeTime = 5.8;
 
+function passage(time: number, start: number, end: number) {
+  const duration = end - start;
+  const t = Math.min(duration, Math.max(0, time - start));
+  const ramp = 2;
+  const distance = t < ramp ? t * t / (2 * ramp)
+    : t > duration - ramp ? duration - ramp - (duration - t) ** 2 / (2 * ramp)
+    : t - ramp / 2;
+  return distance / (duration - ramp);
+}
+
+function routineTime(seconds: number) {
+  if (seconds < 76) {
+    return 0.025 * seconds + 7.975 * passage(seconds, 5, 22)
+      + 4.4 * passage(seconds, 39, 49)
+      + 2.825 * passage(seconds, 52, 60)
+      + 6.9 * passage(seconds, 63, 76);
+  }
+  const lap = (seconds - 76) / 30;
+  return 24 + 12 * (Math.floor(lap) + passage((seconds - 76) % 30, 4, 28));
+}
+
 export class LakeIce {
   x = 0;
   z = 0;
@@ -22,6 +43,7 @@ export class LakeIce {
   private jumpAt = -Infinity;
   private brokenAt = -Infinity;
   private time = 0;
+  private skating = 0;
 
   get age() {
     return this.time - this.brokenAt;
@@ -86,6 +108,7 @@ export class LakeIce {
 
   advance(dt: number) {
     this.time += dt;
-    this.skateTime += dt * (1 - smooth(0, 0.36, this.age) + smooth(4.7, freezeTime, this.age));
+    this.skating += dt * (1 - smooth(0, 0.36, this.age) + smooth(4.7, freezeTime, this.age));
+    this.skateTime = routineTime(this.skating);
   }
 }

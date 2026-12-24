@@ -538,6 +538,13 @@ pub(crate) fn note_list_at_end(window: &mut Window, version: &StateVersion, at_e
         .insert(version.id(), at_end);
 }
 
+pub(crate) fn without_offset_reads<R>(f: impl FnOnce() -> R) -> R {
+    let start = OFFSET_READS.with_borrow(|log| log.reads.len());
+    let result = f();
+    OFFSET_READS.with_borrow_mut(|log| log.reads.truncate(start));
+    result
+}
+
 /// Opens a recording of offset reads, returning where in the log it starts.
 pub(crate) fn begin_offset_reads() -> usize {
     OFFSET_READS.with_borrow_mut(|log| {
@@ -1053,6 +1060,19 @@ pub(crate) fn note_notify(entity: EntityId) {
     }
 }
 
+fn content_changed(
+    window: &Window,
+    cx: &App,
+    record: &LayerRecord,
+    source: Option<&ScrollSource>,
+) -> bool {
+    changed(window, cx, &record.dependencies, source)
+        || record
+            .view_layouts
+            .values()
+            .any(|kept| changed(window, cx, &kept.dependencies, source))
+}
+
 /// Whether the frame being drawn only scrolled the layer of the scroll
 /// container `id`, whose content `record` holds (spec §6.4):
 ///
@@ -1071,7 +1091,7 @@ pub(crate) fn scroll_only(
     record: &LayerRecord,
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
-    !changed(window, cx, &record.dependencies, source.as_ref())
+    !content_changed(window, cx, record, source.as_ref())
         && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
@@ -1255,7 +1275,7 @@ pub(crate) fn owner_rerendered_only(
     record: &LayerRecord,
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
-    !changed(window, cx, &record.dependencies, source.as_ref())
+    !content_changed(window, cx, record, source.as_ref())
         && !changed(window, cx, &record.handing, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
@@ -1270,7 +1290,7 @@ pub(crate) fn rows_handed_anew(
     record: &LayerRecord,
 ) -> bool {
     let source = window.fast_layers.scrolls.source(id);
-    !changed(window, cx, &record.dependencies, source.as_ref())
+    !content_changed(window, cx, record, source.as_ref())
         && window.hovers_unchanged(&record.hovers)
         && !nested_container_scrolled(window, id)
         && !content_view_notified(window, id, record)

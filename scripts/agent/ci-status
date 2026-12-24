@@ -12,10 +12,11 @@ of this script, so a poller left running from other code never answers this copy
 a repository on a Mac starts its one poller (`ci-status --serve`, held by a file lock, gone after 20 idle minutes);
 a reader that finds the poller gone starts it again. Every 60 s the poller makes one GraphQL call, for the 30 most
 recently updated open PRs and full checks and unresolved threads for up to 15 PRs readers asked about in the last 30
-minutes, and one REST call for the 100 latest Actions runs plus up to 10 older unfinished runs readers wait on; watched items
+minutes, and two REST calls for the queued and the running Actions runs, up to 100 each, plus one for each of up to 10 watched
+runs in neither list, which are mostly the ones that just finished; watched items
 beyond those take turns, least recently fetched first (AC_CI_DETAILED_PER_POLL, AC_CI_OLD_RUNS_PER_POLL), and a reader
-waits through its turn as long as the poller keeps writing. That is about 60 REST calls and 60 GraphQL points an hour for
-every agent on the Mac together, instead of one polling loop each.
+waits through its turn as long as the poller keeps writing. That is about 120 REST calls and 60 GraphQL points an
+hour for every agent on the Mac together, plus about one call for each watched run that finishes, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; Land's own jobs serve every PR at once, so only the Land gate check
@@ -36,7 +37,7 @@ plus three completed polls while the poller keeps writing.
 
 Exits: 0 when the PR or run is found (or the wait is met); 1 when a wait ends the other way (red while waiting for
 green, a run that didn't succeed); 2 when the cache can't answer (gh not signed in here, GitHub unreachable, a record
-older than three polls, a pull request number GitHub doesn't know, a wait whose record goes unrefreshed as above, such as under a poller left running from older
+older than three polls, an error in this script, a pull request number GitHub doesn't know, a wait whose record goes unrefreshed as above, such as under a poller left running from older
 code, or a plain read while the API it needs is spent); 124 at the deadline.
 """
 import argparse
@@ -48,6 +49,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 
 CACHE_ROOT = os.environ.get("AC_CI_CACHE") or os.path.expanduser("~/.cache/ardia-ci")
 with open(os.path.abspath(__file__), "rb") as own_source:
@@ -131,8 +133,8 @@ def graphql(text):
 
 def touch(path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a"):
-        os.utime(path, None)
+    with open(path, "a") as file:
+        os.utime(file.fileno(), None)
 
 
 def watched(paths, kind):
@@ -309,8 +311,9 @@ def poll(paths, previous):
     try:
         if "core" in limited:
             raise RuntimeError("GitHub's REST limit is spent; paused until it resets")
-        for run in gh(f"repos/{paths.repo}/actions/runs?per_page=100")["workflow_runs"]:
-            status["runs"][str(run["id"])] = run_entry(run, now)
+        for state in ("queued", "in_progress"):
+            for run in gh(f"repos/{paths.repo}/actions/runs?status={state}&per_page=100")["workflow_runs"]:
+                status["runs"][str(run["id"])] = run_entry(run, now)
         older = [run_id for run_id in watched(paths, "run") if status["runs"].get(str(run_id), {}).get("fetched_at") != now]
         for run_id in least_recently_tried(older, "run", tried, OLD_RUNS_PER_POLL):
             tried[f"run-{run_id}"] = now
@@ -655,4 +658,9 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except Exception:
+        traceback.print_exc()
+        code = 2
+    sys.exit(code)

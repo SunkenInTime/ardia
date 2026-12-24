@@ -20,7 +20,7 @@ const target = sentPath("mac");
     <meta http-equiv="refresh" content={`0; url=${target}`} />
     <script is:inline define:vars={{ target }}>location.replace(target + location.hash);</script>
   </head>
-  <body style={`background:${colour("Paper").toLowerCase()};color:${colour("Ink").toLowerCase()};font:16px/1.5 -apple-system,'Helvetica Neue',sans-serif;padding:24px`}>
+  <body style={`background:${colour("Paper").toLowerCase()};color:${colour("Ink").toLowerCase()};font:16px/1.5 'Helvetica Neue',sans-serif;padding:24px`}>
     <a href={target}>Download Ardia</a>
   </body>
 </html>

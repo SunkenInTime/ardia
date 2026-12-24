@@ -266,6 +266,10 @@ impl Settings {
         Ok(())
     }
 
+    pub fn persist_waiting(&self) -> CoreResult<()> {
+        Ok(self.inner.store.database().persist()?)
+    }
+
     #[must_use]
     pub fn all(&self) -> Vec<SettingEntry> {
         self.inner

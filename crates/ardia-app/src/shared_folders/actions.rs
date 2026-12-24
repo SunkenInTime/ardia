@@ -402,9 +402,9 @@ impl AppCoordinator {
         let action = action.clone();
         let me = self.weak();
         let consent = ardia_telemetry::counts::consent_in_scope();
-        crate::sync_engine::ui_bridge::when_ready(self, move |engine| {
+        crate::sync_engine::ui_bridge::when_ready(self, move |_| {
             let Some(me) = me.upgrade() else { return };
-            if engine.is_none() || crate::sync_engine::ui_bridge::shared_folders(&me).is_none() {
+            if crate::sync_engine::ui_bridge::shared_folders(&me).is_none() {
                 log::info!("[shared-folders] sync didn't start, so the held removal is dropped");
                 return;
             }

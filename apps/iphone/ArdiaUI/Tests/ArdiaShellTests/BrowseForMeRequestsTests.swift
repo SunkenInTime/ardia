@@ -27,4 +27,16 @@ import Testing
     requests.finish(try #require(requests.latest))
     #expect(requests.latest == nil)
   }
+
+  @Test func `only the newest request counts as showing, and only while its cover is open`() throws {
+    let requests = BrowseForMeRequests()
+    #expect(!requests.isShowing(nil, in: .browseForMe))
+    requests.browse("first", isPrivate: false)
+    let first = try #require(requests.latest)
+    #expect(requests.isShowing(first, in: .browseForMe))
+    #expect(!requests.isShowing(first, in: nil))
+    #expect(!requests.isShowing(first, in: .voiceSearch))
+    requests.browse("second", isPrivate: false)
+    #expect(!requests.isShowing(first, in: .browseForMe))
+  }
 }

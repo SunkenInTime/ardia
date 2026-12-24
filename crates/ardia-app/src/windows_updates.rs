@@ -2,6 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use ardia_crypto::RustCrypto;
@@ -18,8 +19,19 @@ use crate::desktop_update_worker::{SignedAsset, download_signed, prune_entries};
 use crate::net::{NetError, Transport};
 use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
 
+mod at_quit;
+mod blocks;
 mod settings;
 
+use at_quit::spawn_installer;
+pub use at_quit::{
+    HeldAtQuit, QuitInstall, held_at_quit, install_after_saving, reopens_after, session_ending,
+};
+pub(crate) use at_quit::{START_LIMIT, answer_within};
+pub use blocks::{
+    blocked_notice, install_failure_notice, reopen_after_refused_install, take_blocked_note,
+};
+use blocks::{launch_failure, note_block};
 #[cfg(test)]
 pub(crate) use settings::unreadable;
 pub use settings::{Flushed, PREFS_FLUSH_AT_QUIT, Prefs};
@@ -40,12 +52,6 @@ pub const BUILD_IDENTITY: &str = "Ardia.build.json";
 pub const UNINSTALLER: &str = "unins000.exe";
 pub const DOWNLOADS_FOLDER: &str = "Updates";
 pub const PREFS_FILE: &str = "update-settings.json";
-pub const INSTALLER_ARGS: [&str; 4] = [
-    "/VERYSILENT",
-    "/SUPPRESSMSGBOXES",
-    "/NORESTART",
-    "/relaunch=1",
-];
 pub const FEED_DEADLINE: Duration = Duration::from_secs(30);
 pub const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(30 * 60);
 const MAX_IDENTITY_BYTES: u64 = 4096;
@@ -187,6 +193,7 @@ pub enum Failure {
     Download(String),
     Checksum,
     Launch(String),
+    Blocked(i32),
 }
 
 impl Failure {
@@ -205,6 +212,7 @@ impl Failure {
                 "the installer isn't a single plain file of the signed size and SHA-256".to_owned()
             }
             Failure::Launch(problem) => format!("the installer didn't start ({problem})"),
+            Failure::Blocked(code) => format!("Windows blocked the installer (error {code})"),
         }
     }
 }
@@ -534,11 +542,11 @@ impl Held {
         self.channel
     }
 
-    pub fn run(self) -> Result<(), Failure> {
-        let started = spawn_installer(&self.run_path);
+    fn run(self, gave_up: &AtomicBool) -> Result<(), Failure> {
+        let started = spawn_installer(&self.run_path, gave_up);
         drop(self.file);
         drop(self.folder);
-        started.map_err(|error| Failure::Launch(error.to_string()))
+        started.map_err(|error| launch_failure(&error))
     }
 }
 
@@ -560,98 +568,6 @@ pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
         channel,
         run_path,
     })
-}
-
-pub fn start_held(held: Held) -> Result<(), Failure> {
-    let build = held.ready().offer.build;
-    let started = held.run();
-    match &started {
-        Ok(()) => {
-            ardia_telemetry::counts::count("windows_update_installs");
-            log::info!("[updater] started the installer for build {build} as Ardia quits");
-        }
-        Err(failure) => {
-            ardia_telemetry::counts::count("windows_update_install_failures");
-            log::warn!(
-                "[updater] the installer for build {build} didn't start: {}",
-                failure.describe()
-            );
-            crate::updater::remember_install_failure(build);
-        }
-    }
-    started
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuitInstall {
-    NothingHeld,
-    Started,
-    Refused,
-    SessionEnding,
-}
-
-pub fn install_at_quit(
-    app: &crate::coordinator::AppCoordinator,
-    session_ending: impl FnOnce() -> bool,
-    channel: UpdateChannel,
-) -> QuitInstall {
-    if session_ending() {
-        if app.disarm_held_update("Windows is ending the session") {
-            log::info!("[updater] the held update waits for the next quit");
-        }
-        return QuitInstall::SessionEnding;
-    }
-    match app.take_update_for_committed_quit(channel).map(start_held) {
-        Some(Ok(())) => QuitInstall::Started,
-        Some(Err(_)) => QuitInstall::Refused,
-        None => QuitInstall::NothingHeld,
-    }
-}
-
-pub fn reopens_after(install: QuitInstall, session_ending: impl FnOnce() -> bool) -> bool {
-    install == QuitInstall::Refused && !session_ending()
-}
-
-pub fn reopen_after_refused_install(
-    app: &crate::coordinator::AppCoordinator,
-    install: QuitInstall,
-    session_ending: impl FnOnce() -> bool,
-) {
-    if !reopens_after(install, session_ending) {
-        return;
-    }
-    let target = crate::relaunch::RelaunchTarget::current(app.config());
-    match target
-        .ok_or_else(|| std::io::Error::other("no safe restart target"))
-        .and_then(|target| target.start())
-    {
-        Ok(()) => {
-            ardia_telemetry::counts::count("windows_update_refused_reopens");
-            log::info!(
-                "[updater] Ardia reopens once it has quit, since the installer didn't start"
-            );
-        }
-        Err(problem) => {
-            ardia_telemetry::counts::count("windows_update_refused_reopen_failures");
-            log::warn!("[updater] Ardia won't reopen after the installer didn't start: {problem}");
-        }
-    }
-}
-
-pub fn install_failure_notice() -> String {
-    "Ardia couldn't start the update installer, so it didn't update. Choose Update to try again."
-        .to_owned()
-}
-
-#[cfg(windows)]
-pub fn session_ending() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
-}
-
-#[cfg(not(windows))]
-pub fn session_ending() -> bool {
-    false
 }
 
 fn prune_installers(folder: &Path, keep: &Path) {
@@ -758,33 +674,6 @@ fn describe_net(error: &NetError) -> String {
     }
 }
 
-#[cfg(windows)]
-fn spawn_installer(path: &Path) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    use windows_sys::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
-    let start = |flags: u32| {
-        Command::new(path)
-            .args(INSTALLER_ARGS)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(flags)
-            .spawn()
-    };
-    start(CREATE_BREAKAWAY_FROM_JOB)
-        .or_else(|_| start(0))
-        .map(drop)
-}
-
-#[cfg(not(windows))]
-fn spawn_installer(_path: &Path) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "the Windows installer runs only on Windows",
-    ))
-}
-
 #[derive(Clone)]
 pub struct WindowsInstaller {
     install: Install,
@@ -871,7 +760,7 @@ pub(crate) fn read_current_install() -> Option<Install> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::net::Reply;
     use crate::net::stub::StubTransport;
@@ -904,7 +793,7 @@ mod tests {
         }
     }
 
-    fn installed(build: u64) -> Install {
+    pub(crate) fn installed(build: u64) -> Install {
         installed_at("0.2.51-nightly.3", build)
     }
 

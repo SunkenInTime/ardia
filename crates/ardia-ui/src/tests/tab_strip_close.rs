@@ -62,6 +62,32 @@ fn interrupted_close_drops_the_sliding_strip_chip_at_once(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_second_click_on_close_lands_on_the_strip_tab_still_sliding_over(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = top_strip(cx);
+    let first = browser.active();
+    let b = browser.new_tab(cx, "https://b.test/");
+    let c = browser.new_tab(cx, "https://c.test/");
+    let d = browser.new_tab(cx, "https://d.test/");
+    browser.activate_tab(cx, &first);
+    browser.settle_strip(cx);
+    let over = browser.drawn(cx, selector("strip-tab", &b)).center();
+    hover(&browser, cx, over);
+    browser.settle_strip(cx);
+    let close = browser.drawn(cx, selector("strip-close", &b)).center();
+    browser.click_at(cx, close);
+    browser.redraw(cx);
+    strip_motion::with(&browser.window, |m| {
+        assert!(m.offset(c.as_str(), motion_clock::now()) > 1.0);
+    });
+    browser.rapid_click_at(cx, close);
+    let state = browser.state();
+    assert!(state.tab(b.as_str()).is_none());
+    assert!(state.tab(c.as_str()).is_none());
+    assert!(state.tab(d.as_str()).is_some());
+}
+
+#[gpui::test]
 fn a_hovered_strip_tab_clips_its_title_before_the_close_button(cx: &mut TestAppContext) {
     let browser = top_strip(cx);
     let tab = browser.new_tab(

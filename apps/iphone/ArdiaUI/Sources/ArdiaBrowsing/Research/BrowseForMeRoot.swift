@@ -44,7 +44,7 @@ struct BrowseForMeRoot: View {
 
   private func begin() {
     guard request == nil, let latest = BrowseForMeRequests.shared.latest else {
-      if request == nil { model.send(.dismissCover) }
+      if request == nil { model.send(.dismissCover, by: .app) }
       return
     }
     request = latest
@@ -54,6 +54,7 @@ struct BrowseForMeRoot: View {
   }
 
   private func end() {
+    guard !BrowseForMeRequests.shared.isShowing(request, in: model.shell.cover) else { return }
     if let session { BrowseForMe.shared.closed(session) }
     if let request { BrowseForMeRequests.shared.finish(request) }
   }

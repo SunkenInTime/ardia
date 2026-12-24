@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import org.json.JSONArray
 
 data class BlockingOverview(
@@ -44,7 +45,7 @@ data class BlockingOverview(
 
 class AndroidBlocking(context: Context, private val store: CoreStore, private val scope: CoroutineScope) {
     private val app = context.applicationContext
-    private val backing = CoreBlockingStore(store, app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE))
+    private val backing = CoreBlockingStore(store, app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE), scope + Dispatchers.IO)
     private val enabledState = MutableStateFlow(enabledIn(store.settingValues.value))
 
     val settings = BlockingSettings(backing)

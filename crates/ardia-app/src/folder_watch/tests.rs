@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 pub(super) const EVENT_CEILING: Duration = Duration::from_secs(90);
+pub(super) const HELD: Duration = Duration::from_secs(60);
 
 pub(crate) fn write_until_seen(
     mut write: impl FnMut(u64),
@@ -243,7 +244,7 @@ fn a_stop_with_no_time_left_returns_while_a_change_is_still_being_handled() {
     let held = parking_lot::Mutex::new(held);
     let watcher = Arc::new(FolderWatcher::new(Box::new(move |_| {
         inside.store(true, Ordering::SeqCst);
-        let _ = held.lock().recv_timeout(Duration::from_secs(5));
+        let _ = held.lock().recv_timeout(HELD);
         inside.store(false, Ordering::SeqCst);
     })));
     watcher.watch(vec![folder.to_str().unwrap().to_owned()]);
@@ -253,7 +254,12 @@ fn a_stop_with_no_time_left_returns_while_a_change_is_still_being_handled() {
         "a change being handled",
     );
     let left = Arc::downgrade(&watcher);
-    assert!(!watcher.stop_by(Instant::now()));
+    let asked = Instant::now();
+    assert!(!watcher.stop_by(asked));
+    assert!(
+        asked.elapsed() < platform::SHORTEST_WAITING_STOP / 2,
+        "the stop waited for the watcher"
+    );
     assert!(
         handling.load(Ordering::SeqCst),
         "the stop waited for the handler"

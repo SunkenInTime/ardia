@@ -100,6 +100,46 @@ test("unique blocks leave out what a clone or a hard link elsewhere still holds"
   assert.equal(measured.together.unique, size, "both clones together free the shared megabyte once");
 });
 
+function withPython(script, run) {
+  const bin = path.join(fresh(), "bin");
+  write(path.join(bin, "python3"), `#!/bin/sh\n${script}\n`);
+  fs.chmodSync(path.join(bin, "python3"), 0o755);
+  const { PATH } = process.env;
+  process.env.PATH = `${bin}:${PATH}`;
+  try {
+    return run();
+  } finally {
+    process.env.PATH = PATH;
+  }
+}
+
+test("a size helper that never ends is stopped, and the prune goes on without the size", { skip: !onMac && "the helper only runs on macOS", timeout: 60_000 }, () => {
+  const started = Date.now();
+  assert.equal(withPython("exec sleep 50", () => measureBlocks([], { filesFrom: ["/a"], timeoutMs: 300 })), null);
+  assert.ok(Date.now() - started < 30_000, "it waited for the helper");
+});
+
+test("the size helper reads its list from a file, so neither side can wait for the other", { skip: !onMac && "the helper only runs on macOS" }, () => {
+  const names = ["/a b", "/c"];
+  const seen = withPython(`[ -f /dev/stdin ] || exit 1\nprintf '{"list":"%s"}' "$(tr '\\0' '|')"`, () => measureBlocks([], { filesFrom: names }));
+  assert.deepEqual(seen, { list: names.join("|") });
+});
+
+test("a full temporary volume costs the prune its size report, not the prune", { skip: !onMac && "the helper only runs on macOS" }, () => {
+  const out = path.join(fresh(), "debug", "build", "ui", "h", "out");
+  for (const generation of ["g1", "g2"]) write(path.join(out, object(generation)));
+  write(path.join(out, unit), `/t/${object("g2")}\0`);
+  const { TMPDIR } = process.env;
+  process.env.TMPDIR = path.join(root, "no-such-folder");
+  try {
+    assert.equal(pruneStaleObjects(out).files, 1);
+  } finally {
+    if (TMPDIR === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = TMPDIR;
+  }
+  assert.deepEqual(fs.readdirSync(out).sort(), [unit, object("g2")].sort());
+});
+
 test("the listing names each folder and deletes nothing", () => {
   const home = fresh();
   const dir = folder(home, "ardia-remote/target/wt");

@@ -604,7 +604,7 @@ impl<'a> Tx<'a> {
                 Ok(())
             }
             Action::ForgetTabs { tabs } => {
-                self.close_tabs_recording(&tabs, false, false);
+                self.forget_tabs(&tabs);
                 Ok(())
             }
             Action::CancelFreshTab { tab, previous } => self.cancel_fresh_tab(&tab, &previous),

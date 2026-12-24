@@ -102,9 +102,21 @@ On the Mac, you can also check now with **Ardia › Check for Updates…**.
     - Config files and themes: `~/.config/ardia`
     - Sync: the folder you chose, by default **iCloud Drive › Ardia Sync**
   </TabContent>
+  <TabContent title="Windows">
+    - Profiles, tabs, history, cookies and settings: `%LOCALAPPDATA%\Ardia`
+    - Config files and themes: `%USERPROFILE%\.config\ardia`
+    - Sync: the folder you chose
+  </TabContent>
   <TabContent title="Linux">
-    - Profiles, tabs, history, cookies and settings: `~/.config/ardia`
-    - Config files and themes: `~/.config/ardia/config`
+    - Profiles, tabs, history, cookies and settings: `~/.local/share/ardia-gpui`
+    - Config files and themes: `~/.config/ardia`. If you've used a version before 0.2.50, your history, cookies and passwords are in here too.
+    - Sync: the folder you chose
+
+    If you've set `XDG_DATA_HOME` or `XDG_CONFIG_HOME`, Ardia uses those instead of `~/.local/share` and `~/.config`.
+  </TabContent>
+  <TabContent title="Flatpak">
+    - Profiles, tabs, history, cookies and settings: `~/.var/app/dev.ardia.Ardia/data/ardia-gpui`
+    - Config files and themes: `~/.var/app/dev.ardia.Ardia/config/ardia`. If you've used a version before 0.2.50, your history, cookies and passwords are in here too.
     - Sync: the folder you chose
   </TabContent>
 </Tabs>
@@ -123,13 +135,45 @@ Try the gentlest fix first.
 
 <Accordion title="Reset everything">
   <Callout type="danger">
-    This removes all your profiles, tabs, history, saved passwords and settings from this computer. Export your bookmarks and passwords first (**Settings › Profiles**), and make sure you have your sync recovery phrase if you use [Sync](/sync).
+    Ardia then opens without your profiles, tabs, history, saved passwords and settings. They stay in the renamed folders until you delete those. Export your bookmarks and passwords first (**Settings › Profiles**), and make sure you have your sync recovery phrase if you use [Sync](/sync).
   </Callout>
 
-  1. Quit Ardia.
-  2. Move Ardia's data folder (see [Where Ardia keeps your data](#where-ardia-keeps-your-data)) somewhere else, like your Desktop, instead of deleting it. That way you can put it back.
-  3. On a Mac, also move `~/.config/ardia` aside if you have it. It holds your `config.json`, themes and plugins, which Ardia applies at launch. On Linux they're inside the data folder already.
-  4. Open Ardia. It starts with setup, like a new install.
+  1. Quit Ardia, and wait until it has really closed. A running download keeps it open.
+  2. Rename the two folders from [Where Ardia keeps your data](#where-ardia-keeps-your-data) instead of deleting them, so that you can go back. These commands add the date and time to their names:
+
+     <Tabs>
+       <TabContent title="Mac">
+         ```bash
+         mv "$HOME/Library/Application Support/com.ardia.browser" "$HOME/Library/Application Support/com.ardia.browser-old-$(date +%Y%m%d-%H%M%S)"
+         mv "$HOME/.config/ardia" "$HOME/.config/ardia-old-$(date +%Y%m%d-%H%M%S)"
+         ```
+       </TabContent>
+       <TabContent title="Windows">
+         In PowerShell:
+
+         ```powershell
+         Rename-Item "$env:LOCALAPPDATA\Ardia" "Ardia-old-$(Get-Date -Format yyyyMMdd-HHmmss)"
+         Rename-Item "$env:USERPROFILE\.config\ardia" "ardia-old-$(Get-Date -Format yyyyMMdd-HHmmss)"
+         ```
+       </TabContent>
+       <TabContent title="Linux">
+         ```bash
+         mv "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-old-$(date +%Y%m%d-%H%M%S)"
+         mv "${XDG_CONFIG_HOME:-$HOME/.config}/ardia" "${XDG_CONFIG_HOME:-$HOME/.config}/ardia-old-$(date +%Y%m%d-%H%M%S)"
+         ```
+       </TabContent>
+       <TabContent title="Flatpak">
+         ```bash
+         mv ~/.var/app/dev.ardia.Ardia/data/ardia-gpui ~/.var/app/dev.ardia.Ardia/data/ardia-gpui-old-$(date +%Y%m%d-%H%M%S)
+         mv ~/.var/app/dev.ardia.Ardia/config/ardia ~/.var/app/dev.ardia.Ardia/config/ardia-old-$(date +%Y%m%d-%H%M%S)
+         ```
+       </TabContent>
+     </Tabs>
+
+     If the second command says that the folder doesn't exist, that's fine: then you have no config files.
+  3. Open Ardia. It starts with setup, like a new install.
+
+  To go back, quit Ardia the same way, run the same commands again and give the old folders their first names back.
 
   If you use Sync, turn it on again and choose **Enter Recovery Phrase…** to get your synced data back.
 </Accordion>

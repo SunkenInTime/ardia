@@ -1,0 +1,176 @@
+---
+import { GLYPHS, NOTES, PEN_WIDTH } from "../data/demoNotes";
+
+const slowest = 1.3;
+const longest = 1050;
+const lift = 14;
+const pitch = 88;
+
+const notes = Object.entries(NOTES).map(([key, lines]) => {
+  const all = lines.flatMap((line) => line.letters.flatMap(([letter]) => GLYPHS[letter]!.strokes));
+  const pace = Math.max(slowest, all.reduce((total, { length }) => total + length, 0) / (longest - all.length * lift));
+  let clock = 0;
+  const letters = lines.flatMap((line, row) =>
+    line.letters.map(([letter, x]) => ({
+      letter,
+      x,
+      y: row * pitch,
+      strokes: GLYPHS[letter]!.strokes.map(({ length }, index) => {
+        const time = Math.max(20, Math.round(length / pace));
+        const at = clock;
+        clock += time + lift;
+        return { index, style: `--at: ${at}ms; --time: ${time}ms` };
+      }),
+    })),
+  );
+  return { key, letters, written: clock, width: Math.max(...lines.map((line) => line.width)), height: (lines.length - 1) * pitch + 108 };
+});
+---
+
+<div class="notes" data-demo-notes>
+  <svg preserveAspectRatio="none" fill="none" aria-hidden="true">
+    <defs>
+      {
+        Object.entries(GLYPHS).map(([letter, { shape, strokes }]) => {
+          const id = letter.charCodeAt(0);
+          return (
+            <>
+              <path id={`glyph-${id}`} d={shape} />
+              {strokes.map(({ d }, index) => <path id={`pen-${id}-${index}`} pathLength="1" d={d} />)}
+            </>
+          );
+        })
+      }
+    </defs>
+    <g data-ink>
+      <g class="mark" data-ring><path class="line" pathLength="1" /></g>
+      <g class="mark" data-arrow><path class="halo" pathLength="1" /><path class="line" pathLength="1" /></g>
+      <g class="mark" data-head><path class="halo" pathLength="1" /><path class="line" pathLength="1" /></g>
+    </g>
+    {
+      notes.map(({ key, letters, written, width, height }) => (
+        <g class="words" data-note={key} data-width={width} data-height={height} data-written={written}>
+          <g class="halo">
+            {letters.map(({ letter, x, y, strokes }) => (
+              <g transform={`translate(${x} ${y})`}>
+                {strokes.map(({ index, style }) => <use href={`#pen-${letter.charCodeAt(0)}-${index}`} style={style} />)}
+              </g>
+            ))}
+          </g>
+          {letters.map(({ letter, x, y, strokes }, index) => (
+            <g transform={`translate(${x} ${y})`}>
+              <mask id={`write-${key}-${index}`} maskUnits="userSpaceOnUse" x="-20" y="0" width="100" height="130">
+                {strokes.map(({ index: stroke, style }) => (
+                  <use class="pen" href={`#pen-${letter.charCodeAt(0)}-${stroke}`} style={style} stroke="#fff" stroke-width={PEN_WIDTH} stroke-linecap="round" stroke-linejoin="round" />
+                ))}
+              </mask>
+              <use href={`#glyph-${letter.charCodeAt(0)}`} fill="currentColor" mask={`url(#write-${key}-${index})`} />
+            </g>
+          ))}
+        </g>
+      ))
+    }
+  </svg>
+  <button type="button" data-note-button hidden></button>
+</div>
+
+<style>
+  .notes {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    overflow: hidden;
+    color: #1d2540;
+    pointer-events: none;
+  }
+  .notes[data-ready] {
+    display: block;
+  }
+  svg {
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  button {
+    position: absolute;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: none;
+    cursor: pointer;
+    pointer-events: auto;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button[hidden] {
+    display: none;
+  }
+  .words,
+  .mark {
+    visibility: hidden;
+    opacity: 0;
+    transition: opacity 140ms ease, visibility 0s 140ms;
+  }
+  .words[data-on],
+  .mark[data-on] {
+    visibility: visible;
+    opacity: 1;
+    transition: none;
+  }
+  .mark path {
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 1 2;
+  }
+  .line {
+    stroke: currentColor;
+    stroke-width: 4;
+  }
+  .mark .halo {
+    stroke: #fff;
+    stroke-width: 13;
+  }
+  .words .halo {
+    stroke: #fff;
+    stroke-width: 44;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .words .halo use,
+  .pen {
+    stroke-dasharray: 1 2;
+  }
+  .notes:not([data-halo]) .halo {
+    display: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .mark path,
+    .words .halo use,
+    .pen {
+      stroke-dashoffset: 1.1;
+    }
+    .words[data-on] .halo use,
+    .words[data-on] .pen {
+      animation: draw var(--time) cubic-bezier(0.4, 0.2, 0.6, 0.9) calc(var(--start, 0ms) + var(--at)) forwards;
+    }
+    .mark[data-on] path {
+      animation: draw var(--time) var(--ease-in-out) var(--at) forwards;
+    }
+    [data-ink][data-beckon] {
+      animation: beckon 720ms ease-in-out var(--beckon-at) 3;
+    }
+  }
+  @keyframes draw {
+    from { stroke-dashoffset: 1; }
+    to { stroke-dashoffset: 0; }
+  }
+  @keyframes beckon {
+    50% { transform: translate(var(--beckon-x), var(--beckon-y)); }
+  }
+</style>
+
+<script>
+  import "../scripts/demoStory";
+</script>

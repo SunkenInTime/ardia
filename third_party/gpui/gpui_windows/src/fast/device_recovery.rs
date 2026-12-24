@@ -12,12 +12,13 @@
 //! platform for new devices a few times before giving up, and a renderer left without its
 //! devices or render target skips drawing instead of unwrapping them.
 
-use std::sync::atomic::Ordering;
+use std::{rc::Rc, sync::atomic::Ordering};
 
 use anyhow::Error;
 use gpui::{DevicePixels, Size};
+use gpui_util::ResultExt;
 
-use crate::{DirectXDevices, DirectXRenderer, WindowsWindowInner};
+use crate::{DirectXDevices, DirectXRenderer, WindowsPlatformInner, WindowsWindowInner};
 
 /// How many times in a row a window asks the platform for new devices before it gives up.
 const MAX_FAILED_RECOVERIES: u32 = 5;
@@ -93,6 +94,25 @@ fn resize_renderer(window: &WindowsWindowInner, size: Size<DevicePixels>, retry:
     crate::fast::frame_schedule::FrameRequest::request(&window.state.fast_frame_request);
 }
 
+pub(crate) fn release_lost_device(platform: &WindowsPlatformInner, devices: &DirectXDevices) {
+    let Some(windows) = platform.raw_window_handles.upgrade() else {
+        return;
+    };
+    let windows: Vec<Rc<WindowsWindowInner>> = windows
+        .read()
+        .iter()
+        .filter_map(|window| crate::window::window_from_hwnd(window.as_raw()))
+        .collect();
+    for window in windows {
+        window
+            .state
+            .renderer
+            .borrow_mut()
+            .release_lost_device(devices)
+            .log_err();
+    }
+}
+
 /// Forwarded to by `WindowsWindowInner::handle_device_lost`: rebuilds the renderer on the
 /// platform's new devices, and returns whether it can draw again.
 pub(crate) fn recover(window: &WindowsWindowInner, devices: &DirectXDevices) -> bool {
@@ -145,7 +165,90 @@ fn is_device_lost(renderer: &DirectXRenderer) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_FAILED_RECOVERIES, RecoveryState};
+    use std::mem::ManuallyDrop;
+
+    use anyhow::Result;
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            Graphics::Direct3D11::ID3D11Device,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+            },
+        },
+        core::{Interface, w},
+    };
+
+    use super::{MAX_FAILED_RECOVERIES, RecoveryState, can_draw};
+    use crate::{DirectXDevices, DirectXRenderer};
+
+    fn hidden_window() -> Result<HWND> {
+        Ok(unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE::default(),
+                w!("STATIC"),
+                w!("device recovery"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                64,
+                64,
+                None,
+                None,
+                None,
+                None,
+            )
+        }?)
+    }
+
+    fn references(device: &ID3D11Device) -> u32 {
+        let device = ManuallyDrop::new(device.clone());
+        unsafe { (Interface::vtable(&*device).base__.Release)(device.as_raw()) }
+    }
+
+    #[test]
+    fn windows_let_go_of_a_lost_device_before_any_is_rebuilt() -> Result<()> {
+        let lost = DirectXDevices::new()?;
+        let unused = references(&lost.device);
+        let windows = [hidden_window()?, hidden_window()?];
+        let mut renderers = [
+            DirectXRenderer::new(windows[0], &lost, true)?,
+            DirectXRenderer::new(windows[1], &lost, true)?,
+        ];
+        assert!(references(&lost.device) > unused);
+
+        let recovered = DirectXDevices::new()?;
+        for renderer in &mut renderers {
+            renderer.release_lost_device(&recovered)?;
+            assert!(!can_draw(renderer));
+        }
+        assert_eq!(references(&lost.device), unused);
+
+        for renderer in &mut renderers {
+            renderer.handle_device_lost(&recovered)?;
+            assert!(can_draw(renderer));
+        }
+        drop(renderers);
+        for hwnd in windows {
+            unsafe { DestroyWindow(hwnd) }?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_rebuild_keeps_nothing_of_the_lost_device() -> Result<()> {
+        let lost = DirectXDevices::new()?;
+        let unused = references(&lost.device);
+        let hwnd = hidden_window()?;
+        let mut renderer = DirectXRenderer::new(hwnd, &lost, true)?;
+        unsafe { DestroyWindow(hwnd) }?;
+
+        let recovered = DirectXDevices::new()?;
+        assert!(renderer.handle_device_lost(&recovered).is_err());
+        assert!(!can_draw(&renderer));
+        assert_eq!(references(&lost.device), unused);
+        Ok(())
+    }
 
     #[test]
     fn a_window_gives_up_after_its_failed_recoveries() {

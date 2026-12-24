@@ -91,32 +91,36 @@ impl RelaunchTarget {
         }
         platform::start(self)
     }
+
+    pub(crate) fn start_at_quit(self) -> std::io::Result<()> {
+        use crate::windows_updates::{START_LIMIT, answer_within};
+        answer_within(START_LIMIT, move |_| self.start())?
+            .unwrap_or_else(|| Err(std::io::ErrorKind::TimedOut.into()))
+    }
 }
 
-pub(crate) fn if_chosen(app: &AppCoordinator) {
+pub(crate) fn chosen(app: &AppCoordinator) -> Option<crate::next_start::Start> {
     let committed = app.quit_relaunches();
     if let Some(update) = take_update(committed) {
-        match update.start() {
-            Ok(()) => ardia_telemetry::counts::count("linux_update_relaunches"),
-            Err(problem) => log::warn!("[updater] couldn't relaunch into the update: {problem}"),
-        }
-        return;
+        return Some(Box::new(move || {
+            if let Err(problem) = update.start_at_quit() {
+                log::warn!("[updater] couldn't relaunch into the update: {problem}");
+            }
+        }));
     }
     if !committed {
-        return;
+        return None;
     }
     let target = app.bridge.lock().relaunch.take();
     let Some(target) = target else {
         log::warn!("no app to relaunch");
-        return;
+        return None;
     };
-    match target.start() {
-        Ok(()) => ardia_telemetry::counts::count("app_relaunch_waiters_started"),
-        Err(problem) => {
-            ardia_telemetry::counts::count("app_relaunch_waiter_failures");
+    Some(Box::new(move || {
+        if let Err(problem) = target.start_at_quit() {
             log::warn!("couldn't start the relaunch: {problem}");
         }
-    }
+    }))
 }
 
 #[cfg(all(test, unix))]

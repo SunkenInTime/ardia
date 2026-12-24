@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use ardia_mobile_store::history::{HistoryChange, Transition, VisitInput};
@@ -276,4 +277,19 @@ async fn every_synced_row_the_phones_show_lists_its_icon() {
     let pages = [&["allowed", "bookmark", "mac-tab"][..], &pins].concat();
     assert_eq!(listed.sites, of(&pages, ""));
     assert_eq!(listed.icons, of(&pins, "/icon.png"));
+
+    let page = |app: &str| format!("https://docs.google.com/{app}/d/secret/edit?usp=sharing");
+    let own = |app: &str| crate::shared_app_icon(page(app)).unwrap();
+    for apps in [&["document", "spreadsheets"][..], &["document"]] {
+        let pages = apps.iter().map(|app| page(app)).collect();
+        let listed = core
+            .history()
+            .listed_icons(Vec::new(), pages)
+            .await
+            .unwrap();
+        let icons: HashSet<String> = listed.icons.into_iter().collect();
+        let wanted: HashSet<String> = apps.iter().map(|app| own(app)).collect();
+        assert_eq!(icons, wanted);
+        assert_eq!(listed.sites, Vec::<String>::new());
+    }
 }

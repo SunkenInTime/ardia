@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { INJECTION_ENTITLEMENTS, prepareApp } from "../lib/app-copy.mjs";
 import { CONTROL_PROTOCOL, SMOKE_PAGE, SMOKE_TITLE, SOCKET_NAME, seedSession, tabLoaded, tryConnectUnix } from "../linux/smoke-gpui.mjs";
 import { waitForStart } from "../lib/control-start.mjs";
+import { testCopyArgs } from "../lib/launchEnv.mjs";
 
 const USAGE = `usage: node scripts/test-lab/macos-check.mjs --app Ardia.app --data DIR --out DIR [--arch arm64|x86_64] [--expected-version V] [--timeout-seconds N]
 
@@ -193,7 +194,7 @@ export async function runCheck(options) {
     const before = new Set(appPids(launchedExecutable));
     const frontBefore = frontmostPid();
     const env = { ARDIA_BACKGROUND: "1", ARDIA_TEST_INPUT: "1", ARDIA_DATA_DIR: options.data };
-    const openArgs = ["-g", "-n", "--arch", options.arch, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "--stdout", log, "--stderr", log, launched];
+    const openArgs = ["-g", "-n", "--arch", options.arch, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "--stdout", log, "--stderr", log, launched, "--args", ...testCopyArgs()];
     focusWatch = setInterval(() => {
       const front = frontmostPid();
       if (front && !before.has(front) && appPids(launchedExecutable).includes(front)) focusTheft.push(front);

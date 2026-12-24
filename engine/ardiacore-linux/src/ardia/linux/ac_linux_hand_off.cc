@@ -22,6 +22,7 @@ extern const char kHandOffSentinel[] __attribute__((used, retain)) = "Ardia hand
 
 namespace {
 
+constexpr char kWebLinksOnly[] __attribute__((used, retain)) = "--ardia-hand-off-only";
 constexpr size_t kMessageLimit = 512;
 constexpr uint32_t kReplacement = 0xfffd;
 constexpr std::string_view kDeleted = " (deleted)";
@@ -810,15 +811,15 @@ Outcome Hand(const Launch& launch,
   if (sent.opened < takeable.asked) {
     const std::string why = sent.problem.empty() ? Shortfall(takeable) : sent.problem;
     if (sent.opened == 0) return refuse(why);
-    return Failed(who + " is running with " + folder + ", but it opened only " + std::to_string(sent.opened) + " of " +
+    return Failed(who + " is running with " + folder + ", but it accepted only " + std::to_string(sent.opened) + " of " +
                   std::to_string(takeable.asked) + " links, because " + why + ".");
   }
   Outcome outcome;
   outcome.verdict = Verdict::kHandedOff;
   if (takeable.asked == 1) {
-    outcome.out = Line(who + " is running with " + folder + ", so it opened the link.");
+    outcome.out = Line(who + " is running with " + folder + ", so it accepted the link.");
   } else {
-    outcome.out = Line(who + " is running with " + folder + ", so it opened the " + std::to_string(takeable.asked) +
+    outcome.out = Line(who + " is running with " + folder + ", so it accepted the " + std::to_string(takeable.asked) +
                        " links.");
   }
   return outcome;
@@ -1615,6 +1616,31 @@ Outcome HandOffAfterSingleton(const Launch& launch,
     return Failed("The Ardia that was using " + launch.data_dir + " quit before it took this launch. Open Ardia again.");
   }
   return outcome;
+}
+
+Outcome HandOffWebLinksOnly(const std::string& data_dir,
+                            const std::vector<std::string>& argv,
+                            ardia::linux_open_urls::Activation activation,
+                            Pacer& pacer) {
+  if (argv.size() < 3 || argv[1] != kWebLinksOnly) {
+    return Failed("Expected only web links for the running Ardia.");
+  }
+  if (argv.size() - 2 > ardia::linux_open_urls::kLaunchUrls) {
+    return Failed("Ardia takes at most " + std::to_string(ardia::linux_open_urls::kLaunchUrls) + " links at once.");
+  }
+  const std::vector<std::string> urls(argv.begin() + 2, argv.end());
+  for (const std::string& url : urls) {
+    if (!ardia::linux_open_urls::ShellTakesUrl(url, ardia::linux_open_urls::LinkScope::kWebOnly)) {
+      return Failed("No links sent. Each link must be an HTTP or HTTPS URL of at most " +
+                    std::to_string(ardia::linux_open_urls::kUrlBytes) + " bytes without spaces or control characters.");
+    }
+  }
+  const Launch launch{data_dir, argv, [&urls] { return urls; }, std::move(activation)};
+  Outcome result = HandOffToEarlier(launch, pacer, [] {}, false);
+  if (result.verdict == Verdict::kContinue) {
+    return Failed("No running Ardia took the links. Open Ardia first and try again.");
+  }
+  return result;
 }
 
 Outcome HandOffToEarlier(const Launch& launch,

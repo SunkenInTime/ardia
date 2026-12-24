@@ -39,6 +39,7 @@ final class PopoverHost: NSObject {
   private var verifyDownload: ArdiaVerifyDownload?
   private var monitors: [Any] = []
   private var observers: [NSObjectProtocol] = []
+  private var keptFreeArea: (screen: NSRect, area: NSRect)?
 
   func show(
     json: String, context: UnsafeMutableRawPointer?, verify: ArdiaVerifyDownload?, event: ArdiaPopoverEvent?
@@ -129,6 +130,7 @@ final class PopoverHost: NSObject {
     monitors = []
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     observers = []
+    keptFreeArea = nil
     popover?.delegate = nil
     popover?.close()
     if restoreFocus { anchorWindow?.makeKey() }
@@ -218,6 +220,12 @@ final class PopoverHost: NSObject {
         forName: NSWindow.didMoveNotification, object: anchorWindow, queue: .main
       ) { [weak self] _ in self?.reposition() },
       NotificationCenter.default.addObserver(
+        forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        self?.keptFreeArea = nil
+        self?.reposition()
+      },
+      NotificationCenter.default.addObserver(
         forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
       ) { [weak self] _ in self?.finish() }
     ]
@@ -271,6 +279,14 @@ final class PopoverHost: NSObject {
     if popover.positioningRect != rect { popover.positioningRect = rect }
   }
 
+  private func freeArea(of screen: NSScreen) -> NSRect {
+    let frame = screen.frame
+    if let keptFreeArea, keptFreeArea.screen == frame { return keptFreeArea.area }
+    let area = screen.visibleFrame
+    keptFreeArea = (frame, area)
+    return area
+  }
+
   static func adjustedAnchor(_ rect: NSRect, visibleFrame: NSRect) -> NSRect {
     guard visibleFrame.size.width > 0, visibleFrame.minX.isFinite, visibleFrame.maxX.isFinite,
       visibleFrame.size.width.isFinite, rect.midX.isFinite
@@ -295,7 +311,7 @@ final class PopoverHost: NSObject {
     let center = NSPoint(x: screenRect.midX, y: screenRect.midY)
     guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? window.screen
     else { return rect }
-    let adjusted = adjustedAnchor(screenRect, visibleFrame: screen.visibleFrame)
+    let adjusted = adjustedAnchor(screenRect, visibleFrame: shared.freeArea(of: screen))
     return rect.offsetBy(dx: adjusted.midX - screenRect.midX, dy: 0)
   }
 

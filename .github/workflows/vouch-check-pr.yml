@@ -12,6 +12,7 @@ on:
     paths:
       - ".github/VOUCHED.td"
       - ".github/TEAM.td"
+      - ".github/OWNER.td"
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
@@ -42,7 +43,7 @@ jobs:
       (github.event_name != 'pull_request_target' || github.event.action != 'labeled' ||
        github.event.label.name == 'run-ci') &&
       (github.event_name != 'pull_request_target' || github.event.action != 'edited' ||
-       (!contains(fromJSON('["shivamhwp","mantrakp04"]'), github.event.pull_request.user.login) &&
+       (!contains(fromJSON('["araeyn","mantrakp04","narasaka","shivamhwp"]'), github.event.pull_request.user.login) &&
         github.event.pull_request.user.type != 'Bot') ||
        contains(github.event.pull_request.labels.*.name, 'not-a-bug-fix')) &&
       (github.event_name != 'issues' || github.event.action == 'opened' || github.event.action == 'reopened' ||

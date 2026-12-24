@@ -1,5 +1,6 @@
 ---
 import { base, homeUrl } from "../data/site";
+import "../styles/guides.css";
 import Base from "../layouts/Base.astro";
 import Header from "../components/Header.astro";
 import Showcase from "../components/Showcase.astro";
@@ -18,7 +19,7 @@ const jsonLd = [aboutArdiaPage({ home, url, title, description }), breadcrumbs(h
 <Base title={title} description={description} jsonLd={jsonLd}>
   <Header home={`${base}/`} current="try" />
   <main id="main">
-    <section class="intro" aria-labelledby="try-title">
+    <section class="guide-intro" aria-labelledby="try-title">
       <div class="wrap">
         <h1 class="poster" id="try-title">Try Ardia here.</h1>
         <p class="lede">
@@ -32,21 +33,21 @@ const jsonLd = [aboutArdiaPage({ home, url, title, description }), breadcrumbs(h
     <section class="what paint edge" data-paint="midmorning" aria-labelledby="what-title">
       <div class="wrap">
         <h2 class="poster" id="what-title">Inside the desktop app</h2>
-        <div class="cols">
-          <div class="col">
+        <div class="guide-columns">
+          <div>
             <h3>Import from Arc</h3>
             <p>
               Keep your spaces, pinned tabs, folders, split views, themes and link routing rules. For the latest changes, see the{" "}
               <a class="link" href={`${base}/release-notes/`}>release notes</a>.
             </p>
           </div>
-          <div class="col">
+          <div>
             <h3>Use your extensions</h3>
             <p>
               Ardia runs on Chromium. Install extensions from the Chrome Web Store. uBlock Origin comes built in.
             </p>
           </div>
-          <div class="col">
+          <div>
             <h3>Compare performance</h3>
             <p>
               We measured startup time, memory, CPU and power use on the same Mac with Ardia, Dia and Helium. <a class="link" href={`${base}/benchmarks/`}
@@ -64,48 +65,12 @@ const jsonLd = [aboutArdiaPage({ home, url, title, description }), breadcrumbs(h
 </Base>
 
 <style>
-  .intro {
-    padding: clamp(36px, 5vw, 80px) 0 clamp(8px, 1.5vw, 24px);
-  }
-  .intro h1 {
-    font-size: var(--t-mega);
-    margin-left: -0.04em;
-  }
-  .lede {
-    margin-top: clamp(20px, 2.4vw, 32px);
-    max-width: 30em;
-    font-size: var(--t-lede);
-    color: var(--ink-2);
-  }
-  .what {
-    padding: clamp(64px, 8vw, 120px) 0 var(--section);
+  .guide-intro {
+    --guide-lede-width: 30em;
   }
   .what h2 {
     font-size: var(--t-h2);
     max-width: 12em;
-  }
-  .cols {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: clamp(24px, 3vw, 48px);
-    margin-top: clamp(36px, 4vw, 64px);
-    border-top: 2px solid var(--ink);
-    padding-top: 24px;
-  }
-  .col h3 {
-    font-weight: 640;
-    font-size: 1.25rem;
-    line-height: 1.25;
-    letter-spacing: -0.022em;
-  }
-  .col p {
-    margin-top: 10px;
-    color: var(--ink-2);
-  }
-  @media (max-width: 820px) {
-    .cols {
-      grid-template-columns: 1fr;
-    }
   }
 </style>
 

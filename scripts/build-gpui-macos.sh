@@ -226,7 +226,7 @@ crate="$repo/crates/ardia-app"
 target_dir="${CARGO_TARGET_DIR:-$repo/target}"
 [[ "$target_dir" == /* ]] || target_dir="$repo/$target_dir"
 profile="debug"
-cargo_flags=(build -p ardia-app)
+cargo_flags=(build -p ardia-app --bin ardia --features bin)
 target_flags=()
 profile_dir="$target_dir"
 if [[ -n "$rust_target" ]]; then

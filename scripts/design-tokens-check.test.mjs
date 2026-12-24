@@ -45,6 +45,9 @@ test("missing, ambiguous and unsafe values are rejected before generation", () =
     t => { t.spacing.large = Infinity; },
     t => { t.spacing.extra = 40; },
     t => { t.unknown = {}; },
+    t => { delete t.layout.section; },
+    t => { t.layout.section.min = 200; },
+    t => { t.layout.gutter.max = "40"; },
   ]) {
     const changed = structuredClone(tokens);
     change(changed);
@@ -95,7 +98,7 @@ test("platform defaults consume the generated tokens", () => {
   assert.ok(kotlin.includes("val red = SharedColors.destructive"));
   const css = read("apps/site/src/styles/global.css");
   assert.ok(css.includes('@import "./design-tokens.css";'));
-  assert.ok(css.includes("var(--ardia-space-page)"));
+  for (const name of ["content", "gutter", "section", "section-head", "section-stack"]) assert.ok(css.includes(`var(--ardia-layout-${name})`));
 });
 
 test("symlinked commands generate and detect drift in the repository containing the scripts", t => {

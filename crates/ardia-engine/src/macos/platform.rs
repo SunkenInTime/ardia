@@ -25,6 +25,10 @@ pub fn prepare_little_link_window(window: &NativeWindow) {
     }
 }
 
+pub fn bring_little_window_here(window: crate::types::NativeWindowHandle) {
+    unsafe { ffi::ardia_bridge_bring_little_window_here(window.0) };
+}
+
 pub fn close_foreign_window(window: crate::types::NativeWindowHandle) -> bool {
     unsafe { ffi::ardia_bridge_close_foreign_window(window.0) }
 }

@@ -3,10 +3,41 @@ use std::time::{Duration, Instant};
 use ardia_state::settled::Settled;
 
 use super::{
-    AppCoordinator, restore_choices, save_choices_then, shutdown_saving_choices_by, take_choices,
+    AppCoordinator, SaveChoices, restore_choices, save_choices_then, shutdown_saving_choices_by,
+    take_choices,
 };
 
 const CHOICES_SAVE_TIME: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy)]
+pub(super) struct ChoiceSaves {
+    ok: bool,
+    unretried_error: bool,
+}
+
+impl ChoiceSaves {
+    pub(super) fn first(saved: &SaveChoices) -> Self {
+        Self {
+            ok: saved.ok,
+            unretried_error: saved.unretried_error,
+        }
+    }
+
+    pub(super) fn then(self, late: &SaveChoices) -> Self {
+        let unretried_error = self.unretried_error || late.unretried_error;
+        Self {
+            ok: !unretried_error && late.ok,
+            unretried_error,
+        }
+    }
+
+    pub(super) fn settled(self, tried_again_later: bool) -> Settled {
+        Settled::of(
+            true,
+            self.ok || (tried_again_later && !self.unretried_error),
+        )
+    }
+}
 
 pub fn shutdown_by(coordinator: &AppCoordinator, deadline: Instant) -> Settled {
     stop_before_returned_choices_by(coordinator, deadline)
@@ -82,6 +113,35 @@ mod tests {
         let doc: serde_json::Value =
             serde_json::from_slice(&std::fs::read(data.join("sync.json")).unwrap()).unwrap();
         doc["profiles"]["p:2"]["enabled"] == true
+    }
+
+    #[test]
+    fn a_save_error_nobody_retries_counts_whichever_try_met_it() {
+        let saves = |ok, unretried_error| SaveChoices {
+            ok,
+            unretried_error,
+            remaining: Vec::new(),
+        };
+        let (saved, refused, lost) = (saves(true, false), saves(false, false), saves(false, true));
+        let one = |first, came_back| ChoiceSaves::first(first).settled(came_back).succeeded;
+        let both = |first, late, came_back| {
+            ChoiceSaves::first(first)
+                .then(late)
+                .settled(came_back)
+                .succeeded
+        };
+        assert!(one(&saved, false));
+        assert!(!one(&refused, false));
+        assert!(one(&refused, true), "the second try reports this one");
+        for came_back in [false, true] {
+            assert!(!one(&lost, came_back));
+            assert!(!both(&lost, &saved, came_back));
+            assert!(!both(&saved, &lost, came_back));
+            assert!(!both(&refused, &lost, came_back));
+            assert!(both(&refused, &saved, came_back));
+        }
+        assert!(!both(&saved, &refused, false));
+        assert!(both(&saved, &refused, true));
     }
 
     #[test]

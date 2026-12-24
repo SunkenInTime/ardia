@@ -127,10 +127,9 @@ pub const DEFAULT_PAGE_ZOOM_STOPS: [(u16, f64); 11] = [
 pub const MAX_LAUNCH_ACTIONS: usize = 20;
 pub const COMMAND_BAR_START_MAX_TABS: u64 = 50;
 
-const LOCAL_ONLY_KEYS: [&str; 20] = [
+const LOCAL_ONLY_KEYS: [&str; 19] = [
     "cliControl",
     "cliPrivateWindows",
-    "cliRemoteControl",
     "allowJavaScriptFromAppleEvents",
     "extensionSearchEngines",
     "defaultProfileId",
@@ -299,17 +298,6 @@ pub use serialization::to_json;
 fn parse_value<T: DeserializeOwned>(value: &Value, valid: fn(&T) -> bool) -> Option<T> {
     T::deserialize(value).ok().filter(valid)
 }
-
-pub const RETIRED_SETTING_KEYS: [&str; 8] = [
-    "hideBookmarksBarImport",
-    "keepTopAppsRunning",
-    "profileSwitcherIcons",
-    "batterySaver",
-    "cleanUpInactiveTabsAfterHours",
-    "chosen",
-    "inferred",
-    "compactCliPill",
-];
 
 macro_rules! settings {
     ($($field:ident : $key:literal => $ty:ty = $default:expr, $valid:expr, $synced:expr;)+) => {
@@ -480,7 +468,6 @@ settings! {
     allow_javascript_from_apple_events: "allowJavaScriptFromAppleEvents" => bool = false, any, false;
     cli_control: "cliControl" => bool = true, any, false;
     cli_private_windows: "cliPrivateWindows" => bool = false, any, false;
-    cli_remote_control: "cliRemoteControl" => bool = false, any, false;
     show_cli_pill: "showCliPill" => bool = true, any, true;
     show_bookmarks: "showBookmarks" => bool = true, any, true;
     bookmarks_bar: "bookmarksBar" => BookmarksBar = BookmarksBar::Never, any, true;
@@ -524,6 +511,7 @@ settings! {
     open_links_in_apps: "openLinksInApps" => bool = true, any, true;
     little_ardia_opens_new_tab_links: "littleArdiaOpensNewTabLinks" => bool = true, any, true;
     little_ardia_shortcut_from_any_app: "littleArdiaShortcutFromAnyApp" => bool = false, any, false;
+    little_ardia_stays_on_top: "littleArdiaStaysOnTop" => bool = true, any, false;
     little_ardia_size: "littleArdiaSize" => [f64; 2] = [900.0, 640.0], little_size, false;
     engine_mode: "engineMode" => EngineMode = EngineMode::Automatic, any, false;
     page_engine: "pageEngine" => PageEngine = PageEngine::Chromium, any, false;
@@ -835,7 +823,9 @@ impl Settings {
 }
 
 mod retired;
-pub use retired::{RETIRED_DEFAULTS, RetiredDefault, RetiredValue, with_retired_defaults};
+pub use retired::{
+    RETIRED_DEFAULTS, RETIRED_SETTING_KEYS, RetiredDefault, RetiredValue, with_retired_defaults,
+};
 
 #[cfg(test)]
 mod tests {
@@ -853,7 +843,7 @@ mod tests {
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
         assert_eq!(SETTINGS.len(), 165);
-        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 20);
+        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 19);
     }
 
     #[test]

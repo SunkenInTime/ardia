@@ -5,6 +5,7 @@ import { boundaryTestsNothingRuns, manifestProblems, MANIFEST, mobileTestsNothin
 const WORKFLOW = ".github/workflows/mobile-core.yml";
 const LOGIN_TEST = `${SHARED_TESTS}com/ardia/logins/LoginStoreTest.kt`;
 const POLICY_TEST = `${SHARED_TESTS}com/ardia/research/ResearchAddressPolicyTest.kt`;
+const DEBUG_ONLY_TEST = "apps/android/app/src/testDebug/kotlin/com/ardia/android/MainThreadPolicyKeepsAndroidsOwnTest.kt";
 const NOT_RUN = {
   "packages/phone/android/src/androidTest/": { files: 28, why: "needs a device, #13260" },
   "packages/sync/tests/": { files: 12, why: "tests the Swift sync core no app links, #13153" },
@@ -47,8 +48,14 @@ test("unhooking a module's test task, its shared sources or an entry is reported
   assert.ok(newlyUnrun(edited(WORKFLOW, (text) => text.replace("--package-path apps/iphone/ArdiaUI", "--package-path elsewhere"))).length > 100);
 });
 
+test("a debug-only test runs with its module's debug tests, and only with them", () => {
+  assert.ok(repo.files.includes(DEBUG_ONLY_TEST) && !unrun.includes(DEBUG_ONLY_TEST));
+  const withoutApp = newlyUnrun(edited(WORKFLOW, (text) => text.replace(" :app:testDebugUnitTest", "")));
+  assert.ok(withoutApp.includes(DEBUG_ONLY_TEST));
+});
+
 test("a new test file in no list is reported", () => {
-  const added = [`${SHARED_TESTS}com/ardia/phone/BrandNewTest.kt`, "apps/android/store/src/test/kotlin/StoreTest.kt", "packages/phone/android/src/androidTest/java/com/ardia/NewTest.kt", "apps/iphone/Extra/Tests/ExtraTests/ExtraTests.swift"];
+  const added = [`${SHARED_TESTS}com/ardia/phone/BrandNewTest.kt`, "apps/android/store/src/test/kotlin/StoreTest.kt", "apps/android/app/src/testRelease/kotlin/ReleaseOnlyTest.kt", "packages/phone/android/src/androidTest/java/com/ardia/NewTest.kt", "apps/iphone/Extra/Tests/ExtraTests/ExtraTests.swift"];
   assert.deepEqual(newlyUnrun({ ...repo, files: [...repo.files, ...added] }), [...added].sort());
 });
 

@@ -83,7 +83,6 @@ runs:
       env:
         PREFIX: ${{ inputs.cache_prefix }}
         WINDOWS_CACHE_ZSTD: ${{ inputs.windows_cache_zstd }}
-        COMPONENTS: ${{ inputs.components }}
         CACHE_WINDOW_HOURS: ${{ inputs.cache_window_hours }}
         MAIN_SCOPE_SUFFIX: ${{ inputs.main_scope_suffix }}
         FALLBACK_PREFIX: ${{ inputs.fallback_cache_prefix }}
@@ -110,8 +109,7 @@ runs:
             hour=$((10#${stamp:8:2} / window * window))
             main_scope+="-$(printf '%02d' "$hour")"
           fi
-        fi
-        if [[ ( "${RUNNER_ENVIRONMENT:-}" != github-hosted && -z "${CACHE_WINDOW_HOURS:-}" ) || " ${COMPONENTS:-} " == *" clippy "* ]]; then
+        else
           tree_oids=""
           for path in crates third_party/gpui packages/core-rs Cargo.toml Cargo.lock rust-toolchain.toml; do
             oid=$(git rev-parse --verify -q "HEAD:$path" 2>/dev/null || true)
@@ -126,7 +124,7 @@ runs:
               src_hash=$(printf '%s' "$tree_oids" | shasum -a 256 | cut -c1-12)
             fi
             main_scope="main-$LOCK-${xcode_prefix}$src_hash"
-          elif [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ] && [ -z "${CACHE_WINDOW_HOURS:-}" ]; then
+          else
             main_scope="main-$LOCK-${xcode_prefix}$(date -u +%Y%m%d)-$((10#$(date -u +%H) / 6))"
           fi
         fi
@@ -518,5 +516,6 @@ runs:
         TIMES_FILE: ${{ inputs.times_file }}
       run: |
         python_cmd=python3
-        if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
-        "$python_cmd" -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" "$TIMES_FILE"
+        if [ "${RUNNER_OS:-}" = Windows ]; then python_cmd=python; fi
+        head_sha=$(git rev-parse HEAD 2>/dev/null || printf '%s' "${GITHUB_SHA:-}")
+        "$python_cmd" -I scripts/ci/gpui-cache-times.py restore "$head_sha" "$TIMES_FILE"

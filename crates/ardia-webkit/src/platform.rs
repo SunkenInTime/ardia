@@ -58,6 +58,8 @@ pub mod page {
     mod picture_queue;
     #[cfg_attr(windows, path = "windows/mod.rs")]
     mod platform;
+    #[cfg(test)]
+    mod stopped_load;
 
     include!("page/mod.rs");
 }

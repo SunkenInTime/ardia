@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
         preferHighRefreshRate()
         if (savedInstanceState == null) app.pendingIntent.value = intent
         NativePictureInPicture.created(this)
-        AppUpdates.noteLaunchIntent(this, intent)
+        if (AppUpdates.noteLaunchIntent(this, intent)) app.launchSearchDecided = true
         setContent {
             Box(Modifier.fillMaxSize()) {
                 AppRoot(app, ::chooseFor)
@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
                 launch { ready.externalLinks.collect(::openOutside) }
                 app.settled.first { it }
                 AppIcons.markTask(this@MainActivity)
+                if (app.opensSearchOnLaunch(ready)) ready.newTab()
                 app.pendingIntent.collect { next ->
                     if (next != null) {
                         app.pendingIntent.value = null
@@ -149,7 +150,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        AppUpdates.noteLaunchIntent(this, intent)
+        if (AppUpdates.noteLaunchIntent(this, intent)) app.launchSearchDecided = true
         app.pendingIntent.value = intent
     }
 

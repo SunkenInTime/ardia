@@ -47,6 +47,7 @@ nonisolated final class FakeOmnibox: OmniboxServices {
     var forgotten: [String] = []
     var answered: [Int] = []
     var held: Set<String> = []
+    var failing: Set<String> = []
     var releases: [String: CheckedContinuation<Void, Never>] = [:]
   }
 
@@ -80,6 +81,8 @@ nonisolated final class FakeOmnibox: OmniboxServices {
   var answered: [Int] { state.withLock { $0.answered } }
 
   func hold(_ query: String) { state.withLock { _ = $0.held.insert(query) } }
+
+  func fail(_ query: String) { state.withLock { _ = $0.failing.insert(query) } }
 
   func release(_ query: String) {
     let continuation = state.withLock { state in
@@ -119,6 +122,7 @@ nonisolated final class FakeOmnibox: OmniboxServices {
 
   func suggest(_ query: String, options: OmniboxSuggestOptions) async throws(CoreError) -> OmniboxResult {
     state.withLock { $0.calls.append(Call(query: query, options: options)) }
+    if state.withLock({ $0.failing.contains(query) }) { throw .cancelled }
     if state.withLock({ $0.held.contains(query) }) {
       await withTaskCancellationHandler {
         await withCheckedContinuation { continuation in
@@ -175,18 +179,21 @@ nonisolated final class FakeOmnibox: OmniboxServices {
 
 nonisolated final class FakeFetcher: SuggestionFetching {
   private let state = Mutex<[(URL, Int)]>([])
-  let body: Data
-  let status: Int
+  private let answer: Mutex<(body: Data, status: Int)>
 
   init(body: Data = Data("alpha,beta".utf8), status: Int = 200) {
-    self.body = body
-    self.status = status
+    answer = Mutex((body: body, status: status))
+  }
+
+  func answers(_ body: String, status: Int = 200) {
+    answer.withLock { $0 = (body: Data(body.utf8), status: status) }
   }
 
   var requests: [(URL, Int)] { state.withLock { $0 } }
 
   func fetch(_ url: URL, limit: Int, timeout: Duration) async throws -> Data {
     state.withLock { $0.append((url, limit)) }
+    let (body, status) = answer.withLock { $0 }
     guard status == 200 else { throw SuggestionFetchError.badStatus(status) }
     guard body.count <= limit else { throw SuggestionFetchError.tooLarge }
     return body

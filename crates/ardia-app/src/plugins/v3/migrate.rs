@@ -154,6 +154,7 @@ pub fn carry_over(
     if !verified_official {
         return Ok(Migration::NeedsReview(NOT_OFFICIAL.to_owned()));
     }
+    let lost_earlier_choices = book.lost_earlier_choices();
     let hash = manifest.capability_hash();
     match book.get(&manifest.id) {
         Some(grants) if grants.approved == hash && grants.is_enabled() => {
@@ -164,6 +165,9 @@ pub fn carry_over(
             return Ok(Migration::NeedsReview(CHANGED_SINCE.to_owned()));
         }
         _ => {}
+    }
+    if lost_earlier_choices {
+        return Ok(Migration::NotApproved);
     }
     match legacy {
         LegacyApproval::NotApproved => return Ok(Migration::NotApproved),

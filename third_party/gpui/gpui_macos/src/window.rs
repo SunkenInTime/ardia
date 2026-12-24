@@ -17,8 +17,8 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PresentationHealth, PromptButton, PromptLevel, RequestFrameOptions, ScrollPhase, SharedString,
-    Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowKind, WindowParams, WindowVisibility, point, px, size,
+    Size, SystemWindowTab, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowParams, WindowVisibility, point, px, size,
 };
 
 use core_foundation::base::{CFRelease, CFTypeRef};
@@ -125,6 +125,10 @@ static mut WINDOW_STATE_UNARCHIVER_CLASS: *const AnyClass = ptr::null();
 
 static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
 static APPEARANCE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn display_generation() -> u64 {
+    DISPLAY_GENERATION.load(Ordering::Acquire)
+}
 
 pub(crate) fn bump_display_generation() {
     DISPLAY_GENERATION.fetch_add(1, Ordering::Release);
@@ -1431,6 +1435,7 @@ impl MacWindowState {
                 let main_thread =
                     crate::main_thread_marker().expect("macOS windows require the main thread");
                 let window_state = Rc::downgrade(window_state);
+                self.drawable_acquisition.cancel_prefetch();
                 let source = MetalFrameSource::new(layer, main_thread, interval, move |update| {
                     if let Some(window_state) = window_state.upgrade() {
                         metal_frame(&window_state, update);
@@ -3564,9 +3569,6 @@ impl PlatformWindow for MacWindow {
         self.0.as_ref().lock().close_callback = Some(callback);
     }
 
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
-    }
-
     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().appearance_changed_callback = Some(callback);
     }
@@ -3722,10 +3724,15 @@ impl PlatformWindow for MacWindow {
             return false;
         }
         let stalled_with = renderer_health::stall_flags(&lock);
+        let unparked = lock.unpark_drawables();
         lock.exit_gesture_mode();
         lock.deferred_presents.invalidate_geometry();
         lock.renderer.release_chrome_surfaces();
         lock.frame_demand.request();
+        if unparked {
+            lock.last_frame_at = std::time::Instant::now();
+        }
+        let schedules_commit = unparked && lock.commit_request.request();
         lock.stop_display_link();
         lock.start_display_link(&self.0);
         let armed = lock.frame_source_running() || lock.commit_request.is_pending();
@@ -3733,6 +3740,14 @@ impl PlatformWindow for MacWindow {
             lock.stalled_with = stalled_with;
             lock.stall_recoveries += 1;
             lock.debug_stall.recovered();
+        }
+        drop(lock);
+        if schedules_commit {
+            schedule_commit_display(&self.0);
+        }
+        if unparked {
+            schedule_traffic_light_layout(&self.0);
+            report_visibility(&self.0);
         }
         armed
     }
@@ -5221,7 +5236,8 @@ extern "C" fn handle_key_event(
                 || (key_down_event.keystroke.key_char.is_none()
                     && !key_down_event.keystroke.modifiers.control
                     && !key_down_event.keystroke.modifiers.function
-                    && !key_down_event.keystroke.modifiers.platform)
+                    && !key_down_event.keystroke.modifiers.platform
+                    && !crate::fast::ime_key::navigation_key_skips_ime(key))
             {
                 {
                     let mut lock = window_state.as_ref().lock();
@@ -7430,9 +7446,15 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
 }
 
 #[cfg(test)]
+fn test_pasteboard() -> Retained<objc2_app_kit::NSPasteboard> {
+    let name = format!("dev.gpui.test.{}", uuid::Uuid::new_v4());
+    objc2_app_kit::NSPasteboard::pasteboardWithName(&NSString::from_str(&name))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_app_kit::NSPasteboardTypeString;
 
     #[test]
     fn an_occluded_burst_keeps_frame_demand_without_polling_an_absent_link() {
@@ -7480,7 +7502,7 @@ mod tests {
     #[test]
     fn text_drag_writes_a_plain_string_item() {
         autoreleasepool(|_| {
-            let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+            let pasteboard = test_pasteboard();
             pasteboard.clearContents();
             let text = "dragged héllo 🦀";
             let writer = text_drag_writer(text);

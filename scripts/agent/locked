@@ -28,6 +28,9 @@
 #     jobs, RUST_TEST_THREADS and NEXTEST_TEST_THREADS get the same limit, and the environment can lower a cap but not
 #     raise it. It limits jobs and test threads, not CPU use: a linker or a test's own threads can still use more. A cap
 #     file that can't be read as that stops every cargo command here with exit 64. A command already inside a cargo slot runs straight through.
+#     A build Mac can also have a program ~/.config/ardia/build-gate that limits what runs at once. Holding the slot, this
+#     script asks it `build-gate enter SLOT PID COMMAND…` before the command starts, and it may wait. Unless it exits 0 the
+#     command never starts and this script exits 75. scripts/test-lab asks it `build-gate vm PID NAME` before it starts a VM.
 #     Outside CI the command runs under scripts/agent/disk-guard.mjs: when the volume of
 #     CARGO_TARGET_DIR falls below AC_CARGO_FLOOR_GB GiB (default 15, 0 turns it off) it stops the command and
 #     everything it started, says so and exits 113. INT, TERM or HUP to this script stops it all too.
@@ -69,7 +72,7 @@
 # Waiting gives up after --wait seconds (default 500, under the Bash tool's 600 s limit) with exit 75
 # and names the holder. Run long builds with the Bash tool's run_in_background instead of waiting on
 # them in the foreground. AC_LOCK_ROOT (default /tmp) moves the lock files, for testing this script only; under it,
-# AC_CARGO_CAP_FILE moves the cap file and
+# AC_CARGO_CAP_FILE moves the cap file, AC_BUILD_GATE names the build gate and
 # AC_LOCKED_SLICE (default 5, whole seconds from 1) sets the seconds between checks on the holder.
 set -uo pipefail
 unset on_start cmd
@@ -419,6 +422,11 @@ if [[ $name == cargo ]]; then
   if [[ -z "${RUSTC_WRAPPER+set}" ]]; then
     wrapper=$(PATH="$PATH:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"; command -v sccache 2>/dev/null || true)
     [[ -n "$wrapper" ]] && export RUSTC_WRAPPER=$wrapper AC_LOCKED_WRAPPER_AUTO=1
+  fi
+  build_gate=$HOME/.config/ardia/build-gate
+  [[ -n "${AC_LOCK_ROOT:-}" ]] && build_gate=${AC_BUILD_GATE:-}
+  if [[ -x "$build_gate" ]]; then
+    set -- bash -c 'gate=$1; shift; "$gate" enter "$AC_LOCKED_CARGO_SLOT" "$$" "$@" || exit 75; AC_BUILD_GATE_ASKED=$AC_LOCKED_CARGO_SLOT exec "$@"' locked-build-gate "$build_gate" "$@"
   fi
   slot_call=""
   slot=""

@@ -26,7 +26,8 @@ impl AppCoordinator {
         self.follow_site_choice(tab, PageEngine::Webkit, url, previous);
     }
 
-    pub(super) fn apply_webkit_commit(&self, listed: &ardia_state::tabs::Tab, url: &str) {
+    pub(crate) fn apply_webkit_commit(&self, listed: &ardia_state::tabs::Tab, url: &str) {
+        self.bridge.lock().webkit.webkit_listed.remove(&listed.id);
         let home = home_after_document_commit(listed, url);
         let discarded = crate::media::can_resume_discarded_page(listed);
         if home.is_none() && !discarded {

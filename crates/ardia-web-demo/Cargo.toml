@@ -1,0 +1,25 @@
+[package]
+name = "ardia-web-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ardia-ui.workspace = true
+ardia-engine.workspace = true
+serde_json.workspace = true
+ardia-theme.workspace = true
+ardia-state.workspace = true
+gpui.workspace = true
+gpui_platform = { path = "../../third_party/gpui/gpui_platform", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+wasm-bindgen = "=0.2.130"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Document", "Window", "Element", "Location", "console"] }
+uuid = { workspace = true, features = ["js"] }
+getrandom = { version = "0.2", features = ["js"] }
+getrandom3 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }

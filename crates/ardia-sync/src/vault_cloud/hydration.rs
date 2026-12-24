@@ -131,17 +131,42 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use parking_lot::{Condvar, Mutex};
+
     use super::{HydrateFn, HydrationQueue};
 
-    fn wait_drained(queue: &HydrationQueue, deadline: Instant) {
-        while Instant::now() < deadline {
-            let empty = {
-                let guard = queue.state.lock();
-                guard.in_flight.is_empty() && guard.pending.is_empty() && guard.queued.is_empty()
+    const HUNG: Duration = Duration::from_secs(120);
+
+    #[derive(Default)]
+    struct Gate {
+        open: Mutex<bool>,
+        changed: Condvar,
+    }
+
+    impl Gate {
+        fn set(&self, open: bool) {
+            *self.open.lock() = open;
+            self.changed.notify_all();
+        }
+
+        fn wait_until_open(&self) {
+            let mut open = self.open.lock();
+            let waited = self.changed.wait_while_for(&mut open, |open| !*open, HUNG);
+            assert!(!waited.timed_out(), "the test never opened the gate");
+        }
+    }
+
+    fn wait_drained(queue: &HydrationQueue) {
+        let started = Instant::now();
+        loop {
+            let left = {
+                let state = queue.state.lock();
+                state.in_flight.len() + state.pending.len() + state.queued.len()
             };
-            if empty {
+            if left == 0 {
                 return;
             }
+            assert!(started.elapsed() < HUNG, "the queue never drained");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -149,10 +174,10 @@ mod tests {
     #[test]
     fn queued_placeholders_drain_in_order_without_starving_past_worker_cap() {
         let queue = HydrationQueue::new(2, 16);
-        let seen = Arc::new(parking_lot::Mutex::new(Vec::<PathBuf>::new()));
+        let seen = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
         let active = Arc::new(AtomicUsize::new(0));
         let peak = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
+        let gate = Arc::new(Gate::default());
 
         let seen_ref = Arc::clone(&seen);
         let active_ref = Arc::clone(&active);
@@ -161,11 +186,7 @@ mod tests {
         let hydrate: HydrateFn = Arc::new(move |target| {
             let now = active_ref.fetch_add(1, Ordering::SeqCst) + 1;
             peak_ref.fetch_max(now, Ordering::SeqCst);
-            let mut open = gate_ref.0.lock();
-            if !*open {
-                let _ = gate_ref.1.wait_for(&mut open, Duration::from_secs(5));
-            }
-            drop(open);
+            gate_ref.wait_until_open();
             seen_ref.lock().push(target.to_path_buf());
             active_ref.fetch_sub(1, Ordering::SeqCst);
         });
@@ -175,34 +196,23 @@ mod tests {
             queue.enqueue(path.clone(), Arc::clone(&hydrate));
             queue.enqueue(path, Arc::clone(&hydrate));
         }
-        *gate.0.lock() = true;
-        gate.1.notify_all();
+        gate.set(true);
+        wait_drained(&queue);
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline && seen.lock().len() < 6 {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        wait_drained(&queue, deadline);
         assert_eq!(seen.lock().len(), 6);
         assert!(peak.load(Ordering::SeqCst) <= 2);
-        let guard = queue.state.lock();
-        assert!(guard.in_flight.is_empty() && guard.pending.is_empty() && guard.queued.is_empty());
     }
 
     #[test]
     fn saturated_queue_rotates_past_earlier_placeholders_across_scans() {
         let queue = HydrationQueue::new(2, 2);
-        let attempted = Arc::new(parking_lot::Mutex::new(HashSet::<PathBuf>::new()));
-        let gate = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
+        let attempted = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+        let gate = Arc::new(Gate::default());
 
         let attempted_ref = Arc::clone(&attempted);
         let gate_ref = Arc::clone(&gate);
         let hydrate: HydrateFn = Arc::new(move |target| {
-            let mut open = gate_ref.0.lock();
-            if !*open {
-                let _ = gate_ref.1.wait_for(&mut open, Duration::from_secs(5));
-            }
-            drop(open);
+            gate_ref.wait_until_open();
             attempted_ref.lock().insert(target.to_path_buf());
         });
 
@@ -210,13 +220,12 @@ mod tests {
             .map(|idx| PathBuf::from(format!("placeholder-{idx}.nns")))
             .collect();
         for _ in 0..2 {
-            *gate.0.lock() = false;
+            gate.set(false);
             for path in &paths {
                 queue.enqueue(path.clone(), Arc::clone(&hydrate));
             }
-            *gate.0.lock() = true;
-            gate.1.notify_all();
-            wait_drained(&queue, Instant::now() + Duration::from_secs(5));
+            gate.set(true);
+            wait_drained(&queue);
         }
 
         assert_eq!(attempted.lock().len(), 6);

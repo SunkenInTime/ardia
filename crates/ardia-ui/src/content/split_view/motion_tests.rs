@@ -287,6 +287,46 @@ fn a_resize_that_lands_mid_motion_carries_on_from_where_the_divider_is(cx: &mut 
 }
 
 #[gpui::test]
+fn a_motion_that_ends_while_its_frame_is_drawn_still_gets_a_last_frame(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let (b, tabs, split) = split_pair(cx, Orientation::Horizontal);
+    resize(&b, cx, &split, vec![0.3, 0.7]);
+    b.redraw(cx);
+    let shown = b
+        .state()
+        .split_of(tabs[0].as_str())
+        .expect("a split")
+        .as_ref()
+        .clone();
+    let page = Rect::new(0.0, 0.0, 1000.0, 700.0);
+    let draw = || {
+        crate::content::held_viewport::held_split_geometry(
+            &shown,
+            page,
+            None,
+            9.0,
+            crate::content::held_viewport::Raster::new(1.0),
+        )
+        .panes
+    };
+    let length = ardia_theme::motion::split_move();
+    super::motion::take_owed_frame(&b.window);
+    wait(cx, length - Duration::from_millis(1));
+    let nearly = draw();
+    wait(cx, Duration::from_millis(2));
+    assert!(
+        super::motion::take_owed_frame(&b.window),
+        "the frame drew a pane that was still moving, so one more has to follow"
+    );
+    let landed = draw();
+    assert_ne!(nearly, landed, "the last frame puts the panes to rest");
+    assert!(
+        !super::motion::take_owed_frame(&b.window),
+        "a frame at rest asks for no other"
+    );
+}
+
+#[gpui::test]
 fn reduce_motion_lands_a_resize_on_the_next_frame(cx: &mut TestAppContext) {
     let _clock = SteppedClock::start();
     let (b, tabs, split) = split_pair(cx, Orientation::Horizontal);

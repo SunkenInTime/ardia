@@ -746,6 +746,24 @@ impl Browser {
         visual.run_until_parked();
     }
 
+    pub fn rapid_click_at(&self, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
+        let mut visual = self.visual(cx);
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
+        visual.run_until_parked();
+    }
+
     pub fn hold_makes(&self, cx: &mut TestAppContext, value: &str) {
         self.act(
             cx,

@@ -140,6 +140,12 @@ pub fn display_url(url: String) -> DisplayUrl {
 
 #[uniffi::export]
 #[must_use]
+pub fn shared_app_icon(url: String) -> Option<String> {
+    ardia_browsing_core::shared_hosts::app_icon(&url).map(str::to_owned)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_file_name(name: String) -> String {
     safety::clean_file_name(&name)
 }
@@ -152,8 +158,20 @@ pub fn shown_file_name(name: String) -> String {
 
 #[uniffi::export]
 #[must_use]
+pub fn markdown_link(title: String, url: String) -> String {
+    ardia_omnibox::copied_link::markdown_link(&title, &url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_title(title: String) -> String {
     safety::clean_title(&title)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn clean_url(url: String) -> String {
+    ardia_omnibox::url::clean_url(&url)
 }
 
 #[uniffi::export]
@@ -203,5 +221,7 @@ mod delivery_tests;
 mod exit_clear_tests;
 #[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod main_thread_tests;
 #[cfg(test)]
 mod tests;

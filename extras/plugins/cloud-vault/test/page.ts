@@ -16,6 +16,7 @@ export class FakeNode {
   shadow: FakeNode | null = null;
   listeners = new Map<string, Listener[]>();
   style: Record<string, string> = {};
+  attrs = new Map<string, string>();
   type = "";
   form: FakeForm | null = null;
   private text = "";
@@ -23,6 +24,10 @@ export class FakeNode {
   constructor(page: Page, tagName: string) {
     this.page = page;
     this.tagName = tagName.toUpperCase();
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
   }
 
   get parentElement(): FakeNode | null {
@@ -109,6 +114,8 @@ export class FakeNode {
 }
 
 export class FakeForm extends FakeNode {
+  action = "";
+
   querySelectorAll(selector: string): FakeInput[] {
     return this.page.select(selector, this);
   }
@@ -176,7 +183,8 @@ export class Page {
     const context = vm.createContext({
       document,
       chrome,
-      location: { origin },
+      URL,
+      location: { origin, href: `${origin}/` },
       Event: class {
         type: string;
         constructor(type: string) {

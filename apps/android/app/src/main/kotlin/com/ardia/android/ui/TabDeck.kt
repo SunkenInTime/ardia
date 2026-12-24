@@ -383,6 +383,7 @@ fun TabDeck(
                 onIncognito = browser::toggleDeckIncognito,
                 onCloseIncognito = browser::closeIncognito,
                 onNewTab = browser::newTab,
+                onNewRegularTab = browser::newRegularTab,
                 onNewIncognitoTab = browser::newIncognitoTab,
                 onReopen = browser::reopenLastClosed,
                 onCloseAll = browser::closeAll,

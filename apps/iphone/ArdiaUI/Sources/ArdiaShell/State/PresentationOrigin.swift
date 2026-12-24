@@ -18,6 +18,13 @@ nonisolated extension ShellEvent {
     return false
   }
 
+  var cancelsDetour: Bool {
+    switch self {
+    case .closeSearch, .dismissCover, .coverDismissed, .present: true
+    default: false
+    }
+  }
+
   var endsPresentation: Bool {
     switch self {
     case .sheetDismissed, .coverDismissed: true

@@ -547,6 +547,32 @@ struct DeckTransitionTests {
     return (transition, clock)
   }
 
+  @Test(arguments: [(CGFloat(48), CGFloat(-1400)), (180, 0)])
+  func `on the closed Duo a landing pull hands the bar to the deck and never takes it back`(travel: CGFloat, velocity: CGFloat) throws {
+    let strip = try #require(BarStrip(hinge: .closed, safeLeading: 0, safeTrailing: 84, control: BarInsets.control))
+    let geometry = DeckGeometry(screen: CGSize(width: 466, height: 678), safeTop: 0, safeSide: 84, safeBottom: 34, strip: strip)
+    let clock = PullClock()
+    let landing = DeckPullTransition { clock.now }
+    landing.fit(geometry)
+    landing.cardFrameFor = { _ in geometry.cardFrame(0) }
+    landing.beginPull(tabID: "a", pageFrame: CGRect(x: 0, y: 0, width: 466, height: 678), pageCorner: 0)
+    landing.updatePull(travel: travel, velocity: 0)
+    #expect(landing.endPull(travel: travel, velocity: velocity) == .deck)
+    var handed: [Bool] = []
+    for _ in 0..<120 where landing.phase == .landingInDeck(tabID: "a") {
+      handed.append(landing.barHanded)
+      clock.now += 1.0 / 60
+      landing.animator.tick()
+      landing.rise.tick()
+      landing.reveal.tick()
+      landing.hold.tick()
+      landing.drift.tick()
+    }
+    #expect(landing.phase == .idle)
+    #expect(handed.last == true)
+    #expect(!handed.drop(while: { !$0 }).contains(false))
+  }
+
   static func width(_ transition: DeckPullTransition) -> CGFloat {
     transition.pose?.frame(at: transition.progress).width ?? 0
   }

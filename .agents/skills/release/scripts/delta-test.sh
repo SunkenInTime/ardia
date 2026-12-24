@@ -15,12 +15,13 @@ if [ "${SMOKE_REAL_IDENTITY:-0}" != 1 ] || [ -z "${GITHUB_ACTIONS:-}" ]; then
   echo "SKIP  the delta update on the real identity (CI only: it writes Sparkle state under com.ardia.browser)"
   exit 0
 fi
-work="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ac-delta-test.XXXXXX")" && pwd -P)"
+made="$(mktemp -d "${TMPDIR:-/tmp}/ac-delta-test.XXXXXX")" || exit 1
+work="$(cd "${made:?}" && pwd -P)" || exit 1
 server=""
 cleanup() {
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
   ardia_ls_forget "$work"
-  rm -rf "$work"
+  if [[ "${work##*/}" == ac-delta-test.* ]]; then rm -rf "${work:?}"; else echo "error: not deleting $work: it isn't this script's own folder" >&2; fi
 }
 trap cleanup EXIT
 fail() { echo "FAIL  Sparkle installs $version over $from from its delta  ($*)"; exit 1; }

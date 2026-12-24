@@ -80,11 +80,10 @@ jobs:
     name: Kani (${{ matrix.job.name }})
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 10
       matrix:
         job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     steps:
@@ -144,6 +143,13 @@ jobs:
             ~/.cargo/git/db
           key: kani-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock') }}
           restore-keys: kani-cargo-v1-Linux-X64-
+      - id: target-cache
+        if: matrix.job.target_cache != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/kani/${{ matrix.job.target_cache }}
+          key: kani-target-v1-Linux-X64-${{ matrix.job.target_cache }}-${{ env.KANI_VERSION }}-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: kani-target-v1-Linux-X64-${{ matrix.job.target_cache }}-${{ env.KANI_VERSION }}-
       - name: Install Kani
         if: steps.kani-cache.outputs.cache-hit != 'true'
         run: |
@@ -151,10 +157,26 @@ jobs:
           cargo kani setup
       - name: Prove
         env:
+          CARGO_INCREMENTAL: "0"
           SUITES: ${{ matrix.job.suites }}
         run: |
           read -ra suites <<<"$SUITES"
           node scripts/ci/kani.mjs run "${suites[@]}" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Prune transient Kani target artifacts
+        if: ${{ success() && steps.target-cache.outputs.cache-hit != 'true' && matrix.job.save_target_cache && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        env:
+          TARGET_CACHE_DIR: target/kani/${{ matrix.job.target_cache }}
+        run: |
+          if [ -d "$TARGET_CACHE_DIR" ]; then
+            find "$TARGET_CACHE_DIR" -type d -name incremental -exec rm -rf {} +
+            find "$TARGET_CACHE_DIR" -type f \( -name '*.goto' -o -name '*.out' -o -name '*.smt2' -o -name '*.symtab.json' \) -delete
+          fi
+      - if: ${{ success() && steps.target-cache.outputs.cache-hit != 'true' && matrix.job.save_target_cache && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: target/kani/${{ matrix.job.target_cache }}
+          key: kani-target-v1-Linux-X64-${{ matrix.job.target_cache }}-${{ env.KANI_VERSION }}-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock', 'rust-toolchain.toml') }}
       - if: ${{ success() && steps.kani-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9

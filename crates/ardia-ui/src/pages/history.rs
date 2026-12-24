@@ -1415,11 +1415,11 @@ fn clear_dialog(
             .mt(px(space::XL)),
         )
         .when(dialog.error, |this| {
-            this.child(
-                crate::primitives::sheets::sheet_note(p.destructive).child(crate::i18n::t(
-                    "Some browsing data could not be cleared. Please try again.",
-                )),
-            )
+            this.child(crate::primitives::sheets::sheet_message(
+                p.destructive,
+                "clear-data-error",
+                crate::i18n::t("Some browsing data could not be cleared. Please try again."),
+            ))
         })
         .child(
             dialog_actions(None, None, Vec::<AnyElement>::new(), &p)

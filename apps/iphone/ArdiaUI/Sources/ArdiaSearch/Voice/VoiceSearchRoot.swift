@@ -122,10 +122,11 @@ public struct VoiceSearchRoot: View {
   private func search() {
     let text = SearchInput.typed(voice.transcript)
     guard !text.isEmpty else { return }
-    let query = SearchQuery(core: model.core, incognito: model.isIncognito)
+    let isPrivate = model.isIncognito
+    let query = SearchQuery(core: model.core, incognito: isPrivate)
     guard let url = query.searchURL(for: text) else { return }
     model.send(.dismissCover)
-    model.openPage(url, isPrivate: model.isIncognito)
+    model.openPage(url, isPrivate: isPrivate)
   }
 
   private func browseForMe() {

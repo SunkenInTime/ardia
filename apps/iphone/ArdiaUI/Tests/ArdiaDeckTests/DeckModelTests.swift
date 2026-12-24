@@ -2,6 +2,7 @@ import ArdiaDesign
 import ArdiaShell
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import ArdiaDeck
@@ -1065,6 +1066,21 @@ struct DeckModelTests {
     #expect(abs(deck.spaceShift.value - (shift + 402)) < 0.001)
     #expect(abs(deck.spaceShift.velocity - velocity) < 0.001)
     #expect(deck.spaceShift.target == 0)
+  }
+
+  @Test func `the app switcher hides Incognito cards after the mode is cleared, until their page has slid out`() {
+    let (deck, clock) = clockedDeck()
+    app.send(.openDeck)
+    #expect(!app.hidesPrivateContent(in: .inactive))
+    deck.slideSide(reduceMotion: false)
+    app.isIncognito = false
+    #expect(app.hidesPrivateContent(in: .inactive))
+    deck.slideSide(reduceMotion: false)
+    #expect(deck.side == .normal)
+    #expect(app.hidesPrivateContent(in: .inactive))
+    advance(clock, to: 3, deck)
+    #expect(deck.leaving == nil)
+    #expect(!app.hidesPrivateContent(in: .inactive))
   }
 
   @Test func `a finger catches a slide to the neighbouring space without the cards jumping`() {

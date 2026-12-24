@@ -3,6 +3,10 @@ import Foundation
 import Observation
 import SwiftUI
 
+nonisolated public enum Mover: Sendable {
+  case person, app
+}
+
 @Observable
 public final class AppModel {
   public let core: any CoreServices
@@ -32,6 +36,8 @@ public final class AppModel {
   public var spaceLook: SpaceLook { chosenLook ?? macLook ?? syncedLook }
   public var isIncognito = false
   public private(set) var isSearchClosing = false
+  public private(set) var isClosingPrivateCover = false
+  var incognitoViews: Set<UUID> = []
   public private(set) var searchEpoch = 0
   public var onboardingStep: Int?
   public private(set) var outboxWaiting: UInt32 = 0
@@ -47,14 +53,21 @@ public final class AppModel {
   @ObservationIgnored private var hydrationPending = true
   @ObservationIgnored private var launchLinks: [ReceivedLink] = []
   @ObservationIgnored private var linkEpoch = 0
+  @ObservationIgnored private var launchHasDestination = false
+  @ObservationIgnored private var launchSearchWaiting = false
+  @ObservationIgnored private(set) var personMoves = 0
   @ObservationIgnored private var restoredSurface: Surface?
+  @ObservationIgnored private(set) var modeBeforeDetour: Bool?
+  @ObservationIgnored private var detourHidesCover = false
   @ObservationIgnored public var selectedTabLoader: ((ValidatedUrl) -> Bool)?
   @ObservationIgnored public var pageCommands: (any PageCommands)?
   @ObservationIgnored public var refreshSpaceScope: () -> Void = {}
+  @ObservationIgnored public var deckShowsIncognito: () -> Bool = { false }
   @ObservationIgnored public var isSyncEnabled: () -> Bool = { false }
   @ObservationIgnored public var makeSettingsSearch: () -> (any SettingsSearching)? = { nil }
   @ObservationIgnored public var canSearchByVoice: () -> Bool = { true }
-  @ObservationIgnored public var restoreArchivedTab: (String) -> Bool = { _ in false }
+  @ObservationIgnored public var fetchArchivedTab: (String) async -> String? = { _ in nil }
+  @ObservationIgnored public var restoreArchivedTab: (_ tabID: String, _ selecting: Bool) -> Bool = { _, _ in false }
   @ObservationIgnored public var airTraffic: AirTrafficStore?
   @ObservationIgnored public var moveTabToSpace: (_ tabID: String, _ spaceID: String) -> Bool = { _, _ in false }
 
@@ -101,6 +114,10 @@ public final class AppModel {
 
   public var selectedTab: CoreTab? { tabs.selected }
 
+  public func personActed() {
+    personMoves += 1
+  }
+
   public func present(_ route: SheetRoute, from source: PresentationSourceID) {
     presentationOrigin = PresentationOrigin(presentation: .sheet(route), source: source)
     send(.present(route))
@@ -120,20 +137,85 @@ public final class AppModel {
   }
 
   public func beginSearchClose() -> Int {
+    personActed()
     isSearchClosing = true
     return searchEpoch
   }
 
   public func finishSearchClose(_ epoch: Int) {
     guard isSearchClosing, epoch == searchEpoch else { return }
+    send(.closeSearch, by: .app)
+  }
+
+  public func openSearch(_ session: SearchSession, by mover: Mover = .person) {
+    enterDetour(incognito: session.incognito)
+    send(.openSearch(session), by: mover)
+  }
+
+  public func handOverSearch(to route: CoverRoute) {
+    send(.presentCover(route))
     send(.closeSearch)
   }
 
-  public func send(_ event: ShellEvent) {
+  private func enterDetour(incognito: Bool) {
+    detourHidesCover = shell.cover != nil && isShowingPrivate
+    modeBeforeDetour = modeBeforeDetour ?? isIncognito
+    isIncognito = incognito
+  }
+
+  private func settleMode(after event: ShellEvent, from surface: Surface) {
+    if shell.isDetour {
+      modeBeforeDetour = modeBeforeDetour ?? isIncognito
+    } else if let mode = modeBeforeDetour {
+      modeBeforeDetour = nil
+      if event.cancelsDetour, shell.surface != .start { isIncognito = mode }
+    }
+    if event == .showSelectedTab(hasPage: true) || (surface != .browsing && shell.surface == .browsing) { followSelectedPage() }
+  }
+
+  private func followSelection(from previous: String?) {
+    if shell.surface == .browsing, tabs.selectedId != previous { followSelectedPage() }
+  }
+
+  private func followSelectedPage() {
+    guard let selected = tabs.selected, selected.hasPage else { return }
+    if modeBeforeDetour == nil {
+      isIncognito = selected.isPrivate
+    } else {
+      modeBeforeDetour = selected.isPrivate
+    }
+  }
+
+  public func openSearchOnLaunch() {
+    launchSearchWaiting = true
+    openWaitingLaunchSearch()
+  }
+
+  private func openWaitingLaunchSearch() {
+    guard launchSearchWaiting, scenePhase == .active else { return }
+    launchSearchWaiting = false
+    hydrate()
+    guard !launchHasDestination, !shell.isPresenting, !shell.isOnboarding else { return }
+    openSearch(SearchSession(anchor: nil, incognito: isIncognito), by: .app)
+  }
+
+  public func send(_ event: ShellEvent, by mover: Mover = .person) {
+    if mover == .person { personActed() }
+    if event == .dismissAll || event.opensSearch { launchHasDestination = true }
     let wasOnboarding = shell.isOnboarding
+    let surface = shell.surface
+    let hadCover = shell.cover != nil
+    let wasPrivate = isShowingPrivate || detourHidesCover
+    detourHidesCover = false
     var next = shell
     next.handle(event)
     if next != shell { shell = next }
+    settleMode(after: event, from: surface)
+    if hadCover, shell.cover == nil {
+      isClosingPrivateCover = wasPrivate
+    } else if event == .coverDismissed || shell.cover != nil {
+      isClosingPrivateCover = false
+    }
     if isSearchClosing, shell.search == nil || event.opensSearch {
       isSearchClosing = false
       searchEpoch += 1
@@ -158,10 +240,12 @@ public final class AppModel {
     }
   }
 
-  public func closeTab(id: String) {
+  public func closeTab(id: String, by mover: Mover = .person) {
+    let previous = tabs.selectedId
     do {
       tabs = try core.apply(.close(id: id), nowMs: wallClockMs())
-      send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true))
+      send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true), by: mover)
+      followSelection(from: previous)
     } catch {
       reportStorage(error)
     }
@@ -177,6 +261,14 @@ public final class AppModel {
       reportStorage(error)
       return false
     }
+  }
+
+  public func openPageInBackground(_ url: ValidatedUrl, isPrivate: Bool) {
+    let previous = tabs.selectedId
+    let mode = modeBeforeDetour ?? isIncognito
+    openPage(url, isPrivate: isPrivate)
+    guard let previous, selectTab(id: previous) else { return }
+    isIncognito = mode
   }
 
   public func loadInSelectedTab(_ url: ValidatedUrl, isPrivate: Bool = false) {
@@ -209,6 +301,7 @@ public final class AppModel {
         return .failure(.duplicate)
       }
       linkEpoch += 1
+      launchHasDestination = true
       if received.origin == .defaultBrowser { openedAsDefaultBrowser = true }
       if shell.isOnboarding, !received.link.isInbox {
         heldLink = received
@@ -231,17 +324,17 @@ public final class AppModel {
     switch received.link {
     case .search(let query):
       if let query, received.origin.actsForThePerson, searchNow(query) { return }
-      send(.openSearch(SearchSession(anchor: nil, query: query ?? "", incognito: isIncognito)))
+      openRegularSearch(query: query ?? "")
     case .voiceSearch:
-      isIncognito = false
       if canSearchByVoice() {
+        send(.closeSearch)
+        enterDetour(incognito: false)
         send(.presentCover(.voiceSearch))
       } else {
-        send(.openSearch(SearchSession(anchor: nil, incognito: false)))
+        openRegularSearch()
       }
     case .incognito:
-      isIncognito = true
-      send(.openSearch(SearchSession(anchor: nil, incognito: true)))
+      openSearch(SearchSession(anchor: nil, incognito: true))
     case .open(let url):
       send(.dismissAll)
       openRouted(url)
@@ -249,6 +342,7 @@ public final class AppModel {
       if hydrationPending { refreshTabs() }
       openTab(id: id, origin: received.origin)
     case .macTabs:
+      send(.closeSearch)
       send(isSyncEnabled() ? .present(.spaces) : .present(.settings(page: "sync")))
     case .downloads:
       send(.closeSearch)
@@ -258,6 +352,7 @@ public final class AppModel {
         lastRefusal = .badParameter
         return
       }
+      personActed()
       let epoch = linkEpoch
       let received = now()
       ingestOutbox { [weak self] report in
@@ -266,6 +361,11 @@ public final class AppModel {
         self.send(.openDeck)
       }
     }
+  }
+
+  private func openRegularSearch(query: String = "") {
+    if shell.search != nil, isIncognito { _ = beginSearchClose() }
+    openSearch(SearchSession(anchor: nil, query: query, incognito: false))
   }
 
   @discardableResult
@@ -309,21 +409,37 @@ public final class AppModel {
   }
 
   private func openTab(id: String, origin: LinkOrigin) {
-    if let open = tabs.tabs.first(where: { $0.id == id }) {
+    if let open = tabs.tabs.first(where: { $0.id.lowercased() == id }) {
       guard !open.isPrivate || origin.actsForThePerson else {
         lastRefusal = .badParameter
         return
       }
       isIncognito = open.isPrivate
       send(.dismissAll)
-      selectTab(id: id)
+      selectTab(id: open.id)
       return
     }
     guard origin.actsForThePerson else {
       lastRefusal = .badParameter
       return
     }
-    guard restoreArchivedTab(id) else { return }
+    personActed()
+    let asked = personMoves
+    background.run(named: "ardia.restore") { [weak self, fetch = fetchArchivedTab] in
+      let stored = await fetch(id)
+      self?.finishRestoring(id: id, origin: origin, stored: stored, asked: asked)
+    }
+  }
+
+  private func finishRestoring(id: String, origin: LinkOrigin, stored: String?, asked: Int) {
+    let stillHere = asked == personMoves
+    refreshTabs()
+    if tabs.tabs.contains(where: { $0.id.lowercased() == id }) {
+      if stillHere { openTab(id: id, origin: origin) }
+      return
+    }
+    guard let stored, restoreArchivedTab(stored, stillHere) else { return }
+    guard stillHere else { return refreshTabs() }
     isIncognito = false
     send(.dismissAll)
     refreshTabs()
@@ -353,12 +469,14 @@ public final class AppModel {
     switch phase {
     case .background:
       linkEpoch += 1
+      personActed()
       checkpoint(named: "ardia.checkpoint")
     case .active where previous == .background:
       refreshTabs()
     default:
       break
     }
+    openWaitingLaunchSearch()
   }
 
   public func protectedDataWillBecomeUnavailable() {
@@ -386,8 +504,10 @@ public final class AppModel {
   private func reloadTabs() {
     let next = core.tabsSnapshot()
     guard next != tabs else { return }
+    let previous = tabs.selectedId
     tabs = next
-    send(.tabsChanged(selectedHasPage: next.selected?.hasPage == true))
+    send(.tabsChanged(selectedHasPage: next.selected?.hasPage == true), by: .app)
+    followSelection(from: previous)
   }
 
   public func listen() async {
@@ -434,8 +554,8 @@ public final class AppModel {
     restoredSurface = nil
     guard shell.surface == .start, shell.search == nil, !shell.isOnboarding else { return }
     switch wanted {
-    case .deck: send(.openDeck)
-    case .browsing: send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true))
+    case .deck: send(.openDeck, by: .app)
+    case .browsing: send(.showSelectedTab(hasPage: tabs.selected?.hasPage == true), by: .app)
     case .start: break
     }
   }
@@ -450,10 +570,10 @@ public final class AppModel {
     restoredSurface = restoration.surface
     let hasPage = tabs.selected?.hasPage == true
     switch restoration.surface {
-    case .deck: send(.openDeck)
-    case .browsing, .start: send(.showSelectedTab(hasPage: hasPage))
+    case .deck: send(.openDeck, by: .app)
+    case .browsing, .start: send(.showSelectedTab(hasPage: hasPage), by: .app)
     }
-    if let sheet = restoration.sheet { send(.present(sheet)) }
+    if let sheet = restoration.sheet { send(.present(sheet), by: .app) }
   }
 
   public func apply(_ options: LaunchOptions) {

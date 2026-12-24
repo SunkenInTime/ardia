@@ -98,6 +98,14 @@ impl Tabs {
         Ok(self.inner.store.reopen_closed_tab(&id, now_ms)?.into())
     }
 
+    pub async fn fetch_archived(&self, id: String) -> CoreResult<bool> {
+        let store = Arc::clone(&self.inner.store);
+        self.inner
+            .worker
+            .run(move || Ok(store.fetch_archived(&id)?))
+            .await
+    }
+
     pub fn close_duplicate_tabs(&self, in_use: Vec<String>, now_ms: i64) -> CoreResult<TabsChange> {
         Ok(self
             .inner

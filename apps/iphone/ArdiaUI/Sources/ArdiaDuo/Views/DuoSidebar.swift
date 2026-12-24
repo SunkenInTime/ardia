@@ -80,6 +80,7 @@ struct DuoSidebar: View {
     .task(id: PinsLoad(spaceID: spaces?.currentSpaceID, opening: sidebar.openings)) { await loadPins() }
     .onChange(of: sidebar.openings) { resetIncognito() }
     .onChange(of: model.selectedTab?.id) { resetIncognito() }
+    .hidesInAppSwitcher(whileShowingIncognito: incognito && (variant == .panel || sidebar.isOnScreen))
   }
 
   private var visiblePins: [OmniboxPin] {
@@ -440,7 +441,8 @@ struct DuoSidebar: View {
       .contentShape(.rect)
     }
     .buttonStyle(.ardiaRow)
-    .accessibilityLabel(DuoTabTitle.newTab)
+    .accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))
+    .accessibilityInputLabels(DuoTabTitle.newTabNames(incognito: incognito))
   }
 
   private func editAddress() {
@@ -463,6 +465,7 @@ struct DuoSidebar: View {
   }
 
   private func present(_ route: SheetRoute) {
+    model.isIncognito = incognito
     close()
     model.send(.present(route))
   }

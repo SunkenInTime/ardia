@@ -315,6 +315,71 @@ fn the_incognito_sidebar_menu_has_no_live_folder(cx: &mut TestAppContext) {
     assert!(!titles(&sidebar).contains(&"New Live Folder".to_owned()));
 }
 
+fn pins(msg: &Msg) -> bool {
+    let pins = |action: &Action| match action {
+        Action::SetPin { pin, .. } | Action::PinTabs { pin, .. } => pin.is_some(),
+        Action::UpdateGroup { patch, .. } => patch.pinned == Some(true),
+        _ => false,
+    };
+    match msg {
+        Msg::Store(action) => pins(action),
+        Msg::Stores(actions) => actions.iter().any(pins),
+        _ => false,
+    }
+}
+
+fn pinning_items(entries: &[MenuEntry], out: &mut Vec<(String, bool)>) {
+    for entry in entries {
+        match entry {
+            MenuEntry::Item(item) => {
+                let alternates = std::iter::successors(Some(item), |i| i.alternate.as_deref());
+                out.extend(
+                    alternates
+                        .filter(|i| i.msgs.iter().any(pins))
+                        .map(|i| (i.key.to_string(), i.enabled)),
+                );
+            }
+            MenuEntry::Submenu(sub) => pinning_items(&sub.children, out),
+            _ => {}
+        }
+    }
+}
+
+#[gpui::test]
+fn private_window_menus_show_every_pinning_item_disabled(cx: &mut TestAppContext) {
+    let browser = Browser::open_kind(cx, ardia_state::windows::WindowKind::Incognito, |_| {});
+    let first = browser.active();
+    let second = browser.new_tab(cx, "https://example.org/b");
+    let grouped = browser.new_tab(cx, "https://example.net/c");
+    browser.create_group(cx, vec![grouped.clone()], "Work");
+    let state = browser.state();
+    let window = window_of(&browser, &state);
+    let group = state
+        .group_of(grouped.as_str())
+        .expect("grouped")
+        .id
+        .clone();
+    for (menu, expected) in [
+        (
+            tab_or_selection(&state, &window, &first),
+            vec!["pinRow", "pinTile"],
+        ),
+        (
+            multi_tab_menu(&state, &window, &[first.clone(), second]),
+            vec!["pinRows", "pinTiles"],
+        ),
+        (group_menu(&state, &window, &group, false), vec!["pin"]),
+    ] {
+        let mut found = Vec::new();
+        pinning_items(&menu, &mut found);
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|key| (key.to_owned(), false))
+            .collect();
+        assert_eq!(found, expected);
+    }
+}
+
 #[gpui::test]
 fn clicking_a_menu_item_runs_it_and_closes_the_menu(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);

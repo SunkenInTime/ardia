@@ -457,13 +457,14 @@ impl RenderOnce for Segmented {
                         .flex_row()
                         .when(wrap, |this| this.flex_wrap())
                         .when(fill, |this| this.w_full())
+                        .prepaint_listener_ignores_scroll(true)
                         .on_children_prepainted(move |bounds, window, cx| {
                             let Some(first) = bounds.first() else {
                                 measure.update(cx, |slide, _| slide.clear());
                                 return;
                             };
                             let origin = first.origin;
-                            let spans = bounds
+                            let spans: Vec<Span> = bounds
                                 .iter()
                                 .map(|b| Span {
                                     x: crate::scale::points(b.origin.x - origin.x),
@@ -472,7 +473,9 @@ impl RenderOnce for Segmented {
                                     h: crate::scale::points(b.size.height),
                                 })
                                 .collect();
-                            if measure.update(cx, |slide, _| slide.measured(spans)) {
+                            if measure.read(cx).spans != spans
+                                && measure.update(cx, |slide, _| slide.measured(spans))
+                            {
                                 window.on_next_frame(|window, _| window.refresh());
                             }
                         })

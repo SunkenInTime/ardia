@@ -58,6 +58,33 @@ fn a_hidden_instance_cancels_its_pickers_instead_of_showing_them() {
     assert_eq!(block_on(reply), Ok(Ok(None)));
 }
 
+fn asked_files(app: &AppCoordinator) -> Vec<(Option<WindowId>, bool)> {
+    app.take_effects()
+        .into_iter()
+        .filter_map(|effect| match effect {
+            ShellEffect::ChooseFilesToOpen { window, private } => Some((window, private)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn open_file_asks_the_shell_for_files_and_not_the_engine() {
+    let app = app(false);
+    let window = WindowId::new("w");
+    app.choose_files_to_open(Some(window.clone())).unwrap();
+    assert_eq!(asked_files(&app), [(Some(window), false)]);
+    app.run_command("openFile", None).unwrap();
+    assert_eq!(asked_files(&app).len(), 1);
+}
+
+#[test]
+fn a_hidden_instance_says_why_open_file_shows_nothing() {
+    let app = app(true);
+    assert!(app.choose_files_to_open(None).is_err());
+    assert!(asked_files(&app).is_empty());
+}
+
 #[test]
 fn a_confirmation_asked_by_window_id_shows_a_prompt_and_waits_for_it() {
     let app = app(false);
@@ -180,4 +207,61 @@ fn a_question_nobody_waits_for_any_more_is_withdrawn() {
     app.poll_parked();
     assert!(!app.confirm_wanted(id));
     block_on(app.confirm_unwanted(id));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_bookmark_export_to_a_slow_drive_never_holds_the_main_thread() {
+    use crate::path_picker::slow_file_tests::SlowFile;
+    use ardia_state::Action;
+    use ardia_ui::settings::data::SettingsCall;
+    const PAGE: &str = "https://exported.example/";
+    let app = app(false);
+    let state = app.store().snapshot();
+    let (profile, window) = (state.last_active_profile(), state.window_order[0].clone());
+    app.dispatch_quietly(Action::AddBookmark {
+        profile: profile.clone(),
+        parent: None,
+        title: "Exported".into(),
+        url: PAGE.into(),
+    });
+    for from_settings in [false, true] {
+        let mut reply = if from_settings {
+            Some(app.run_settings_call(SettingsCall::ExportBookmarks(profile.clone())))
+        } else {
+            app.export_bookmarks_of(&window, &profile);
+            None
+        };
+        app.poll_parked();
+        let (id, _) = asked_paths(&app).remove(0);
+        let mut file = SlowFile::empty();
+        let path = file.path();
+        app.answer_path_picker(id, Ok(Some(path.clone())));
+        app.poll_parked();
+        assert!(
+            file.answer().contains(PAGE),
+            "from settings: {from_settings}"
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            app.poll_parked();
+            let done = match reply.as_mut() {
+                Some(reply) => match reply.try_recv().unwrap() {
+                    Some(answer) => {
+                        assert_eq!(answer.unwrap()["path"], *path.to_string_lossy());
+                        true
+                    }
+                    None => false,
+                },
+                None => {
+                    format!("{:?}", app.store().snapshot().windows).contains("Bookmarks exported")
+                }
+            };
+            if done {
+                break;
+            }
+            assert!(std::time::Instant::now() < end, "the export never ended");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
 }

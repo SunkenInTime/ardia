@@ -1,0 +1,139 @@
+Tries again before throwing away every site's localStorage because its database couldn't be opened once (#14633).
+
+Chromium keeps the localStorage of all sites in one database. If opening it fails for any reason, it deletes the files
+and starts an empty one, although a file may only have been held for a moment. People then find themselves signed out of
+the sites that keep their sign-in there.
+
+OnDatabaseOpened() now opens it again after 50, 150, 300 and 500 ms, and stops after 3 seconds in case each attempt is
+slow. The attempts are delayed tasks, so nothing waits for them except calls for localStorage, which already queue while
+the database opens. If none works, or the error says the database is damaged, Chromium deletes and starts anew as
+before. Databases in memory, as in private windows, aren't tried again. The log names the file and the error, without
+the folders in front of it. All three lines are errors, because a release build prints nothing below that.
+
+Removable when Chromium itself tries again, or keeps the files, after a failed opening.
+
+diff --git a/components/services/storage/dom_storage/local_storage_impl.cc b/components/services/storage/dom_storage/local_storage_impl.cc
+index 84eb428..a5de79a 100644
+--- a/components/services/storage/dom_storage/local_storage_impl.cc
++++ b/components/services/storage/dom_storage/local_storage_impl.cc
+@@ -7,6 +7,7 @@
+ #include <inttypes.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <optional>
+ #include <set>
+ #include <string>
+@@ -16,11 +17,13 @@
+ #include "base/byte_size.h"
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/system/sys_info.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/task/thread_pool.h"
+ #include "base/trace_event/memory_dump_manager.h"
+ #include "build/build_config.h"
+@@ -42,6 +45,17 @@ void IgnoreStatus(base::OnceClosure callback, DbStatus status) {
+   std::move(callback).Run();
+ }
+ 
++constexpr std::array<base::TimeDelta, 4> kOpenRetryDelays = {
++    base::Milliseconds(50), base::Milliseconds(150), base::Milliseconds(300),
++    base::Milliseconds(500)};
++constexpr base::TimeDelta kOpenRetryLimit = base::Seconds(3);
++
++std::string WithoutFolders(const DbStatus& status) {
++  const std::string text = status.ToString();
++  const size_t folders_end = text.find_last_of("/\\");
++  return folders_end == std::string::npos ? text : text.substr(folders_end + 1);
++}
++
+ StorageAreaImpl::Options createOptions() {
+   // Delay for a moment after a value is set in anticipation
+   // of other values being set, so changes are batched.
+@@ -520,15 +534,50 @@ void LocalStorageImpl::OnDatabaseOpened(
+   }
+ 
+   if (!outcome.open_status.ok()) {
++    if (RetryOpenSoon(outcome.open_status)) {
++      return;
++    }
+     // If we failed to open the database, try to delete and recreate the
+     // database, or ultimately fallback to an in-memory database.
+     DeleteAndRecreateDatabase(DomStorageRecoveryReason::kOpenFailure);
+     return;
+   }
+ 
++  if (open_retries_ > 0) {
++    LOG(ERROR) << "Page storage opened after " << open_retries_
++               << " more tries";
++    open_retries_ = 0;
++  }
+   OnConnectionFinished();
+ }
+ 
++bool LocalStorageImpl::RetryOpenSoon(const DbStatus& status) {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (open_retries_ == 0) {
++    first_open_failure_ = now;
++  }
++  if (in_memory_ || recovery_state_ || status.IsCorruption() ||
++      open_retries_ >= kOpenRetryDelays.size() ||
++      now - first_open_failure_ >= kOpenRetryLimit) {
++    LOG(ERROR) << "Page storage couldn't be opened after " << open_retries_
++               << " more tries, starting with an empty one: "
++               << WithoutFolders(status);
++    open_retries_ = 0;
++    return false;
++  }
++  LOG(ERROR) << "Page storage couldn't be opened, trying again: "
++             << WithoutFolders(status);
++  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(&LocalStorageImpl::InitiateConnection,
++                     weak_ptr_factory_.GetWeakPtr(),
++                     /*in_memory_only=*/false,
++                     /*destroy_existing_db_for_recovery=*/false),
++      kOpenRetryDelays[open_retries_]);
++  ++open_retries_;
++  return true;
++}
++
+ void LocalStorageImpl::OnConnectionFinished() {
+   CHECK_EQ(connection_state_, CONNECTION_IN_PROGRESS);
+   // If connection was opened successfully, reset tried_to_recreate_during_open_
+diff --git a/components/services/storage/dom_storage/local_storage_impl.h b/components/services/storage/dom_storage/local_storage_impl.h
+index ac82675..d7d8ea0 100644
+--- a/components/services/storage/dom_storage/local_storage_impl.h
++++ b/components/services/storage/dom_storage/local_storage_impl.h
+@@ -19,6 +19,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/threading/sequence_bound.h"
++#include "base/time/time.h"
+ #include "base/trace_event/memory_allocator_dump.h"
+ #include "base/trace_event/memory_dump_provider.h"
+ #include "build/build_config.h"
+@@ -135,6 +136,7 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
+   void InitiateConnection(bool in_memory_only = false,
+                           bool destroy_existing_db_for_recovery = false);
+   void OnDatabaseOpened(AsyncDomStorageDatabase::OpenOutcome outcome);
++  bool RetryOpenSoon(const DbStatus& status);
+   void OnConnectionFinished();
+   void DeleteAndRecreateDatabase(DomStorageRecoveryReason reason);
+ 
+@@ -181,6 +183,9 @@ class LocalStorageImpl : public base::trace_event::MemoryDumpProvider,
+   // `database_` is null after failing to open repeatedly.
+   std::unique_ptr<AsyncDomStorageDatabase> database_;
+   bool tried_to_recreate_during_open_ = false;
++
++  size_t open_retries_ = 0;
++  base::TimeTicks first_open_failure_;
+   bool in_memory_ = false;
+ 
+   std::vector<base::OnceClosure> on_database_opened_callbacks_;

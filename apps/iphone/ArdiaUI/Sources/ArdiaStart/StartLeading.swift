@@ -92,7 +92,7 @@ nonisolated public enum StartIconToy {
 nonisolated public enum StartPlusWidth {
   public static let minimum: CGFloat = 77
 
-  public static func width(span: CGFloat, control: CGFloat, gap: CGFloat) -> CGFloat {
-    max(minimum, span - 2 * control - 2 * gap)
+  public static func width(span: CGFloat, control: CGFloat, gap: CGFloat, strip: BarStrip? = nil) -> CGFloat {
+    max(minimum, span - (strip?.rowReserve ?? 2 * control + 2 * gap))
   }
 }

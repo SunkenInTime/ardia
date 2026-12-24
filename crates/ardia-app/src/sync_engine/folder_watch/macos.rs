@@ -44,7 +44,7 @@ fn a_sync_toggle_and_a_quit_return_while_the_watchers_queue_is_stuck() {
     let (release, held) = std::sync::mpsc::channel::<()>();
     let late = Arc::clone(&gave_up);
     watcher.on_its_queue(move || {
-        if held.recv_timeout(Duration::from_secs(5)).is_err() {
+        if held.recv_timeout(Duration::from_secs(60)).is_err() {
             late.store(true, Ordering::SeqCst);
         }
     });

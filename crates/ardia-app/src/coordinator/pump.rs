@@ -294,6 +294,27 @@ impl AppCoordinator {
             .push(crate::counted::Counted::new(Box::new(job)));
     }
 
+    #[cfg(any(windows, test))]
+    pub(crate) fn once_a_window_is_visible(
+        &self,
+        job: impl FnOnce(&AppCoordinator) + Send + 'static,
+    ) {
+        let mut waiting = self.until_window_visible.lock();
+        if let Some(waiting) = waiting.as_mut() {
+            waiting.push(crate::counted::Counted::new(Box::new(job)));
+            return;
+        }
+        drop(waiting);
+        job(self);
+    }
+
+    pub(crate) fn window_became_visible(&self) {
+        let waiting = self.until_window_visible.lock().take();
+        for job in waiting.into_iter().flatten() {
+            job.run(|job| job(self));
+        }
+    }
+
     fn run_launch_tail(&self) {
         let jobs = std::mem::take(&mut *self.launch_tail.lock());
         for job in jobs {
@@ -321,8 +342,8 @@ impl AppCoordinator {
         }
         let mut showing_windows = false;
         for _ in 0..MAX_PUMP_ROUNDS {
-            let events = self.feed.take_counted();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
+            let events = self.feed.take_counted();
             let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
                 std::mem::take(&mut *self.pending_urls.lock())
             } else {

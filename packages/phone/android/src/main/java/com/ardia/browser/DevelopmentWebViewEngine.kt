@@ -38,7 +38,7 @@ class DevelopmentWebViewEngine(
     internal val mainHandler = Handler(Looper.getMainLooper())
     internal val scripts = PageScriptSources(appContext.assets)
     private val mediaKeeper = PageMediaKeeper()
-    internal val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(SystemClock.uptimeMillis()) }
+    internal val roster = LivePageRoster<WebViewPage>(liveLimit) { mediaKeeper.kept(SystemClock.uptimeMillis()).alsoKeeping(shownPage.visible() + inUse.ids) }
     var onPageMedia: ((Map<String, Any?>) -> Unit)? = null
     private var hostActivity: Context? = null
     private var pageContext: PageThemeContext? = null
@@ -133,7 +133,7 @@ class DevelopmentWebViewEngine(
 
     override val livePageIds: List<String> get() = roster.liveIds
 
-    private val shownPage = ShownPage()
+    val shownPage = ShownPage()
     private val audio: AudioManager? = appContext.getSystemService(AudioManager::class.java)
     private val soundIsPlaying: Boolean get() = audio?.activePlaybackConfigurations?.isNotEmpty() == true
     private val sound: PageSoundWatch = PageSoundWatch(mainHandler, { roster.allPages }, { soundIsPlaying }, { PageMediaSessionHub.serviceState().foreground }) {
@@ -161,11 +161,11 @@ class DevelopmentWebViewEngine(
     fun isShown(id: String): Boolean = shownPage.isShown(id)
 
     fun show(id: String?) {
-        shownPage.show(id)?.let(::recoverIfWaiting)
+        shownPage.show(id)?.let(roster::activate)
     }
 
     fun enterFront() {
-        shownPage.enterFront()?.let(::recoverIfWaiting)
+        shownPage.enterFront()?.let(roster::activate)
     }
 
     fun leaveFront() {
@@ -191,10 +191,6 @@ class DevelopmentWebViewEngine(
     internal fun soundChanged() = sound.soundChanged()
 
     private val sessionCommands = PageMediaSessionCommands(roster::page)
-
-    private fun recoverIfWaiting(id: String) {
-        if (roster.page(id)?.revivesWhenShown == true) roster.activate(id)
-    }
 
     init {
         WebViewTimerHolds.changed = { mainHandler.post { webViewLifecycle.holdsChanged() } }

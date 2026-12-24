@@ -32,7 +32,6 @@ pub(super) fn may_recover(state: &MacWindowState) -> bool {
         && !state.in_frame_callback
         && !state.in_commit_frame
         && state.request_frame_callback.is_some()
-        && !state.drawable_parking.is_parked()
         && state.is_occlusion_visible()
 }
 

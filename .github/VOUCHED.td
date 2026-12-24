@@ -8,6 +8,7 @@ ckexr
 dancorreia-swe
 deevee47
 fedyalight
+filipjaskovic
 gheetdufa
 h4rz
 harshitruwali
@@ -21,6 +22,7 @@ maciekzygmunt
 mantrakp04
 mateozariquiey
 mgamergo
+minqiyang
 munadil-dev
 mvanhorn
 narasaka
@@ -39,6 +41,7 @@ sunkenintime
 techsupportz
 teszerrakt
 torztomasz
+uzairansaruzi
 vlzuiev
 yishentu
 zortos293

@@ -5,7 +5,7 @@ use ardia_state::TabId;
 use gpui::{Context, Subscription, Window};
 
 use crate::content::toolbar::shows_extension_new_tab_page;
-use crate::primitives::text_input::{InputEvent, SubmitKind, TextInput};
+use crate::primitives::text_input::{Edit, InputEvent, SubmitKind, TextInput};
 use crate::window::browser_window::BrowserWindowView;
 
 fn function_key_name(key: &str) -> bool {
@@ -233,7 +233,7 @@ impl BrowserWindowView {
         self.panel.refresh(
             &self.state,
             &self.window_id,
-            false,
+            Edit::default(),
             ardia_state::store::now_ms(),
             cx,
         );

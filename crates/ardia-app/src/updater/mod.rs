@@ -17,8 +17,8 @@ mod staging;
 
 pub use channel::*;
 pub use pending::*;
-use schedule::arm_tick;
-pub use schedule::scheduled_tick;
+use schedule::{arm_tick, deferred_start};
+pub use schedule::{prepare_start_with, scheduled_tick};
 pub use staging::*;
 use staging::{FEED, read_feed_for};
 
@@ -168,14 +168,17 @@ fn schedule_deferred_start(isolated: bool, background: bool) -> Option<u64> {
     }
     let generation = bump_start_generation();
     platform::later(SPARKLE_START_DELAY, move || {
-        deferred_start_if(generation, isolated, background, retries_stopped());
+        deferred_start(generation, isolated, background);
     });
     Some(generation)
 }
 
+fn deferred_start_due(generation: u64, stopped: bool) -> bool {
+    !stopped && START_GENERATION.with(|current| current.get()) == generation && !updater_running()
+}
+
 fn deferred_start_if(generation: u64, isolated: bool, background: bool, stopped: bool) -> bool {
-    if stopped || START_GENERATION.with(|current| current.get()) != generation || updater_running()
-    {
+    if !deferred_start_due(generation, stopped) {
         return false;
     }
     with(isolated, background, |_| ());
@@ -196,6 +199,7 @@ pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoor
     });
     let scratch = coordinator.config.scratch;
     let background = coordinator.config.background;
+    note_test_copy(scratch);
     coordinator.after_first_windows(move |coordinator| {
         platform::after_launch(coordinator);
         apply_test_pending_update(scratch);
@@ -269,8 +273,8 @@ pub fn held_update_dropped() {
     platform::held_update_dropped();
 }
 
-pub fn remember_install_failure(build: u64) {
-    platform::remember_install_failure(build);
+pub fn note_update_at_quit(build: u64) {
+    platform::note_update_at_quit(build);
 }
 
 pub fn flush_settings(wait_at_most: Duration) -> bool {
@@ -336,14 +340,15 @@ impl Updater {
     pub(crate) fn feed_override() -> Option<String> {
         std::env::var("ARDIA_UPDATE_FEED")
             .ok()
-            .filter(|feed| !feed.is_empty())
+            .and_then(|feed| accepted_test_feed(&feed, runs_as_test_copy()))
+    }
+
+    fn configured_for(isolated: bool) -> bool {
+        (!isolated || Self::feed_override().is_some()) && build_configured()
     }
 
     fn configured_by_bundle(&self) -> bool {
-        if self.isolated && Self::feed_override().is_none() {
-            return false;
-        }
-        build_configured()
+        Self::configured_for(self.isolated)
     }
 
     pub fn configured(&self) -> bool {

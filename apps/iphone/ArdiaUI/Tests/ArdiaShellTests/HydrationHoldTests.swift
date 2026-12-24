@@ -1,5 +1,6 @@
 import ArdiaDesign
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import ArdiaShell
@@ -75,6 +76,26 @@ struct HydrationHoldTests {
     model.handle(.resync)
     #expect(model.selectedTab?.id == restoredTab.id)
     #expect(model.shell.surface == .browsing)
+  }
+
+  @Test func `the last of two archived tab links queued at launch is the one shown`() async throws {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let (finished, work) = AsyncStream.makeStream(of: Void.self)
+    let model = AppModel(
+      core: core, signer: SignedWith(key: "secret"), background: AwaitedBackgroundWork(finished: work), toastClock: ManualClock())
+    var selecting: [String: Bool] = [:]
+    model.fetchArchivedTab = { $0 }
+    model.restoreArchivedTab = { id, selects in
+      selecting[id] = selects
+      return true
+    }
+    for id in ["first", "second"] {
+      model.receive(url: try #require(URL(string: "ardiarust://tab/\(id)?sig=secret")))
+    }
+    core.finishOpening()
+    model.handle(.resync)
+    for await _ in finished.prefix(2) {}
+    #expect(selecting == ["first": false, "second": true])
   }
 
   @Test func `finishing onboarding before the core opens keeps the incoming link`() throws {
@@ -178,5 +199,26 @@ struct HydrationHoldTests {
     model.send(.finishOnboarding)
     model.send(.openSearch(SearchSession(anchor: .address, query: "", incognito: false)))
     #expect(!model.holdsStartForHydration)
+  }
+
+  enum LaunchStart: CaseIterable { case plain, link, restoredSheet }
+
+  @Test(arguments: LaunchStart.allCases) func `launch search waits for the scene, opens once over the restored page and yields to a destination`(start: LaunchStart) throws {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let model = model(core)
+    if start == .link { model.receive(url: try #require(URL(string: "https://work.example/"))) }
+    if start == .restoredSheet { model.restore(ShellRestoration(surface: .browsing, sheet: .archive, onboardingStep: nil)) }
+    core.finishOpening()
+    model.openSearchOnLaunch()
+    #expect(model.shell.search == nil)
+    model.scenePhaseChanged(.active)
+    #expect(model.shell.search == (start == .plain ? SearchSession(anchor: nil) : nil))
+    #expect(model.shell.surface == .browsing)
+    #expect(model.shell.sheet == (start == .restoredSheet ? .archive : nil))
+    model.receive(url: try #require(URL(string: "ardiarust://mac-tabs")))
+    #expect(model.shell.search == nil)
+    model.scenePhaseChanged(.background)
+    model.scenePhaseChanged(.active)
+    #expect(model.shell.search == nil)
   }
 }

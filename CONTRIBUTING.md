@@ -14,7 +14,9 @@ much you can have open at once depends on who you are.
 | --- | --- | --- |
 | Anyone | Bug reports, feature requests, bug fixes and features | 3 claimed issues and 3 open PRs; CI waits for a maintainer |
 | On the vouched list, `.github/VOUCHED.td` | The same | None; CI runs by itself |
-| The team, `.github/TEAM.td` | Anything | None |
+| The team, `.github/TEAM.td` | Feature PRs and bug fixes | None |
+| Mobile releasers, `.github/MOBILE_RELEASERS.td` | Mobile releases (iOS and Android) | None |
+| Owner, `.github/OWNER.td` | Everything, including cutting desktop releases | None |
 
 A crash, a regression, and something that shipped and behaves wrong are bugs. A new setting, a new shortcut, a
 restyle, a new platform, and a Dia feature Ardia doesn't have yet are features. Both start as an issue: use the bug

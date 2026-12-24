@@ -43,6 +43,7 @@ struct ArdiaApp: App {
     #endif
     let icons = PageImageFetcher()
     FaviconLoader.shared.fetch = { await icons.icon(at: $0) }
+    FaviconLoader.shared.appIcon = mobileAppIcon
     let signer = AppLinkSigner()
     let opened = launch.demo || withoutCore ? nil : CoreBootstrap.runtime(tracing: tracing)
     let core: any CoreServices = opened?.0 ?? (launch.demo ? PreviewCoreServices.demo() : PreviewCoreServices())
@@ -62,7 +63,8 @@ struct ArdiaApp: App {
     if let live {
       settings = live.settings
       model.isSyncEnabled = { [weak sync = live.sync] in sync?.isEnabled ?? false }
-      model.restoreArchivedTab = { [weak source = live.deckSource] id in source?.restoreClosed(id: id) ?? false }
+      model.fetchArchivedTab = { [weak source = live.deckSource] id in await source?.fetchClosed(id: id) }
+      model.restoreArchivedTab = { [weak source = live.deckSource] id, selecting in source?.restoreClosed(id: id, selecting: selecting) ?? false }
     } else {
       let demo = DemoSettingsServices.forLaunch()
       demo.setBool(.deckGrid, deck.deck.layout == .grid)

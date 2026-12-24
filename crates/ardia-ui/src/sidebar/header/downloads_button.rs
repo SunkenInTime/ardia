@@ -18,15 +18,24 @@ pub fn downloads_button(c: &Chrome, spot: ButtonSpot) -> AnyElement {
     let open = c.window.chrome.downloads_open
         || matches!(c.window.chrome.popover, Some(Popover::Downloads));
     let tip = with_shortcut("Downloads", hint(c.state, "downloads"));
+    let mut corner = ardia_theme::tokens::radius::toolbar();
+    if spot == ButtonSpot::Footer {
+        let themed = corner != ardia_theme::tokens::radius::TOOLBAR;
+        corner = crate::sidebar::footer_corner::footer_corner_radius(c, corner, themed);
+    }
     crate::primitives::controls::IconButton::toolbar_surface(
         "downloads-button",
         "Downloads",
         DOWNLOADS_SIZE,
-        ardia_theme::tokens::radius::toolbar(),
+        corner,
         open,
         &p,
     )
     .debug_selector(|| "downloads-button".into())
+    .when(
+        spot == ButtonSpot::Footer && crate::sidebar::footer_corner::in_window_corner(c),
+        |this| this.continuous_corners(),
+    )
     .observe_control_click(crate::press_telemetry::dead_click::DOWNLOADS)
     .on_mouse_down(MouseButton::Left, {
         let window_id = c.window.id.clone();

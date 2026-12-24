@@ -14,6 +14,12 @@
       "approved_launch_actions_run_once_the_first_window_is_up",
       "launch_actions_wait_for_config_json_read_at_launch"
     ],
+    "crates/ardia-app/src/control_doorbell/tests/linux.rs": [
+      "a_program_that_gives_up_takes_its_question_with_it",
+      "a_programs_question_never_pushes_another_question_away",
+      "a_question_ends_at_once_with_its_window_and_never_moves_to_the_next",
+      "a_replaced_question_ends_at_once_and_only_the_first_time_may_come_right_back"
+    ],
     "crates/ardia-app/src/handoff/pressed.rs": [
       "a_press_in_the_page_folds_the_card_and_cancel_still_answers",
       "pressing_cancel_on_the_card_answers_through_the_app",
@@ -24,7 +30,8 @@
     "crates/ardia-app/src/keep_on_top_tests.rs": [
       "an_extension_popup_from_little_ardia_opens_as_its_dialog_in_front_of_it",
       "little_ardia_opens_kept_on_top_and_keep_window_on_top_lets_other_windows_overlap_it",
-      "settings_rises_with_a_kept_on_top_little_ardia_and_settles_back_once_it_is_released"
+      "settings_rises_with_a_kept_on_top_little_ardia_and_settles_back_once_it_is_released",
+      "with_the_setting_off_only_an_extension_popup_joins_a_pinned_little_ardia"
     ],
     "crates/ardia-app/src/little_ardia_prompts_tests.rs": [
       "an_app_link_clicked_in_little_ardia_asks_there_and_cancel_and_open_answer_it",

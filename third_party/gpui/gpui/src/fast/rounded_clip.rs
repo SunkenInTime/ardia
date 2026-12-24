@@ -589,6 +589,48 @@ mod tests {
     }
 
     #[test]
+    fn compiling_again_reuses_the_last_compiles_storage() {
+        fn paint(scene: &mut Scene) {
+            scene.insert_primitive(quad());
+            record(scene, ClipOperation::Begin(shape()));
+            scene.insert_primitive(quad());
+            record(scene, ClipOperation::End);
+            scene.finish();
+        }
+        let mut scene = Scene::default();
+        paint(&mut scene);
+        let quads = scene.quads.as_ptr();
+        let replayed = scene.fast_rounded_clip.trees.operations.as_ptr();
+        assert!(scene.fast_rounded_clip.trees.operations.capacity() > 0);
+
+        scene.clear();
+        paint(&mut scene);
+        assert_eq!(scene.quads.as_ptr(), quads);
+        assert_eq!(scene.fast_rounded_clip.trees.operations.as_ptr(), replayed);
+
+        let mut fresh = Scene::default();
+        paint(&mut fresh);
+        let bounds = |scene: &Scene| -> Vec<_> {
+            scene
+                .quads
+                .iter()
+                .map(|quad| (quad.order, quad.bounds))
+                .collect()
+        };
+        assert_eq!(bounds(&scene), bounds(&fresh));
+        assert_eq!(scene.paint_operations.len(), fresh.paint_operations.len());
+        let frames = |scene: &Scene| -> Vec<_> {
+            scene
+                .layers
+                .frames
+                .iter()
+                .map(|frame| (frame.key, frame.tile_size))
+                .collect()
+        };
+        assert_eq!(frames(&scene), frames(&fresh));
+    }
+
+    #[test]
     fn rectangular_replay_does_not_allocate_clip_state() {
         let mut source = Scene::default();
         source.insert_primitive(quad());

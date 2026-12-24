@@ -55,7 +55,9 @@ pub fn present(
     let asked = parent.and_then(|handle| {
         handle
             .update(cx, |_, window, cx| {
-                let previous = window.active_prompt_id();
+                if window.has_active_prompt() {
+                    return None;
+                }
                 let answer = window.prompt(
                     gpui::PromptLevel::Warning,
                     TITLE,
@@ -63,16 +65,24 @@ pub fn present(
                     &buttons,
                     cx,
                 );
-                let fallback = window.active_prompt_id().filter(|id| Some(*id) != previous);
-                (answer, handle, fallback)
+                Some((answer, handle, window.active_prompt_id()))
             })
             .ok()
     });
-    let Some((answer, window, fallback)) = asked else {
-        let _counting = question.asked_under.enter();
-        coordinator.answer_control_peer(ask, PromptResult::Unshown);
-        return;
+    let (answer, window, fallback) = match asked {
+        Some(Some(shown)) => shown,
+        unasked => {
+            let _counting = question.asked_under.enter();
+            let result = if unasked.is_some() {
+                PromptResult::Busy
+            } else {
+                PromptResult::Unshown
+            };
+            coordinator.answer_control_peer(ask, result);
+            return;
+        }
     };
+    question.count_shown();
     OPEN_PROMPTS.with(|open| {
         open.borrow_mut().insert(
             ask,
@@ -85,10 +95,14 @@ pub fn present(
     });
     let count = buttons.len();
     let carried = question.asked_under;
-    cx.spawn(async move |_| {
-        let choice = answer.await.ok().filter(|index| *index < count);
+    cx.spawn(async move |cx| {
+        let result = match answer.await {
+            Ok(index) => PromptResult::Chose(Some(index).filter(|index| *index < count)),
+            Err(_) if window.update(cx, |_, _, _| ()).is_ok() => PromptResult::Replaced,
+            Err(_) => PromptResult::Chose(None),
+        };
         let _counting = carried.enter();
-        settle_open_prompt(ask, PromptResult::Chose(choice));
+        settle_open_prompt(ask, result);
     })
     .detach();
 }
@@ -109,20 +123,46 @@ pub fn dismiss(ask: u64, cx: &mut gpui::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_doorbell::tests::{ask_to_show, settling_rig_in, shown_count};
+
+    fn question(ask: u64, remember: bool) -> Question {
+        Question {
+            ask,
+            name: "ardia".into(),
+            signed_by: "Not signed".into(),
+            path: "/usr/bin/ardia".into(),
+            identifier: "ardia".into(),
+            remember,
+            deadline: 0.0,
+            asked_under: crate::counted::carried(),
+        }
+    }
+
+    #[gpui::test]
+    fn a_question_counts_as_shown_only_when_a_window_draws_it(cx: &mut gpui::TestAppContext) {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let (app, _) = settling_rig_in(None);
+        cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+        let id = ardia_state::WindowId::new("w");
+        let window: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
+        app.bridge.lock().gpui.insert(id.clone(), window);
+        let show = |ask, window| {
+            let _ = shown_count();
+            let question = ask_to_show(&app, question(ask, true));
+            cx.update(|cx| present(&app, question, window, cx));
+            cx.run_until_parked();
+            shown_count()
+        };
+        assert_eq!(show(1, None), 0, "no window can show it");
+        assert_eq!(show(2, Some(id.clone())), 1, "the window draws it");
+        assert_eq!(show(3, Some(id)), 0, "another question is open there");
+    }
 
     #[test]
     fn the_desktop_prompt_offers_the_mac_choices_with_the_last_one_as_cancel() {
         for remember in [true, false] {
-            let question = Question {
-                ask: 1,
-                name: "ardia".into(),
-                signed_by: "Not signed".into(),
-                path: "/usr/bin/ardia".into(),
-                identifier: "ardia".into(),
-                remember,
-                deadline: 0.0,
-                asked_under: crate::counted::carried(),
-            };
+            let question = question(1, remember);
             let buttons = prompt_buttons(&question);
             let labels: Vec<&str> = buttons.iter().map(|b| b.label().as_ref()).collect();
             assert_eq!(labels, question.titles());

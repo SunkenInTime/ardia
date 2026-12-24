@@ -213,6 +213,8 @@ What the build adds:
 | `chromium-viz-compositor-hang-watchdog.patch` | On the Mac, Linux and Windows, the GPU process crashes when its `VizCompositorThread` stops running tasks while the GPU main thread keeps going, so Chromium starts a new GPU process and pages draw again instead of staying black until quit (#11744). `CompositorHangWatchdog` runs on `GpuWatchdog`'s thread and checks every half of `kGpuWatchdogTimeout`. It crashes only when a no-op posted to the compositor thread has waited at least a full timeout and one posted to the GPU main thread ran in the last interval. Checks stop counting during suspend, for a minute after resume, and when a check ran late. It starts only where `GpuWatchdog` runs, renames its thread `VizCompositorWatchdog` before crashing so crash telemetry can send the stalled thread's frames, and is covered by `engine/patches/build/tests/test_viz_compositor_hang_watchdog.py`. | When Chromium restarts the GPU process on a hung viz compositor thread itself |
 | `chromium-regexp-interpreter-fallback.patch` | On the Mac, Linux and Windows, a regular expression falls back to V8's interpreter when the process has no room left for compiled code, instead of crashing the page (#13719). That area (256 MB on arm64, 512 MB on x64) is shared by a page and all its workers, and an expression's code stays there while the page keeps the expression. The arm64 and x64 regexp assemblers called `CodeBuilder::Build()`, which ends the process when the area is full; they now call `TryBuild()`, as V8's other compilers do. An expression that gets no code is compiled to bytecode and stays in the interpreter, with the same results. Until the isolate's next mark-compact, new expressions go straight to the interpreter, so a full area doesn't cost full garbage collections per expression. Nothing changes while there is room | V8's regexp assemblers no longer call the must-succeed `CodeBuilder::Build()` in `GetCode()` |
 | `chromium-console-flood-limit.patch` | A page that floods the console can no longer fill the main process's memory and crash the whole browser (#14103). For each page and second, Blink sends the browser at most 5,000 warnings and errors and 5,000 other console messages, and 4 million characters of each. A text, address or stack longer than 16,384 characters is cut, and one warning says how many messages were left out. The frames of a page that share its process share the allowance. DevTools gets its messages inside the page's process, so it still gets every one | Blink limits the console messages it sends to the browser itself, or the browser stops queueing them without a limit |
+| `chromium-split-view-needs-new-active-tab.patch` | Chromium's own split view pairs a tab it has just opened with the one that was active before. It now does so only when the new tab really became the active one. When the host keeps the new tab in the background, it opens as an ordinary tab and no split view is made | `MultiContentsViewDelegateImpl` checks this itself |
+| `chromium-page-storage-open-retry.patch` | A database that can't be opened once no longer costs people the localStorage of every site, sign-ins included (#14633). Chromium deletes the files after a single failed opening. It now tries again after 50, 150, 300 and 500 ms, for at most about 3 seconds, without holding up the start. If that fails, or the database is damaged, it starts an empty one as before | Chromium tries again itself, or keeps the files, after a failed opening |
 
 Removed, all in git history:
 
@@ -912,8 +914,9 @@ process, so an imported Arc history keeps its old pages and the app reads up to 
 Chromium's automatic mode (ungoogled's `doh-changes` isn't applied; Helium's `dns-providers` adds providers to the
 upgrade table), WebRTC uses `default_public_interface_only` (`webrtc-default-handling-policy`), FedCM is on, and EV
 certificates show as in Chrome (ungoogled's `disable-fedcm-by-default` and `Remove-EV-certificates` aren't applied).
-Helium also adds fingerprinting noise (canvas, audio, hardware concurrency), reduced Accept-Language headers, a Global
-Privacy Control pref (off by default) and flags for ECH and QUIC v2, and turns `InfiniteTabsFreezing` on by default.
+Helium also adds fingerprinting noise (canvas, audio, hardware concurrency), a Global Privacy Control pref (off by
+default) and flags for ECH and QUIC v2, and turns `InfiniteTabsFreezing` on by default. Sites get the whole
+`Accept-Language` list, as in Chrome: Helium 0.23.4 no longer shortens it (imputnet/helium#3151).
 HTTPS-First in its balanced mode turns itself on by default (`HttpsFirstBalancedModeAutoEnable`): Helium's
 `prefer-https-by-default` did that until Chromium 157 made it the default. Inox's prefs, Safe Browsing compiled out (`safe_browsing_mode=0`), MV2 and no
 field trials are as before.
@@ -938,7 +941,7 @@ so its `chromium` may lag the others until a Windows engine is built from the ne
 to match the `[chromium] version` in `scripts/windows/engine/helium-pins.ini` at its own `source` commit; `--check`
 reads that commit with `git show` and only warns when the clone doesn't have it.
 
-The Upstream pins workflow (`.github/workflows/upstream.yml`) runs every Monday and compares the pins with the latest
+The Upstream pins workflow (`.github/workflows/upstream.yml`) runs every day and compares the pins with the latest
 published releases of helium-chromium, helium-macos, helium-linux and helium-windows and with `chromium_version.txt` at
 the newest helium-chromium release, with Chromium stable from chromiumdash as context. The published Windows engine
 gets its own line: the helium-windows that `helium-pins.ini` pins at `prebuilt.json`'s `source` commit, held to the

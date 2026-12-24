@@ -102,6 +102,7 @@ object DownloadRules {
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val MAX_NAME_LENGTH = 120
     private val redirectStatuses = setOf(301, 302, 303, 307, 308)
+    private val binaryTypes = setOf("application/octet-stream", "binary/octet-stream", "application/force-download", "application/x-download", "application/download")
     private val forbiddenNameCharacters = "/\\:*?\"<>|"
 
     fun isRedirect(status: Int): Boolean = status in redirectStatuses
@@ -303,6 +304,9 @@ object DownloadRules {
         parts += part.toString()
         return parts.filter { '=' in it }.map { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
     }
+
+    fun namingType(mimeType: String?): String? =
+        mimeType?.takeUnless { it.substringBefore(';').trim().lowercase() in binaryTypes }
 
     fun servedName(contentDisposition: String?, guess: () -> String): String = safeFileName(extendedName(contentDisposition), "").ifEmpty(guess)
 

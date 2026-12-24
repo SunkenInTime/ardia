@@ -519,7 +519,7 @@ fn the_extension_popup_fallback_preserves_the_page_margin() {
         }
         let case = format!("{desktop}, side panel {panel} pt");
         assert_eq!(page_corner_plate(&layout), None);
-        let anchor = fallback_anchor(&layout, width, window);
+        let anchor = fallback_anchor(&layout, layout.page(), width, window);
         let (left, top) = popup_origin(anchor, width, window);
         let entering = Rect::new(
             left,
@@ -625,7 +625,7 @@ fn a_tall_extension_popup_keeps_its_bottom_in_a_short_window() {
     layout.height = 400.0;
     let (width, height) = (320.0, 400.0);
     let (_, top) = popup_origin(
-        fallback_anchor(&layout, width, layout.width),
+        fallback_anchor(&layout, layout.page(), width, layout.width),
         width,
         layout.width,
     );

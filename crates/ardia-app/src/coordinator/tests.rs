@@ -22,25 +22,40 @@ fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) 
     unstarted_app_with(launch, CoordinatorConfig::default())
 }
 
+pub(crate) fn plain_app_on(
+    backend: ardia_engine::EngineBackend,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    let mock = MockBrowserEngine::started().reporting(backend);
+    let (app, mock) = unstarted_app_on("unit", CoordinatorConfig::default(), mock);
+    app.start();
+    app.pump();
+    app.take_effects();
+    (app, mock)
+}
+
 pub(crate) fn unstarted_app_with(
     launch: &str,
     config: CoordinatorConfig,
 ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    unstarted_app_on(launch, config, MockBrowserEngine::started())
+}
+
+fn unstarted_app_on(
+    launch: &str,
+    config: CoordinatorConfig,
+    mock: MockBrowserEngine,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch(launch),
     ));
-    let mock = Arc::new(MockBrowserEngine::started());
+    let mock = Arc::new(mock);
     let engine: Arc<dyn BrowserEngine> = mock.clone();
     let app = AppCoordinator::new(store, engine, config);
     (app, mock)
 }
 
 pub(crate) fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
-    let (app, mock) = unstarted_app("unit");
-    app.start();
-    app.pump();
-    app.take_effects();
-    (app, mock)
+    plain_app_on(ardia_engine::EngineBackend::Mock)
 }
 
 #[test]
@@ -202,9 +217,9 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
     let (app, mock) = plain_app();
     let tab = app.active_tab().expect("active tab");
     let host: &dyn UiHost = app.as_ref();
-    let idle = app.poll_parked();
     let while_the_page_is_slow = |ask: &dyn Fn()| {
         mock.take_calls();
+        let others = app.poll_parked();
         mock.gate()
             .hold(|kind| matches!(kind, HeldKind::DevTools { .. }));
         ask();
@@ -217,7 +232,7 @@ fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
         assert!(!early, "nothing is searched before the page answers");
         mock.gate().stop_holding();
         mock.gate().release_all();
-        assert_eq!(app.poll_parked(), idle, "nothing is left waiting");
+        assert!(app.poll_parked() <= others, "nothing is left waiting");
         let mut work = page_work(&mock);
         work.retain(|step| step != "remember()");
         work

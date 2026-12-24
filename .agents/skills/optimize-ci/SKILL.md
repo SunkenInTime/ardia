@@ -33,7 +33,7 @@ When reporting spend or before/after projections to the user, render a visual co
 Work top-down from the audit's Pareto table:
 
 ### Cost levers (Blacksmith spend)
-1. **Free-runner offload**: Move unpack/test-only, verification, and light jobs onto free GitHub runners (`ubuntu-24.04`, `windows-latest`, `windows-11-arm`, `macos-26`). Example: compile Windows GPUI tests once on Blacksmith, then unpack and execute shards on free `windows-latest` via an NTFS junction at the build root.
+1. **Never offload heavy work to GitHub's runners to save money**: every job in the org shares GitHub's concurrency cap, and only five can be Macs. Heavy jobs there once made seven-second gates wait minutes. GitHub is for short jobs (about a minute or less); see `.agents/guides/ci-runners.md`. Cut spend by scoping, caching and packing instead.
 2. **Cancel superseded runs**: In `gpui.yml`, cancel stale PRs and `main` pushes. Give each release tag run its own concurrency group and exclude tags from cancellation. For workflows that need an active `main` run to finish saving caches, cancel only stale PRs.
 3. **Draft PR gating**: Skip heavy paid platform/packaging builds on draft PRs (trigger on `ready_for_review`; allow `full-ci` and `land` overrides) while keeping fast lint and Linux portable tests running for immediate feedback.
 4. **Eliminate duplicate cross-OS coverage**: Never re-run portable test suites on paid macOS when Linux already runs them in the same workflow and the coverage aggregator verifies the union (`macos_passed | linux_passed`).
@@ -47,7 +47,7 @@ Work top-down from the audit's Pareto table:
 ### Latency levers (wall-clock speed)
 1. **Overlap serial setup**: Start independent downloads (`scripts/ci/metal-toolchain.sh`, `brew install`, `sdkmanager`, `rustup`, `docker pull`) in the background before `actions/cache/restore` and join before first use.
 2. **Parallelize independent verification**: Run smoke tests, distro install tests (`deb`, `rpm`, `flatpak`, `flathub-lint`), and DMG packaging/notarization concurrently instead of serially.
-3. **Shard long free-runner suites**: Split multi-minute CPU-bound suites across free `ubuntu-24.04` or `windows-latest` runners (`--shard i/N`) with a verification aggregator.
+3. **Shard long suites**: Split multi-minute CPU-bound suites across `blacksmith-4vcpu-ubuntu-2404` runners (`--shard i/N`) with a verification aggregator. Measure queue time plus run time.
 4. **Windows Defender exclusions**: Start GPUI exclusions before checkout on both GitHub-hosted and Blacksmith Windows. Check the WinDefend service at runtime and keep unavailable exclusions non-fatal.
 5. **Check cache hit lines**: Inspect `Cargo cache: restored ...` and `Cache not found` in logs. Cold hits usually mean aborted `main` saves, mismatched lockfile/Xcode keys, or a full GitHub repository cache.
 
@@ -80,7 +80,7 @@ Every CI change must preserve these guarantees:
    ```
 3. Push with an explicit refspec (`git push -u origin HEAD:refs/heads/<branch>`) and open a PR with `Closes #<issue>` and no attribution lines.
 4. Measure the live PR run's step timings with `audit.py --steps <workflow.yml> --sha "$(git rev-parse HEAD)"` (or `--run-id <id>`) to confirm expected latency and cache hits before merging.
-5. Address Codex comments in one batched push, add `land` (plus `codex-waived` only if Codex is down) once all checks pass, and squash-merge when `Land gate` turns green.
+5. Address Codex comments in one batched push, add `land` (plus `codex-waived` only as `.agents/guides/landing.md` allows) once all checks pass, and squash-merge when `Land gate` turns green.
 
 ## Reference
 

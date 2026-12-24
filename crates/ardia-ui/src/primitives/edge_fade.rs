@@ -160,7 +160,7 @@ impl Element for ScrollEdges {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.child.prepaint(window, cx);
+        window.with_replayed_scroll(|window| self.child.prepaint(window, cx));
     }
 
     fn paint(

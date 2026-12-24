@@ -96,28 +96,6 @@ impl Shell {
                 self.show_utility(UtilityWindowKind::Settings, activate, cx);
             }
             ShellEffect::Platform(effect) => effect.apply(self, cx),
-            ShellEffect::ChooseFilesToOpen { window, private } => {
-                let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-                    files: true,
-                    directories: false,
-                    multiple: true,
-                    prompt: None,
-                });
-                let coordinator = self.coordinator.clone();
-                self.coordinator
-                    .spawn_under(crate::counted::token(), async move {
-                        match chosen.await {
-                            Ok(Ok(Some(paths))) => {
-                                coordinator.open_chosen_files(window.as_ref(), private, paths);
-                            }
-                            Ok(Ok(None)) => {}
-                            Ok(Err(problem)) => {
-                                log::error!("the Open File picker failed: {problem:#}");
-                            }
-                            Err(_) => log::debug!("the Open File picker closed without an answer"),
-                        }
-                    });
-            }
             ShellEffect::ChoosePath { id, request } => {
                 if self.coordinator.pending_path_picker(id) {
                     let picker = request.picker();
@@ -140,11 +118,31 @@ impl Shell {
                         .spawn_under(crate::counted::token(), async move {
                             let picked = picked.await;
                             if let Err(problem) = &picked {
-                                log::error!("the {picker} picker {problem}");
+                                log::error!("the {picker} picker failed: {problem}");
                             }
                             coordinator.answer_path_picker(id, picked);
                         });
                 }
+            }
+            ShellEffect::ChooseFilesToOpen { window, private } => {
+                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: None,
+                });
+                let coordinator = self.coordinator.clone();
+                self.coordinator
+                    .spawn_under(crate::counted::token(), async move {
+                        match ardia_ui::file_prompt::picked_paths(paths).await {
+                            Ok(paths) => {
+                                coordinator.open_chosen_files(window.as_ref(), private, paths);
+                            }
+                            Err(problem) => {
+                                coordinator.say_the_file_picker_failed(window.as_ref(), &problem);
+                            }
+                        }
+                    });
             }
             ShellEffect::OpenPluginSettings(name) => {
                 ardia_ui::settings::request_plugin_page(&name, cx);

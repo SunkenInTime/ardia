@@ -197,6 +197,8 @@ impl Writer {
         &self,
         work: impl FnOnce(&mut Connection) -> StoreResult<T> + Send + 'static,
     ) -> StoreResult<T> {
+        #[cfg(feature = "wait-probe")]
+        crate::wait_probe::waiting_for("the store writer");
         let (reply, answer) = mpsc::sync_channel(1);
         self.send(Message::Run(Box::new(move |conn| {
             let _ = reply.send(guarded(|| work(conn)));
@@ -217,6 +219,8 @@ impl Writer {
     }
 
     pub fn flush(&self) -> StoreResult<()> {
+        #[cfg(feature = "wait-probe")]
+        crate::wait_probe::waiting_for("the store writer to flush");
         let (reply, answer) = mpsc::sync_channel(1);
         self.send(Message::Flush(reply))?;
         answer.recv().map_err(|_| StoreError::Closed)?
@@ -226,6 +230,8 @@ impl Writer {
         if self.closed.swap(true, Ordering::AcqRel) {
             return Ok(());
         }
+        #[cfg(feature = "wait-probe")]
+        crate::wait_probe::waiting_for("the store writer to close");
         let (reply, answer) = mpsc::sync_channel(1);
         let sent = self.send(Message::Close(reply));
         self.sender.lock().take();

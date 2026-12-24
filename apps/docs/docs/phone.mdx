@@ -1,6 +1,6 @@
 ---
 title: "Ardia on your phone"
-description: "Get Ardia on iPhone and Android, pair it with your Mac, and use its phone-only features."
+description: "Get Ardia on iPhone and Android, sync it with your computer, and use its phone-only features."
 date: "2026-12-01"
 category: "Sync and Phone"
 categoryOrder: 3
@@ -9,7 +9,7 @@ order: 1
 ---
 # Ardia on your phone
 
-Take your tabs with you: Ardia runs on iPhone and Android, and the iPhone app syncs with your Mac.
+Take your tabs with you: Ardia runs on iPhone and Android, and both apps sync with Ardia on your computer.
 
 ## Get the app
 
@@ -53,9 +53,39 @@ Your recovery phrase stays in your iPhone's Keychain.
 
 To stop, open **Settings › Sync With Mac** and tap **Stop Syncing…**. Tabs on your iPhone stay, and your Mac stops seeing them. To sync again later, you'll need your Mac's code or your recovery phrase.
 
-<Callout type="info">
-  The Android app doesn't sync with your Mac yet.
+## Sync your Android phone
+
+The Android app joins the same end-to-end encrypted [sync](/sync). It reads and writes a sync folder on your phone.
+
+<Callout type="warning">
+  Ardia doesn't copy that folder between your devices. Another app has to do it, in both directions, for example Syncthing. iCloud Drive isn't available on Android, so use a folder that such an app can copy.
 </Callout>
+
+We tested these steps with Ardia on Linux. The app says "Mac" there too.
+
+<Steps>
+  <Step title="Get the folder onto your phone">
+    Turn on [sync](/sync) on your computer. Then set up the app that copies your **Ardia Sync** folder to your phone, and wait until its files are there.
+  </Step>
+  <Step title="Show the words on your computer">
+    Go to **Settings › General › Sync**, click **Connect Another Device…**, then **Show Words**.
+  </Step>
+  <Step title="Enter them on your phone">
+    In Ardia on your phone, open **Settings › Sync With Mac** and tap **Connect to Your Mac**, then **Enter Recovery Phrase**. Type the 24 words and tap **Use Phrase**.
+  </Step>
+  <Step title="Choose the folder">
+    Tap **Choose Folder…**, open the **Ardia Sync** folder on your phone, tap **Use this folder** and allow access.
+  </Step>
+</Steps>
+
+Once paired, you get:
+
+- **Your computer's open tabs** on your phone, under **Spaces** on the start page, and your phone's open tabs on your computer.
+- **Send tabs both ways.** On your phone, open the page menu and tap **Send to** with your computer's name.
+- **Your computer's bookmarks** on your phone.
+- **Your phone's history** on your computer.
+
+Changes show up after the other app has copied the folder, so they can take a moment.
 
 ## Browse for Me
 

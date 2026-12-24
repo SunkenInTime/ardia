@@ -769,6 +769,114 @@ mod macos {
         page::close(&tab);
     }
 
+    fn back_walks_the_pages_visited_in_webkit_once_across_an_engine_switch(run: &mut Run) {
+        let h = Harness::new();
+        let history = tempfile::tempdir().expect("a history folder");
+        page::set_history_dir(Some(history.path().to_path_buf()));
+        let base = serve();
+        h.app
+            .set_website_engine(&format!("{base}/"), Some(PageEngine::Webkit));
+        let [a, b, c] = ["a", "b", "c"].map(|name| format!("{base}/{name}"));
+        if let Some(tab) = moved_after_visiting(run, &h, &[&a, &b, &c]) {
+            back_walks(run, &h, &tab, &[&b, &a]);
+            page::close(&tab);
+        }
+        let [one, two] = ["one", "two"].map(|part| format!("{a}#{part}"));
+        if let Some(tab) = moved_after_visiting(run, &h, &[&a, &one, &two]) {
+            back_walks(run, &h, &tab, &[&one, &a]);
+            page::close(&tab);
+        }
+        if let Some(tab) = moved_after_visiting(run, &h, &[&a, &b, &c]) {
+            let released = until(&h, 15, || page::retiring_tabs().is_empty());
+            let saved =
+                page::history_saved_by(std::time::Instant::now() + Duration::from_secs(5)).finished;
+            h.app.toggle_engine_of(&tab);
+            let returned = settled_in(&h, &tab, PageEngine::Webkit, &c);
+            let restored = page::pages_before(&tab) == [a.clone(), b.clone()];
+            check_seen(
+                run,
+                &h,
+                &tab,
+                "the tab returns to WebKit, which restores its own pages",
+                released && saved && returned && restored,
+            );
+            if returned {
+                back_walks(run, &h, &tab, &[&b, &a]);
+            }
+            page::close(&tab);
+        }
+        page::set_history_dir(None);
+    }
+
+    fn settled_in(h: &Harness, tab: &TabId, engine: PageEngine, url: &str) -> bool {
+        until(h, 15, || {
+            let state = h.state();
+            let there = state
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.url == url && !listed.live.loading);
+            let shown = match engine {
+                PageEngine::Webkit => page::web_of(tab).is_some_and(|web| {
+                    page::current_url(&web) == url && !unsafe { web.isLoading() }
+                }),
+                PageEngine::Chromium => !page::has(tab) && h.app.engine_tab(tab).is_some(),
+            };
+            there && shown && h.app.queued_jobs() == 0
+        })
+    }
+
+    fn check_seen(run: &mut Run, h: &Harness, tab: &TabId, name: &str, ok: bool) {
+        if !ok {
+            let state = h.state();
+            let listed = state.tab(tab.as_str());
+            eprintln!(
+                "saw url {:?}, loading {:?}, Back {:?}, WebKit {:?} with {:?} before it, Chromium {:?}, {} jobs",
+                listed.map(|listed| &listed.url),
+                listed.map(|listed| listed.live.loading),
+                listed.map(|listed| listed.live.can_go_back),
+                page::web_of(tab).map(|web| page::current_url(&web)),
+                page::pages_before(tab),
+                h.app.engine_tab(tab),
+                h.app.queued_jobs(),
+            );
+        }
+        run.check(name, ok);
+    }
+
+    fn moved_after_visiting(run: &mut Run, h: &Harness, urls: &[&String]) -> Option<TabId> {
+        let tab = h.new_tab(urls[0]);
+        let visited = urls.iter().enumerate().all(|(n, url)| {
+            if n > 0 {
+                page::load(&tab, url);
+            }
+            settled_in(h, &tab, PageEngine::Webkit, url)
+        });
+        check_seen(run, h, &tab, "each page opens in WebKit", visited);
+        let (shown, before) = urls.split_last().expect("a page");
+        let listed = page::pages_before(&tab).iter().eq(before.iter().copied());
+        check_seen(run, h, &tab, "WebKit lists the pages before", listed);
+        h.app.toggle_engine_of(&tab);
+        let moved = visited && settled_in(h, &tab, PageEngine::Chromium, shown);
+        check_seen(run, h, &tab, "the tab moves to Chromium", moved);
+        if !moved {
+            page::close(&tab);
+        }
+        moved.then_some(tab)
+    }
+
+    fn back_walks(run: &mut Run, h: &Harness, tab: &TabId, urls: &[&String]) {
+        for url in urls {
+            h.app.send(ardia_ui::HostCommand::GoBack(tab.clone()));
+            let there = settled_in(h, tab, PageEngine::Webkit, url);
+            check_seen(run, h, tab, "Back opens the page visited before", there);
+        }
+        let ended = until(h, 5, || {
+            h.state()
+                .tab(tab.as_str())
+                .is_some_and(|listed| !listed.live.can_go_back)
+        });
+        check_seen(run, h, tab, "Back offers no page twice", ended);
+    }
+
     fn a_close_the_webkit_page_queued_before_a_switch_to_chromium_leaves_the_tab_open(
         run: &mut Run,
     ) {
@@ -914,6 +1022,7 @@ mod macos {
         a_private_tab_closed_right_after_loading_writes_no_tab_history(&mut run);
         a_webkit_page_that_retitles_itself_keeps_one_history_visit_per_load(&mut run);
         an_in_page_visit_after_back_from_the_cache_keeps_the_sites_icon(&mut run);
+        back_walks_the_pages_visited_in_webkit_once_across_an_engine_switch(&mut run);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         i32::from(!run.failures.is_empty())
     }

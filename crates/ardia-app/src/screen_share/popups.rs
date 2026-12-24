@@ -1,5 +1,11 @@
 use super::*;
 
+impl ShareState {
+    pub(crate) fn is_popup(&self, tab: EngineTabId) -> bool {
+        self.popups.contains_key(&tab)
+    }
+}
+
 impl AppCoordinator {
     pub(crate) fn note_share_popup(
         &self,

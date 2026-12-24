@@ -1,13 +1,61 @@
 use super::staging::{FEED, hurrying_drop, read_feed_for, staged_action_waiting};
 use super::{
     BUSY_RETRY_AFTER, FAILURES_DEFAULTS_KEY, INSTALLED_DEFAULTS_KEY, LAST_ATTEMPT_DEFAULTS_KEY,
-    SWITCH_RETRY_EVERY, UPDATER, Updater, channel_name, platform, retries_stopped, staged,
+    SWITCH_RETRY_EVERY, UPDATER, Updater, channel_name, deferred_start_due, deferred_start_if,
+    platform, retries_stopped, staged,
 };
 use crate::update_cadence::{self, InstallStamp, LaunchCheck, Plan, Schedule};
 use std::time::Duration;
 
+type Job = Box<dyn FnOnce() + Send>;
+
 thread_local! {
     pub(super) static TICK_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PREPARE_START: std::cell::Cell<Option<fn() -> bool>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn prepare_start_with(prepare: fn() -> bool) {
+    PREPARE_START.set(Some(prepare));
+}
+
+pub(super) fn deferred_start(generation: u64, isolated: bool, background: bool) {
+    if !deferred_start_due(generation, retries_stopped()) {
+        return;
+    }
+    let prepare = PREPARE_START
+        .get()
+        .filter(|_| Updater::configured_for(isolated));
+    prepare_then(
+        prepare,
+        on_worker,
+        |start| platform::later(Duration::ZERO, start),
+        move || {
+            deferred_start_if(generation, isolated, background, retries_stopped());
+        },
+    );
+}
+
+pub(super) fn on_worker(job: Job) -> std::io::Result<()> {
+    crate::counted::thread_under("updater-prepare", crate::counted::token(), job)
+}
+
+pub(super) fn prepare_then(
+    prepare: Option<impl FnOnce() -> bool + Send + 'static>,
+    spawn: impl FnOnce(Job) -> std::io::Result<()>,
+    back: impl FnOnce(Job) + Send + 'static,
+    start: impl FnOnce() + Copy + Send + 'static,
+) {
+    let Some(prepare) = prepare else {
+        return start();
+    };
+    let spawned = spawn(Box::new(move || {
+        prepare();
+        back(Box::new(start));
+    }));
+    if let Err(problem) = spawned {
+        log::warn!("[updater] couldn't prepare the updater in the background: {problem}");
+        start();
+    }
 }
 
 pub(super) fn arm_tick(after: Duration) {

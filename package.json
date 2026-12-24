@@ -16,8 +16,8 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "tsrs": "7.1.0-beta.tsrs4",
-    "turbo": "^2.11.14",
+    "tsrs": "7.1.0",
+    "turbo": "^2.11.17",
     "typescript": "~5.9.2",
     "yaml": "2.9.1"
   },

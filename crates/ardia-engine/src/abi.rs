@@ -313,6 +313,10 @@ impl ServiceEvent {
 pub fn decode_service_event(topic: &str, json: &str) -> EngineEvent {
     let payload: Value =
         serde_json::from_str(json).unwrap_or_else(|_| Value::Object(Default::default()));
+    decode_service_value(topic, payload)
+}
+
+pub(crate) fn decode_service_value(topic: &str, payload: Value) -> EngineEvent {
     let profile = payload
         .get("profile")
         .and_then(Value::as_str)

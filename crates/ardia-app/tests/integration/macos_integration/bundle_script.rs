@@ -5,13 +5,59 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/build-gpui-macos.sh")
 }
 
+fn target_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    for ancestor in exe.ancestors() {
+        if ancestor
+            .file_name()
+            .is_some_and(|name| name == "deps" || name == "build")
+            && let Some(target) = ancestor.parent().and_then(Path::parent)
+        {
+            return Some(target.to_path_buf());
+        }
+    }
+    None
+}
+
 fn target_dir() -> PathBuf {
-    let binary = Path::new(env!("CARGO_BIN_EXE_ardia"));
-    binary
-        .parent()
-        .and_then(Path::parent)
-        .expect("the binary sits in <target>/<profile>")
-        .to_path_buf()
+    let exe = std::env::current_exe().expect("the test binary knows where it is");
+    if let Some(target) = target_dir_from_exe(&exe) {
+        return target;
+    }
+    if let Some(dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        let path = PathBuf::from(dir);
+        if path.is_absolute() {
+            return path;
+        }
+        return Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path);
+    }
+    panic!(
+        "the test binary sits under <target>/<profile>/(deps|build): {}",
+        exe.display()
+    )
+}
+
+fn stub_target(scratch: &Path) -> PathBuf {
+    let target = scratch.join("target");
+    std::fs::create_dir_all(target.join("debug")).unwrap();
+    let fixture = Command::new("lipo")
+        .args(["/usr/bin/true", "-thin", "x86_64", "-output"])
+        .arg(target.join("debug/ardia"))
+        .output()
+        .unwrap();
+    assert!(fixture.status.success(), "{}", text(&fixture));
+    for cache in [
+        "gpui-app-icon",
+        "gpui-ubo",
+        "gpui-ubol-webkit",
+        "gpui-hsts-preload",
+    ] {
+        let shared = target_dir().join(cache);
+        std::fs::create_dir_all(&shared).unwrap();
+        std::os::unix::fs::symlink(shared, target.join(cache)).unwrap();
+    }
+    target
 }
 
 fn run(args: &[&str], cwd: &Path) -> Output {
@@ -59,26 +105,25 @@ fn leftovers(out: &Path) -> Vec<String> {
 }
 
 #[test]
+fn target_dir_from_exe_handles_deps_and_build_unit_layouts() {
+    assert_eq!(
+        target_dir_from_exe(Path::new(
+            "/repo/target/debug/deps/integration-0123456789abcdef"
+        )),
+        Some(PathBuf::from("/repo/target"))
+    );
+    assert_eq!(
+        target_dir_from_exe(Path::new(
+            "/repo/target/debug/build/ardia-app/0123456789abcdef/out/integration-0123456789abcdef"
+        )),
+        Some(PathBuf::from("/repo/target"))
+    );
+}
+
+#[test]
 fn two_builds_into_one_folder_both_finish_with_a_signed_app() {
     let scratch = tempfile::tempdir().unwrap();
-    let target = scratch.path().join("target");
-    std::fs::create_dir_all(target.join("debug")).unwrap();
-    let fixture = Command::new("lipo")
-        .args(["/usr/bin/true", "-thin", "x86_64", "-output"])
-        .arg(target.join("debug/ardia"))
-        .output()
-        .unwrap();
-    assert!(fixture.status.success(), "{}", text(&fixture));
-    for cache in [
-        "gpui-app-icon",
-        "gpui-ubo",
-        "gpui-ubol-webkit",
-        "gpui-hsts-preload",
-    ] {
-        let shared = target_dir().join(cache);
-        std::fs::create_dir_all(&shared).unwrap();
-        std::os::unix::fs::symlink(shared, target.join(cache)).unwrap();
-    }
+    let target = stub_target(scratch.path());
     let out = scratch.path().join("shared");
     let args = [
         "--skip-build",
@@ -222,8 +267,9 @@ fn a_linked_framework_given_by_a_relative_path_still_resolves() {
 #[test]
 fn packaging_without_chromium_makes_a_signed_app() {
     let scratch = tempfile::tempdir().unwrap();
+    let target = stub_target(scratch.path());
     let out = scratch.path().join("bundle");
-    let output = run(
+    let output = run_with_target(
         &[
             "--skip-build",
             "--no-framework",
@@ -231,6 +277,7 @@ fn packaging_without_chromium_makes_a_signed_app() {
             out.to_str().unwrap(),
         ],
         scratch.path(),
+        &target,
     );
     assert!(output.status.success(), "{}", text(&output));
     let app = out.join("Ardia.app");

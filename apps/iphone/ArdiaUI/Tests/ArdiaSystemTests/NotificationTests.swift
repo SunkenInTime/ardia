@@ -1,4 +1,5 @@
 @testable import ArdiaSystem
+import ArdiaTestSupport
 import Foundation
 import Testing
 import UserNotifications
@@ -111,9 +112,7 @@ struct NotificationResponseTests {
 
 struct NotificationPreferencesTests {
   @Test func topicsAreOnUntilTurnedOff() throws {
-    let suite = "test.notifications." + UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     let preferences = NotificationPreferences(defaults: defaults)
     #expect(preferences.isOn(.downloads))
     #expect(preferences.isOn(.macTabs))

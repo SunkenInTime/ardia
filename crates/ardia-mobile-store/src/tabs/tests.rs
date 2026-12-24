@@ -380,12 +380,14 @@ fn moving_with_no_room_renumbers_and_keeps_order() {
 #[test]
 fn spaces_filter_the_deck_and_reselect() {
     let (mut data, a, b, _) = three();
-    data.move_to_space(&a.id, Some("work".into()), &mut Delta::default());
-    data.set_spaces(TabSpaces {
+    let mut delta = Delta::default();
+    data.move_to_space(&a.id, Some("work".into()), 4, &mut delta);
+    let spaces = TabSpaces {
         current: Some("work".into()),
         default_id: Some("home".into()),
         known: vec!["home".into(), "work".into()],
-    });
+    };
+    data.set_spaces(spaces, 5, &mut delta);
     let shown: Vec<String> = data.space_tabs().map(|t| t.id.clone()).collect();
     assert_eq!(shown, vec![a.id.clone()]);
     assert_eq!(data.selected_id.as_deref(), Some(a.id.as_str()));
@@ -442,6 +444,55 @@ fn received_tabs_open_once_in_send_order() {
         &mut Delta::default(),
     );
     assert_eq!(again.len(), 0);
+}
+
+#[test]
+fn a_received_tab_never_replaces_the_one_being_read_after_a_relaunch() {
+    let hour = AutoArchiveInterval::OneHour.duration_ms().unwrap();
+    for incognito in [false, true] {
+        let mut data = TabsData::default();
+        let (reading, mut stored) = open(&mut data, "https://a.example/", 10 * hour, false, None);
+        if incognito {
+            let request = OpenRequest {
+                is_private: true,
+                ..OpenRequest::new("https://p.example/", TabOrigin::Typed)
+            };
+            data.open_tab(&request, 10 * hour, next_id(), &mut stored);
+        }
+        let selected = data.selected_id.clone();
+        let incoming = IncomingTab {
+            key: "k1".into(),
+            url: "https://received.example/".into(),
+            title: "Received".into(),
+            from_device: Some("mac".into()),
+            sent_ms: 11 * hour,
+            space_id: None,
+        };
+        let received = data.receive_tabs(
+            &[incoming],
+            &HashSet::new(),
+            11 * hour,
+            &mut next_id,
+            &mut stored,
+        );
+        assert_eq!(received.len(), 1);
+        assert_eq!(data.selected_id, selected);
+        assert!(stored.put.iter().all(|tab| !tab.is_private));
+
+        let mut relaunched = TabsData::launch(stored.put, 0);
+        relaunched.run_auto_archive(
+            AutoArchiveInterval::OneHour,
+            Vec::new(),
+            12 * hour + hour / 12,
+            &mut Delta::default(),
+        );
+        assert_eq!(
+            relaunched.selected_id.as_deref(),
+            Some(reading.id.as_str()),
+            "incognito: {incognito}"
+        );
+        assert!(relaunched.open.iter().any(|tab| tab.id == reading.id));
+    }
 }
 
 #[test]
@@ -517,7 +568,11 @@ fn pinned_tabs_match_by_key_then_address() {
 
 #[derive(Clone, Debug)]
 enum Step {
-    Open { private: bool, after: usize },
+    Open {
+        private: bool,
+        selecting: bool,
+        after: usize,
+    },
     Select(usize),
     Close(usize),
     Move(usize, usize),
@@ -525,11 +580,18 @@ enum Step {
     CloseAll,
     AutoArchive(i64),
     Restore,
+    Space(usize),
 }
 
 fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
-        (any::<bool>(), 0usize..12).prop_map(|(private, after)| Step::Open { private, after }),
+        (any::<bool>(), any::<bool>(), 0usize..12).prop_map(|(private, selecting, after)| {
+            Step::Open {
+                private,
+                selecting,
+                after,
+            }
+        }),
         (0usize..12).prop_map(Step::Select),
         (0usize..12).prop_map(Step::Close),
         (0usize..12, 0usize..12).prop_map(|(a, b)| Step::Move(a, b)),
@@ -537,6 +599,7 @@ fn step() -> impl Strategy<Value = Step> {
         Just(Step::CloseAll),
         (0i64..200_000_000).prop_map(Step::AutoArchive),
         Just(Step::Restore),
+        (0usize..12).prop_map(Step::Space),
     ]
 }
 
@@ -559,10 +622,12 @@ proptest! {
         for step in steps {
             now += 7;
             let mut delta = Delta::default();
+            let opens_behind = matches!(step, Step::Open { selecting: false, .. });
+            let shown = TabsData::launch(data.open.clone(), 0).selected_id;
             match step {
-                Step::Open { private, after } => {
+                Step::Open { private, selecting, after } => {
                     let after = if after % 3 == 0 { pick(&data, after) } else { None };
-                    let request = OpenRequest { is_private: private, after, ..OpenRequest::new("https://x.example/", TabOrigin::Link) };
+                    let request = OpenRequest { is_private: private, selecting, after, ..OpenRequest::new("https://x.example/", TabOrigin::Link) };
                     data.open_tab(&request, now, next_id(), &mut delta);
                 }
                 Step::Select(i) => {
@@ -590,6 +655,13 @@ proptest! {
                         data.restore_archived(tab, now, &mut delta);
                     }
                 }
+                Step::Space(i) => {
+                    let moved: Vec<String> = pick(&data, i).into_iter().collect();
+                    data.move_tabs_to_space(&moved, Some(&"work".to_owned()), now, &mut delta);
+                    let known = vec!["home".to_owned(), "work".to_owned()];
+                    let spaces = TabSpaces { current: known.get(i % 2).cloned(), default_id: Some("home".into()), known };
+                    data.set_spaces(spaces, now, &mut delta);
+                }
             }
             archived.extend(delta.put.iter().filter(|t| t.archived_at_ms.is_some()).cloned());
             prop_assert!(delta.put.iter().all(|t| !t.is_private), "private tab persisted");
@@ -603,6 +675,22 @@ proptest! {
             prop_assert!(data.privates.windows(2).all(|w| w[0].position <= w[1].position));
             if let Some(selected) = &data.selected_id {
                 prop_assert!(seen.contains(selected), "selection points nowhere");
+                if data.open.iter().any(|t| &t.id == selected) {
+                    let relaunched = TabsData::launch(data.open.clone(), 0);
+                    prop_assert_eq!(relaunched.selected_id.as_ref(), Some(selected), "a relaunch shows another tab");
+                }
+            }
+            if opens_behind && shown.is_some() {
+                let relaunched = TabsData::launch(data.open.clone(), 0);
+                prop_assert_eq!(relaunched.selected_id, shown, "a background tab changed what a relaunch shows");
+            }
+            let shown = TabsData::launch(data.open.clone(), 0).selected_id;
+            if shown.is_some() {
+                let mut clock_went_back = data.clone();
+                let request = OpenRequest { selecting: false, ..OpenRequest::new("https://x.example/", TabOrigin::Link) };
+                clock_went_back.open_tab(&request, 0, next_id(), &mut Delta::default());
+                let relaunched = TabsData::launch(clock_went_back.open, 0);
+                prop_assert_eq!(relaunched.selected_id, shown, "a background tab opened after the clock went back changed what a relaunch shows");
             }
             prop_assert!(data.undo.len() <= UNDO_LIMIT);
         }

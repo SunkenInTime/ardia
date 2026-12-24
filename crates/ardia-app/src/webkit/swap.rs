@@ -530,6 +530,21 @@ mod tests {
     }
 
     #[test]
+    fn a_page_being_replaced_opens_a_tab_and_ardia_stays_in_the_background() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, engine) = started_with_engine("swap-focus");
+        let tab = opened(&app, "https://old.example/");
+        let old_page = app.engine_tab(&tab).expect("a Chromium page");
+        assert!(hold_old_page(&app, &tab, 13));
+        assert!(app.state_tab(old_page).is_none());
+        assert!(
+            !crate::test_fixtures::link_brings_ardia_forward(&app, &engine, old_page),
+            "an Ardia page being replaced must not bring Ardia forward"
+        );
+        app.drop_swap(&tab, None);
+    }
+
+    #[test]
     fn a_split_pane_behind_the_active_tab_keeps_its_old_chromium_page() {
         let (app, _, right) = with_split("swap-split");
         assert!(shown_in_its_window(&app.store().snapshot(), &right));

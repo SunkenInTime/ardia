@@ -8,9 +8,9 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
 
 {
   CONTRIBUTORS.length > 0 && (
-    <section class="contributors paint dark" data-paint="latenight" id="contributors" aria-labelledby="contributors-title" data-shot="contributors">
+    <section class="contributors paint continue-paint dark" data-paint="latenight" id="contributors" aria-labelledby="contributors-title" data-shot="contributors">
       <div class="wrap">
-        <div class="body">
+        <div>
           <header class="contributors-head">
             <h2 class="poster" id="contributors-title" data-reveal>
               Who builds <br />Ardia.
@@ -24,7 +24,7 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
                   class="face"
                   href={person.href}
                   rel="noopener"
-                  title={person.login}
+                  data-hint={person.login}
                   data-track="github_clicked"
                   data-track-link="contributor"
                   data-track-location="contributors"
@@ -47,7 +47,7 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
                 class="face you"
                 href={firstIssues}
                 rel="noopener"
-                title="You, next"
+                data-hint="You, next"
                 data-frost="control"
                 data-track="github_clicked"
                 data-track-link="good_first_issues"
@@ -65,16 +65,6 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
 }
 
 <style>
-  .contributors {
-    --bg: #1d2b4c;
-    --wash: linear-gradient(#1d2b4c, #1d2b4c);
-    margin-top: -1px;
-    padding: 0 0 clamp(64px, 4.5vw, 108px);
-  }
-  .body {
-    padding-top: clamp(48px, 5vw, 80px);
-    border-top: 1px solid var(--night-rule);
-  }
   .contributors-head {
     max-width: 40em;
   }
@@ -85,8 +75,8 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
     --size: 56px;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(var(--size), 1fr));
-    gap: 14px;
-    margin: clamp(40px, 4.5vw, 64px) 0 0;
+    gap: var(--ardia-space-page);
+    margin: var(--section-head) 0 0;
     padding: 0;
     list-style: none;
   }
@@ -102,10 +92,8 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
     height: var(--size);
     border-radius: 50%;
     overflow: hidden;
-    box-shadow:
-      0 0 0 2px rgb(239 232 220 / 0.14),
-      0 8px 18px rgb(5 8 18 / 0.35);
-    transition: box-shadow 120ms var(--ease-out);
+    box-shadow: var(--surface-floating);
+    transition: box-shadow var(--control-motion), color var(--control-motion);
   }
   .face:not(.you) {
     background: var(--night-2);
@@ -116,15 +104,11 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
     height: 100%;
     object-fit: cover;
   }
-  .face:hover,
-  .face:focus-visible {
-    outline: none;
-    box-shadow:
-      0 0 0 2px var(--sun),
-      0 8px 18px rgb(5 8 18 / 0.35);
+  .face:hover:not(:focus-visible) {
+    box-shadow: 0 0 0 2px var(--sun);
   }
   .you {
-    box-shadow: inset 0 0 0 2px rgb(239 232 220 / 0.3);
+    box-shadow: var(--surface-ring);
     color: var(--ink-2);
     font-family: var(--poster);
     font-size: 1.6rem;
@@ -135,14 +119,11 @@ const firstIssues = `${REPO}/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first
   .you:hover,
   .you:focus-visible {
     color: var(--sun);
-    box-shadow:
-      0 0 0 2px var(--sun),
-      0 8px 20px rgb(5 8 18 / 0.34);
   }
   @media (max-width: 600px) {
     .faces {
       --size: 48px;
-      gap: 12px;
+      gap: var(--ardia-space-small);
     }
   }
 </style>

@@ -16,7 +16,7 @@ mod close_gap;
 mod flip_tests;
 mod reveal;
 
-pub use close_gap::{close_gap, closing_gap};
+pub use close_gap::{close_gap, closing_gap, hits_at_rest};
 pub use reveal::{REVEAL_MASK_REACH, Revealing, emerging, revealing};
 
 pub const SLIDE_MS: u64 = duration::BASE.as_millis() as u64;
@@ -682,10 +682,10 @@ impl Element for Sliding {
         match shift {
             Some(shift) => {
                 window.request_animation_frame();
-                window.with_element_offset(
-                    point(Pixels::from(shift.x), Pixels::from(shift.y)),
-                    |window| self.child.prepaint(window, cx),
-                );
+                let drawn = point(Pixels::from(shift.x), Pixels::from(shift.y));
+                window.with_element_offset(drawn, |window| {
+                    window.with_hitbox_shift(-drawn, |window| self.child.prepaint(window, cx))
+                });
             }
             None => {
                 self.child.prepaint(window, cx);

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use ardia_state::platform::EdgeStripOverPages;
 use ardia_theme::layout::{PEEK_EDGE_STRIP, TAB_DRAG_EDGE_STRIP};
 use gpui::{
-    AnyElement, DispatchPhase, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement, Styled,
-    canvas, div,
+    AnyElement, DispatchPhase, IntoElement, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Styled, canvas, div,
 };
 
 use crate::msg::{Emit, Msg};
@@ -503,6 +503,16 @@ impl EdgePeek {
         was_out
     }
 
+    pub fn dismissed(&mut self, pointer_on_strip: bool) {
+        self.strip_over = pointer_on_strip;
+        self.native_over &= pointer_on_strip;
+        self.arm = self
+            .arm
+            .seen(EdgeSource::Strip, self.strip_over)
+            .seen(EdgeSource::Native, self.native_over);
+        self.disable();
+    }
+
     pub fn docked(&mut self) {
         self.gate.reset();
         self.stage = PeekStage::Opening;
@@ -522,6 +532,7 @@ pub fn edge_watch(
     reported: bool,
     rearm: bool,
     over_page: EdgeStripOverPages,
+    press_away: bool,
 ) -> AnyElement {
     use crate::scale::px;
     let emit = emit.clone();
@@ -572,6 +583,23 @@ pub fn edge_watch(
                 };
                 exited.0.send(msg, window, cx);
             });
+            if press_away {
+                let pressed = emit.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || event.first_mouse {
+                        return;
+                    }
+                    let (x, y) = crate::scale::logical_point(event.position);
+                    pressed.send(Msg::PeekPressAway([x, y]), window, cx);
+                });
+                let released = emit.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let (x, y) = crate::scale::logical_point(event.position);
+                        released.send(Msg::PeekPressAwayEnded([x, y]), window, cx);
+                    }
+                });
+            }
         },
     )
     .absolute()

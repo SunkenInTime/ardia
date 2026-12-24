@@ -561,6 +561,27 @@ fn coming_back_to_the_app_rechecks_full_disk_access(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_open_window_follows_a_system_appearance_change(cx: &mut TestAppContext) {
+    let (host, handle) = open(cx, chrome());
+    host.dispatch(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("appearance", "auto"),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    let dark = |cx: &mut TestAppContext| handle.read_view(cx, |view, _| view.look.dark);
+    assert!(!dark(cx), "the window starts light");
+
+    let visual = VisualTestContext::from_window(handle.into(), cx);
+    visual.simulate_appearance_change(gpui::WindowAppearance::Dark);
+    assert!(
+        dark(cx),
+        "the look follows the system without a store change"
+    );
+    visual.simulate_appearance_change(gpui::WindowAppearance::Light);
+    assert!(!dark(cx), "the look follows the system back to light");
+}
+
+#[gpui::test]
 fn safaris_access_comes_from_the_listing_not_a_probe_while_drawing(cx: &mut TestAppContext) {
     let mut readable = safari();
     readable.safari_access = true;

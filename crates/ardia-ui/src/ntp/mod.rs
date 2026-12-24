@@ -510,7 +510,7 @@ fn stock_new_tab_page(
             if incognito {
                 div().into_any_element()
             } else {
-                personalize::PersonalizeCorner::new(c).into_any_element()
+                personalize::PersonalizeCorner::new(c, page.w).into_any_element()
             },
         ))
         .into_any_element()

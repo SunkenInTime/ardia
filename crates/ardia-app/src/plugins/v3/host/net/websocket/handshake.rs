@@ -246,7 +246,14 @@ pub(super) fn connect_socket(
     let host = url.host_str().ok_or("the URL has no host")?.to_owned();
     let port = url.port_or_known_default().unwrap_or(443);
     let canceled = || !still_open() || shared.canceled.load(Ordering::Acquire);
-    let tcp = dial(&host, port, deadline, in_flight, &canceled)?;
+    let tcp = dial(
+        &host,
+        port,
+        deadline,
+        in_flight,
+        &canceled,
+        TcpStream::connect_timeout,
+    )?;
     tcp.set_nodelay(true).ok();
     tcp.set_nonblocking(true)
         .map_err(|error| error.to_string())?;

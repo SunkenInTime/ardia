@@ -329,6 +329,10 @@ mod tests {
     use super::*;
     use crate::coordinator::AppCoordinator;
 
+    fn last_read_saw_an_older_folder() {
+        CACHE.with(|cache| cache.seen.shims = Some(SystemTime::UNIX_EPOCH));
+    }
+
     fn write_shim(dir: &Path, name: &str, start_url: &str, data_dir: &Path) {
         write_shim_with(dir, name, start_url, data_dir, None, None);
     }
@@ -659,6 +663,7 @@ mod tests {
         );
 
         write("Second", "_crx_2");
+        last_read_saw_an_older_folder();
         let later = start + SHIMS_RECHECK_AFTER;
         assert_eq!(
             shown("https://first.test/", later),
@@ -714,6 +719,7 @@ mod tests {
         let start = Instant::now();
         read(&f, start);
         std::fs::remove_dir_all(scratch.path().join("Notes.app")).unwrap();
+        last_read_saw_an_older_folder();
         let acted = start + Duration::from_millis(1);
         let shown = installed_app_matching(&f, "https://notes.test/", acted).0;
         assert!(shown.is_some(), "the button may still show it");

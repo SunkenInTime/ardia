@@ -253,15 +253,11 @@ fn locate(book: &ScriptBook, url: &str, line: i64, column: Option<i64>) -> Optio
     None
 }
 
-fn absorb(held: &Held) -> Result<(), ControlError> {
-    let events = held.inspection.events()?;
-    let mut book = held.book.lock();
-    for (method, params) in events {
-        if method == "Debugger.scriptParsed" {
-            book.record(&params);
-        }
-    }
-    Ok(())
+async fn absorb(held: &Held) -> Result<(), ControlError> {
+    let record = |params: &Value| held.book.lock().record(params);
+    held.inspection
+        .read_each("Debugger.scriptParsed", record)
+        .await
 }
 
 fn release(key: &Key, only: &Rc<Held>) {
@@ -311,7 +307,7 @@ async fn held_for(
                 .send("Debugger.enable", json!({ "maxScriptsCacheSize": 0 }))
                 .await?;
             let _ = timer(SCRIPTS_SETTLE).await;
-            absorb(&held)
+            absorb(&held).await
         }
         .await;
         if let Err(problem) = prepared {
@@ -404,7 +400,7 @@ async fn place(
     if !serving.serving() {
         return Err(failed(STOPPED));
     }
-    absorb(held)?;
+    absorb(held).await?;
     let found = locate(
         &held.book.lock(),
         &request.url,
@@ -477,6 +473,7 @@ async fn place(
     answer["bound"] = json!(locations > 0);
     answer["pending"] = json!(locations == 0);
     answer["matchedScript"] = json!(matched_script);
+    held.inspection.mark_truncated(&mut answer);
     Ok(answer)
 }
 
@@ -656,7 +653,7 @@ fn line(description: &str) -> Value {
 
 pub const METHODS: &[SocketMethod] = &[
     method! {
-        "devtools.logpoint", true, Later(logpoint) wait Some(Duration::from_secs(40)), "{id, tab, url, line, column, original, label, bound, pending, matchedScript}",
+        "devtools.logpoint", true, Later(logpoint) wait Some(Duration::from_secs(40)), "{id, tab, url, line, column, original, label, bound, pending, matchedScript, truncated?, eventsDropped?}",
         "Log an expression each time a line runs, without pausing the page, on a tab the command opened. url is the script's address or an original source path its source map names; the line is mapped through the map. Its console line starts with the answer's label. expression and condition run as the page's own JavaScript where the line runs, with the page's privileges, so they can change page state; keep them to reads. Logpoints end when this connection closes or the tab's inspection session ends",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
@@ -683,6 +680,8 @@ pub const METHODS: &[SocketMethod] = &[
 
 #[cfg(test)]
 mod tests {
+    use futures::FutureExt as _;
+
     use super::*;
 
     #[test]
@@ -723,5 +722,72 @@ mod tests {
         assert_eq!(mapped.script_id.as_deref(), Some("7"));
         assert!(locate(&book, "src/none.ts", 1, None).is_none());
         book.discard();
+    }
+
+    const SCRIPT: &str = "https://x.test/app.js";
+
+    fn held_with_a_script_to_read() -> Rc<Held> {
+        crate::control_ops::devtools::watch_inspection(1, "", "o");
+        crate::control_ops::devtools::route(
+            &json!({ "session": 1, "method": "Debugger.scriptParsed", "params": { "scriptId": "7", "url": SCRIPT, "sourceMapURL": "data:application/json,{}" } }),
+        );
+        Rc::new(Held {
+            inspection: Inspection::watching(1),
+            book: Mutex::new(ScriptBook::default()),
+            logpoints: Mutex::new(Vec::new()),
+            pending: AtomicUsize::new(0),
+        })
+    }
+
+    #[test]
+    fn a_lookup_waits_for_the_scripts_another_call_is_still_reading() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let held = held_with_a_script_to_read();
+        let parse = crate::control_ops::devtools::gate_next_parse();
+        let mut first = Box::pin(absorb(&held));
+        assert!(
+            (&mut first).now_or_never().is_none(),
+            "the first call is still reading"
+        );
+        let mut second = Box::pin(async {
+            absorb(&held).await.expect("open");
+            locate(&held.book.lock(), SCRIPT, 3, None).is_some()
+        });
+        assert!(
+            (&mut second).now_or_never().is_none(),
+            "the second call didn't wait for the first"
+        );
+        drop(parse);
+        let (first, found) = futures::executor::block_on(async { futures::join!(first, second) });
+        assert!(first.is_ok());
+        assert!(
+            found,
+            "the second call missed a script the first was still reading"
+        );
+        held.book.lock().discard();
+    }
+
+    #[test]
+    fn scripts_read_after_their_inspection_ended_are_not_kept() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let held = held_with_a_script_to_read();
+        let key: Key = (1, "tab".to_owned());
+        with_held(|all| all.insert(key.clone(), held.clone()));
+        let parse = crate::control_ops::devtools::gate_next_parse();
+        let mut reading = Box::pin(absorb(&held));
+        assert!(
+            (&mut reading).now_or_never().is_none(),
+            "the tab closes while its scripts are still being read"
+        );
+        release(&key, &held);
+        assert!(held.inspection.is_closed());
+        drop(parse);
+        assert!(futures::executor::block_on(reading).is_err());
+        let book = held.book.lock();
+        assert!(book.scripts.is_empty());
+        assert_eq!(
+            book.map_bytes, 0,
+            "a closed tab gives its source map room back"
+        );
     }
 }

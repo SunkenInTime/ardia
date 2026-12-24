@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::Duration;
@@ -12,12 +12,15 @@ use crate::coordinator::AppCoordinator;
 mod coordinator;
 use crate::platform::doorbell_prompt as prompt;
 mod queue;
+mod refusal;
 mod transport;
 #[cfg(unix)]
 mod unix;
 
 pub use prompt::{dismiss, present};
+use queue::SHOWN_NAME_LIMIT;
 pub use queue::{PromptQueue, PromptResult, PromptStep, Question, prompt_text};
+pub use refusal::{Refused, refusal, refusal_line};
 pub use transport::PeerSource;
 use transport::{IpcTransport, PeerHandle, SystemPeers};
 #[cfg(unix)]
@@ -26,6 +29,7 @@ pub use transport::{peer_hung_up, peer_left};
 pub const ASK_SECONDS: f64 = 60.0;
 pub const MAX_WAITING: usize = 8;
 pub const QUIET_AFTER_REFUSAL: f64 = 30.0;
+pub const REFUSED_TOOL_SECONDS: f64 = 60.0;
 pub const TICK: Duration = Duration::from_secs(1);
 pub const APPROVALS_RECHECK: Duration = Duration::from_secs(15);
 pub const TITLE: &str = "A program wants to control Ardia";
@@ -55,8 +59,29 @@ pub enum Outcome {
     Stopped,
     Full,
     Quiet,
+    Replaced,
+    Busy,
+    Unanswered { why: Unanswered, seconds_left: u32 },
+    ToolPaused { seconds_left: u32 },
     Unsaved,
     Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    Timeout,
+    Replaced,
+    Busy,
+    WindowClosed,
+}
+
+impl Unanswered {
+    pub const fn paused(self) -> Outcome {
+        Outcome::Unanswered {
+            why: self,
+            seconds_left: QUIET_AFTER_REFUSAL as u32,
+        }
+    }
 }
 
 pub fn doorbell_outcome_field(outcome: Outcome) -> Option<&'static str> {
@@ -70,39 +95,14 @@ pub fn doorbell_outcome_field(outcome: Outcome) -> Option<&'static str> {
         Outcome::Left => "cli_socket_doorbell_left",
         Outcome::Stopped => "cli_socket_doorbell_stopped",
         Outcome::Unsaved => "cli_socket_doorbell_unsaved",
-        Outcome::Full | Outcome::Quiet | Outcome::Off => return None,
+        Outcome::Full
+        | Outcome::Quiet
+        | Outcome::Replaced
+        | Outcome::Busy
+        | Outcome::Unanswered { .. }
+        | Outcome::ToolPaused { .. }
+        | Outcome::Off => return None,
     })
-}
-
-pub fn refusal(outcome: Outcome) -> &'static str {
-    match outcome {
-        Outcome::Deny | Outcome::Quiet => {
-            "You chose Don't Allow when Ardia asked whether this program may control it."
-        }
-        Outcome::Timeout => {
-            "Ardia asked whether this program may control it, and nobody answered in time."
-        }
-        Outcome::Unshown => {
-            "Ardia has to ask before this program may control it, and nobody can see the question (no Ardia window is on screen, or Ardia runs in the background)."
-        }
-        Outcome::Full => {
-            "Too many programs are connected to Ardia or waiting to be let in. Try again in a minute."
-        }
-        Outcome::Stopped => "Control was turned off before anyone answered.",
-        _ => "Ardia didn't let this program control it.",
-    }
-}
-
-pub fn refusal_line(outcome: Outcome) -> serde_json::Value {
-    if outcome == Outcome::Off {
-        return serde_json::json!({ "id": null, "error": { "code": "failed", "message": crate::control_protocol::CONTROL_OFF } });
-    }
-    let code = if outcome == Outcome::Full {
-        PeerHandle::FULL_CODE
-    } else {
-        "refused"
-    };
-    serde_json::json!({ "id": null, "error": { "code": code, "message": refusal(outcome) } })
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -123,6 +123,25 @@ struct Ask {
     deadline: f64,
     connections: BTreeSet<u64>,
     asked_under: crate::counted::Carried,
+}
+
+fn pause_name(key: Option<&str>, process: &str) -> String {
+    key.map_or_else(|| format!("process:{process}"), str::to_owned)
+}
+
+fn tool_of(key: Option<&str>, peer: &ControlPeer) -> Option<String> {
+    let path = peer.path.as_deref().filter(|_| key.is_none())?;
+    Some(format!("tool:{}:{path}", peer.name()))
+}
+
+impl Ask {
+    fn pause_name(&self) -> String {
+        pause_name(self.key.as_deref(), &self.process)
+    }
+
+    fn tool(&self) -> Option<String> {
+        tool_of(self.key.as_deref(), &self.peer)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -146,7 +165,9 @@ pub enum Ring {
 pub struct Doorbell {
     asks: BTreeMap<u64, Ask>,
     waiting: HashMap<u64, u64>,
-    quiet: HashMap<String, f64>,
+    quiet: HashMap<String, (f64, Outcome)>,
+    replaced: HashSet<String>,
+    refused_tools: HashMap<String, (f64, String)>,
     next: u64,
 }
 
@@ -159,14 +180,20 @@ impl Doorbell {
         token: PeerToken,
         now: f64,
     ) -> Ring {
-        self.quiet.retain(|_, until| *until > now);
-        if key.as_ref().is_some_and(|key| self.quiet.contains_key(key)) {
-            return Ring::Refused(Outcome::Quiet);
+        self.quiet.retain(|_, (until, _)| *until > now);
+        self.refused_tools
+            .retain(|_, (at, _)| now - *at < REFUSED_TOOL_SECONDS);
+        let process = token.process();
+        let paused = self
+            .quiet
+            .get(&pause_name(key.as_deref(), &process))
+            .or_else(|| self.quiet.get(&tool_of(key.as_deref(), peer)?));
+        if let Some(&(until, ended)) = paused {
+            return Ring::Refused(still_paused(ended, seconds_until(until, now)));
         }
         if self.waiting.len() >= MAX_WAITING {
             return Ring::Refused(Outcome::Full);
         }
-        let process = token.process();
         if let Some(shared) = self
             .asks
             .values_mut()
@@ -220,7 +247,14 @@ impl Doorbell {
         let mut out = Vec::new();
         let answerable = matches!(
             outcome,
-            Outcome::Once | Outcome::HalfHour | Outcome::Always | Outcome::Deny | Outcome::Unshown
+            Outcome::Once
+                | Outcome::HalfHour
+                | Outcome::Always
+                | Outcome::Deny
+                | Outcome::Unshown
+                | Outcome::Replaced
+                | Outcome::Busy
+                | Outcome::Unanswered { .. }
         );
         let Some(ask) = self.asks.get(&id).cloned().filter(|_| answerable) else {
             return (false, out);
@@ -231,20 +265,41 @@ impl Doorbell {
         }
         if ask.deadline <= now {
             out.extend(self.end(id, Outcome::Timeout, false, Grant::default()));
-            self.quiet_all(ask.key.as_deref(), Outcome::Timeout, now, &mut out);
+            self.pause(ask.pause_name(), Outcome::Timeout, now, &mut out);
             return (false, out);
         }
         match outcome {
             Outcome::Deny => {
                 out.extend(self.end(id, Outcome::Deny, false, Grant::default()));
-                self.quiet_all(ask.key.as_deref(), Outcome::Deny, now, &mut out);
+                self.pause(ask.pause_name(), Outcome::Deny, now, &mut out);
+                self.note_refused_tool(&ask, now, &mut out);
                 return (true, out);
             }
             Outcome::Unshown => {
                 out.extend(self.end(id, Outcome::Unshown, false, Grant::default()));
                 return (true, out);
             }
+            Outcome::Replaced | Outcome::Busy => {
+                if self.replaced.insert(ask.pause_name()) {
+                    out.extend(self.end(id, outcome, false, Grant::default()));
+                } else {
+                    let why = if outcome == Outcome::Busy {
+                        Unanswered::Busy
+                    } else {
+                        Unanswered::Replaced
+                    };
+                    self.pause(ask.pause_name(), why.paused(), now, &mut out);
+                }
+                return (true, out);
+            }
+            Outcome::Unanswered { .. } => {
+                self.pause(ask.pause_name(), outcome, now, &mut out);
+                return (true, out);
+            }
             Outcome::Once => {
+                if let Some(tool) = ask.tool() {
+                    self.refused_tools.remove(&tool);
+                }
                 out.extend(self.end(id, Outcome::Once, true, Grant::default()));
                 return (true, out);
             }
@@ -317,7 +372,7 @@ impl Doorbell {
                 out.extend(self.end(ask.id, Outcome::Left, false, Grant::default()));
             } else if ask.deadline <= now {
                 out.extend(self.end(ask.id, Outcome::Timeout, false, Grant::default()));
-                self.quiet_all(ask.key.as_deref(), Outcome::Timeout, now, &mut out);
+                self.pause(ask.pause_name(), Outcome::Timeout, now, &mut out);
             }
         }
         out
@@ -335,20 +390,36 @@ impl Doorbell {
             .collect();
         self.waiting.clear();
         self.quiet.clear();
+        self.replaced.clear();
+        self.refused_tools.clear();
         out
     }
 
-    fn quiet_all(&mut self, key: Option<&str>, outcome: Outcome, now: f64, out: &mut Vec<Ended>) {
-        let Some(key) = key else {
+    fn note_refused_tool(&mut self, ask: &Ask, now: f64, out: &mut Vec<Ended>) {
+        let Some(tool) = ask.tool() else {
             return;
         };
-        self.quiet.insert(key.to_owned(), now + QUIET_AFTER_REFUSAL);
+        let refused_another = self
+            .refused_tools
+            .remove(&tool)
+            .is_some_and(|(at, process)| process != ask.process && now - at < REFUSED_TOOL_SECONDS);
+        if refused_another {
+            let seconds_left = QUIET_AFTER_REFUSAL as u32;
+            self.pause(tool, Outcome::ToolPaused { seconds_left }, now, out);
+        } else {
+            self.refused_tools.insert(tool, (now, ask.process.clone()));
+        }
+    }
+
+    fn pause(&mut self, name: String, outcome: Outcome, now: f64, out: &mut Vec<Ended>) {
         let same: Vec<u64> = self
             .asks
             .values()
-            .filter(|a| a.key.as_deref() == Some(key))
+            .filter(|a| a.pause_name() == name || a.tool().as_ref() == Some(&name))
             .map(|a| a.id)
             .collect();
+        self.quiet
+            .insert(name, (now + QUIET_AFTER_REFUSAL, outcome));
         for id in same {
             out.extend(self.end(id, outcome, false, Grant::default()));
         }
@@ -356,6 +427,12 @@ impl Doorbell {
 
     fn end(&mut self, id: u64, outcome: Outcome, admit: bool, grant: Grant) -> Option<Ended> {
         let ask = self.asks.remove(&id)?;
+        if !matches!(
+            outcome,
+            Outcome::Replaced | Outcome::Busy | Outcome::Left | Outcome::Unshown
+        ) {
+            self.replaced.remove(&ask.pause_name());
+        }
         let counted_under = if ends_by_itself(outcome) {
             ask.asked_under.clone()
         } else {
@@ -377,8 +454,32 @@ impl Doorbell {
     }
 }
 
+fn seconds_until(until: f64, now: f64) -> u32 {
+    (until - now).min(QUIET_AFTER_REFUSAL).ceil() as u32
+}
+
+fn still_paused(ended: Outcome, seconds_left: u32) -> Outcome {
+    match ended {
+        Outcome::Timeout => Outcome::Unanswered {
+            why: Unanswered::Timeout,
+            seconds_left,
+        },
+        Outcome::Unanswered { why, .. } => Outcome::Unanswered { why, seconds_left },
+        Outcome::ToolPaused { .. } => Outcome::ToolPaused { seconds_left },
+        _ => Outcome::Quiet,
+    }
+}
+
 fn ends_by_itself(outcome: Outcome) -> bool {
-    matches!(outcome, Outcome::Timeout | Outcome::Left | Outcome::Unshown)
+    matches!(
+        outcome,
+        Outcome::Timeout
+            | Outcome::Left
+            | Outcome::Unshown
+            | Outcome::Replaced
+            | Outcome::Busy
+            | Outcome::Unanswered { .. }
+    )
 }
 
 pub enum Admission {
@@ -412,23 +513,14 @@ struct LiveConnection {
     grant: Grant,
     issued_token: bool,
     retired: bool,
-    peer: Option<PeerHandle>,
+    peer: PeerHandle,
 }
 
 impl LiveConnection {
     fn new(grant: Grant, peer: PeerHandle) -> Self {
         Self {
             grant,
-            peer: Some(peer),
-            issued_token: false,
-            retired: false,
-        }
-    }
-
-    fn remote(grant: Grant) -> Self {
-        Self {
-            grant,
-            peer: None,
+            peer,
             issued_token: false,
             retired: false,
         }
@@ -436,9 +528,7 @@ impl LiveConnection {
 
     fn retire(&mut self) {
         self.retired = true;
-        if let Some(peer) = &self.peer {
-            peer.hang_up();
-        }
+        self.peer.hang_up();
     }
 }
 

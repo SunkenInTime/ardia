@@ -123,13 +123,19 @@ struct DuoAddressField<Leading: View>: View {
         .contentShape(.rect)
       }
       .buttonStyle(.ardiaGlyphOnGlass)
-      .accessibilityLabel(page.map { $0.barHost.isEmpty ? DuoTabTitle.newTab : $0.spokenAddress } ?? DuoTabTitle.newTab)
+      .accessibilityLabel(spokenLabel)
+      .accessibilityInputLabels(page == nil ? DuoTabTitle.newTabNames(incognito: incognito) : [spokenLabel])
       .accessibilityHint("Edits the address.")
     }
     .padding(.leading, layout == .toolbar ? DuoMetrics.addressLead - DuoMetrics.addressSidebarInset : 0)
     .padding(.trailing, layout == .toolbar ? DuoMetrics.addressTrail : 0)
     .frame(height: height)
     .clarityGlass(glass, clarity: clarity, in: shape)
+  }
+
+  private var spokenLabel: String {
+    guard let page else { return DuoTabTitle.newTabLabel(incognito: incognito) }
+    return page.barHost.isEmpty ? DuoTabTitle.newTab : page.spokenAddress
   }
 
   private var height: CGFloat { layout == .toolbar ? DuoMetrics.addressHeight : DuoMetrics.sidebarFieldHeight }

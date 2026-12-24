@@ -28,6 +28,6 @@
   "devDependencies": {
     "@types/react": "19.2.7",
     "@types/react-dom": "19.2.3",
-    "tsrs": "7.1.0-beta.tsrs4"
+    "tsrs": "7.1.0"
   }
 }

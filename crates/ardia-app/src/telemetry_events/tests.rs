@@ -367,6 +367,22 @@ fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
 }
 
 #[test]
+fn a_freeze_says_nothing_about_a_battery_nobody_has_read_yet() {
+    use crate::system_state::SystemState;
+    for on_battery in [false, true] {
+        for power_unread in [false, true] {
+            let system = SystemState {
+                on_battery,
+                power_unread,
+                ..SystemState::default()
+            };
+            let said = (!power_unread).then_some(on_battery);
+            assert_eq!(system.on_battery_if_read(), said);
+        }
+    }
+}
+
+#[test]
 fn crashes_are_read_from_this_profile_alone_on_every_desktop_os() {
     use ardia_platform::OsKind;
     let dir = tempfile::tempdir().expect("dir");

@@ -264,6 +264,21 @@ static void APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow() {
   [normal close];
 }
 
+static void ALonePrivatePanelLeavesWithItsSession() {
+  NSWindow *normal = Window(@"normal"), *busy = PrivateWindow(@"private two", 7), *sheet = Window(@"sheet"), *asking = PrivateWindow(@"private one", 7);
+  [busy beginSheet:sheet completionHandler:nil];
+  Asked asked = Ask([NSSavePanel savePanel], asking);
+  [asking close];
+  CHECK(Until(^{ return Alone(asked.panel) != nil; }));
+  [normal close];
+  [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+  CHECK(Alone(asked.panel));
+  [busy endSheet:sheet];
+  [busy close];
+  CHECK(Until(^{ return Alone(asked.panel) == nil; }));
+  NothingReopened(asked, @[]);
+}
+
 static void ANormalPanelNeverReopensOnAPrivateWindow() {
   NSWindow *normal = Window(@"normal"), *asking = Window(@"asking"), *secret = PrivateWindow(@"private one", 7);
   Asked asked = Ask([NSSavePanel savePanel], asking);
@@ -352,35 +367,64 @@ static void NothingAsksAgainWhileQuitting() {
 }
 
 int main(int argc, char **argv) {
+  struct Case {
+    const char *name;
+    void (*run)();
+  };
+  const Case cases[] = {
+      {"answered-once", AnAnswerPassesThroughOnce},
+      {"window-closes", ASavePanelAsksAgainWhenItsWindowCloses},
+      {"window-ordered-out", ASavePanelAsksAgainWhenItsWindowIsOrderedOut},
+      {"late-answer", ALateAnswerFromTheLostPanelWins},
+      {"behind-other-sheets", ASavePanelBehindOtherSheetsShowsInItsTurn},
+      {"minimised", AMinimisedWindowKeepsItsSavePanel},
+      {"alone", ASavePanelStandsAloneWithoutAWindow},
+      {"private-same-session", APrivatePanelReopensInItsOwnSession},
+      {"private-last-window", APrivatePanelEndsWithItsLastWindow},
+      {"private-alone", APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow},
+      {"private-alone-ends", ALonePrivatePanelLeavesWithItsSession},
+      {"normal-not-on-private", ANormalPanelNeverReopensOnAPrivateWindow},
+      {"unknown-session", APanelOfAnUnknownSessionDoesNotReopen},
+      {"open-panel", AnOpenPanelIsCancelledWithItsPage},
+      {"format-menu", TheFormatMenuStillWorksAfterThePanelMoves},
+      {"quitting", NothingAsksAgainWhileQuitting},
+  };
+  if (argc == 2 && !strcmp(argv[1], "--list")) {
+    for (const Case &one : cases) printf("%s\n", one.name);
+    return 0;
+  }
+  if (argc > 1) {
+    for (int i = 1; i < argc; ++i) {
+      bool known = false;
+      for (const Case &one : cases) {
+        if (!strcmp(argv[i], one.name)) {
+          known = true;
+          break;
+        }
+      }
+      if (!known) {
+        fprintf(stderr, "unknown kept_panels case: %s\n", argv[i]);
+        return 2;
+      }
+    }
+  }
   @autoreleasepool {
     gFolder = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([NSFileManager.defaultManager createDirectoryAtPath:gFolder withIntermediateDirectories:YES attributes:nil error:nil]);
     gPrivate = [NSMapTable strongToStrongObjectsMapTable];
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    struct Case {
-      const char *name;
-      void (*run)();
-    };
-    const Case cases[] = {
-        {"answered-once", AnAnswerPassesThroughOnce},
-        {"window-closes", ASavePanelAsksAgainWhenItsWindowCloses},
-        {"window-ordered-out", ASavePanelAsksAgainWhenItsWindowIsOrderedOut},
-        {"late-answer", ALateAnswerFromTheLostPanelWins},
-        {"behind-other-sheets", ASavePanelBehindOtherSheetsShowsInItsTurn},
-        {"minimised", AMinimisedWindowKeepsItsSavePanel},
-        {"alone", ASavePanelStandsAloneWithoutAWindow},
-        {"private-same-session", APrivatePanelReopensInItsOwnSession},
-        {"private-last-window", APrivatePanelEndsWithItsLastWindow},
-        {"private-alone", APrivatePanelStandsAloneOnlyWhileItsSessionHasAWindow},
-        {"normal-not-on-private", ANormalPanelNeverReopensOnAPrivateWindow},
-        {"unknown-session", APanelOfAnUnknownSessionDoesNotReopen},
-        {"open-panel", AnOpenPanelIsCancelledWithItsPage},
-        {"format-menu", TheFormatMenuStillWorksAfterThePanelMoves},
-        {"quitting", NothingAsksAgainWhileQuitting},
-    };
     for (const Case &one : cases) {
-      if (argc > 1 && strcmp(argv[1], one.name)) continue;
+      if (argc > 1) {
+        bool selected = false;
+        for (int i = 1; i < argc; ++i) {
+          if (!strcmp(argv[i], one.name)) {
+            selected = true;
+            break;
+          }
+        }
+        if (!selected) continue;
+      }
       one.run();
       for (NSWindow *window in NSApp.windows) [window orderOut:nil];
       fprintf(stderr, "ok %s\n", one.name);

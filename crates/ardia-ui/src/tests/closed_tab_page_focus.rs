@@ -1,13 +1,15 @@
 use ardia_state::model::Orientation;
-use ardia_state::windows::WindowKind;
+use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::{CommandBarState, WindowKind};
 use ardia_state::{Action, TabId};
 use gpui::{Focusable as _, TestAppContext};
 
 use super::support::{
-    Browser, advance_frames, outlast_page_focus_wait, page_holds_focus, retry_frames,
+    Browser, SteppedClock, advance_frames, outlast_page_focus_wait, page_holds_focus, retry_frames,
     send_and_park, sleep_frames as frames,
 };
 use crate::host::UiHost as _;
+use crate::sidebar::search_tabs;
 
 fn any_page_holds_focus(browser: &Browser, cx: &mut TestAppContext) -> bool {
     browser.update(cx, |view, window, cx| view.natives.holds_focus(window, cx))
@@ -304,24 +306,71 @@ fn search_tabs_releases_the_keyboard_when_the_field_disappears(cx: &mut TestAppC
 }
 
 #[gpui::test]
-fn search_tabs_leaves_a_newly_focused_command_bar_alone(cx: &mut TestAppContext) {
+fn search_tabs_hides_the_command_bar_and_returns_focus_on_escape(cx: &mut TestAppContext) {
     let (browser, tabs) = pages_with_views(cx, 2);
+    browser.patch(cx, SettingsPatch::new().set("newTabOpens", "commandBar"));
     focused_on(&browser, cx, &tabs[0]);
-    browser.keys(cx, "cmd-shift-a");
-    browser.keys(cx, "cmd-l");
-    assert!(!crate::sidebar::search_tabs::is_open(
-        browser.window.as_str()
-    ));
-    browser.keys(cx, "cmd-shift-a");
-    assert!(crate::sidebar::search_tabs::is_open(
-        browser.window.as_str()
-    ));
-    browser.keys(cx, "escape");
-    browser.typed(cx, "stilltyping");
-    assert!(browser.update(cx, |view, window, cx| {
-        view.panel.input.focus_handle(cx).is_focused(window)
-            && view.panel.input.read(cx).text() == "stilltyping"
-    }));
+    let key = browser.window.as_str();
+    let bar_open = || browser.state().window(key).unwrap().chrome.command_bar.open;
+    let assert_bar = |cx: &mut TestAppContext, text: &str| {
+        assert!(!search_tabs::is_open(key));
+        assert!(bar_open());
+        assert!(browser.bounds(cx, "search-tabs").is_none());
+        assert!(browser.bounds(cx, "command-panel").is_some());
+        browser.update(cx, |view, window, cx| {
+            assert!(view.panel.is_open() && !view.panel.is_hero());
+            assert!(view.panel.input.focus_handle(cx).is_focused(window));
+            assert_eq!(view.panel.input.read(cx).text(), text);
+        });
+    };
+    for shortcut in [Some("cmd-l"), Some("cmd-t"), None] {
+        browser.keys(cx, "cmd-shift-a");
+        assert!(search_tabs::is_open(key));
+        assert!(browser.bounds(cx, "search-tabs").is_some());
+        if let Some(shortcut) = shortcut {
+            browser.keys(cx, shortcut);
+        } else {
+            browser.act(
+                cx,
+                Action::SetCommandBar {
+                    window: browser.window.clone(),
+                    state: CommandBarState {
+                        open: true,
+                        ..Default::default()
+                    },
+                },
+            );
+        }
+        assert!(!search_tabs::is_open(key));
+        browser.typed(cx, "barquery");
+        assert_bar(cx, "barquery");
+
+        let asks = browser.host.page_focus_asks().len();
+        browser.keys(cx, "cmd-shift-a");
+        assert!(search_tabs::is_open(key));
+        assert!(bar_open());
+        assert!(browser.bounds(cx, "search-tabs").is_some());
+        assert!(browser.bounds(cx, "command-panel").is_none());
+        browser.typed(cx, "closed1");
+        assert_eq!(search_tabs::query(key).as_deref(), Some("closed1"));
+        browser.update(cx, |view, window, cx| {
+            assert!(view.panel.is_open());
+            assert_eq!(view.panel.input.read(cx).text(), "barquery");
+            assert!(!view.panel.input.focus_handle(cx).is_focused(window));
+        });
+        assert_eq!(browser.host.page_focus_asks().len(), asks);
+        browser.keys(cx, "escape");
+        assert_bar(cx, "barquery");
+        browser.typed(cx, "stilltyping");
+        assert_bar(cx, "barquerystilltyping");
+
+        browser.keys(cx, "cmd-shift-a");
+        assert!(search_tabs::is_open(key));
+        assert!(bar_open());
+        browser.keys(cx, shortcut.unwrap_or("cmd-l"));
+        assert!(!search_tabs::is_open(key));
+        assert!(!bar_open());
+    }
 }
 
 #[gpui::test]
@@ -355,5 +404,160 @@ fn closing_sidebar_editors_returns_the_keyboard_to_the_page(cx: &mut TestAppCont
     assert!(browser.bounds(cx, "tile-letters").is_some());
     browser.keys(cx, "escape");
     assert!(crate::sidebar::tile_letters::open_tab(key).is_none());
+    assert!(page_holds_focus(&browser, cx, &tabs[0]));
+}
+
+fn page_beside_a_focused_empty_pane(cx: &mut TestAppContext) -> (Browser, Vec<TabId>, TabId) {
+    let (browser, tabs) = pages_with_views(cx, 2);
+    focused_on(&browser, cx, &tabs[0]);
+    let empty = open_empty_half(&browser, cx);
+    assert_ne!(empty, tabs[0], "the empty half opened and is active");
+    (browser, tabs, empty)
+}
+
+fn open_empty_half(browser: &Browser, cx: &mut TestAppContext) -> TabId {
+    let clock = SteppedClock::start();
+    browser.act(
+        cx,
+        Action::OpenSplitPane {
+            window: browser.window.clone(),
+            side: ardia_state::splits::SplitSide::Right,
+            url: None,
+        },
+    );
+    browser.settle_split_motion(cx);
+    drop(clock);
+    let empty = browser.active();
+    assert!(
+        empty_half_holds_focus(browser, cx, &empty),
+        "the empty half's field has the keyboard as it opens"
+    );
+    empty
+}
+
+fn empty_half_holds_focus(browser: &Browser, cx: &mut TestAppContext, half: &TabId) -> bool {
+    browser.update(cx, |view, window, cx| {
+        view.split_empty
+            .panes
+            .get(half)
+            .is_some_and(|pane| pane.panel.input.focus_handle(cx).is_focused(window))
+    })
+}
+
+#[gpui::test]
+fn closing_the_empty_half_with_the_shortcut_hands_the_keyboard_to_the_page_beside_it(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tabs, empty) = page_beside_a_focused_empty_pane(cx);
+    browser.keys(cx, "cmd-w");
+    assert!(browser.state().tab(empty.as_str()).is_none());
+    assert_eq!(browser.active(), tabs[0]);
+    frames(&browser, cx, retry_frames());
+    assert!(page_holds_focus(&browser, cx, &tabs[0]));
+}
+
+#[gpui::test]
+fn closing_the_empty_half_from_the_store_hands_the_keyboard_to_the_page_beside_it(
+    cx: &mut TestAppContext,
+) {
+    let (browser, tabs, empty) = page_beside_a_focused_empty_pane(cx);
+    browser.close_tabs(cx, vec![empty]);
+    assert_eq!(browser.active(), tabs[0]);
+    frames(&browser, cx, retry_frames());
+    assert!(page_holds_focus(&browser, cx, &tabs[0]));
+}
+
+#[gpui::test]
+fn leaving_the_empty_half_for_another_tab_hands_the_keyboard_to_that_page(cx: &mut TestAppContext) {
+    let (browser, tabs, _) = page_beside_a_focused_empty_pane(cx);
+    browser.activate_tab(cx, &tabs[1]);
+    frames(&browser, cx, retry_frames());
+    assert!(page_holds_focus(&browser, cx, &tabs[1]));
+}
+
+#[gpui::test]
+fn shortcuts_work_right_after_the_empty_half_closed(cx: &mut TestAppContext) {
+    let (browser, tabs, _) = page_beside_a_focused_empty_pane(cx);
+    browser.keys(cx, "cmd-w");
+    assert_eq!(browser.active(), tabs[0]);
+    frames(&browser, cx, retry_frames());
+    browser.keys(cx, "cmd-shift-a");
+    assert!(crate::sidebar::search_tabs::is_open(
+        browser.window.as_str()
+    ));
+}
+
+#[gpui::test]
+fn a_field_that_has_the_keyboard_keeps_it_when_the_empty_half_closes(cx: &mut TestAppContext) {
+    let (browser, tabs, empty) = page_beside_a_focused_empty_pane(cx);
+    browser.keys(cx, "cmd-shift-a");
+    assert!(crate::sidebar::search_tabs::is_open(
+        browser.window.as_str()
+    ));
+    let asks = browser.host.page_focus_asks().len();
+    browser.close_tabs(cx, vec![empty]);
+    assert_eq!(browser.active(), tabs[0]);
+    frames(&browser, cx, retry_frames());
+    assert!(!any_page_holds_focus(&browser, cx));
+    assert_eq!(browser.host.page_focus_asks().len(), asks);
+}
+
+#[gpui::test]
+fn an_address_typed_in_the_empty_half_gives_its_page_the_keyboard_once(cx: &mut TestAppContext) {
+    let (browser, _, empty) = page_beside_a_focused_empty_pane(cx);
+    browser
+        .host
+        .set_native_views(empty.clone(), Some(page_view_of(7)), None);
+    let asks = browser.host.page_focus_asks().len();
+    browser.typed(cx, "https://typed.test/page");
+    browser.keys(cx, "enter");
+    browser.redraw(cx);
+    frames(&browser, cx, retry_frames());
+    assert_eq!(browser.active(), empty);
+    assert!(page_holds_focus(&browser, cx, &empty));
+    assert_eq!(
+        browser.host.page_focus_asks().split_off(asks),
+        vec![empty],
+        "the new page is asked to take the keyboard exactly once"
+    );
+}
+
+#[gpui::test]
+fn another_app_keeps_the_keyboard_when_the_empty_half_closes(cx: &mut TestAppContext) {
+    let (browser, tabs, empty) = page_beside_a_focused_empty_pane(cx);
+    cx.set_keys_elsewhere(browser.handle.into(), true);
+    browser.visual(cx).deactivate_window();
+    cx.run_until_parked();
+    let asks = browser.host.page_focus_asks().len();
+    browser.close_tabs(cx, vec![empty]);
+    assert_eq!(browser.active(), tabs[0]);
+    frames(&browser, cx, retry_frames());
+    assert_eq!(browser.host.page_focus_asks().len(), asks);
+}
+
+#[gpui::test]
+fn closing_one_of_two_empty_halves_gives_the_other_ones_field_the_keyboard(
+    cx: &mut TestAppContext,
+) {
+    let (browser, _, first) = page_beside_a_focused_empty_pane(cx);
+    let second = open_empty_half(&browser, cx);
+    assert_ne!(first, second);
+    let asks = browser.host.page_focus_asks().len();
+    browser.close_tabs(cx, vec![second]);
+    assert_eq!(browser.active(), first);
+    frames(&browser, cx, retry_frames());
+    assert!(empty_half_holds_focus(&browser, cx, &first));
+    assert_eq!(browser.host.page_focus_asks().len(), asks);
+}
+
+#[gpui::test]
+fn closing_a_half_with_a_page_hands_the_keyboard_to_the_page_beside_it(cx: &mut TestAppContext) {
+    let (browser, tabs) = pages_with_views(cx, 2);
+    browser.split_tabs(cx, tabs.clone(), Orientation::Horizontal);
+    browser.redraw(cx);
+    focused_on(&browser, cx, &tabs[1]);
+    browser.keys(cx, "cmd-w");
+    assert_eq!(browser.active(), tabs[0]);
+    frames(&browser, cx, retry_frames());
     assert!(page_holds_focus(&browser, cx, &tabs[0]));
 }

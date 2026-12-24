@@ -1,4 +1,5 @@
 import ArdiaDesign
+import ArdiaTestSupport
 import CoreGraphics
 import Foundation
 import SwiftUI
@@ -76,7 +77,7 @@ struct ScreenLayoutTests {
   }
 
   @Test func `the canvas mode comes from the launch argument domain`() throws {
-    let defaults = try #require(UserDefaults(suiteName: "ScreenLayoutTests.\(UUID().uuidString)"))
+    let defaults = ScratchDefaults()
     #expect(DuoCanvas.mode(defaults: defaults) == nil)
     defaults.set("split", forKey: DuoCanvas.argument)
     #expect(DuoCanvas.mode(defaults: defaults) == .split)
@@ -106,6 +107,9 @@ struct ScreenLayoutTests {
     #expect(a != b)
     b = a
     b.divisions = [CGRect(x: 0, y: 1, width: 2, height: 3)]
+    #expect(a != b)
+    b = a
+    b.occlusions = [CGRect(x: 382, y: 0, width: 84, height: 174)]
     #expect(a != b)
   }
 

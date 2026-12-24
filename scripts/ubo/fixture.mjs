@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { patchStart, SEED_PATH, UBO_SCRIPT } from "./seed.mjs";
@@ -14,7 +15,7 @@ export function fixtureSeed(overrides = {}) {
     selectedFilterLists: ["user-filters", "easylist"],
     assetCacheRegistry: `UOSC_1 ${FIXTURE_KEYS.map((key) => key.slice("cache/".length)).join(" ")}`,
   };
-  for (const key of FIXTURE_KEYS) storage[key] = `selfie ${key}`;
+  for (const key of FIXTURE_KEYS) storage[key] = `selfie ${key} builtFrom`;
   return { env: FIXTURE_ENV, storage: { ...storage, ...overrides } };
 }
 
@@ -30,4 +31,13 @@ export function writeSeededBlocker(dir, { seed = fixtureSeed(), loader = true } 
     writeFileSync(join(dir, SEED_PATH), typeof seed === "string" ? seed : JSON.stringify(seed));
   }
   return dir;
+}
+
+export function writeInstalledStamp(ubo) {
+  const script = readFileSync(UBO_SCRIPT, "utf8");
+  const setting = (name) => new RegExp(`^${name}="([^"]+)"`, "m").exec(script)[1];
+  const start = script.indexOf("contents() {");
+  const contents = script.slice(start, script.indexOf("\n}\n", start) + 3);
+  const held = execFileSync("bash", ["-c", `set -euo pipefail; py=python3; ${contents}contents "$1"`, "contents", join(ubo, "ext")], { encoding: "utf8" });
+  writeFileSync(join(ubo, ".version"), `${setting("UBO_VERSION")}-${setting("UBO_PATCH")} ${held}`);
 }

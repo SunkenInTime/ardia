@@ -44,6 +44,7 @@ pub(crate) const TILE_SIZE: u32 = 512;
 /// The layer whose content is being prepainted or painted.
 pub(crate) struct Painting {
     pub(crate) rounded: bool,
+    pub(crate) replayed: bool,
     /// The scroll container.
     pub(crate) id: GlobalElementId,
     /// The container's clip rect, in window space.
@@ -237,6 +238,7 @@ fn begin_scrolling_children(
             let start = window.prepaint_index();
             window.fast_layers.painting = Some(Painting {
                 rounded: style.corner_radii.to_pixels(window.rem_size()).max() > Pixels::ZERO,
+                replayed: window.fast_layers.replay_scrolls,
                 id: id.clone(),
                 viewport,
                 painted_region,
@@ -394,6 +396,9 @@ fn repaint_children(
     painting: Painting,
     f: impl FnOnce(&mut Window, &mut App),
 ) {
+    if painting.replayed {
+        return repaint(window, cx, painting, Rgba::default(), f);
+    }
     match bake_background(window) {
         Some(background) => repaint(window, cx, painting, background, f),
         None if painting.rounded || empty_opaque_backdrop(window) => {

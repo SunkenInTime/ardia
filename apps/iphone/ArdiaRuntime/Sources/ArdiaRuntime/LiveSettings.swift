@@ -68,7 +68,8 @@ public final class LiveSettings: SettingsServices {
   }
 
   public func start() async {
-    guard await runtime.openedClient() != nil else { return }
+    guard let client = await runtime.openedClient() else { return }
+    SettingsBridge.carryTalkToMe(client.settings, defaults: .standard)
     reload()
     await customLists.load()
     hooks.refreshBlocking()
@@ -110,6 +111,7 @@ public final class LiveSettings: SettingsServices {
     case .searchEngine, .searchSuggestions: runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
     case .blockingAds, .blockingTrackers, .blockingCookieBanners: hooks.refreshBlocking()
     case .nightShade: hooks.nightShadeChanged()
+    case .talkToMe, .talkToMeVoice, .talkToMeSpeed: SettingsBridge.updateOldTalkToMe(key, to: self.value(key), defaults: .standard)
     case .pageSummaries: UserDefaults.standard.set(bool(.pageSummaries), forKey: SettingsKey.pageSummaries.rawValue)
     default: break
     }

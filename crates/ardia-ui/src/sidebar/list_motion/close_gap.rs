@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, Element, GlobalElementId, InspectorElementId, InteractiveElement,
-    IntoElement, LayoutId, Pixels, Styled, Window,
+    IntoElement, LayoutId, Pixels, Point, Styled, Window,
 };
 
 use super::{SLIDE_MS, slide_progress};
@@ -119,5 +119,59 @@ impl Element for ClosingGap {
         if let Some(child) = self.child.as_mut() {
             child.paint(window, cx);
         }
+    }
+}
+
+pub struct HitsAtRest {
+    drawn_from_rest: Point<Pixels>,
+    child: AnyElement,
+}
+
+pub fn hits_at_rest(slid_x: f32, child: AnyElement) -> HitsAtRest {
+    HitsAtRest {
+        drawn_from_rest: gpui::point(crate::scale::px(slid_x), crate::scale::px(0.0)),
+        child,
+    }
+}
+
+impl Element for HitsAtRest {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        window.with_hitbox_shift(-self.drawn_from_rest, |window| {
+            self.child.prepaint(window, cx)
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
     }
 }

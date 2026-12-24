@@ -250,7 +250,7 @@ private struct DeckChromeLayer: View {
   var body: some View {
     let chrome = chromeOpacity
     let bar = barOpacity
-    DeckChrome(deck: deck, geometry: geometry, onIncognito: onIncognito, onNewTab: onNewTab, headerOpacity: chrome, barOpacity: bar)
+    DeckChrome(deck: deck, geometry: geometry, onIncognito: onIncognito, onNewTab: onNewTab, headerOpacity: chrome, barOpacity: bar, raisedHandedOff: transition.bar?.handed == true)
       .allowsHitTesting(chrome > 0.99)
       .accessibilityHidden(chrome < 0.99)
   }

@@ -208,7 +208,7 @@ fn current<'a>(root: &'a mut Scene, stack: &'a mut [LayerContent]) -> &'a mut Sc
 #[derive(Default)]
 pub(crate) struct ClipTrees {
     root: BoundsTree<ScaledPixels>,
-    operations: Vec<PaintOperation>,
+    pub(super) operations: Vec<PaintOperation>,
     pool: Vec<LayerContent>,
     stack: Vec<LayerContent>,
     shapes: Vec<(Shape, bool)>,

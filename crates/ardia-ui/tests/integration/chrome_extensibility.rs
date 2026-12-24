@@ -33,6 +33,8 @@ use serde_json::json;
 mod sidebar_slots;
 #[path = "chrome_extensibility/surfaces.rs"]
 mod surface_slots;
+#[path = "chrome_extensibility/wrappers.rs"]
+mod wrappers;
 
 use crate::common::{Opened, handle_of, owner_of};
 

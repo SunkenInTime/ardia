@@ -2,7 +2,28 @@ use ardia_engine::{EngineTabId, PipState};
 use ardia_state::TabId;
 use ardia_ui::host_data::HostTopics;
 
+use super::MediaState;
 use crate::coordinator::AppCoordinator;
+
+impl MediaState {
+    pub(crate) fn ask_pip_to_close(&mut self, tab: &TabId) -> bool {
+        self.pip_kinds.remove(tab);
+        let shown = self.book.set_pip(tab, false);
+        if shown {
+            self.pip_asked_to_close.insert(tab.clone());
+        }
+        shown
+    }
+
+    pub(crate) fn pip_reported(&mut self, tab: &TabId, active: bool) -> bool {
+        let asked = self.pip_asked_to_close.remove(tab);
+        self.book.set_pip(tab, active) || asked
+    }
+
+    pub(crate) fn tabs_with_pip(&self) -> impl Iterator<Item = &TabId> {
+        self.book.pip_open.iter().chain(&self.pip_asked_to_close)
+    }
+}
 
 impl AppCoordinator {
     pub(super) fn note_pip_changed(&self, tab: EngineTabId, state: &PipState) {
@@ -16,7 +37,7 @@ impl AppCoordinator {
             } else {
                 bridge.media.pip_kinds.remove(&tab);
             }
-            bridge.media.book.set_pip(&tab, state.active)
+            bridge.media.pip_reported(&tab, state.active)
         };
         if !changed {
             return;

@@ -66,14 +66,25 @@ function configureWorktree(worktree) {
   return { configured: true, enabledExtension: readiness.enabled === true };
 }
 
-function clearMainUpstream(worktree) {
+function mainUpstream(worktree) {
   const branch = gitIn(worktree, ["symbolic-ref", "--short", "-q", "HEAD"]);
   if (!branch.ok || !branch.out || branch.out === "main") return null;
   const merge = gitIn(worktree, ["config", "--get", `branch.${branch.out}.merge`]).out;
   if (merge !== MAIN_REF && merge !== "main") return null;
-  const remote = gitIn(worktree, ["config", "--get", `branch.${branch.out}.remote`]).out || "origin";
+  return { branch: branch.out, remote: gitIn(worktree, ["config", "--get", `branch.${branch.out}.remote`]).out || "origin" };
+}
+
+function clearMainUpstream(worktree) {
+  const upstream = mainUpstream(worktree);
+  if (!upstream) return null;
   const unset = gitIn(worktree, ["branch", "--unset-upstream"]);
-  return unset.ok ? { branch: branch.out, remote } : { branch: branch.out, remote, failed: unset.err };
+  return unset.ok ? upstream : { ...upstream, failed: unset.err };
+}
+
+export function warnMainUpstream(worktree, { log = console.error } = {}) {
+  const upstream = mainUpstream(worktree);
+  if (upstream) log(`worktree-setup: warning: ${upstream.branch} tracks ${upstream.remote}/main, so a bare git push can land on main. Run git branch --unset-upstream, then push with git push -u ${upstream.remote} HEAD:${upstream.branch}`);
+  return upstream;
 }
 
 export function guardPushes(worktreeArg, { log = console.log } = {}) {

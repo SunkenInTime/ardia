@@ -44,6 +44,7 @@ import com.ardia.design.FaviconAnswer
 import com.ardia.design.FaviconPixels
 import com.ardia.design.HttpFaviconFetcher
 import com.ardia.mobile.ListedIcons
+import com.ardia.mobile.sharedAppIcon
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -151,7 +152,7 @@ class PageImageCache(
 
     suspend fun followDeletes(deletes: Flow<Long>, listed: suspend () -> ListedIcons) = deletes.collect {
         try {
-            dropUnlisted { listed().run { sites.mapNotNullTo(icons.toHashSet(), ::fallbackFavicon) } }
+            dropUnlisted { listed().run { sites.mapNotNullTo(icons.toHashSet(), ::siteFavicon) } }
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
             Log.w("ArdiaIcons", "unlisted icons stay stored: ${error.javaClass.simpleName}")
@@ -229,19 +230,19 @@ class ArtworkCache(newCache: () -> PageImageCache = { PageImageCache { HttpFavic
 
 object FaviconCache {
     @Volatile
-    private var diskCacheDir: File? = null
+    private var folder: (() -> File)? = null
     private var httpCache: Cache? = null
     private val regular = PageImageCache { HttpFaviconFetcher(cache = disk()) }
     private val privately = PageImageCache { HttpFaviconFetcher() }
     private val artwork = ArtworkCache()
 
     @Synchronized
-    private fun disk(): Cache? = httpCache ?: diskCacheDir?.let { Cache(it, 8L * 1024 * 1024) }?.also { httpCache = it }
+    private fun disk(): Cache? = httpCache ?: folder?.let { Cache(it(), 8L * 1024 * 1024) }?.also { httpCache = it }
 
     private fun imagesFor(isPrivate: Boolean): PageImageCache = if (isPrivate) privately else regular
 
     fun install(context: android.content.Context) {
-        diskCacheDir = File(context.cacheDir, "favicons")
+        folder = { File(context.cacheDir, "favicons") }
     }
 
     fun trimImages(level: Int) {
@@ -273,7 +274,9 @@ object FaviconCache {
     suspend fun loadArtwork(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = artwork.load(url, longestSide, isPrivate)
 }
 
-fun fallbackFavicon(pageUrl: String?): String? {
+fun fallbackFavicon(pageUrl: String?): String? = pageUrl?.let(::sharedAppIcon) ?: siteFavicon(pageUrl)
+
+private fun siteFavicon(pageUrl: String?): String? {
     val host = pageUrl?.let(BrowserUrl::host) ?: return null
     val scheme = pageUrl.substringBefore(':', "https")
     if (scheme != "https" && scheme != "http") return null
@@ -282,7 +285,7 @@ fun fallbackFavicon(pageUrl: String?): String? {
 
 @Composable
 fun Favicon(iconUrl: String?, pageUrl: String?, size: Dp = 16.dp, live: ImageBitmap? = null, isPrivate: Boolean = false) {
-    val source = iconUrl ?: fallbackFavicon(pageUrl)
+    val source = iconUrl ?: remember(pageUrl) { fallbackFavicon(pageUrl) }
     val longestSide = with(LocalDensity.current) { size.roundToPx() * 2 }
     var image by remember(source, longestSide, isPrivate) { mutableStateOf(source?.let { FaviconCache.cached(it, longestSide, isPrivate) }) }
     LaunchedEffect(source, longestSide, isPrivate) {

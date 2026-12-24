@@ -38,12 +38,16 @@ nonisolated enum DurableFile {
     return true
   }
 
-  static func read(_ file: URL, limit: Int) -> Data? {
-    guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-      values.isRegularFile == true, let size = values.fileSize, size <= limit
-    else { return nil }
-    guard let data = try? Data(contentsOf: file), data.count <= limit else { return nil }
-    return data
+  static func read(_ file: URL, limit: Int) throws -> Data? {
+    var metadata = stat()
+    guard lstat(file.path(percentEncoded: false), &metadata) == 0 else {
+      let code = errno
+      guard code == ENOENT || code == ENOTDIR else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(code)) }
+      return nil
+    }
+    guard metadata.st_mode & S_IFMT == S_IFREG, metadata.st_size <= limit else { return nil }
+    let data = try Data(contentsOf: file)
+    return data.count <= limit ? data : nil
   }
 
   static func exists(_ file: URL) -> Bool {
@@ -93,8 +97,8 @@ nonisolated struct InboxLedger: Equatable, Sendable {
   static func removal(_ identity: String) -> String { "removal:" + identity }
   static func share(_ id: UUID) -> String { "share:" + id.uuidString.lowercased() }
 
-  static func load(_ file: URL) -> InboxLedger {
-    guard let data = DurableFile.read(file, limit: largestFile),
+  static func load(_ file: URL) throws -> InboxLedger {
+    guard let data = try DurableFile.read(file, limit: largestFile),
       let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     else { return InboxLedger() }
     let handled = (object["handled"] as? [Any])?.compactMap { $0 as? String } ?? []
@@ -144,7 +148,7 @@ nonisolated struct LegacyPhoneInbox: Equatable, Sendable {
   var digest: String
 
   static func read(_ file: URL) -> LegacyPhoneInbox? {
-    guard let data = DurableFile.read(file, limit: largestFile) else { return nil }
+    guard let data = try? DurableFile.read(file, limit: largestFile) else { return nil }
     return parse(data)
   }
 
@@ -279,11 +283,11 @@ nonisolated enum LegacyShareInbox {
   private static let lock = NSLock()
 
   @discardableResult
-  static func handOff(system: URL, ledgerFile: URL, now: Date = .now) -> Int {
-    lock.withLock { handOffLocked(system: system, ledgerFile: ledgerFile, nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded())) }
+  static func handOff(system: URL, ledgerFile: URL, expoData: URL? = nil, now: Date = .now) -> Int {
+    lock.withLock { handOffLocked(system: system, ledgerFile: ledgerFile, expoData: expoData, nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded())) }
   }
 
-  private static func handOffLocked(system: URL, ledgerFile: URL, nowMs: Int64) -> Int {
+  private static func handOffLocked(system: URL, ledgerFile: URL, expoData: URL?, nowMs: Int64) -> Int {
     let inbox = system.appending(path: "Inbox", directoryHint: .isDirectory)
     guard let files = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else { return 0 }
     var items: [(UUID, URL)] = files.compactMap { file in
@@ -292,15 +296,20 @@ nonisolated enum LegacyShareInbox {
     }
     guard !items.isEmpty else { return 0 }
     items.sort { $0.1.lastPathComponent < $1.1.lastPathComponent }
-    var ledger = InboxLedger.load(ledgerFile)
+    guard var ledger = try? InboxLedger.load(ledgerFile) else { return 0 }
     let before = ledger
+    items.removeAll { ledger.contains(InboxLedger.share($0.0)) }
+    if let expoData, !items.isEmpty {
+      guard let settled = try? LegacyExpoShares.settled(in: expoData) else { return 0 }
+      ledger.remember(items.map { $0.0 }.filter(settled.contains).map(InboxLedger.share))
+    }
     let outbox = system.appending(path: "Outbox", directoryHint: .isDirectory)
     let consumed = system.appending(path: "ConsumedOpens", directoryHint: .isDirectory)
     var waiting = waitingCount(outbox)
     var written = 0
     var shares: [LegacyShare] = []
     for (id, file) in items where !ledger.contains(InboxLedger.share(id)) {
-      guard let data = DurableFile.read(file, limit: LegacyShare.largestItem) else { continue }
+      guard let data = try? DurableFile.read(file, limit: LegacyShare.largestItem) else { continue }
       guard let share = LegacyShare.parse(data, id: id) else {
         ledger.remember([InboxLedger.share(id)])
         continue

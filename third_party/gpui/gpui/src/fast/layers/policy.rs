@@ -560,6 +560,9 @@ pub(crate) fn note_work(window: &mut Window, id: &GlobalElementId, work: f32) {
 /// and the tiles covering its viewport fit the budget.
 /// A layer whose content does not is demoted.
 fn fits(window: &Window, record: &LayerRecord) -> bool {
+    if record.background.a == 0. {
+        return true;
+    }
     let scale_factor = window.scale_factor();
     // A viewport straddles one more tile than it spans on each axis.
     let tiles = |extent: Pixels| (extent.0 * scale_factor / TILE_SIZE as f32).ceil() as u64 + 1;

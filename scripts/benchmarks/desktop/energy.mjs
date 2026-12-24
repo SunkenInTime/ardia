@@ -491,6 +491,7 @@ function usageDelta(a, b, sitePids = new Map()) {
   const total = { cpu: 0, wakeups: 0, mw: 0, billedMw: 0, gpu: 0 };
   const sites = {};
   const procs = [];
+  const countsEnergy = b.some((u) => u.energyNj > 0);
   for (const u of b) {
     const p = before.get(u.pid);
     if (!p) continue;
@@ -498,7 +499,7 @@ function usageDelta(a, b, sitePids = new Map()) {
     const d = {
       cpu: ((u.cpuNs - p.cpuNs) / 1e9 / secs) * 100,
       wakeups: (u.wakeups - p.wakeups) / secs,
-      mw: (u.energyNj - p.energyNj) / 1e6 / secs,
+      mw: countsEnergy ? (u.energyNj - p.energyNj) / 1e6 / secs : NaN,
       billedMw: (u.billedNj - p.billedNj) / 1e6 / secs,
       gpu: ((u.gpuNs - p.gpuNs) / 1e9 / secs) * 100,
     };
@@ -513,7 +514,7 @@ function usageDelta(a, b, sitePids = new Map()) {
     }
     procs.push({ pid: u.pid, kind: u.kind, ...Object.fromEntries(Object.entries(d).map(([f, v]) => [f, Math.round(v * 1000) / 1000])) });
   }
-  procs.sort((x, y) => y.mw - x.mw);
+  procs.sort((x, y) => y.mw - x.mw || y.cpu - x.cpu);
   return { total, kinds, sites, procs: procs.slice(0, 8), processes: b.length };
 }
 
@@ -841,7 +842,7 @@ async function run(names) {
       const s = { ...item, ok: true, at: new Date(started).toISOString(), version: bundleInfo(bundleOf(item.browser)).version, ...data };
       if (data.tookFocus) log(`${item.key}: the browser became the frontmost app during the run`);
       record(s);
-      log(`${item.key}:`, Object.entries(s.phases).map(([p, v]) => `${p} ${v.total.mw.toFixed(0)} mW cpu ${v.total.cpu.toFixed(1)}% gpu ${v.total.gpu.toFixed(1)}% wk ${v.total.wakeups.toFixed(0)}/s`).join(" | "));
+      log(`${item.key}:`, Object.entries(s.phases).map(([p, v]) => `${p} ${Number.isFinite(v.total.mw) ? v.total.mw.toFixed(0) : "–"} mW cpu ${v.total.cpu.toFixed(1)}% gpu ${v.total.gpu.toFixed(1)}% wk ${v.total.wakeups.toFixed(0)}/s`).join(" | "));
     } catch (e) {
       record({ ...item, ok: false, at: new Date().toISOString(), failed: e.message });
       log(`${item.key} failed: ${e.message}`);
@@ -860,16 +861,17 @@ function report(names) {
   const metrics = [["mw", "energy mW"], ["cpu", "CPU %"], ["gpu", "GPU %"], ["wakeups", "wakeups/s"]];
   const lines = [];
   const versions = Object.fromEntries(names.map((n) => [n, samples.find((s) => s.browser === n)?.version ?? "?"]));
-  const without = (ph, m) => ph.total[m] - (m === "mw" || m === "cpu" ? ph.sites?.discord?.[m] ?? 0 : 0);
+  const without = (ph, m) => (ph.total[m] ?? NaN) - (m === "mw" || m === "cpu" ? ph.sites?.discord?.[m] ?? 0 : 0);
   for (const [m, label] of metrics) {
     lines.push(`\n${label} (median, min–max, n)\n`, `| Phase | ${names.map((n) => `${n} ${versions[n]}`).join(" | ")} |`, `|---|${names.map(() => "---").join("|")}|`);
     for (const p of [...phases, ...(m === "mw" || m === "cpu" ? phases.map((x) => `${x} without discord.com`) : [])]) {
       const [phase, minus] = p.endsWith(" without discord.com") ? [p.split(" ")[0], true] : [p, false];
+      const ran = samples.filter((s) => names.includes(s.browser) && s.phases[phase] && (!minus || s.phases[phase].sites));
       const cells = names.map((n) => {
-        const xs = samples.filter((s) => s.browser === n && s.phases[phase] && (!minus || s.phases[phase].sites)).map((s) => (minus ? without(s.phases[phase], m) : s.phases[phase].total[m]));
+        const xs = ran.filter((s) => s.browser === n).map((s) => (minus ? without(s.phases[phase], m) : s.phases[phase].total[m])).filter(Number.isFinite);
         return xs.length ? `${fmt(median(xs))} (${fmt(Math.min(...xs))}–${fmt(Math.max(...xs))}, n=${xs.length})` : "–";
       });
-      if (cells.some((c) => c !== "–")) lines.push(`| ${p} | ${cells.join(" | ")} |`);
+      if (ran.length) lines.push(`| ${p} | ${cells.join(" | ")} |`);
     }
   }
   for (const p of phases) {
@@ -877,8 +879,9 @@ function report(names) {
     for (const n of names) {
       const per = samples.filter((s) => s.browser === n && s.phases[p]).map((s) => s.phases[p].kinds);
       if (!per.length) continue;
+      const counted = samples.filter((s) => s.browser === n && Number.isFinite(s.phases[p]?.total.mw)).map((s) => s.phases[p].kinds);
       const kinds = [...new Set(per.flatMap((k) => Object.keys(k)))].sort();
-      lines.push(`  ${n}: ${kinds.map((k) => `${k} ${fmt(median(per.map((x) => x[k]?.mw ?? 0)))}/${fmt(median(per.map((x) => x[k]?.cpu ?? 0)))}/${fmt(median(per.map((x) => x[k]?.gpu ?? 0)))}`).join(", ")}`);
+      lines.push(`  ${n}: ${kinds.map((k) => `${k} ${fmt(median(counted.map((x) => x[k]?.mw ?? 0)))}/${fmt(median(per.map((x) => x[k]?.cpu ?? 0)))}/${fmt(median(per.map((x) => x[k]?.gpu ?? 0)))}`).join(", ")}`);
       const ws = samples.filter((s) => s.browser === n && s.phases[p]?.windowServer).map((s) => s.phases[p].windowServer);
       if (ws.length) lines.push(`    WindowServer GPU during it: ${fmt(median(ws.map((w) => w.gpu)))}%`);
     }

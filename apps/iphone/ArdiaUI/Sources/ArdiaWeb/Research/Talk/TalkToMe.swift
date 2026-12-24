@@ -9,9 +9,7 @@ import UIKit
 public final class TalkToMe {
   public static let shared = TalkToMe()
 
-  static let onKey = "ArdiaTalkToMeOn"
-  static let voiceKey = "ArdiaTalkToMeVoice"
-  static let speedKey = "ArdiaTalkToMeSpeed"
+  public static var preferences: any TalkToMePreferences = InMemoryTalkToMePreferences()
 
   public struct Voice: Identifiable, Equatable {
     public var id: String
@@ -30,22 +28,30 @@ public final class TalkToMe {
   public static let speeds: [Double] = [0.8, 0.9, 1, 1.1, 1.25, 1.5]
 
   public var isOn: Bool {
-    didSet {
-      guard isOn != oldValue else { return }
-      UserDefaults.standard.set(isOn, forKey: Self.onKey)
+    get { Self.preferences.talkToMeIsOn }
+    set {
+      let wasOn = isOn
+      Self.preferences.talkToMeIsOn = newValue
+      guard isOn != wasOn else { return }
       if isOn { startDownloadIfNeeded() } else { close() }
     }
   }
 
   public var voice: String {
-    didSet {
-      UserDefaults.standard.set(voice, forKey: Self.voiceKey)
+    get {
+      let saved = Self.preferences.talkToMeVoice
+      return Self.voices.contains { $0.id == saved } ? saved : Self.defaultVoice
     }
+    set { Self.preferences.talkToMeVoice = newValue }
   }
 
   public var speed: Double {
-    didSet {
-      UserDefaults.standard.set(speed, forKey: Self.speedKey)
+    get {
+      let saved = Self.preferences.talkToMeSpeed
+      return Self.speeds.contains(saved) ? saved : 1
+    }
+    set {
+      Self.preferences.talkToMeSpeed = newValue
       speaker?.rate = Float(speed)
     }
   }
@@ -73,12 +79,6 @@ public final class TalkToMe {
   private var speaker: (any TalkVoice)? { speakerLoad.speaker }
 
   private init() {
-    let defaults = UserDefaults.standard
-    isOn = defaults.bool(forKey: Self.onKey)
-    let saved = defaults.string(forKey: Self.voiceKey) ?? Self.defaultVoice
-    voice = Self.voices.contains { $0.id == saved } ? saved : Self.defaultVoice
-    let savedSpeed = defaults.double(forKey: Self.speedKey)
-    speed = Self.speeds.contains(savedSpeed) ? savedSpeed : 1
     watchAudio()
     proximity.onChange = { [weak self] near in self?.proximityChanged(near) }
     refresh()
@@ -183,7 +183,9 @@ public final class TalkToMe {
   }
 
   public func watch(_ session: ResearchSession) {
-    guard isOn, isReady else { return }
+    guard isOn else { return }
+    if case .absent = download { startDownload() }
+    guard isReady else { return }
     if listeningSessionID != session.id {
       close()
       listeningSessionID = session.id

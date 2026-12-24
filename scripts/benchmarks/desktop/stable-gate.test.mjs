@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const macOnly = { skip: process.platform !== "darwin" && "stable-gate.sh unpacks with ditto and reads plists with PlistBuddy" };
 
 const BENCH_STUB = `#!/bin/sh
+case "$*" in
+  *"/quiet-mac.mjs wait"*) echo "waited 60 s until fileproviderd was still"; exit 0 ;;
+  *"/quiet-mac.mjs round"*) [ -z "$SG_DISTURBED" ] || echo "$SG_DISTURBED"; exit 0 ;;
+esac
 printf '%s\\n' "$*" >> "$SG_CALLS"
 case "$1" in
   */gate-verdict.mjs) printf '%s' "$SG_VERDICT"; exit "\${SG_VERDICT_STATUS:-0}" ;;
@@ -19,7 +23,15 @@ case "$1" in
   */bench-sweep.mjs) exit 0 ;;
 esac
 case "$*" in
-  *"--only prepare"*) exit "\${SG_PREP_STATUS:-0}" ;;
+  *"--only prepare"*)
+    if [ "\${SG_PREP_STATUS:-0}" != 0 ]; then echo "\$SG_PREP_SAID"; exit "\$SG_PREP_STATUS"; fi
+    while [ \$# -gt 0 ]; do
+      case "\$1" in --app) app="\$2" ;; --control) control="\$2" ;; --out) out="\$2" ;; esac
+      shift
+    done
+    mkdir -p "\$out/candidate/app" "\$out/control/app"
+    cp -R "\$app" "\$out/candidate/app/"; cp -R "\$control" "\$out/control/app/"
+    exit 0 ;;
 esac
 if [ -n "$SG_ROUND_PID" ]; then
   printf '%s\n' "$$" > "$SG_ROUND_PID"
@@ -43,7 +55,7 @@ function fakeApp(dir, version, gpui = true) {
   return join(dir, "Ardia.app");
 }
 
-function withGate({ candidate = ["0.2.51", true], control = ["0.2.50", false], args = () => [], env = {}, locked = true, before = () => {} }, inspect) {
+function withGate({ candidate = ["0.2.51", true], control = ["0.2.50", false], args = () => [], env = {}, locked = true, before = () => {}, first = null, between = () => {} }, inspect) {
   const scratch = mkdtempSync("/tmp/sgh-");
   try {
     const repo = join(scratch, "repo");
@@ -66,14 +78,18 @@ function withGate({ candidate = ["0.2.51", true], control = ["0.2.50", false], a
     writeFileSync(ctx.bundle, "bench bundle");
     before(ctx);
     const calls = join(scratch, "calls");
-    const run = spawnSync("bash", [script, ...args(ctx)], {
+    const gate = (given) => spawnSync("bash", [script, ...given], {
       encoding: "utf8",
       timeout: 60_000,
       env: { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, HOME: scratch, SG_CALLS: calls, ...(locked ? { STABLE_GATE_LOCKED: "1" } : {}), ...env },
     });
+    const earlier = first ? gate(first(ctx)) : null;
+    if (first) rmSync(calls, { force: true });
+    between(ctx);
+    const run = gate(args(ctx));
     const lockArgs = existsSync(join(scratch, "locked.args")) ? readFileSync(join(scratch, "locked.args"), "utf8").trim() : null;
     const callLines = existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [];
-    return inspect({ ...ctx, run, lockArgs, calls: callLines, log: `${run.stdout}${run.stderr}` });
+    return inspect({ ...ctx, earlier, run, lockArgs, calls: callLines, log: `${run.stdout}${run.stderr}` });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -148,12 +164,17 @@ test("the rounds run the full launch, session and windows phases, interleaved, a
     assert.equal(run.status, 0, log);
     assert.equal(calls.length, 4, calls.join("\n"));
     for (const [i, call] of calls.slice(1, 3).entries()) {
-      assert.match(call, new RegExp(`--prepared --app .*/o/prep/candidate/app/Ardia\\.app --control .*/o/prep/control/app/Ardia\\.app --only launch,session,windows --launch-runs 6 --runs 2 --label candidate --control-label control --out .*/o/round${i + 1}$`));
+      assert.match(call, new RegExp(`--prepared --app .*/o/prep/candidate/app/Ardia\\.app --control .*/o/prep/control/app/Ardia\\.app --only launch,session,windows,energy --launch-runs 6 --runs 2 --label candidate --control-label control --out .*/o/round${i + 1}$`));
       assert.doesNotMatch(call, /--quick|--control-bundle/);
     }
     assert.match(calls[3], /gate-verdict\.mjs --control control --candidate candidate --launch-runs 6 --runs 2 --json .*\/o\/verdict\.json .*\/o\/round1 .*\/o\/round2$/);
     assert.doesNotMatch(calls[3], /--quick/);
-    assert.equal(readFileSync(join(out, "verdict.md"), "utf8"), `${verdict}\n`);
+    assert.equal(readFileSync(join(out, "verdict.md"), "utf8"), `${verdict}\n${[1, 2].map((r) => `stable-gate: round ${r}: waited 60 s until fileproviderd was still\n`).join("")}`);
+  });
+  const disturbed = "DISTURBED: fileproviderd used 42 s of processor time during it";
+  withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_VERDICT: verdict, SG_DISTURBED: disturbed }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, out, log }) => {
+    assert.equal(run.status, 0, log);
+    for (const text of [run.stdout, readFileSync(join(out, "verdict.md"), "utf8")]) assert.ok(text.includes(`stable-gate: round 2: ${disturbed}\n`), text);
   });
   withGate({ control: ["0.2.51", true], candidate: ["0.2.52", true], env: { SG_ROUND_STATUS: "1" }, args: (c) => [c.candidate, "--control", c.control, "--out", c.out] }, ({ run, log }) => {
     assert.equal(run.status, 13, log);
@@ -215,7 +236,7 @@ test("the gate's phases and flags are ones native-bench runs on the GPUI app and
   for (const flag of ["launch-runs", "runs", "json", "control", "candidate"]) assert.match(verdict, new RegExp(`"?${flag}"?: \\{ type:`), flag);
   assert.ok(GATE_ROWS.some(([row]) => row === "tab switch → shown"));
   const gate = readFileSync(join(here, "stable-gate.sh"), "utf8");
-  assert.match(gate, /--only launch,session,windows --launch-runs 6 --runs 2/);
+  assert.match(gate, /--only launch,session,windows,energy --launch-runs 6 --runs 2/);
   assert.match(gate, /gate-verdict\.mjs" --control control --candidate candidate --launch-runs 6 --runs 2/);
 });
 
@@ -281,4 +302,54 @@ test("INT or TERM from the lock stops the running bench's whole group, sweeps it
       rmSync(scratch, { recursive: true, force: true });
     }
   }
+});
+
+const DMGS = { control: ["0.2.52", true], candidate: ["0.2.53", true], env: { SG_VERDICT: "gate: pass (2 rounds)" } };
+const zipped = (c) => {
+  for (const side of ["candidate", "control"]) execFileSync("ditto", ["-c", "-k", "--keepParent", c[side], join(c.scratch, `${side}.zip`)]);
+};
+const step = (...flags) => (c) => [join(c.scratch, "candidate.zip"), "--control", join(c.scratch, "control.zip"), "--out", c.out, ...flags];
+
+test("--only-prepare makes the copies and stops before any round", macOnly, () => {
+  withGate({ ...DMGS, before: zipped, args: step("--only-prepare") }, ({ run, calls, out, log }) => {
+    assert.equal(run.status, 0, log);
+    assert.match(run.stdout.trim().split("\n").at(-1), /^stable-gate: prepared 0\.2\.53 and 0\.2\.52 in /);
+    assert.equal(calls.length, 1, calls.join("\n"));
+    assert.match(calls[0], /--only prepare/);
+    assert.ok(existsSync(join(out, "prep/control/app/Ardia.app")));
+  });
+});
+
+test("--prepared times the rounds with that preparation and never makes a template", macOnly, () => {
+  withGate({ ...DMGS, before: zipped, first: step("--only-prepare"), args: step("--prepared") }, ({ run, calls, log }) => {
+    assert.equal(run.status, 0, log);
+    assert.match(run.stdout, /round 1 done[\s\S]*round 2 done[\s\S]*gate: pass/);
+    assert.equal(calls.length, 3, calls.join("\n"));
+    for (const call of calls.slice(0, 2)) assert.match(call, /--prepared .*--stored-templates/);
+    assert.doesNotMatch(calls.join("\n"), /--only prepare|stable-gate-previous/);
+  });
+});
+
+test("--prepared refuses a missing, failed, foreign or old preparation before anything runs", macOnly, () => {
+  const refused = (options, why) => withGate({ ...DMGS, before: zipped, args: step("--prepared"), ...options }, ({ run, calls, log }) => {
+    assert.equal(run.status, 12, log);
+    assert.match(run.stderr.trim().split("\n").at(-1), why);
+    assert.equal(calls.length, 0, calls.join("\n"));
+  });
+  refused({}, /no finished preparation/);
+  const old = new Date(Date.now() - 11 * 3600_000);
+  refused({ first: step("--only-prepare"), between: (c) => utimesSync(join(c.out, "prep/ready"), old, old) }, /older than 10 hours/);
+  for (const side of ["candidate", "control"])
+    refused({ first: step("--only-prepare"), between: (c) => writeFileSync(join(c.scratch, `${side}.zip`), "another build") }, new RegExp(`made for another ${side}`));
+  refused({ first: step("--only-prepare"), between: (c) => rmSync(join(c.out, "prep/control"), { recursive: true }) }, /copies .* are gone/);
+});
+
+test("a failed preparation names the reason in its last line and leaves nothing that counts as prepared", macOnly, () => {
+  const said = "ComponentsMissing: 4 new copies in a row: the component updater hadn't installed every startup component";
+  withGate({ ...DMGS, env: { SG_PREP_STATUS: "1", SG_PREP_SAID: said }, before: zipped, args: step("--only-prepare") }, ({ run, out, log }) => {
+    assert.equal(run.status, 12, log);
+    assert.ok(run.stderr.trim().split("\n").at(-1).endsWith(said), run.stderr);
+    assert.equal(existsSync(join(out, "prep/ready")), false);
+  });
+  withGate({ ...DMGS, args: (c) => [c.candidate, "--only-prepare", "--prepared"] }, ({ run, log }) => assert.equal(run.status, 64, log));
 });

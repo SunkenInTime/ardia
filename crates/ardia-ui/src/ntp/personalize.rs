@@ -1,11 +1,10 @@
-use crate::primitives::a11y::Accessible;
-use crate::primitives::tokens::typography::TextRole;
+mod layout;
+
 use crate::scale::px;
 use ardia_state::model::{SidebarSide, TabLayout};
-use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, ProfileId, ProfilePatch, WindowId};
 use ardia_theme::ProfileColor;
-use ardia_theme::tokens::{bar_button, capsule, concentric, icon_button, radius};
+use ardia_theme::tokens::{bar_button, capsule, icon_button, radius};
 use gpui::{
     AnyElement, App, ElementId, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString,
     Styled, Window, div, prelude::*,
@@ -13,21 +12,19 @@ use gpui::{
 
 use crate::look::Palette;
 use crate::msg::{Emit, Msg};
-use crate::primitives::controls::{IconButton, RadioLook, Segmented, radio, tooltip};
+use crate::primitives::controls::{IconButton, tooltip};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::space;
 use crate::window::chrome::Chrome;
+use layout::{Arrangement, tab_position};
 
 pub const INSET: f32 = ardia_theme::tokens::space::XL;
 pub const BUTTON: f32 = icon_button::TOOLBAR.box_size;
 pub const GLYPH: f32 = bar_button::ICON_GLYPH;
 pub const GLYPH_DROP: f32 = 1.5;
-pub const PANEL_WIDTH: f32 = 432.0;
 pub const PANEL_PRIORITY: usize = 3;
 pub const PANEL_GAP_ABOVE_BUTTON: f32 = space::M;
 pub const PANEL_PAD: f32 = ardia_theme::tokens::space::XL;
-pub const LAYOUT_PREVIEW: f32 = 64.0;
-pub const SIDE: &str = "Sidebar on the";
 
 struct PersonalizeUi {
     open: bool,
@@ -53,6 +50,7 @@ pub struct PersonalizeCorner {
     host: std::sync::Arc<dyn crate::host::UiHost>,
     layout: TabLayout,
     side: SidebarSide,
+    arrangement: Arrangement,
     app_dark: bool,
     follows_app: bool,
     p: Palette,
@@ -60,7 +58,7 @@ pub struct PersonalizeCorner {
 }
 
 impl PersonalizeCorner {
-    pub fn new(c: &Chrome) -> Self {
+    pub fn new(c: &Chrome, page_width: f32) -> Self {
         let profile = c.window.profile_id.clone();
         let shown = c.state.profile(profile.as_str());
         let stored = shown.and_then(|p| p.theme.as_deref().cloned());
@@ -78,216 +76,13 @@ impl PersonalizeCorner {
             host: std::sync::Arc::clone(c.host),
             layout: c.state.tab_layout(c.window.id.as_str()),
             side: c.state.settings.sidebar_side,
+            arrangement: Arrangement::for_page(page_width),
             app_dark: c.look.app_dark(c.state),
             follows_app: c.state.settings.spaces_follow_appearance,
             p: *c.p,
             emit: c.emit.clone(),
         }
     }
-}
-
-fn mini_window(kind: TabLayout, side: SidebarSide, p: &Palette) -> AnyElement {
-    let bar_height = 4.;
-    let page_margin = 4.;
-    let frame_border = 1.;
-    let bars = [1.0_f32, 0.8, 0.9];
-    let rail = div()
-        .flex_none()
-        .w(px(30.))
-        .h_full()
-        .p(px(space::XS))
-        .flex()
-        .flex_col()
-        .gap(px(space::XS))
-        .children(bars.map(|share| {
-            div()
-                .h(px(bar_height))
-                .w(gpui::relative(share))
-                .rounded(px(capsule(bar_height)))
-                .bg(p.progress_track)
-        }));
-    let strip = div()
-        .flex_none()
-        .h(px(12.))
-        .w_full()
-        .px(px(space::XS))
-        .flex()
-        .items_center()
-        .gap(px(space::XS))
-        .children(bars.map(|share| {
-            div()
-                .h(px(bar_height))
-                .w(px(24. * share))
-                .rounded(px(capsule(bar_height)))
-                .bg(p.progress_track)
-        }));
-    let page = div()
-        .flex_1()
-        .m(px(page_margin))
-        .rounded(px(concentric(
-            radius::control(),
-            page_margin + frame_border,
-        )))
-        .border(px(0.5))
-        .border_color(p.hairline)
-        .bg(p.group_fill);
-    let body = match (kind, side) {
-        (TabLayout::Top, _) => div().size_full().flex().flex_col().child(strip).child(page),
-        (TabLayout::Sidebar, SidebarSide::Right) => {
-            div().size_full().flex().child(page).child(rail)
-        }
-        (TabLayout::Sidebar, _) => div().size_full().flex().child(rail).child(page),
-    };
-    div()
-        .h(px(LAYOUT_PREVIEW))
-        .rounded(px(radius::control()))
-        .overflow_hidden()
-        .border(px(frame_border))
-        .border_color(p.hairline)
-        .bg(p.group_fill)
-        .child(body)
-        .into_any_element()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn layout_card(
-    id: &'static str,
-    kind: TabLayout,
-    side: SidebarSide,
-    title: &'static str,
-    subtitle: &'static str,
-    selected: bool,
-    window: WindowId,
-    emit: &Emit,
-    p: &Palette,
-) -> AnyElement {
-    let emit = emit.clone();
-    crate::primitives::controls::PushButton::card_tile(id, title, selected, p)
-        .debug_selector(move || id.into())
-        .flex_1()
-        .gap(px(space::ML))
-        .flex()
-        .flex_col()
-        .on_click(move |_, w, cx| {
-            if !selected {
-                emit.send(
-                    Msg::Store(Action::SetTabLayout {
-                        window: Some(window.clone()),
-                        layout: kind,
-                    }),
-                    w,
-                    cx,
-                );
-            }
-        })
-        .child(mini_window(kind, side, p))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(space::M))
-                .child(radio(selected, RadioLook::Form, p))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            TextRole::SupportingEmphasis
-                                .apply(div())
-                                .text_color(p.text)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(crate::primitives::tokens::type_size::caption()))
-                                .text_color(p.text_secondary)
-                                .child(subtitle),
-                        ),
-                ),
-        )
-        .into_any_element()
-}
-
-fn tab_position(corner: &PersonalizeCorner) -> AnyElement {
-    let p = &corner.p;
-    let side_on = corner.layout == TabLayout::Sidebar;
-    let side_emit = corner.emit.clone();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(space::ML))
-        .child(
-            div()
-                .id("personalize-tab-layout")
-                .a11y(crate::primitives::a11y::Role::RadioGroup, "Tab layout")
-                .flex()
-                .gap(px(space::ML))
-                .child(layout_card(
-                    "personalize-layout-sidebar",
-                    TabLayout::Sidebar,
-                    corner.side,
-                    "Sidebar",
-                    "Tabs down the side",
-                    side_on,
-                    corner.window.clone(),
-                    &corner.emit,
-                    p,
-                ))
-                .child(layout_card(
-                    "personalize-layout-top",
-                    TabLayout::Top,
-                    SidebarSide::Left,
-                    "Classic",
-                    "Tabs along the top",
-                    !side_on,
-                    corner.window.clone(),
-                    &corner.emit,
-                    p,
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .when(!side_on, |this| {
-                            this.opacity(ardia_theme::tokens::opacity::DIMMED)
-                        })
-                        .text_size(px(crate::primitives::tokens::type_size::small()))
-                        .text_color(p.text_secondary)
-                        .child(SIDE),
-                )
-                .child(
-                    Segmented::new(
-                        "personalize-side",
-                        usize::from(corner.side == SidebarSide::Right),
-                        p,
-                    )
-                    .label(SIDE)
-                    .selector("personalize-side")
-                    .disabled(!side_on)
-                    .option("Left", None)
-                    .option("Right", None)
-                    .on_select(move |index, window, cx| {
-                        if !side_on {
-                            return;
-                        }
-                        let side = if index == 1 { "right" } else { "left" };
-                        side_emit.send(
-                            Msg::Store(Action::UpdateSettings {
-                                patch: SettingsPatch::new().set("sidebarSide", side),
-                                from_sync: false,
-                            }),
-                            window,
-                            cx,
-                        );
-                    }),
-                ),
-        )
-        .into_any_element()
 }
 
 fn write_theme(
@@ -492,7 +287,6 @@ fn panel(
         .absolute()
         .right(px(INSET))
         .bottom(px(INSET + BUTTON + PANEL_GAP_ABOVE_BUTTON))
-        .w(px(PANEL_WIDTH))
         .occlude()
         .track_focus(&focus)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -508,11 +302,12 @@ fn panel(
                 .overflow_y_scroll()
                 .child(
                     div()
+                        .w(px(corner.arrangement.panel_width()))
                         .p(px(PANEL_PAD))
                         .flex()
-                        .flex_col()
+                        .when(!corner.arrangement.side_by_side(), |this| this.flex_col())
                         .gap(px(PANEL_PAD))
-                        .child(theme_editor(corner, selected, ui))
+                        .child(div().flex_none().child(theme_editor(corner, selected, ui)))
                         .child(tab_position(corner)),
                 ),
         );

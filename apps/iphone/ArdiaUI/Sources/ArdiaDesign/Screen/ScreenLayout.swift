@@ -13,12 +13,14 @@ nonisolated public struct ScreenSpace: Hashable, Sendable {
   public var size: CGSize
   public var safeInsets: EdgeInsets
   public var divisions: [CGRect]
+  public var occlusions: [CGRect]
   public var hinge: Hinge
 
-  public init(size: CGSize = .zero, safeInsets: EdgeInsets = EdgeInsets(), divisions: [CGRect] = [], hinge: Hinge = .none) {
+  public init(size: CGSize = .zero, safeInsets: EdgeInsets = EdgeInsets(), divisions: [CGRect] = [], occlusions: [CGRect] = [], hinge: Hinge = .none) {
     self.size = size
     self.safeInsets = safeInsets
     self.divisions = divisions
+    self.occlusions = occlusions
     self.hinge = hinge
   }
 
@@ -34,7 +36,7 @@ nonisolated public struct ScreenSpace: Hashable, Sendable {
   public var isDuo: Bool { hinge != .none }
 
   public static func == (lhs: ScreenSpace, rhs: ScreenSpace) -> Bool {
-    lhs.size == rhs.size && lhs.divisions == rhs.divisions && lhs.hinge == rhs.hinge
+    lhs.size == rhs.size && lhs.divisions == rhs.divisions && lhs.occlusions == rhs.occlusions && lhs.hinge == rhs.hinge
       && lhs.safeInsets.top == rhs.safeInsets.top && lhs.safeInsets.leading == rhs.safeInsets.leading
       && lhs.safeInsets.bottom == rhs.safeInsets.bottom && lhs.safeInsets.trailing == rhs.safeInsets.trailing
   }
@@ -47,11 +49,11 @@ nonisolated public struct ScreenSpace: Hashable, Sendable {
     hasher.combine(safeInsets.leading)
     hasher.combine(safeInsets.bottom)
     hasher.combine(safeInsets.trailing)
-    for division in divisions {
-      hasher.combine(division.minX)
-      hasher.combine(division.minY)
-      hasher.combine(division.width)
-      hasher.combine(division.height)
+    for region in divisions + occlusions {
+      hasher.combine(region.minX)
+      hasher.combine(region.minY)
+      hasher.combine(region.width)
+      hasher.combine(region.height)
     }
   }
 }

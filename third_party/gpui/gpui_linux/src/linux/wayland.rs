@@ -6,6 +6,7 @@ mod native_views;
 mod popup;
 mod seats;
 mod serial;
+mod touches;
 pub(crate) mod window;
 
 /// Contains Types for configuring layer_shell surfaces.

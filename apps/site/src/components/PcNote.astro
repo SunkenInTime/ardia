@@ -1,4 +1,5 @@
 ---
+import "../styles/platform-notes.css";
 import { DMG, LINUX_NIGHTLY, LINUX_VERSION, VERSION, WINDOWS_NIGHTLY, WINDOWS_SETUP, WINDOWS_VERSION, type WindowsArch } from "../data/release";
 
 interface Props {
@@ -17,9 +18,9 @@ const windowsLink = (arch: WindowsArch) => ({
 });
 ---
 
-<div class="pc-note pc-only" data-meadow-keep-out="copy">
+<div class="platform-note pc-only" data-meadow-keep-out="copy">
   <p class="windows-only">
-    {WINDOWS_NIGHTLY ? "This nightly build" : `Ardia ${WINDOWS_VERSION}`} is unsigned. Windows may ask you to confirm with <span class="path">More info › Run anyway</span>.
+    {WINDOWS_NIGHTLY ? "This nightly build" : `Ardia ${WINDOWS_VERSION}`} is unsigned. Windows may ask you to confirm with <span class="path">More info › Run anyway</span>. If Smart App Control is on, it can block Ardia with no way to run it anyway.
   </p>
   <p class="linux-only">
     {LINUX_NIGHTLY ? "Nightly build" : `Ardia ${LINUX_VERSION}`} for x86-64, Wayland or X11. Unpack the archive and run{" "}
@@ -35,10 +36,7 @@ const windowsLink = (arch: WindowsArch) => ({
 </div>
 
 <style>
-  .pc-note {
-    margin-top: 12px;
-    font-size: var(--t-small);
-    color: var(--ink-2);
+  .platform-note {
     max-width: 34em;
   }
   .path {
@@ -51,12 +49,5 @@ const windowsLink = (arch: WindowsArch) => ({
     white-space: nowrap;
     user-select: all;
     color: var(--ink);
-  }
-  .how {
-    margin-top: 4px;
-    color: var(--ink-3);
-  }
-  .how .link {
-    color: inherit;
   }
 </style>

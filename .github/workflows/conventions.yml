@@ -101,6 +101,13 @@ jobs:
           [ "$lock_rc" -eq 0 ] || exit "$lock_rc"
           [ "$design_rc" -eq 0 ] || exit "$design_rc"
           exit "$test_rc"
+      - name: Service, dashboard and plugin tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          node --no-warnings --test --test-concurrency=4 "infra/feedback/test/*.test.mjs" "extras/plugins/pdf-viewer/test/*.test.ts" extras/plugins/kitchen-sink/test/sink.test.ts engine/ardiacore-desktop/tests/media_command_script.test.mjs
+          (cd apps/dashboard && node --no-warnings --import ./test-resolve.mjs --test --test-concurrency=4 "src/**/*.test.ts")
+          (cd apps/dashboard/pipeline && python3 -m unittest test_attention test_lead_metrics)
       - name: Tracked parity gaps point at open issues
         if: github.event_name == 'pull_request'
         env:

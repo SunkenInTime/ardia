@@ -6,60 +6,8 @@ pub const CLEAR_SELECTED_TAB_CLOSES: &str = "clear_selected_tab_closes";
 
 impl Tx<'_> {
     pub(super) fn clear_unpinned(&mut self, window: &WindowId) -> Result<usize, ActionError> {
-        let w = self.require_window(window)?;
-        let view: Vec<TabId> = w
-            .tab_ids
-            .iter()
-            .filter(|t| {
-                self.s
-                    .tabs
-                    .get(*t)
-                    .is_some_and(|t| t.profile_id == w.profile_id)
-            })
-            .cloned()
-            .collect();
-        let unpinned: Vec<TabId> = view
-            .iter()
-            .filter(|t| !self.s.in_pinned_container(t.as_str()))
-            .cloned()
-            .collect();
-        let active = w.active_tab().cloned();
-        let with_panes = |ids: Vec<TabId>| -> HashSet<TabId> {
-            let mut out: HashSet<TabId> = ids.iter().cloned().collect();
-            for id in &ids {
-                if let Some(split) = self.s.split_of(id.as_str()) {
-                    out.extend(split.tab_ids());
-                }
-            }
-            out
-        };
-        let open = crate::tab_use::KeptOpen::of(self.s);
-        let kept = with_panes(
-            view.iter()
-                .filter(|t| Some(*t) == active.as_ref() || open.keeps(t))
-                .cloned()
-                .collect(),
-        );
-        let mut cleared: Vec<TabId> = unpinned
-            .iter()
-            .filter(|t| !kept.contains(*t))
-            .cloned()
-            .collect();
-        if cleared.is_empty() && active.as_ref().is_some_and(|a| unpinned.contains(a)) {
-            let in_use = with_panes(view.iter().filter(|t| open.in_use(t)).cloned().collect());
-            let on_screen = with_panes(active.iter().cloned().collect());
-            let selected: Vec<TabId> = unpinned
-                .iter()
-                .filter(|t| on_screen.contains(*t) && !in_use.contains(*t))
-                .cloned()
-                .collect();
-            if !selected
-                .iter()
-                .all(|t| self.s.tabs[t].url.is_empty() && self.s.split_of(t.as_str()).is_none())
-            {
-                cleared = selected;
-            }
-        }
+        let active = self.require_window(window)?.active_tab().cloned();
+        let cleared = crate::tab_use::tabs_to_clear(self.s, window.as_str());
         let selected_cleared = active.as_ref().is_some_and(|a| cleared.contains(a));
         let closed = self.close_undoably(window, cleared, true)?;
         if selected_cleared && closed > 0 {
@@ -112,7 +60,7 @@ impl Tx<'_> {
             .collect();
         let order_before = w.tab_ids.clone();
         let selected = active.filter(|a| gone.contains(a));
-        if refill
+        let refills = refill
             && !w.tab_ids.iter().any(|t| {
                 !gone.contains(t)
                     && self
@@ -120,10 +68,10 @@ impl Tx<'_> {
                         .tabs
                         .get(t)
                         .is_some_and(|t| t.profile_id == w.profile_id && !t.page.is_asleep())
-            })
-        {
-            let _ = self.replacement_tab(window, NewTab::default());
-        }
+            });
+        let replacement = refills
+            .then(|| self.replacement_tab(window, NewTab::default()).ok())
+            .flatten();
         let entries = self.remove_tabs(&cleared, true);
         let snapshot = ClearedTabs {
             window_id: window.clone(),
@@ -134,6 +82,7 @@ impl Tx<'_> {
             groups: groups_before,
             splits: splits_before,
             selected,
+            replacement,
             fingerprint: 0,
             cleared_at: self.now,
         };
@@ -298,7 +247,29 @@ impl Tx<'_> {
         {
             self.activate(&selected);
         }
+        if let Some(unused) = snapshot
+            .replacement
+            .filter(|id| self.is_unused_replacement(id, window, &snapshot.profile_id))
+        {
+            self.remove_tabs(std::slice::from_ref(&unused), false);
+        }
         Ok(restored.len())
+    }
+
+    fn is_unused_replacement(&self, id: &TabId, window: &WindowId, profile: &ProfileId) -> bool {
+        let (Some(tab), Some(w)) = (self.s.tabs.get(id), self.s.windows.get(window)) else {
+            return false;
+        };
+        let peeked_from = w
+            .chrome
+            .peek
+            .as_ref()
+            .is_some_and(|peek| peek.source_tab_id.as_ref() == Some(id));
+        self.s.is_empty_card_tab(tab)
+            && tab.live.new_tab_home.is_none()
+            && tab.custom_title.is_none()
+            && !peeked_from
+            && w.active_tab_ids.get(profile).is_some_and(|a| a != id)
     }
 
     pub(super) fn rename_tab_id(&mut self, from: &TabId, to: TabId) -> TabId {

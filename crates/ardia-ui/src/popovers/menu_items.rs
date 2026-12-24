@@ -521,10 +521,12 @@ fn pin_items(state: &BrowserState, tab: &Tab, f: &Facts) -> Vec<MenuEntry> {
         );
     } else if tab.pin.is_none() {
         if f.split.is_none() {
+            let can_pin = !f.incognito;
             out.push(
                 MenuItem::new("pinRow", "Pin Tab")
                     .icon(Icon::Pin)
-                    .shortcut(hint_when(f.active, state, "togglePinnedRow"))
+                    .enabled(can_pin)
+                    .shortcut(hint_when(f.active && can_pin, state, "togglePinnedRow"))
                     .msg(store(Action::SetPin {
                         tab: tab.id.clone(),
                         pin: Some(TabPin::Row),
@@ -736,6 +738,7 @@ fn move_to(state: &BrowserState, window: &BrowserWindow, tab: &Tab, f: &Facts) -
         vec![
             MenuItem::new("pinRow", pinned_section_title(state, tab))
                 .icon(Icon::Pin)
+                .enabled(!f.incognito)
                 .msg(store(Action::SetPin {
                     tab: tab.id.clone(),
                     pin: Some(TabPin::Row),
@@ -746,6 +749,7 @@ fn move_to(state: &BrowserState, window: &BrowserWindow, tab: &Tab, f: &Facts) -
         vec![
             MenuItem::new("pinTile", "Top Apps")
                 .icon(Icon::Grid)
+                .enabled(!f.incognito)
                 .msg(store(Action::SetPin {
                     tab: tab.id.clone(),
                     pin: Some(TabPin::TILE),
@@ -1124,13 +1128,17 @@ pub fn multi_tab_menu(
     let mut placing = Vec::new();
     if !all_tiles {
         placing.push(with_msgs(
-            MenuItem::new("pinTiles", "Top Apps").icon(Icon::Grid),
+            MenuItem::new("pinTiles", "Top Apps")
+                .icon(Icon::Grid)
+                .enabled(!incognito),
             pin_all(Some(TabPin::TILE)),
         ));
     }
     if all_pinned && !all_rows {
         placing.push(with_msgs(
-            MenuItem::new("pinRows", pinned_section_title(state, tabs[0])).icon(Icon::Pin),
+            MenuItem::new("pinRows", pinned_section_title(state, tabs[0]))
+                .icon(Icon::Pin)
+                .enabled(!incognito),
             pin_all(Some(TabPin::Row)),
         ));
     }
@@ -1218,7 +1226,9 @@ pub fn multi_tab_menu(
                 )
             } else {
                 with_msgs(
-                    MenuItem::new("pinRows", format!("Pin {n} Tabs")).icon(Icon::Pin),
+                    MenuItem::new("pinRows", format!("Pin {n} Tabs"))
+                        .icon(Icon::Pin)
+                        .enabled(!incognito),
                     pin_all(Some(TabPin::Row)),
                 )
             },
@@ -1466,6 +1476,7 @@ pub fn group_menu_with(
         placing.push(
             MenuItem::new("pin", if g.pinned { "Unpin Group" } else { "Pin Group" })
                 .icon(if g.pinned { Icon::PinSlash } else { Icon::Pin })
+                .enabled(g.pinned || !g.profile_id.is_incognito())
                 .msg(store(Action::UpdateGroup {
                     group: group.clone(),
                     patch: GroupPatch {

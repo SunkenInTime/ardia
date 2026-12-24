@@ -1,5 +1,17 @@
 use gpui::Keystroke;
 
+const NAVIGATION_KEYS: [&str; 8] = [
+    "up", "down", "left", "right", "pageup", "pagedown", "home", "end",
+];
+
+pub(crate) fn navigation_key_skips_ime(keystroke: &Keystroke) -> bool {
+    keystroke.key_char.is_none()
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.function
+        && !keystroke.modifiers.platform
+        && NAVIGATION_KEYS.contains(&keystroke.key.as_str())
+}
+
 pub(crate) fn printable(keystroke: &Keystroke) -> bool {
     let modifiers = keystroke.modifiers;
     !modifiers.control
@@ -29,7 +41,7 @@ pub(crate) fn ime_sees_key_first(
 
 #[cfg(test)]
 mod tests {
-    use super::{ime_sees_key_first, printable};
+    use super::{NAVIGATION_KEYS, ime_sees_key_first, navigation_key_skips_ime, printable};
     use gpui::{Keystroke, Modifiers};
 
     fn key(modifiers: Modifiers, key: &str, key_char: &str) -> Keystroke {
@@ -38,6 +50,39 @@ mod tests {
             key: key.into(),
             key_char: Some(key_char.into()),
             shift_consumed: false,
+        }
+    }
+
+    fn nav(modifiers: Modifiers, key: &str) -> Keystroke {
+        Keystroke {
+            modifiers,
+            key: key.into(),
+            key_char: None,
+            shift_consumed: false,
+        }
+    }
+
+    #[test]
+    fn navigation_keys_skip_the_ime() {
+        for key in NAVIGATION_KEYS {
+            for modifiers in [Modifiers::none(), Modifiers::shift(), Modifiers::alt()] {
+                assert!(navigation_key_skips_ime(&nav(modifiers, key)), "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn escape_letters_and_shortcuts_do_not_count_as_navigation() {
+        for other in ["escape", "tab", "f1", "backspace"] {
+            assert!(!navigation_key_skips_ime(&nav(Modifiers::none(), other)));
+        }
+        assert!(!navigation_key_skips_ime(&key(Modifiers::none(), "a", "a")));
+        for modifiers in [
+            Modifiers::control(),
+            Modifiers::command(),
+            Modifiers::function(),
+        ] {
+            assert!(!navigation_key_skips_ime(&nav(modifiers, "down")));
         }
     }
 

@@ -4,12 +4,15 @@ use ardia_state::omnibox::url::clean_url;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::Popover;
 use ardia_state::{Action, BrowserState, TabId};
-use gpui::{Bounds, Context, Pixels, Point, Window};
+use gpui::{AnyElement, Bounds, Context, IntoElement, Pixels, Point, Window, deferred};
 
 use super::BrowserWindowView;
+use crate::host_data::ExtensionPopupView;
 use crate::msg::MenuTarget;
 use crate::popovers::menu_items::link_text;
+use crate::popovers::{cast, extensions};
 use crate::sidebar::motion_clock;
+use crate::site::seat::PanelColumn;
 use crate::window::chrome::Chrome;
 use crate::window::hover_hold::{self, ToolbarPopoverAnchor};
 use crate::window::layout::Rect;
@@ -34,6 +37,83 @@ impl BrowserWindowView {
             });
             (*revision, *next) = self.host.store().current();
         }
+    }
+
+    fn column_over(&self, c: &Chrome, page: Rect, tab: &TabId, width: f32) -> PanelColumn {
+        let room = (width + 2.0 * crate::site::PAGE_MARGIN, 0.0);
+        PanelColumn::over(self.pane_page(c, page, tab, room), page)
+    }
+
+    pub(super) fn site_panel_column(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        popover: &Popover,
+        owner: &TabId,
+        anchor: Option<Rect>,
+    ) -> PanelColumn {
+        let button_in_sidebar =
+            *popover == Popover::SiteControls && c.layout.sidebar_shows_address();
+        if anchor.is_some() || button_in_sidebar {
+            return PanelColumn::whole(page);
+        }
+        if *popover == Popover::Zoom {
+            let room = crate::site::render::zoom_room();
+            return PanelColumn::whole(self.pane_page(c, page, owner, room));
+        }
+        self.column_over(c, page, owner, crate::site::render::panel_width(popover))
+    }
+
+    pub(super) fn site_controls_page(&self, c: &Chrome, page: Rect) -> Rect {
+        let popover = Popover::SiteControls;
+        let anchor = crate::site::render::toolbar_button_anchor(c, &popover);
+        c.active.map_or(page, |tab| {
+            self.site_panel_column(c, page, &popover, &tab.id, anchor)
+                .pane()
+        })
+    }
+
+    pub(super) fn cast_layer(&self, c: &Chrome, page: Rect, tab: &TabId) -> Option<AnyElement> {
+        let column = self.column_over(c, page, tab, cast::WIDTH + cast::SIDE_ROOM);
+        let picker = cast::cast_popover(c, tab, column, self.host.cast_panel(tab).as_ref())?;
+        Some(deferred(picker).with_priority(2).into_any_element())
+    }
+
+    pub(super) fn extension_popup_layer(
+        &self,
+        c: &Chrome,
+        page: Rect,
+        popup: &ExtensionPopupView,
+        body: Option<AnyElement>,
+        window: &Window,
+    ) -> AnyElement {
+        let scale = window.scale_factor();
+        let width = crate::scale::points(window.viewport_size().width);
+        let own_width = extensions::fitted_width(extensions::popup_size(popup, scale).0, width);
+        let column = c.active.map_or(PanelColumn::whole(page), |tab| {
+            self.column_over(c, page, &tab.id, own_width)
+        });
+        let popup = extensions::extension_popup(c, popup, column, width, scale, body);
+        deferred(popup).with_priority(2).into_any_element()
+    }
+
+    pub(super) fn note_zoom_owner(&mut self) {
+        let clicked = matches!(&self.ui.toolbar_popover, Some((_, Popover::Zoom, _)));
+        let zoomed = self.site.zoom_target().filter(|_| !clicked);
+        let pane = zoomed.filter(|tab| self.shown_split_panes().contains(tab));
+        self.ui.zoom_pane = pane.cloned();
+        self.ui.zoom_bubble = self.site.zoom_bubble();
+    }
+
+    pub(super) fn panel_owner<'a>(
+        &'a self,
+        popover: Option<&Popover>,
+        active: Option<&'a TabId>,
+    ) -> Option<&'a TabId> {
+        let zoomed = self.ui.zoom_pane.as_ref();
+        zoomed
+            .filter(|_| popover == Some(&Popover::Zoom))
+            .or(active)
     }
 
     pub(super) fn copy_tab_url_by_id(
@@ -275,12 +355,15 @@ impl SiteLayerContext<'_> {
         exit: f32,
         anchor: Option<Rect>,
         open: bool,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Option<AnyElement> {
+        let column = self
+            .view
+            .site_panel_column(self.chrome, self.page, popover, owner, anchor);
         self.state.tab(owner.as_str()).and_then(|tab| {
             crate::site::render::popover_layer(
                 self.chrome,
                 &self.view.site,
-                self.page,
+                column,
                 tab,
                 popover,
                 self.sidebar_toggle,
@@ -289,7 +372,7 @@ impl SiteLayerContext<'_> {
                     zoom_shift: self
                         .view
                         .overlay_stage
-                        .shift(&crate::window::overlay_stage::StageKey::Zoom),
+                        .shift(&crate::window::overlay_stage::StageKey::Zoom(owner.clone())),
                     toolbar_anchor: anchor,
                     open,
                 },

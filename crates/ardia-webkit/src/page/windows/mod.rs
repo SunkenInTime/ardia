@@ -72,6 +72,7 @@ struct Page {
     wanted: RefCell<Option<String>>,
     provisional: RefCell<Option<String>>,
     committed: RefCell<String>,
+    before: RefCell<Vec<String>>,
     loading: Cell<bool>,
     documents: Cell<i32>,
     theme: RefCell<Option<String>>,
@@ -142,6 +143,7 @@ impl Page {
             wanted: RefCell::default(),
             provisional: RefCell::default(),
             committed: RefCell::default(),
+            before: RefCell::default(),
             loading: Cell::new(false),
             documents: Cell::new(0),
             theme: RefCell::default(),
@@ -510,6 +512,44 @@ pub fn document_count(tab: &TabId) -> i32 {
     page_of(tab).map_or(0, |page| page.documents.get())
 }
 
+pub fn pages_before(tab: &TabId) -> Vec<String> {
+    page_of(tab).map_or_else(Vec::new, |page| page.before.borrow().clone())
+}
+
+fn listed_before(history: &serde_json::Value) -> Option<Vec<String>> {
+    let shown = usize::try_from(history.get("currentIndex")?.as_i64()?).ok()?;
+    let entries = history.get("entries")?.as_array()?;
+    Some(
+        entries
+            .iter()
+            .take(shown)
+            .filter_map(|entry| Some(entry.get("url")?.as_str()?.to_owned()))
+            .collect(),
+    )
+}
+
+impl Page {
+    fn read_history(self: &Rc<Self>) {
+        let Some(live) = self.live() else {
+            return;
+        };
+        let me = Rc::downgrade(self);
+        bridge::ask(
+            &live.web,
+            None,
+            "Page.getNavigationHistory",
+            &serde_json::json!({}),
+            move |history| {
+                if let (Some(page), Some(before)) =
+                    (me.upgrade(), history.as_ref().and_then(listed_before))
+                {
+                    *page.before.borrow_mut() = before;
+                }
+            },
+        );
+    }
+}
+
 pub fn committed_document(tab: &TabId) -> Option<(i32, String)> {
     let page = page_of(tab)?;
     let count = page.documents.get();
@@ -605,3 +645,27 @@ pub(super) fn apply_fraud_warnings(on: bool) {
 }
 
 pub(super) fn follow_default_zoom(_: f64) {}
+
+#[cfg(test)]
+mod history_tests {
+    use super::listed_before;
+    use serde_json::json;
+
+    #[test]
+    fn only_the_pages_before_the_shown_one_are_listed_oldest_first() {
+        let entries = json!([
+            { "url": "https://a.test/" },
+            { "url": "https://b.test/" },
+            { "url": "https://c.test/" },
+        ]);
+        assert_eq!(
+            listed_before(&json!({ "currentIndex": 2, "entries": entries })),
+            Some(vec!["https://a.test/".into(), "https://b.test/".into()])
+        );
+        assert_eq!(
+            listed_before(&json!({ "currentIndex": 0, "entries": entries })),
+            Some(Vec::new())
+        );
+        assert_eq!(listed_before(&json!({ "currentIndex": -1 })), None);
+    }
+}

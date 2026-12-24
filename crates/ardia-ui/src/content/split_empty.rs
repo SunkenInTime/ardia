@@ -234,7 +234,7 @@ impl BrowserWindowView {
                     .is_some_and(|t| shows_split_empty(&state, t))
             })
             .collect();
-        self.split_empty.panes.retain(|id, _| wanted.contains(id));
+        self.retain_split_empty_panes(&wanted, window, cx);
         let active = self.active_tab().map(|t| t.id.clone());
         for id in wanted {
             let focused = active.as_ref() == Some(&id);

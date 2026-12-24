@@ -29,11 +29,12 @@ use objc2_web_kit::{
 };
 
 use super::first_load::{
-    FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations, PageHold,
-    PageNavigationTarget, SavedHistory, Step, StepTarget, begin_first_load, begin_navigation,
-    begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
+    EarlyStop, FirstLoad, FirstLoadOutcome, FirstLoadSlot, FirstLoadTarget, OwnNavigations,
+    PageHold, PageNavigationTarget, SavedHistory, StartedBy, Step, StepTarget, begin_first_load,
+    begin_navigation, begin_page_navigation, begin_step, begin_worker_load, parks_until_adopted,
     proceed_still_warning, same_request, waits_for_rules,
 };
+use super::stopped_load::StoppedLoad;
 use super::{
     Disposition, Evaluated, FIND_MAX_COUNT, FRAUD_WARNINGS, HIDE_PASSKEYS, PAGE_SCRIPT, PageNote,
     PageSpec, PageTheme, Pictured, Rgba, application_name, clear_types, count_script, default_zoom,
@@ -53,11 +54,12 @@ pub(super) mod presentation {
     pub use super::{
         DIALOG_FIELD_TAG, DIALOG_FIRST_BUTTON, any_web, current_url, drain_on_exit,
         hold_worker_window, load_worker_window, owner_of, page_frame, page_under_press,
-        set_host_zoom, show_unpainted, store_for, web_of,
+        set_host_zoom, show_unpainted, shown_address, still_loading, store_for, web_of,
     };
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::{
         has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
+        stop_waits_for_start_for_test,
     };
 }
 
@@ -123,8 +125,10 @@ pub struct Ivars {
     sampled_tint_counted: Cell<bool>,
     error_document: Cell<bool>,
     first_load: FirstLoadSlot,
+    stopped_load: Cell<StoppedLoad>,
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
     own_requests: RefCell<OwnNavigations<String>>,
+    early_stop: RefCell<EarlyStop<Retained<WKNavigation>>>,
 }
 
 type DecisionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
@@ -180,8 +184,10 @@ impl Ivars {
             sampled_tint_counted: Cell::new(false),
             error_document: Cell::new(false),
             first_load: FirstLoadSlot::default(),
+            stopped_load: Cell::default(),
             own_navigations: RefCell::new(OwnNavigations::default()),
             own_requests: RefCell::new(OwnNavigations::default()),
+            early_stop: RefCell::new(EarlyStop::default()),
         }
     }
 }
@@ -194,6 +200,13 @@ impl PageDelegate {
 
     fn web(&self) -> Option<Retained<WKWebView>> {
         self.ivars().web.borrow().as_ref().and_then(Weak::load)
+    }
+
+    fn track_stop<R>(&self, step: impl FnOnce(&mut StoppedLoad) -> R) -> R {
+        let mut load = self.ivars().stopped_load.get();
+        let result = step(&mut load);
+        self.ivars().stopped_load.set(load);
+        result
     }
 
     fn emit(&self, event: WebKitEvent) {
@@ -235,7 +248,11 @@ impl PageDelegate {
         match key {
             "estimatedProgress" => {
                 if let Some(web) = self.web() {
-                    self.emit(WebKitEvent::Progress(unsafe { web.estimatedProgress() }));
+                    let progress = unsafe { web.estimatedProgress() };
+                    if progress >= 1.0 && self.track_stop(StoppedLoad::progress_filled) {
+                        self.queue_navigation();
+                    }
+                    self.emit(WebKitEvent::Progress(progress));
                 }
             }
             PLAYING_AUDIO => {
@@ -343,6 +360,7 @@ impl PageDelegate {
     }
 
     fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
+        self.track_stop(StoppedLoad::settled);
         self.reveal_after_first_paint(web);
         let url = current_url(web);
         let host = host_of(&url);
@@ -429,7 +447,7 @@ impl PageDelegate {
             }
         }
         if main {
-            if let Some(policy) = restricted_port_policy(self, _web, &text) {
+            if let Some(policy) = restricted_port_policy(self, _web, action, &text) {
                 return policy;
             }
             let exempt = crate::content_rules::configure(preferences, &text);

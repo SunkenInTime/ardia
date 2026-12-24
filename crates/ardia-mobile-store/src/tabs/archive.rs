@@ -18,13 +18,13 @@ impl TabsData {
         );
     }
 
-    pub fn close_private_tabs(&mut self, ids: &[String], delta: &mut Delta) {
+    pub fn close_private_tabs(&mut self, ids: &[String], now: i64, delta: &mut Delta) {
         self.run_lifecycle(
             TabCommand::Close {
                 ids: ids.to_vec(),
                 scope: TabScope::Private,
                 undoable: false,
-                now: 0,
+                now,
             },
             delta,
         );
@@ -33,7 +33,7 @@ impl TabsData {
     pub fn close_tab(&mut self, id: &str, now: i64, delta: &mut Delta) {
         let ids = [id.to_owned()];
         if self.is_private_tab(id) {
-            self.close_private_tabs(&ids, delta);
+            self.close_private_tabs(&ids, now, delta);
         } else {
             self.archive_tabs(&ids, true, now, delta);
         }
@@ -67,13 +67,13 @@ impl TabsData {
         ids
     }
 
-    pub fn close_all_private(&mut self, delta: &mut Delta) {
+    pub fn close_all_private(&mut self, now: i64, delta: &mut Delta) {
         let ids: Vec<String> = self.privates.iter().map(|t| t.id.clone()).collect();
-        self.close_private_tabs(&ids, delta);
+        self.close_private_tabs(&ids, now, delta);
     }
 
     pub fn close_all(&mut self, now: i64, delta: &mut Delta) {
-        self.close_all_private(delta);
+        self.close_all_private(now, delta);
         let ids: Vec<String> = self.space_tabs().map(|t| t.id.clone()).collect();
         self.archive_tabs(&ids, true, now, delta);
     }
@@ -132,6 +132,23 @@ impl TabsData {
             )
             .reopened
             .is_empty()
+    }
+
+    pub fn restore_behind(&mut self, archived: Tab, now: i64, delta: &mut Delta) -> bool {
+        let id = archived.id.clone();
+        let selected = self.selected_id.clone();
+        let space = self.spaces.current.clone();
+        let next_launch = self.to_lifecycle().relaunch_tab().map(|tab| tab.id.clone());
+        if !self.restore_archived(archived, now, delta) {
+            return false;
+        }
+        self.selected_id = selected;
+        self.spaces.current = space;
+        if let Some(shown) = next_launch {
+            self.touch(&id, now.saturating_sub(1), delta);
+            self.touch(&shown, now, delta);
+        }
+        true
     }
 
     pub fn run_auto_archive(

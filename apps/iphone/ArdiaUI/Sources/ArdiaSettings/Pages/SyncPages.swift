@@ -202,6 +202,7 @@ struct SyncConnectPage: View {
               Button(String(localized: "Change")) { path.append(.syncWords) }
                 .buttonStyle(.ardia(.borderless))
                 .fixedSize()
+                .disabled(progress.isConnecting)
             }
           } else {
             let stacked = width - 102 < 380 * Typography.fontScale(for: dynamicTypeSize)
@@ -303,7 +304,7 @@ struct PhrasePage: View {
           if !path.isEmpty { path.removeLast() }
           if path.last != .syncConnect { path.append(.syncConnect) }
         }
-        .disabled(!status.isValid)
+        .disabled(!status.isValid || services.connect.isConnecting)
       }
     }
   }

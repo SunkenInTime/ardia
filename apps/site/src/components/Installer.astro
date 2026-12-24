@@ -1,0 +1,192 @@
+---
+import { getImage } from "astro:assets";
+import icon from "../assets/features/ardia-winter.webp";
+import dawn from "../assets/winter/ink-dawn.webp";
+
+const app = await getImage({ src: icon, width: 320 });
+---
+
+<div class="installer not-phone not-pc" data-installer aria-hidden="true">
+  <div class="titlebar"><span class="dots"><i></i><i></i><i></i></span><b>Ardia</b></div>
+  <div class="floor">
+    <img class="wall" src={dawn.src} alt="" width={dawn.width} height={dawn.height} loading="lazy" draggable="false" />
+    <svg class="arrow" viewBox="516 440 284 72">
+      <path d="M519 499C547 463 599 443 647 442C702 440 750 456 790 485L786 492C746 465 700 452 651 452C593 453 553 473 521 502Q516 505 519 499Z" />
+      <path d="M761 446C779 462 789 476 797 492Q799 497 792 498C777 498 755 503 736 509C732 510 730 508 735 504C751 495 774 490 785 490C780 476 764 455 758 448Q756 443 761 446Z" />
+    </svg>
+    <div class="folder" data-folder>
+      <svg viewBox="0 0 112 112">
+        <defs>
+          <linearGradient id="folder-back" x2="0" y2="1"><stop stop-color="#7fa6dd" /><stop offset="1" stop-color="#5c86c8" /></linearGradient>
+          <linearGradient id="folder-front" x2="0" y2="1"><stop stop-color="#a9c8f0" /><stop offset="1" stop-color="#7ea8e2" /></linearGradient>
+        </defs>
+        <path fill="url(#folder-back)" d="M4 26a8 8 0 0 1 8-8h22a8 8 0 0 1 5.6 2.3l5.2 5.2a8 8 0 0 0 5.6 2.3H100a8 8 0 0 1 8 8V88a8 8 0 0 1-8 8H12a8 8 0 0 1-8-8Z" />
+      </svg>
+    </div>
+    <span class="caption" style="--x: 484">Applications</span>
+    <div class="ghost"><img src={app.src} alt="" width="112" height="112" loading="lazy" /></div>
+    <div class="carried" data-app><img src={app.src} alt="" width="112" height="112" loading="lazy" draggable="false" /></div>
+    <div class="folder front" data-front>
+      <svg viewBox="0 0 112 112">
+        <g class="flap">
+          <path fill="url(#folder-front)" d="M4 44a8 8 0 0 1 8-8H100a8 8 0 0 1 8 8V88a8 8 0 0 1-8 8H12a8 8 0 0 1-8-8Z" />
+          <path d="M5 44a7 7 0 0 1 7-7H100a7 7 0 0 1 7 7" fill="none" stroke="#fff" stroke-opacity=".5" />
+          <g fill="#4f7cc4" opacity=".8">
+            {[0, 1, 2].map((row) => [0, 1, 2].map((column) => <rect x={41 + column * 11} y={51 + row * 11} width="8" height="8" rx="2.4" />))}
+          </g>
+        </g>
+      </svg>
+    </div>
+    <span class="caption" style="--x: 176">Ardia</span>
+  </div>
+</div>
+
+<style>
+  .installer {
+    container-type: inline-size;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .titlebar,
+  .floor {
+    --u: calc(100cqw / 660);
+    position: relative;
+    overflow: hidden;
+  }
+  .titlebar {
+    display: grid;
+    place-items: center;
+    height: calc(30 * var(--u));
+    border-radius: calc(12 * var(--u)) calc(12 * var(--u)) 0 0;
+    background: #fbfcfe;
+    box-shadow: 0 0 0 1px rgb(15 24 44 / 0.14);
+    color: var(--ink-2);
+    font-size: calc(13 * var(--u));
+  }
+  .dots {
+    position: absolute;
+    left: calc(11 * var(--u));
+    display: flex;
+    gap: calc(8 * var(--u));
+  }
+  .dots i {
+    width: calc(12 * var(--u));
+    height: calc(12 * var(--u));
+    border-radius: 50%;
+    background: #ec6b60;
+    box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.18);
+  }
+  .dots i:nth-child(2) {
+    background: #f4bf4f;
+  }
+  .dots i:nth-child(3) {
+    background: #61c554;
+  }
+  .floor {
+    height: calc(372 * var(--u));
+    border-radius: 0 0 calc(12 * var(--u)) calc(12 * var(--u));
+    background: #c3cfec;
+    box-shadow: 0 0 0 1px rgb(15 24 44 / 0.14), 0 calc(34 * var(--u)) calc(60 * var(--u)) calc(-30 * var(--u)) rgb(15 24 44 / 0.45);
+  }
+  .wall {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 150%;
+    max-width: none;
+    height: auto;
+  }
+  .arrow {
+    position: absolute;
+    top: calc(166 * var(--u));
+    left: calc(258 * var(--u));
+    width: calc(142 * var(--u));
+    height: calc(36 * var(--u));
+    fill: #26314a;
+  }
+  :global([data-undrawn]) .arrow {
+    clip-path: inset(-10% 100% -10% 0);
+  }
+  :global([data-drawn]) .arrow {
+    animation: ink 560ms var(--ease-in-out) 250ms both;
+  }
+  @keyframes ink {
+    from {
+      clip-path: inset(-10% 100% -10% 0);
+    }
+    to {
+      clip-path: inset(-10% 0);
+    }
+  }
+  .carried,
+  .ghost,
+  .folder {
+    position: absolute;
+    top: calc((184 - 56) * var(--u));
+    width: calc(112 * var(--u));
+    height: calc(112 * var(--u));
+  }
+  .carried,
+  .ghost {
+    left: calc((176 - 56) * var(--u));
+  }
+  .folder {
+    left: calc((484 - 56) * var(--u));
+  }
+  .front {
+    pointer-events: none;
+  }
+  .carried {
+    cursor: grab;
+    touch-action: none;
+    filter: drop-shadow(0 calc(5 * var(--u)) calc(7 * var(--u)) rgb(15 24 44 / 0.24));
+  }
+  .carried:active {
+    cursor: grabbing;
+  }
+  .ghost {
+    opacity: 0;
+    transition: opacity 160ms ease;
+  }
+  :global([data-carrying]) .ghost {
+    opacity: 0.32;
+  }
+  .carried img,
+  .ghost img,
+  .folder svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .carried img,
+  .ghost img {
+    clip-path: inset(1.2% round 23%);
+  }
+  .folder svg {
+    scale: 1.14;
+  }
+  .folder:not(.front) {
+    filter: drop-shadow(0 calc(5 * var(--u)) calc(7 * var(--u)) rgb(15 24 44 / 0.22));
+  }
+  .flap {
+    transform-origin: 56px 96px;
+    transition: transform 220ms var(--ease-out);
+  }
+  :global([data-over]) .flap {
+    transform: skewX(-7deg) scaleY(0.84);
+  }
+  .caption {
+    position: absolute;
+    top: calc(248 * var(--u));
+    left: calc(var(--x) * var(--u));
+    color: var(--tone);
+    font-size: calc(14 * var(--u));
+    font-weight: 550;
+    translate: -50% 0;
+  }
+</style>
+
+<script>
+  import "../scripts/installer";
+</script>

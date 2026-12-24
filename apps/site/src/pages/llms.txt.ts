@@ -65,6 +65,7 @@ export const GET: APIRoute = ({ site }) => {
     `- [Import from Arc Guide](${url("guides/import-from-arc/")}): Step-by-step migration checklist for spaces, pinned tabs, passwords, cookies, themes and Air Traffic Control rules.`,
     `- [Ardia CLI for Agents](${url("cli/")}): Drive Ardia with \`ardia browse\` and macOS with \`ardia computer\` from Claude Code or Codex, with install steps, security model, and 144-run token benchmarks.`,
     `- [Benchmarks](${url("benchmarks/")}): Full side-by-side speed, memory, CPU, Speedometer 3, power, and agent token benchmarks with reproducible harness and raw JSON.`,
+    `- [Agent benchmark breakdown](${url("benchmarks/agents/")}): Every number, the method, the limits and the raw data behind the Ardia, Aside, Ego Lite and OpenCode Browse agent tests.`,
     `- [Ardia vs Dia](${url("vs/dia/")}): Compare tabs, AI features, privacy and performance.`,
     `- [Ardia vs Helium](${url("vs/helium/")}): Compare performance, memory, power, tabs, Arc import, sync and automation.`,
     `- [Downloads](${url("downloads/")}): Latest builds and install commands for macOS, Windows, Linux, iPhone and Android.`,

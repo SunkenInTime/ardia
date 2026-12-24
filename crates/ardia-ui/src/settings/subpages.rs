@@ -1,3 +1,5 @@
+mod address_rows;
+
 use crate::primitives::tokens::typography::TextRole;
 use crate::scale::px;
 use ardia_state::{ProfileId, extension_rules};
@@ -12,6 +14,7 @@ use crate::msg::Msg;
 use crate::primitives::controls::{ButtonKind, IconButton, PushButton, Toggle, text_field};
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::list::{Row, group};
+use crate::primitives::sheets::sheet_message;
 use crate::primitives::text_input::{InputEvent, TextInput, focus_input, text_field_style};
 use crate::primitives::tokens::space;
 use crate::primitives::virtual_list::virtual_list;
@@ -136,6 +139,7 @@ pub struct SubState {
     pub engine_pending: Option<ardia_state::settings::EngineMode>,
     pub(crate) reveal_ticket: u64,
     editor: u64,
+    pub(crate) address_rows: gpui::ScrollHandle,
     pub(crate) list_watch: Option<Subscription>,
     pub(crate) filters_ticket: u64,
     pub(crate) filters_watch: Option<Subscription>,
@@ -1868,12 +1872,6 @@ pub fn close_sheet(
     cx.notify();
 }
 
-fn typed_address(view: &SettingsWindowView, cx: &Context<SettingsWindowView>) -> Vec<String> {
-    (0..data::ADDRESS_FIELDS.len())
-        .map(|index| field_text(view, index, cx))
-        .collect()
-}
-
 pub(crate) fn field_text(
     view: &SettingsWindowView,
     index: usize,
@@ -2075,7 +2073,7 @@ fn save_sheet(
         Some(Sheet::Address {
             saved, busy: false, ..
         }) => {
-            let values = typed_address(view, cx);
+            let values = address_rows::typed(view, cx);
             if values.iter().all(|v| v.trim().is_empty()) {
                 return;
             }
@@ -2096,7 +2094,7 @@ fn save_sheet(
                     {
                         return;
                     }
-                    let unchanged = typed_address(view, cx) == values;
+                    let unchanged = address_rows::typed(view, cx) == values;
                     let answer = result.ok().and_then(Result::ok);
                     if answer.is_some() && unchanged {
                         return close_sheet(view, window, cx);
@@ -2110,6 +2108,7 @@ fn save_sheet(
                         Some(id) => saved.get_or_insert_default().id = id.to_owned(),
                         None => *error = Some(crate::i18n::t(NOT_CONFIRMED).to_owned()),
                     }
+                    address_rows::show_the_focused_one(view, window, cx);
                     cx.notify();
                 });
             })
@@ -2135,24 +2134,18 @@ fn save_sheet(
             if number_field && digits.len() < 12 {
                 return;
             }
-            let name_index = if number_field { 1 } else { 0 };
-            let name = field_text(view, name_index, cx);
+            let name = field_text(view, usize::from(number_field), cx);
             let holds_a_card_number = name.chars().filter(char::is_ascii_digit).count() >= 12;
+            if let Some(Sheet::Card { error, .. }) = view.sub.sheet.as_mut() {
+                *error = holds_a_card_number
+                    .then(|| crate::i18n::t("The name can't contain a card number.").to_owned());
+            }
+            cx.notify();
             if holds_a_card_number {
-                if let Some(Sheet::Card { error, .. }) = view.sub.sheet.as_mut() {
-                    *error =
-                        Some(crate::i18n::t("The name can't contain a card number.").to_owned());
-                }
-                cx.notify();
                 return;
             }
             let card = data::card_input(saved.as_ref().map(|s| s.id.as_str()), &name, month, year);
             let number = number_field.then_some(Secret(digits));
-            let problem = if number_field {
-                "That isn't a valid card number."
-            } else {
-                "Couldn't save this card. Try again."
-            };
             call_from_editor(
                 view,
                 SettingsCall::SaveCard {
@@ -2162,6 +2155,12 @@ fn save_sheet(
                 },
                 cx,
                 move |view, result, cx| {
+                    let problem = match &result {
+                        Err(refusal) if refusal == "invalid number" => {
+                            "That isn't a valid card number."
+                        }
+                        _ => NOT_CONFIRMED,
+                    };
                     let saved = result
                         .ok()
                         .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned))
@@ -2648,13 +2647,17 @@ pub fn run(
             }
         }
         "pwCancelEdit" => {
-            if matches!(view.sub.sheet, Some(Sheet::Password { busy: true, .. })) {
-                return close_sheet(view, window, cx);
-            }
-            if let Some(Sheet::Password { editing, error, .. }) = view.sub.sheet.as_mut() {
-                *editing = false;
-                *error = None;
-            }
+            let Some(Sheet::Password {
+                editing,
+                error,
+                busy: false,
+                ..
+            }) = view.sub.sheet.as_mut()
+            else {
+                return;
+            };
+            *editing = false;
+            *error = None;
             view.sub.fields.clear();
             cx.notify();
         }
@@ -2834,6 +2837,7 @@ fn run_parameterised(
         };
         open_sheet(view, sheet, &fields, window, cx);
         name_fields(view, data::ADDRESS_FIELDS.map(|(_, title)| title), cx);
+        address_rows::keep_the_focused_one_in_view(view, window, cx);
     } else if let Some(id) = rest.strip_prefix("card:") {
         let saved = (id != "new")
             .then(|| {
@@ -3486,15 +3490,11 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                         .debug_selector(|| "add-site-field".into()),
                 )
                 .when_some(error, |this, error| {
-                    this.child(
-                        crate::primitives::sheets::sheet_note(if offered {
-                            p.text
-                        } else {
-                            p.destructive
-                        })
-                        .debug_selector(|| "add-site-error".into())
-                        .child(error),
-                    )
+                    this.child(sheet_message(
+                        if offered { p.text } else { p.destructive },
+                        "add-site-error",
+                        error,
+                    ))
                 })
                 .child(dialog_actions(
                     offered.then(|| {
@@ -3643,7 +3643,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                     )),
                 )
                 .when_some(error, |this, error| {
-                    this.child(crate::primitives::sheets::sheet_note(p.destructive).child(error))
+                    this.child(sheet_message(p.destructive, "password-error", error))
                 })
                 .child(dialog_actions(Some(delete), None, buttons, &p))
                 .into_any_element()
@@ -3668,6 +3668,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                     .into_any_element()
             });
             Dialog::sheet("address-sheet", SheetSize::L, &p)
+                .selector("address-sheet")
                 .on_dismiss(dismiss)
                 .child(dialog_title(
                     if saved.is_some() {
@@ -3679,9 +3680,9 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                     None,
                     &p,
                 ))
-                .child(div().mt(px(space::XXL)).child(group(&p, rows)))
+                .child(address_rows::draw(view, &p, rows))
                 .when_some(error, |this, error| {
-                    this.child(crate::primitives::sheets::sheet_note(p.destructive).child(error))
+                    this.child(sheet_message(p.destructive, "address-error", error))
                 })
                 .child(dialog_actions(
                     delete,
@@ -3833,7 +3834,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                     ],
                 )))
                 .when_some(error, |this, error| {
-                    this.child(crate::primitives::sheets::sheet_note(p.destructive).child(error))
+                    this.child(sheet_message(p.destructive, "card-error", error))
                 })
                 .child(dialog_actions(
                     delete,
@@ -3902,11 +3903,7 @@ pub fn sheet(view: &SettingsWindowView, cx: &gpui::App) -> Option<AnyElement> {
                 .child(label(SEARCH_FIELD_NAMES[3]))
                 .child(color_field)
                 .when_some(error, |this, error| {
-                    this.child(
-                        crate::primitives::sheets::sheet_note(p.destructive)
-                            .debug_selector(move || error_id.into())
-                            .child(error),
-                    )
+                    this.child(sheet_message(p.destructive, error_id, error))
                 })
                 .child(dialog_actions(
                     delete,

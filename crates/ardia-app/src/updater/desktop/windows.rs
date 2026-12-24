@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::progress::DesktopLabels;
 use super::{
     AUTOMATIC_CHECKS_KEY, DesktopUpdateDriver, attached_coordinator, data_dir, default_string,
-    drop_offer, held_update_dropped_with, later, later_on, set_default_integer, with_prefs,
+    drop_offer, held_update_dropped_with, later, later_on, set_default_string, with_prefs,
 };
 use crate::coordinator::AppCoordinator;
 use crate::net::Transport;
@@ -46,6 +46,12 @@ fn peek_install() -> Option<Install> {
     INSTALL
         .with(|slot| slot.borrow().clone())
         .unwrap_or_else(updates::read_current_install)
+}
+
+fn noted_update() -> Option<(u64, u64)> {
+    let note = default_string(INSTALL_FAILED_KEY)?;
+    let (from, to) = note.split_once(" to ")?;
+    Some((from.parse().ok()?, to.parse().ok()?))
 }
 
 fn feed() -> updates::Feed {
@@ -169,20 +175,43 @@ impl DesktopUpdateDriver for WindowsDriver {
         INSTALLING.with(|installing| installing.set(false));
     }
 
-    fn remember_install_failure(build: u64) {
-        set_default_integer(INSTALL_FAILED_KEY, build as i64);
+    fn note_update_at_quit(build: u64) {
+        if let Some(running) = install() {
+            set_default_string(INSTALL_FAILED_KEY, &format!("{} to {build}", running.build));
+        }
     }
 
     fn after_launch(coordinator: &AppCoordinator) {
-        if let Some(build) = default_string(INSTALL_FAILED_KEY) {
+        let installed = install().map_or(0, |install| install.build);
+        let noted = noted_update();
+        let failed = noted
+            .filter(|(from, _)| *from == installed)
+            .map(|(_, to)| to);
+        let changed_since = noted.is_some() && failed.is_none();
+        if default_string(INSTALL_FAILED_KEY).is_some() {
             with_prefs(|prefs| prefs.set(INSTALL_FAILED_KEY, Value::Null));
+        }
+        let blocked = data_dir()
+            .and_then(|dir| {
+                updates::take_blocked_note(&dir.join(updates::DOWNLOADS_FOLDER), installed)
+            })
+            .filter(|(build, _)| !changed_since && failed.is_none_or(|failed| failed <= *build));
+        let notice = if let Some((build, code)) = blocked {
+            log::info!("[updater] build {build} was refused before it changed anything ({code})");
+            updates::blocked_notice(code)
+        } else if let Some(build) = failed {
             log::info!(
-                "[updater] the installer for build {build} didn't start when Ardia last quit"
+                "[updater] the update to build {build} chosen when Ardia last quit didn't happen"
             );
-            if !coordinator.show_update_notice(updates::install_failure_notice()) {
+            updates::install_failure_notice()
+        } else {
+            return;
+        };
+        coordinator.once_a_window_is_visible(|coordinator| {
+            if !coordinator.show_update_notice(notice) {
                 log::info!("[updater] no window to tell about the failed update");
             }
-        }
+        });
     }
 
     fn on_channel_switched(channel: UpdateChannel) {

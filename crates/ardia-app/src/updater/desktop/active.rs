@@ -32,8 +32,8 @@ pub fn held_update_dropped() {
     held_update_dropped_with::<ActiveDriver>();
 }
 
-pub fn remember_install_failure(build: u64) {
-    remember_install_failure_with::<ActiveDriver>(build);
+pub fn note_update_at_quit(build: u64) {
+    note_update_at_quit_with::<ActiveDriver>(build);
 }
 
 pub fn after_launch(coordinator: &AppCoordinator) {

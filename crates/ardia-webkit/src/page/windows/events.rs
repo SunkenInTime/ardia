@@ -118,7 +118,10 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
         let me = Rc::downgrade(page);
         web.add_HistoryChanged(
             &HistoryChangedEventHandler::create(Box::new(move |_, _| {
-                with(&me, |page| page.queue_navigation())
+                with(&me, |page| {
+                    page.read_history();
+                    page.queue_navigation();
+                })
             })),
             &mut token,
         )?;

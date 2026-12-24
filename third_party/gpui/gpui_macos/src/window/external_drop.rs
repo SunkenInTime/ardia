@@ -531,7 +531,7 @@ mod tests {
     }
 
     fn pasteboard_with(objects: &[Retained<AnyObject>]) -> Retained<NSPasteboard> {
-        let pasteboard = NSPasteboard::pasteboardWithUniqueName();
+        let pasteboard = crate::window::test_pasteboard();
         pasteboard.clearContents();
         let writers = objects
             .iter()

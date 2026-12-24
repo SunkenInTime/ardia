@@ -42,12 +42,13 @@ impl FrameTimer {
         if self.armed.get() {
             return Ok(());
         }
+        self.arm_after(Duration::from_nanos(1))
+    }
+
+    pub(crate) fn arm_after(&self, delay: Duration) -> io::Result<()> {
         self.set(libc::itimerspec {
             it_interval: timespec(self.interval),
-            it_value: libc::timespec {
-                tv_sec: 0,
-                tv_nsec: 1,
-            },
+            it_value: timespec(delay.max(Duration::from_nanos(1))),
         })?;
         self.armed.set(true);
         Ok(())
@@ -115,6 +116,15 @@ impl FrameDemand {
         }
     }
 
+    pub(crate) fn request_after(&self, delay: Duration) {
+        self.requested.set(true);
+        if let Some(timer) = self.timer.borrow().as_ref()
+            && let Err(error) = timer.arm_after(delay)
+        {
+            log::error!("delaying the X11 frame timer: {error}");
+        }
+    }
+
     pub(crate) fn attach(&self, timer: FrameTimer) {
         self.requested.set(true);
         *self.timer.borrow_mut() = Some(timer);
@@ -151,6 +161,25 @@ mod tests {
             revents: 0,
         };
         unsafe { libc::poll(&mut poll, 1, 50) > 0 }
+    }
+
+    #[test]
+    fn a_delayed_request_isnt_hurried_by_later_ones() {
+        let timer = FrameTimer::new(Duration::from_millis(1)).unwrap();
+        let demand = FrameDemand::default();
+        demand.attach(timer.clone());
+        assert!(pending(&timer));
+        timer.acknowledge();
+
+        demand.begin_frame();
+        demand.request_after(Duration::from_secs(60));
+        demand.request();
+        demand.settle();
+        assert!(timer.is_armed());
+        assert!(!pending(&timer), "another update doesn't draw early");
+
+        demand.request_after(Duration::from_millis(5));
+        assert!(pending(&timer), "the delayed frame comes");
     }
 
     #[test]

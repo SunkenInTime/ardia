@@ -328,40 +328,52 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         timeout-minutes: 6
         with: *lint-checkout
-      - &start-linux-sources
-        name: Check out Linux sources during sticky disk and Rust setup
+      - name: Expand Linux sources using main's cached blobs
         env:
           GPUI_SOURCES: *gpui-sources
-        run: &expand-sources |
-          set -euo pipefail
-          rm -f "$RUNNER_TEMP/sources.status"
-          cat > "$RUNNER_TEMP/sources.sh" <<'BASH'
-          export GIT_TERMINAL_PROMPT=0
-          if [[ -n "${GPUI_SOURCES:-}" ]]; then
-            args=(sparse-checkout set --cone --stdin)
-          elif [[ "${GITHUB_JOB:-}" == windows-build ]]; then
-            args=(-c core.sparseCheckoutCone=false sparse-checkout add --stdin)
-          else
-            args=(sparse-checkout set --no-cone --stdin)
-          fi
-          limit=(/usr/bin/timeout -k 5 55)
-          if [[ ! -x /usr/bin/timeout ]]; then
-            limit=(perl -e 'alarm 55; exec @ARGV')
-          fi
-          for attempt in 1 2 3; do
-            rc=0
-            if gitdir=$(git rev-parse --git-dir); then
-              rm -f "$gitdir/index.lock" "$gitdir/info/sparse-checkout.lock"
+          EXPAND_SOURCES: &expand-sources |
+            set -euo pipefail
+            rm -f "$RUNNER_TEMP/sources.status"
+            cat > "$RUNNER_TEMP/sources.sh" <<'BASH'
+            export GIT_TERMINAL_PROMPT=0
+            if [[ -n "${GPUI_SOURCES:-}" ]]; then
+              args=(sparse-checkout set --cone --stdin)
+            elif [[ "${GITHUB_JOB:-}" == windows-build ]]; then
+              args=(-c core.sparseCheckoutCone=false sparse-checkout add --stdin)
+            else
+              args=(sparse-checkout set --no-cone --stdin)
             fi
-            "${limit[@]}" git "${args[@]}" <<< "${GPUI_SOURCES:-$WINDOWS_SOURCES}" || rc=$?
-            [[ $rc == 0 ]] && break
-            echo "Sparse checkout attempt $attempt failed ($rc)"
-            [[ $attempt == 3 ]] || sleep "$attempt"
-          done
-          echo "$rc" > "$RUNNER_TEMP/sources.part"
-          mv "$RUNNER_TEMP/sources.part" "$RUNNER_TEMP/sources.status"
+            limit=(/usr/bin/timeout -k 5 55)
+            if [[ ! -x /usr/bin/timeout ]]; then
+              limit=(perl -e 'alarm 55; exec @ARGV')
+            fi
+            for attempt in 1 2 3; do
+              rc=0
+              if gitdir=$(git rev-parse --git-dir); then
+                rm -f "$gitdir/index.lock" "$gitdir/info/sparse-checkout.lock"
+              fi
+              "${limit[@]}" git "${args[@]}" <<< "${GPUI_SOURCES:-$WINDOWS_SOURCES}" || rc=$?
+              [[ $rc == 0 ]] && break
+              echo "Sparse checkout attempt $attempt failed ($rc)"
+              [[ $attempt == 3 ]] || sleep "$attempt"
+            done
+            echo "$rc" > "$RUNNER_TEMP/sources.part"
+            mv "$RUNNER_TEMP/sources.part" "$RUNNER_TEMP/sources.status"
+            BASH
+            nohup bash "$RUNNER_TEMP/sources.sh" > "$RUNNER_TEMP/sources.log" 2>&1 </dev/null &
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/sticky-ready" "$RUNNER_TEMP/sources.status"
+          nohup bash -s >"$RUNNER_TEMP/source-pack.log" 2>&1 <<'BASH' &
+          if [[ $(git config --get remote.origin.promisor) == true ]]; then
+            until [[ -f "$RUNNER_TEMP/sticky-ready" || $SECONDS -ge 12 ]]; do sleep 0.05; done
+            pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+            if [[ -f "$RUNNER_TEMP/sticky-ready" && -s "$pack" ]]; then
+              timeout 10 git index-pack --stdin <"$pack" || echo "Source pack unavailable, fetching from origin"
+            fi
+          fi
+          bash -ec "$EXPAND_SOURCES" || echo 1 > "$RUNNER_TEMP/sources.status"
           BASH
-          nohup bash "$RUNNER_TEMP/sources.sh" > "$RUNNER_TEMP/sources.log" 2>&1 </dev/null &
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -382,8 +394,11 @@ jobs:
           key: gpui-lint-linux-v1
           path: /home/runner/.gpui-cache/lint
           commit: "true"
-      - name: Prepare sticky disk writes
-        run: scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
+      - &prepare-sticky-writes
+        name: Prepare sticky disk writes
+        run: |
+          scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
+          touch "$RUNNER_TEMP/sticky-ready"
       - name: Prepare lint cache directories and dev packages
         run: |
           set -euo pipefail
@@ -410,7 +425,8 @@ jobs:
           set -euo pipefail
           status="$RUNNER_TEMP/sources.status"
           until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
-          cat "$RUNNER_TEMP/sources.log"
+          if [ -f "$RUNNER_TEMP/source-pack.log" ]; then cat "$RUNNER_TEMP/source-pack.log"; fi
+          if [ -f "$RUNNER_TEMP/sources.log" ]; then cat "$RUNNER_TEMP/sources.log"; fi
           [[ -f "$status" ]] || { echo "::error::Linux source checkout timed out"; exit 1; }
           [[ $(<"$status") == 0 ]] || { echo "::error::Linux source checkout failed"; exit 1; }
           python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" "$CARGO_TARGET_DIR/gpui-source-times.json"
@@ -480,6 +496,14 @@ jobs:
           : "${LOCK:?Missing sticky disk lock hash}"
           python3 -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$CARGO_TARGET_DIR/gpui-source-times.json"
           printf '%s\n' "$LOCK" > "$CARGO_TARGET_DIR/gpui-lock-hash"
+      - name: Cache checked-out source blobs for the next sparse checkout
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          pack="${CARGO_TARGET_DIR%/target}/sources.pack"
+          git ls-files -ts | awk '$1 == "H" && $2 != "160000" {print $3}' |
+            git pack-objects --window=0 --stdout >"$pack.part"
+          mv "$pack.part" "$pack"
       - name: Bound sticky disk usage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 -I scripts/ci/gpui-tests.py prune-sticky "${CARGO_TARGET_DIR%/target}"
@@ -497,6 +521,7 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
@@ -515,7 +540,8 @@ jobs:
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: *linux-bootstrap
-      - name: Expand Linux sources using main's cached blobs
+      - &start-linux-sources
+        name: Expand Linux sources using main's cached blobs
         env:
           GPUI_SOURCES: *gpui-sources
           EXPAND_SOURCES: *expand-sources
@@ -552,10 +578,7 @@ jobs:
           key: gpui-linux-build-v1
           path: /home/runner/.gpui-cache/linux
           commit: "true"
-      - name: Prepare sticky disk writes
-        run: |
-          scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
-          touch "$RUNNER_TEMP/sticky-ready"
+      - *prepare-sticky-writes
       - name: Prepare Linux build cache directories and dev packages
         run: |
           set -euo pipefail
@@ -584,19 +607,19 @@ jobs:
           times_file: /home/runner/.gpui-cache/linux/target/gpui-source-times.json
           use_mold: "true"
       - *finish-linux-sources
-      - name: Show source pack reuse
-        run: cat "$RUNNER_TEMP/source-pack.log"
       - name: Build and archive Linux tests
         env:
           HARNESSES: ${{ needs.plan.outputs.run_linux_os == 'true' && '--harnesses' || '' }}
           VISUAL: ${{ needs.plan.outputs.linux_visual == 'true' && '--visual' || '' }}
-          UNIFY_CRATES: ${{ steps.env.outputs.main_lock_hit == 'true' && needs.plan.outputs.full != 'true' && needs.plan.outputs.linux_unify_crates_csv || '' }}
-          PRUNE_STALE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.full == 'true' && '--prune-stale-executables' || '' }}
+          UNIFY_CRATES: ${{ needs.plan.outputs.full != 'true' && needs.plan.outputs.linux_unify_crates_csv || '' }}
+          PRUNE_STALE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '--prune-stale-executables' || '' }}
         run: |
           args=(linux-build "$RUNNER_TEMP/gpui-linux-tests" --crates "$GPUI_CRATES")
           [ -n "$HARNESSES" ] && args+=("$HARNESSES")
           [ -n "$VISUAL" ] && args+=("$VISUAL")
-          [ -n "$UNIFY_CRATES" ] && args+=(--unify-crates "$UNIFY_CRATES")
+          if [ -n "$UNIFY_CRATES" ] && [ -s "$CARGO_TARGET_DIR/gpui-lock-hash" ]; then
+            args+=(--unify-crates "$UNIFY_CRATES")
+          fi
           [ -n "$PRUNE_STALE" ] && args+=("$PRUNE_STALE")
           python3 -I scripts/ci/gpui-tests.py "${args[@]}"
       - name: Discard Linux build writes during upload
@@ -614,7 +637,8 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env: *sticky-lock
         run: *record-sticky-cache
-      - name: Cache checked-out source blobs for the next sparse checkout
+      - &save-sources-pack
+        name: Cache checked-out source blobs for the next sparse checkout
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
@@ -633,7 +657,7 @@ jobs:
     name: GPUI Linux (x64) shard ${{ matrix.shard }}
     needs: [plan, linux]
     if: ${{ !cancelled() && needs.linux.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -699,6 +723,7 @@ jobs:
           full_hash=$(tr ' ' '\n' <<<"$full_packages" | sort -u | sha256sum | cut -c1-16)
           {
             echo "packages=$packages"
+            echo "full_packages=$full_packages"
             echo "hash=$hash"
             echo "full_hash=$full_hash"
             echo "period=$(( $(date +%s) / (6 * 86400) ))"
@@ -706,7 +731,6 @@ jobs:
               echo "restore_keys="
             else
               echo "restore_keys<<EOF"
-              echo "apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${hash}-"
               echo "apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${full_hash}-"
               echo "EOF"
             fi
@@ -716,7 +740,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
-          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.hash }}-${{ steps.apt-meta.outputs.period }}
+          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.full_hash }}-${{ steps.apt-meta.outputs.period }}
           restore-keys: ${{ steps.apt-meta.outputs.restore_keys }}
       - uses: ./.github/actions/tune-runner
         with:
@@ -724,10 +748,10 @@ jobs:
       - name: Start Linux runtime packages
         env:
           ARDIA_APT_EATMYDATA: "1"
-          PACKAGES: ${{ steps.apt-meta.outputs.packages }}
+          PACKAGES: ${{ matrix.shard == 1 && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true' && steps.apt-meta.outputs.full_packages || steps.apt-meta.outputs.packages }}
           ARDIA_APT_OFFLINE: "1"
           ARDIA_APT_CACHE_READ_ONLY: ${{ matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main' || steps.packages.outputs.cache-hit == 'true' }}
-          ARDIA_APT_CACHE_EXTRA: ${{ (matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main') && steps.apt-meta.outputs.hash != steps.apt-meta.outputs.full_hash && startsWith(steps.packages.outputs.cache-matched-key, format('apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-{0}-', steps.apt-meta.outputs.full_hash)) && 'xvfb xauth mesa-vulkan-drivers' || '' }}
+          ARDIA_APT_CACHE_EXTRA: ${{ (matrix.shard != 1 || github.event_name != 'push' || github.ref != 'refs/heads/main' || steps.packages.outputs.cache-hit == 'true') && steps.apt-meta.outputs.hash != steps.apt-meta.outputs.full_hash && startsWith(steps.packages.outputs.cache-matched-key, format('apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-{0}-', steps.apt-meta.outputs.full_hash)) && 'xvfb xauth mesa-vulkan-drivers' || '' }}
         run: |
           set -euo pipefail
           echo "LD_PRELOAD=" >> "$GITHUB_ENV"
@@ -775,7 +799,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
-          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.hash }}-${{ steps.apt-meta.outputs.period }}
+          key: apt-v1-ubuntu-24.04-x86_64-gpui-runtime-debs-${{ steps.apt-meta.outputs.full_hash }}-${{ steps.apt-meta.outputs.period }}
       - name: Portable tests and harnesses
         env:
           GPUI_TESTS_DEADLINE: 900
@@ -1002,7 +1026,7 @@ jobs:
           GPUI_FFMPEG_STATUS: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.status', runner.temp) || '' }}
           GPUI_FFMPEG_LOG: ${{ needs.plan.outputs.macos_attached == 'true' && format('{0}/ffmpeg-install.log', runner.temp) || '' }}
           UNIFY_CRATES: >-
-            ${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' ||
+            ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' ||
             (needs.plan.outputs.macos_all_tests != 'true' && contains(format(',{0},', env.GPUI_CRATES), ',ardia-app,')))
             && needs.plan.outputs.macos_unify_crates_csv || '' }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
@@ -1060,8 +1084,12 @@ jobs:
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
           crates: ${{ env.GPUI_CRATES }}
+      - id: bundle-day
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
       - id: bundle-probe
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.outputs.run_macos_bundle == 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-day.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1072,20 +1100,22 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: &bundle-key gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-bundle
+          key: &bundle-key gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-${{ steps.bundle-day.outputs.day }}
       - id: isolate-native
-        if: steps.bundle-probe.outcome == 'success' && steps.bundle-probe.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-probe.outcome == 'success' && steps.bundle-probe.outputs.cache-hit != 'true'
         continue-on-error: true
         run: mv target "$RUNNER_TEMP/native-target"
       - id: bundle-cache
-        if: steps.isolate-native.outcome == 'success'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.isolate-native.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: *bundle-paths
           key: *bundle-key
-          restore-keys: gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-
+          restore-keys: |
+            gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-
+            gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-
       - id: warm-bundle
         name: Warm the default app features for PR bundles
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-cache.outcome == 'success' && steps.bundle-cache.outputs.cache-hit != 'true'
@@ -1104,7 +1134,7 @@ jobs:
           . scripts/lib/releases.sh
           MACOSX_DEPLOYMENT_TARGET="$(app_version_setting ARDIA_MIN_MACOS)"
           export MACOSX_DEPLOYMENT_TARGET
-          ARDIA_LINK_CHROMIUM_FRAMEWORK="" cargo build --locked -p ardia-app --message-format=json-render-diagnostics > "$RUNNER_TEMP/bundle.jsonl"
+          ARDIA_LINK_CHROMIUM_FRAMEWORK="" cargo build --locked -p ardia-app --bin ardia --features bin --message-format=json-render-diagnostics > "$RUNNER_TEMP/bundle.jsonl"
           python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.warm-bundle.outcome == 'success'
         continue-on-error: true
@@ -1113,7 +1143,7 @@ jobs:
         with:
           key_prefix: gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}
           lock: ${{ steps.env.outputs.lock }}
-          main_scope: main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-bundle
+          main_scope: main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-${{ steps.bundle-day.outputs.day }}
           metal_stamp: ${{ steps.env.outputs.metal_stamp }}
           xcode_build: ${{ steps.env.outputs.xcode_build }}
           save: "true"
@@ -1123,7 +1153,7 @@ jobs:
     name: GPUI lint (macOS)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_lint == 'true' }}
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
@@ -1253,7 +1283,7 @@ jobs:
             xattr -d com.apple.quarantine Ardia-$HEAD_SHA.dmg
           EOF
           for attempt in 1 2 3; do
-            hdiutil create -quiet -volname "$volume" -srcfolder "$stage/Ardia.app" -srcfolder "$readme" -ov -format ULFO "$DMG" && break
+            hdiutil create -quiet -volname "$volume" -srcfolder "$stage/Ardia.app" -srcfolder "$readme" -ov -format UDZO -imagekey zlib-level=1 "$DMG" && break
             [ "$attempt" = 3 ] && { echo "::error::DMG creation failed 3 times"; exit 1; }
             echo "::warning::DMG creation failed on attempt $attempt, retrying"
             sleep $((attempt * 5))
@@ -1363,8 +1393,7 @@ jobs:
           key: gpui-windows-lint-v1
           path: /home/runner/.gpui-cache/windows-lint
           commit: "true"
-      - name: Prepare sticky disk writes
-        run: scripts/ci/gpui-linux-sticky.sh prepare "${CARGO_TARGET_DIR%/target}" "${{ steps.sticky_reader.outcome }}"
+      - *prepare-sticky-writes
       - id: cache-prep
         name: Prepare Windows lint cache directories
         run: |
@@ -1417,7 +1446,7 @@ jobs:
         if: steps.cache-prep.outputs.xwin_warm != 'true' && steps.xwin-cache.outputs.cache-hit == 'true'
         run: cp -a "$RUNNER_TEMP/cargo-xwin/." "$XWIN_CACHE_DIR/"
       - if: steps.cache-prep.outputs.cargo_xwin_warm != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
         with:
           tool: cargo-xwin@0.23.1
       - name: Persist cargo-xwin binary in sticky disk
@@ -1486,6 +1515,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env: *sticky-lock
         run: *record-sticky-cache
+      - *save-sources-pack
       - name: Bound sticky disk usage
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: python3 -I scripts/ci/gpui-tests.py prune-sticky "${CARGO_TARGET_DIR%/target}"
@@ -1503,6 +1533,8 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+      CARGO_PROFILE_DEV_CODEGEN_UNITS: "128"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
@@ -1661,6 +1693,30 @@ jobs:
             fi
           fi
       - uses: ./.github/actions/tune-runner
+      - id: selectors
+        name: Discover focused Windows tests during cache restore
+        if: needs.plan.outputs.windows_tests == 'focused' || needs.plan.outputs.windows_tests == 'mixed'
+        run: |
+          path="$(mktemp -d "$RUNNER_TEMP/win-selectors.XXXXXX")/selectors.json"
+          if command -v cygpath >/dev/null 2>&1; then
+            path=$(cygpath -m "$path")
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+          cat > "$RUNNER_TEMP/win-selectors.sh" <<'BASH'
+          status="$RUNNER_TEMP/sources.status"
+          until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
+          [[ -f "$status" && $(<"$status") == 0 ]] || exit 1
+          python_cmd=""
+          for candidate in /c/hostedtoolcache/windows/Python/3.12.*/x64/python.exe "$(command -v python || true)" "$(command -v python3 || true)"; do
+            if [[ -n "$candidate" && -x "$candidate" ]] && "$candidate" -I -c "import sys; assert sys.version_info >= (3, 11)" >/dev/null 2>&1; then
+              python_cmd="$candidate"
+              break
+            fi
+          done
+          [[ -n "$python_cmd" ]] || exit 1
+          exec "$python_cmd" -I scripts/ci/gpui-tests.py windows-selectors "$1" --crates "$GPUI_CRATES" --portable-crates "$PORTABLE_CRATES"
+          BASH
+          nohup bash "$RUNNER_TEMP/win-selectors.sh" "$path" > "$RUNNER_TEMP/win-selectors.log" 2>&1 </dev/null &
       - id: env
         uses: ./.github/actions/rust-env
         with:
@@ -1687,7 +1743,8 @@ jobs:
           python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
       - name: Build the tests once, pack them and run the doctests
         env:
-          UNIFY_CRATES: ${{ needs.plan.outputs.full != 'true' && (steps.env.outputs.main_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}
+          GPUI_WINDOWS_SELECTORS: ${{ steps.selectors.outputs.path }}
+          UNIFY_CRATES: ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}
           FULL_WINDOWS: ${{ needs.plan.outputs.full }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
         run: |
