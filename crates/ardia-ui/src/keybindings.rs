@@ -1,3 +1,4 @@
+pub mod page_keyboard;
 pub mod plugins;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
