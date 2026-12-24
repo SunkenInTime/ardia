@@ -1,17 +1,23 @@
 use std::cell::{Cell, RefCell};
 
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, IsWindowEnabled, SetFocus,
     ToUnicodeEx, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
+    VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
-    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SendMessageW,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN,
-    WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, EnableMenuItem, GA_ROOT, GW_OWNER, GWL_STYLE, GetAncestor, GetClassNameW,
+    GetSystemMenu, GetWindow, GetWindowLongW, GetWindowRect, HC_ACTION, HHOOK, IsWindow,
+    IsWindowVisible, MF_ENABLED, MF_GRAYED, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW,
+    SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, SetWindowsHookExW,
+    TPM_RETURNCMD, TrackPopupMenu, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR,
+    WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WS_CAPTION, WS_MAXIMIZE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
@@ -46,6 +52,7 @@ enum Route {
     Leave,
     Redirect(isize),
     CopyTo(isize),
+    Swallow,
 }
 
 struct PageKeys {
@@ -167,12 +174,14 @@ thread_local! {
         })
     };
     static KEYBOARD: Cell<Keyboard> = const { Cell::new(Keyboard::SYSTEM) };
+    static WINDOW_MENU_OPEN: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone, Copy)]
 struct Keyboard {
     give: fn(HWND),
     holder: fn() -> HWND,
+    window_menu: fn(HWND),
 }
 
 impl Keyboard {
@@ -181,6 +190,7 @@ impl Keyboard {
             SetFocus(window);
         },
         holder: || unsafe { GetFocus() },
+        window_menu: track_window_menu,
     };
 
     fn moves_to(self, window: HWND) -> bool {
@@ -421,8 +431,75 @@ fn forward_page_escape(target: HWND) -> bool {
     forwarded
 }
 
+fn window_menu_items(style: u32) -> [(u32, bool); 5] {
+    let has = |bit: u32| style & bit != 0;
+    let maximized = has(WS_MAXIMIZE);
+    [
+        (SC_RESTORE, maximized),
+        (SC_MOVE, !maximized),
+        (SC_SIZE, has(WS_THICKFRAME) && !maximized),
+        (SC_MINIMIZE, has(WS_MINIMIZEBOX)),
+        (SC_MAXIMIZE, has(WS_MAXIMIZEBOX) && !maximized),
+    ]
+}
+
+fn track_window_menu(owner: HWND) {
+    let style = unsafe { GetWindowLongW(owner, GWL_STYLE) } as u32;
+    let menu = unsafe { GetSystemMenu(owner, 0) };
+    if style & WS_SYSMENU == 0 || menu.is_null() {
+        return;
+    }
+    for (command, enabled) in window_menu_items(style) {
+        let state = if enabled { MF_ENABLED } else { MF_GRAYED };
+        unsafe { EnableMenuItem(menu, command, state) };
+    }
+    let (mut frame, mut bounds) = (RECT::default(), RECT::default());
+    let command = unsafe {
+        AdjustWindowRectExForDpi(&mut frame, style | WS_CAPTION, 0, 0, GetDpiForWindow(owner));
+        GetWindowRect(owner, &mut bounds);
+        TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD,
+            bounds.left - frame.left,
+            bounds.top - frame.top,
+            0,
+            owner,
+            std::ptr::null(),
+        )
+    };
+    if command != 0 && unsafe { IsWindow(owner) } != 0 {
+        unsafe { PostMessageW(owner, WM_SYSCOMMAND, command as WPARAM, 0) };
+    }
+}
+
+fn window_menu_key(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<Route> {
+    let alt_held = lparam & (1 << 29) != 0;
+    if message != WM_SYSCHAR || wparam != usize::from(VK_SPACE) || !alt_held {
+        return None;
+    }
+    let owner = hosted_page_owner(target)?;
+    let cx = PAGE_KEYS.with_borrow(|keys| {
+        let watched = keys.watched.iter().find(|watched| watched.owner == owner)?;
+        Some(watched.cx.clone())
+    })?;
+    let repeat = lparam & (1 << 30) != 0;
+    if !repeat {
+        cx.spawn(async move |_| {
+            let keyboard = KEYBOARD.get();
+            let page_has_keyboard = hosted_page_owner((keyboard.holder)()) == Some(owner);
+            if page_has_keyboard && !WINDOW_MENU_OPEN.replace(true) {
+                (keyboard.window_menu)(owner as HWND);
+                WINDOW_MENU_OPEN.set(false);
+            }
+        })
+        .detach();
+    }
+    Some(Route::Swallow)
+}
+
 fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     match message {
+        WM_KEYDOWN | WM_SYSKEYDOWN if WINDOW_MENU_OPEN.get() => Route::Leave,
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let repeat = lparam & (1 << 30) != 0;
             let again = PAGE_KEYS.with_borrow_mut(|keys| {
@@ -467,8 +544,14 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
         WM_KEYUP | WM_SYSKEYUP => {
             PAGE_KEYS.with_borrow_mut(|keys| keys.release(target as isize, wparam & 0xFFFF))
         }
-        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => PAGE_KEYS
-            .with_borrow(|keys| keys.typed_by_claimed_key(target as isize, scan_of(lparam))),
+        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => {
+            let claimed = PAGE_KEYS
+                .with_borrow(|keys| keys.typed_by_claimed_key(target as isize, scan_of(lparam)));
+            if claimed != Route::Leave {
+                return claimed;
+            }
+            window_menu_key(message, target, wparam, lparam).unwrap_or(Route::Leave)
+        }
         _ => Route::Leave,
     }
 }
@@ -484,6 +567,9 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
             },
             Route::CopyTo(owner) => unsafe {
                 PostMessageW(owner as HWND, seen.message, seen.wParam, seen.lParam);
+            },
+            Route::Swallow => unsafe {
+                std::ptr::write_unaligned(&raw mut (*queued).message, WM_NULL);
             },
         }
     }
@@ -642,6 +728,16 @@ mod tests {
     }
 
     fn sent_from(target: HWND, message: u32, wparam: usize, scan: isize, removed: bool) -> HWND {
+        delivered(target, message, wparam, scan, removed).0
+    }
+
+    fn delivered(
+        target: HWND,
+        message: u32,
+        wparam: usize,
+        scan: isize,
+        removed: bool,
+    ) -> (HWND, u32) {
         let mut queued = MSG {
             hwnd: target,
             message,
@@ -657,7 +753,7 @@ mod tests {
                 &mut queued as *mut MSG as LPARAM,
             )
         };
-        queued.hwnd
+        (queued.hwnd, queued.message)
     }
 
     fn copies_queued_for(owner: HWND, message: u32) -> usize {
@@ -686,6 +782,7 @@ mod tests {
         static FAKE_FOCUS: Cell<isize> = const { Cell::new(0) };
         static DEVTOOLS_FOCUSED: Cell<bool> = const { Cell::new(false) };
         static FOCUS_STICKS: Cell<bool> = const { Cell::new(true) };
+        static WINDOW_MENUS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     }
 
     fn keyboard_moves(moves: bool) {
@@ -697,6 +794,7 @@ mod tests {
                 }
             },
             holder: || FAKE_FOCUS.get() as HWND,
+            window_menu: |owner| WINDOW_MENUS.with_borrow_mut(|menus| menus.push(owner as isize)),
         });
     }
 
@@ -805,6 +903,71 @@ mod tests {
         assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.page);
         PAGE_KEYS.with_borrow(|keys| assert!(keys.hook.is_null()));
         unsafe { DestroyWindow(dialog) };
+    }
+
+    #[gpui::test]
+    fn alt_space_in_a_hosted_page_opens_its_ardia_windows_menu_once(cx: &mut gpui::TestAppContext) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        let stranger = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        let space = usize::from(VK_SPACE);
+        let (alt, held) = (1 << 13, 1 << 14);
+        let press = |page: HWND, message, flags| {
+            FAKE_FOCUS.set(page as isize);
+            delivered(page, message, space, 0x39 | flags, true).1
+        };
+
+        for page in [ardia.page, ardia.page_window] {
+            assert_eq!(press(page, WM_SYSCHAR, alt), WM_NULL);
+            assert_eq!(press(page, WM_SYSCHAR, alt | held), WM_NULL);
+            WINDOW_MENUS.with_borrow(|menus| assert!(menus.is_empty(), "never inside the hook"));
+            cx.run_until_parked();
+            assert_eq!(WINDOW_MENUS.take(), [ardia.owner as isize]);
+            assert_eq!(
+                FAKE_FOCUS.get(),
+                page as isize,
+                "the page keeps the keyboard"
+            );
+        }
+
+        assert_eq!(press(ardia.page, WM_CHAR, 0), WM_CHAR, "a space is typing");
+        assert_eq!(press(stranger.page, WM_SYSCHAR, alt), WM_SYSCHAR);
+        unsafe { EnableWindow(ardia.owner, 0) };
+        assert_eq!(press(ardia.page, WM_SYSCHAR, alt), WM_SYSCHAR);
+        unsafe { EnableWindow(ardia.owner, 1) };
+        PAGE_KEYS.with_borrow_mut(|keys| {
+            keys.claim(
+                ardia.owner as isize,
+                ardia.page as isize,
+                space,
+                0x39,
+                |_| false,
+            )
+        });
+        assert_eq!(
+            delivered(ardia.page, WM_SYSCHAR, space, 0x39 | alt, true),
+            (ardia.owner, WM_SYSCHAR),
+            "Alt+Space bound to a shortcut goes where its key went"
+        );
+        cx.run_until_parked();
+        WINDOW_MENUS.with_borrow(|menus| assert!(menus.is_empty()));
+
+        let enabled = |style| window_menu_items(style).map(|(_, enabled)| enabled);
+        assert_eq!(
+            enabled(WS_OVERLAPPEDWINDOW),
+            [false, true, true, true, true]
+        );
+        assert_eq!(
+            enabled(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE),
+            [true, false, false, true, false]
+        );
+        assert_eq!(
+            enabled(WS_CAPTION | WS_SYSMENU),
+            [false, true, false, false, false]
+        );
+        forget(handle);
     }
 
     thread_local! {
