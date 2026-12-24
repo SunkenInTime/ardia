@@ -63,7 +63,7 @@ fn switches(args: &[String]) -> impl Iterator<Item = (&str, Option<&str>)> {
 }
 
 fn software_angle(value: Option<&str>) -> bool {
-    value.is_some_and(|value| value.starts_with("swiftshader"))
+    value.is_some_and(|value| value.starts_with("swiftshader") || value.starts_with("d3d11-warp"))
 }
 
 pub fn reading_of(argv: &[String]) -> Option<GpuReading> {

@@ -10,6 +10,12 @@ pub fn enter_pty_if_requested() {}
 
 pub(crate) fn configure_prewarm() {}
 
+#[cfg(windows)]
+pub(crate) fn start_gpu_access(coordinator: &Arc<AppCoordinator>) {
+    crate::gpu_access::start(coordinator);
+}
+
+#[cfg(not(windows))]
 pub(crate) fn start_gpu_access(_: &Arc<AppCoordinator>) {}
 
 pub(crate) fn install_background_guard(_: &LaunchConfig) -> anyhow::Result<()> {

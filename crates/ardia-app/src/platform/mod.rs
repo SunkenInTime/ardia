@@ -8,8 +8,9 @@ pub(crate) mod active_icon_theme;
 pub(crate) mod adopt;
 #[path = "../app_commands/platform.rs"]
 pub(crate) mod app_commands;
-#[path = "../app_icons/platform.rs"]
-pub(crate) mod app_icons;
+#[cfg_attr(windows, path = "../app_icons/windows.rs")]
+#[cfg_attr(not(windows), path = "../app_icons/platform.rs")]
+pub mod app_icons;
 #[cfg(test)]
 #[path = "../little_handoff/app_links.rs"]
 mod app_links;
@@ -32,13 +33,15 @@ pub(crate) mod bundle_icon;
 pub(crate) mod calendar;
 #[path = "../capture/platform.rs"]
 pub(crate) mod capture;
+#[cfg(not(windows))]
 #[path = "../child_cpu/stub.rs"]
 pub(crate) mod child_cpu_stub;
 #[path = "../close_warnings/platform.rs"]
 pub(crate) mod close_warnings;
 #[path = "../context_menu_share/platform.rs"]
 pub(crate) mod context_menu_share;
-#[path = "../control_signals/platform.rs"]
+#[cfg_attr(windows, path = "../control_signals/windows.rs")]
+#[cfg_attr(not(windows), path = "../control_signals/platform.rs")]
 pub(crate) mod control_signals;
 #[path = "../import_readers/dia_tabs.rs"]
 pub mod dia_tabs;
@@ -60,7 +63,8 @@ pub(crate) mod full_screen_menu_bar;
 mod gesture_dispatch;
 #[path = "../global_hotkey/shortcut.rs"]
 mod global_shortcut;
-#[path = "../gpu_access/platform.rs"]
+#[cfg_attr(windows, path = "../gpu_access/windows.rs")]
+#[cfg_attr(not(windows), path = "../gpu_access/platform.rs")]
 pub(crate) mod gpu_access;
 #[path = "../host_window/gpui.rs"]
 pub(crate) mod gpui_window;
@@ -215,6 +219,9 @@ pub(crate) fn gpui_window_handle(window: &gpui::Window) -> ardia_platform::HostW
     ardia_platform::HostWindowHandle::from_raw(window.window_handle().window_id().as_u64() as usize)
 }
 
+#[cfg(windows)]
+pub(crate) use control_signals::when_locked as observe_screen_lock;
+#[cfg(not(windows))]
 pub(crate) fn observe_screen_lock(_locked: impl Fn() + 'static) {}
 
 #[cfg(unix)]

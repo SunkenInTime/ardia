@@ -1,3 +1,7 @@
+#[cfg(windows)]
+pub use crate::platform::app_icons::file_icon_png;
+
+#[cfg(not(windows))]
 pub fn file_icon_png(_: &str, _: f64) -> Option<Vec<u8>> {
     None
 }

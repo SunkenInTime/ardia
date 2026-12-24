@@ -4,7 +4,7 @@ use windows_sys::Wdk::System::Threading::{
     NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, UNICODE_STRING,
+    CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree, UNICODE_STRING,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -16,13 +16,13 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
 use crate::busy_tabs::CpuReading;
 use crate::platform::child_counters::{
     MAX_CHILDREN, ProcessTimes, ProcessTree, bytes_from_memory_counters, collect_descendants,
     page_readings,
 };
-pub use crate::platform::child_cpu_stub::gpu_processes;
 
 const MAX_DEPTH: u8 = 3;
 const TICKS_PER_MS: f64 = 10_000.0;
@@ -178,6 +178,38 @@ fn command_line_of(handle: HANDLE) -> Option<String> {
         .map(|unit| u16::from_ne_bytes(*unit))
         .collect();
     Some(String::from_utf16_lossy(&units))
+}
+
+fn arguments_of(line: &str) -> Vec<String> {
+    let line: Vec<u16> = line.encode_utf16().chain([0]).collect();
+    let mut count = 0;
+    let list = unsafe { CommandLineToArgvW(line.as_ptr(), &raw mut count) };
+    if list.is_null() {
+        return Vec::new();
+    }
+    let arguments = (0..count as usize)
+        .map(|at| unsafe {
+            let argument = *list.add(at);
+            let length = (0..).take_while(|unit| *argument.add(*unit) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(argument, length))
+        })
+        .collect();
+    unsafe { LocalFree(list.cast()) };
+    arguments
+}
+
+pub fn gpu_processes() -> Vec<(i32, Vec<String>)> {
+    let browser = std::process::id();
+    let children = snapshot_edges().unwrap_or_default();
+    children
+        .into_iter()
+        .filter(|(_, parent)| *parent == browser)
+        .filter_map(|(pid, _)| {
+            let arguments = arguments_of(&Toolhelp.command_line(pid)?);
+            crate::child_cpu::is_gpu_command(&arguments)
+                .then_some((i32::try_from(pid).ok()?, arguments))
+        })
+        .collect()
 }
 
 struct Toolhelp;

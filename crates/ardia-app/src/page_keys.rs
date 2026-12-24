@@ -329,9 +329,9 @@ pub(crate) fn key_pressed_in_edge(page: isize, message: u32, key: usize, detail:
     match route(message, page as HWND, key, detail) {
         Route::Leave => false,
         Route::Drop => true,
-        Route::Redirect(owner) | Route::CopyTo(owner) => {
-            unsafe { PostMessageW(owner as HWND, message, key, detail) != 0 }
-        }
+        Route::Redirect(owner) | Route::CopyTo(owner) => unsafe {
+            PostMessageW(owner as HWND, message, key, detail) != 0
+        },
     }
 }
 
