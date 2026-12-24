@@ -1428,6 +1428,10 @@ fn native_tab_chip(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
         !active,
         inset,
     )
+    .map(|row| {
+        let title = crate::sidebar::tab_row::shown_title(c, tab).into();
+        crate::sidebar::tab_row::spoken_as_tab(row, c, tab, title)
+    })
     .hit_outset(chip_hit_outset(true, true))
     .when_some(
         container.filter(|_| surface_wash.is_none()),
@@ -3044,8 +3048,9 @@ fn new_tab_buttons(c: &Chrome, count: Option<AnyElement>) -> AnyElement {
     let p = *c.p;
     let hint = crate::keybindings::hint(c.state, "newTab");
     let tip = format!(
-        "{} — ⌥-click to open in Split View",
-        crate::content::find_bar::with_shortcut("New Tab", hint)
+        "{} — {}-click to open in Split View",
+        crate::content::find_bar::with_shortcut("New Tab", hint),
+        crate::platform_copy::ALT_KEY_LABEL
     );
     let open_emit = c.emit.clone();
     let window = c.window.id.clone();
