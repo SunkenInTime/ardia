@@ -9,7 +9,8 @@ use ardia_state::window_fit::{Display, Rect, fit_on_displays};
 use ardia_state::windows::{BrowserWindow, DisplayUuid, WindowKind, WindowPlacement};
 use ardia_state::{Action, BrowserState, WindowId};
 use gpui::{
-    App, Bounds, Context, Pixels, Task, Window, WindowBounds, WindowOptions, point, px, size,
+    App, Bounds, Context, DisplayId, Pixels, Task, Window, WindowBounds, WindowOptions, point, px,
+    size,
 };
 
 use crate::host::UiHost;
@@ -98,6 +99,42 @@ pub fn restore(options: &mut WindowOptions, saved: &BrowserWindow, cx: &App) {
     });
 }
 
+pub fn fit_to_displays(options: &mut WindowOptions, cx: &App) {
+    let displays: Vec<(DisplayId, Display)> = cx
+        .displays()
+        .iter()
+        .map(|display| {
+            let shape = Display {
+                bounds: fit_rect(display.bounds()),
+                visible: fit_rect(display.visible_bounds()),
+            };
+            (display.id(), shape)
+        })
+        .collect();
+    fit_among(
+        options,
+        &displays,
+        cx.primary_display().map(|primary| primary.id()),
+    );
+}
+
+fn fit_among(
+    options: &mut WindowOptions,
+    displays: &[(DisplayId, Display)],
+    primary: Option<DisplayId>,
+) {
+    let Some(WindowBounds::Windowed(bounds)) = options.window_bounds else {
+        return;
+    };
+    let shapes: Vec<Display> = displays.iter().map(|(_, shape)| *shape).collect();
+    let primary = displays.iter().position(|(id, _)| Some(*id) == primary);
+    if let Some((index, fitted)) = fit_on_displays(fit_rect(bounds), &shapes, primary) {
+        options.window_bounds = Some(WindowBounds::Windowed(pixel_bounds(fitted)));
+        options.display_id = Some(displays[index].0);
+        options.restore_position = true;
+    }
+}
+
 struct Monitor {
     id: gpui::DisplayId,
     uuid: Option<DisplayUuid>,
@@ -155,7 +192,7 @@ fn pixel_bounds(rect: Rect) -> Bounds<Pixels> {
     )
 }
 
-fn placement(bounds: WindowBounds) -> Option<(Frame, bool)> {
+pub fn placement(bounds: WindowBounds) -> Option<(Frame, bool)> {
     let (bounds, maximized) = match bounds {
         WindowBounds::Windowed(bounds) => (bounds, false),
         WindowBounds::Maximized(bounds) => (bounds, true),
@@ -676,6 +713,57 @@ mod tests {
                 maximized
             );
         }
+    }
+
+    #[test]
+    fn a_saved_frame_picks_its_monitor_from_its_coordinates() {
+        let screen = |x| {
+            let bounds = fit_rect(Bounds::new(
+                point(px(x), px(0.)),
+                size(px(1920.), px(1080.)),
+            ));
+            Display {
+                bounds,
+                visible: bounds,
+            }
+        };
+        let [left, right] = [1, 2].map(DisplayId::new);
+        let displays = [(left, screen(0.)), (right, screen(1920.))];
+        for (x, display) in [(100., left), (2400., right)] {
+            let frame = Bounds::new(point(px(x), px(80.)), size(px(1000.), px(700.)));
+            let mut options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(frame)),
+                ..WindowOptions::default()
+            };
+            fit_among(&mut options, &displays, Some(left));
+            assert_eq!(options.display_id, Some(display));
+            assert_eq!(options.window_bounds, Some(WindowBounds::Windowed(frame)));
+        }
+    }
+
+    #[gpui::test]
+    fn settings_reopened_on_a_screen_below_its_minimum_size_still_fits(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let screen = cx.primary_display().unwrap().visible_bounds().size;
+            let minimum = [
+                f32::from(screen.width) + 40.0,
+                f32::from(screen.height) + 40.0,
+            ];
+            let options = crate::utility_options(
+                crate::window::WindowClass::Settings,
+                "Settings",
+                crate::UtilityPlacement {
+                    origin: Some([0.0, 0.0]),
+                    size: minimum,
+                    shown: true,
+                },
+                minimum,
+                true,
+                cx,
+            );
+            assert_eq!(options.window_bounds.unwrap().get_bounds().size, screen);
+            assert_eq!(options.window_min_size, Some(screen));
+        });
     }
 
     #[gpui::test]

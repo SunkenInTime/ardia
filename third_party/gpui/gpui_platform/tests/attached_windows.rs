@@ -157,6 +157,7 @@ mod windows_host {
         page_follows_the_scene_and_takes_routed_input(&platform, page, 1);
         page_survives_its_window(&platform, page);
         closing_a_window_hands_its_page_and_host_popups_back(&platform);
+        a_closed_window_still_reports_its_last_place(&platform);
         gpui_draws_over_pages(&platform);
         quit_asks_the_host(&platform, &quit_requested);
         drop(platform);
@@ -1245,6 +1246,28 @@ mod windows_host {
             DestroyWindow(popup).ok();
             DestroyWindow(host).ok();
         }
+    }
+
+    fn a_closed_window_still_reports_its_last_place(platform: &Rc<dyn Platform>) {
+        let (window, hwnd) = open_window(platform, 5);
+        let opened = window.window_bounds();
+        unsafe { SetWindowPos(hwnd, None, 90, 70, 640, 420, SWP_NOZORDER | SWP_NOACTIVATE) }
+            .expect("the window moves");
+        let moved = window.window_bounds();
+        assert_ne!(moved, opened, "a moved window reports its new place");
+        unsafe { _ = ShowWindow(hwnd, SW_MAXIMIZE) };
+        let maximized = window.window_bounds();
+        assert_eq!(maximized, WindowBounds::Maximized(moved.get_bounds()));
+        unsafe { SendMessageW(hwnd, WM_CLOSE, None, None) };
+        pump_until(
+            || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "the closed window to be destroyed",
+        );
+        assert_eq!(
+            window.window_bounds(),
+            maximized,
+            "a destroyed window keeps the place it had when it closed"
+        );
     }
 
     fn page_survives_its_window(platform: &Rc<dyn Platform>, page: HWND) {

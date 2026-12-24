@@ -83,7 +83,11 @@ impl ShellBackend for Shell {
         }
     }
 
-    fn utility_placement(kind: UtilityWindowKind) -> Option<ardia_ui::UtilityPlacement> {
+    fn utility_placement(
+        kind: UtilityWindowKind,
+        _: Option<&std::path::Path>,
+        _: &App,
+    ) -> Option<ardia_ui::UtilityPlacement> {
         if let Some(saved) = crate::window_frames::saved_utility_placement(kind) {
             return Some(saved);
         }

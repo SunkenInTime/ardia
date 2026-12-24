@@ -327,6 +327,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ("window_frames/macos/mod.rs watch block", "per-event"),
     ("window_frames/macos/mod.rs watch block", "per-event"),
     (
+        "window_frames/platform.rs remember_utility_frame executor",
+        "no-telemetry",
+    ),
+    (
         "window_roles/macos.rs answer_for_class block",
         "no-telemetry",
     ),
