@@ -235,6 +235,7 @@ prepare() {
 cmd="${1:-}"
 [ -n "$cmd" ] || { echo "$usage" >&2; exit 2; }
 shift
+case "$cmd" in prepare | create | selftest | run) lab_key_only "$key" ;; esac
 case "$cmd" in
   -h | --help) echo "$usage" ;;
   render) render "${1:-example-password}" "${2:-0}" ;;
@@ -243,6 +244,7 @@ case "$cmd" in
     iso="${1:?$usage}"
     check_iso "$iso"
     running && die "$vm is already running (win11-vm.sh status)"
+    ask_build_gate "a Windows VM"
     prepare "$iso"
     boot_with_fallback "$dir/windows.iso"
     qmp '{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"spc"}]}}' >/dev/null 2>&1 || true
@@ -252,6 +254,7 @@ case "$cmd" in
     ;;
   selftest)
     running && die "$vm is running; selftest boots its own short-lived qemu"
+    ask_build_gate "a Windows VM"
     prepare
     boot_with_fallback ""
     shot="$dir/shots/selftest-firmware.png"
@@ -273,6 +276,7 @@ case "$cmd" in
   run)
     running && { echo "$vm already running"; exit 0; }
     [ -f "$dir/disk.qcow2" ] || die "no VM yet: $0 create /path/to/Win11_ARM64.iso"
+    ask_build_gate "a Windows VM"
     refresh_key
     iso=""
     [ ! -e "$dir/windows.iso" ] || iso="$dir/windows.iso"

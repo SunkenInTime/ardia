@@ -95,6 +95,7 @@ pub struct OwnerWrites {
     data_dir: std::path::PathBuf,
     mark_onboarding: bool,
     has_saved_session: bool,
+    tabs_unloaded: bool,
 }
 
 impl OwnerWrites {
@@ -111,6 +112,9 @@ impl OwnerWrites {
     }
 
     pub fn run(self, coordinator: &Arc<AppCoordinator>) {
+        if self.tabs_unloaded {
+            coordinator.leave_tabs_unloaded();
+        }
         let weak = coordinator.weak();
         let version = coordinator
             .config()
@@ -140,14 +144,27 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
     crate::private_folder::ensure(&config.data_dir)?;
     let dir = DataDir::new(&config.data_dir);
     let saved = documents::load_onboarding(&dir);
-    let (store, report) = {
+    let ardia_state::launch_rescue::Opened {
+        store,
+        report,
+        tabs_unloaded,
+        problem,
+    } = {
         let _span = ardia_profile::span(ardia_profile::Span::SessionRestore);
         let config_dir = crate::plugins::folders::config_dir_for(&config.data_dir, config.scratch);
-        BrowserStore::open(
+        let note = crate::launch_guard::note(&dir);
+        ardia_state::launch_rescue::open(
             dir,
             crate::config_settings::launch_load_options(&config_dir),
+            note,
         )?
     };
+    if tabs_unloaded {
+        log::warn!("the last starts didn't finish, so the session opens with its tabs unloaded");
+    }
+    if let Some(problem) = problem {
+        log::warn!("couldn't bring back the session the launch guard set aside: {problem}");
+    }
     if let SessionSource::Backup { age_days, .. } = &report.source {
         RESTORED_BACKUP_DAYS.store(*age_days, std::sync::atomic::Ordering::Relaxed);
     }
@@ -185,6 +202,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
             data_dir: config.data_dir.clone(),
             mark_onboarding,
             has_saved_session,
+            tabs_unloaded,
         },
     ))
 }
@@ -353,18 +371,38 @@ pub fn take_adoption(
     config: &LaunchConfig,
 ) -> Result<(), crate::adopt::Refusal> {
     if let Some(adopted) = crate::adopt::take_for_start(adoption, config)? {
-        log::info!(
-            "kept {} React Native documents in {}{}",
-            adopted.files,
-            adopted.backup.display(),
-            if adopted.reused {
-                " (a copy an interrupted start had made, unchanged since)"
-            } else {
-                ""
-            }
-        );
+        log_kept(&adopted);
     }
     Ok(())
+}
+
+pub fn take_adoption_or_ask(
+    adoption: crate::adopt::Adoption,
+    config: &LaunchConfig,
+) -> Result<Option<crate::adopt::Unanswered>, crate::adopt::Refusal> {
+    if crate::adopt::answers_itself(config) {
+        return take_adoption(adoption, config).map(|()| None);
+    }
+    Ok(match crate::adopt::take_or_leave_open(adoption, config) {
+        Ok(adopted) => {
+            log_kept(&adopted);
+            None
+        }
+        Err(unanswered) => Some(*unanswered),
+    })
+}
+
+fn log_kept(adopted: &crate::adopt::Adopted) {
+    log::info!(
+        "kept {} React Native documents in {}{}",
+        adopted.files,
+        adopted.backup.display(),
+        if adopted.reused {
+            " (a copy an interrupted start had made, unchanged since)"
+        } else {
+            ""
+        }
+    );
 }
 
 #[allow(clippy::arc_with_non_send_sync)]

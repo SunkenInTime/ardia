@@ -74,7 +74,7 @@ public struct RootView: View {
     .environment(\.haptics, model.haptics)
     .environment(\.searchMorphNamespace, searchMorph)
     .environment(\.presentationNamespace, presentationMorph)
-    .sheet(item: sheetBinding, onDismiss: { model.send(.sheetDismissed) }) { route in
+    .sheet(item: sheetBinding, onDismiss: { model.send(.sheetDismissed, by: .app) }) { route in
       features.sheet(route)
         .modifier(ZoomFromSource(source: model.presentationSource(for: .sheet(route)), namespace: presentationMorph))
         .privacyCover(model)
@@ -84,7 +84,7 @@ public struct RootView: View {
         .preferredColorScheme(model.preferredDark.map { $0 ? .dark : .light })
     }
     #if os(iOS)
-    .fullScreenCover(item: coverBinding, onDismiss: { model.send(.coverDismissed) }) { route in
+    .fullScreenCover(item: coverBinding, onDismiss: { model.send(.coverDismissed, by: .app) }) { route in
       features.cover(route)
         .modifier(ZoomFromSource(source: model.presentationSource(for: .cover(route)), namespace: presentationMorph))
         .privacyCover(model)
@@ -101,6 +101,7 @@ public struct RootView: View {
       if restored { storedShell = restoration.encoded() }
     }
     #if canImport(UIKit)
+    .background { PersonWatch(model: model) }
     .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
       model.didReceiveMemoryWarning()
     }

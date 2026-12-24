@@ -86,6 +86,10 @@ open_until_seen() {
   open -n -g -a "$app" --stdout "$output" --stderr "$output" "${extra[@]}" "$url" || echo "open -a $app failed with exit $?" >> "$output"
   deadline=$((SECONDS + ${OPEN_UNTIL_SEEN_SECONDS:-120}))
   until grep -q "^/seen$seen " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
+  if [ -n "${OPEN_UNTIL_ALSO_ASKED:-}" ] && grep -q "^/seen$seen " "$requests" 2>/dev/null; then
+    deadline=$((SECONDS + ${OPEN_UNTIL_ALSO_ASKED_SECONDS:-60}))
+    until grep -q "^$OPEN_UNTIL_ALSO_ASKED " "$requests" 2>/dev/null || (( SECONDS >= deadline )); do sleep 1; done
+  fi
   pid="$(pgrep -f "^$app/Contents/MacOS/" 2>/dev/null | head -1 || true)"
   if [ -n "$pid" ]; then
     if ! grep -q "^/seen$seen " "$requests" 2>/dev/null; then

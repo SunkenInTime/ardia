@@ -277,6 +277,7 @@ public struct SharedFolderDirectory {
         }
         guard name.hasSuffix(Self.placeholderSuffix), kind == .file else { continue }
         let real = String(name.dropFirst().dropLast(Self.placeholderSuffix.count))
+        guard !real.isEmpty else { continue }
         try? fileManager.startDownloadingUbiquitousItem(at: directory.url.appendingPathComponent(real))
         if real == Self.manifestName {
           manifestPending = true

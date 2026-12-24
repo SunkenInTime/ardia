@@ -85,12 +85,49 @@ fn both_styles() -> Vec<AppIconChoice> {
 }
 
 #[gpui::test]
+fn app_icon_selection_keeps_labels_still_and_the_check_clear(cx: &mut TestAppContext) {
+    let (host, handle) = open_settings(cx);
+    host.stage(|staged| {
+        staged.app_icons = both_styles();
+        for choice in &mut staged.app_icons {
+            choice.name.push_str(" Long Label");
+        }
+    });
+    handle
+        .update(cx, |view, _, cx| {
+            view.refresh_system(cx);
+            view.go_to(Pane::Appearance, cx);
+        })
+        .expect("settings window");
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    let label = "app-icon-label:midnight";
+    let before = visual.debug_bounds(label).expect("unselected label");
+    assert!(visual.debug_bounds("app-icon-check").is_none());
+
+    host.stage(|staged| staged.current_app_icon = Some("midnight".into()));
+    host.signal().emit(crate::host_data::HostTopics::APP_ICONS);
+    visual.run_until_parked();
+    let after = visual.debug_bounds(label).expect("selected label");
+    assert_eq!(before.left(), after.left());
+    assert_eq!(before.size.width, after.size.width);
+    let previous = visual
+        .debug_bounds("app-icon-label:default")
+        .expect("adjacent label");
+    let check = visual
+        .debug_bounds("app-icon-check")
+        .expect("selection check");
+    assert!(previous.right() <= check.left(), "{previous:?} {check:?}");
+    assert!(check.right() <= after.left(), "{check:?} {after:?}");
+}
+
+#[gpui::test]
 fn each_app_icon_style_gets_its_own_labelled_row(cx: &mut TestAppContext) {
     let (host, handle) = open_settings(cx);
     host.stage(|staged| staged.app_icons = both_styles());
     handle
         .update(cx, |view, _, cx| {
-            view.refresh_system();
+            view.refresh_system(cx);
             view.go_to(Pane::Appearance, cx)
         })
         .expect("settings window");

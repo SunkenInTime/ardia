@@ -5,13 +5,16 @@ use std::time::{Duration, Instant};
 use ardia_engine::mock_gate::HeldKind;
 use ardia_engine::{EngineEvent, EngineTabId, PageMessage};
 use ardia_state::Action;
-use ardia_state::TabId;
+use ardia_state::actions::PageUpdate;
 use ardia_state::engines::tab_engine;
 use ardia_state::model::PageEngine;
 use ardia_state::settings::SettingsPatch;
+use ardia_state::windows::WindowKind;
+use ardia_state::{ProfileId, TabId};
 use serde_json::{Map, Value, json};
 
 use crate::coordinator::AppCoordinator;
+use crate::webkit::page::OpeningHistory;
 use crate::webkit::swap::SWAP_DEADLINE;
 use crate::webkit::tabs::{OPENER_GIVE_UP, OPENER_RETRY, SITE_MOVE_SPACING};
 
@@ -1634,4 +1637,431 @@ fn site_moves_a_mode_switch_reads_every_page_it_holds_at_once() {
     for tab in &ruled {
         assert_eq!(engine_of(&lab, tab), PageEngine::Webkit);
     }
+}
+
+const FIRST: &str = "https://first.example/";
+const LIST: &str = "https://video.example/list";
+const WATCH: &str = "https://video.example/watch";
+
+fn visit(lab: &Lab, tab: &TabId, url: &str) {
+    let page = lab.app.engine_tab(tab).expect("a Chromium page");
+    lab.engine.push_same_document(page, url).unwrap();
+    lab.settle();
+}
+
+fn after_two_pages(lab: &Lab) -> TabId {
+    let tab = lab.open(FIRST);
+    visit(lab, &tab, LIST);
+    visit(lab, &tab, WATCH);
+    tab
+}
+
+fn heading_for(lab: &Lab, tab: &TabId) -> (String, PageEngine, bool) {
+    let state = lab.state();
+    let listed = state.tab(tab.as_str()).expect("the tab");
+    (
+        listed
+            .live
+            .navigation
+            .clone()
+            .unwrap_or_else(|| listed.url.clone()),
+        engine_of(lab, tab),
+        listed.live.can_go_back,
+    )
+}
+
+fn back(lab: &Lab, tab: &TabId) -> bool {
+    let went = lab.app.go_back_across_engines(tab);
+    settle_a_while(lab);
+    went
+}
+
+fn open_in_webkit(lab: &Lab, tab: &TabId) {
+    lab.app.toggle_engine_of(tab);
+    settle_a_while(lab);
+    assert_eq!(engine_of(lab, tab), PageEngine::Webkit);
+}
+
+#[test]
+fn site_moves_back_after_the_webkit_offer_walks_the_pages_before_it() {
+    let (_offered, lab) = webkit_lab(json!({ "offerWebKitForProtectedVideo": true }));
+    let tab = after_two_pages(&lab);
+    refuse_video(&lab, &tab);
+    assert!(lab.app.engine_offer_of(&tab).is_some());
+    lab.app.answer_engine_offer(&tab, true, false);
+    settle_a_while(&lab);
+    assert_eq!(
+        heading_for(&lab, &tab),
+        (WATCH.into(), PageEngine::Webkit, true)
+    );
+    assert!(back(&lab, &tab));
+    let (url, engine, shows_back) = heading_for(&lab, &tab);
+    assert_eq!(
+        (url.as_str(), engine),
+        (LIST, PageEngine::Webkit),
+        "a page of the same site follows the rule the offer set"
+    );
+    assert!(shows_back, "the first page is still behind this one");
+    assert!(back(&lab, &tab));
+    let (url, engine, shows_back) = heading_for(&lab, &tab);
+    assert_eq!(
+        (url.as_str(), engine),
+        (FIRST, PageEngine::Chromium),
+        "a page of another site opens where it was"
+    );
+    assert!(!shows_back, "nothing is left before the first page");
+    assert!(!back(&lab, &tab));
+}
+
+#[test]
+fn site_moves_back_after_the_menu_opened_a_page_in_webkit_returns_to_chromium() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = after_two_pages(&lab);
+    open_in_webkit(&lab, &tab);
+    assert!(heading_for(&lab, &tab).2);
+    assert!(back(&lab, &tab));
+    let (url, engine, _) = heading_for(&lab, &tab);
+    assert_eq!((url.as_str(), engine), (LIST, PageEngine::Chromium));
+}
+
+#[test]
+fn site_moves_back_after_a_protected_video_moved_by_itself_returns_to_the_page_before() {
+    let (_offered, lab) = webkit_lab(json!({ "protectedVideoInWebKit": true }));
+    let run = moves_on(&lab, "{search}/");
+    hold(&lab, &run);
+    visit(&lab, &run.tab, "https://www.netflix.com/title/1");
+    release(&lab, &run);
+    refuse_video(&lab, &run.tab);
+    settle_a_while(&lab);
+    assert_eq!(engine(&lab, &run), PageEngine::Webkit);
+    assert!(back(&lab, &run.tab));
+    let (url, engine, _) = heading_for(&lab, &run.tab);
+    assert_eq!(
+        (url, engine),
+        (format!("{}/", run.search), PageEngine::Chromium)
+    );
+}
+
+#[test]
+fn site_moves_a_first_page_opened_in_webkit_has_nothing_to_go_back_to() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = lab.open(WATCH);
+    open_in_webkit(&lab, &tab);
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+    assert!(!back(&lab, &tab));
+}
+
+#[test]
+fn site_moves_the_pages_before_a_move_go_with_the_tab_and_with_the_engine_mode() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let closed = after_two_pages(&lab);
+    open_in_webkit(&lab, &closed);
+    assert!(lab.app.engine_back_of(&closed).is_some());
+    let kept = after_two_pages(&lab);
+    open_in_webkit(&lab, &kept);
+    lab.close(&closed);
+    settle_a_while(&lab);
+    assert_eq!(lab.app.engine_back_of(&closed), None);
+    lab.app
+        .change_engine_mode(ardia_state::settings::EngineMode::Webkit);
+    settle_a_while(&lab);
+    assert_eq!(lab.app.engine_back_of(&kept), None);
+}
+
+#[test]
+fn site_moves_a_tab_closed_during_its_move_leaves_no_pages_behind() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = after_two_pages(&lab);
+    hold_page_reads(&lab);
+    lab.app.toggle_engine_of(&tab);
+    lab.settle();
+    assert!(
+        !lab.held_replies().is_empty(),
+        "the move waits for the page"
+    );
+    lab.close(&tab);
+    lab.engine.gate().release_all();
+    lab.engine.gate().stop_holding();
+    settle_a_while(&lab);
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+}
+
+#[test]
+fn site_moves_a_link_to_a_webkit_site_keeps_the_pages_an_earlier_move_left() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let time = lab.hold_time();
+    let tab = after_two_pages(&lab);
+    open_in_webkit(&lab, &tab);
+    assert!(back(&lab, &tab));
+    let read = format!("{}/", lab.origin("read"));
+    lab.app.set_website_engine(&read, Some(PageEngine::Webkit));
+    time.advance(&lab, SITE_MOVE_SPACING);
+    visit(&lab, &tab, &read);
+    settle_a_while(&lab);
+    assert_eq!(engine_of(&lab, &tab), PageEngine::Webkit);
+    for (url, shows_back) in [(LIST, true), (FIRST, false)] {
+        assert!(back(&lab, &tab));
+        assert_eq!(
+            heading_for(&lab, &tab),
+            (url.to_owned(), PageEngine::Chromium, shows_back)
+        );
+    }
+}
+
+#[test]
+fn site_moves_back_goes_off_at_once_when_the_last_page_opens_in_webkit() {
+    let (_offered, lab) = webkit_lab(json!({ "offerWebKitForProtectedVideo": true }));
+    let tab = lab.open(LIST);
+    visit(&lab, &tab, WATCH);
+    refuse_video(&lab, &tab);
+    lab.app.answer_engine_offer(&tab, true, false);
+    settle_a_while(&lab);
+    assert_eq!(
+        heading_for(&lab, &tab),
+        (WATCH.into(), PageEngine::Webkit, true)
+    );
+    assert!(back(&lab, &tab));
+    assert_eq!(
+        heading_for(&lab, &tab),
+        (LIST.into(), PageEngine::Webkit, false)
+    );
+}
+
+fn in_webkit_after_two_pages(lab: &Lab) -> TabId {
+    let tab = after_two_pages(lab);
+    open_in_webkit(lab, &tab);
+    assert!(heading_for(lab, &tab).2);
+    tab
+}
+
+fn profile_of(lab: &Lab, tab: &TabId) -> ProfileId {
+    lab.state()
+        .tab(tab.as_str())
+        .expect("the tab")
+        .profile_id
+        .clone()
+}
+
+#[test]
+fn site_moves_clearing_the_history_for_any_range_drops_the_pages_back_remembers() {
+    for since in [None, Some(i64::MAX - 1)] {
+        let (_offered, lab) = webkit_lab(json!({}));
+        let tabs = [
+            in_webkit_after_two_pages(&lab),
+            in_webkit_after_two_pages(&lab),
+        ];
+        let clear = Action::ClearHistory {
+            profile: profile_of(&lab, &tabs[0]),
+            since,
+            until: i64::MAX - 1,
+        };
+        if since.is_some() {
+            lab.app.dispatch_quietly(clear);
+        } else {
+            lab.app.dispatch_action(clear).unwrap();
+        }
+        lab.settle();
+        for tab in &tabs {
+            assert_eq!(lab.app.engine_back_of(tab), None);
+            let (url, engine, shows_back) = heading_for(&lab, tab);
+            assert_eq!((url.as_str(), engine), (WATCH, PageEngine::Webkit));
+            assert!(!shows_back, "the button goes off at once");
+            assert!(!back(&lab, tab));
+        }
+    }
+}
+
+#[test]
+fn site_moves_deleting_history_pages_drops_only_those_from_back() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = in_webkit_after_two_pages(&lab);
+    let profile = profile_of(&lab, &tab);
+    lab.app
+        .dispatch_action(Action::RemoveHistory {
+            profile: profile.clone(),
+            url: format!("{LIST}#another-part"),
+        })
+        .unwrap();
+    lab.settle();
+    assert_eq!(
+        lab.app.engine_back_of(&tab),
+        Some((PageEngine::Chromium, FIRST.into()))
+    );
+    assert!(heading_for(&lab, &tab).2);
+    lab.app.dispatch_quietly(Action::RemoveHistoryPages {
+        profile,
+        urls: vec![FIRST.into(), "https://unrelated.example/".into()],
+    });
+    lab.settle();
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+    assert!(!heading_for(&lab, &tab).2);
+}
+
+fn kept_page_in(lab: &Lab, kind: WindowKind, profile: Option<ProfileId>) -> TabId {
+    let window = lab
+        .app
+        .dispatch_action(Action::OpenWindow {
+            kind,
+            profile,
+            url: Some(WATCH.into()),
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .expect("a window");
+    lab.settle();
+    let tab = lab
+        .state()
+        .active_tab(window.as_str())
+        .expect("its tab")
+        .id
+        .clone();
+    lab.app.bridge.lock().webkit.engine_back.insert(
+        tab.clone(),
+        vec![((PageEngine::Chromium, LIST.into()), false)],
+    );
+    tab
+}
+
+#[test]
+fn site_moves_clearing_the_history_leaves_private_tabs_and_other_profiles_alone() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let work = lab
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("a profile");
+    let mut kept = vec![
+        in_webkit_after_two_pages(&lab),
+        kept_page_in(&lab, WindowKind::Main, Some(work)),
+        kept_page_in(&lab, WindowKind::Incognito, None),
+    ];
+    while let Some(cleared) = (!kept.is_empty()).then(|| kept.remove(0)) {
+        lab.app.dispatch_quietly(Action::ClearHistory {
+            profile: profile_of(&lab, &cleared),
+            since: None,
+            until: i64::MAX - 1,
+        });
+        lab.settle();
+        assert_eq!(lab.app.engine_back_of(&cleared), None);
+        for tab in &kept {
+            assert!(lab.app.engine_back_of(tab).is_some(), "another history");
+        }
+    }
+}
+
+#[test]
+fn site_moves_history_deleted_inside_chromium_drops_the_pages_back_remembers() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = in_webkit_after_two_pages(&lab);
+    let deleted = |change: Value| ardia_engine::ServiceEvent {
+        topic: "history.changed".into(),
+        profile: Some("Default".into()),
+        off_the_record: false,
+        payload: json!({ "changes": [change] }),
+    };
+    lab.app
+        .engine_history_changed(&deleted(json!({ "kind": "deleted", "urls": [LIST] })));
+    assert_eq!(
+        lab.app.engine_back_of(&tab),
+        Some((PageEngine::Chromium, FIRST.into()))
+    );
+    lab.app
+        .engine_history_changed(&deleted(json!({ "kind": "deleted", "all": true })));
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+    assert!(!heading_for(&lab, &tab).2);
+}
+
+fn leaves_webkit(lab: &Lab, tab: &TabId, visited: &[&str]) {
+    let pages = visited
+        .iter()
+        .map(|url| (PageEngine::Webkit, (*url).to_owned()));
+    lab.app.keep_pages_before(tab, pages.collect(), true);
+    assert_eq!(lab.app.opening_history(tab), OpeningHistory::Saved);
+}
+
+fn commits_in_webkit(lab: &Lab, tab: &TabId) {
+    let state = lab.state();
+    let listed = state.tab(tab.as_str()).expect("the tab");
+    lab.app.apply_webkit_commit(listed, &listed.url);
+}
+
+#[test]
+fn site_moves_back_offers_each_page_visited_in_webkit_once() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let part = format!("{WATCH}#one");
+    let tab = lab.open(&format!("{WATCH}#two"));
+    leaves_webkit(&lab, &tab, &[WATCH, &part]);
+    for (url, shows_back) in [(part.as_str(), true), (WATCH, false)] {
+        assert!(back(&lab, &tab));
+        assert_eq!(
+            heading_for(&lab, &tab),
+            (url.to_owned(), PageEngine::Webkit, shows_back)
+        );
+        assert_eq!(
+            lab.app.opening_history(&tab),
+            OpeningHistory::Fresh,
+            "the saved list belongs to the page Back left"
+        );
+        commits_in_webkit(&lab, &tab);
+        assert_eq!(lab.app.opening_history(&tab), OpeningHistory::Saved);
+    }
+
+    let tab = after_two_pages(&lab);
+    let kept = || lab.app.engine_back_of(&tab).map(|(_, url)| url);
+    lab.app
+        .keep_pages_before(&tab, vec![(PageEngine::Webkit, FIRST.into())], false);
+    leaves_webkit(&lab, &tab, &[LIST, &part]);
+    let older: [&[&str]; 3] = [&[], &[LIST], &[&part, LIST]];
+    for urls in older.map(|urls| urls.iter().map(|url| (*url).to_owned()).collect::<Vec<_>>()) {
+        lab.app.webkit_restored(&tab, &urls);
+        assert_eq!(kept(), Some(part.clone()), "an older list drops nothing");
+    }
+    lab.app
+        .webkit_restored(&tab, &[LIST.to_owned(), part.clone()]);
+    assert_eq!(kept(), Some(FIRST.into()), "WebKit has the others itself");
+    commits_in_webkit(&lab, &tab);
+    lab.app.adjust_page_update(
+        &tab,
+        &mut PageUpdate {
+            can_go_back: Some(false),
+            ..PageUpdate::default()
+        },
+    );
+    assert!(back(&lab, &tab));
+    assert_eq!(
+        lab.app.opening_history(&tab),
+        OpeningHistory::Saved,
+        "the page before a move to another site brings its own list back"
+    );
+}
+
+#[test]
+fn site_moves_pages_deleted_from_history_do_not_return_with_webkits_saved_list() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = lab.open(WATCH);
+    let profile = profile_of(&lab, &tab);
+    leaves_webkit(&lab, &tab, &[FIRST, LIST]);
+    lab.app.dispatch_quietly(Action::RemoveHistory {
+        profile: profile.clone(),
+        url: FIRST.into(),
+    });
+    assert_eq!(
+        lab.app.engine_back_of(&tab),
+        Some((PageEngine::Webkit, LIST.into()))
+    );
+    assert_eq!(lab.app.opening_history(&tab), OpeningHistory::Fresh);
+    leaves_webkit(&lab, &tab, &[FIRST, LIST]);
+    lab.app.dispatch_quietly(Action::ClearHistory {
+        profile,
+        since: None,
+        until: i64::MAX - 1,
+    });
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+    assert_eq!(lab.app.opening_history(&tab), OpeningHistory::Fresh);
 }

@@ -24,6 +24,30 @@ import WebKit
     #expect(center.running.isEmpty)
   }
 
+  @Test(arguments: [true, false])
+  func `a download that waits for an answer is listed and saved only once it is accepted`(accepts: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-confirm-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appending(path: "clip.mp4")
+    try Data(count: 1024).write(to: source)
+    let center = DownloadCenter(directory: folder.appending(path: "Downloads", directoryHint: .isDirectory), privateRoot: nil)
+    let download = await WKWebView().startDownload(using: URLRequest(url: source))
+    var asked: [String] = []
+    center.track(download, isPrivate: false) { name in
+      asked.append(name)
+      return accepts
+    }
+    download.delegate = nil
+    #expect(center.items.isEmpty)
+    let response = URLResponse(url: source, mimeType: "video/mp4", expectedContentLength: 1024, textEncodingName: nil)
+    let target = await center.download(download, decideDestinationUsing: response, suggestedFilename: "clip.mp4")
+    #expect(asked == ["clip.mp4"])
+    #expect((target != nil) == accepts)
+    #expect(center.items.map(\.name) == (accepts ? ["clip.mp4"] : []))
+    #expect(center.unseenFailures == 0)
+  }
+
   @Test func `an Incognito download stays out of Downloads and is deleted when the private session ends`() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "ardia-private-\(UUID().uuidString)", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

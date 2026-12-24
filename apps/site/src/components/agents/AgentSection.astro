@@ -1,0 +1,223 @@
+---
+import { SUPPORTED } from "../../data/agents";
+import { pagePath } from "../../data/site";
+import AgentDemo from "./AgentDemo.astro";
+import AgentMark from "./AgentMark.astro";
+import AgentName from "./AgentName.astro";
+
+const command = "ardia mcp install";
+---
+
+<section class="agents" id="agents" aria-labelledby="agents-title">
+  <div class="wrap">
+    <header class="intro">
+      <ul class="fan" role="list" data-agent-fan aria-label="Choose an agent for the demo">
+        {SUPPORTED.map(({ id, name }, index) => (
+          <li data-mark={id} style={`--turn: ${index - (SUPPORTED.length - 1) / 2}`}>
+            <button type="button" data-agent-pick={id} aria-pressed={index === 0 ? "true" : "false"}>
+              <AgentMark agent={id} size={id === "antigravity" ? 34 : 23} />
+              <span class="name"><AgentName agent={id} /></span>
+              <span class="visually-hidden">{name}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <h2 class="poster" id="agents-title">Your agent, already signed in.</h2>
+      <p class="lede">Works with any agent that speaks MCP. Let it handle things in the background, or ask it about the page you’re on.</p>
+      <div class="setup">
+        <button class="command" type="button" data-copy-command={command} aria-label="Copy the Ardia MCP install command">
+          <code>{command}</code>
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <g>
+              <rect x="5.5" y="5.5" width="8" height="8" rx="2" />
+              <path d="M10.5 5.5V4.5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v4a2 2 0 0 0 2 2h1" />
+            </g>
+            <path d="M3.2 8.4 6.5 11.7 12.8 4.8" />
+          </svg>
+          <span class="visually-hidden" aria-live="polite">Copy</span>
+        </button>
+        <a class="guide" href={pagePath("cli")}>Read the guide<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5" /></svg></a>
+      </div>
+    </header>
+
+    <div class="run"><AgentDemo /></div>
+  </div>
+</section>
+
+<script>
+  import "../../scripts/agentDemo";
+  import "../../scripts/agentFan";
+  import "../../scripts/copyCommand";
+</script>
+
+<style>
+  .agents {
+    overflow: clip;
+    background: var(--paper);
+  }
+  .agents ~ :global(#cli)::before {
+    display: none;
+  }
+
+  .intro {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .fan {
+    position: relative;
+    display: flex;
+    max-width: 100%;
+    margin: 0;
+    padding: 0 0 0 6px;
+    list-style: none;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: pan-y;
+  }
+  .fan li:has([aria-pressed="true"]) {
+    --raise: 0.6;
+  }
+  .fan button {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+  }
+  .fan .name {
+    position: absolute;
+    bottom: calc(100% + 6px);
+    color: var(--ink);
+    opacity: 0;
+    pointer-events: none;
+  }
+  .fan .name :global(svg) {
+    display: block;
+    max-width: none;
+  }
+  .fan [data-front] {
+    z-index: 1;
+  }
+  .fan li:has(:focus-visible) {
+    z-index: 1;
+  }
+  .fan :focus-visible .name,
+  .fan[data-open] [data-front] .name {
+    opacity: 1;
+    transition: opacity 140ms ease;
+  }
+  .fan li {
+    display: grid;
+    place-items: center;
+    width: 48px;
+    aspect-ratio: 1;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 0 0 2.5px var(--paper);
+    color: #1d1a1c;
+    transform: translateY(calc(var(--turn) * var(--turn) * 1.2px * (1 - var(--raise, 0)) - var(--raise, 0) * 8px)) rotate(calc(var(--turn) * 5deg * (1 - var(--raise, 0)))) scale(calc(1 + var(--raise, 0) * 0.07));
+  }
+  .fan li + li {
+    margin-left: -7px;
+  }
+  .fan :is([data-mark="grok"], [data-mark="codex"]) {
+    background: #1d1a1c;
+    color: #fff;
+  }
+  .fan [data-mark="claude"] {
+    background: #d97757;
+  }
+  .fan [data-mark="claude"] button > :global(svg) {
+    fill: #fff;
+  }
+  h2 {
+    margin-top: var(--section-stack);
+    font-size: clamp(2rem, 1.6rem + 1.6vw, 2.75rem);
+  }
+  .lede {
+    margin-top: var(--section-stack);
+    color: var(--ink-2);
+    font-size: 1rem;
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+  .setup {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ardia-space-tight) 6px;
+    margin-top: var(--section-stack);
+  }
+  .command,
+  .guide {
+    display: inline-flex;
+    align-items: center;
+    position: relative;
+    height: 38px;
+    border-radius: var(--radius-pill);
+    touch-action: manipulation;
+    transition: background-color var(--control-motion), transform var(--control-motion);
+  }
+  :is(.command, .guide)::after {
+    content: "";
+    position: absolute;
+    inset: -3px 0;
+  }
+  .command {
+    gap: 10px;
+    padding: 0 13px 0 16px;
+    border: 0;
+    background: var(--ink);
+    color: var(--paper);
+    cursor: pointer;
+  }
+  .command code {
+    font: 500 0.75rem var(--mono);
+    letter-spacing: -0.02em;
+    white-space: nowrap;
+  }
+  .command svg {
+    opacity: 0.7;
+  }
+  .command[data-copied] svg {
+    opacity: 1;
+  }
+  .command[data-copied] g,
+  .command:not([data-copied]) svg > path {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+  .command :is(g, svg > path) {
+    transform-origin: center;
+    transition: opacity 140ms ease, transform var(--control-motion);
+  }
+  .guide {
+    gap: 4px;
+    padding: 0 10px 0 14px;
+    color: var(--ink);
+    font-size: 0.95rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  :is(.command, .guide):active {
+    transform: scale(0.97);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .command:hover {
+      background: color-mix(in srgb, var(--ink) 88%, var(--paper));
+    }
+    .guide:hover {
+      background: var(--control-wash);
+    }
+  }
+
+  .run {
+    margin-top: var(--section-head);
+  }
+</style>

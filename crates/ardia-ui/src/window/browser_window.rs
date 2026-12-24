@@ -38,15 +38,13 @@ use crate::look::{Look, ui_font};
 use crate::msg::{Emit, FindMsg, Msg, RenameTarget};
 use crate::ntp::new_tab_page;
 use crate::omnibox::{CommandPanel, PanelRequest};
-use crate::popovers::cast::cast_popover;
 use crate::popovers::context_menu::{context_menu_cached, forget_cached_menu};
 use crate::popovers::downloads::downloads;
-use crate::popovers::extensions::extension_popup;
 use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
-use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInput};
+use crate::primitives::text_input::{Edit, InputEvent, InputStyle, SubmitKind, TextInput};
 use crate::primitives::theme_bridge::{traffic_light_origin, tucked_traffic_lights};
-use crate::sidebar::model::{Sections, clearable, sections};
+use crate::sidebar::model::{Sections, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
 use crate::store_link::{StoreChange, StoreLink};
 use crate::window::backdrop::BackdropDriver;
@@ -72,6 +70,7 @@ mod key_follow;
 mod menu_focus;
 mod overlay_catcher;
 mod overlay_claims;
+mod owed_page_focus;
 mod popup_focus;
 #[cfg(test)]
 mod probes;
@@ -195,6 +194,7 @@ pub struct BrowserWindowView {
     page_focus: Option<PageFocusWait>,
     commit_refocus_after_menu: Vec<TabId>,
     commit_refocus_in_flight: Vec<TabId>,
+    owed_page_focus: owed_page_focus::OwedPageFocus,
     menu_overlay_active: bool,
     extension_home_shown: Option<TabId>,
     clicked_page: Option<(TabId, String)>,
@@ -415,7 +415,7 @@ impl BrowserWindowView {
         let rename_focus = rename_input.focus_handle(cx);
         let sidebar_edge = crate::window::sidebar_peek::SidebarEdge::new(window, cx);
         let toast_focus = [cx.focus_handle(), cx.focus_handle()];
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().leaves_keys_to_pointer();
         let mut subscriptions = vec![
             cx.observe_global::<keybindings::ActiveShiftLayer>(|this, cx| this.sync_shortcuts(cx)),
             cx.on_focus(&focus, window, |_, window, cx| {
@@ -622,6 +622,7 @@ impl BrowserWindowView {
             page_focus: None,
             commit_refocus_after_menu: Vec::new(),
             commit_refocus_in_flight: Vec::new(),
+            owed_page_focus: Default::default(),
             menu_overlay_active: false,
             extension_home_shown: None,
             clicked_page: None,
@@ -1249,7 +1250,7 @@ impl BrowserWindowView {
                 {
                     ardia_telemetry::counts::count("page_focus_returns_after_bar");
                 }
-                if self.menu_or_prompt_holds_keys() {
+                if self.menu_or_prompt_holds_keys(cx) {
                     self.focus_tab = None;
                     if self.panel.input.focus_handle(cx).is_focused(window) {
                         window.focus(&self.focus, cx);
@@ -1778,6 +1779,10 @@ impl BrowserWindowView {
                 }
             }
             Msg::PeekHover(hovered) => self.sidebar_peek_hover(hovered, window, cx),
+            Msg::PeekPressAway(press) => self.sidebar_peek_press_away(press, window),
+            Msg::PeekPressAwayEnded(release) => {
+                self.sidebar_peek_press_away_ended(release, window, cx)
+            }
             Msg::SidebarWidth(width) => {
                 if self.ui.sidebar_drag.is_none() && self.peek.target() > 0.5 {
                     ardia_telemetry::counts::count("sidebar_peek_resizes");
@@ -2005,7 +2010,7 @@ impl BrowserWindowView {
             && self.state.shown_peek(self.window_id.as_str()).is_none()
             && !crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
         {
-            if self.menu_or_prompt_holds_keys() {
+            if self.menu_or_prompt_holds_keys(cx) {
                 self.focus_tab = None;
                 return;
             }
@@ -2042,7 +2047,7 @@ impl BrowserWindowView {
     }
 
     pub(crate) fn clear_unpinned(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = clearable(&self.state, self.window_id.as_str()).len();
+        let count = ardia_state::tab_use::tabs_to_clear(&self.state, self.window_id.as_str()).len();
         if count == 0 {
             return;
         }
@@ -2235,6 +2240,7 @@ impl BrowserWindowView {
         self.ui.new_tab_bar_unasked = false;
         let by_key = text.is_none();
         let open_bar = self.panel.is_open() && !self.panel.is_hero();
+        crate::sidebar::search_tabs::close(self.window_id.as_str());
         if open_bar && (new_tab || by_key) && self.panel.new_tab.is_some() == new_tab {
             if by_key {
                 ardia_telemetry::counts::count("command_bar_key_dismissals");
@@ -2334,6 +2340,7 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        crate::sidebar::search_tabs::close(self.window_id.as_str());
         let variant = crate::omnibox::hero::panel_variant(
             &self.state,
             self.window_id.as_str(),
@@ -2365,7 +2372,7 @@ impl BrowserWindowView {
             self.panel.refresh(
                 &state,
                 &self.window_id,
-                false,
+                Edit::default(),
                 ardia_state::store::now_ms(),
                 cx,
             );
@@ -3621,15 +3628,21 @@ impl BrowserWindowView {
         }
     }
 
-    fn menu_blocks_commit_focus(&self) -> bool {
+    fn menu_blocks_commit_focus(&self, cx: &App) -> bool {
         self.ui.menu.is_some()
             || self.menu_overlay_active
+            || self.bookmarks_menu_open(cx)
             || crate::window::hover_hold::native_menu_shown_in(self.gpui_window)
             || self.host.native_menu_open()
     }
 
-    fn defer_commit_refocus_or_leave_to_chrome(&mut self, tab: TabId) {
-        if self.removed || !self.menu_blocks_commit_focus() {
+    fn bookmarks_menu_open(&self, cx: &App) -> bool {
+        let active = self.active_tab().map(|tab| tab.id.clone());
+        crate::bookmarks_bar::menu_open_over(&self.window_id, active.as_ref(), cx)
+    }
+
+    fn defer_commit_refocus_or_leave_to_chrome(&mut self, tab: TabId, cx: &App) {
+        if self.removed || !self.menu_blocks_commit_focus(cx) {
             ardia_telemetry::counts::count("page_focus_after_commit_left_to_chrome");
         } else if !self.commit_refocus_after_menu.contains(&tab) {
             self.commit_refocus_after_menu.push(tab);
@@ -3640,16 +3653,16 @@ impl BrowserWindowView {
         if self.page_keeps_keys_after_commit(&tab, window, cx) {
             self.focus_committed_page(tab, window, cx);
         } else {
-            self.defer_commit_refocus_or_leave_to_chrome(tab);
+            self.defer_commit_refocus_or_leave_to_chrome(tab, cx);
         }
     }
 
-    fn menu_or_prompt_holds_keys(&self) -> bool {
-        self.menu_blocks_commit_focus() || self.confirm_close
+    fn menu_or_prompt_holds_keys(&self, cx: &App) -> bool {
+        self.menu_blocks_commit_focus(cx) || self.confirm_close
     }
 
     fn retry_page_focus_after_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.removed || self.menu_or_prompt_holds_keys() {
+        if self.removed || self.menu_or_prompt_holds_keys(cx) {
             return;
         }
         for tab in std::mem::take(&mut self.commit_refocus_after_menu) {
@@ -3664,14 +3677,6 @@ impl BrowserWindowView {
         }
     }
 
-    fn take_commit_refocus_in_flight(&mut self, tab: &TabId) -> bool {
-        let Some(index) = self.commit_refocus_in_flight.iter().position(|t| t == tab) else {
-            return false;
-        };
-        self.commit_refocus_in_flight.swap_remove(index);
-        true
-    }
-
     fn focus_committed_page(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_refocus_in_flight.push(tab.clone());
         let view = cx.weak_entity();
@@ -3684,7 +3689,7 @@ impl BrowserWindowView {
                         } else if this.page_keeps_keys_after_commit(&tab, window, cx) {
                             Some(Arc::clone(&this.host))
                         } else {
-                            this.defer_commit_refocus_or_leave_to_chrome(tab.clone());
+                            this.defer_commit_refocus_or_leave_to_chrome(tab.clone(), cx);
                             None
                         }
                     })
@@ -3693,6 +3698,7 @@ impl BrowserWindowView {
                 if let Some(host) = host {
                     ardia_telemetry::counts::count("page_focus_restored_after_commit");
                     host.focus_page(tab);
+                    window.tell_window_manager_focus_moved();
                 }
             });
             window.request_redraw();
@@ -3717,7 +3723,7 @@ impl BrowserWindowView {
             || !holds_focus
             || self.panel.is_open()
             || self.ui.rename.is_some()
-            || self.menu_blocks_commit_focus()
+            || self.menu_blocks_commit_focus(cx)
             || self.overlay_state.occludes_page
             || self.field_holds_focus(window, cx)
             || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
@@ -3805,7 +3811,7 @@ impl BrowserWindowView {
         if window.is_window_active()
             && !self.panel.is_open()
             && self.natives.holds_focus(window, cx)
-            && let Some(tab) = self.active_tab().map(|tab| tab.id.clone())
+            && let Some(tab) = self.page_focus_target().map(|tab| tab.id.clone())
         {
             self.focus_engine_page(tab, FocusRestore::None, window, cx);
         }
@@ -3877,7 +3883,7 @@ impl BrowserWindowView {
         if active == self.focus_tab {
             return;
         }
-        if self.menu_or_prompt_holds_keys() {
+        if self.menu_or_prompt_holds_keys(cx) {
             self.focus_tab = None;
             if self.chrome_free_for_page(window, cx) {
                 window.focus(&self.focus, cx);
@@ -5716,6 +5722,7 @@ impl BrowserWindowView {
         let sidebar_editor_open = crate::sidebar::search_tabs::is_open(key)
             || crate::sidebar::icon_picker::is_open(key)
             || crate::sidebar::tile_letters::open_tab(key).is_some();
+        let bar_behind_search = command_bar_open && crate::sidebar::search_tabs::is_open(key);
         let keyboard_overlay_open =
             sidebar_editor_open || crate::bookmarks_bar::holds_keyboard(&self.window_id, cx);
         if self.overlay_state.keyboard_overlay_open && !keyboard_overlay_open {
@@ -5852,9 +5859,10 @@ impl BrowserWindowView {
             crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
         }
         self.menu_overlay_active = self.ui.menu.is_some();
+        self.settle_owed_page_focus(window, cx);
         if (active.as_ref().map(|tab| &tab.id) != self.focus_tab.as_ref()
             || !self.commit_refocus_after_menu.is_empty())
-            && !self.menu_or_prompt_holds_keys()
+            && !self.menu_or_prompt_holds_keys(cx)
         {
             let view = cx.weak_entity();
             window.defer(cx, move |window, cx| {
@@ -5882,6 +5890,7 @@ impl BrowserWindowView {
             .filter(|_| !page_full)
             .and_then(|peek| state.tab(peek.tab_id.as_str()).cloned());
         let peek_shown = peek_tab.as_ref().and_then(|_| self.peek_shown(cx));
+        let controls_page = self.site_controls_page(&chrome, page);
         let presentation = crate::native_popover::present(
             &mut self.native_popovers,
             &chrome,
@@ -5889,7 +5898,7 @@ impl BrowserWindowView {
             crate::native_popover::Surface {
                 site: &self.site,
                 tab: active.as_ref().map(|tab| -> &Tab { tab }),
-                page,
+                page: controls_page,
                 sidebar_toggle,
             },
             window,
@@ -6260,7 +6269,8 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("linux_wayland_page_resize_waits_gave_up");
         }
         let control_platform = crate::window::caption_buttons::platform();
-        let maximized = window.is_maximized();
+        let maximized =
+            crate::window::caption_buttons::maximized_for_buttons(control_platform, window);
         let frame = layout.window_frame.with_full_screen(window.is_fullscreen());
         let peek_controls = layout
             .peek
@@ -6595,10 +6605,7 @@ impl BrowserWindowView {
                         .chain(peek_tab.iter())
                         .any(|page| page.id == tab) =>
                 {
-                    this.children(
-                        cast_popover(&chrome, &tab, self.host.cast_panel(&tab).as_ref())
-                            .map(|picker| deferred(picker).with_priority(2)),
-                    )
+                    this.children(self.cast_layer(&chrome, page, &tab))
                 }
                 _ => this,
             })
@@ -6609,17 +6616,7 @@ impl BrowserWindowView {
                 |this, picker| this.child(deferred(picker).with_priority(2)),
             )
             .when_some(popup, |this, popup| {
-                let width = crate::scale::points(window.viewport_size().width);
-                this.child(
-                    deferred(extension_popup(
-                        &chrome,
-                        &popup,
-                        width,
-                        window.scale_factor(),
-                        popup_body,
-                    ))
-                    .with_priority(2),
-                )
+                this.child(self.extension_popup_layer(&chrome, page, &popup, popup_body, window))
             })
             .when(command_bar_open || catcher_occludes, |this| {
                 this.child(
@@ -6638,7 +6635,7 @@ impl BrowserWindowView {
                     .render_history(&chrome, page, history_buttons[0], history_buttons[1]),
                 |this, menu| this.child(deferred(menu).with_priority(2)),
             )
-            .when_some(panel_layer, |this, layer| {
+            .when_some(panel_layer.filter(|_| !bar_behind_search), |this, layer| {
                 let layer = match beside_peek.filter(|_| self.panel.is_hero()) {
                     Some(clip) => div()
                         .overflow_hidden()

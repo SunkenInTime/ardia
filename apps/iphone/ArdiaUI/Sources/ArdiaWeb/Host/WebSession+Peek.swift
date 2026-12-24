@@ -21,6 +21,7 @@ extension WebSession {
       return
     }
     closePeek()
+    model.personActed()
     let id = UUID()
     let tab = WebTab(id: "peek-\(id.uuidString)", isPrivate: source.isPrivate, url: page, title: "", session: self, isPeek: true)
     tab.makeLive()

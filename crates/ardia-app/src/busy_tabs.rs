@@ -838,7 +838,7 @@ impl AppCoordinator {
         });
     }
 
-    fn tab_name(state: &BrowserState, id: &TabId, fallback: &Tab) -> String {
+    pub(crate) fn tab_name(state: &BrowserState, id: &TabId, fallback: &Tab) -> String {
         let tab = state.tab(id.as_str()).map_or(fallback, |t| &**t);
         let titled = tab
             .custom_title
@@ -880,6 +880,12 @@ impl AppCoordinator {
             },
         });
         id
+    }
+
+    pub(crate) fn push_stayed_awake_toast(&self, window: &WindowId, who: &str, why: Option<&str>) {
+        let why = why.map_or_else(String::new, |why| format!(": {why}"));
+        let message = format!("{who} stayed awake{why}");
+        self.push_busy_toast(window, message, ICON, None, CONFIRM_MS);
     }
 
     fn warn_about_tabs(
@@ -1095,13 +1101,8 @@ impl AppCoordinator {
                 };
                 me.push_busy_toast(&warning.window, message, ASLEEP_ICON, None, CONFIRM_MS);
             } else if let Some(first) = kept.first() {
-                me.push_busy_toast(
-                    &warning.window,
-                    format!("“{}” stayed awake", name_of(first)),
-                    ICON,
-                    None,
-                    CONFIRM_MS,
-                );
+                let who = format!("“{}”", name_of(first));
+                me.push_stayed_awake_toast(&warning.window, &who, None);
             }
         });
     }

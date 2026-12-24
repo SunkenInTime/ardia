@@ -58,6 +58,7 @@ object SearchMorph {
     const val NO_ANCHOR_WIDTH_SHARE = 0.6f
     const val TUCK_DROP = 36f
     private const val FIELD_REVEAL_FROM = 0.6f
+    private const val PANEL_SOLID_FROM = 0.3f
 
     fun openSpec(reduceMotion: Boolean): AnimationSpec<Float> =
         if (reduceMotion) BrowserMotion.fade.spec() else BrowserMotion.snap.spec(visibilityThreshold = 0.001f)
@@ -77,6 +78,11 @@ object SearchMorph {
         val height = max(lead.height + (field.height - lead.height) * progress, 0f)
         return Rect(left, top, left + width, top + height)
     }
+
+    fun openingFrame(anchor: Rect, fieldAtStart: Rect, field: Rect, progress: Float): Rect =
+        morphFrame(anchor.translate(0f, field.top - fieldAtStart.top), field, progress)
+
+    fun panelAlpha(progress: Float): Float = smoothStep(progress / PANEL_SOLID_FROM)
 
     fun scrimAlpha(dim: Float): Float = dim.coerceIn(0f, 1f) * SCRIM_ALPHA
 

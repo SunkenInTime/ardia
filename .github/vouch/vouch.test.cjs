@@ -16,7 +16,7 @@ const FILES = {
     "  carol  ",
     "gitlab:dave",
   ].join("\n"),
-  team: "shivamhwp\nmantrakp04\n",
+  team: "araeyn\nmantrakp04\nnarasaka\nshivamhwp\n",
   unvouchedNote: "Hi @{author}, see {owner}/{repo} on {default_branch}.",
   denouncedNote: "Closed for @{author}.",
   overLimitNote: "@{author}, more than {limit} open, see {owner}/{repo} on {default_branch}.",

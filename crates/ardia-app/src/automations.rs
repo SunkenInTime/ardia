@@ -20,13 +20,6 @@ struct AppLinks {
 
 static APP_LINKS: Mutex<Option<AppLinks>> = Mutex::new(None);
 static CONNECTING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
-static RECENT_APPS: Mutex<Option<RecentApps>> = Mutex::new(None);
-
-struct RecentApps {
-    root: std::path::PathBuf,
-    stamp: Option<(Option<std::time::SystemTime>, u64)>,
-    apps: Vec<SourceApp>,
-}
 
 pub fn app_links_of(reply: &Value) -> Vec<AppLink> {
     reply
@@ -131,26 +124,12 @@ impl AppCoordinator {
         let Some(dir) = self.config.data_dir.as_deref() else {
             return Vec::new();
         };
-        let dir = ardia_state::DataDir::new(dir.to_path_buf());
-        let stamp = dir
-            .path(ardia_state::persistence::documents::LINK_SOURCES)
-            .ok()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| (meta.modified().ok(), meta.len()));
-        let mut cached = RECENT_APPS.lock();
-        if let Some(found) = cached.as_ref()
-            && found.root == dir.root()
-            && found.stamp == stamp
-        {
-            return found.apps.clone();
-        }
-        let apps = ardia_state::persistence::documents::load_recent_apps(&dir);
-        *cached = Some(RecentApps {
-            root: dir.root().to_path_buf(),
-            stamp,
-            apps: apps.clone(),
-        });
-        apps
+        let me = self.weak();
+        crate::link_sources::recent(dir, move || {
+            if let Some(me) = me.upgrade() {
+                me.post(|me| me.signal.emit(HostTopics::PEOPLE));
+            }
+        })
     }
 
     pub(crate) fn start_live_connect(

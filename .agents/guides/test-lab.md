@@ -27,7 +27,7 @@ Every remote command takes its paths as shell-quoted arguments (`remote_sh` in `
 scripts/test-lab/status.sh <mac-mini-host> <other-mac-host>   # or ARDIA_LAB_HOSTS="a b" scripts/test-lab/status.sh
 ```
 
-One JSON line per Mac: macOS and arch, free disk, load, Rosetta 2 (`can_test.x86_64`), the tools the lab uses (`ffmpeg jq node python3 gh git tart sshpass qemu-system-aarch64 swtpm shellcheck`), the `~/test-lab` layout, the Linux VM (`linux-vm.sh status`) and the Windows VM (`win11-vm.sh status`).
+One JSON line per Mac: macOS and arch, free disk, load, Rosetta 2 (`can_test.x86_64`), the tools the lab uses (`ffmpeg jq node python3 gh git tart qemu-system-aarch64 swtpm shellcheck`), the `~/test-lab` layout, the Linux VM (`linux-vm.sh status`) and the Windows VM (`win11-vm.sh status`).
 
 ## macOS
 
@@ -43,13 +43,14 @@ scripts/test-lab/run-macos.sh --app apps/browser/build-gpui/Ardia.app           
 - **x86_64 needs Rosetta 2 on the lab Mac.** Installing it accepts Apple's license and needs an admin, so the person who owns the Mac runs `softwareupdate --install-rosetta --agree-to-license` once. Without it the check reports `status: skip` after proving the executable has an x86_64 slice. Releases publish only an arm64 `.dmg`, so pass an x86_64 or universal build with `--dmg` or `--app`.
 - The injected `native` click is accepted, but on 0.2.51-nightly.3 the page never sees it (both lab Macs, reported as `UNVERIFIED` and `unverified: ["page-click"]`, never as a pass): the hidden instance's window is never key, and page clicks need a key window. Prove page clicks with real input in a visible copy (`.agents/guides/verification.md`).
 - The lab Mac's console may sit at the login window; a hidden instance still runs, and `frontmost` reads `loginwindow`.
+- **A virtual Mac gets slow quits after about 1,000 starts of Ardia.** Every start leaves one connection to Apple's paravirtual video driver open, even after Ardia has ended. With about 1,000 of them, the next GPU process hangs in the kernel while it opens another, and quitting takes 10 s until the teardown watchdog ends it, with old and new builds alike. Count them with `ioreg -l -w0 | grep -c 'class AppleVideoToolboxParavirtualizationUserClient'`. A restart of the virtual Mac clears them (quits went from 10.1 s to under 0.2 s). Real Macs don't use this driver.
 
 ## Linux (Tart Ubuntu VM, X11 and Wayland)
 
-One-time setup on a lab Mac (Tart from https://github.com/cirruslabs/tart/releases, checksum-verified, plus `brew install hudochenkov/sshpass/sshpass` for the first key install):
+One-time setup on a lab Mac (Tart from https://github.com/cirruslabs/tart/releases, checksum-verified):
 
 ```sh
-scripts/test-lab/linux-vm.sh up          # clone ghcr.io/cirruslabs/ubuntu:latest into ardia-linux-test, boot headless with --rosetta, install the ssh key
+scripts/test-lab/linux-vm.sh up          # clone ghcr.io/cirruslabs/ubuntu:latest into ardia-linux-test, boot headless with --rosetta, add this Mac's lab key
 scripts/test-lab/linux-vm.sh provision   # linux-guest-provision.sh in the guest
 scripts/test-lab/linux-vm.sh ssh-config  # 'ssh linux-vm' through 'tart ip', no password, host key checked
 ```
@@ -64,11 +65,14 @@ scripts/test-lab/run-linux.sh --host <mac-mini-host> --package Ardia-<v>-linux-x
 It boots the VM, provisions it when a tool is missing, copies the package and `scripts/linux` into the guest, and runs `linux-guest-smoke.sh`: X11 on its own Xvfb with `smoke-gpui.mjs --no-xvfb` while `scrot` grabs the screen (the grab with the most smoke-page magenta becomes `x11/x11-page.png`), then `smoke-gpui.mjs --wayland` on a headless sway (`wayland/wayland-*.png`). Results come back as `summary.json`, `<mode>/results.json`, `smoke-gpui.md`, logs, `app-logs/` and the screenshots.
 
 - **What a fresh VM proves under Rosetta.** On 0.2.51-nightly.3 a freshly provisioned VM passes every X11 stage (load, paint, hand-off launches, quit) and every Wayland stage through `grim`, `swaymsg` pointer and `wtype` keyboard, then fails `menu: a right-click on the sidebar ... opened no menu over the page`; check that stage against CI's x64 Wayland smoke before calling it a product bug.
+- **Rosetta itself can crash in this VM.** An x64 Ardia then stops answering, which looks like a fault in Ardia. On 23 December 2026 it happened in 5 of 9 runs with nightly.6 and a newer engine, and in 3 of 3 with nightly.7. If a run gets no answer, first check its app log: `grep -E 'true_path_length_self underflowed|is_rosetta_process' <log>`. Count such a run as a Rosetta crash and repeat it, or test the arm64 package, which had no such failure.
 - **Rebuild a VM that stops loading pages.** A long-lived VM (XFCE autologin desktop, an installed `.deb`) bound the socket and answered `status` but never loaded a page, under Xvfb or Xorg, with or without `--no-sandbox` or `--single-process`, while a fresh VM on the same Mac passed. Make a new one (`ARDIA_LAB_LINUX_VM=<new name> linux-vm.sh up && ... provision`) instead of debugging the old one.
 - The data folder's parent must not be writable by others, or the control socket stays off (`Others can write to ..., which holds the data folder`); use a `chmod 700` dir under the guest's home, never straight under `/tmp`.
 - A fresh profile without a seeded `session.json` opens onboarding, and a URL on the command line doesn't open a tab; drive tabs through the control socket.
 - `up` pins the guest's ssh host key in `~/test-lab/known_hosts/<vm>` (read only through the Tart guest agent with `tart exec`, each lookup bounded by the remaining time on one 120 s wall-clock deadline; `up` fails rather than trust a key it only saw over the network); every later connection, and the `ssh-config` alias, uses `StrictHostKeyChecking yes` with `HostKeyAlias <vm>`, so a changed key fails. Cloning a VM drops its old pin and regenerates its SSH host keys through the guest agent before pinning. `status` reports `ssh: false` without trying to create a missing pin. The generated SSH alias block is prepended to the config so earlier wildcard defaults cannot override its host-key settings; key and known-hosts paths are quoted for roots containing spaces.
-- The default `admin`/`admin` login of the Cirrus Labs image is used once to install the key. `linux-vm.sh up` then turns off ssh password and keyboard-interactive logins in the guest, replaces the password with a random one, and checks `sshd -T`, so the guest takes the lab key only.
+- **The login key.** Each lab Mac has its own key, `~/.ssh/vm_ed25519` (`ARDIA_LAB_VM_KEY`), which `up` makes if it's missing. Its public half goes into `~/.ssh/authorized_keys` of the guest's `admin` user. `up` adds it through the Tart guest agent whenever the guest doesn't accept it, so a VM copied from another Mac or one with an older key works after one `up`, without a password. Never use a personal key: both VM scripts refuse a key file named `id_*`, or a link to one.
+- **To change the key**, move `~/.ssh/vm_ed25519` and `.pub` away and run `up` for each Linux VM: it makes a new key and adds it. `up` never removes old keys, because they may belong to another Mac; to drop one, delete its line in the guest (`ssh -t linux-vm nano .ssh/authorized_keys`). The Windows VM on the same Mac uses the same key file and needs the steps under Windows below.
+- `up` then turns off ssh password and keyboard-interactive logins in the guest, replaces the password with a random one, and checks `sshd -T`, so the guest takes only keys.
 
 ## Windows 11 ARM64 (QEMU + HVF)
 
@@ -89,6 +93,7 @@ ARDIA_SETUP=Ardia-<v>-windows-arm64-setup.exe scripts/test-lab/win11-vm.sh prepa
 
 ## Safety
 
+- A build Mac can limit what runs at once with a program `~/.config/ardia/build-gate`. `linux-vm.sh` and `win11-vm.sh` ask it before they start a VM and exit 75 when it refuses; `scripts/agent/locked cargo` asks it before each build.
 - Never launch or modify an app under `/Applications`; both the shell scripts and `macos-check.mjs` refuse it.
 - Never touch live profiles or the keychain; runs write only under `~/test-lab`, `~/.ardia-lab`, and the VMs.
 - Kill only the pids a run started (`swtpm` and `qemu` record pid files); never kill by name.

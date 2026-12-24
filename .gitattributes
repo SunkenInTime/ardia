@@ -4,5 +4,5 @@ engine/ardiacore-linux/src/ardia/linux/bootstrap.js text eol=lf
 packages/shaders/src/generated/** text eol=lf
 packages/demo-shell/src/generated/** text eol=lf
 packages/import/src/generated/** text eol=lf
-apps/phone/src/state/settings/phononNotices.json linguist-generated=true
+apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json linguist-generated=true
 packages/core/src/bangList.json linguist-generated=true

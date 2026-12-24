@@ -1052,6 +1052,7 @@
  "Just tabs and the page, no toolbar.": "只显示标签页和网页，不显示工具栏。",
  "Just tabs and the page, no toolbar.{keys}": "只显示标签页和网页，不显示工具栏。{keys}",
  "Keep": "保留",
+ "Keep Little Ardia on top of other windows": "让小窗 Ardia 始终显示在其他窗口上方",
  "Keep Playing now across profiles": "跨个人资料显示正在播放的内容",
  "Keep Running": "继续运行",
  "Keep Sync Data": "保留同步数据",
@@ -1363,6 +1364,7 @@
  "Off, Top Apps that aren't open show a faded icon.": "关闭后，未打开的顶部应用 会显示淡色图标。",
  "Off, a pinned tab you close comes back on the last page it showed. A pinned tab's Customize menu changes it for that tab.": "关闭此项后，你关闭的置顶标签页会恢复到其最后显示的页面。可通过置顶标签页的“自定义”菜单为该标签页单独更改。",
  "Off, it shows only the domain.": "关闭后仅显示域名。",
+ "Off, new Little Ardia windows go behind the app you click.": "关闭后，新的小窗 Ardia 窗口会退到你点按的 App 后面。",
  "Off. Only a daily open count.": "已关闭。仅统计每日打开次数。",
  "Off. Turn Ardia on in System Settings › Privacy & Security › Passkeys Access for Web Browsers.": "已关闭。请在“系统设置”›“隐私与安全性”›“网页浏览器的通行密钥访问权限”中开启 Ardia。",
  "Offer WebKit when a video won't play": "视频无法播放时建议使用 WebKit",
@@ -2521,5 +2523,10 @@
  "Removes it and the access you gave it. Its data stays.": "移除它以及你授予它的访问权限。其数据会保留。",
  "It's deleted from Ardia's plugins folder along with the access you gave it. Its data stays.": "它将从 Ardia 的插件文件夹中删除，你授予它的访问权限也会一并移除。其数据会保留。",
  "Needs attention": "需要处理",
- "No special access: it only keeps its own data": "无特殊访问权限：它只保存自己的数据"
+ "No special access: it only keeps its own data": "无特殊访问权限：它只保存自己的数据",
+ "Windows blocked this update because Ardia isn't signed yet (error {code}). Your current version still works, and trying again won't help while the block is on. See ardia.dev/docs/windows-blocked": "Windows 阻止了此更新，因为 Ardia 尚未签名（错误 {code}）。当前版本仍可使用；只要该阻止仍然生效，重试就不会有帮助。请参阅 ardia.dev/docs/windows-blocked",
+ "Windows couldn't check this update, so it blocked it (error {code}). Your current version still works. Check your connection and update again later.": "Windows 无法检查此更新，因此将其阻止（错误 {code}）。当前版本仍可使用。请检查网络连接，稍后再更新。",
+ "Windows blocked this update because of its reputation (error {code}). Your current version still works. The details are in Windows Security > Protection history.": "Windows 因信誉问题阻止了此更新（错误 {code}）。当前版本仍可使用。详情请见“Windows 安全中心 > 保护历史记录”。",
+ "Ardia couldn't unpack this update, so nothing was changed. Your current version still works. Free some disk space, then update again.": "Ardia 无法解压此更新，因此未做任何更改。当前版本仍可使用。请释放一些磁盘空间，然后重新更新。",
+ "A policy on this PC blocked this update (error {code}). Your current version still works. On a work or school PC, ask your administrator.": "此电脑上的策略阻止了此更新（错误 {code}）。当前版本仍可使用。如果是工作或学校电脑，请联系管理员。"
 }

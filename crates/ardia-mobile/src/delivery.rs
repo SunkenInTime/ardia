@@ -281,9 +281,10 @@ fn drain(
         directory: OnceCell::new(),
         unavailable: false,
     });
+    let mut awaiting_persist = Vec::new();
     for item in drained.items {
         if store.outbox_was_applied(&item.id)? {
-            outbox::finish(group, &item.id)?;
+            awaiting_persist.push(item.id);
             continue;
         }
         let shared = match item.action {
@@ -328,9 +329,20 @@ fn drain(
             }
         };
         store.add_shared_tab(&shared, now)?;
+        store.flush()?;
         store.outbox_mark_applied(&item.id, now)?;
-        outbox::finish(group, &item.id)?;
+        awaiting_persist.push(item.id);
         report.applied = report.applied.saturating_add(1);
+    }
+    if awaiting_persist.is_empty() {
+        return Ok(report);
+    }
+    if store.database().persist().is_err() {
+        log(LogLevel::Warn, "core.outbox.persist_failed", None);
+        return Ok(report);
+    }
+    for id in &awaiting_persist {
+        outbox::finish(group, id)?;
     }
     Ok(report)
 }

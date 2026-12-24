@@ -85,10 +85,12 @@ impl TabsData {
             .cloned()
     }
 
-    pub fn set_spaces(&mut self, spaces: TabSpaces) -> bool {
-        let mut scratch = Delta::default();
-        self.run_lifecycle(TabCommand::SetSpaceFilter { filter: spaces }, &mut scratch)
-            .changed
+    pub fn set_spaces(&mut self, spaces: TabSpaces, now: i64, delta: &mut Delta) -> bool {
+        let command = TabCommand::SetSpaceFilter {
+            filter: spaces,
+            now,
+        };
+        self.run_lifecycle(command, delta).changed
     }
 
     pub(super) fn touch(&mut self, id: &str, now: i64, delta: &mut Delta) {
@@ -111,11 +113,12 @@ impl TabsData {
         );
     }
 
-    pub fn move_to_space(&mut self, id: &str, space: Option<String>, delta: &mut Delta) {
+    pub fn move_to_space(&mut self, id: &str, space: Option<String>, now: i64, delta: &mut Delta) {
         self.run_lifecycle(
             TabCommand::MoveToSpace {
                 ids: vec![id.to_owned()],
                 space_id: space,
+                now,
             },
             delta,
         );
@@ -125,12 +128,14 @@ impl TabsData {
         &mut self,
         ids: &[String],
         space: Option<&String>,
+        now: i64,
         delta: &mut Delta,
     ) {
         self.run_lifecycle(
             TabCommand::MoveToSpace {
                 ids: ids.to_vec(),
                 space_id: space.cloned(),
+                now,
             },
             delta,
         );

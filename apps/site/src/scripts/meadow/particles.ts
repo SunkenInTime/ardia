@@ -166,13 +166,13 @@ export class Particles {
     }
   }
 
-  step(dt: number, night: number, pointer: { x: number; y: number; active: boolean }) {
-    this.time += dt;
+  step(dt: number, night: number, pointer: { x: number; y: number; active: boolean }, drift = 1) {
+    this.time += dt * drift;
     const { width, height } = this;
     for (const fly of this.fireflies) {
       const t = this.time * fly.speed + fly.phase;
-      fly.vx += (Math.sin(t * 1.3) * 22 + Math.cos(t * 0.7 + fly.phase) * 14) * dt;
-      fly.vy += (Math.cos(t * 1.1) * 16 - 9) * dt;
+      fly.vx += (Math.sin(t * 1.3) * 22 + Math.cos(t * 0.7 + fly.phase) * 14) * dt * drift;
+      fly.vy += (Math.cos(t * 1.1) * 16 - 9) * dt * drift;
       if (pointer.active && night > 0.3) {
         const dx = fly.x - pointer.x;
         const dy = fly.y - pointer.y;

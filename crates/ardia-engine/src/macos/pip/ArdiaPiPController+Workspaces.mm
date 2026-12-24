@@ -155,6 +155,15 @@ extern "C" void ardia_bridge_prepare_little_link_window(void *window) {
   }
 }
 
+extern "C" void ardia_bridge_bring_little_window_here(void *window) {
+  if (!window || !NSThread.isMainThread) return;
+  NSWindow *little = (__bridge NSWindow *)window;
+  if (little.isOnActiveSpace) return;
+  little.collectionBehavior = LittleWindowBehavior(little, little.collectionBehavior);
+  [little orderOut:nil];
+  [little orderFrontRegardless];
+}
+
 void ardia_host::PreparePagePopup(NSWindow *popup, NSWindow *opener) {
   if (!opener) return;
   if (FollowsToActiveSpace(opener)) popup.collectionBehavior = LittleWindowBehavior(popup, popup.collectionBehavior);

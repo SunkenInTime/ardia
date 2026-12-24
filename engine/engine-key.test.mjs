@@ -20,12 +20,13 @@ import { availableParallelism, tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { SCRATCH_GIT_CONFIG } from '../scripts/lib/scratch-git.mjs';
 
 const execFileAsync = promisify(execFile)
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const gitEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_') && name !== 'AC_TARGET_OS')),
-  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG,
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'Test',
   GIT_AUTHOR_EMAIL: 'test@example.com',
@@ -564,27 +565,42 @@ const PREBUILT_TABLES = [
 ]
 
 const PROMISOR_FETCH_ATTEMPTS = 3
+const PROMISOR_FETCH_CHUNK = 10000
+const PROMISOR_FETCH_ARGS = [
+  '-c',
+  'fetch.negotiationAlgorithm=noop',
+  'fetch',
+  '--no-tags',
+  '--no-write-fetch-head',
+  '--no-auto-gc',
+  '--recurse-submodules=no',
+  '--no-filter',
+  'origin',
+  '--stdin',
+]
 const TRANSIENT_PROMISOR_ERROR = /did not send all necessary objects|early EOF|unexpected disconnect|RPC failed|connection reset|timed out|could not resolve host|TLS|HTTP\/2|50[0234]|remote end hung up/i
 
 function waitBriefly(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
 
-function fetchPromisorObjects(oids, { run = execFileSync, wait = waitBriefly, attempts = PROMISOR_FETCH_ATTEMPTS, baseDelayMs = 1000 } = {}) {
-  const input = oids.join('\n') + '\n'
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      run('git', ['fetch', '--no-tags', '--no-write-fetch-head', '--recurse-submodules=no', '--filter=blob:none', 'origin', '--stdin'], {
-        cwd: repo,
-        input,
-        encoding: 'utf8',
-        stdio: ['pipe', 'pipe', 'pipe'],
-      })
-      return
-    } catch (error) {
-      const detail = `${error.stderr ?? ''}\n${error.message ?? ''}`
-      if (attempt >= attempts || !TRANSIENT_PROMISOR_ERROR.test(detail)) throw error
-      wait(baseDelayMs * attempt)
+function fetchPromisorObjects(oids, { cwd = repo, run = execFileSync, wait = waitBriefly, attempts = PROMISOR_FETCH_ATTEMPTS, baseDelayMs = 1000 } = {}) {
+  for (let start = 0; start < oids.length; start += PROMISOR_FETCH_CHUNK) {
+    const input = oids.slice(start, start + PROMISOR_FETCH_CHUNK).join('\n') + '\n'
+    for (let attempt = 1; attempt <= attempts; attempt++) {
+      try {
+        run('git', PROMISOR_FETCH_ARGS, {
+          cwd,
+          input,
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'pipe'],
+        })
+        break
+      } catch (error) {
+        const detail = `${error.stderr ?? ''}\n${error.message ?? ''}`
+        if (attempt >= attempts || /fatal: bad revision/i.test(detail) || !TRANSIENT_PROMISOR_ERROR.test(detail)) throw error
+        wait(baseDelayMs * attempt)
+      }
     }
   }
 }
@@ -1803,6 +1819,9 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
       run: (cmd, args, opts) => {
         calls += 1
         assert.equal(cmd, 'git')
+        assert.ok(args.includes('fetch.negotiationAlgorithm=noop'), args.join(' '))
+        assert.ok(args.includes('--no-filter'), args.join(' '))
+        assert.ok(!args.includes('--filter=blob:none'), args.join(' '))
         assert.equal(opts.input, `${oids.join('\n')}\n`)
         if (calls < 3) throw Object.assign(new Error('Command failed'), { stderr: 'fatal: remote did not send all necessary objects\n' })
       },
@@ -1842,6 +1861,66 @@ describe('engine-key', { concurrency: Math.min(availableParallelism(), 6) }, () 
     )
     assert.equal(permanentCalls, 1)
     assert.deepEqual(permanentWaits, [])
+
+    let badRevisionCalls = 0
+    const badRevisionWaits = []
+    assert.throws(
+      () =>
+        fetchPromisorObjects(oids, {
+          run: () => {
+            badRevisionCalls += 1
+            throw Object.assign(new Error('Command failed'), {
+              stderr: `fatal: bad revision '${oids[0]}'\nerror: remote did not send all necessary objects\n`,
+            })
+          },
+          wait: (ms) => badRevisionWaits.push(ms),
+        }),
+      /Command failed/,
+    )
+    assert.equal(badRevisionCalls, 1)
+    assert.deepEqual(badRevisionWaits, [])
+  })
+
+  test('fetchPromisorObjects fetches a missing blob from a bitmapped partial-clone origin whose commits are already local', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'engine-key-promisor-'))
+    try {
+      const originDir = join(dir, 'origin.git')
+      const workDir = join(dir, 'work')
+      const cloneDir = join(dir, 'clone')
+      const gitAt = (cwd, ...args) => {
+        const res = spawnSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' })
+        assert.equal(res.status, 0, `git ${args.join(' ')}: ${res.stderr}`)
+        return res.stdout.trim()
+      }
+      gitAt(dir, 'init', '--bare', '-q', '-b', 'main', originDir)
+      gitAt(originDir, 'config', 'uploadpack.allowFilter', 'true')
+      gitAt(originDir, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+      gitAt(dir, 'init', '-q', '-b', 'main', workDir)
+      writeFileSync(join(workDir, 'a.txt'), 'one\n')
+      gitAt(workDir, 'add', 'a.txt')
+      gitAt(workDir, 'commit', '-q', '-m', 'first')
+      const blob = gitAt(workDir, 'rev-parse', 'HEAD:a.txt')
+      writeFileSync(join(workDir, 'a.txt'), 'two\n')
+      gitAt(workDir, 'commit', '-qam', 'second')
+      gitAt(workDir, 'push', '-q', originDir, 'main')
+      gitAt(originDir, 'repack', '-adb', '-q')
+
+      gitAt(dir, 'clone', '-q', '--filter=blob:none', `file://${originDir}`, cloneDir)
+      const before = gitAt(cloneDir, 'rev-list', '--objects', '--no-object-names', '--missing=print', 'HEAD')
+      assert.ok(before.split('\n').includes(`?${blob}`), `expected ${blob} to be missing before prefetch`)
+
+      fetchPromisorObjects([blob], { cwd: cloneDir, attempts: 1 })
+
+      const content = spawnSync('git', ['cat-file', '-p', blob], {
+        cwd: cloneDir,
+        env: { ...gitEnv, GIT_NO_LAZY_FETCH: '1' },
+        encoding: 'utf8',
+      })
+      assert.equal(content.status, 0, content.stderr)
+      assert.equal(content.stdout, 'one\n')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   test('inRepo requires local ancestry and never lazily fetches an unreached commit in a shallow partial clone', () => {

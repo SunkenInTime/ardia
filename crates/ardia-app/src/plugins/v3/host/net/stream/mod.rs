@@ -55,6 +55,7 @@ pub(super) fn open_stream(
                 Instant::now() + CONNECT_TIMEOUT,
                 &open.dials,
                 &|| !ctx.alive(),
+                std::net::TcpStream::connect_timeout,
             )?;
             stream.set_read_timeout(Some(SOCKET_POLL)).ok();
             let writer = stream.try_clone().map_err(|error| error.to_string())?;

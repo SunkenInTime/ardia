@@ -1,4 +1,5 @@
 import ArdiaSystem
+import ArdiaTestSupport
 import Foundation
 import Testing
 
@@ -33,9 +34,7 @@ struct SpotlightTests {
   }
 
   @Test func fingerprintsRoundTripThroughDefaults() throws {
-    let suite = "ardia.system.tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     #expect(SpotlightFingerprints.load(from: defaults) == nil)
     let fingerprints = SpotlightFingerprints.of([a, b])
     fingerprints.save(to: defaults)

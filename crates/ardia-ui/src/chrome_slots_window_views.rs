@@ -115,8 +115,7 @@ impl Element for WindowView {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let view = self.view(cx);
-        let mut portal = Portal::new(view)
-            .inner(self.inner.take())
+        let mut portal = Portal::holding(view, self.inner.take())
             .failing(Rc::clone(&self.failed))
             .into_any_element();
         (portal.request_layout(window, cx), portal)

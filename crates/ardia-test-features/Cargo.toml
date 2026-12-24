@@ -19,6 +19,7 @@ ardia-telemetry = { workspace = true, features = ["test-hooks"] }
 ardia-platform = { workspace = true, features = ["test-hooks"] }
 ardia-import-readers = { workspace = true, features = ["test-hooks"] }
 ardia-fs = { workspace = true, features = ["test-hooks"] }
+ardia-mobile-store = { workspace = true, features = ["wait-probe"] }
 ardia-sync = { workspace = true, features = ["test-hooks"] }
 ardia-webkit = { workspace = true, features = ["test-hooks"] }
 ardia-state = { workspace = true, features = ["test-hooks"] }

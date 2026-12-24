@@ -459,7 +459,7 @@ impl Tabs {
     }
 
     pub fn set_spaces(&self, spaces: TabSpaces) -> CoreResult<u64> {
-        Ok(self.inner.store.set_spaces(spaces)?)
+        Ok(self.inner.store.set_spaces(spaces, now_ms())?)
     }
 
     pub async fn archive_page(

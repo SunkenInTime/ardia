@@ -17,7 +17,7 @@ mod content;
 #[cfg_attr(not(windows), path = "linux.rs")]
 mod platform;
 
-const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(super) const FLUSH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 struct State {
     watcher: Option<notify::RecommendedWatcher>,

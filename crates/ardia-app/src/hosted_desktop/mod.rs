@@ -7,9 +7,14 @@ use ardia_engine::BrowserEngine;
 use crate::boot::{HostedBoot, QUIT_DRAIN, drain_profile_writers_by, hosted_coordinator};
 use crate::cli::{self, CliOutcome, LaunchConfig};
 use crate::coordinator::AppCoordinator;
+use crate::next_start::{NextStart, Start};
+use crate::quit_steps::Step;
 use crate::shell::{self, ShellMode};
+use crate::shutdown_watchdog::during;
 
 use crate::platform::hosted_desktop as platform;
+
+mod first_start;
 
 struct Hosted {
     instance: crate::instance::InstanceLock,
@@ -85,7 +90,8 @@ fn without_data_dir_flag(args: Vec<OsString>) -> Vec<OsString> {
 }
 
 pub fn is_running() -> bool {
-    HOSTED.with(|slot| slot.try_borrow().map(|slot| slot.is_some()).unwrap_or(true))
+    first_start::is_asking()
+        || HOSTED.with(|slot| slot.try_borrow().map(|slot| slot.is_some()).unwrap_or(true))
 }
 
 pub fn start(
@@ -96,24 +102,25 @@ pub fn start(
     anyhow::ensure!(!is_running(), "the app already runs on this thread");
     crate::boot::prepare_environment(&config);
     platform::remember_own_executable();
-    let instance = prepare_profile(&config)?;
-    crate::profiling::start(&config.data_dir);
-    let native_messaging = platform::sync_native_messaging(&config);
-    if !engine.is_started() {
-        crate::content_blocker::migrate_legacy_storage(&config.chromium_data_dir());
-        engine.run_with_args(&config.launch_options().to_args())?;
+    let Prepared {
+        instance,
+        unanswered,
+    } = prepare_profile(&config)?;
+    if let Some(unanswered) = unanswered {
+        let rest = {
+            let engine = engine.clone();
+            move || {
+                crate::webui_import::import_for_start(&config).map_err(anyhow::Error::msg)?;
+                boot(engine, &config)
+            }
+        };
+        return first_start::ask(engine, app, instance, unanswered, Box::new(rest));
     }
-    crate::telemetry_events::mark_engine_started();
-    let HostedBoot {
+    let Booted {
         coordinator,
-        once_owned,
-    } = hosted_coordinator(&config, engine, false, Vec::new())?;
-    let (sender, wakes) = shell::wake_channel();
-    coordinator.set_waker(move || {
-        let _ = sender.try_send(());
-    });
-    let mut kept = once_owned();
-    kept.extend(native_messaging);
+        wakes,
+        kept,
+    } = boot(engine, &config)?;
     let installing = coordinator.clone();
     let app = app
         .with_quit_mode(gpui::QuitMode::Explicit)
@@ -129,7 +136,44 @@ pub fn start(
     Ok(())
 }
 
-pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance::InstanceLock> {
+struct Booted {
+    coordinator: Arc<AppCoordinator>,
+    wakes: shell::WakeReceiver,
+    kept: Vec<Box<dyn std::any::Any>>,
+}
+
+fn boot(engine: Arc<dyn BrowserEngine>, config: &LaunchConfig) -> anyhow::Result<Booted> {
+    crate::profiling::start(&config.data_dir);
+    let native_messaging = platform::sync_native_messaging(config);
+    if !engine.is_started() {
+        crate::content_blocker::migrate_legacy_storage(&config.chromium_data_dir());
+        engine.run_with_args(&config.launch_options().to_args())?;
+    }
+    crate::telemetry_events::mark_engine_started();
+    let HostedBoot {
+        coordinator,
+        once_owned,
+    } = hosted_coordinator(config, engine, false, Vec::new())?;
+    let (sender, wakes) = shell::wake_channel();
+    coordinator.set_waker(move || {
+        let _ = sender.try_send(());
+    });
+    let mut kept = once_owned();
+    kept.extend(native_messaging);
+    kept.extend(platform::save_before_the_session_ends(&coordinator));
+    Ok(Booted {
+        coordinator,
+        wakes,
+        kept,
+    })
+}
+
+pub struct Prepared {
+    pub instance: crate::instance::InstanceLock,
+    pub unanswered: Option<crate::adopt::Unanswered>,
+}
+
+pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<Prepared> {
     let instance = match crate::instance::claim(&config.data_dir)? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => anyhow::bail!(
@@ -152,17 +196,20 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance:
         );
     }
     crate::launch_journey::mark_startup();
-    if let crate::adopt::Prepared::Needed(adoption) = crate::adopt::decide(&config.data_dir, adopts)
-    {
-        crate::boot::take_adoption(adoption, config).map_err(|refusal| {
-            crate::adopt::refuse_without_backup(&refusal);
-            anyhow::anyhow!(
-                "Ardia didn't start because it couldn't back up its earlier data: {refusal}"
-            )
-        })?;
+    let unanswered = match crate::adopt::decide(&config.data_dir, adopts) {
+        crate::adopt::Prepared::Needed(adoption) => {
+            crate::boot::take_adoption_or_ask(adoption, config)
+                .map_err(|refusal| first_start::refused(&refusal))?
+        }
+        _ => None,
+    };
+    if unanswered.is_none() {
+        crate::webui_import::import_for_start(config).map_err(anyhow::Error::msg)?;
     }
-    crate::webui_import::import_for_start(config).map_err(anyhow::Error::msg)?;
-    Ok(instance)
+    Ok(Prepared {
+        instance,
+        unanswered,
+    })
 }
 
 pub fn page_view_gone(view: ardia_engine::NativeViewHandle) {
@@ -182,7 +229,7 @@ pub fn request_quit() {
             .ok()
             .and_then(|slot| slot.as_ref().and_then(|hosted| hosted.coordinator.engine()))
     });
-    match engine {
+    match engine.or_else(first_start::engine) {
         Some(engine) => {
             if let Err(problem) = engine.quit() {
                 log::warn!("the engine didn't take the quit: {problem}");
@@ -193,6 +240,7 @@ pub fn request_quit() {
 }
 
 pub fn stop() -> bool {
+    first_start::stop();
     let Some(hosted) = HOSTED.with_borrow_mut(Option::take) else {
         return true;
     };
@@ -226,7 +274,36 @@ fn save_profile_then_settings(
     }
 }
 
+fn next_start(coordinator: &Arc<AppCoordinator>) -> Option<Start> {
+    use crate::windows_updates::{
+        HeldAtQuit, held_at_quit, install_after_saving, reopen_after_refused_install,
+        session_ending,
+    };
+    match held_at_quit(
+        coordinator,
+        session_ending,
+        crate::updater::current_channel(),
+    ) {
+        HeldAtQuit::Nothing => crate::relaunch::chosen(coordinator),
+        HeldAtQuit::SessionEnding => None,
+        HeldAtQuit::Update(held) => {
+            let coordinator = Arc::clone(coordinator);
+            Some(Box::new(move || {
+                let install = install_after_saving(held, session_ending);
+                reopen_after_refused_install(&coordinator, install, session_ending);
+            }))
+        }
+    }
+}
+
 fn let_go(hosted: Hosted) -> bool {
+    let_go_then(hosted, next_start)
+}
+
+fn let_go_then(
+    hosted: Hosted,
+    choose_next: impl FnOnce(&Arc<AppCoordinator>) -> Option<Start>,
+) -> bool {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let Hosted {
         instance,
@@ -235,34 +312,18 @@ fn let_go(hosted: Hosted) -> bool {
         kept,
     } = hosted;
     let deadline = crate::boot::arm_shutdown_watchdog(QUIT_DRAIN);
-    let channel = crate::updater::current_channel();
-    if catch_unwind(AssertUnwindSafe(|| {
-        let install = crate::windows_updates::install_at_quit(
-            &coordinator,
-            crate::windows_updates::session_ending,
-            channel,
-        );
-        if install == crate::windows_updates::QuitInstall::NothingHeld {
-            crate::relaunch::if_chosen(&coordinator);
-        } else {
-            crate::windows_updates::reopen_after_refused_install(
-                &coordinator,
-                install,
-                crate::windows_updates::session_ending,
-            );
-        }
-    }))
-    .is_err()
-    {
-        log::error!("the app panicked while it started the held update");
-    }
+    let next = NextStart::note(|| choose_next(&coordinator));
     let LastSaves {
         drained,
         settings_ended,
     } = save_profile_then_settings(
         deadline,
         || drain_profile_writers_by(&coordinator, QUIT_DRAIN, deadline),
-        crate::updater::flush_settings,
+        |at_most| {
+            during(Step::UpdateSettings, || {
+                crate::updater::flush_settings(at_most)
+            })
+        },
     );
     crate::boot::end_if_undrained(drained, crate::shutdown_watchdog::conclude);
     let instance = if drained {
@@ -289,10 +350,12 @@ fn let_go(hosted: Hosted) -> bool {
     let mut app = app;
     step("closed its windows", &mut || {
         if let Some(app) = app.take() {
-            app.update(|cx| {
-                for window in cx.windows() {
-                    let _ = window.update(cx, |_, window, _| window.remove_window());
-                }
+            during(Step::CloseWindows, || {
+                app.update(|cx| {
+                    for window in cx.windows() {
+                        let _ = window.update(cx, |_, window, _| window.remove_window());
+                    }
+                })
             });
         }
     });
@@ -301,7 +364,9 @@ fn let_go(hosted: Hosted) -> bool {
         kept.clear();
         crate::profiling::stop();
     });
-    if settings_ended && std::time::Instant::now() < deadline {
+    let settings_ended = settings_ended && std::time::Instant::now() < deadline;
+    next.start_if_saved(drained);
+    if settings_ended {
         drop(instance);
     } else {
         log::warn!(
@@ -319,6 +384,11 @@ mod tests {
 
     const STUCK_STOP: &str = "ARDIA_HOSTED_STUCK_STOP_DIR";
     const LETTING_GO: &str = "letting go";
+    const NEXT_START: &str = "ARDIA_HOSTED_NEXT_START_DIR";
+    const WHICH_QUIT: &str = "ARDIA_HOSTED_WHICH_QUIT";
+    const BEFORE_THE_QUIT: &str = "session-before-the-quit.json";
+    const LATE_TAB: &str = "https://opened-just-before-the-quit.example/";
+    const SAVED_FIRST: &str = "started after saving: true";
 
     #[test]
     fn quitting_saves_the_session_before_it_waits_for_the_update_settings() {
@@ -401,6 +471,120 @@ mod tests {
     }
 
     #[test]
+    fn a_hosted_stop_that_starts_something_afterwards() {
+        let Ok(dir) = std::env::var(NEXT_START) else {
+            return;
+        };
+        let quit = std::env::var(WHICH_QUIT).unwrap();
+        let dir = std::path::PathBuf::from(dir);
+        let (store, _) = ardia_state::BrowserStore::open(
+            ardia_state::DataDir::new(&dir),
+            ardia_state::persistence::session::LoadOptions::default(),
+        )
+        .unwrap();
+        let store = Arc::new(store);
+        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let coordinator =
+            AppCoordinator::new(store.clone(), engine, crate::CoordinatorConfig::default());
+        coordinator.start();
+        coordinator.pump();
+        let crate::instance::Claim::Ours(instance) = crate::instance::claim(&dir).unwrap() else {
+            panic!("the scratch folder was already locked");
+        };
+        assert!(store.flush(std::time::Duration::from_secs(10)));
+        std::fs::copy(dir.join("session.json"), dir.join(BEFORE_THE_QUIT)).unwrap();
+        let stuck = quit
+            .contains("stuck")
+            .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&dir));
+        store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: Some(LATE_TAB.into()),
+                frame: None,
+            })
+            .unwrap();
+        if let Some((reached, _resume)) = &stuck {
+            std::thread::spawn(move || store.flush(std::time::Duration::from_secs(60)));
+            reached
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the session save reached its rename");
+        }
+        let session = dir.join("session.json");
+        let start: Start = Box::new(move || {
+            let saved =
+                std::fs::read_to_string(&session).is_ok_and(|session| session.contains(LATE_TAB));
+            println!("started after saving: {saved}");
+        });
+        if quit.starts_with("engine") {
+            crate::boot::shut_down_then(&coordinator, QUIT_DRAIN, |_| Some(start));
+        } else {
+            let drained = let_go_then(
+                Hosted {
+                    instance,
+                    coordinator,
+                    app: None,
+                    kept: Vec::new(),
+                },
+                |_| Some(start),
+            );
+            assert!(drained, "a quit that couldn't save went on");
+        }
+        println!("the quit is over");
+        std::process::exit(0);
+    }
+
+    fn quit_with_a_start_chosen(quit: &str) -> (tempfile::TempDir, Option<i32>, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "hosted_desktop::tests::a_hosted_stop_that_starts_something_afterwards",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(NEXT_START, dir.path())
+            .env(WHICH_QUIT, quit)
+            .stderr(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout).into_owned();
+        (dir, ended.status.code(), said)
+    }
+
+    #[test]
+    fn what_starts_after_a_quit_starts_once_the_session_is_saved() {
+        for quit in ["app", "engine"] {
+            let (_dir, code, said) = quit_with_a_start_chosen(quit);
+            assert_eq!(code, Some(0), "{quit}: {said}");
+            assert_eq!(said.matches(SAVED_FIRST).count(), 1, "{quit}: {said}");
+            assert!(said.contains("the quit is over"), "{quit}: {said}");
+        }
+    }
+
+    #[test]
+    fn nothing_starts_after_a_quit_that_ran_out_of_time_to_save() {
+        std::thread::scope(|scope| {
+            for quit in ["app, stuck", "engine, stuck"] {
+                scope.spawn(move || {
+                    let (dir, code, said) = quit_with_a_start_chosen(quit);
+                    assert_eq!(
+                        code,
+                        Some(crate::boot::DRAIN_TIMEOUT_EXIT),
+                        "{quit}: {said}"
+                    );
+                    assert!(!said.contains("started after saving"), "{quit}: {said}");
+                    assert_eq!(
+                        std::fs::read(dir.path().join("session.json")).unwrap(),
+                        std::fs::read(dir.path().join(BEFORE_THE_QUIT)).unwrap(),
+                        "{quit}: the session saved before the quit is still whole"
+                    );
+                });
+            }
+        });
+    }
+
+    #[test]
     fn a_stuck_write_ends_a_linux_or_windows_quit_at_the_drain_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -458,7 +642,20 @@ mod tests {
             QUIT_DRAIN.total
         );
     }
-    use crate::windows_updates::{QuitInstall, install_at_quit, reopens_after};
+    use crate::windows_updates::{QuitInstall, reopens_after};
+
+    fn install_at_quit(
+        app: &AppCoordinator,
+        session_ending: fn() -> bool,
+        channel: ardia_ui::host::UpdateChannel,
+    ) -> Option<QuitInstall> {
+        use crate::windows_updates::{HeldAtQuit, held_at_quit, install_after_saving};
+        match held_at_quit(app, session_ending, channel) {
+            HeldAtQuit::Nothing => None,
+            HeldAtQuit::SessionEnding => Some(QuitInstall::SessionEnding),
+            HeldAtQuit::Update(held) => Some(install_after_saving(held, session_ending)),
+        }
+    }
 
     fn held_update_app() -> Arc<AppCoordinator> {
         let store = Arc::new(crate::test_fixtures::fresh_store(
@@ -511,7 +708,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(
             install_at_quit(&app, || false, NIGHTLY),
-            QuitInstall::NothingHeld,
+            None,
             "nothing held, nothing starts"
         );
         let attempt = app.commit_quit_for_test();
@@ -519,13 +716,13 @@ mod tests {
             Some((attempt, held_installer(folder.path(), 7401, NIGHTLY)));
         assert_eq!(
             install_at_quit(&app, || false, NIGHTLY),
-            QuitInstall::Refused,
+            Some(QuitInstall::Refused),
             "the held installer is taken and started (this stand-in isn't a program, so it fails to)"
         );
         assert!(app.bridge.lock().windows_installer.is_none());
         assert_eq!(
             install_at_quit(&app, || false, NIGHTLY),
-            QuitInstall::NothingHeld,
+            None,
             "it starts once"
         );
     }
@@ -538,7 +735,7 @@ mod tests {
         let held = held_installer(folder.path(), 7414, NIGHTLY);
         let ready = held.ready().clone();
         app.bridge.lock().windows_installer = Some((attempt, held));
-        let install = install_at_quit(&app, || false, NIGHTLY);
+        let install = install_at_quit(&app, || false, NIGHTLY).unwrap();
         assert_eq!(install, QuitInstall::Refused);
         assert!(
             crate::windows_updates::matches_offer(&ready.path, &ready.offer),
@@ -550,7 +747,7 @@ mod tests {
             "nothing reopens while Windows ends the session"
         );
         for quiet in [
-            QuitInstall::NothingHeld,
+            QuitInstall::Unanswered,
             QuitInstall::Started,
             QuitInstall::SessionEnding,
         ] {
@@ -567,7 +764,7 @@ mod tests {
             Some((attempt, held_installer(folder.path(), 7402, NIGHTLY)));
         assert_eq!(
             install_at_quit(&app, || true, NIGHTLY),
-            QuitInstall::SessionEnding
+            Some(QuitInstall::SessionEnding)
         );
         assert!(app.bridge.lock().windows_installer.is_none());
     }
@@ -584,10 +781,7 @@ mod tests {
             app.bridge.lock().windows_installer.is_none(),
             "a refused or cancelled Update quit disarms its installer"
         );
-        assert_eq!(
-            install_at_quit(&app, || false, NIGHTLY),
-            QuitInstall::NothingHeld
-        );
+        assert_eq!(install_at_quit(&app, || false, NIGHTLY), None);
     }
 
     #[test]
@@ -619,7 +813,7 @@ mod tests {
             Some((stale + 1000, held_installer(folder.path(), 7406, NIGHTLY)));
         assert_eq!(
             install_at_quit(&app, || false, NIGHTLY),
-            QuitInstall::NothingHeld,
+            None,
             "a held update never starts for a quit it didn't ask for"
         );
     }
@@ -635,7 +829,7 @@ mod tests {
         assert!(app.bridge.lock().windows_installer.is_some());
         assert_eq!(
             install_at_quit(&app, || false, NIGHTLY),
-            QuitInstall::Refused
+            Some(QuitInstall::Refused)
         );
     }
 
@@ -666,28 +860,44 @@ mod tests {
             !app.is_shutting_down(),
             "Ardia leaves shutdown so the next quit works"
         );
-        assert_eq!(
-            install_at_quit(&app, || false, NIGHTLY),
-            QuitInstall::NothingHeld
-        );
+        assert_eq!(install_at_quit(&app, || false, NIGHTLY), None);
     }
 
     #[test]
-    fn a_failed_update_is_told_in_a_window() {
+    fn a_failed_update_is_told_for_ten_seconds_once_a_window_is_visible() {
         let app = held_update_app();
-        let notice = crate::windows_updates::install_failure_notice();
-        assert!(app.show_update_notice(notice.clone()));
-        let state = app.store().snapshot();
-        let window = crate::approval_notices::notice_window(&state).unwrap();
-        assert!(
+        let told = |app: &AppCoordinator| {
+            let state = app.store().snapshot();
+            let window = crate::approval_notices::notice_window(&state).unwrap();
             state
                 .window(window.as_str())
                 .unwrap()
                 .chrome
                 .toasts
                 .iter()
-                .any(|toast| toast.message == notice)
-        );
+                .find(|toast| toast.message == crate::windows_updates::install_failure_notice())
+                .cloned()
+        };
+        let tell = |app: &AppCoordinator| {
+            app.once_a_window_is_visible(|app| {
+                assert!(app.show_update_notice(crate::windows_updates::install_failure_notice()));
+            });
+        };
+        tell(&app);
+        assert!(told(&app).is_none(), "nobody can see it yet");
+        app.window_became_visible();
+        let first = told(&app).expect("it is shown with the window");
+        assert!(first.expires_at.unwrap() - first.created_at >= 10_000);
+        let window = crate::approval_notices::notice_window(&app.store().snapshot()).unwrap();
+        app.store()
+            .dispatch(ardia_state::Action::DismissToast {
+                window,
+                id: first.id,
+            })
+            .unwrap();
+        assert!(told(&app).is_none());
+        tell(&app);
+        assert!(told(&app).is_some(), "a visible window needs no waiting");
     }
 
     #[cfg(windows)]
@@ -733,7 +943,7 @@ mod tests {
             Some((attempt, held_installer(folder.path(), 7408, NIGHTLY)));
         assert_eq!(
             install_at_quit(&app, || false, STABLE),
-            QuitInstall::NothingHeld,
+            None,
             "the active channel is checked again before it starts"
         );
     }

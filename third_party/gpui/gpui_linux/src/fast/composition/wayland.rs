@@ -117,6 +117,20 @@ pub(crate) fn get_pointer_window(
     })
 }
 
+pub(crate) fn touch_target(
+    state: &mut RefMut<WaylandClientState>,
+    surface_id: &ObjectId,
+    position: Point<Pixels>,
+) -> Option<(WaylandWindowStatePtr, Point<Pixels>)> {
+    let window = get_pointer_window(state, surface_id)?;
+    let position = state
+        .fast_composition_input_surfaces
+        .surfaces
+        .get(surface_id)
+        .map_or(position, |surface| window_position(surface, position));
+    Some((window, position))
+}
+
 /// Translate native-subsurface coordinates into the window coordinate space.
 pub(crate) fn pointer_position(
     state: &mut WaylandClientState,

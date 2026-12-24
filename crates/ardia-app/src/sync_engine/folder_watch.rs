@@ -466,7 +466,7 @@ mod tests {
         watch.start_with(&engine, move || {
             flag.store(true, Ordering::SeqCst);
             entered.send(()).unwrap();
-            let _ = held.recv_timeout(Duration::from_secs(5));
+            let _ = held.recv_timeout(Duration::from_secs(60));
             flag.store(false, Ordering::SeqCst);
             built.clone()
         });

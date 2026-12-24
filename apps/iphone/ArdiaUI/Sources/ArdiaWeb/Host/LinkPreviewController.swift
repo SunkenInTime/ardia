@@ -27,11 +27,18 @@ final class LinkPreviewController: UIViewController {
     configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
     configuration.applicationNameForUserAgent = WebSession.applicationName
     let preview = WKWebView(frame: .zero, configuration: configuration)
+    preview.navigationDelegate = self
     preview.isUserInteractionEnabled = false
     preview.overrideUserInterfaceStyle = WebSession.shared.pageStyle
     preview.load(URLRequest(url: url))
     view = preview
     preferredContentSize = CGSize(width: 390, height: 560)
+  }
+}
+
+extension LinkPreviewController: WKNavigationDelegate {
+  func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+    ResponseDownload.isMedia(navigationResponse.response.mimeType) ? .cancel : .allow
   }
 }
 #endif

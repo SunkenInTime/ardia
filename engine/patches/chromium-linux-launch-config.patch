@@ -66,11 +66,14 @@ opens a profile a running Ardia holds. Zero from either goes on as stock.
  #endif
  
  #if BUILDFLAG(IS_WIN)
-@@ -1227,6 +1244,7 @@ bool IsArdiaLinuxContentBlocker(const extensions::ExtensionId& extension_id) {
+@@ -1227,6 +1244,10 @@ bool IsArdiaLinuxContentBlocker(const extensions::ExtensionId& extension_id) {
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
  #if BUILDFLAG(IS_LINUX)
    g_ardia_restricted_component_extension = &IsArdiaLinuxContentBlocker;
 +  ardiacore::InitializeLinuxLaunchConfig();
    auto* ardia_command = base::CommandLine::ForCurrentProcess();
++  if (ardia_command->HasSwitch("ardia-hand-off-only")) {
++    return ardiacore::HandOffWebLinksOnly();
++  }
    std::string ardia_features =
        ardia_command->GetSwitchValueASCII(switches::kEnableFeatures);

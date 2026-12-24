@@ -1,0 +1,251 @@
+---
+import type { HTMLAttributes } from "astro/types";
+
+interface Props extends HTMLAttributes<"fieldset"> {
+  name: string;
+  legend: string;
+  options: readonly { key: string; label: string; id?: string }[];
+  value?: string;
+  shape?: "soft" | "pill";
+  size?: "regular" | "small";
+  inverse?: boolean;
+  expanding?: boolean;
+}
+
+const {
+  name, legend, options, value, shape = "soft", size = "regular",
+  inverse = false, expanding = false, class: className, ...attrs
+} = Astro.props;
+---
+
+<fieldset
+  {...attrs}
+  class:list={["segments", className, { "choice-track": !expanding, inverse, expanding, label: !expanding && size === "regular" }]}
+  style={expanding ? { "--options": options.length } : undefined}
+  data-size={size}
+  data-shape={shape}
+>
+  <legend class="visually-hidden">{legend}</legend>
+  {options.map(async ({ key, label, id }) => (
+    <label>
+      <input type="radio" name={name} value={key} id={id} checked={key === value} aria-label={label} autocomplete="off" />
+      {expanding && <Fragment set:html={await Astro.slots.render("default", [key])} />}
+      <span aria-hidden="true">{label}</span>
+    </label>
+  ))}
+  {!expanding && (
+    <div class="highlight" aria-hidden="true">
+      {options.map(({ label }) => <span>{label}</span>)}
+    </div>
+  )}
+</fieldset>
+
+<script>
+  for (const rail of document.querySelectorAll<HTMLElement>(".segments.expanding")) {
+    const radios = [...rail.querySelectorAll<HTMLInputElement>("input")];
+    if (radios.length < 2) continue;
+    rail.addEventListener("pointerdown", (event) => {
+      if (!event.isPrimary || event.button !== 0 || !(event.target instanceof HTMLInputElement) || !event.target.checked) return;
+      const origin = radios.indexOf(event.target);
+      const step = (rail.clientWidth - event.target.clientWidth) / (radios.length - 1);
+      if (step <= 0) return;
+      const move = (next: PointerEvent) => {
+        if (event.pointerId !== next.pointerId) return;
+        const index = Math.max(0, Math.min(radios.length - 1, origin + Math.round((next.clientX - event.clientX) / step)));
+        if (radios[index].checked) return;
+        radios[index].click();
+        radios[index].focus({ preventScroll: true });
+      };
+      rail.setPointerCapture(event.pointerId);
+      rail.addEventListener("pointermove", move);
+      rail.addEventListener("lostpointercapture", () => rail.removeEventListener("pointermove", move), { once: true });
+    });
+  }
+
+  for (const group of document.querySelectorAll<HTMLElement>(".segments:not(.expanding)")) {
+    const highlight = group.querySelector<HTMLElement>(".highlight")!;
+    let start: HTMLLabelElement | null = null;
+    let motion: Animation | undefined;
+    const clip = (label: HTMLLabelElement) => {
+      const track = highlight.getBoundingClientRect();
+      const option = label.getBoundingClientRect();
+      const left = option.left - track.left;
+      const right = track.right - option.right;
+      return `inset(0 ${right}px 0 ${left}px round var(--segment-radius))`;
+    };
+    group.addEventListener("pointerdown", () => {
+      start = group.querySelector("label:has(:checked)");
+    });
+    group.addEventListener("change", (event) => {
+      const input = event.target as HTMLInputElement;
+      const end = input.closest("label");
+      if (!start || !end || input.matches(":focus-visible") || matchMedia("(prefers-reduced-motion: reduce), (forced-colors: active)").matches) return;
+      const from = motion?.playState === "running" ? getComputedStyle(highlight).clipPath : clip(start);
+      motion?.cancel();
+      const slide = highlight.animate({ clipPath: [from, clip(end)] }, {
+        duration: 165, easing: "cubic-bezier(.25, .8, .3, 1)", fill: "both",
+      });
+      group.toggleAttribute("data-sliding", true);
+      slide.onfinish = () => {
+        if (motion !== slide) return;
+        group.removeAttribute("data-sliding");
+        slide.cancel();
+      };
+      motion = slide;
+      start = null;
+    });
+  }
+</script>
+
+<style>
+  .segments {
+    position: relative;
+    --segment-radius: calc(var(--choice-radius) - var(--control-inset));
+    --segment-height: var(--control-height-small);
+    --segment-padding: var(--ardia-space-tight);
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--control-inset);
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    margin: 0;
+    border: 0;
+    color: var(--ink-2);
+    white-space: nowrap;
+    user-select: none;
+  }
+  .segments[data-shape="pill"] {
+    --choice-radius: var(--radius-pill);
+  }
+  .segments[data-size="small"] {
+    --control-inset: var(--button-inset);
+    --segment-height: calc(var(--control-height-small) - 2 * var(--control-inset));
+    --segment-padding: 10px;
+    font-size: var(--t-caption);
+    font-weight: 560;
+  }
+  .highlight {
+    position: absolute;
+    inset: var(--control-inset);
+    display: flex;
+    gap: inherit;
+    background: var(--choice-fill);
+    color: var(--choice-ink);
+    pointer-events: none;
+    visibility: hidden;
+  }
+  .segments[data-size="small"],
+  [data-size="small"] .highlight {
+    display: inline-grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+  }
+  [data-sliding] .highlight {
+    visibility: visible;
+  }
+  label, .highlight span {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    min-inline-size: 0;
+    min-height: var(--segment-height);
+    border-radius: var(--segment-radius);
+    padding-inline: var(--segment-padding);
+    cursor: pointer;
+  }
+  input {
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 100%;
+    height: var(--control-height);
+    opacity: 0;
+    margin: 0;
+    z-index: 1;
+    cursor: inherit;
+  }
+  label:has(:focus-visible) {
+    outline: var(--control-focus);
+    outline-offset: var(--focus-gap);
+  }
+  @media (forced-colors: active) {
+    label:has(:checked) { text-decoration: underline; }
+  }
+  .segments:not([data-sliding]) label:has(:checked) {
+    color: var(--choice-ink);
+  }
+  .segments:not(.expanding, [data-sliding]) label:has(:checked) {
+    background: var(--choice-fill);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    label:hover:not(:has(:checked)) {
+      transition: background-color var(--control-motion);
+      background-color: var(--control-wash);
+    }
+  }
+  .segments.expanding {
+    --cell: 40px;
+    --selected: 100px;
+    --segment-height: var(--button-height);
+    --segment-padding: 0;
+    --duration: var(--choice-expand-duration);
+    padding: 0;
+    gap: 0;
+    width: calc(var(--selected) + (var(--options) - 1) * var(--cell));
+    color: inherit;
+    --control-wash: color-mix(in srgb, currentColor 13%, transparent);
+    touch-action: pan-y;
+    isolation: isolate;
+  }
+  .expanding::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: 0;
+    inset-block: 0;
+    width: var(--selected);
+    border-radius: var(--segment-radius);
+    transform: translateX(calc(var(--index) * var(--cell)));
+    background: var(--choice-fill);
+  }
+  .expanding label { width: var(--cell); }
+  .expanding label:has(:checked) { width: var(--selected); }
+  .expanding label :global(svg) {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+  .expanding span {
+    overflow: hidden;
+    font-size: var(--t-fine);
+    font-weight: 620;
+    max-width: 0;
+    opacity: 0;
+  }
+  .expanding :checked ~ span {
+    max-width: 72px;
+    padding-left: var(--button-gap);
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .expanding::before { transition: transform var(--duration) var(--ease-out); }
+    .expanding label { transition: width var(--duration) var(--ease-out), color var(--duration), background-color var(--control-motion); }
+    .expanding span { transition: max-width var(--duration) var(--ease-out), opacity var(--duration); }
+  }
+  @container (max-width: 450px) {
+    .segments.expanding { --selected: var(--cell); }
+    .expanding span { display: none; }
+  }
+  @container (354px < width <= 390px) {
+    .segments.expanding { --cell: var(--ardia-space-section); }
+  }
+  @container (max-width: 368px) {
+    .segments[data-size="small"] { --segment-padding: var(--ardia-space-tight); }
+  }
+  @container (max-width: 320px) {
+    .segments[data-size="small"] { --segment-padding: var(--button-gap); }
+  }
+</style>

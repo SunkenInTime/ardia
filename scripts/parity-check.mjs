@@ -16,6 +16,7 @@ const NEED_PATTERN = /^(?:op:[a-z]+\.[A-Za-z]+|stub:[a-z0-9_.-]+#[A-Za-z0-9_:]+)
 const DESKTOP_OSES = ["macos", "windows", "linux"];
 const MOBILE_PLATFORMS = ["iphone", "android"];
 const PLATFORMS = [...DESKTOP_OSES, ...MOBILE_PLATFORMS];
+const GENERAL_MOBILE_ACTIONS = new Set(["Open", "Update"]);
 const WORKSPACE_CRATE_DIRS = ["crates", "packages/core-rs/crates"];
 
 export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
@@ -38,6 +39,7 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
+  "phones-pause-a-closed-picture-in-picture",
 ]);
 
 export const NOT_APPLICABLE_REASONS = new Map([
@@ -139,6 +141,54 @@ export function refusalErrors(commands, refusals) {
     }
   }
   return errors;
+}
+
+export function extractUnreadPhoneSettings(testSource) {
+  const list = testSource.match(/static let unreadSettings: Set<SettingsKey> = \[([^\]]*)\]/);
+  if (!list) {
+    throw new Error("Could not find unreadSettings in SettingsItemTests.swift");
+  }
+  return [...list[1].matchAll(/\.(\w+)/g)].map(([, name]) => name);
+}
+
+export function unreadSettingErrors(settings, unread) {
+  return Object.entries(settings).flatMap(([key, entry]) => {
+    const name = String(entry.mobileKey ?? "").split(".").at(-1);
+    const claimed = entry.iphone === "implemented" || entry.iphone === "shared";
+    return claimed && unread.includes(name)
+      ? [`Setting "${key}" claims "${entry.iphone}" on iphone, but the app never reads ${entry.mobileKey} (unreadSettings in SettingsItemTests.swift); set iphone to tracked:#N`]
+      : [];
+  });
+}
+
+const PHONE_ACTION_CALLS = {
+  iphone: {
+    folder: "apps/iphone/ArdiaRuntime/Sources",
+    extension: ".swift",
+    call: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`),
+  },
+  android: {
+    folder: "apps/android/app/src/main",
+    extension: ".kt",
+    call: (action) => new RegExp(`\\bapply\\(.*\\bTabAction\\.${action}\\b`),
+  },
+};
+
+export function uncalledActionErrors(commands, sources) {
+  return Object.entries(commands ?? {}).flatMap(([id, entry]) =>
+    Object.entries(PHONE_ACTION_CALLS)
+      .filter(([phone, { call }]) => entry.mobileAction && entry[phone] === "shared" && !call(entry.mobileAction).test(sources[phone]))
+      .map(([phone]) => `Command "${id}" is shared on ${phone}, but no ${phone} code calls ${entry.mobileAction}`),
+  );
+}
+
+function readPhoneSources(repoRoot) {
+  return Object.fromEntries(
+    Object.entries(PHONE_ACTION_CALLS).map(([phone, { folder, extension }]) => {
+      const files = readdirSync(resolve(repoRoot, folder), { recursive: true }).filter((file) => file.endsWith(extension));
+      return [phone, files.map((file) => readFileSync(resolve(repoRoot, folder, file), "utf8")).join("\n")];
+    }),
+  );
 }
 
 export function extractMobileSettings(source) {
@@ -678,10 +728,16 @@ export function validateParity({
     }
     const hasMobileAction = entry?.mobileAction !== undefined;
     const hasMobileBasis = entry?.mobileBasis !== undefined;
+    const mobileClaimed =
+      VALID_SIMPLE_STATUSES.has(entry?.iphone) || VALID_SIMPLE_STATUSES.has(entry?.android);
     if (hasMobileAction) {
       if (typeof entry.mobileAction !== "string" || !mobileActionSet.has(entry.mobileAction)) {
         errors.push(
           `Command "${id}" references unknown mobileAction "${entry.mobileAction}" (not in crates/ardia-mobile-store/src/lib.rs TabAction)`,
+        );
+      } else if (mobileClaimed && !hasMobileBasis && GENERAL_MOBILE_ACTIONS.has(entry.mobileAction)) {
+        errors.push(
+          `Command "${id}" claims mobile parity with only mobileAction "${entry.mobileAction}", which is too general to prove it; name the feature's own action or add a mobileBasis`,
         );
       }
     }
@@ -812,6 +868,7 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
   const desktopSettingsPath = resolve(repoRoot, "crates/ardia-state/src/settings.rs");
   const desktopCommandsPath = resolve(repoRoot, "crates/ardia-state/src/commands.rs");
   const mobileSettingsPath = resolve(repoRoot, "crates/ardia-browsing-core/src/settings/mod.rs");
+  const unreadSettingsPath = resolve(repoRoot, "apps/iphone/ArdiaUI/Tests/ArdiaSettingsTests/SettingsItemTests.swift");
   const mobileStoreLibPath = resolve(repoRoot, "crates/ardia-mobile-store/src/lib.rs");
 
   const matrix = readMatrix(repoRoot);
@@ -840,6 +897,8 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
         enforceTightRatchet: true,
       }),
       ...refusalErrors(matrix.commands, extractCommandRefusals(desktopCommandsSource, availabilitySource)),
+      ...unreadSettingErrors(matrix.settings, extractUnreadPhoneSettings(readFileSync(unreadSettingsPath, "utf8"))),
+      ...uncalledActionErrors(matrix.commands, readPhoneSources(repoRoot)),
       ...desktopStubs.errors,
     ],
     counts: {

@@ -5,7 +5,7 @@ const { join } = require("node:path");
 
 const ROOT = join(__dirname, "..", "..");
 
-function requirePackage(name, { root = ROOT, link = linkDependencies } = {}) {
+function requirePackage(name, { root = ROOT, link = linkDependencies, tell = console.error } = {}) {
   const load = createRequire(join(root, "package.json"));
   const missing = (error) => error?.code === "MODULE_NOT_FOUND" && error.message.startsWith(`Cannot find module '${name}'`);
   if (!linkCutShort(root)) {
@@ -19,7 +19,9 @@ function requirePackage(name, { root = ROOT, link = linkDependencies } = {}) {
   const because = `run scripts/agent/worktree-setup ${root}${said ? `\n${said}` : ""}`;
   if (linkCutShort(root)) throw new Error(`the packages linked into ${root} are incomplete and couldn't be finished; ${because}`);
   try {
-    return load(name);
+    const loaded = load(name);
+    if (said) tell(said);
+    return loaded;
   } catch (error) {
     if (!missing(error)) throw error;
     throw new Error(`${name} isn't installed in ${root}; ${because}`, { cause: error });

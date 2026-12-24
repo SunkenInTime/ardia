@@ -3,7 +3,7 @@ mod counters;
 mod limits;
 mod waits;
 
-use super::{Deciding, began_in_period, current_period, ns_at};
+use super::{Deciding, began_in_period, current_period, ns_at, slept_between_ns};
 use crate::FrameSlot;
 pub use activity::FrameActivity;
 pub(crate) use counters::fps_totals;
@@ -452,6 +452,10 @@ impl FrameCadence {
             return;
         };
         let stamp = ns_at(work.end);
+        if slept_between_ns(at_ns, stamp) != 0 {
+            *stream = Stream::default();
+            return;
+        }
         let demand = Demand {
             budget_ns,
             activity,

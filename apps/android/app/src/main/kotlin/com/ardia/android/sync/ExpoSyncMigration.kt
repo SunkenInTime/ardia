@@ -118,7 +118,11 @@ class ExpoSyncMigration(
         if (resuming && retiring && stopping == deviceId) return finish(Phase.RETIRING, fingerprint, deviceId, ExpoSyncOutcome.Retiring(pairing))
         if (stopping != null) return ExpoSyncOutcome.Held(CONFLICT_PROBLEM)
         if (LegacyExpoSync.LOCAL_FILES.any { !matchesNative(it) }) return ExpoSyncOutcome.Held(CONFLICT_PROBLEM)
-        val box = LegacyExpoSync.keyBox(noBackup, deviceId) ?: return lose(listOf(deviceId) + pairing.ghosts, fingerprint)
+        val box = when (val stored = LegacyExpoSync.keyBox(noBackup, deviceId)) {
+            is FileRead.Found -> stored.bytes
+            FileRead.Missing, FileRead.Oversized -> return lose(listOf(deviceId) + pairing.ghosts, fingerprint)
+            FileRead.Failed -> return ExpoSyncOutcome.Held(KEY_UNAVAILABLE_PROBLEM)
+        }
         when (keys.adopt(deviceId, box)) {
             ExpoKeyAdoption.ADOPTED -> Unit
             ExpoKeyAdoption.GONE -> return lose(listOf(deviceId) + pairing.ghosts, fingerprint)
@@ -173,7 +177,7 @@ class ExpoSyncMigration(
             private const val VERSION = "1"
 
             fun load(file: File): Marker? {
-                val text = DurableFile.read(file, 1024)?.toString(Charsets.UTF_8) ?: return null
+                val text = DurableFile.read(file, 1024).bytes?.toString(Charsets.UTF_8) ?: return null
                 val lines = text.split("\n")
                 if (lines.size != 4 || lines[0] != VERSION) return null
                 val phase = Phase.entries.firstOrNull { it.word == lines[1] } ?: return null

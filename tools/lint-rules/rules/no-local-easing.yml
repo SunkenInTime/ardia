@@ -23,12 +23,12 @@ rule:
             - kind: call_expression
             - has:
                 field: function
-                regex: '^(\w+::)*CubicBezier::new$'
+                regex: '^<?(\w+::)*CubicBezier>?::new$'
         - all:
             - kind: call_expression
             - has:
                 field: function
-                regex: '^(\w+::)*PeekSpring::new$'
+                regex: '^<?(\w+::)*PeekSpring>?::new$'
             - has:
                 field: arguments
                 has:

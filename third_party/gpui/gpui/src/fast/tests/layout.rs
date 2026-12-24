@@ -401,6 +401,18 @@ fn request(
     engine.request_layout(Some(key), &crate::Style::default(), px(14.), 1., children)
 }
 
+#[test]
+fn retained_layouts_preserve_key_order_and_skip_missing_nodes() {
+    let mut engine = crate::taffy::TaffyLayoutEngine::new();
+    let first = request(&mut engine, 1, &[]);
+    let second = request(&mut engine, 2, &[]);
+    let mut held = Vec::new();
+    engine.retained_layouts(&[2, 3, 1, 2], &mut held);
+
+    assert!(held.iter().map(|(id, _)| *id).eq([second, first, second]));
+    assert!(engine.layouts_unchanged(&held));
+}
+
 /// A parent requested again with the child another parent took from it
 /// takes the child back, though it asks for the children it asked for
 /// before, and is left alone once it has it.

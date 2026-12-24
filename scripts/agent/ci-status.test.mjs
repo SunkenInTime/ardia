@@ -13,16 +13,6 @@ test("ten readers at once start one poller, and readers never call GitHub themse
     if (!existsSync(parentLog)) return new Set();
     return new Set(readFileSync(parentLog, "utf8").trim().split(/\s+/).map(Number).filter((pid) => Number.isSafeInteger(pid) && pid > 1));
   };
-  t.after(() => {
-    for (const pid of githubParents()) {
-      if (readerPids.has(pid)) continue;
-      try {
-        process.kill(pid);
-      } catch (error) {
-        if (error.code !== "ESRCH") throw error;
-      }
-    }
-  });
   const read = async () => {
     const result = execute(ciStatus, ["7"], {
       env: { ...env, AC_CI_POLL: "120", AC_CI_IDLE_EXIT: "120", FAKE_GH_PARENT_LOG: parentLog },
@@ -155,7 +145,7 @@ test("a STALE check is never green", (t) => {
 
 test("a watched old run survives the 400-run cap, and one failed lookup doesn't stop another reader", async (t) => {
   const { env, dir, setRuns } = fixture(t);
-  setRuns(...Array.from({ length: 401 }, (_, i) => ({ id: 10_000 + i, path: ".github/workflows/gpui.yml", status: "completed", conclusion: "success" })));
+  setRuns(...Array.from({ length: 401 }, (_, i) => ({ id: 10_000 + i, path: ".github/workflows/gpui.yml", status: "in_progress", conclusion: null })));
   writeJson(join(dir, "run-5.json"), { id: 5, path: ".github/workflows/agent-check.yml", status: "completed", conclusion: "success", display_title: "old" });
   const ask = (id) =>
     new Promise((resolve) => {

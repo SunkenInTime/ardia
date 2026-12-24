@@ -16,6 +16,8 @@ export const QUICK_ROW_NAMES = {
   tabSwitch: "quick: tab switch → shown (median per run)",
   idleWakeups: "quick: idle wakeups/s, 1 tab (browser process)",
   swipeTurnP99: "quick: profile swipe → main-thread turn p99",
+  swipeUnopened: "quick: first swipe to an unopened profile → its page shown",
+  swipeOpened: "quick: swipe to an opened profile → its page shown (median per run)",
   newWindow: "quick: new window → on screen (median per run)",
 };
 
@@ -107,6 +109,8 @@ export function summary(res) {
     add(QUICK_ROW_NAMES.tabSwitch, Q.map((r) => median(r.tabSwitch)), "ms");
     add(QUICK_ROW_NAMES.idleWakeups, Q.map((r) => r.idle.tabs1?.kinds?.browser?.wakeups), "/s", 1);
     add(QUICK_ROW_NAMES.swipeTurnP99, Q.map((r) => r.swipe?.p99), "ms", 1);
+    add(QUICK_ROW_NAMES.swipeUnopened, Q.map((r) => r.swipe?.unopened), "ms");
+    add(QUICK_ROW_NAMES.swipeOpened, Q.map((r) => median(r.swipe?.opened ?? [])), "ms");
     add("quick: profile swipe → p99 over all measured turns", Q.map((r) => r.swipe?.turnP99), "ms", 1);
     add("quick: display refresh rate", Q.map((r) => r.swipe?.displayHz), "Hz");
     add("quick: profile swipe → slowest main-thread turn", Q.map((r) => r.swipe?.max), "ms", 1);

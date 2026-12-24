@@ -73,6 +73,28 @@ const WINTER = KEYS.map((key) => {
       return skyColors(key);
   }
 });
+const INK = KEYS.map((key) => {
+  switch (key.p) {
+    case DAWN_P:
+      return skyColors({ horizon: "#f3d3b8", low: "#b9c0dc", mid: "#8fa3cf", top: "#6f87bd", glow: "#ffb778" });
+    case 0.14:
+      return skyColors({ horizon: "#fbe6cf", low: "#cdd6ec", mid: "#a9bbe0", top: "#869fd2", glow: "#ffc688" });
+    case MORNING_P:
+    case 0.58:
+      return skyColors({ horizon: "#fdf3e4", low: "#e2eaf4", mid: "#c5d6ee", top: "#93b0dc", glow: "#ffdca6" });
+    case GOLDEN_P:
+      return skyColors({ horizon: "#f8dcc0", low: "#c6cbe4", mid: "#9dacd6", top: "#7488bd", glow: "#ffac6a" });
+    case 0.92:
+      return skyColors({ horizon: "#d9a99c", low: "#8d92bd", mid: "#6a7ab0", top: "#3f5188", glow: "#ff9a6a" });
+    default:
+      return skyColors(key);
+  }
+});
+const INK_LIGHT = KEYS.map((key) => {
+  const [red, green, blue] = key.key;
+  const even = (red + green + blue) / 3;
+  return key.night === 1 ? key.key : ([red * 0.55 + even * 0.45, green * 0.55 + even * 0.45, blue * 0.55 + even * 0.45] as Rgb);
+});
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const mixRgb = (a: Rgb, b: Rgb, t: number): Rgb => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -100,14 +122,14 @@ export interface Daylight {
   topLuminance: number;
 }
 
-export function daylightAt(p: number, framing: Framing, moon = 0.5, winter = false): Daylight {
+export function daylightAt(p: number, framing: Framing, moon = 0.5, winter = false, ink = false): Daylight {
   const clamped = Math.min(1, Math.max(0, p));
   let index = 0;
   while (index < KEYS.length - 2 && KEYS[index + 1].p <= clamped) index++;
   const a = KEYS[index];
   const b = KEYS[index + 1];
   const t = smooth((clamped - a.p) / Math.max(1e-6, b.p - a.p));
-  const palette = winter ? WINTER : LINEAR;
+  const palette = ink ? INK : winter ? WINTER : LINEAR;
   const la = palette[index];
   const lb = palette[index + 1];
   const night = mix(a.night, b.night, t);
@@ -128,7 +150,7 @@ export function daylightAt(p: number, framing: Framing, moon = 0.5, winter = fal
     sunDir,
     sunElevation: sun.elevation,
     keyDir: directionFrom(keyAzimuth, keyElevation),
-    keyColor: mixRgb(a.key, b.key, t).map((c) => c * keyStrength) as Rgb,
+    keyColor: (ink ? mixRgb(INK_LIGHT[index], INK_LIGHT[index + 1], t) : mixRgb(a.key, b.key, t)).map((c) => c * keyStrength) as Rgb,
     keyElevation,
     moonDir,
     moonElevation: moonSky.elevation,

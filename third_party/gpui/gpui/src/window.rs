@@ -411,6 +411,10 @@ thread_local! {
     static MOUSE_DOWN_SERIAL: Cell<u64> = const { Cell::new(0) };
 }
 
+fn note_mouse_down() {
+    MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+}
+
 #[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PressMark {
@@ -671,6 +675,7 @@ pub(crate) struct FocusRef {
     pub(crate) ref_count: AtomicUsize,
     pub(crate) tab_index: isize,
     pub(crate) tab_stop: bool,
+    pub(crate) leaves_keys_to_pointer: bool,
 }
 
 impl FocusId {
@@ -726,6 +731,7 @@ impl FocusHandle {
             ref_count: AtomicUsize::new(1),
             tab_index: 0,
             tab_stop: false,
+            leaves_keys_to_pointer: false,
         });
 
         Self {
@@ -766,6 +772,14 @@ impl FocusHandle {
         self.tab_stop = tab_stop;
         if let Some(focus) = self.handles.write().handles.get_mut(self.id) {
             focus.tab_stop = tab_stop;
+        }
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn leaves_keys_to_pointer(self) -> Self {
+        if let Some(focus) = self.handles.write().handles.get_mut(self.id) {
+            focus.leaves_keys_to_pointer = true;
         }
         self
     }
@@ -3163,6 +3177,7 @@ impl Window {
     ) -> Result<Self> {
         let WindowOptions {
             window_bounds,
+            restore_position,
             titlebar,
             focus,
             show,
@@ -3217,6 +3232,7 @@ impl Window {
             handle,
             WindowParams {
                 bounds: window_bounds.get_bounds(),
+                restore_position,
                 titlebar,
                 kind,
                 is_movable,
@@ -4564,7 +4580,7 @@ impl Window {
             self.retained_state.ambient_reads.focus_changed(previous);
         }
         self.retained_state.ambient_reads.focus_changed(handle.id);
-        self.sync_native_view_focus();
+        self.sync_native_view_focus(cx);
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.cancel_control_click(cx);
         self.clear_pending_keystrokes(cx);
@@ -4586,7 +4602,7 @@ impl Window {
             self.focus_generation = self.focus_generation.wrapping_add(1);
             self.cancel_control_click(cx);
         }
-        self.sync_native_view_focus();
+        self.sync_native_view_focus(cx);
         cx.ambient_changed::<crate::fast::dependencies::ambient::Focus>();
         self.request_redraw();
     }
@@ -4705,6 +4721,11 @@ impl Window {
     /// after it has been closed
     pub fn window_bounds(&self) -> WindowBounds {
         self.platform_window.window_bounds()
+    }
+
+    #[allow(missing_docs)]
+    pub fn confirm_window_bounds(&self) {
+        self.platform_window.confirm_window_bounds();
     }
 
     pub(crate) fn last_window_bounds(&self) -> WindowBounds {
@@ -5399,6 +5420,16 @@ impl Window {
         self.active.get()
     }
 
+    #[allow(missing_docs)]
+    pub fn keys_are_elsewhere(&self) -> bool {
+        self.platform_window.keys_are_elsewhere()
+    }
+
+    #[allow(missing_docs)]
+    pub fn tell_window_manager_focus_moved(&self) {
+        self.platform_window.tell_window_manager_focus_moved();
+    }
+
     /// Returns whether this window is considered to be the window
     /// that currently owns the mouse cursor.
     /// On mac, this is equivalent to `is_window_active`.
@@ -5574,10 +5605,7 @@ impl Window {
 
     /// Determine the display on which the window is visible.
     pub fn display(&self, cx: &App) -> Option<Rc<dyn PlatformDisplay>> {
-        cx.platform
-            .displays()
-            .into_iter()
-            .find(|display| Some(display.id()) == self.display_id)
+        cx.platform.known_display(self.display_id?)
     }
 
     /// Show the platform character palette.
@@ -10454,7 +10482,7 @@ impl Window {
     #[profiling::function]
     fn dispatch_scoped_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         if matches!(event, PlatformInput::MouseDown(_)) {
-            MOUSE_DOWN_SERIAL.with(|serial| serial.set(serial.get().wrapping_add(1)));
+            note_mouse_down();
         }
         if let Some(result) = crate::fast::beyond_window::outside_press::dispatch(self, &event, cx)
         {
@@ -10870,6 +10898,7 @@ impl Window {
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
+                note_mouse_down();
                 self.track_pointer(up.position);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&down, cx);
@@ -14097,6 +14126,7 @@ mod tests {
     enum Typing {
         PlatformKeys,
         InputMethodText,
+        MenuCommands,
     }
 
     fn type_for(
@@ -14107,7 +14137,7 @@ mod tests {
         keys: u32,
     ) {
         let mut text = match typing {
-            Typing::PlatformKeys => None,
+            Typing::PlatformKeys | Typing::MenuCommands => None,
             Typing::InputMethodText => Some(
                 cx.update_window(window, |_, window, cx| {
                     crate::PlatformInputHandler::new(window.to_async(cx), Box::new(TextTarget))
@@ -14119,6 +14149,9 @@ mod tests {
             cx.executor().advance_clock(Duration::from_millis(16));
             match &mut text {
                 Some(handler) => handler.replace_text_in_range(None, "a"),
+                None if matches!(typing, Typing::MenuCommands) => {
+                    cx.update(|cx| cx.dispatch_menu_action(&crate::NoAction));
+                }
                 None => {
                     platform_window
                         .simulate_dispatch(PlatformInput::KeyDown(KeyDownEvent {
@@ -14230,6 +14263,40 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         given_up_presents_recover(cx, Typing::PlatformKeys);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_frame_requests_are_swallowed_recovers_once_menu_commands_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        swallowed_requests_recover(cx, Typing::MenuCommands);
+    }
+
+    #[gpui::test]
+    fn a_window_whose_presents_were_given_up_recovers_once_menu_commands_keep_arriving(
+        cx: &mut TestAppContext,
+    ) {
+        given_up_presents_recover(cx, Typing::MenuCommands);
+    }
+
+    #[gpui::test]
+    fn an_idle_window_stays_idle_while_menu_commands_arrive(cx: &mut TestAppContext) {
+        let (window, mut platform_window) = stall_test_window(cx);
+        type_for(cx, window, &mut platform_window, Typing::MenuCommands, 200);
+        assert_eq!(
+            platform_window.frame_source_recoveries(),
+            0,
+            "nothing was restarted"
+        );
+        assert!(
+            !platform_window.frame_scheduled(),
+            "nothing asked for a frame"
+        );
+        assert_eq!(platform_window.take_presents(), 0, "nothing was presented");
+        cx.update_window(window, |_, window, _| {
+            assert!(!window.invalidator.is_dirty(), "nothing was dirtied");
+        })
+        .expect("inspect the window");
     }
 
     #[gpui::test]

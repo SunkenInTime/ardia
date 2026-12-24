@@ -82,6 +82,24 @@ function formatDay(date: string | null) {
     : "";
 }
 
+const seconds = (total: number) => (total < 100 ? `${total.toFixed(1)} s` : `${Math.round(total)} s`);
+const cellText = (group: RawCell[]) => {
+  const sum = (key: "tokens" | "time" | "passes" | "runs") => group.reduce((n, c) => n + (c[key] ?? 0), 0);
+  return { tokens: millions(sum("tokens")), time: seconds(sum("time")), passed: `${sum("passes")}/${sum("runs")}` };
+};
+
+function breakdownOf(model: string) {
+  const sides = SIDES.map(({ side }) => contenderOf(side, model)!.id);
+  return {
+    name: model,
+    sides: SIDES.map(({ side, name }) => (side === "opencode" ? "OpenCode Browse" : name)),
+    rows: raw.tasks.map((t) => ({ task: t.title, cells: sides.map((id) => cellText([cellOf(t.id, id)!])) })),
+    totals: sides.map((id) => cellText(cells.filter((c) => c.contender === id))),
+  };
+}
+
+const asideCells = cells.filter((c) => c.contender.startsWith("aside-"));
+
 const partialCells = cells.filter((c) => c.passes < c.runs);
 
 export const computerUse = {
@@ -102,5 +120,10 @@ export const computerUse = {
     return `${side} + ${k?.model} on ${(SHORT[c.task] ?? c.task).toLowerCase()} passed ${c.passes} of ${c.runs}`;
   }),
   charts: MODELS.map(chartOf),
+  breakdown: MODELS.map(breakdownOf),
+  asideFront: {
+    front: asideCells.reduce((n, c) => n + c.frontmost, 0),
+    runs: asideCells.reduce((n, c) => n + c.runs, 0),
+  },
   source: "https://github.com/ardia-browser/plugins/tree/main/plugins/cli/bench",
 };

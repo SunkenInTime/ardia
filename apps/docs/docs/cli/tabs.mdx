@@ -86,7 +86,9 @@ ardia tabs close tab-5             # a pinned tab unloads, as with its close but
 ardia tabs activate tab-6          # show it in its window (doesn't focus the window)
 ```
 
-`sleep` never touches a tab a window is showing. `close` never closes a window: a window left empty gets a New Tab.
+`sleep` never touches a tab a window is showing. An unpinned tab that is in use, such as one you typed in, one playing sound or one with a live connection, stays awake too. A pinned tab unloads even if you typed in it, unless its page asks first. The command still exits `0`, and `ardia apply` still replies `ok`, so check each tab's outcome: `refused` means it stayed awake. It's printed for each tab, and is in `outcomes` with `--json`.
+
+`close` never closes a window: a window left empty gets a New Tab.
 
 ### Rename and change icons
 

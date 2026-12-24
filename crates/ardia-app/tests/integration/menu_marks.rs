@@ -1,3 +1,4 @@
+use ardia_app::control_scope::ControlScope;
 use ardia_state::ProfileId;
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::model::TabPin;
@@ -80,7 +81,7 @@ fn merge_all_windows_is_disabled_when_incognito_is_key() {
 }
 
 #[test]
-fn per_site_adaptive_dark_mode_is_disabled_when_incognito_is_key() {
+fn per_site_adaptive_dark_mode_and_pinning_are_disabled_when_incognito_is_key() {
     let h = Harness::new("menu-marks");
     h.settings(SettingsPatch::new().set("appearance", "dark"));
     for kind in [WindowKind::Main, WindowKind::Incognito] {
@@ -93,13 +94,19 @@ fn per_site_adaptive_dark_mode_is_disabled_when_incognito_is_key() {
             })
             .unwrap();
         h.pump();
-        let command = "toggleAdaptiveDarkModeForSite";
         let private = kind == WindowKind::Incognito;
-        assert_eq!(
-            h.app.menu_marks(&h.state()).is_disabled(command, None),
-            private
-        );
-        assert_eq!(h.app.command_enabled(command, None), !private);
+        for command in [
+            "toggleAdaptiveDarkModeForSite",
+            "togglePin",
+            "togglePinnedRow",
+        ] {
+            assert_eq!(
+                h.app.menu_marks(&h.state()).is_disabled(command, None),
+                private,
+                "{command}"
+            );
+            assert_eq!(h.app.command_enabled(command, None), !private, "{command}");
+        }
     }
 }
 
@@ -173,6 +180,75 @@ fn page_and_window_commands_grey_out_where_they_cannot_run() {
     h.settings(SettingsPatch::new().set("showBookmarks", false));
     assert!(!h.app.command_enabled("bookmarkPage", None));
     assert!(!h.app.command_enabled("manageBookmarks", None));
+}
+
+fn offers_pinned_fold(h: &Harness) -> bool {
+    let shown_in_sidebar = !ardia_ui::sidebar::model::sections(&h.state(), h.window().as_str())
+        .pinned
+        .is_empty();
+    let offered_in_menu = h.app.command_enabled("togglePinnedFold", None);
+    assert_eq!(
+        offered_in_menu, shown_in_sidebar,
+        "the menu bar offers the fold whenever the sidebar does"
+    );
+    offered_in_menu
+}
+
+#[test]
+fn pinned_tabs_only_in_a_nested_folder_can_be_collapsed_from_the_menu() {
+    let _scope = ControlScope::isolated();
+    let h = Harness::new("menu-marks");
+    let tab = h.open_active("https://nested.example/");
+    assert!(!offers_pinned_fold(&h));
+
+    for name in ["Outer", "Inner"] {
+        h.app
+            .dispatch_action(Action::GroupTabs {
+                tabs: vec![tab.clone()],
+                name: name.into(),
+                pinned: true,
+            })
+            .unwrap();
+        h.pump();
+    }
+    let state = h.state();
+    let inner = state.group_of(tab.as_str()).unwrap();
+    assert!(inner.parent_id.is_some());
+    assert!(offers_pinned_fold(&h));
+}
+
+#[test]
+fn a_blank_tab_alone_in_a_nested_folder_can_be_collapsed_while_the_sidebar_lists_it() {
+    let _scope = ControlScope::isolated();
+    let h = Harness::new("menu-marks");
+    let tab = h.open_active("https://outer.example/");
+    h.app
+        .dispatch_action(Action::GroupTabs {
+            tabs: vec![tab.clone()],
+            name: "Outer".into(),
+            pinned: true,
+        })
+        .unwrap();
+    let outer = h.state().group_of(tab.as_str()).unwrap().id.clone();
+    h.app
+        .dispatch_action(Action::NewNestedGroup {
+            parent: outer.clone(),
+        })
+        .unwrap();
+    h.app
+        .dispatch_action(Action::RemoveFromGroups { tabs: vec![tab] })
+        .unwrap();
+    h.pump();
+    let state = h.state();
+    let [blank] = state.groups[&outer].tab_ids.as_slice() else {
+        panic!("only the blank tab is left in the folder");
+    };
+    assert!(state.is_empty_card_tab(state.tab(blank.as_str()).unwrap()));
+
+    h.settings(SettingsPatch::new().set("newTabOpens", "page"));
+    assert!(offers_pinned_fold(&h));
+    h.settings(SettingsPatch::new().set("newTabOpens", "commandBar"));
+    assert!(!offers_pinned_fold(&h));
 }
 
 #[test]

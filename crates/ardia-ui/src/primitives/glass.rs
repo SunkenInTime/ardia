@@ -12,7 +12,7 @@ pub(crate) use roles::sheet_shell;
 
 use crate::look::Look;
 use crate::primitives::glass_glow::{gradient_rim, specular};
-use crate::primitives::theme_bridge::rgba;
+use crate::primitives::theme_bridge::{neutral_ink, rgba};
 use crate::scale::px;
 
 pub const PROFILE_SHARE: f32 = 0.15;
@@ -413,6 +413,7 @@ pub const SURFACE_GLASS_RIM_LIGHT: [f32; 2] = [1.0, 0.4];
 pub const SURFACE_GLASS_SHEEN_DARK: f32 = 0.015;
 pub const SURFACE_GLASS_SHEEN_LIGHT: f32 = 0.25;
 pub const SURFACE_GLASS_SHEEN_END: f32 = 0.7;
+pub const SURFACE_GLASS_MIN_RIM_CONTRAST: f32 = 1.1;
 
 pub fn painted_control_glass_fill(theme: &Theme, state: GlassState, tint: f32) -> RgbaColor {
     let glass = control_glass_tint(theme, state, tint);
@@ -432,6 +433,30 @@ pub fn control_glass_on_surface(look: &Look, radius: f32, state: GlassState) -> 
         look.dark,
         radius,
     )
+}
+
+fn surface_glass_backing(theme: &Theme, dark: bool) -> Option<gpui::Hsla> {
+    let [rim, _] = if dark {
+        SURFACE_GLASS_RIM_DARK
+    } else {
+        SURFACE_GLASS_RIM_LIGHT
+    };
+    let tint = theme.window_tint[0].opaque();
+    let lit = ardia_theme::tokens::SPECULAR.with_alpha(rim).over(tint);
+    (lit.contrast_ratio(tint) < SURFACE_GLASS_MIN_RIM_CONTRAST)
+        .then(|| neutral_ink(false).opacity(ardia_theme::tokens::opacity::MARKER))
+}
+
+pub fn visible_control_glass_on_surface(look: &Look, radius: f32, state: GlassState) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(radius))
+        .when_some(
+            surface_glass_backing(&look.theme, look.dark),
+            |this, backing| this.bg(backing),
+        )
+        .child(control_glass_on_surface(look, radius, state))
 }
 
 pub fn surface_glass(fill: RgbaColor, dark: bool, radius: f32) -> Div {
@@ -565,6 +590,57 @@ mod tests {
         assert_eq!(surface_rim(true, 8., SURFACE_GLASS_RIM_DARK).len(), 2);
         assert_eq!(surface_rim(false, 8., SURFACE_GLASS_RIM_LIGHT).len(), 1);
         assert!(close(SURFACE_GLASS_RIM_DARK[0], SURFACE_GLASS_RIM_DARK[1]));
+    }
+
+    #[test]
+    fn surface_glass_gets_a_backing_only_where_its_rim_would_vanish() {
+        use ardia_theme::{LookSource, ProfileTheme, ThemeColor, ThemeMode};
+        for dark in [false, true] {
+            for color in ProfileColor::ALL {
+                let theme = Theme::preset(ThemeFamily::Preset(color), dark);
+                assert_eq!(surface_glass_backing(&theme, dark), None, "{color:?}");
+            }
+        }
+        let yellow = RgbaColor::hex(0xFFEE00);
+        for (color, dark) in [
+            (RgbaColor::WHITE, false),
+            (RgbaColor::WHITE, true),
+            (yellow, true),
+        ] {
+            let mut custom = ProfileTheme::starting(color);
+            custom.mode = if dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            custom.look.intensity = 1.0;
+            custom.look.translucency = 0.0;
+            for stop in &mut custom.look.stops {
+                stop.color = ThemeColor::from_rgba(color);
+            }
+            let theme = Theme::custom(
+                &std::sync::Arc::new(custom),
+                ProfileColor::Neutral,
+                dark,
+                LookSource::Utility,
+                true,
+            );
+            assert_eq!(theme.dark(), dark);
+            let window = theme.window_tint[0];
+            let backing = surface_glass_backing(&theme, dark).expect("a backing");
+            let backed = crate::primitives::theme_bridge::theme_color(backing).over(window);
+            for tint in [0.0, 0.8, 1.0] {
+                for state in [GlassState::Rest, GlassState::Active] {
+                    let fill = painted_control_glass_fill(&theme, state, tint).over(backed);
+                    let body = if dark {
+                        RgbaColor::white(DARK_GLASS_LIFT).over(fill)
+                    } else {
+                        fill
+                    };
+                    assert!(body.contrast_ratio(window) >= 1.15, "{color:?} {tint}");
+                }
+            }
+        }
     }
 
     #[test]

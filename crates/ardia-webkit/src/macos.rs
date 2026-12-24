@@ -84,6 +84,7 @@ pub mod page {
     mod picture_queue;
     #[path = "macos/mod.rs"]
     mod platform;
+    mod stopped_load;
 
     include!("page/mod.rs");
 }

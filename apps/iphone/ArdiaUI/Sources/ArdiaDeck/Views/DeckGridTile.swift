@@ -116,10 +116,10 @@ struct DeckGridTile: View {
     .accessibilityLabel("Close Tab")
   }
 
-  static func provider(for tab: DeckTab) -> NSItemProvider {
+  static func provider(for tab: DeckTab, cleanLink: (URL) -> URL) -> NSItemProvider {
     let provider = NSItemProvider()
     if let url = tab.webURL, !tab.isPrivate {
-      provider.registerObject(url as NSURL, visibility: .all)
+      provider.registerObject(cleanLink(url) as NSURL, visibility: .all)
     } else if let url = URL(string: "ardia-tab:" + tab.id) {
       provider.registerObject(url as NSURL, visibility: .ownProcess)
     }

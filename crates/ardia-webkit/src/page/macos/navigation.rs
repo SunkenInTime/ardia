@@ -390,14 +390,43 @@ pub(super) fn user_initiated(action: &WKNavigationAction) -> bool {
     }
 }
 
-pub fn current_url(web: &WKWebView) -> String {
-    unsafe {
-        web.URL()
-            .or_else(|| web.backForwardList().currentItem().map(|item| item.URL()))
-            .and_then(|u| u.absoluteString())
-            .map(|s| s.to_string())
-            .unwrap_or_default()
+fn load_dropped(web: &WKWebView) -> bool {
+    unsafe { web.navigationDelegate() }
+        .and_then(|delegate| delegate.downcast::<PageDelegate>().ok())
+        .is_some_and(|delegate| delegate.ivars().stopped_load.get().dropped())
+}
+
+pub fn still_loading(web: &WKWebView) -> bool {
+    !load_dropped(web) && unsafe { web.isLoading() }
+}
+
+fn listed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    unsafe { web.backForwardList().currentItem().map(|item| item.URL()) }
+}
+
+fn committed_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if !load_dropped(web) {
+        return listed_address(web);
     }
+    if !responds(web, sel!(_committedURL)) {
+        return None;
+    }
+    unsafe { msg_send![web, _committedURL] }
+}
+
+pub fn shown_address(web: &WKWebView) -> Option<Retained<NSURL>> {
+    if load_dropped(web) {
+        return committed_address(web).or_else(|| listed_address(web));
+    }
+    unsafe { web.URL() }
+}
+
+pub fn current_url(web: &WKWebView) -> String {
+    shown_address(web)
+        .or_else(|| listed_address(web))
+        .and_then(|u| u.absoluteString())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 fn theme_hex(web: &WKWebView) -> Option<String> {
@@ -415,13 +444,10 @@ fn theme_hex(web: &WKWebView) -> Option<String> {
 }
 
 pub(super) fn committed_url(web: &WKWebView) -> String {
-    unsafe {
-        web.backForwardList()
-            .currentItem()
-            .and_then(|item| item.URL().absoluteString())
-            .map(|url| url.to_string())
-            .unwrap_or_default()
-    }
+    committed_address(web)
+        .and_then(|url| url.absoluteString())
+        .map(|url| url.to_string())
+        .unwrap_or_default()
 }
 
 pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
@@ -432,7 +458,7 @@ pub(super) fn snapshot(web: &WKWebView) -> WebKitNavigation {
             title: web.title().map(|t| t.to_string()).unwrap_or_default(),
             can_go_back: web.canGoBack(),
             can_go_forward: web.canGoForward(),
-            loading: web.isLoading(),
+            loading: still_loading(web),
             theme_color: theme_hex(web),
         }
     }

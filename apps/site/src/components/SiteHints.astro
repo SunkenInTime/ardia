@@ -1,0 +1,103 @@
+---
+import Tooltip from "./Tooltip.astro";
+---
+
+<template data-hint-template>
+  <Tooltip id="site-hint" label="Site hint"><span data-hint-text></span></Tooltip>
+</template>
+
+<script>
+  const template = document.querySelector<HTMLTemplateElement>("[data-hint-template]")!;
+  const tip = template.content.querySelector<HTMLElement>('[role="tooltip"]')!;
+  const text = tip.querySelector<HTMLElement>("[data-hint-text]")!;
+  tip.popover = "manual";
+  tip.style.pointerEvents = "none";
+  template.replaceWith(tip);
+
+  let anchor: HTMLElement | undefined;
+  const tokens = getComputedStyle(document.documentElement);
+  const margin = parseFloat(tokens.getPropertyValue("--ardia-space-small"));
+  const navbar = parseFloat(tokens.getPropertyValue("--navbar-height"));
+  const observer = new ResizeObserver(place);
+  const changes = new MutationObserver(place);
+  function hide() {
+    if (!anchor) return;
+    anchor = undefined;
+    observer.disconnect();
+    changes.disconnect();
+    window.removeEventListener("scroll", place, true);
+    window.removeEventListener("resize", place);
+    tip.hidePopover();
+  }
+
+  function place() {
+    if (!anchor) return;
+    const demo = anchor.hasAttribute("data-demo");
+    const hint = anchor.dataset.hint;
+    const box = anchor.getBoundingClientRect();
+    if (!hint || !box.width || box.bottom < 0 || box.top > innerHeight ||
+        (demo && (document.documentElement.hasAttribute("data-takeover") || !anchor.hasAttribute("data-live")))) {
+      hide();
+      return;
+    }
+    if (text.textContent !== hint) text.textContent = hint;
+    if (!tip.matches(":popover-open")) tip.showPopover();
+    const center = demo ? box.left + Math.min(box.width / 6, tip.offsetWidth / 2) : box.left + box.width / 2;
+    const width = tip.offsetWidth;
+    const height = tip.offsetHeight;
+    const left = Math.max(margin, Math.min(demo ? box.left : center - width / 2, document.documentElement.clientWidth - width - margin));
+    const above = demo ? box.top >= navbar + height + 2 * margin
+      : box.top > innerHeight - box.bottom && innerHeight - box.bottom < height + margin;
+    const top = above ? box.top - height - margin : box.bottom + margin;
+    if (demo && top + height > innerHeight - margin) {
+      hide();
+      return;
+    }
+    tip.toggleAttribute("data-above", above);
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+    tip.style.setProperty("--pointer", center - left + "px");
+  }
+
+  function show(target: HTMLElement) {
+    if (target === anchor) return;
+    hide();
+    anchor = target;
+    observer.observe(target);
+    changes.observe(target, { attributes: true, attributeFilter: ["data-hint"] });
+    window.addEventListener("scroll", place, { capture: true, passive: true });
+    window.addEventListener("resize", place);
+    place();
+  }
+
+  document.addEventListener("pointerenter", event => {
+    if (event.pointerType === "mouse" && event.target instanceof HTMLElement && event.target.hasAttribute("data-hint")) show(event.target);
+  }, true);
+  document.addEventListener("pointerleave", event => {
+    if (anchor && event.target === anchor && !anchor.matches(":focus-visible, :has(:focus-visible)")) hide();
+  }, true);
+  document.addEventListener("focusin", event => {
+    if (anchor && !anchor.contains(event.target as Node)) hide();
+    if (!(event.target instanceof Element) || !event.target.matches(":focus-visible, iframe")) return;
+    const target = event.target.closest<HTMLElement>("[data-hint]");
+    if (target) show(target);
+  });
+  document.addEventListener("focusout", event => {
+    if (event.target instanceof Node && anchor?.contains(event.target)) hide();
+  });
+  function dismiss(event: KeyboardEvent) {
+    if (event.key === "Escape") hide();
+  }
+  const frame = document.querySelector<HTMLIFrameElement>("[data-demo] iframe");
+  if (frame) {
+    const listen = () => frame.contentDocument?.addEventListener("keydown", dismiss);
+    frame.addEventListener("load", listen);
+    listen();
+    window.addEventListener("blur", () => requestAnimationFrame(() => {
+      if (document.activeElement === frame) show(frame.closest<HTMLElement>("[data-hint]")!);
+    }));
+  }
+  document.addEventListener("keydown", dismiss);
+  document.addEventListener("pointerdown", hide, true);
+  window.addEventListener("pagehide", hide);
+</script>

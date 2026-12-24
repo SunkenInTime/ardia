@@ -326,10 +326,7 @@ fn build_model(raw: &[Value]) -> Model {
             continue;
         }
         let url = text(field(ev.data(), "documentLoaderURL"), MAX_URL);
-        if !is_main_navigation(ev, &main_frame)
-            || !truthy(&url)
-            || !url.as_deref().is_some_and(http)
-        {
+        if !is_main_navigation(ev, &main_frame) {
             continue;
         }
         navigation = Some(Navigation {
@@ -349,7 +346,10 @@ fn build_model(raw: &[Value]) -> Model {
         let until = events
             .iter()
             .find(|ev| {
-                ev.name == "navigationStart" && ev.ts > started && in_main_frame(ev, &main_frame)
+                ev.name == "navigationStart"
+                    && ev.ts > started
+                    && in_main_frame(ev, &main_frame)
+                    && truthy(&text(field(ev.data(), "documentLoaderURL"), MAX_URL))
             })
             .map_or(f64::INFINITY, |ev| ev.ts);
         let from = started - NAVIGATION_SLACK_US;
@@ -1236,3 +1236,6 @@ pub fn overall_rating(result: &Value) -> &'static str {
         "good"
     }
 }
+
+#[cfg(test)]
+mod tests;

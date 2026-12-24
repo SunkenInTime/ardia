@@ -33,9 +33,16 @@ impl BrowserWindowView {
                 };
                 if chrome_took_keys {
                     ardia_telemetry::counts::count("page_focus_requests_dropped_for_chrome");
+                    if let Some(view) = &viewless {
+                        let _ = view.update(cx, |view, cx| view.owe_dropped_page_focus(&tab, cx));
+                    }
+                    return;
+                }
+                if window.keys_are_elsewhere() {
                     return;
                 }
                 let took = host.focus_page(tab);
+                window.tell_window_manager_focus_moved();
                 if let (FocusRestore::WebKit(consent), Some(took)) = (restore, took) {
                     let outcome = if took {
                         "webkit_focus_restores"

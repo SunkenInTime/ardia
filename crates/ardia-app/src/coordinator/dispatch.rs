@@ -249,8 +249,7 @@ impl AppCoordinator {
                     self.password_app_profile_shown();
                 }
             }
-            Intent::Navigate(tab) => self.load_navigation(&tab),
-            Intent::NavigateIfMoved => {
+            Intent::Navigate => {
                 if let Some(tab) = &outcome.tab {
                     self.load_navigation(tab);
                 }
@@ -431,8 +430,7 @@ impl AppCoordinator {
 
 enum Intent {
     None,
-    Navigate(TabId),
-    NavigateIfMoved,
+    Navigate,
     Duplicate(TabId),
     DeleteProfile {
         webkit_store: String,
@@ -452,8 +450,7 @@ enum Intent {
 impl Intent {
     fn of(action: &Action, coordinator: &AppCoordinator) -> Self {
         match action {
-            Action::Navigate { tab, .. } => Intent::Navigate(tab.clone()),
-            Action::SetPinnedUrl { url: Some(_), .. } => Intent::NavigateIfMoved,
+            Action::Navigate { .. } | Action::SetPinnedUrl { url: Some(_), .. } => Intent::Navigate,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
             Action::SwitchProfile { .. }
             | Action::OpenWindow { .. }

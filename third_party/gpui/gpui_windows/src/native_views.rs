@@ -138,6 +138,9 @@ impl NativeViews {
                 return None;
             }
         };
+        if has_no_redirection_surface(parent) && !has_no_redirection_surface(view) {
+            give_own_surface(container);
+        }
         let original_parent = unsafe { GetAncestor(view, GA_PARENT) };
         let original_parent = (!original_parent.is_invalid()
             && original_parent != unsafe { GetDesktopWindow() })
@@ -407,6 +410,22 @@ impl NativeViews {
         let count = pressed.len();
         pressed.retain(|pressed| *pressed != button);
         pressed.len() != count
+    }
+}
+
+fn has_no_redirection_surface(hwnd: HWND) -> bool {
+    let style = unsafe { get_window_long(hwnd, GWL_EXSTYLE) };
+    WINDOW_EX_STYLE(style as u32).contains(WS_EX_NOREDIRECTIONBITMAP)
+}
+
+fn give_own_surface(container: HWND) {
+    unsafe {
+        let style = get_window_long(container, GWL_EXSTYLE);
+        set_window_long(container, GWL_EXSTYLE, style | WS_EX_LAYERED.0 as isize);
+        if let Err(error) = SetLayeredWindowAttributes(container, COLORREF(0), 255, LWA_ALPHA) {
+            log::error!("giving a native view host its own surface: {error}");
+            set_window_long(container, GWL_EXSTYLE, style);
+        }
     }
 }
 

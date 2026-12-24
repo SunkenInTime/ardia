@@ -1,5 +1,6 @@
 import ArdiaDesign
 import ArdiaShell
+import ArdiaTestSupport
 import Foundation
 import Testing
 @testable import ArdiaWeb
@@ -258,8 +259,7 @@ import Testing
 
 @MainActor @Suite struct SiteMemoryTests {
   private func store() -> SiteStore {
-    let name = "wp2-tests-" + UUID().uuidString
-    return SiteStore(defaults: UserDefaults(suiteName: name) ?? .standard, now: { Date(timeIntervalSince1970: 1) })
+    SiteStore(defaults: ScratchDefaults(), now: { Date(timeIntervalSince1970: 1) })
   }
 
   @Test func `an accepted prompt is remembered and then granted without asking`() throws {

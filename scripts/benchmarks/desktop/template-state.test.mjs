@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { componentsState, sidesProblems, STARTUP_COMPONENTS, templateProblems, templateSizes, waitForStartupComponents } from "./template-state.mjs";
+import { ComponentsMissing, componentsState, sidesProblems, STARTUP_COMPONENTS, templateProblems, templateSizes, waitForStartupComponents, withNewCopies } from "./template-state.mjs";
 import { UBO_ID, uboSettled, uboSignature } from "./ubo-cache.mjs";
 
 const withData = (fn) => async () => {
@@ -42,6 +42,27 @@ test("components settle only when each is installed: the updater's answer alone,
 test("waiting for components fails at its deadline instead of saving a template without them", withData(async (data) => {
   await assert.rejects(waitForStartupComponents({ dataDir: data, launchedAt: Date.now(), deadlineMs: 50, pollMs: 10 }), /installed every startup component/);
 }));
+
+test("a copy that never gets its components is thrown away and made again, four times at most", async () => {
+  const run = async (failures, error = new ComponentsMissing("not installed")) => {
+    const said = [];
+    let made = 0;
+    const result = await withNewCopies(async () => {
+      if (made++ < failures) throw error;
+      return "template";
+    }, { log: (text) => said.push(text) }).catch((e) => e);
+    return { made, said, result };
+  };
+  assert.deepEqual(await run(0), { made: 1, said: [], result: "template" });
+  const third = await run(2);
+  assert.deepEqual([third.made, third.result], [3, "template"]);
+  assert.match(third.said[1], /not installed.*new copy \(3 of 4\)/);
+  const never = await run(9);
+  assert.equal(never.made, 4);
+  assert.match(never.result.message, /4 new copies in a row: not installed/);
+  const other = await run(9, new Error("the app crashed"));
+  assert.deepEqual([other.made, other.result.message], [1, "the app crashed"]);
+});
 
 test("a template saved mid-write is refused, a settled one passes", () => {
   assert.deepEqual(templateProblems(good), []);

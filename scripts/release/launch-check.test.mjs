@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -64,7 +64,7 @@ export function seedControlApproval(data, client) {
 `;
 
 test("launch-check.sh launches, runs the packaged feature checks, quits cleanly, and verifies codesign", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "ac-launch-check-"));
+  const fixture = testFolder("ac-launch-check-");
   mkdirSync(join(fixture, "scripts/release"), { recursive: true });
   mkdirSync(join(fixture, "scripts/lib"), { recursive: true });
   mkdirSync(join(fixture, "bin"), { recursive: true });
@@ -187,7 +187,7 @@ process.exit(process.env.FAKE_PREMAIN_FAIL === "1" ? 1 : 0);
 });
 
 test("launch-check.sh runs an Intel app under Rosetta, and without Rosetta checks its x86_64 slice instead of launching", () => {
-  const fixture = mkdtempSync(join(tmpdir(), "ac-launch-intel-"));
+  const fixture = testFolder("ac-launch-intel-");
   for (const dir of ["scripts/release", "scripts/lib", "bin", "Ardia.app/Contents/MacOS"]) mkdirSync(join(fixture, dir), { recursive: true });
   copyFileSync(join(root, "scripts/release/launch-check.sh"), join(fixture, "scripts/release/launch-check.sh"));
   copyFileSync(join(root, "scripts/release/lib.sh"), join(fixture, "scripts/release/lib.sh"));

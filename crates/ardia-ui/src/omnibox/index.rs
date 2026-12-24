@@ -1,5 +1,6 @@
 use super::{CommandPanel, HostsCache, IndexCache, IndexKey, IndexedState};
 use super::{OpenTabRow, PanelKey};
+use crate::primitives::text_input::Edit;
 use ardia_profile::expect::{self, Kind};
 use ardia_profile::gate::{Gate, Held, hold};
 use ardia_state::history::History;
@@ -374,7 +375,11 @@ impl CommandPanel {
         let selection = pending.selection;
         let now = ardia_state::store::now_ms();
         if pending.keyword.is_some() {
-            self.refresh(state, window, self.prevent_inline, now, cx);
+            let edit = Edit {
+                deleting: self.prevent_inline,
+                inserted: 0,
+            };
+            self.refresh(state, window, edit, now, cx);
         } else {
             let _span = ardia_profile::span(ardia_profile::Span::OmniboxQuery);
             self.pending_index = None;

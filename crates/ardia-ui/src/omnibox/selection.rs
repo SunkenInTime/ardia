@@ -28,6 +28,6 @@ impl CommandPanel {
     }
 }
 
-pub(super) fn inserted_many(before: &str, after: &str) -> bool {
-    after.chars().count() > before.chars().count() + 1
+pub(super) fn inserted_many(before: &str, after: &str, inserted: usize) -> bool {
+    inserted > 1 || after.chars().count() > before.chars().count() + 1
 }

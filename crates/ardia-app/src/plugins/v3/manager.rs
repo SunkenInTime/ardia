@@ -352,6 +352,7 @@ impl Manager {
         let mut dropped = Vec::new();
         {
             let book = self.book.lock();
+            book.retry_failed_read();
             let mut plugins = self.plugins.lock();
             stale.extend(
                 plugins

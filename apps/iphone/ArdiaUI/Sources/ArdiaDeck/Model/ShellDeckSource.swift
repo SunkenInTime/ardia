@@ -136,6 +136,7 @@ public final class ShellDeckSource: DeckSource {
       return true
     case .selectSpace(let id):
       guard spaces.contains(where: { $0.id == id }), currentSpaceId != id else { return false }
+      model.personActed()
       currentSpaceId = id
       return true
     case .setPinned(let id, let isPinned):

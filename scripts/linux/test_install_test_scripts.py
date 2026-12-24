@@ -8,6 +8,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -87,11 +88,21 @@ SCRIPTS = {
 }
 
 
+def add_timeout_tool(tools):
+    found = shutil.which('timeout')
+    if found:
+        (tools / 'timeout').symlink_to(found)
+        return
+    (tools / 'timeout').write_text(f'#!{shutil.which("bash")}\nshift 3\nexec "$@"\n')
+    (tools / 'timeout').chmod(0o755)
+
+
 def run_with_stub_engine(script, package, root, repo=False, images=(), **env):
     tools = root / 'bin'
     tools.mkdir()
     for name in HOST_TOOLS:
         (tools / name).symlink_to(shutil.which(name))
+    add_timeout_tool(tools)
     engine = tools / 'docker'
     engine.write_text(CONTAINER_ENGINE.format(bash=shutil.which('bash')))
     engine.chmod(0o755)
@@ -295,7 +306,7 @@ install 'libgtk-3.so.0()(64bit)' '(curl or curl-minimal)'
             self.assertIn('/out/foreign/v0.2.53-nightly.2', recorded)
             self.assertNotIn('/out/older', recorded)
 
-    def test_linux_workflow_distro_prep_aborts_before_commit_on_run_failure(self):
+    def run_workflow_distro_prep(self, root, docker_cases, limit=None):
         workflow = (HERE.parent.parent / '.github/workflows/linux.yml').read_text(encoding='utf-8')
         match = re.search(
             r'            prepared="ardia-install-\$SUITE"\n'
@@ -305,33 +316,58 @@ install 'libgtk-3.so.0()(64bit)' '(curl or curl-minimal)'
         )
         self.assertIsNotNone(match, 'missing distro_pid block in linux.yml')
         block = '\n'.join(line[10:] if line.startswith('          ') else line for line in match.group(0).splitlines())
+        if limit:
+            block = block.replace('$((540 - SECONDS))', limit)
+        stub_bin = root / 'bin'
+        stub_bin.mkdir()
+        add_timeout_tool(stub_bin)
+        calls = root / 'docker.log'
+        docker = stub_bin / 'docker'
+        docker.write_text(f'#!/usr/bin/env bash\necho "$*" >> "{calls}"\ncase "$1" in\n{docker_cases}\nesac\n', encoding='utf-8')
+        docker.chmod(0o755)
+        logs = root / 'logs'
+        logs.mkdir()
+        script = (
+            'set -euo pipefail\n'
+            f'logs="{logs}"\nSUITE=rpm-alma\nFAMILY=rpm\nimage=almalinux:9\nmount=/tmp:/tmp\nARDIA_DNF_CACHE_HIT=false\n'
+            f'{block}\n'
+            'wait "$distro_pid" || true\n'
+        )
+        env = {**os.environ, 'PATH': f'{stub_bin}:{os.environ["PATH"]}'}
+        result = subprocess.run([shutil.which('bash'), '-c', script], cwd=HERE.parent.parent, capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        status = (logs / 'distro.status').read_text(encoding='utf-8').strip()
+        return status, (logs / 'distro.log').read_text(encoding='utf-8'), calls.read_text(encoding='utf-8').splitlines()
+
+    def test_linux_workflow_distro_prep_aborts_before_commit_on_run_failure(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            status, log, calls = self.run_workflow_distro_prep(pathlib.Path(scratch), 'run) exit 42 ;;')
+        self.assertEqual(status, '42', log)
+        self.assertIn('run', [call.split()[0] for call in calls])
+        self.assertNotIn('commit', [call.split()[0] for call in calls])
+
+    @unittest.skipIf(shutil.which('timeout') is None and not TOOLS_REQUIRED, 'needs timeout')
+    def test_linux_workflow_distro_prep_reports_what_a_stuck_container_was_doing(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = pathlib.Path(scratch)
-            stub_bin = root / 'bin'
-            stub_bin.mkdir()
-            calls = root / 'docker.log'
-            docker = stub_bin / 'docker'
-            docker.write_text(
-                f'#!/usr/bin/env bash\necho "$1" >> "{calls}"\n'
-                'if [ "$1" = "run" ]; then exit 42; fi\nexit 0\n',
-                encoding='utf-8',
-            )
-            docker.chmod(0o755)
-            logs = root / 'logs'
-            logs.mkdir()
-            script = (
-                'set -euo pipefail\n'
-                f'logs="{logs}"\nSUITE=rpm-alma\nFAMILY=rpm\nimage=almalinux:9\nmount=/tmp:/tmp\nARDIA_DNF_CACHE_HIT=false\n'
-                f'{block}\n'
-                'wait "$distro_pid" || true\n'
-            )
-            env = {**os.environ, 'PATH': f'{stub_bin}:{os.environ["PATH"]}'}
-            result = subprocess.run([shutil.which('bash'), '-c', script], capture_output=True, text=True, env=env, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual((logs / 'distro.status').read_text(encoding='utf-8').strip(), '42')
-            docker_calls = calls.read_text(encoding='utf-8').splitlines()
-            self.assertIn('run', docker_calls)
-            self.assertNotIn('commit', docker_calls)
+            (root / 'tools.log').write_text(''.join(f'tool log line {number}\n' for number in range(1, 61)))
+            started = time.monotonic()
+            status, log, calls = self.run_workflow_distro_prep(root, (
+                'run) exec sleep 20 ;;\n'
+                'top) echo "7 09:41 dnf -y -q install findutils" ;;\n'
+                f'cp) tar -cf - -C "{root}" tools.log ;;'
+            ), limit='2')
+            elapsed = time.monotonic() - started
+        self.assertNotEqual(status, '0', log)
+        self.assertIn('Installing the test tools in almalinux:9 at ', log)
+        self.assertRegex(log, r'FAIL installing the rpm test tools in almalinux:9 timed out after \d+s')
+        self.assertIn('7 09:41 dnf -y -q install findutils', log)
+        self.assertIn('tool log line 21\n', log)
+        self.assertIn('tool log line 60\n', log)
+        self.assertNotIn('tool log line 20\n', log)
+        self.assertEqual(calls[-1], 'rm -f ardia-install-rpm-alma')
+        self.assertNotIn('commit', [call.split()[0] for call in calls])
+        self.assertLess(elapsed, 15)
 
     def test_host_older_rpm_helper_aborts_under_or_list_when_rpm2cpio_fails(self):
         source = (HERE / 'rpm-install-test.sh').read_text(encoding='utf-8')

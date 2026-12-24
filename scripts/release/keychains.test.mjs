@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, chmodSync, mkdirSync, existsSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync, chmodSync, mkdirSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import nodeTest from "node:test";
+import { closedPath, refusedHere } from "../lib/closed-path.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const lib = join(dirname(fileURLToPath(import.meta.url)), "keychains.sh");
+const skip = refusedHere("it runs the functions that change the keychain settings, with a stand-in for security");
+const test = (name, run) => nodeTest(name, { skip }, run);
+const HARMLESS = ["awk", "bash", "cat", "dirname", "grep", "head", "openssl", "python3", "rm", "sed", "tail"];
 
 function fakeSecurity(state) {
   const bin = join(state, "bin");
@@ -37,13 +41,13 @@ else:
 }
 
 const run = (state, bin, body) =>
-  spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; ${body}`], {
+  spawnSync("/bin/bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; ${body}`], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    env: { ...process.env, PATH: closedPath(bin, HARMLESS) },
   });
 
 test("the search list is saved with spaces intact, narrowed to the test keychain, then restored exactly", () => {
-  const state = mkdtempSync(join(tmpdir(), "keychains-"));
+  const state = testFolder("keychains-");
   const original = { default: "/Users/r/Library/Keychains/login.keychain-db", list: ["/Users/r/Library/Keychains/login.keychain-db", "/tmp/release signing/release.keychain-db"] };
   writeFileSync(join(state, "state.json"), JSON.stringify(original));
   const bin = fakeSecurity(state);
@@ -60,7 +64,7 @@ test("the search list is saved with spaces intact, narrowed to the test keychain
 });
 
 test("a restore that doesn't take is an error, not a quiet pass", () => {
-  const state = mkdtempSync(join(tmpdir(), "keychains-"));
+  const state = testFolder("keychains-");
   writeFileSync(join(state, "state.json"), JSON.stringify({ default: "/a", list: ["/a"] }));
   const bin = fakeSecurity(state);
   writeFileSync(join(bin, "security-real"), "");
@@ -75,16 +79,30 @@ test("a restore that doesn't take is an error, not a quiet pass", () => {
   assert.match(result.stderr, /wasn't restored/);
 });
 
-test("no saved file means nothing to restore", () => {
-  const state = mkdtempSync(join(tmpdir(), "keychains-"));
-  writeFileSync(join(state, "state.json"), JSON.stringify({ default: "/a", list: ["/a"] }));
+test("without a stand-in for security, nothing answers in its place", () => {
+  const state = testFolder("keychains-");
+  const result = run(state, join(state, "bin"), "command -v security codesign defaults open || echo closed; searched_keychains");
+  assert.notEqual(result.status, 0);
+  assert.equal(result.stdout, "closed\n");
+  assert.match(result.stderr, /security: command not found/);
+});
+
+test("a restore whose saved file is missing or empty is an error and changes nothing", () => {
+  const state = testFolder("keychains-");
+  const settings = { default: "/a", list: ["/a"] };
+  writeFileSync(join(state, "state.json"), JSON.stringify(settings));
   const bin = fakeSecurity(state);
-  const result = run(state, bin, `restore_keychains ${JSON.stringify(join(state, "absent"))}`);
-  assert.equal(result.status, 0, result.stderr);
+  writeFileSync(join(state, "empty"), "");
+  for (const name of ["absent", "empty"]) {
+    const result = run(state, bin, `restore_keychains ${JSON.stringify(join(state, name))}`);
+    assert.notEqual(result.status, 0, name);
+    assert.match(result.stderr, /no saved keychain settings at .*, so nothing was restored/);
+    assert.deepEqual(JSON.parse(readFileSync(join(state, "state.json"), "utf8")), settings);
+  }
 });
 
 test("a keychain is put first in a search list whose paths hold spaces, each path kept whole", () => {
-  const state = mkdtempSync(join(tmpdir(), "keychains-"));
+  const state = testFolder("keychains-");
   const list = ["/Users/r/Library/Keychains/login.keychain-db", "/Users/r/Library/Keychains/Team Builds.keychain-db"];
   writeFileSync(join(state, "state.json"), JSON.stringify({ default: list[0], list }));
   const bin = fakeSecurity(state);
@@ -98,7 +116,7 @@ test("a keychain is put first in a search list whose paths hold spaces, each pat
 });
 
 test("a search list that can't be read stops the change before anything is set", () => {
-  const state = mkdtempSync(join(tmpdir(), "keychains-"));
+  const state = testFolder("keychains-");
   const bin = join(state, "bin");
   mkdirSync(bin);
   const writes = join(state, "writes");
@@ -141,15 +159,15 @@ esac
 }
 
 test("an identity is the team's by its certificate's OU, not the name in its parentheses", () => {
-  const state = mkdtempSync(join(tmpdir(), "keychains-team-"));
+  const state = testFolder("keychains-team-");
   const development = certificate(state, "dev", "/UID=ABCDE12345/CN=Apple Development: Created via API (ABCDE12345)/OU=U5L5T3NGVV/O=Mantra Patel/C=US");
   const elsewhere = certificate(state, "other", "/UID=U5L5T3NGVV/CN=Apple Development: Someone (U5L5T3NGVV)/OU=ZZZZZ99999/O=Someone/C=US");
   const developerId = certificate(state, "devid", "/UID=U5L5T3NGVV/CN=Developer ID Application: mantra patel (U5L5T3NGVV)/OU=U5L5T3NGVV/O=mantra patel/C=US");
   const pick = (identities, kind) => {
     const bin = identityKeychain(state, identities);
-    return spawnSync("bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; team_identity /tmp/test.keychain-db ${JSON.stringify(kind)} U5L5T3NGVV`], {
+    return spawnSync("/bin/bash", ["-c", `set -euo pipefail; . ${JSON.stringify(lib)}; team_identity /tmp/test.keychain-db ${JSON.stringify(kind)} U5L5T3NGVV`], {
       encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      env: { ...process.env, PATH: closedPath(bin, HARMLESS) },
     });
   };
   const found = pick([elsewhere, development], "Apple Development");
@@ -163,19 +181,20 @@ test("an identity is the team's by its certificate's OU, not the name in its par
   assert.notEqual(pick([developerId], "Apple Development").status, 0, "a Developer ID identity is never taken for an Apple Development one");
 });
 
-test("signing cleanup deletes the temporary keychain, key files and exported paths", (t) => {
-  const state = mkdtempSync(join(tmpdir(), "signing-cleanup-"));
-  t.after(() => rmSync(state, { recursive: true, force: true }));
+test("signing cleanup deletes the temporary keychain, key files and exported paths", () => {
+  const state = testFolder("signing-cleanup-");
   const secrets = join(state, "release-signing");
   mkdirSync(secrets);
   const keychain = join(secrets, "release.keychain-db");
   writeFileSync(keychain, "");
   writeFileSync(join(secrets, "sparkle-key"), "");
-  writeFileSync(join(state, "security"), `#!/bin/sh
+  const bin = join(state, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "security"), `#!/bin/sh
 echo "$@" >> "$RUNNER_TEMP/calls"
 `, { mode: 0o755 });
-  const env = { ...process.env, RUNNER_TEMP: state, GITHUB_ENV: join(state, "env"), PATH: `${state}:${process.env.PATH}` };
-  const result = spawnSync("bash", [join(dirname(lib), "../../.github/release/signing.sh"), "cleanup"], { env, encoding: "utf8" });
+  const env = { ...process.env, RUNNER_TEMP: state, GITHUB_ENV: join(state, "env"), PATH: closedPath(bin, HARMLESS) };
+  const result = spawnSync("/bin/bash", [join(dirname(lib), "../../.github/release/signing.sh"), "cleanup"], { env, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(existsSync(secrets), false);
   assert.equal(readFileSync(join(state, "calls"), "utf8"), `delete-keychain ${keychain}\nfind-identity -v -p codesigning\n`);

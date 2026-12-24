@@ -1,6 +1,7 @@
 import ArdiaCoreKit
 import ArdiaDesign
 import ArdiaShell
+import ArdiaTestSupport
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 import Foundation
@@ -198,9 +199,7 @@ struct ClearOnLeavingTests {
 
   @Test("Night Shade forgets which sites were visited and keeps the choices made for them")
   func visitedHosts() throws {
-    let name = "clear-on-exit-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: name))
-    defer { defaults.removePersistentDomain(forName: name) }
+    let defaults = ScratchDefaults()
     let sites = SiteStore(defaults: defaults)
     let shade = NightShadeController(sites: sites, globalMode: { .automatic }, webViews: { [] }, defaults: defaults)
     sites.setNightShade(.always, for: "chosen.example", isPrivate: false)

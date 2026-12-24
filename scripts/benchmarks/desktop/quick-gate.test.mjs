@@ -15,6 +15,10 @@ const MAC_SOCKET_LIMIT = socketPathLimit("darwin");
 const macOnly = { skip: process.platform !== "darwin" && "quick-gate.sh unpacks with ditto and reads plists with PlistBuddy" };
 
 const BENCH_STUB = `#!/bin/sh
+case "$*" in
+  *"/quiet-mac.mjs wait"*) echo "waited 60 s until fileproviderd was still"; exit 0 ;;
+  *"/quiet-mac.mjs round"*) [ -z "$QG_DISTURBED" ] || echo "$QG_DISTURBED"; exit 0 ;;
+esac
 [ -z "$QG_CALLS" ] || printf '%s\\n' "$*" >> "$QG_CALLS"
 case "$1" in
   --input-type=module) exec "$QG_NODE" "$@" ;;
@@ -229,12 +233,24 @@ test("an empty verdict fails the gate even when an old verdict.md says it passed
   });
 });
 
+const WAITED = [1, 2].map((r) => `quick-gate: round ${r}: waited 60 s until fileproviderd was still\n`).join("");
+
+test("a disturbed round is printed and saved with the verdict, and never changes the result", macOnly, () => {
+  const verdict = "gate: pass (2 rounds)";
+  const disturbed = "DISTURBED: fileproviderd used 42 s of processor time during it";
+  withGate({ args: (ctx) => ["--out", verdictOut(ctx)], env: { QG_BENCH_STATUS: "0", QG_VERDICT: verdict, QG_DISTURBED: disturbed } }, ({ run, log, ...ctx }) => {
+    assert.equal(run.status, 0, log);
+    const saved = readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8");
+    for (const text of [run.stdout, saved]) for (const r of [1, 2]) assert.ok(text.includes(`quick-gate: round ${r}: ${disturbed}\n`), text);
+  });
+});
+
 test("a printed verdict replaces the old verdict.md and keeps gate-verdict's exit status", macOnly, () => {
   const verdict = "| row | control | candidate |\ngate: FAIL (tab switch)";
   withGate({ env: { QG_BENCH_STATUS: "0", QG_VERDICT: verdict, QG_VERDICT_STATUS: "1" }, args: (ctx) => ["--out", verdictOut(ctx)], before: staleVerdict("gate: pass (2 rounds)\n") }, (ctx) => {
     assert.equal(ctx.run.status, 1, ctx.log);
     assert.match(ctx.run.stdout, /gate: FAIL \(tab switch\)/);
-    assert.equal(readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8"), `${verdict}\n`);
+    assert.equal(readFileSync(join(verdictOut(ctx), "verdict.md"), "utf8"), `${verdict}\n${WAITED}`);
   });
 });
 

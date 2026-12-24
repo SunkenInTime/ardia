@@ -24,7 +24,11 @@ sealed interface SyncKeyRead {
 class SyncKeyVault(private val directory: File, private val alias: String = ALIAS) {
     fun read(deviceId: String): SyncKeyRead {
         if (!SyncPairing.isDeviceId(deviceId)) return SyncKeyRead.Missing
-        val box = DurableFile.read(file(deviceId), LARGEST_BOX) ?: return SyncKeyRead.Missing
+        val box = when (val stored = DurableFile.read(file(deviceId), LARGEST_BOX)) {
+            is FileRead.Found -> stored.bytes
+            FileRead.Missing, FileRead.Oversized -> return SyncKeyRead.Missing
+            FileRead.Failed -> return SyncKeyRead.Unavailable
+        }
         if (box.size <= HEADER_BYTES || box[0] != FORMAT) return SyncKeyRead.Damaged
         val key: SecretKey? = try {
             existingKey()

@@ -284,3 +284,124 @@ fn an_approval_still_waiting_to_be_saved_is_on_disk_before_a_system_quit_is_answ
     let saved = serde_json::from_slice(&std::fs::read(&approvals).unwrap()).unwrap();
     assert!(Approvals::from_value(&saved).is_approved(&key));
 }
+
+#[test]
+fn a_session_that_may_end_saves_even_if_windows_asks_while_the_main_thread_holds_the_app_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    let store = Arc::new(store);
+    let engine = Arc::new(MockBrowserEngine::started());
+    let app = AppCoordinator::new(store.clone(), engine, CoordinatorConfig::default());
+    app.start();
+    app.pump();
+    assert!(store.flush(GIVE_UP));
+    open_window(&app);
+    let windows = store.snapshot().windows.len();
+    {
+        let _held = app.bridge.lock();
+        app.save_before_the_session_ends();
+    }
+    let (reopened, _) = BrowserStore::open(
+        DataDir::new(copy_of_the_session(dir.path()).path()),
+        LoadOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(reopened.snapshot().windows.len(), windows);
+    open_window(&app);
+    assert_eq!(store.snapshot().windows.len(), windows + 1);
+    assert!(store.flush(GIVE_UP));
+}
+
+fn copy_of_the_session(from: &std::path::Path) -> tempfile::TempDir {
+    let copy = tempfile::tempdir().unwrap();
+    std::fs::copy(from.join("session.json"), copy.path().join("session.json")).unwrap();
+    copy
+}
+
+#[test]
+fn the_wait_when_the_session_may_end_counts_towards_the_wait_at_the_end() {
+    use super::{SAVE_LIMIT, left_after};
+    assert_eq!(left_after(Duration::ZERO), SAVE_LIMIT * 2);
+    assert_eq!(left_after(SAVE_LIMIT), SAVE_LIMIT);
+    assert_eq!(left_after(SAVE_LIMIT * 5), Duration::ZERO);
+}
+
+#[test]
+fn a_cancelled_sign_out_gives_the_next_quit_its_whole_wait_back() {
+    let quit = system_quit_behind_a_stuck_save(None);
+    assert_eq!(*quit.app.waited_for_session_end.lock(), Duration::ZERO);
+    quit.app.save_before_the_session_ends();
+    assert!(*quit.app.waited_for_session_end.lock() >= super::SAVE_LIMIT);
+    quit.app.session_goes_on();
+    assert_eq!(*quit.app.waited_for_session_end.lock(), Duration::ZERO);
+    quit.resume.send(()).unwrap();
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let limit = Instant::now() + GIVE_UP;
+    while !done() {
+        assert!(Instant::now() < limit, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_sign_out_takes_the_start_off_the_launch_guards_count_until_it_is_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let starts = dir.path().join("launch-starts.txt");
+    let (store, _) = BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+    let store = Arc::new(store);
+    let config = CoordinatorConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..CoordinatorConfig::default()
+    };
+    let app = AppCoordinator::new(
+        store.clone(),
+        Arc::new(MockBrowserEngine::started()),
+        config,
+    );
+    app.start();
+    app.pump();
+    assert!(store.flush(GIVE_UP));
+    std::fs::write(&starts, "2\n").unwrap();
+    app.save_before_the_session_ends();
+    wait_until("the start still counts", || !starts.exists());
+    app.session_goes_on();
+    let counted = || std::fs::read_to_string(&starts).ok();
+    wait_until("the count isn't back", || counted().is_some());
+    assert_eq!(counted().unwrap(), "2\n");
+
+    assert!(store.close_files_by(Instant::now() + GIVE_UP));
+    app.sign_out.asked();
+    super::tell_the_launch_guard(&app);
+    assert_eq!(
+        counted().unwrap(),
+        "2\n",
+        "a late worker wrote after the end"
+    );
+}
+
+#[test]
+fn pages_that_go_down_with_the_session_are_not_shown_as_crashed() {
+    for ending in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let mock = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(Arc::new(store), mock, CoordinatorConfig::default());
+        app.start();
+        app.pump();
+        let page = ardia_engine::EngineTabId::from_raw(4_711).unwrap();
+        let tab = ardia_state::TabId::new("dies-with-the-session");
+        app.bridge.lock().tabs.insert(tab.clone(), page);
+        app.session_ending
+            .store(ending, std::sync::atomic::Ordering::Release);
+        app.note_page_overlay(&EngineEvent::RendererGone {
+            tab: page,
+            status: "killed".into(),
+            code: 15,
+        });
+        let shown = app.bridge.lock().page_overlays.overlay(&tab).gone;
+        assert_eq!(shown.is_some(), !ending);
+    }
+}

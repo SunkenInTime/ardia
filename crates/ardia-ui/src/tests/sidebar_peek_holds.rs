@@ -4,10 +4,10 @@ use ardia_state::windows::Popover;
 use ardia_state::{Action, NewTab};
 use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 
-use super::support::{Browser, InWindow, SteppedClock, peeking};
+use super::support::{Browser, InWindow, SteppedClock, dot_selector, peeking};
 use super::usage_sharing::sharing_on;
 use crate::UiHost;
-use crate::msg::Msg;
+use crate::msg::{MenuTarget, Msg};
 
 pub(super) fn hide_sidebar(browser: &Browser, cx: &mut TestAppContext) {
     browser.keys(cx, "cmd-s");
@@ -387,6 +387,253 @@ fn an_empty_window_floats_the_hidden_sidebar_out_and_holds_it(cx: &mut TestAppCo
         !peeking(&browser),
         "the peek stayed after the window got a page"
     );
+}
+
+fn empty_window_holding_its_peek(cx: &mut TestAppContext) -> Browser {
+    let browser = Browser::open(cx);
+    hide_sidebar(&browser, cx);
+    let page = browser.active();
+    browser.new_tab(cx, "");
+    browser.close_tabs(cx, vec![page]);
+    settles(&browser, cx);
+    assert!(peeking(&browser));
+    browser
+}
+
+fn page_background(browser: &Browser, cx: &mut TestAppContext) -> gpui::Point<gpui::Pixels> {
+    let page = browser.drawn(cx, "new-tab-page");
+    let at = point(page.right() - px(60.), page.center().y);
+    assert!(!browser.drawn(cx, "ntp-bar").contains(&at));
+    assert!(!browser.drawn(cx, "peek-sidebar").contains(&at));
+    at
+}
+
+#[gpui::test]
+fn an_outside_press_uncovers_the_first_bookmark_after_a_profile_switch(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let home = browser.profile();
+    browser.new_tab(cx, "");
+    browser.create_profile(cx, "Work", None);
+    let work = browser.state().profile_order[1].clone();
+    browser.switch_profile(cx, &home);
+    crate::pages::bookmarks::edits::add_folder_to_bar(browser.host.store(), &work, "Berkeley")
+        .expect("a bookmark folder");
+    browser.patch(
+        cx,
+        ardia_state::settings::SettingsPatch::new().set("bookmarksBar", "always"),
+    );
+    hide_sidebar(&browser, cx);
+    peek_out(&browser, cx);
+    assert!(!browser.view(cx, |view| view.sidebar_edge.empty.shown));
+    browser.click(cx, dot_selector(&work));
+    settles(&browser, cx);
+    assert_eq!(browser.profile(), work);
+    let at = page_background(&browser, cx);
+    move_to(&browser, cx, at);
+    settles(&browser, cx);
+    let folder = "bookmarks-bar-item:Berkeley";
+    let before = browser.drawn(cx, folder);
+    assert!(browser.drawn(cx, "peek-sidebar").contains(&before.center()));
+    browser.click_at(cx, at);
+    settles(&browser, cx);
+    assert!(browser.bounds(cx, "peek-sidebar").is_none());
+    assert_eq!(browser.drawn(cx, folder), before);
+    browser.click(cx, folder);
+    assert!(browser.bounds(cx, "bookmark-folder-menu:0").is_some());
+}
+
+#[gpui::test]
+fn dismissing_an_empty_peek_preserves_hover_and_the_next_empty_window(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = empty_window_holding_its_peek(cx);
+    let at = page_background(&browser, cx);
+    let inside = browser.drawn(cx, "peek-sidebar").center();
+    move_to(&browser, cx, at);
+    move_to(&browser, cx, inside);
+    assert!(peek_hovered(&browser, cx));
+    browser.click_at(cx, at);
+    assert!(!peeking(&browser));
+    assert!(!peek_hovered(&browser, cx));
+    assert!(!browser.view(cx, |view| view.sidebar_edge.peek.pointer_at_edge()));
+    settles(&browser, cx);
+    browser.click_at(cx, at);
+    settles(&browser, cx);
+    assert!(!peeking(&browser));
+    peek_then_leave(&browser, cx, |_, _| {});
+    assert!(!peeking(&browser));
+    let page = browser.new_tab(cx, "https://example.com/");
+    settles(&browser, cx);
+    browser.close_tabs(cx, vec![page]);
+    settles(&browser, cx);
+    assert!(peeking(&browser));
+}
+
+#[gpui::test]
+fn clicking_just_outside_either_sidebar_closes_it_without_another_move(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for side in ["left", "right"] {
+        let browser = empty_window_holding_its_peek(cx);
+        put_sidebar_on(&browser, cx, side);
+        settles(&browser, cx);
+        let panel = browser.drawn(cx, "peek-sidebar");
+        let x = if side == "left" {
+            panel.right() + px(20.)
+        } else {
+            panel.left() - px(20.)
+        };
+        let beside = point(x, panel.center().y);
+        move_to(&browser, cx, beside);
+        assert!(browser.view(cx, |view| view.sidebar_edge.peek.pointer_at_edge()));
+        browser.click_at(cx, beside);
+        assert!(!peeking(&browser), "{side}: still open after the click");
+        settles(&browser, cx);
+        assert!(browser.bounds(cx, "peek-sidebar").is_none());
+    }
+}
+
+#[gpui::test]
+fn a_slow_click_on_a_page_button_the_sidebar_moved_still_works(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    for side in ["left", "right"] {
+        let browser = empty_window_holding_its_peek(cx);
+        put_sidebar_on(&browser, cx, side);
+        settles(&browser, cx);
+        assert!(peeking(&browser), "{side}");
+        let button = browser.drawn(cx, "ntp-customize");
+        browser.visual(cx).simulate_mouse_down(
+            button.center(),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        settles(&browser, cx);
+        assert_eq!(browser.drawn(cx, "ntp-customize"), button, "{side}");
+        assert!(
+            peeking(&browser),
+            "{side}: gone before the button was let go"
+        );
+        browser
+            .visual(cx)
+            .simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
+        settles(&browser, cx);
+        assert!(!peeking(&browser), "{side}: still open after the click");
+        assert!(
+            browser.bounds(cx, "personalize-panel").is_some(),
+            "{side}: the click was lost"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_click_at_the_window_edge_closes_it_until_the_pointer_leaves_and_returns(
+    cx: &mut TestAppContext,
+) {
+    let _clock = SteppedClock::start();
+    let browser = empty_window_holding_its_peek(cx);
+    let page = page_background(&browser, cx);
+    let panel = browser.drawn(cx, "peek-sidebar");
+    let edge = point(px(1.), panel.center().y);
+    assert!(!panel.contains(&edge));
+    move_to(&browser, cx, edge);
+    browser.click_at(cx, edge);
+    settles(&browser, cx);
+    assert!(!peeking(&browser));
+    move_to(&browser, cx, edge + point(px(0.), px(12.)));
+    settles(&browser, cx);
+    assert!(!peeking(&browser), "back without leaving the edge");
+    move_to(&browser, cx, page);
+    settles(&browser, cx);
+    move_to(&browser, cx, edge);
+    settles(&browser, cx);
+    assert!(peeking(&browser), "returning to the edge brings it out");
+}
+
+#[gpui::test]
+fn letting_go_over_the_sidebar_keeps_the_empty_peek(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = empty_window_holding_its_peek(cx);
+    let page = page_background(&browser, cx);
+    let inside = browser.drawn(cx, "peek-sidebar").center();
+    let mut visual = browser.visual(cx);
+    visual.simulate_mouse_down(page, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_move(inside, MouseButton::Left, Modifiers::none());
+    visual.simulate_mouse_up(inside, MouseButton::Left, Modifiers::none());
+    settles(&browser, cx);
+    assert!(peeking(&browser));
+    browser.click_at(cx, page);
+    settles(&browser, cx);
+    assert!(!peeking(&browser));
+}
+
+#[gpui::test]
+fn pressing_the_sidebar_or_its_resize_edge_keeps_the_empty_peek(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = empty_window_holding_its_peek(cx);
+    let panel = browser.drawn(cx, "peek-sidebar");
+    let handle = browser.drawn(cx, "sidebar-resize");
+    for at in [
+        panel.center(),
+        point(handle.right() - px(1.), handle.center().y),
+    ] {
+        browser.click_at(cx, at);
+        settles(&browser, cx);
+        assert!(peeking(&browser));
+        assert!(browser.view(cx, |view| view.sidebar_edge.empty.shown));
+    }
+}
+
+#[gpui::test]
+fn closing_a_sidebar_menu_or_downloads_leaves_the_empty_peek_open(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = empty_window_holding_its_peek(cx);
+    let at = page_background(&browser, cx);
+    let tab = browser.active();
+    browser.update(cx, |view, window, cx| {
+        view.handle(
+            Msg::Menu(Some((MenuTarget::Tab(tab), point(px(60.), px(80.))))),
+            window,
+            cx,
+        )
+    });
+    browser.redraw(cx);
+    assert!(browser.view(cx, |view| view.peek_holders().menu));
+    browser.click_at(cx, at);
+    settles(&browser, cx);
+    assert!(!browser.view(cx, |view| view.peek_holders().menu));
+    assert!(browser.view(cx, |view| view.sidebar_edge.empty.shown));
+    browser.set_popover(cx, Some(Popover::Downloads));
+    browser.redraw(cx);
+    assert!(browser.view(cx, |view| view.peek_holders().downloads));
+    browser.click_at(cx, at);
+    settles(&browser, cx);
+    assert!(!browser.view(cx, |view| view.peek_holders().downloads));
+    assert!(peeking(&browser));
+    browser.click_at(cx, at);
+    assert!(!peeking(&browser));
+}
+
+#[gpui::test]
+fn activating_the_window_keeps_the_empty_peek_but_pressing_search_dismisses_it(
+    cx: &mut TestAppContext,
+) {
+    let _clock = SteppedClock::start();
+    let browser = empty_window_holding_its_peek(cx);
+    let at = page_background(&browser, cx);
+    browser.visual(cx).simulate_event(gpui::MouseDownEvent {
+        button: MouseButton::Left,
+        position: at,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: true,
+    });
+    browser
+        .visual(cx)
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    settles(&browser, cx);
+    assert!(peeking(&browser));
+    browser.click(cx, "ntp-bar");
+    settles(&browser, cx);
+    assert!(!peeking(&browser));
 }
 
 #[gpui::test]

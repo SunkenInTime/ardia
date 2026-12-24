@@ -9,7 +9,7 @@ publish.workspace = true
 doctest = false
 
 [features]
-lock-probe = []
+wait-probe = []
 
 [dependencies]
 ardia-browsing-core.workspace = true

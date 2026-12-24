@@ -40,11 +40,11 @@ import hills from "../assets/paint/hills.png";
   .missing-grid {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
-    gap: var(--gutter);
+    gap: var(--column-gap);
     align-items: end;
   }
   h1 {
-    margin: 0 0 28px;
+    margin-bottom: var(--ardia-space-large);
     font-size: var(--t-h2);
   }
   .body {
@@ -52,10 +52,10 @@ import hills from "../assets/paint/hills.png";
     color: var(--ink-2);
   }
   .back {
-    margin-top: 20px;
+    margin-top: var(--ardia-space-medium);
   }
   .back a {
-    min-height: 44px;
+    min-height: var(--control-height);
     display: inline-flex;
     align-items: center;
   }
@@ -70,7 +70,7 @@ import hills from "../assets/paint/hills.png";
     }
     .missing :global(.field) {
       width: 80%;
-      margin: 32px auto 0;
+      margin: var(--ardia-space-section) auto 0;
     }
   }
 </style>

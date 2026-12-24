@@ -30,7 +30,10 @@ use crate::control_tabs::held_by_cli;
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::new_tab_pages::stale_home_placeholder;
 
+mod back;
 mod home;
+
+pub use back::confirm_for_back;
 
 pub const UNSAVED_WORK: &str = r#"(() => {
   const fields = Array.from(document.querySelectorAll("input:not([type=hidden]):not([type=password]):not([type=submit]):not([type=button]), textarea, select"));
@@ -76,6 +79,7 @@ struct SwitchPlan {
     check_work: bool,
     routed: Option<RoutedHere>,
     stayed: Option<Stayed>,
+    stays_on_page: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -178,7 +182,8 @@ pub struct WebKitBook {
     pub(crate) applied_muted: HashMap<TabId, bool>,
     stores: HashMap<TabId, (String, bool)>,
     finding: HashMap<TabId, String>,
-    pub engine_back: HashMap<TabId, (PageEngine, String)>,
+    pub engine_back: back::KeptPages,
+    webkit_listed: HashMap<TabId, usize>,
     real_can_go_back: HashMap<TabId, bool>,
     webkit_sites: HashMap<TabId, String>,
     pub(crate) profile_binding_epochs: HashMap<ProfileId, u64>,
@@ -331,6 +336,7 @@ impl AppCoordinator {
                 self.system_dark(),
             )),
             generation,
+            history: self.opening_history(tab),
             sink: self.webkit_sink(generation),
         })
     }
@@ -808,6 +814,7 @@ impl AppCoordinator {
                     self.dispatch_quietly(Action::UpdatePage { tab, update });
                 }
             }
+            WebKitEvent::HistoryRestored(urls) => self.webkit_restored(&tab, &urls),
             WebKitEvent::Committed {
                 url,
                 finished_pending,
@@ -1504,18 +1511,7 @@ impl AppCoordinator {
             me.bridge.lock().webkit.moving.remove(&tab);
             me.count_site_move(&tab, &mv, moved, stopped_for_cli.get(), opened);
             if moved && (can_switch_engine(&mv.previous) || needs_chromium(&mv.previous)) {
-                me.bridge
-                    .lock()
-                    .webkit
-                    .engine_back
-                    .insert(tab.clone(), (from, mv.previous.clone()));
-                me.dispatch_quietly(Action::UpdatePage {
-                    tab: tab.clone(),
-                    update: PageUpdate {
-                        can_go_back: Some(true),
-                        ..PageUpdate::default()
-                    },
-                });
+                me.keep_pages_before(&tab, vec![(from, mv.previous.clone())], false);
             }
             me.settle_pending_move(&tab);
         });
@@ -1840,6 +1836,7 @@ impl AppCoordinator {
         let tab = tab.clone();
         let unsaved = asks.then(|| self.has_unsaved_work(&tab));
         let consent = ardia_telemetry::counts::consent_in_scope();
+        let stays_on_page = routed.is_none() || stayed.is_some();
         Some(
             ardia_telemetry::counts::counting_in(consent, async move {
                 let moved = me
@@ -1856,6 +1853,7 @@ impl AppCoordinator {
                             check_work,
                             routed,
                             stayed,
+                            stays_on_page,
                         },
                     )
                     .await;
@@ -1877,6 +1875,7 @@ impl AppCoordinator {
             check_work,
             routed,
             stayed,
+            stays_on_page,
         } = plan;
         let holds = self.mode_still_holds();
         let still: Rc<dyn Fn() -> bool> = {
@@ -1951,7 +1950,9 @@ impl AppCoordinator {
             self.drop_swap(tab, held);
             return true;
         }
+        let before = stays_on_page.then(|| self.pages_before(tab, from));
         self.switch_tab_engine(tab, engine, url);
+        self.keep_pages_before(tab, before.unwrap_or_default(), from == PageEngine::Webkit);
         if held.is_some() {
             self.watch_first_paint(tab);
         }
@@ -2333,7 +2334,7 @@ impl AppCoordinator {
             patch: SettingsPatch::new().set("engineMode", mode),
             from_sync: false,
         });
-        self.bridge.lock().webkit.engine_back.clear();
+        self.forget_all_pages_before();
         let mut moved = 0;
         for (tab, from, to, pinned) in plan {
             if from == to {
@@ -2366,117 +2367,6 @@ impl AppCoordinator {
         self.mark_dirty();
         moved
     }
-
-    pub(crate) fn engine_back_of(&self, tab: &TabId) -> Option<(PageEngine, String)> {
-        self.bridge.lock().webkit.engine_back.get(tab).cloned()
-    }
-
-    pub(crate) fn adjust_page_update(&self, tab: &TabId, update: &mut PageUpdate) {
-        super::swap::hold(tab, update);
-        if let Some(real) = update.can_go_back {
-            let mut bridge = self.bridge.lock();
-            bridge.webkit.real_can_go_back.insert(tab.clone(), real);
-            if !real && bridge.webkit.engine_back.contains_key(tab) {
-                update.can_go_back = Some(true);
-            }
-        }
-    }
-
-    pub(crate) fn go_back_across_engines(&self, tab: &TabId) -> bool {
-        let Some((engine, url)) = self.engine_back_of(tab) else {
-            return false;
-        };
-        let state = self.store().snapshot();
-        let Some(listed) = state.tab(tab.as_str()) else {
-            return false;
-        };
-        if self
-            .bridge
-            .lock()
-            .webkit
-            .real_can_go_back
-            .get(tab)
-            .copied()
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        let forced = mode_engine_for(&state, listed, &url);
-        if forced.is_some_and(|forced| forced != engine) {
-            self.bridge.lock().webkit.engine_back.remove(tab);
-            return false;
-        }
-        let Some(me) = self.weak().upgrade() else {
-            return false;
-        };
-        let from = engines::current_url(listed).to_owned();
-        let navigation = listed.live.navigation.clone();
-        let window = listed.window_id.clone();
-        let asks = state.settings.engine_switch_asks_about_unsaved_work;
-        let unsaved = asks.then(|| self.has_unsaved_work(tab));
-        let tab = tab.clone();
-        self.spawn(async move {
-            let still = |me: &Arc<Self>| {
-                let state = me.store().snapshot();
-                state.tab(tab.as_str()).is_some_and(|now| {
-                    engines::current_url(now) == from && now.live.navigation == navigation
-                }) && me
-                    .engine_back_of(&tab)
-                    .as_ref()
-                    .map(|(e, u)| (e, u.as_str()))
-                    == Some((&engine, url.as_str()))
-            };
-            if let Some(unsaved) = unsaved
-                && unsaved.await
-            {
-                if !still(&me) {
-                    return;
-                }
-                let (title, message, confirm) = confirm_for_back(engine);
-                if !me
-                    .ask_confirm(Some(window), title, message, confirm)
-                    .await
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-            }
-            if !still(&me) {
-                return;
-            }
-            let held = me.hold_page_for_swap(&tab, engine, &url, false).await;
-            if !still(&me) {
-                me.drop_swap(&tab, held);
-                return;
-            }
-            me.bridge.lock().webkit.engine_back.remove(&tab);
-            me.dispatch_quietly(Action::SetEngine {
-                tab: tab.clone(),
-                engine: Some(engine),
-            });
-            me.drop_live_page(&tab);
-            me.dispatch_quietly(Action::Navigate {
-                tab: tab.clone(),
-                input: url.clone(),
-            });
-            if held.is_some() {
-                me.watch_first_paint(&tab);
-            }
-            me.mark_dirty();
-        });
-        true
-    }
-}
-
-pub fn confirm_for_back(engine: PageEngine) -> (String, String, String) {
-    (
-        "Go back to the previous page?".to_owned(),
-        format!(
-            "It opens in {}, so changes you made on this page may not be saved.",
-            engines::engine_name(engine)
-        ),
-        "Go Back".to_owned(),
-    )
 }
 
 #[cfg(test)]
@@ -2759,7 +2649,10 @@ mod tests {
         assert_eq!(adjust(), Some(false));
         let back = (PageEngine::Webkit, "https://b.example/".into());
         let mut bridge = app.bridge.lock();
-        bridge.webkit.engine_back.insert(tab.clone(), back);
+        bridge
+            .webkit
+            .engine_back
+            .insert(tab.clone(), vec![(back, false)]);
         drop(bridge);
         assert_eq!(adjust(), Some(true));
         app.dispatch_quietly(Action::UpdateSettings {
@@ -2923,6 +2816,7 @@ pub(super) fn retain_open_webkit_tabs(book: &mut WebKitBook, state: &BrowserStat
     book.stores.retain(|tab, _| open(tab));
     book.finding.retain(|tab, _| open(tab));
     book.engine_back.retain(|tab, _| open(tab));
+    book.webkit_listed.retain(|tab, _| open(tab));
     book.real_can_go_back.retain(|tab, _| open(tab));
     book.webkit_sites.retain(|tab, _| open(tab));
     book.cooling.retain(open);

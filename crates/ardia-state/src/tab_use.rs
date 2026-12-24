@@ -53,11 +53,20 @@ pub fn shown_in(state: &BrowserState, window: &BrowserWindow) -> Vec<TabId> {
     shown
 }
 
-pub fn page_in_use(state: &BrowserState, tab: &Tab) -> bool {
-    let page = holder_of_page(Some(tab))
+fn page_holder<'a>(state: &'a BrowserState, tab: &'a Tab) -> &'a Tab {
+    holder_of_page(Some(tab))
         .and_then(|holder| state.tab(holder.as_str()))
-        .map_or(tab, |holder| holder);
+        .map_or(tab, |holder| holder)
+}
+
+pub fn page_in_use(state: &BrowserState, tab: &Tab) -> bool {
+    let page = page_holder(state, tab);
     page.live.audible || page.live.in_use != TabUse::NONE
+}
+
+pub fn only_in_picture_in_picture(state: &BrowserState, tab: &Tab) -> bool {
+    let page = page_holder(state, tab);
+    !page.live.audible && page.live.in_use == TabUse::PICTURE_IN_PICTURE
 }
 
 pub struct KeptOpen<'a> {
@@ -94,6 +103,63 @@ impl<'a> KeptOpen<'a> {
             .cloned()
             .collect()
     }
+}
+
+pub fn tabs_to_clear(state: &BrowserState, window: &str) -> Vec<TabId> {
+    let Some(w) = state.window(window) else {
+        return Vec::new();
+    };
+    let view: Vec<TabId> = w
+        .tab_ids
+        .iter()
+        .filter(|t| {
+            state
+                .tab(t.as_str())
+                .is_some_and(|t| t.profile_id == w.profile_id)
+        })
+        .cloned()
+        .collect();
+    let unpinned: Vec<TabId> = view
+        .iter()
+        .filter(|t| !state.in_pinned_container(t.as_str()))
+        .cloned()
+        .collect();
+    let active = w.active_tab();
+    let with_panes = |ids: Vec<TabId>| -> HashSet<TabId> {
+        let mut out: HashSet<TabId> = ids.iter().cloned().collect();
+        for id in &ids {
+            if let Some(split) = state.split_of(id.as_str()) {
+                out.extend(split.tab_ids());
+            }
+        }
+        out
+    };
+    let open = KeptOpen::of(state);
+    let kept = with_panes(
+        view.iter()
+            .filter(|t| Some(*t) == active || open.keeps(t))
+            .cloned()
+            .collect(),
+    );
+    let cleared: Vec<TabId> = unpinned
+        .iter()
+        .filter(|t| !kept.contains(*t))
+        .cloned()
+        .collect();
+    if !cleared.is_empty() || !active.is_some_and(|a| unpinned.contains(a)) {
+        return cleared;
+    }
+    let in_use = with_panes(view.iter().filter(|t| open.in_use(t)).cloned().collect());
+    let on_screen = with_panes(active.into_iter().cloned().collect());
+    let selected: Vec<TabId> = unpinned
+        .iter()
+        .filter(|t| on_screen.contains(*t) && !in_use.contains(*t))
+        .cloned()
+        .collect();
+    let only_blank = selected
+        .iter()
+        .all(|t| state.tabs[t].url.is_empty() && state.split_of(t.as_str()).is_none());
+    if only_blank { Vec::new() } else { selected }
 }
 
 impl BrowserStore {

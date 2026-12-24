@@ -59,11 +59,13 @@ impl ParityHarness {
             default_id: Some(self.mobile_spaces[0].clone()),
             known: self.mobile_spaces.clone(),
         };
-        self.mobile.set_spaces(spaces);
+        self.mobile
+            .set_spaces(spaces, self.now, &mut Delta::default());
         self.desktop_profiles.len() - 1
     }
 
     fn switch_space(&mut self, idx: usize) {
+        self.now += 100;
         self.active_space_idx = idx;
         let profile = self.desktop_profiles[idx].clone();
         self.world.act(Action::SwitchProfile {
@@ -75,7 +77,8 @@ impl ParityHarness {
             default_id: Some(self.mobile_spaces[0].clone()),
             known: self.mobile_spaces.clone(),
         };
-        self.mobile.set_spaces(spaces);
+        self.mobile
+            .set_spaces(spaces, self.now, &mut Delta::default());
     }
 
     fn open_tab(&mut self, url: &str, selecting: bool) {
@@ -540,7 +543,7 @@ fn private_window_and_mobile_private_tabs_match_close_selection() {
     assert_private_parity(&world, &mobile, "https://p1.test/");
 
     world.close(&[&p1_desktop]);
-    mobile.close_private_tabs(&["mp-1".to_owned()], &mut delta);
+    mobile.close_private_tabs(&["mp-1".to_owned()], now + 200, &mut delta);
     assert_private_parity(&world, &mobile, "https://p2.test/");
 
     let p3_desktop = world
@@ -551,7 +554,7 @@ fn private_window_and_mobile_private_tabs_match_close_selection() {
         .map(|t| t.id.clone())
         .expect("p3");
     world.close(&[&p3_desktop]);
-    mobile.close_private_tabs(&["mp-3".to_owned()], &mut delta);
+    mobile.close_private_tabs(&["mp-3".to_owned()], now + 200, &mut delta);
     assert_private_parity(&world, &mobile, "https://p2.test/");
 
     let p2_desktop = world
@@ -562,7 +565,7 @@ fn private_window_and_mobile_private_tabs_match_close_selection() {
         .map(|t| t.id.clone())
         .expect("p2");
     world.close(&[&p2_desktop]);
-    mobile.close_private_tabs(&["mp-2".to_owned()], &mut delta);
+    mobile.close_private_tabs(&["mp-2".to_owned()], now + 200, &mut delta);
     assert_private_parity(&world, &mobile, "https://p0.test/");
 }
 

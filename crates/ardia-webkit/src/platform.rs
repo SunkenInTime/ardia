@@ -53,6 +53,8 @@ pub mod page {
     #[cfg(test)]
     mod picture_queue;
     mod platform;
+    #[cfg(test)]
+    mod stopped_load;
 
     include!("page/mod.rs");
 }

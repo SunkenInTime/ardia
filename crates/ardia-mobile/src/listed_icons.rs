@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::iter::once;
 use std::sync::Arc;
 
+use ardia_browsing_core::shared_hosts::app_icon;
 use ardia_mobile_sync::companion::pinned::{ViewPinnedSection, ViewPinnedTab};
 use ardia_mobile_sync::companion::view::{ViewBookmark, ViewProfile};
 
@@ -17,7 +18,7 @@ pub struct ListedIcons {
 #[derive(Default)]
 struct ShownRows {
     sites: HashSet<String>,
-    icons: Vec<String>,
+    icons: HashSet<String>,
 }
 
 fn site_of(url: &str) -> Option<String> {
@@ -28,7 +29,11 @@ fn site_of(url: &str) -> Option<String> {
 
 impl ShownRows {
     fn add(&mut self, url: &str, icon: Option<&str>) {
-        self.sites.extend(site_of(url));
+        if let Some(own) = app_icon(url) {
+            self.icons.insert(own.to_owned());
+        } else {
+            self.sites.extend(site_of(url));
+        }
         self.icons.extend(icon.map(str::to_owned));
     }
 
@@ -77,15 +82,15 @@ impl History {
         let work = move || {
             let mut shown = ShownRows::default();
             store.for_each_shown_page(|url, icon| shown.add(url, icon))?;
-            shown
-                .sites
-                .extend(other_pages.iter().filter_map(|url| site_of(url)));
+            for url in &other_pages {
+                shown.add(url, None);
+            }
             for profile in &synced {
                 shown.add_profile(profile);
             }
             Ok(ListedIcons {
                 sites: shown.sites.into_iter().collect(),
-                icons: shown.icons,
+                icons: shown.icons.into_iter().collect(),
             })
         };
         self.inner.worker.run(work).await

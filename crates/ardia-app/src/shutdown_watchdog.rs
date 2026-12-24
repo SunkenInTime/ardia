@@ -1,16 +1,45 @@
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Instant;
 
+use crate::quit_steps::{SUMMARY_BEFORE_LIMIT, Step, Steps};
+
 const UNARMED: u8 = 0;
 const PENDING: u8 = 1;
 const DONE: u8 = 2;
 const FIRED: u8 = 3;
 
 static STATE: AtomicU8 = AtomicU8::new(UNARMED);
-static DEADLINE: parking_lot::Mutex<Option<Instant>> = parking_lot::Mutex::new(None);
+static QUIT: parking_lot::Mutex<Quit> = parking_lot::Mutex::new(Quit {
+    deadline: None,
+    open: Steps::none(),
+});
+
+struct Quit {
+    deadline: Option<Instant>,
+    open: Steps,
+}
 
 pub fn deadline() -> Option<Instant> {
-    *DEADLINE.lock()
+    QUIT.lock().deadline
+}
+
+pub(crate) fn during<R>(step: Step, work: impl FnOnce() -> R) -> R {
+    struct Open(Step);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            QUIT.lock().open.end(self.0);
+        }
+    }
+    log::info!("[quit] {}", step.name());
+    QUIT.lock().open.begin(step, Instant::now());
+    let _open = Open(step);
+    work()
+}
+
+fn log_open_steps() {
+    let summary = QUIT.lock().open.summary(Instant::now());
+    log::warn!("[quit] {summary}");
+    crate::logging::flush();
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,18 +56,23 @@ pub fn arm(deadline: Instant, exit_code: i32) -> Armed {
     {
         return Armed::Already;
     }
-    *DEADLINE.lock() = Some(deadline);
+    QUIT.lock().deadline = Some(deadline);
     let carried = crate::counted::carried();
     let spawned = std::thread::Builder::new()
         .name("ardia-shutdown-watchdog".into())
         .spawn(move || {
             let _counting = carried.enter();
-            loop {
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
+            for at in [deadline - SUMMARY_BEFORE_LIMIT, deadline] {
+                loop {
+                    let now = Instant::now();
+                    if now >= at {
+                        break;
+                    }
+                    std::thread::sleep(at - now);
                 }
-                std::thread::sleep(deadline - now);
+                if at < deadline && STATE.load(Ordering::Acquire) == PENDING {
+                    log_open_steps();
+                }
             }
             fire(exit_code);
         });
@@ -54,7 +88,7 @@ fn fire(exit_code: i32) {
         .compare_exchange(PENDING, FIRED, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
     {
-        unsafe { libc::_exit(exit_code) }
+        crate::platform::ending::end_process(exit_code)
     }
 }
 
@@ -71,11 +105,11 @@ pub fn finished_by(deadline: Instant) -> bool {
 pub fn conclude(exit_code: i32) {
     match STATE.load(Ordering::Acquire) {
         DONE | UNARMED => {}
-        FIRED => unsafe { libc::_exit(exit_code) },
+        FIRED => crate::platform::ending::end_process(exit_code),
         _ => {
             fire(exit_code);
             if STATE.load(Ordering::Acquire) != DONE {
-                unsafe { libc::_exit(exit_code) }
+                crate::platform::ending::end_process(exit_code)
             }
         }
     }

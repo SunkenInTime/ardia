@@ -1,15 +1,14 @@
 #if canImport(UIKit) && canImport(WebKit)
 import ArdiaShell
+import ArdiaTestSupport
 import Foundation
 import Testing
 @testable import ArdiaWeb
 
 @Suite struct PrivateBrowsingEndTests {
   @Test func `ending private browsing forgets private Night Shade choices even before a private page loaded`() throws {
-    let suite = "private-end-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let directory = FileManager.default.temporaryDirectory.appending(path: suite, directoryHint: .isDirectory)
+    let defaults = ScratchDefaults()
+    let directory = FileManager.default.temporaryDirectory.appending(path: "private-end-\(UUID().uuidString)", directoryHint: .isDirectory)
     defer { try? FileManager.default.removeItem(at: directory) }
     let sites = SiteStore(defaults: defaults)
     let session = WebSession(

@@ -52,9 +52,18 @@ control Ardia, or Settings › Plugins › Command Line once installed. Turning 
 control pill keeps it off across launches, installs and updates. Closing the pill only hides it.
 Older versions saved Off as the default. When a verified, approved Command Line starts with that old default
 and no recorded choice, Ardia saves On. A legacy approval without control does not restore it.
-If the engine fails to start or stops listening, Ardia records its own Off separately. Installing Command Line,
-updating an approved copy (automatically or in Settings) or migrating a legacy approval that included control
-restores that automatic Off to On. Once per install, the first launch of a build that turns plugins on after a
+If the engine fails to start or stops listening, control goes off for the rest of that run and Ardia records its own Off
+separately; only a missed start deadline is tried again at once, three times. The next launch restores that automatic
+Off when the approved Command Line starts, and so do installing it, updating an approved copy (automatically or in
+Settings) and migrating a legacy approval that included control. At launch and after an update Ardia asks the engine
+first, with control still off. Where the administrator's policy refuses it, control stays closed. When the engine has
+answered, Ardia checks again that the installed plugin still matches the approval, and only then saves On. When such a
+restore ends without control, for example because the engine gave no answer, refused it or gave its server away, that is
+final for the run: a plugin restart, Safe Mode or an update doesn't ask again, only the next launch does. The person can
+still turn control on at any time. Ardia skips the restore when it can see that remote debugging is on in
+`chrome://inspect`, which shares the engine's one debugging server. It can't see that for some Linux profiles from the
+old web version, whose engine files are elsewhere.
+Once per install, the first launch of a build that turns plugins on after a
 browser update turns an installed Command Line and its control on even when either was off; a later Off is kept.
 Ardia counts the cause in `usage_counts.cli_control_self_stop_<cause>` (`policy`, `listen`, `deadline`, `stopped`, `other`).
 

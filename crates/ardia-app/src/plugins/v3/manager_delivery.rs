@@ -12,6 +12,9 @@ use super::updates::CHANGED_WHILE_UPDATING;
 use crate::plugins::folders::PinEntry;
 use crate::plugins::official::{CANCELLED, Download, Limits};
 
+#[path = "manager_restore.rs"]
+mod restore;
+
 impl Manager {
     fn package<'a>(
         &'a self,
@@ -272,11 +275,8 @@ impl Manager {
             self.enable_locked(name)?;
             self.env.changed();
         }
-        if approved_update
-            && self.is_running(name)
-            && let Err(problem) = self.env.restore_migrated_control()
-        {
-            log::warn!("Command Line: couldn't restore control: {problem}");
+        if approved_update && self.is_running(name) {
+            self.restore_approved_control(&manifest, true);
         }
         Ok(outcome)
     }
@@ -286,31 +286,18 @@ impl Manager {
             return;
         };
         let key = crate::program_control::CONTROL_KEY;
-        if state.settings.cli_control
-            || state.settings_meta.chosen_here(key)
-            || (!updated && state.settings_meta.inferred.iter().any(|k| k == key))
-        {
+        if state.settings.cli_control || state.settings_meta.chosen_here(key) {
             return;
         }
-        let approved = self.book.lock().get(&manifest.id).is_some_and(|grant| {
-            grant.is_enabled()
-                && !grant.is_pending_control()
-                && grant.approved == manifest.capability_hash()
-        });
-        if !approved {
+        let after_failure = state.settings_meta.inferred.iter().any(|name| name == key);
+        if !self.approves_control(manifest) {
             return;
         }
-        let legacy = migrate::legacy_approval(
-            &self.config.data_dir,
-            &self.official_catalog(),
-            &manifest.id,
-            manifest,
-        );
-        if matches!(
-            legacy,
-            migrate::LegacyApproval::ApprovedWithControl | migrate::LegacyApproval::NotApproved
-        ) && let Err(problem) = self.env.restore_migrated_control()
-        {
+        if after_failure {
+            if !self.remote_debugging_on() {
+                self.env.restore_control_after_failure(updated);
+            }
+        } else if let Err(problem) = self.env.restore_migrated_control() {
             log::warn!("Command Line: couldn't restore control: {problem}");
         }
     }

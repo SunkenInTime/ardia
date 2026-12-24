@@ -71,6 +71,36 @@ class FilterParserTest {
     }
 
     @Test
+    fun aRegexRuleWhoseOptionsEndInARegexIsSkippedAndNeverBlocksPlainAddresses() {
+        val rules = listOf(
+            """/^https:\/\/[0-9a-z]{6,12}\.(?:com|de|in)(?:\/[a-z]{2,10}){1,3}(?:\?id=\d+)?$/${'$'}script,xhr,3p,match-case,from=~edu|~gov,to=com|de|in,ipaddress=/^64\.120\.116\.15[34]$/""",
+            """/\/_static\/[a-z0-9]{12}\.js\?nonce=\d+$/${'$'}script,1p,match-case,ipaddress=/^1(72\.104|39\.162)\.\d{3}\.\d{2,3}$/""",
+            """/ads[0-9]+/${'$'}header=etag:/^de|css$/""",
+            """/ads[0-9]+/${'$'}_,script,header=etag:/^de|css$/""",
+            """/ads[0-9]+/${'$'}Script,header=etag:/^de|css$/""",
+            """/_static/delivery.js?nonce=${'$'}script,1p,header=server:/^openresty\//""",
+        )
+        for (rule in rules) {
+            val result = FilterParser.parseNetwork(rule) as FilterParser.NetworkParse.Skip
+            assertEquals(rule, SkipReason.UNSUPPORTED_OPTION, result.reason)
+        }
+        val engine = engineOf(rules.joinToString("\n"))
+        for (url in listOf("https://site.example/index.css", "https://de.site.example/video/player.js", "https://site.example/load.php?modules=codex.styles")) {
+            assertFalse(url, engine.blocks(url, "https://site.example/"))
+        }
+        for (rule in listOf("""/^https:\/\/ads\.example\/$/""", """/\/(?:ad|de)\/$/${'$'}script,match-case""", """/banner(\/$|\/x)/""", """/ad[${'$'}ab,]+\.js/""")) {
+            assertTrue(rule, FilterParser.parseNetwork(rule) is FilterParser.NetworkParse.Rule)
+        }
+    }
+
+    @Test
+    fun noDefaultListRegexKeepsItsOptionsInThePattern() {
+        val kept = FilterParser.parse(resource("default-list-regex-rules.txt"), "default").network.filter { it.isRegex }
+        assertTrue(kept.size > 100)
+        assertEquals(emptyList<String>(), kept.map { it.pattern }.filter { "script," in it || "domain=" in it || "from=" in it || "to=" in it })
+    }
+
+    @Test
     fun cosmeticRulesKeepTheirSitesAndExclusions() {
         val generic = parsed.cosmetic.filter { !it.isException && it.includeDomains.isEmpty() && it.excludeDomains.isEmpty() }.map { it.selector }
         assertEquals(listOf(".ad-banner", "#sponsored-box", "div[id^=\"google_ads_iframe\"]", ".card:has(> .sponsored)", ".promo-box", ".adsbox"), generic)

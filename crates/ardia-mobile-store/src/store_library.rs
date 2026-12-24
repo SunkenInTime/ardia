@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 
 use crate::{
-    SettingKey, SettingValue, Store, StoreError, StoreEvent, StoreResult, TabsData, bookmarks,
-    check_id, downloads, history, legacy, outbox, rows, settings,
+    Delta, SettingKey, SettingValue, Store, StoreError, StoreEvent, StoreResult, TabsData,
+    bookmarks, check_id, downloads, history, legacy, outbox, rows, settings,
 };
 
 const MOST_LISTED_CHANGES: usize = 1000;
@@ -429,11 +429,13 @@ impl Store {
                 let mut fresh = TabsData::launch(open, archived);
                 fresh.received_keys.extend(received);
                 fresh.privates = privates;
-                fresh.set_spaces(spaces);
                 if selected_private.is_some() {
                     fresh.selected_id = selected_private;
                 }
+                let mut delta = Delta::default();
+                fresh.set_spaces(spaces, now, &mut delta);
                 *data = fresh;
+                self.persist(&delta)?;
                 self.revision
                     .fetch_add(1, Ordering::AcqRel)
                     .saturating_add(1)

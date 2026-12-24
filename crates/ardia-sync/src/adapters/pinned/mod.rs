@@ -243,6 +243,10 @@ pub fn anchor_in(value: Option<&Value>) -> Option<Option<String>> {
 }
 
 pub fn synced_home(value: Option<&Value>) -> Option<String> {
+    offered_home(value).filter(|home| homes::is_syncable(home))
+}
+
+fn offered_home(value: Option<&Value>) -> Option<String> {
     value
         .and_then(Value::as_str)
         .filter(|s| !ardia_state::tabs::is_blank_address(s))

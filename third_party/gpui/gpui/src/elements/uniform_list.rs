@@ -298,6 +298,7 @@ impl PooledListInteractivity {
             tooltip_show_delay: None,
             window_control: None,
             hitbox_behavior: Default::default(),
+            hit_outset: Default::default(),
             tab_index: None,
             tab_group: false,
             tab_stop: false,

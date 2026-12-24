@@ -29,7 +29,7 @@ let package = Package(
     ),
     .testTarget(
       name: "ArdiaRuntimeTests",
-      dependencies: ["ArdiaRuntime", .product(name: "ArdiaCoreKit", package: "mobile-core")] + ui.map { .product(name: $0, package: "ArdiaUI") },
+      dependencies: ["ArdiaRuntime", .product(name: "ArdiaCoreKit", package: "mobile-core"), .product(name: "ArdiaTestSupport", package: "ArdiaUI")] + ui.map { .product(name: $0, package: "ArdiaUI") },
       swiftSettings: strict
     ),
   ]

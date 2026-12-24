@@ -67,10 +67,10 @@ mod tests {
     }
 
     #[test]
-    fn auto_archive_defaults_to_one_day() {
+    fn auto_archive_defaults_to_never() {
         assert_eq!(
             Settings::default().get(SettingKey::AutoArchiveInterval),
-            SettingValue::Text("day".into())
+            SettingValue::Text("never".into())
         );
     }
 

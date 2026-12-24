@@ -481,6 +481,15 @@ impl TestAppContext {
         self.test_window(window_handle).simulate_resize(size);
     }
 
+    #[allow(missing_docs)]
+    pub fn simulate_unconfirmed_window_bounds(
+        &self,
+        window: AnyWindowHandle,
+        bounds: WindowBounds,
+    ) {
+        self.test_window(window).0.lock().unconfirmed_bounds = Some(bounds);
+    }
+
     /// Simulates a change in whether the platform is presenting the window.
     pub fn simulate_window_visibility_change(
         &self,
@@ -689,6 +698,11 @@ impl TestAppContext {
     /// Returns the `TestWindow` backing the given handle.
     pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         test_window(&self.app, window)
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_keys_elsewhere(&self, window: AnyWindowHandle, elsewhere: bool) {
+        self.test_window(window).set_keys_elsewhere(elsewhere);
     }
 
     #[allow(missing_docs)]

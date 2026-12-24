@@ -92,7 +92,7 @@ impl World {
                 panel.input.update(cx, |input, cx| {
                     input.set_text(text[..end].to_owned(), false, cx)
                 });
-                panel.refresh(&self.state, &self.window, false, 20_000, cx);
+                panel.refresh(&self.state, &self.window, Edit::default(), 20_000, cx);
             });
         }
         panel

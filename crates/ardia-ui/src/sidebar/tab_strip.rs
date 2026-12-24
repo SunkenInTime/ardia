@@ -1,11 +1,13 @@
 use crate::primitives::controls::TabControl;
 use ardia_theme::tokens::SHADE;
 mod drag_snapshot;
+mod hit_area;
 mod insets;
 mod peek;
 mod slots;
 mod widths;
 use drag_snapshot::DragGeometry;
+use hit_area::{chip_hit_outset, tile_hit_outset};
 use peek::disarm_peek_at_edge;
 pub use peek::*;
 use slots::{strip_body, tab_chip_tucked};
@@ -1426,6 +1428,7 @@ fn native_tab_chip(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
         !active,
         inset,
     )
+    .hit_outset(chip_hit_outset(true, true))
     .when_some(
         container.filter(|_| surface_wash.is_none()),
         |this, mark| {
@@ -1699,6 +1702,7 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
                 .items_center()
                 .when(i == 0, |this| this.pl(px(CHIP_PAD_LEFT)))
                 .when(i + 1 == count, |this| this.pr(px(CHIP_PAD_RIGHT)))
+                .hit_outset(chip_hit_outset(i == 0, i + 1 == count))
                 .when(i == 0, |this| {
                     this.child(div().flex_none().w(px(14.)).mr(px(space::XS)).child(icon(
                         if vertical {
@@ -1773,6 +1777,7 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
                 !active,
                 Some(0.0),
             )
+            .hit_outset(chip_hit_outset(true, true))
             .when_some(split_look.as_ref(), |this, look| {
                 this.opacity(1.0 - look.shown)
             })
@@ -2644,6 +2649,7 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
                 .h(px(ITEM_HEIGHT - 1.0 - PINNED_FACE_INSET * 2.0))
                 .rounded(px(pinned_face_radius()))
                 .continuous_corners()
+                .hit_outset(tile_hit_outset())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2977,6 +2983,7 @@ fn dock_folder_cell(
         .w(px(PINNED_CELL - PINNED_FACE_INSET * 2.0))
         .continuous_corners()
         .justify_center()
+        .hit_outset(tile_hit_outset())
         .when(glass, |this| {
             this.child(crate::primitives::glass_states::stateful_glass_in(
                 group.clone(),

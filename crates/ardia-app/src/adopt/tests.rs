@@ -52,7 +52,7 @@ fn folder_with(files: &[(&str, &str)]) -> Temp {
 fn react_native_folder() -> Temp {
     folder_with(&[
         ("session.json", "{\"version\":11}"),
-        ("sync-state.nns", "state"),
+        ("downloads.json", "state"),
         ("plugins.json", "{}"),
         ("Chromium/Local State", "{\"profile\":{}}"),
         ("Chromium/Default/Preferences", "{\"a\":1}"),
@@ -122,9 +122,9 @@ fn write_json(path: &Path, val: &Value) {
     fs::write(path, serde_json::to_vec(val).unwrap()).unwrap();
 }
 
-fn grow_sync_state(dir: &Path) {
+fn grow_downloads(dir: &Path) {
     crate::sparse_files::grow(
-        &fs::File::create(dir.join("sync-state.nns")).unwrap(),
+        &fs::File::create(dir.join("downloads.json")).unwrap(),
         1 << 40,
     )
     .unwrap();
@@ -316,7 +316,7 @@ fn write_telemetry(dir: &Path, epoch: &str, sharing: bool, watch: Option<(i64, i
 
 fn oversized_folder() -> Temp {
     let dir = react_native_folder();
-    grow_sync_state(&dir);
+    grow_downloads(&dir);
     write_telemetry(&dir, "e1", true, None);
     dir
 }
@@ -376,7 +376,7 @@ fn react_native_adoption_and_folder_state_decisions() {
         (7, "{\"version\":11}")
     );
     for copied in [
-        "sync-state.nns",
+        "downloads.json",
         "Chromium/Local State",
         "Chromium/Default/Secure Preferences",
         "Chromium/Profile p-1/Preferences",
@@ -711,7 +711,7 @@ fn unix_permissions_locks_symlinks_and_fifos() {
     for name in [
         MANIFEST_FILE,
         "session.json",
-        "sync-state.nns",
+        "downloads.json",
         "plugins.json",
     ] {
         fs::rename(moved.join(name), backup.join(name)).unwrap();
@@ -833,22 +833,49 @@ fn backup_manifest_scan_and_partial_limits_are_enforced() {
 }
 
 #[test]
+fn the_backup_leaves_out_the_sync_state_a_way_back_never_restores() {
+    let d = react_native_folder();
+    put(d.join("sync.json"), "{\"v\":3}");
+    crate::sparse_files::grow(
+        &fs::File::create(d.join("sync-state.nns")).unwrap(),
+        MAX_DOCUMENT + 1,
+    )
+    .unwrap();
+    let Adopted { backup, files, .. } = adopt_now(&d).unwrap();
+    assert_eq!(files, 8);
+    assert!(backup.join("sync.json").is_file() && !backup.join("sync-state.nns").exists());
+    assert_eq!(
+        fs::metadata(d.join("sync-state.nns")).unwrap().len(),
+        MAX_DOCUMENT + 1
+    );
+    assert_eq!(prepare(&d, true), Prepared::AlreadyAdopted);
+
+    for kept in ["sync-extensions.json", "sync-state.nns.json", "tabs.nns"] {
+        put(d.join(kept), "kept");
+        assert!(
+            kept_sources(&d).unwrap().contains(&kept.to_owned()),
+            "{kept}"
+        );
+    }
+}
+
+#[test]
 fn size_growth_dir_sync_and_candidate_budgets() {
     let lim = |document, total| Limits { document, total };
     let run_grow = |dir: &Path| {
         let fs_fault = FaultFs {
-            grow_on_fsync: Some((dir.join("sync-state.nns"), AtomicBool::new(false))),
+            grow_on_fsync: Some((dir.join("downloads.json"), AtomicBool::new(false))),
             fail_dir_sync: None,
         };
         take_lim(dir, &fs_fault, 32, 4096)
     };
 
     let d = react_native_folder();
-    grow_sync_state(&d);
+    grow_downloads(&d);
     let started = Instant::now();
     assert_eq!(
         take_dir(&d).unwrap_err().reason,
-        too_large(d.join("sync-state.nns"), 1 << 40, MAX_DOCUMENT, false)
+        too_large(d.join("downloads.json"), 1 << 40, MAX_DOCUMENT, false)
     );
     assert!(started.elapsed() < Duration::from_secs(30));
     assert_eq!(
@@ -878,7 +905,7 @@ fn size_growth_dir_sync_and_candidate_budgets() {
     let err = run_grow(&d).unwrap_err();
     assert_eq!(
         err.reason,
-        too_large(d.join("sync-state.nns"), 69, 32, false)
+        too_large(d.join("downloads.json"), 69, 32, false)
     );
     assert!(err.cleanup.is_none());
     assert_clean(&d);
@@ -891,9 +918,9 @@ fn size_growth_dir_sync_and_candidate_budgets() {
     assert_eq!(text(older.join("note.txt")), "an older copy");
 
     use std::io::Write;
-    let d = folder_with(&[("sync-state.nns", "state")]);
-    let target = d.join("sync-state.nns");
-    let (file, declared) = open_regular(&d, "sync-state.nns").unwrap();
+    let d = folder_with(&[("downloads.json", "state")]);
+    let target = d.join("downloads.json");
+    let (file, declared) = open_regular(&d, "downloads.json").unwrap();
     assert_eq!(declared, 5);
     fs::OpenOptions::new()
         .append(true)
@@ -952,7 +979,7 @@ fn size_growth_dir_sync_and_candidate_budgets() {
             let cand = backups.join(format!("{PARTIAL_PREFIX}react-native-9{n}"));
             copy_tree(&first.backup, &cand);
             if mutate_copy {
-                put(cand.join("sync-state.nns"), "STATE");
+                put(cand.join("downloads.json"), "STATE");
             }
         }
         let one_copy: u64 = read_manifest(&first.backup)
@@ -962,7 +989,7 @@ fn size_growth_dir_sync_and_candidate_budgets() {
             .map(|f| f.size)
             .sum();
         let mut budget = if mutate_copy {
-            put(first.backup.join("sync-state.nns"), "STATE");
+            put(first.backup.join("downloads.json"), "STATE");
             Budget::new(lim(1024, one_copy * 2))
         } else {
             put(d.join("session.json"), "{\"version\":12}");
@@ -1058,7 +1085,7 @@ fn dialog_copy_refusal_choices_early_partial_cleanup_and_hidden_start() {
     );
     assert!(dialog.detail.starts_with(&format!(
         "\u{201C}{}\u{201D} is 1099.5 GB, larger than the 250 MB Ardia can copy from one file.",
-        dir.join("sync-state.nns").display()
+        dir.join("downloads.json").display()
     )));
     assert!(dialog.detail.ends_with(SKIP_WARNING) && !dialog.detail.to_lowercase().contains("mac"));
     assert_eq!(
@@ -1135,7 +1162,7 @@ fn dialog_copy_refusal_choices_early_partial_cleanup_and_hidden_start() {
     assert!(
         copied.contains("Kind: document_too_large")
             && copied.contains(&format!("Data folder: {}", d.display()))
-            && copied.contains("sync-state.nns")
+            && copied.contains("downloads.json")
             && !d.join(ADOPTED_FILE).exists()
     );
 
@@ -1167,7 +1194,7 @@ fn dialog_copy_refusal_choices_early_partial_cleanup_and_hidden_start() {
     for folder in [&stuck, &loose, &kept] {
         put(folder.join("session.json"), "half");
     }
-    grow_sync_state(&d);
+    grow_downloads(&d);
     #[cfg(unix)]
     let refusal = with_mode(&stuck, 0o500, || take_dir(&d)).unwrap_err();
     #[cfg(not(unix))]

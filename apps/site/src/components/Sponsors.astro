@@ -1,16 +1,19 @@
 ---
-import GreptileMark from "../assets/sponsors/greptile.svg";
-import BlacksmithWordmark from "../assets/sponsors/blacksmith.svg";
+import Greptile from "./sponsors/Greptile.astro";
+import Blacksmith from "./sponsors/Blacksmith.astro";
+import CodeRabbit from "./sponsors/CodeRabbit.astro";
+import { HEART_PATH } from "../data/icons";
 import Donate from "./Donate.astro";
 import { COMPANY_SPONSORS } from "../data/sponsors";
 import { SPONSORS_PATH } from "../data/donors";
-import { base } from "../data/site";
+import { base, pagePath } from "../data/site";
 
 interface Props {
   page?: boolean;
 }
 const { page = false } = Astro.props;
 const Title = page ? "h1" : "h2";
+const artwork = { greptile: Greptile, blacksmith: Blacksmith, coderabbit: CodeRabbit };
 ---
 
 <section
@@ -18,7 +21,7 @@ const Title = page ? "h1" : "h2";
     "sponsors paint dark",
     {
       "edge edge-b": !page,
-      "sponsors-page": page,
+      "sponsors-page navbar-underlay": page,
     },
   ]}
   data-paint={page ? "night" : "latenight"}
@@ -29,19 +32,9 @@ const Title = page ? "h1" : "h2";
 >
   <div class="wrap">
     <div class="body">
-      <header class="sponsors-head">
-        <Title class:list={["poster", { "page-title": page }]} id="sponsors-title" data-reveal={page ? undefined : ""}>
-          {
-            page ? (
-              <>
-                Support <br />Ardia.
-              </>
-            ) : (
-              <>
-                Our <br />sponsors.
-              </>
-            )
-          }
+      <header class="page-heading">
+        <Title class:list={["poster", { "page-title": page }]} id="sponsors-title">
+          {page ? "Support Ardia." : "Our sponsors!"}
         </Title>
         {
           page && (
@@ -53,49 +46,45 @@ const Title = page ? "h1" : "h2";
         <p class="thanks" data-donate-thanks hidden role="status"></p>
       </header>
 
-      <div class="support-grid">
-        <div class="support-donate" data-reveal={page ? undefined : ""} style={page ? undefined : "--i: 1"}>
-          <Donate
-            id="donate"
-            location={page ? "donate_page" : "sponsors"}
-            bare
-            labelledBy={page ? "sponsors-title" : undefined}
-          >
-            <p slot="note">To join the sponsor list, choose a monthly gift and enter a display name at checkout.</p>
-          </Donate>
-        </div>
-
-        <div class="support-roster" data-reveal={page ? undefined : ""} style={page ? undefined : "--i: 2"}>
-          {page && <h2 class="poster roster-heading">Our sponsors</h2>}
+      <div class:list={["support-grid", { "page-grid": page }]}>
+        {page && (
+          <div class="support-donate">
+            <Donate id="donate" location="donate_page" bare page>
+              <p slot="note">To join the sponsor list, choose a monthly gift and enter a display name at checkout.</p>
+            </Donate>
+          </div>
+        )}
+        <div class="support-roster">
+          {page && <h2 class="poster roster-heading">Our sponsors!</h2>}
           <ul class="companies" role="list">
             {
-              COMPANY_SPONSORS.map((sponsor) => (
-                <li>
-                  <a
-                    class:list={["company", sponsor.key]}
-                    href={sponsor.href}
-                    rel="noopener"
-                    data-track="sponsor_clicked"
-                    data-track-sponsor={sponsor.key}
-                    data-track-location={page ? "donate_page" : "sponsors"}
-                  >
-                    <span class="mark">
-                      {sponsor.key === "greptile" ? (
-                        <>
-                          <GreptileMark class="greptile-mark" aria-hidden="true" />
-                          <span class="greptile-name">{sponsor.name}</span>
-                        </>
-                      ) : (
-                        <BlacksmithWordmark class="blacksmith-wordmark" role="img" aria-label={sponsor.name} />
-                      )}
-                    </span>
-                    <span class="does">{sponsor.does}</span>
-                  </a>
-                </li>
-              ))
+              COMPANY_SPONSORS.map((sponsor) => {
+                const Art = artwork[sponsor.key];
+                return (
+                  <li>
+                    <a
+                      class="company"
+                      href={sponsor.href}
+                      rel="noopener"
+                      data-track="sponsor_clicked"
+                      data-track-sponsor={sponsor.key}
+                      data-track-location={page ? "donate_page" : "sponsors"}
+                    >
+                      <span class="art">
+                        <Art />
+                      </span>
+                      <span class="does">
+                        <span><strong>{sponsor.name}</strong> {sponsor.does}</span>
+                        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M3 13 13 3M4 3h9v9" />
+                        </svg>
+                      </span>
+                    </a>
+                  </li>
+                );
+              })
             }
           </ul>
-
           <div class="donors">
             <p class="label">Monthly sponsors</p>
             <ul class="names" role="list" aria-label="Monthly sponsors" data-private data-ac-no-capture data-donor-list hidden></ul>
@@ -103,11 +92,21 @@ const Title = page ? "h1" : "h2";
           </div>
         </div>
       </div>
+      {!page && (
+        <div class="support" id="donate">
+          <p>Help keep Ardia free and open source.</p>
+          <a class="give" href={pagePath("donate")} data-track="donate_clicked" data-track-location="sponsors">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={HEART_PATH} /></svg>
+            Donate to Ardia
+          </a>
+        </div>
+      )}
     </div>
   </div>
 </section>
 
 <script>
+  import "../scripts/sponsorArt";
   import { mountLiveDonors } from "../scripts/sponsors";
 
   const section = document.getElementById("sponsors");
@@ -128,36 +127,16 @@ const Title = page ? "h1" : "h2";
 </script>
 
 <style>
-  .sponsors {
-    padding: clamp(72px, 4rem + 5vw, 160px) 0 clamp(64px, 4.5vw, 108px);
-  }
-  .sponsors.sponsors-page {
-    padding-top: clamp(40px, 5vw, 88px);
-    padding-bottom: clamp(56px, 5vw, 96px);
-  }
-  .sponsors-head {
-    max-width: 44em;
-  }
   h2 {
     font-size: var(--t-h2);
   }
-  .page-title {
-    font-size: var(--t-mega);
-    margin-left: -0.04em;
-  }
-  .lede {
-    margin-top: clamp(20px, 2.4vw, 30px);
-    max-width: 32em;
-    font-size: var(--t-lede);
-    color: var(--ink-2);
-  }
   .thanks {
-    margin-top: 22px;
+    margin-top: var(--ardia-space-large);
     max-width: 38em;
-    padding: 14px 18px;
-    border-radius: 14px;
-    background: rgb(251 185 39 / 0.14);
-    box-shadow: inset 0 0 0 1.5px rgb(251 185 39 / 0.48);
+    padding: var(--ardia-space-small) var(--ardia-space-page);
+    border-radius: var(--radius-control);
+    background: var(--accent-wash);
+    box-shadow: var(--surface-accent);
     color: var(--ink);
     font-size: var(--t-small);
   }
@@ -165,11 +144,9 @@ const Title = page ? "h1" : "h2";
     display: none;
   }
   .support-grid {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
     column-gap: clamp(28px, 4vw, 64px);
-    row-gap: clamp(44px, 5vw, 64px);
-    margin-top: clamp(40px, 4.5vw, 64px);
+    row-gap: var(--ardia-space-large);
+    margin-top: var(--section-head);
     align-items: start;
   }
   .support-donate {
@@ -180,75 +157,116 @@ const Title = page ? "h1" : "h2";
   }
   .roster-heading {
     font-size: var(--t-h3);
-    margin-bottom: 24px;
+    display: flex;
+    align-items: center;
+    min-height: var(--control-height);
+    margin-bottom: var(--ardia-space-small);
   }
   .companies {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-    gap: 14px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--ardia-space-page);
     margin: 0;
     padding: 0;
     list-style: none;
   }
+  .sponsors-page .companies {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sponsors-page .companies li:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+  .sponsors-page .companies li:last-child:nth-child(odd) .art {
+    aspect-ratio: 600 / 130;
+  }
   .company {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 18px;
-    height: 100%;
-    min-height: 132px;
-    padding: 24px 24px 20px;
-    border-radius: 18px;
-    background: rgb(239 232 220 / 0.05);
-    box-shadow: inset 0 0 0 1.5px rgb(239 232 220 / 0.16);
+    display: block;
+    border-radius: var(--radius-panel);
     color: var(--ink);
     text-decoration: none;
-    transition:
-      box-shadow 120ms var(--ease-out),
-      color 120ms var(--ease-out);
   }
-  .company:hover,
-  .company:focus-visible {
-    outline: none;
-    box-shadow: inset 0 0 0 2px var(--sun);
-  }
-  .company:active {
-    transform: scale(0.98);
-  }
-  .mark {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    height: 36px;
-  }
-  .mark :global(svg) {
+  .art {
     display: block;
-    flex: none;
+    overflow: clip;
+    aspect-ratio: 600 / 260;
+    border-radius: var(--radius-panel);
+    user-select: none;
+    -webkit-user-select: none;
   }
-  .company :global(.greptile-mark) {
-    width: auto;
-    height: 34px;
-  }
-  .greptile-name {
-    font-family: var(--sans);
-    font-size: 1.6rem;
-    font-weight: 640;
-    letter-spacing: -0.03em;
-  }
-  .company :global(.blacksmith-wordmark) {
-    width: auto;
-    height: 20px;
+  .art > :global(svg) {
+    width: 100%;
+    height: 100%;
   }
   .does {
-    font-size: var(--t-small);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ardia-space-small);
+    padding-top: var(--ardia-space-small);
     color: var(--ink-2);
+    line-height: 1.4;
   }
-  .company:hover .does,
-  .company:focus-visible .does {
+  .does strong {
     color: var(--ink);
   }
+  .does svg {
+    flex: none;
+  }
+  .sponsors-page .does {
+    font-size: var(--t-small);
+  }
+  .sponsors:not(.sponsors-page) .donors:has(.names[hidden]) {
+    display: none;
+  }
+  .support {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--ardia-space-page);
+    margin-top: var(--ardia-space-large);
+    border-top: 1px solid var(--rule);
+    padding-top: var(--ardia-space-large);
+    font-size: var(--t-lede);
+    letter-spacing: -.02em;
+  }
+  .give {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-height: var(--control-height-large);
+    padding-inline: 20px;
+    gap: 8px;
+    border-radius: var(--radius-control);
+    color: var(--cta-ink, white);
+    background: var(--tone, #0f182c);
+    font: 600 1rem/1 var(--sans);
+    text-decoration: none;
+    letter-spacing: -.01em;
+    transition: background-color var(--control-motion);
+  }
+  .give svg {
+    color: #a4bcff;
+  }
+  .company:focus-visible, .give:focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 5px;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .give:hover {
+      background: var(--cta-hover);
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .does svg {
+        transition: transform var(--control-motion);
+      }
+      .company:hover .does svg {
+        transform: translate(2px, -2px);
+      }
+    }
+  }
   .donors {
-    margin-top: clamp(32px, 3.5vw, 44px);
+    margin-top: var(--ardia-space-page);
   }
   .donors > .label {
     color: var(--ink-2);
@@ -256,8 +274,8 @@ const Title = page ? "h1" : "h2";
   .names {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 10px;
-    margin: 16px 0 0;
+    gap: var(--ardia-space-tight) var(--ardia-space-small);
+    margin: var(--ardia-space-tight) 0 0;
     padding: 0;
     list-style: none;
   }
@@ -268,12 +286,12 @@ const Title = page ? "h1" : "h2";
   .names :global(.name) {
     display: inline-flex;
     align-items: center;
-    min-height: 36px;
+    min-height: var(--control-height-small);
     max-width: 100%;
-    padding: 0 14px;
-    border-radius: 999px;
-    background: rgb(239 232 220 / 0.07);
-    box-shadow: inset 0 0 0 1px var(--night-rule);
+    padding-inline: var(--ardia-space-small);
+    border-radius: var(--radius-pill);
+    background: var(--control-wash);
+    box-shadow: var(--surface-ring);
     font-size: var(--t-small);
     font-weight: 560;
     overflow-wrap: anywhere;
@@ -281,20 +299,20 @@ const Title = page ? "h1" : "h2";
   }
   .names :global(.name.backer) {
     font-size: 1.05rem;
-    min-height: 42px;
-    padding: 0 16px;
+    min-height: var(--control-height);
+    padding-inline: var(--ardia-space-page);
   }
   .names :global(.name.patron) {
-    min-height: 48px;
-    padding: 0 18px;
+    min-height: var(--control-height-large);
+    padding-inline: var(--ardia-space-medium);
     font-family: var(--poster);
     font-size: 1.3rem;
     font-weight: 700;
     color: var(--sun);
-    box-shadow: inset 0 0 0 1.5px rgb(251 185 39 / 0.5);
+    box-shadow: var(--surface-accent);
   }
   .empty {
-    margin-top: 12px;
+    margin-top: var(--ardia-space-hairline);
     font-family: var(--poster);
     font-size: var(--t-h3);
     font-weight: 700;
@@ -302,24 +320,32 @@ const Title = page ? "h1" : "h2";
     color: var(--ink-3);
   }
   @media (max-width: 960px) {
+    .does {
+      font-size: var(--t-small);
+    }
+    .support-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
     .support-donate,
     .support-roster {
       grid-column: 1 / -1;
     }
   }
-  @media (max-width: 600px) {
-    .company {
-      min-height: 112px;
-      padding: 20px 20px 18px;
+  @media (max-width: 680px) {
+    .companies,
+    .sponsors-page .companies {
+      grid-template-columns: minmax(0, 1fr);
     }
-    .greptile-name {
-      font-size: 1.4rem;
+    .sponsors-page .companies li:last-child:nth-child(odd) .art {
+      aspect-ratio: 600 / 260;
     }
-    .company :global(.greptile-mark) {
-      height: 30px;
+    .art {
+      border-radius: var(--radius-tray);
     }
-    .company :global(.blacksmith-wordmark) {
-      height: 17px;
+    .support {
+      flex-direction: column;
+      align-items: stretch;
+      text-align: center;
     }
   }
 </style>

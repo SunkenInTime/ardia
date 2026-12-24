@@ -85,6 +85,7 @@ pub fn present(
                 msg_send![&*alert, beginSheetModalForWindow: &*parent, completionHandler: &*block];
         }
     }
+    question.count_shown();
 }
 
 unsafe fn build(question: &Question) -> Retained<AnyObject> {

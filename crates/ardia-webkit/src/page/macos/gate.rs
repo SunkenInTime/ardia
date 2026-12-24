@@ -68,7 +68,7 @@ impl StepTarget for OpeningPage {
     }
 }
 
-fn item_url(item: &objc2_web_kit::WKBackForwardListItem) -> String {
+pub(super) fn item_url(item: &objc2_web_kit::WKBackForwardListItem) -> String {
     unsafe { item.URL() }
         .absoluteString()
         .map(|url| url.to_string())
@@ -136,11 +136,45 @@ pub(super) fn note_sent(delegate: &PageDelegate, sent: Option<Retained<WKNavigat
             .own_navigations
             .borrow_mut()
             .sent(navigation);
+        if delegate.track_stop(StoppedLoad::settled) {
+            delegate.queue_navigation();
+        }
     }
+}
+
+pub(super) fn stop_load(delegate: &PageDelegate, web: &WKWebView) {
+    delegate.track_stop(StoppedLoad::stop_pressed);
+    unsafe { web.stopLoading() };
+    let loading = still_loading(web);
+    if !delegate.track_stop(|load| load.stop_sent(loading)) {
+        return;
+    }
+    ardia_telemetry::counts::count("webkit_stopped_redirects_ended_by_ardia");
+    if delegate.ivars().site_data_navigation.take().is_some() {
+        delegate.emit(WebKitEvent::PendingLoadEnded);
+    }
+    reveal_initial_page(web);
+    emit_security(delegate);
+    delegate.queue_navigation();
 }
 
 pub(super) fn note_restoring(delegate: &PageDelegate) {
     delegate.ivars().own_navigations.borrow_mut().restoring();
+}
+
+pub(super) fn hold_stop_until_start(delegate: &PageDelegate, web: &WKWebView) -> bool {
+    still_loading(web) && delegate.ivars().own_navigations.borrow_mut().hold_stop()
+}
+
+pub(super) fn pass_on_held_stop(delegate: &PageDelegate, web: &WKWebView) {
+    let stopped = delegate
+        .ivars()
+        .own_navigations
+        .borrow_mut()
+        .take_held_stop();
+    if stopped {
+        stop_load(delegate, web);
+    }
 }
 
 pub(super) fn drop_waiting_for_page_navigation(

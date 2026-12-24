@@ -4,6 +4,8 @@ class PageMediaKeeper {
     data class Claim(val playing: Boolean, val hasVideo: Boolean, val startedAt: Long, val pausedAt: Long?, val ended: Boolean = false, val resumeUntil: Long? = null)
 
     data class Kept(val firm: Set<String>, val whileMemoryAllows: Set<String>, val underPressure: Set<String>) {
+        fun alsoKeeping(ids: Set<String>): Kept = if (ids.isEmpty()) this else Kept(firm + ids, whileMemoryAllows, underPressure + ids)
+
         companion object {
             val NONE = Kept(emptySet(), emptySet(), emptySet())
         }

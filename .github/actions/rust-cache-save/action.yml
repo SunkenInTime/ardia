@@ -1,5 +1,5 @@
 name: Save Rust cache
-description: Records source timestamps, prunes artifacts and saves Cargo under the key rust-env restores. Same-repo Blacksmith PRs save their own key only if both main's matching lock and the PR key missed. Main uses the Rust source tree for Clippy and default Blacksmith jobs, and a UTC window for other GitHub-hosted jobs or whenever cache_window_hours is set on Blacksmith.
+description: Records source timestamps, prunes artifacts and saves Cargo under the key rust-env restores. Same-repo Blacksmith PRs save their own key only if both main's matching lock and the PR key missed. Main uses the Rust source tree for default Blacksmith jobs, and a UTC window for GitHub-hosted jobs or whenever cache_window_hours is set.
 inputs:
   key_prefix:
     required: true
@@ -48,7 +48,15 @@ runs:
           fi
           if [ "${RUNNER_OS:-}" = macOS ]; then
             if [ -d target/debug/build ]; then
-              find target/debug/build -maxdepth 4 -type d -path '*/out/*.dSYM' -prune -exec rm -rf {} + 2>/dev/null || true
+              shopt -s nullglob
+              dsyms=()
+              for d in target/debug/build/*/out/*.dSYM target/debug/build/*/*/out/*.dSYM; do
+                [ -d "$d" ] && [ ! -L "$d" ] && dsyms+=("$d")
+              done
+              shopt -u nullglob
+              if [ "${#dsyms[@]}" -gt 0 ]; then
+                rm -rf -- "${dsyms[@]}" 2>/dev/null || true
+              fi
             fi
           elif [ "${RUNNER_OS:-}" = Windows ]; then
             if [ -d target ]; then
@@ -65,7 +73,8 @@ runs:
         if [ "${RECORD_TIMES:-false}" = true ]; then
           python_cmd=python3
           if [ "${RUNNER_OS:-}" = Windows ]; then python_cmd=python; fi
-          "$python_cmd" -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$TIMES_FILE" --crates "${SCOPED_CRATES:-}" &
+          head_sha=$(git rev-parse HEAD 2>/dev/null || printf '%s' "${GITHUB_SHA:-}")
+          "$python_cmd" -I scripts/ci/gpui-cache-times.py record "$head_sha" "$TIMES_FILE" --crates "${SCOPED_CRATES:-}" &
           pids+=($!)
         fi
         failed=0

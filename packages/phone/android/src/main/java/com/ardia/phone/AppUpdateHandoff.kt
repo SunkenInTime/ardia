@@ -177,13 +177,14 @@ internal object AppUpdateHandoff {
         return token
     }
 
-    fun noteInstallRequest(context: Context, intent: Intent?) {
-        val token = intent?.getStringExtra(EXTRA_INSTALL_REQUEST) ?: return
+    fun noteInstallRequest(context: Context, intent: Intent?): Boolean {
+        val token = intent?.getStringExtra(EXTRA_INSTALL_REQUEST) ?: return false
         intent.removeExtra(EXTRA_INSTALL_REQUEST)
-        val issued = tokens(context).getString(TOKEN_KEY, null) ?: return
-        if (token != issued) return
+        val issued = tokens(context).getString(TOKEN_KEY, null) ?: return false
+        if (token != issued) return false
         tokens(context).edit().remove(TOKEN_KEY).commit()
         installRequested = true
+        return true
     }
 
     fun takeInstallRequest(context: Context, activity: Activity?): Boolean {

@@ -2158,13 +2158,16 @@ impl<V: View> ViewElement<V> {
                         if let Some((prebuilt, layout_id)) = window.take_prebuilt(global_id, cx) {
                             return (layout_id, ViewLayout::Prebuilt(Box::new(prebuilt)));
                         }
-                        if !window.dirty_views.contains(&entity_id)
+                        let reuses = !self.built_with_parent;
+                        if reuses
+                            && !window.dirty_views.contains(&entity_id)
                             && let Some(previous) = window.reusable_retained(global_id, cx)
                             && let Some(layout_id) = window.reuse_retained_layout(previous, cx)
                         {
                             return (layout_id, ViewLayout::Retained { previous });
                         }
-                        if !window.dirty_views.contains(&entity_id)
+                        if reuses
+                            && !window.dirty_views.contains(&entity_id)
                             && let Some((layout_id, kept)) =
                                 crate::fast::layers::reuse::reuse_kept_layout(
                                     window, global_id, entity_id, cx,
@@ -2172,7 +2175,8 @@ impl<V: View> ViewElement<V> {
                         {
                             return (layout_id, ViewLayout::Kept(kept));
                         }
-                        if window.dirty_views.contains(&entity_id)
+                        if reuses
+                            && window.dirty_views.contains(&entity_id)
                             && let Some(splice) = window.splice_layout(global_id, cx)
                             && let Some(root) = window.retained_layout_root(splice.previous())
                         {

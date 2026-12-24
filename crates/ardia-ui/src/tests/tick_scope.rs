@@ -345,6 +345,7 @@ fn download_tick(i: usize) -> Action {
             staging: None,
             start_time: None,
             file: None,
+            tab: None,
             extra: Default::default(),
         }),
     }

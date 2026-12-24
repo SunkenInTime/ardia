@@ -74,6 +74,7 @@ pub struct BlockerBook {
     default_profile: Option<EngineProfileId>,
     launch: hold::Launch<EngineProfileId>,
     holds: hold::Holds<EngineProfileId>,
+    writes: HashMap<EngineProfileId, hold::Writes>,
     stand_in: bool,
     view: Option<ContentBlockerView>,
     session: HashMap<ProfileId, Vec<String>>,
@@ -381,6 +382,7 @@ impl AppCoordinator {
                     .blocker
                     .loaded
                     .insert(profile, id.clone());
+                self.end_holds_if_stored_off();
                 Ok(id)
             }
             other => {
@@ -833,10 +835,11 @@ impl AppCoordinator {
     fn inherit_default(&self, profile: EngineProfileId) {
         let me = self.weak();
         let clock = self.clock();
-        let generation = {
+        let (generation, opened) = {
             let mut bridge = self.bridge.lock();
             bridge.blocker.inheriting.insert(profile, None);
-            bridge.blocker.holds.generation(profile)
+            let generation = bridge.blocker.holds.generation(profile);
+            (generation, bridge.blocker.lock_for(profile))
         };
         let inheriting = Inheriting(me.clone(), profile);
         let mut follow = self.follow_default(Some(vec![profile]));
@@ -901,6 +904,7 @@ impl AppCoordinator {
                     let mut bridge = coordinator.bridge.lock();
                     bridge.blocker.inheriting.insert(profile, None);
                     bridge.blocker.loaded.contains_key(&profile)
+                        && Arc::ptr_eq(&bridge.blocker.lock_for(profile), &opened)
                         && (bridge.blocker.holds.generation(profile))
                             .is_none_or(|held| Some(held) == generation)
                 };
@@ -932,21 +936,20 @@ impl AppCoordinator {
             if profiles.is_empty() {
                 return Ok(());
             }
+            let writes = upgrade(&me)?.start_writes(profiles);
             let read = upgrade(&me)?.blocker_call(default, scripts::READ.into(), true);
             let settings = read.await?;
             if !settings.is_object() {
                 return Err("no settings to copy".into());
             }
             let mut failed = None;
-            for profile in profiles {
+            for mut write in writes {
                 let follow = upgrade(&me)?.blocker_call(
-                    profile,
+                    write.send(),
                     scripts::script_with(scripts::FOLLOW, std::slice::from_ref(&settings)),
                     false,
                 );
-                if let Err(error) = follow.await
-                    && error != "profile gone"
-                {
+                if let Some(error) = write.copied(follow.await) {
                     failed.get_or_insert(error);
                 }
             }
@@ -1109,6 +1112,7 @@ impl AppCoordinator {
             let _ = answer.send(Err("unavailable".into()));
             return reply;
         };
+        let switching = self.start_switching(&command, default);
         let submitted = Arc::new(AtomicBool::new(false));
         let call = self.blocker_call_with_submission(
             default,
@@ -1124,6 +1128,7 @@ impl AppCoordinator {
             let result = call.await;
             note_blocker_write(adds_list, removes_list, &result);
             let submitted = submitted.load(Ordering::Acquire);
+            hold_lifecycle::finish(switching, result.is_ok() || !submitted);
             if let Some(me) = me.upgrade()
                 && (submitted || crate::request_ticket::live())
             {
@@ -2288,25 +2293,30 @@ mod tests {
     }
 
     #[test]
-    fn an_inherit_waiting_to_retry_stops_once_its_profile_reopens_under_a_new_hold() {
-        let launch = SlowDefault::wakes_after(None);
-        let Some(Some(due)) = launch.next_retry() else {
-            panic!("the first inherit should fail and wait");
-        };
-        let reads = launch.reads.load(Ordering::SeqCst);
-        {
-            let mut bridge = launch.app.bridge.lock();
-            bridge.blocker.forget_profile(launch.other);
-            bridge
-                .blocker
-                .loaded
-                .insert(launch.other, "blocker-id".into());
-            assert!(bridge.blocker.holds.hold(launch.other).is_some());
+    fn an_inherit_waiting_to_retry_stops_once_its_profile_reopens_even_after_the_new_hold_ends() {
+        for still_held in [true, false] {
+            let launch = SlowDefault::wakes_after(None);
+            let Some(Some(due)) = launch.next_retry() else {
+                panic!("the first inherit should fail and wait");
+            };
+            let reads = launch.reads.load(Ordering::SeqCst);
+            {
+                let mut bridge = launch.app.bridge.lock();
+                bridge.blocker.forget_profile(launch.other);
+                bridge
+                    .blocker
+                    .loaded
+                    .insert(launch.other, "blocker-id".into());
+                assert!(bridge.blocker.holds.hold(launch.other).is_some());
+                if !still_held {
+                    assert!(bridge.blocker.holds.release(launch.other));
+                }
+            }
+            *launch.now.lock() = due;
+            launch.app.clock().moved();
+            assert_eq!(launch.next_retry(), Some(None));
+            assert_eq!(launch.reads.load(Ordering::SeqCst), reads);
         }
-        *launch.now.lock() = due;
-        launch.app.clock().moved();
-        assert_eq!(launch.next_retry(), Some(None));
-        assert_eq!(launch.reads.load(Ordering::SeqCst), reads);
     }
 
     #[test]

@@ -319,8 +319,7 @@ struct Safety {
     pending_hsts: Option<(String, String)>,
     history_generation: u64,
     strict_url: Option<String>,
-    strict_loading: bool,
-    restricted_port_page: Option<String>,
+    pending_block_pages: PendingBlockPages<Retained<WKNavigation>>,
 }
 
 type ExternalGrant = (String, String, String);
@@ -1515,7 +1514,7 @@ fn show_error_page(
     domain: &str,
     code: i64,
     failing: &str,
-) {
+) -> Option<Retained<WKNavigation>> {
     let host = url::Url::parse(failing)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
@@ -1538,7 +1537,8 @@ fn show_error_page(
     let base = NSURL::URLWithString(&ns(failing));
     let shown: Option<Retained<WKNavigation>> =
         unsafe { msg_send![web, loadHTMLString: &*ns(&page.html), baseURL: base.as_deref()] };
-    note_sent(delegate, shown);
+    note_sent(delegate, shown.clone());
+    shown
 }
 
 fn error_parts(error: &NSError) -> (String, i64, Option<String>) {
@@ -1574,7 +1574,7 @@ fn load_failed(delegate: &PageDelegate, web: &WKWebView, error: &NSError, commit
     let (domain, code, failing) = error_parts(error);
     let failing = failing.unwrap_or_else(|| current_url(web));
     if text::is_cancelled(&domain, code) || committed || failing.is_empty() {
-        if !unsafe { web.isLoading() } {
+        if !still_loading(web) {
             reveal_initial_page(web);
         }
         delegate.queue_navigation();
@@ -1734,14 +1734,7 @@ fn strict_decision(
     url: &str,
     exempt: bool,
 ) -> bool {
-    let passing = with_safety(delegate, |s| {
-        let passing = s.strict_loading && s.strict_url.as_deref() == Some(url);
-        if passing {
-            s.strict_loading = false;
-        }
-        passing
-    });
-    if passing || exempt {
+    if block_page_loading(delegate, action, url) || exempt {
         return true;
     }
     let source = unsafe { action.sourceFrame() };
@@ -1792,8 +1785,6 @@ fn strict_decision(
 fn show_strict_block(delegate: &PageDelegate, web: &WKWebView, url: &str) {
     let token = new_token(delegate);
     with_safety(delegate, |s| {
-        s.strict_url = Some(url.to_owned());
-        s.strict_loading = true;
         s.interstitial = None;
         s.error_title = "Page blocked".into();
         s.error_url = Some(url.to_owned());
@@ -1803,7 +1794,8 @@ fn show_strict_block(delegate: &PageDelegate, web: &WKWebView, url: &str) {
     let base = NSURL::URLWithString(&ns(url));
     let shown: Option<Retained<WKNavigation>> =
         unsafe { msg_send![web, loadHTMLString: &*ns(&html), baseURL: base.as_deref()] };
-    note_sent(delegate, shown);
+    note_sent(delegate, shown.clone());
+    note_block_page(delegate, shown, url, BlockPage::Strict);
     crate::telemetry::note_webkit_count("blockerStrictBlocked");
     delegate.queue_navigation();
 }

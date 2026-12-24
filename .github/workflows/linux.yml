@@ -25,6 +25,7 @@ on:
       - "packages/core/src/tlds.ts"
       - "packages/core/src/bangList.json"
       - "engine/chromium/src/chrome/browser/ardia/**"
+      - "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png"
       - "engine/ardiacore/src/ardia/core/**"
       - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
       - "apps/cli/install.sh"
@@ -45,8 +46,6 @@ on:
       - "scripts/ci/rustup.sh"
       - "scripts/ci/gpui-plan.py"
       - "scripts/ci/gpui-tests.py"
-      - ".github/actions/rust-env/**"
-      - ".github/actions/rust-cache-save/**"
       - ".github/actions/tune-runner/**"
       - ".github/actions/ubo/**"
       - ".github/actions/ubo-seed/**"
@@ -227,7 +226,7 @@ jobs:
               }
               if (base) {
                 try {
-                  ({ full, build, arm64 = false } = JSON.parse(execFileSync("python3", ["-I", "scripts/ci/gpui-plan.py", "--package", "linux", "--base", base], { encoding: "utf8" })));
+                  ({ full, build, arm64 = false } = JSON.parse(execFileSync("python3", ["-I", "scripts/ci/gpui-plan.py", "--package", "linux", "--base", base, "--push"], { encoding: "utf8" })));
                   build ||= changesRecorder(base);
                 } catch (error) {
                   core.warning(`the push packaging diff failed, so this runs the full checks: ${error.message}`);
@@ -269,7 +268,7 @@ jobs:
   gpui-x64:
     name: Linux GPUI (x64)
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.cpu != 'arm64' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && inputs.version != '' && 'blacksmith-16vcpu-ubuntu-2404' || needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 90
     permissions:
@@ -285,10 +284,11 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
     steps: &gpui_build_steps
-      - name: Skip the package build when no Linux package input changed
+      - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
         run: |
-          echo "::notice::Linux GPUI skips the build, packaging and smoke test: this change touches no Linux packaging, platform, engine or dependency file."
+          echo "::error::The change scope didn't say whether to build, so nothing was built."
+          exit 1
       - name: Parallel checkout
         if: env.PACKAGE_BUILD == 'true'
         run: &parallel_checkout |
@@ -452,6 +452,7 @@ jobs:
           STICKY_WRITER: ${{ steps.sticky_writer.outcome }}
           ARDIA_RELEASE_VERSION: ${{ env.VERSION }}
           FAST_CI: ${{ (env.FULL != 'true' && env.RELEASE_MODE != 'true') && '1' || '0' }}
+          ARDIA_SKIP_SYMBOLS: ${{ (needs.identity.outputs.main_thread_waits != 'true' && env.RELEASE_MODE != 'true') && '1' || '0' }}
         run: |
           set -euo pipefail
           work="$RUNNER_TEMP/linux-build"
@@ -494,7 +495,11 @@ jobs:
           bins="$RUNNER_TEMP/linux-bins"
           mkdir -p "$bins" "$RUNNER_TEMP/linux-bins-archive"
           cp "$app_lib" "$bins/libardia_app_host.so"
-          cp "$app_lib.debug" "$bins/libardia_app_host.so.debug"
+          archive_files=(libardia_app_host.so ardia-update-verify)
+          if [ "${ARDIA_SKIP_SYMBOLS:-0}" != 1 ]; then
+            cp "$app_lib.debug" "$bins/libardia_app_host.so.debug"
+            archive_files+=(libardia_app_host.so.debug)
+          fi
           cp "$update_verify" "$bins/ardia-update-verify"
           if [[ "$STICKY_WRITER" == success ]]; then
             rm -f "$work/sticky.status"
@@ -521,7 +526,7 @@ jobs:
           EOF
             echo "maintenance=started" >> "$GITHUB_OUTPUT"
           fi
-          tar -C "$bins" -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/linux-bins-archive/linux-bins.tar.zst" libardia_app_host.so libardia_app_host.so.debug ardia-update-verify
+          tar -C "$bins" -I 'zstd -T0 -1' -cf "$RUNNER_TEMP/linux-bins-archive/linux-bins.tar.zst" "${archive_files[@]}"
       - name: Start discarding local sticky disk writes during upload
         if: steps.sticky_reader.outcome == 'success'
         run: scripts/ci/gpui-linux-sticky.sh start-discard "$STICKY_ROOT"
@@ -867,7 +872,7 @@ jobs:
             wayland_pid=$!
           fi
           if [ "$CPU" = x64 ] && [ "$LANE" = deb ]; then
-            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu &
+            timed smoke-deb deb "${browser_slot[@]}" timeout -k 30s 10m node scripts/linux/smoke-gpui.mjs --package "$deb_pkg" --out "$out/smoke-deb" --expected-version "$VERSION" --require-ubo --no-features --no-menu --logout &
             smoke_deb_pid=$!
             timed deb deb timeout -k 1m 15m scripts/linux/deb-install-test.sh "$deb_pkg" &
             deb_pid=$!
@@ -1500,7 +1505,7 @@ jobs:
               touch "$logs/wayland.skipped"
               run_smoke=false
             else
-              smoke_args+=(--wayland --record --out "$RUNNER_TEMP/smoke-gpui-wayland")
+              smoke_args+=(--wayland --record --logout --out "$RUNNER_TEMP/smoke-gpui-wayland")
               if [ "$ENGINE_EXACT" != true ]; then
                 smoke_args+=(--allow-chrome-input-gap --no-leave-page)
               fi
@@ -1801,13 +1806,16 @@ jobs:
               bash -euo pipefail -s -- "$image" "$prepared" "$mount" "$FAMILY" <<'DISTRO' || rc=$?
                 image=$1 prepared=$2 mount=$3 family=$4
                 for attempt in 1 2 3; do
-                  docker pull -q "$image" && break
+                  echo "Pulling $image, attempt $attempt of 3, at ${SECONDS}s"
+                  timeout -k 5 120 docker pull -q "$image" && break
                   [ "$attempt" != 3 ] || exit 1
                   sleep $((attempt * 10))
                 done
-                trap 'docker rm -f "$prepared" >/dev/null 2>&1 || true' EXIT
-                docker run --name "$prepared" -e ARDIA_DNF_CACHE_HIT -v "$mount" -v "$PWD/scripts/linux/install-test-deps.sh:/deps.sh:ro" "$image" bash /deps.sh "$family"
-                docker commit --change 'ENV ARDIA_TOOLS_READY=1' "$prepared" "$prepared"
+                trap 'timeout -k 5 15 docker rm -f "$prepared" >/dev/null 2>&1 || true' EXIT
+                echo "Installing the test tools in $image at ${SECONDS}s"
+                ARDIA_PREPARE_TOOLS_LIMIT=$((540 - SECONDS)) scripts/linux/prepare-install-tools.sh docker "$image" "$prepared" "$mount" "$family"
+                echo "Committing $prepared at ${SECONDS}s"
+                timeout -k 5 "$((570 - SECONDS))" docker commit --change 'ENV ARDIA_TOOLS_READY=1' "$prepared" "$prepared"
           DISTRO
               echo "$rc" >"$logs/distro.status.part"
               mv "$logs/distro.status.part" "$logs/distro.status"
@@ -2551,6 +2559,20 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+      - name: A release candidate has every package
+        if: github.event.inputs.dry_run != 'false'
+        run: |
+          set -euo pipefail
+          dropped=$(sed -n '/^cli dropped: no pinned Linux arm64 command$/d; /^[a-z]* dropped:/p' "$RUNNER_TEMP/linux/provenance.txt")
+          [ -n "$dropped" ] || exit 0
+          while IFS= read -r line; do
+            echo "::error::Linux $CPU: $line"
+            echo "- Linux $CPU: **$line**" >>"$GITHUB_STEP_SUMMARY"
+          done <<<"$dropped"
+          hint="This candidate would ship without the package(s) above. Re-run the job that dropped it (release packages, RPM install or Flatpak): re-running only the failed job reads the same list again."
+          echo "::error::$hint"
+          echo "- $hint" >>"$GITHUB_STEP_SUMMARY"
+          exit 1
 
   release-assemble-arm64:
     name: Linux GPUI release artifacts (arm64)

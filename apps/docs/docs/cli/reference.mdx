@@ -1265,6 +1265,8 @@ ardia tabs unmute [--data-dir DIR] [--json] ID [ID ...]
 
 Puts tabs to sleep: pinned ones unload, others are discarded. Never the tab a window shows.
 
+An unpinned tab that is in use stays awake, for example one you typed in, one playing sound or one with a live connection. The command still exits `0`, and prints `refused` for that tab instead of `asleep` (in `outcomes` with `--json`).
+
 ```text
 ardia tabs sleep [--data-dir DIR] [--json] ID [ID ...]
 ```

@@ -37,6 +37,10 @@ public final class BrowseForMeRequests {
     latest = BrowseForMeRequest(kind: .settings)
   }
 
+  public func isShowing(_ request: BrowseForMeRequest?, in cover: CoverRoute?) -> Bool {
+    cover == .browseForMe && request != nil && latest?.id == request?.id
+  }
+
   public func finish(_ request: BrowseForMeRequest) {
     guard latest?.id == request.id else { return }
     latest = nil

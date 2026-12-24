@@ -17,7 +17,9 @@ import zipfile
 
 CI = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(CI))
+sys.path.insert(0, str(CI.parents[1] / "lib"))
 
+from scratch_git import SCRATCH_GIT_CONFIG  # noqa: E402
 import snapshot_index  # noqa: E402
 import sync_tree  # noqa: E402
 
@@ -302,6 +304,13 @@ class TripwireTest(Scratch):
         self.assertEqual(actual_blob, expected_blob)
 
         self.seal()
+        argv_ok = ["tripwire.py", "verify", "--root", str(root), "--platform", "linux-x64",
+                   "--generation", "g1", "--state", str(self.tmp / "state")]
+        with mock.patch.dict(os.environ, {"TRIPWIRE_KEY": KEY}), \
+                mock.patch.object(sys, "argv", argv_ok), \
+                mock.patch.object(tripwire, "decode", side_effect=AssertionError("happy v2 verify must skip decode")):
+            tripwire.main()
+
         write(root / "extra.txt", "surprise")
         argv = ["tripwire.py", "verify", "--root", str(root), "--platform", "linux-x64",
                 "--generation", "g1", "--state", str(self.tmp / "state")]
@@ -311,6 +320,38 @@ class TripwireTest(Scratch):
             with self.assertRaises(SystemExit) as ctx:
                 tripwire.main()
         self.assertIn("extra.txt", str(ctx.exception))
+
+    def test_pool_uses_fork_process_pool_on_linux_and_matches_thread_fallback(self):
+        import concurrent.futures
+        import multiprocessing
+        import tripwire
+
+        root = self.tmp / "root"
+        for shard in ("src/a", "src/b", "third_party/blink/renderer", "out/Release_GN_linux_x64/obj"):
+            for i in range(12):
+                write(root / shard / f"f{i:02d}.cc", f"{shard}-{i}\n")
+        os.symlink("f00.cc", root / "src/a/link.cc")
+
+        with mock.patch.object(tripwire, "use_fork_pool", return_value=False):
+            thread_blob, _ = tripwire.scan(root)
+            pool = tripwire.make_pool(2)
+            self.assertIsInstance(pool, concurrent.futures.ThreadPoolExecutor)
+            pool.shutdown(wait=True)
+
+        with mock.patch.object(tripwire.sys, "platform", "linux"), \
+                mock.patch.object(multiprocessing, "get_all_start_methods", return_value=["fork", "spawn"]):
+            self.assertTrue(tripwire.use_fork_pool())
+        with mock.patch.object(tripwire.sys, "platform", "win32"), \
+                mock.patch.object(multiprocessing, "get_all_start_methods", return_value=["spawn"]):
+            self.assertFalse(tripwire.use_fork_pool())
+
+        if "fork" in multiprocessing.get_all_start_methods():
+            with mock.patch.object(tripwire, "use_fork_pool", return_value=True):
+                pool = tripwire.make_pool(2)
+                self.assertIsInstance(pool, concurrent.futures.ProcessPoolExecutor)
+                pool.shutdown(wait=True)
+                fork_blob, _ = tripwire.scan(root)
+            self.assertEqual(fork_blob, thread_blob)
 
 
 @unittest.skipUnless(any(shutil.which(t) and b"GNU tar" in subprocess.run([shutil.which(t), "--version"], capture_output=True).stdout
@@ -1641,6 +1682,23 @@ esac
         main_tree = workflow.split("\n  main-tree:\n", 1)[1].split("\n\n  ", 1)[0]
         self.assertIn("needs.plan.outputs.tree != '[]'", main_tree)
         self.assertIn("github.event_name != 'schedule'", main_tree)
+        verdict = workflow.split("\n  main-tree-verdict:\n", 1)[1].split("\n\n  ", 1)[0]
+        self.assertIn("!cancelled()", verdict)
+        self.assertIn("needs.main-tree.result != 'cancelled'", verdict)
+        pr_mac = workflow.split("\n  pr-mac:\n", 1)[1].split("\n\n  ", 1)[0]
+        self.assertIn("runs-on: blacksmith-6vcpu-macos-27", pr_mac)
+        checks = workflow.split("\n  checks:\n", 1)[1].split("\n\n  ", 1)[0]
+        self.assertIn("git config --global checkout.workers 0", checks)
+        self.assertNotIn("filter: blob:none", checks)
+        self.assertNotIn("sparse-checkout:", checks)
+        for cmd in (
+            "python3 -m unittest discover -s scripts/engine/ci/tests -v",
+            "python3 -m unittest discover -s scripts/engine/pgo -v",
+            "node --test .github/vouch/engine.test.cjs",
+            "python3 -I scripts/engine/ci/paths_check.py",
+            "ARDIA_REQUIRE_PGO_TOOLS=1 node --test scripts/engine/pgo/*.test.mjs scripts/benchmarks/desktop/pgo-train.test.mjs",
+        ):
+            self.assertIn(cmd, checks)
 
     def test_main_packages_only_windows_and_forwards_recovered_rows(self):
         import plan
@@ -2092,7 +2150,7 @@ class MacPublisherCpuTest(Scratch):
 
 
 class EngineTagTest(Scratch):
-    GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com",
+    GIT_ENV = {"GIT_CONFIG_GLOBAL": SCRATCH_GIT_CONFIG, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com",
                "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.com"}
 
     def git(self, *args):
@@ -2287,9 +2345,9 @@ class AuditSamplingTest(unittest.TestCase):
                     return {"workflow_runs": [{"id": 202, "status": "completed", "event": "push", "head_branch": "main", "conclusion": "success"}]}
                 return {"workflow_runs": []}
             if "/actions/runs/101/jobs" in path:
-                return {"total_count": 1, "jobs": [{"name": "pr-tree", "conclusion": "success", "labels": ["blacksmith-32vcpu-ubuntu-2404"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:01:00Z"}]}
+                return {"total_count": 1, "jobs": [{"name": "pr-tree", "conclusion": "success", "runner_id": 11, "steps": [{"name": "build"}], "labels": ["blacksmith-32vcpu-ubuntu-2404"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:01:00Z"}]}
             if "/actions/runs/202/jobs" in path:
-                return {"total_count": 1, "jobs": [{"name": "main-tree", "conclusion": "success", "labels": ["blacksmith-32vcpu-ubuntu-2404"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:10:00Z"}]}
+                return {"total_count": 1, "jobs": [{"name": "main-tree", "conclusion": "success", "runner_id": 22, "steps": [{"name": "build"}], "labels": ["blacksmith-32vcpu-ubuntu-2404"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:10:00Z"}]}
             return {"workflow_runs": []}
 
         buf = io.StringIO()
@@ -2303,6 +2361,52 @@ class AuditSamplingTest(unittest.TestCase):
         self.assertEqual(engine["pr_monthly_usd"], expected_pr)
         self.assertEqual(engine["main_monthly_usd"], expected_main)
         self.assertEqual(engine["monthly_usd"], round(expected_pr + expected_main, 2))
+
+    def test_audit_skips_never_started_queued_jobs_and_attributes_cancelled_cost_per_job(self):
+        import importlib.util
+        from unittest import mock
+
+        audit_path = CI.parents[2] / ".agents/skills/optimize-ci/scripts/audit.py"
+        spec = importlib.util.spec_from_file_location("ci_audit_phantom_test", audit_path)
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+
+        def fake_gh_api(path):
+            if path.endswith("/actions/cache/usage"):
+                return {"active_caches_size_in_bytes": 0, "active_caches_count": 0}
+            if "per_page=1&created=" in path:
+                if "/workflows/engine-ci.yml/" not in path:
+                    return {"total_count": 0}
+                if "&event=push&branch=main" in path:
+                    return {"total_count": 1}
+                if "&event=pull_request" in path:
+                    return {"total_count": 0}
+                return {"total_count": 1}
+            if "/workflows/engine-ci.yml/runs?" in path:
+                if "&event=push&branch=main" in path:
+                    return {"workflow_runs": [{"id": 303, "status": "completed", "event": "push", "head_branch": "main", "conclusion": "cancelled"}]}
+                return {"workflow_runs": []}
+            if "/actions/runs/303/jobs" in path:
+                return {"total_count": 4, "jobs": [
+                    {"name": "main-tree (linux-x64)", "conclusion": "success", "runner_id": 31, "steps": [{"name": "build"}], "labels": ["blacksmith-32vcpu-ubuntu-2404"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:10:00Z"},
+                    {"name": "main-tree (win-x64)", "conclusion": "cancelled", "runner_id": 32, "steps": [{"name": "verify"}], "labels": ["blacksmith-32vcpu-ubuntu-2404"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:02:00Z"},
+                    {"name": "main-tree (linux-arm64)", "conclusion": "cancelled", "runner_id": 0, "steps": [], "labels": ["blacksmith-32vcpu-ubuntu-2404"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:30:00Z"},
+                    {"name": "main-mac (mac-arm64)", "conclusion": "cancelled", "runner_id": None, "steps": [], "labels": ["blacksmith-6vcpu-macos-27"], "started_at": "2026-12-20T00:00:00Z", "completed_at": "2026-12-20T00:45:00Z"},
+                ]}
+            return {"workflow_runs": []}
+
+        buf = io.StringIO()
+        with mock.patch.object(audit, "gh_api", side_effect=fake_gh_api), \
+                mock.patch("sys.stdout", buf):
+            audit.run_audit(days=7, sample_pr=10, sample_main=10, exclude_prefix="", as_json=True)
+        payload = json.loads(buf.getvalue())
+        engine = payload["workflows"]["engine-ci.yml"]
+        expected_total = round((10 + 2) * 0.064 * 30.0, 2)
+        expected_cancelled = round(2 * 0.064 * 30.0, 2)
+        self.assertEqual(engine["main_monthly_usd"], expected_total)
+        self.assertEqual(engine["monthly_usd"], expected_total)
+        self.assertEqual(engine["cancelled_monthly_usd"], expected_cancelled)
+        self.assertEqual([j["job"] for j in payload["jobs"]], ["main-tree (linux-x64)", "main-tree (win-x64)"])
 
 
 if __name__ == "__main__":

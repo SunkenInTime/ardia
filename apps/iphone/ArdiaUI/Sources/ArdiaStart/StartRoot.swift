@@ -9,6 +9,7 @@ public struct StartRoot: View {
   @Environment(\.haptics) private var haptics
   @Environment(\.spaceDirectory) private var spaceDirectory
   @Environment(\.glassClarity) private var clarity
+  @Environment(\.screenSpace) private var screenSpace
   @State private var dropTargeted = false
   @State private var autoOpenedNewTab = false
 
@@ -30,7 +31,10 @@ public struct StartRoot: View {
         height: proxy.size.height + proxy.safeAreaInsets.top + proxy.safeAreaInsets.bottom
       )
       let insets = BarInsets(screen: screen, safeBottom: proxy.safeAreaInsets.bottom)
-      let sides = insets.sideInsets(safeLeading: proxy.safeAreaInsets.leading, safeTrailing: proxy.safeAreaInsets.trailing)
+      let safe = proxy.safeAreaInsets
+      let strip = BarStrip(hinge: screenSpace.hinge, safeLeading: safe.leading, safeTrailing: safe.trailing, control: BarInsets.control)
+      let rowSides = insets.sideInsets(safeLeading: safe.leading, safeTrailing: safe.trailing)
+      let sides = strip?.sides(edge: insets.edge) ?? EdgeInsets(top: 0, leading: rowSides.leading, bottom: 0, trailing: rowSides.trailing)
       ZStack(alignment: .bottom) {
         backdrop
         mark
@@ -46,12 +50,15 @@ public struct StartRoot: View {
         VStack(spacing: Spacing.small) {
           if !searching, availableSpaces.count > 1 {
             startSpaceDots
+              .besideBarStrip(strip)
+              .offset(y: strip?.raise ?? 0)
               .transition(.opacity)
           }
           StartBar(
             leading: StartLeading.choose(hasTabs: hasTabs, syncEnabled: syncEnabled),
-            plusWidth: StartPlusWidth.width(span: screen.width - sides.leading - sides.trailing, control: BarInsets.control, gap: insets.gap),
+            plusWidth: StartPlusWidth.width(span: screen.width - sides.leading - sides.trailing, control: BarInsets.control, gap: insets.gap, strip: strip),
             gap: insets.gap,
+            strip: strip,
             incognito: incognito,
             canReopen: reopenClosedTab != nil,
             searching: searching,
@@ -70,8 +77,7 @@ public struct StartRoot: View {
             )
           )
         }
-        .padding(.leading, sides.leading)
-        .padding(.trailing, sides.trailing)
+        .padding(sides)
         .padding(.bottom, insets.bottom)
       }
       .animation(contentFade, value: incognito)

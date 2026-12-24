@@ -1,3 +1,4 @@
+mod added;
 mod after_events;
 pub(crate) mod deferred;
 
@@ -22,6 +23,7 @@ use crate::wire::{
     self, EVENTS_SCOPE, LOGS_SCOPE, Level, LogRecord, Outcome, QueuedEvent, event_record,
     log_record, logs_request,
 };
+use added::{Added, Timer, TimerHook};
 
 pub const LOGS_URL: &str = "https://ardia.dev/otel/v1/logs";
 pub const INGEST_KEY_HEADER: &str = "X-Ardia-Key";
@@ -171,16 +173,6 @@ pub struct DevState {
     pub dry_runs: u64,
 }
 
-type Hook = Arc<dyn Fn() + Send + Sync>;
-type ReadingHook = Arc<dyn Fn(LocalReading, u64, Option<Consent>) + Send + Sync>;
-
-#[derive(Clone)]
-enum TimerHook {
-    Plain(Hook),
-    WithLocalReading(ReadingHook),
-    Rescheduling(Arc<dyn Fn() -> Option<Duration> + Send + Sync>),
-}
-
 pub const WATCH_DAYS: i64 = 14;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const WATCH_CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -236,7 +228,7 @@ pub struct Client {
     history: RwLock<deferred::History>,
     upcoming_id: Mutex<Option<String>>,
     tx: SyncSender<Msg>,
-    added: Mutex<Added>,
+    added: Added,
     clears: Mutex<deferred::Clears>,
     send: SendRule,
     poster: Option<Arc<dyn Poster>>,
@@ -323,7 +315,7 @@ fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
         history: RwLock::default(),
         upcoming_id: Mutex::new(None),
         tx,
-        added: Mutex::default(),
+        added: Added::default(),
         clears: Mutex::default(),
         send,
         poster: config.poster,
@@ -929,17 +921,15 @@ impl Client {
     }
 
     fn add_timer(&self, first: Duration, every: Option<Duration>, hook: TimerHook) {
-        self.added.lock().timers.push(Timer {
-            due: Instant::now() + first,
-            every,
-            hook,
-        });
-        self.wake();
+        if self.added.push_timer(first, every, hook) {
+            self.wake();
+        }
     }
 
     fn schedule(&self, delay: Duration) {
-        self.added.lock().schedules.push(delay);
-        self.wake();
+        if self.added.push_schedule(delay) {
+            self.wake();
+        }
     }
 
     fn wake(&self) -> bool {
@@ -947,32 +937,6 @@ impl Client {
             self.tx.try_send(Msg::WorkAdded),
             Err(TrySendError::Disconnected(_))
         )
-    }
-
-    pub fn every(
-        &self,
-        first: Duration,
-        every: Option<Duration>,
-        hook: impl Fn() + Send + Sync + 'static,
-    ) {
-        self.add_timer(first, every, TimerHook::Plain(Arc::new(hook)));
-    }
-
-    pub fn rescheduling(
-        &self,
-        first: Duration,
-        hook: impl Fn() -> Option<Duration> + Send + Sync + 'static,
-    ) {
-        self.add_timer(first, None, TimerHook::Rescheduling(Arc::new(hook)));
-    }
-
-    pub fn every_with_local_reading(
-        &self,
-        first: Duration,
-        every: Option<Duration>,
-        hook: impl Fn(LocalReading, u64, Option<Consent>) + Send + Sync + 'static,
-    ) {
-        self.add_timer(first, every, TimerHook::WithLocalReading(Arc::new(hook)));
     }
 
     pub fn upcoming_install_id(&self) -> String {
@@ -1250,6 +1214,7 @@ impl Client {
     }
 
     fn shutdown_by(&self, deadline: Instant) -> bool {
+        self.added.close();
         self.ask_by(Msg::Shutdown, deadline).unwrap_or(false)
     }
 
@@ -1315,18 +1280,6 @@ enum DrainEnd {
     Failed,
 }
 
-struct Timer {
-    due: Instant,
-    every: Option<Duration>,
-    hook: TimerHook,
-}
-
-#[derive(Default)]
-struct Added {
-    timers: Vec<Timer>,
-    schedules: Vec<Duration>,
-}
-
 struct Worker {
     client: Arc<Client>,
     jobs: Sender<Job>,
@@ -1343,6 +1296,8 @@ struct Worker {
     persist_due: Option<Instant>,
     local: LocalStore,
     timers: Vec<Timer>,
+    #[cfg(test)]
+    before_wait: Option<SyncSender<()>>,
 }
 
 impl Worker {
@@ -1367,6 +1322,8 @@ impl Worker {
             persist_due: None,
             local,
             timers: Vec::new(),
+            #[cfg(test)]
+            before_wait: None,
         }
     }
 
@@ -1453,6 +1410,11 @@ impl Worker {
             .into_iter()
             .flatten()
             .min();
+            #[cfg(test)]
+            if let Some(before_wait) = self.before_wait.take() {
+                assert!(next.is_none());
+                let _ = before_wait.send(());
+            }
             let message = match next {
                 Some(due) => {
                     let wait = due.saturating_duration_since(Instant::now());
@@ -1478,9 +1440,10 @@ impl Worker {
 
     fn take_added(&mut self) {
         self.carry_out_clears();
-        let added = std::mem::take(&mut *self.client.added.lock());
-        self.timers.extend(added.timers);
-        for delay in added.schedules {
+        let (timers, schedules) = self.client.added.take();
+        self.sync_period();
+        self.timers.extend(timers);
+        for delay in schedules {
             self.schedule_flush(delay);
         }
     }
@@ -2463,19 +2426,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_first_upload_keeps_its_delay_when_sharing_just_turned_on() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(false);
+        h.client.set_sharing(true, SharingSource::Settings, None);
+        let delay = Duration::from_secs(2);
+        h.client.schedule(delay);
+        let earliest = Instant::now() + delay;
+        h.worker.take_added();
+        let due = h.worker.flush_due.expect("first upload scheduled");
+        assert!((earliest..=Instant::now() + delay).contains(&due));
+    }
+
+    #[test]
+    fn a_pending_stop_rejects_new_timers_and_upload_schedules() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let mut h = harness(true);
+        assert!(!h.client.shutdown_by(Instant::now()));
+        h.worker.take_added();
+        h.client
+            .every(Duration::ZERO, None, || panic!("timer ran after stop"));
+        h.client.schedule(Duration::from_secs(2));
+        h.worker.take_added();
+        assert!(h.worker.handle(h._messages.try_recv().unwrap()));
+        h.worker.run_due();
+        assert!(h.worker.flush_due.is_none());
+        assert!(!h.worker.handle(h._messages.try_recv().unwrap()));
+        assert!(h._messages.try_recv().is_err());
+    }
+
+    #[test]
     fn a_timer_added_while_the_worker_sleeps_still_runs() {
         let _serial = consent::TEST_PERIOD.lock();
         let Harness {
             _dir,
             client,
-            worker,
+            mut worker,
             _messages: messages,
             ..
         } = harness(false);
+        messages.try_iter().for_each(drop);
+        let (before_wait, ready) = mpsc::sync_channel(1);
+        worker.before_wait = Some(before_wait);
         let running = std::thread::spawn(move || worker.run(messages));
-        let asked = client.ask_by(Msg::State, Instant::now() + Duration::from_secs(60));
-        assert!(asked.is_some());
-        std::thread::sleep(Duration::from_millis(50));
+        ready.recv_timeout(Duration::from_secs(60)).unwrap();
         let (ran, waiting) = mpsc::channel();
         client.every(Duration::ZERO, None, move || {
             let _ = ran.send(());

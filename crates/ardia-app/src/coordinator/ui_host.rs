@@ -1402,6 +1402,7 @@ impl UiHost for AppCoordinator {
 
     fn note_usable_window(&self) {
         crate::telemetry_events::launch_mark_arrived();
+        self.window_became_visible();
     }
 
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {

@@ -587,6 +587,9 @@ impl Window {
                 {
                     Some(previous_layout)
                 } else {
+                    if element_states.capacity() > 2 * element_states.len() {
+                        element_states.shrink_to_fit();
+                    }
                     Some(Rc::new(RetainedLayout {
                         root: previous_layout.root,
                         keys,
@@ -1835,11 +1838,14 @@ pub(crate) fn kept_element_states<'a>(
         return Vec::new();
     }
     let in_gaps: FxHashSet<&(GlobalElementId, std::any::TypeId)> = gaps.flatten().collect();
-    element_states
-        .iter()
-        .filter(|state| !in_gaps.contains(state))
-        .cloned()
-        .collect()
+    let mut kept = Vec::with_capacity(element_states.len());
+    kept.extend(
+        element_states
+            .iter()
+            .filter(|state| !in_gaps.contains(state))
+            .cloned(),
+    );
+    kept
 }
 
 fn tail_gap_start(keys: &[u64], gaps: &[&[u64]]) -> Option<usize> {

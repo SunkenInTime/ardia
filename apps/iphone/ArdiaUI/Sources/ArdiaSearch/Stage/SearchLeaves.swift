@@ -6,6 +6,7 @@ struct SearchPinActions {
   var open: (PinnedLink) -> Void
   var copyLink: (String) -> Void
   var share: (String) -> Void
+  var cleanLink: (URL) -> URL
 }
 
 nonisolated struct SearchListScroll: Equatable, Sendable {

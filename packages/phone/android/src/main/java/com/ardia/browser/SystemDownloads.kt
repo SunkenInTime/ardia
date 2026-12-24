@@ -255,14 +255,14 @@ class SystemDownloads(
         }
         synchronized(sessionLock) {
             entry.call.ensureActive()
-            if (entry.endedWithSession || hasEnded(entry.download) || !isLive()) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
-            publish(target)
-            if (!isLive()) {
-                discard(target)
-                throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
-            }
+            if (wasToldItEnded(entry) || !isLive()) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
         }
+        publish(target)
+        val lostItsSession = synchronized(sessionLock) { !wasToldItEnded(entry) && !isLive() }
+        if (lostItsSession) throw DownloadRefused(DownloadFailure.PrivateSessionEnded)
     }
+
+    private fun wasToldItEnded(entry: Entry): Boolean = entry.endedWithSession || hasEnded(entry.download)
 
     private fun open(download: PageDownload, isLive: () -> Boolean, call: DownloadCall): Pair<String, DownloadResponse> {
         download.source?.let { source ->

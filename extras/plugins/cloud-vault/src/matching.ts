@@ -9,7 +9,7 @@ export type MatchTier = "exact" | "host" | "site";
 const TIER_RANK: Record<MatchTier, number> = { exact: 3, host: 2, site: 1 };
 
 const DEFAULT_PORTS: Record<string, number> = { http: 80, https: 443 };
-const ORIGIN_PATTERN = /^(https?):\/\/(?:[^@/?#]*@)?(\[[0-9a-f:.]+\]|[^:/?#[\]@]+)(?::(\d{1,5}))?(?:[/?#]|$)/i;
+const ORIGIN_PATTERN = /^(https?):\/\/(?:[^@/?#\\]*@)?(\[[0-9a-f:.]+\]|[^:/?#[\]@\\]+)(?::(\d{1,5}))?(?:[/?#]|$)/i;
 
 export function parseOrigin(url: string): ParsedOrigin | null {
   const match = ORIGIN_PATTERN.exec(url.trim());

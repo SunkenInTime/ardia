@@ -147,6 +147,7 @@ pub const OWN_NAVIGATIONS_HELD: usize = 8;
 pub struct OwnNavigations<T> {
     sent: Vec<T>,
     restoring: bool,
+    unstarted_restore_stopped: Option<bool>,
 }
 
 impl<T> Default for OwnNavigations<T> {
@@ -154,6 +155,7 @@ impl<T> Default for OwnNavigations<T> {
         Self {
             sent: Vec::new(),
             restoring: false,
+            unstarted_restore_stopped: None,
         }
     }
 }
@@ -164,10 +166,21 @@ impl<T> OwnNavigations<T> {
             self.sent.remove(0);
         }
         self.sent.push(navigation);
+        self.unstarted_restore_stopped = None;
     }
 
     pub fn restoring(&mut self) {
         self.restoring = true;
+        self.unstarted_restore_stopped = Some(false);
+    }
+
+    pub fn hold_stop(&mut self) -> bool {
+        self.unstarted_restore_stopped = self.unstarted_restore_stopped.map(|_| true);
+        self.unstarted_restore_stopped.is_some()
+    }
+
+    pub fn take_held_stop(&mut self) -> bool {
+        self.unstarted_restore_stopped.take() == Some(true)
     }
 
     pub fn started_by_page(&mut self, ours: impl Fn(&T) -> bool) -> bool {

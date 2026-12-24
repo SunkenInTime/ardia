@@ -11,6 +11,7 @@ use super::support::{
 use crate::UiHost;
 use crate::mock::MockUiHost;
 use crate::msg::Msg;
+use crate::primitives::text_input::TextInput;
 use crate::settings::SettingsWindowView;
 use crate::settings::data::{SettingsCall, SettingsQuery};
 use crate::settings::rows::Pane;
@@ -676,6 +677,90 @@ fn open_address(
     })
 }
 
+fn focus_address_row(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+    field: &gpui::Entity<TextInput>,
+) {
+    handle.with_view(cx, |_, window, cx| {
+        window.activate_window();
+        window.focus(&gpui::Focusable::focus_handle(field, cx), cx)
+    });
+    cx.run_until_parked();
+}
+
+fn assert_address_row_in_view(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+    row: usize,
+) {
+    let rows = handle.read_view(cx, |view, _| view.sub.address_rows.clone());
+    let drawn = rows.bounds_for_item(row).expect("a row") + rows.offset();
+    let shown = rows.bounds();
+    let frame = gpui::px(crate::primitives::tokens::THICK_HAIRLINE);
+    assert!(
+        drawn.top() >= shown.top() && drawn.bottom() <= shown.bottom() + frame,
+        "row {row}: {drawn:?} in {shown:?}"
+    );
+}
+
+#[gpui::test]
+fn the_address_buttons_stay_in_the_dialog_and_the_focused_row_in_view(cx: &mut TestAppContext) {
+    let sizes = [
+        crate::settings::SETTINGS_SIZE,
+        crate::settings::SETTINGS_MIN_SIZE,
+    ];
+    for [width, height] in sizes {
+        let (host, handle) = address_editor(cx);
+        let visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        type_a_name(cx, handle, "Ada");
+        host.refuse_settings("SaveAddress", "the change wasn't saved");
+        for refused in [false, true] {
+            if refused {
+                send(cx, handle, "settings:sub:sheetSave");
+            }
+            let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+            visual.run_until_parked();
+            let dialog = visual.debug_bounds("address-sheet").expect("the dialog");
+            let save = visual.debug_bounds("sub-sheet-save").expect("Save");
+            assert!(
+                save.bottom() < dialog.bottom() && dialog.bottom() <= gpui::px(height),
+                "{height} refused {refused}: {save:?} in {dialog:?}"
+            );
+        }
+        let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
+        for row in (0..fields.len()).chain((0..fields.len()).rev()) {
+            focus_address_row(cx, handle, &fields[row]);
+            assert_address_row_in_view(cx, handle, row);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_focused_address_row_stays_in_view_when_a_refused_save_shows_its_message(
+    cx: &mut TestAppContext,
+) {
+    let [width, height] = crate::settings::SETTINGS_MIN_SIZE;
+    for row in 0..crate::settings::data::ADDRESS_FIELDS.len() {
+        let (host, handle) = address_editor(cx);
+        let visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(width), gpui::px(height)));
+        type_a_name(cx, handle, "Ada");
+        let fields = handle.read_view(cx, |view, _| view.sub.fields.clone());
+        focus_address_row(cx, handle, &fields[row]);
+        assert_address_row_in_view(cx, handle, row);
+        host.refuse_settings("SaveAddress", "the change wasn't saved");
+        send(cx, handle, "settings:sub:sheetSave");
+        cx.run_until_parked();
+        assert_eq!(
+            open_address(cx, handle),
+            Some((false, true, "Ada".to_owned()))
+        );
+        assert_address_row_in_view(cx, handle, row);
+    }
+}
+
 #[gpui::test]
 fn an_address_that_was_not_saved_keeps_the_editor_and_what_was_typed(cx: &mut TestAppContext) {
     let (host, handle) = address_editor(cx);
@@ -895,6 +980,41 @@ fn a_card_number_is_never_saved_as_the_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_refused_card_name_is_announced(cx: &mut TestAppContext) {
+    let (_host, handle) = saved_cards(cx);
+    handle.with_view(cx, |_, window, _| window.activate_a11y_for_tests());
+    type_a_name(cx, handle, "4111 1111 1111 1111");
+    send(cx, handle, "settings:sub:sheetSave");
+    handle.with_view(cx, |_, window, _| window.refresh());
+    cx.run_until_parked();
+    let tree = handle
+        .with_view(cx, |_, window, _| window.a11y_tree_for_tests())
+        .expect("an accessibility tree");
+    let message = tree
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .find(|node| node.value() == Some("The name can't contain a card number."))
+        .expect("the message is in the tree");
+    assert_eq!(message.role(), gpui::accesskit::Role::Label);
+    assert_eq!(message.live(), Some(gpui::accesskit::Live::Assertive));
+}
+
+#[gpui::test]
+fn saving_a_card_again_clears_the_message_until_the_answer(cx: &mut TestAppContext) {
+    let (host, handle) = saved_cards(cx);
+    let failed = |cx: &mut TestAppContext| open_card(cx, handle).expect("the card editor").1;
+    host.hold_settings();
+    for _ in 0..2 {
+        send(cx, handle, "settings:sub:sheetSave");
+        assert!(!failed(cx), "the same message is announced again later");
+        host.answer_held_settings(0, Err("refused".to_owned()));
+        cx.run_until_parked();
+        assert!(failed(cx));
+    }
+}
+
+#[gpui::test]
 fn a_late_answer_never_touches_another_card_editor(cx: &mut TestAppContext) {
     for command in ["sheetSave", "cardReveal", "autofillDelete"] {
         for answer in [
@@ -921,46 +1041,60 @@ fn a_late_answer_never_touches_another_card_editor(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_late_password_answer_never_touches_another_editor(cx: &mut TestAppContext) {
-    for close in ["sheetClose", "pwCancelEdit"] {
-        for answer in [Ok(json!({})), Err("late".to_owned())] {
-            let (host, handle, profile) = open_unlocked_password_sheet(cx);
-            host.set_settings_value(
-                SettingsQuery::Passwords(profile),
-                json!({"passwords": [
-                    {"origin": "https://github.com", "username": "ada"},
-                    {"origin": "https://example.com", "username": "grace"},
-                ]}),
-            );
-            for _ in 0..2 {
-                host.reply_to_settings("RevealPassword", json!({"password": "made-up"}));
-            }
-            send(cx, handle, "settings:sub:password:0");
-            send(cx, handle, "settings:sub:pwEdit");
-            host.hold_settings();
-            send(cx, handle, "settings:sub:sheetSave");
-            send(cx, handle, &format!("settings:sub:{close}"));
-            assert!(handle.read_view(cx, |view, _| view.sub.sheet.is_none()));
-            send(cx, handle, "settings:sub:password:1");
-            host.answer_held_settings(1, Ok(json!({"password": "made-up"})));
-            cx.run_until_parked();
-            send(cx, handle, "settings:sub:pwEdit");
-            type_a_name(cx, handle, "grace hopper");
-            host.answer_held_settings(0, answer);
-            cx.run_until_parked();
-            let open = handle.read_view(cx, |view, cx| match &view.sub.sheet {
-                Some(Sheet::Password { saved, error, .. }) => Some((
-                    saved.username.clone(),
-                    error.is_some(),
-                    view.sub.fields[0].read(cx).text().to_string(),
-                )),
-                _ => None,
-            });
-            assert_eq!(
-                open,
-                Some(("grace".to_owned(), false, "grace hopper".to_owned())),
-                "{close}"
-            );
+    for answer in [Ok(json!({})), Err("late".to_owned())] {
+        let (host, handle, profile) = open_unlocked_password_sheet(cx);
+        host.set_settings_value(
+            SettingsQuery::Passwords(profile),
+            json!({"passwords": [
+                {"origin": "https://github.com", "username": "ada"},
+                {"origin": "https://example.com", "username": "grace"},
+            ]}),
+        );
+        for _ in 0..2 {
+            host.reply_to_settings("RevealPassword", json!({"password": "made-up"}));
         }
+        send(cx, handle, "settings:sub:password:0");
+        send(cx, handle, "settings:sub:pwEdit");
+        host.hold_settings();
+        send(cx, handle, "settings:sub:sheetSave");
+        send(cx, handle, "settings:sub:pwCancelEdit");
+        let kept = handle.read_view(cx, |view, cx| match &view.sub.sheet {
+            Some(Sheet::Password { editing, busy, .. }) => Some((
+                *editing,
+                *busy,
+                view.sub
+                    .fields
+                    .iter()
+                    .map(|field| field.read(cx).text().to_string())
+                    .collect::<Vec<_>>(),
+            )),
+            _ => None,
+        });
+        assert_eq!(
+            kept,
+            Some((true, true, vec!["ada".to_owned(), "made-up".to_owned()]))
+        );
+        send(cx, handle, "settings:sub:sheetClose");
+        assert!(handle.read_view(cx, |view, _| view.sub.sheet.is_none()));
+        send(cx, handle, "settings:sub:password:1");
+        host.answer_held_settings(1, Ok(json!({"password": "made-up"})));
+        cx.run_until_parked();
+        send(cx, handle, "settings:sub:pwEdit");
+        type_a_name(cx, handle, "grace hopper");
+        host.answer_held_settings(0, answer);
+        cx.run_until_parked();
+        let open = handle.read_view(cx, |view, cx| match &view.sub.sheet {
+            Some(Sheet::Password { saved, error, .. }) => Some((
+                saved.username.clone(),
+                error.is_some(),
+                view.sub.fields[0].read(cx).text().to_string(),
+            )),
+            _ => None,
+        });
+        assert_eq!(
+            open,
+            Some(("grace".to_owned(), false, "grace hopper".to_owned()))
+        );
     }
 }
 

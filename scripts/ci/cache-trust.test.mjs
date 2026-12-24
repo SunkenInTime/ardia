@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { globSync, readFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import "../lib/scratch-git.mjs";
 import { checkRepo, checkTexts, evaluate, reaching } from "./cache-trust.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
@@ -95,7 +99,7 @@ test("a matching main lock skips the immutable PR key and only a miss enables th
   assert.equal(rust.outputs.save.value, "${{ steps.policy.outputs.save }}");
 });
 
-test("GPUI macOS native and lint jobs share source-keyed main caches under the Rust save policy", () => {
+test("GPUI macOS native and lint jobs share main caches under the Rust save policy", () => {
   const { jobs } = parse(readFileSync(new URL("../../.github/workflows/gpui.yml", import.meta.url), "utf8"));
   for (const [id, prefix] of [["macos", "gpui-macos-v3"], ["macos-lint", "gpui-macos-clippy-v2"]]) {
     const { steps } = jobs[id];
@@ -108,6 +112,122 @@ test("GPUI macOS native and lint jobs share source-keyed main caches under the R
       assert.equal(save.with[key], "${{ steps.env.outputs." + key + " }}", `${id}.${key}`);
     }
   }
+});
+
+test("rust-env respects cache_window_hours and hosted UTC windows even when components include clippy", (t) => {
+  const rustEnv = parse(readFileSync(new URL("../../.github/actions/rust-env/action.yml", import.meta.url), "utf8"));
+  const keyStep = rustEnv.runs.steps.find((step) => step.id === "key");
+  assert.doesNotMatch(keyStep.run, /clippy/);
+  const dir = mkdtempSync(join(tmpdir(), "rust-env-clippy-window-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "crates/demo"), { recursive: true });
+  writeFileSync(join(dir, "Cargo.toml"), "[workspace]\n");
+  writeFileSync(join(dir, "rust-toolchain.toml"), '[toolchain]\nchannel = "1.100.0"\n');
+  writeFileSync(join(dir, "crates/demo/lib.rs"), "pub fn a() {}\n");
+  const git = (...args) => execFileSync("git", args, {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  });
+  git("init", "-q");
+  git("add", "Cargo.toml", "rust-toolchain.toml", "crates/demo/lib.rs");
+  git("commit", "-qm", "initial");
+  writeFileSync(join(dir, "date"), '#!/bin/bash\n[ "$*" = "-u +%Y%m%d%H" ] && echo 2026122305 || /bin/date "$@"\n', { mode: 0o755 });
+  const runKey = (env) => {
+    const out = join(dir, ".gh-out");
+    writeFileSync(out, "");
+    const res = spawnSync("bash", ["--norc", "-c", keyStep.run], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: out, PREFIX: "gpui-macos-clippy-v2", XCODE: "", LOCK: "abcd1234", TOOLCHAIN: "1.100.0", ...env },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return Object.fromEntries(readFileSync(out, "utf8").trim().split("\n").map((line) => line.split(/=(.*)/s).slice(0, 2)));
+  };
+  assert.equal(
+    runKey({ RUNNER_ENVIRONMENT: "github-hosted", COMPONENTS: "clippy", CACHE_WINDOW_HOURS: "2" }).main_scope,
+    "main-abcd1234-20261223-04",
+  );
+  assert.equal(
+    runKey({ RUNNER_ENVIRONMENT: "github-hosted", COMPONENTS: "rustfmt clippy", CACHE_WINDOW_HOURS: "" }).main_scope,
+    "main-abcd1234-20261223",
+  );
+  assert.equal(
+    runKey({ RUNNER_ENVIRONMENT: "self-hosted", COMPONENTS: "clippy", CACHE_WINDOW_HOURS: "4" }).main_scope,
+    "main-abcd1234-20261223-04",
+  );
+  assert.match(
+    runKey({ RUNNER_ENVIRONMENT: "self-hosted", COMPONENTS: "clippy", CACHE_WINDOW_HOURS: "" }).main_scope,
+    /^main-abcd1234-[0-9a-f]{12}$/,
+  );
+});
+
+test("rust-env and rust-cache-save pass git rev-parse HEAD to gpui-cache-times.py when HEAD differs from GITHUB_SHA", (t) => {
+  const rustEnv = parse(readFileSync(new URL("../../.github/actions/rust-env/action.yml", import.meta.url), "utf8"));
+  const rustSave = parse(readFileSync(new URL("../../.github/actions/rust-cache-save/action.yml", import.meta.url), "utf8"));
+  const restoreStep = rustEnv.runs.steps.find((step) => step.name === "Reuse Cargo artifacts for unchanged sources");
+  const pruneStep = rustSave.runs.steps.find((step) => step.name === "Prune transient Cargo artifacts");
+  assert.match(restoreStep.run, /git rev-parse HEAD/);
+  assert.match(pruneStep.run, /git rev-parse HEAD/);
+  assert.doesNotMatch(restoreStep.run, /gpui-cache-times\.py restore "\$GITHUB_SHA"/);
+  assert.doesNotMatch(pruneStep.run, /gpui-cache-times\.py record "\$GITHUB_SHA"/);
+
+  const dir = mkdtempSync(join(tmpdir(), "rust-env-head-sha-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "crates/demo"), { recursive: true });
+  mkdirSync(join(dir, "scripts/ci"), { recursive: true });
+  mkdirSync(join(dir, "target"), { recursive: true });
+  writeFileSync(join(dir, "Cargo.toml"), "[workspace]\n");
+  writeFileSync(join(dir, "crates/demo/lib.rs"), "pub fn v() -> u32 { 1 }\n");
+  writeFileSync(join(dir, "scripts/ci/gpui-cache-times.py"), readFileSync(new URL("./gpui-cache-times.py", import.meta.url)));
+  const git = (...args) => execFileSync("git", args, {
+    cwd: dir,
+    encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+  }).trim();
+  git("init", "-q");
+  git("add", "Cargo.toml", "crates/demo/lib.rs");
+  git("commit", "-qm", "first");
+  const first = git("rev-parse", "HEAD");
+  writeFileSync(join(dir, "crates/demo/lib.rs"), "pub fn v() -> u32 { 2 }\n");
+  git("add", "crates/demo/lib.rs");
+  git("commit", "-qm", "second");
+  const second = git("rev-parse", "HEAD");
+  git("checkout", "-q", first);
+
+  const recordRes = spawnSync("bash", ["--norc", "-c", pruneStep.run], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      RUNNER_OS: "Linux",
+      RECORD_TIMES: "true",
+      TIMES_FILE: "target/gpui-source-times.json",
+      SCOPED_CRATES: "",
+      GITHUB_SHA: second,
+    },
+  });
+  assert.equal(recordRes.status, 0, recordRes.stderr);
+
+  const source = join(dir, "crates/demo/lib.rs");
+  const recordedMtime = Math.trunc(statSync(source).mtimeMs);
+  const shifted = new Date(recordedMtime + 60_000);
+  utimesSync(source, shifted, shifted);
+  assert.notEqual(Math.trunc(statSync(source).mtimeMs), recordedMtime);
+
+  const restoreRes = spawnSync("bash", ["--norc", "-c", restoreStep.run], {
+    cwd: dir,
+    encoding: "utf8",
+    env: {
+      PATH: process.env.PATH,
+      RUNNER_OS: "Linux",
+      TIMES_FILE: "target/gpui-source-times.json",
+      GITHUB_SHA: second,
+    },
+  });
+  assert.equal(restoreRes.status, 0, restoreRes.stderr);
+  assert.match(restoreRes.stdout, /Restored timestamps for [1-9]\d* unchanged paths/);
+  assert.equal(Math.trunc(statSync(source).mtimeMs), recordedMtime);
 });
 
 test("Linux saves the restored Flatpak paths only after a trusted cache miss and successful pruning", () => {

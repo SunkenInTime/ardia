@@ -346,7 +346,7 @@ def on_runner(options):
         run(["git", "checkout", "--force", "--quiet", "FETCH_HEAD"], cwd=ROOT)
         apks["before"] = build("before", prepare)
         run(["./gradlew", "--stop"], OUT / "stop.log", cwd=ROOT / "apps/android")
-        boot(sdk, image, device)
+        emulator = boot(sdk, image, device)
         device.shell("settings put global hide_error_dialogs 1")
         if not until(lambda: "launcher" in device.shell("dumpsys window | grep mCurrentFocus", may_fail=True).lower(), 90):
             raise RuntimeError("Android's home screen never came up")
@@ -355,6 +355,9 @@ def on_runner(options):
         for side in ("before", "after"):
             result[side] = film(device, side, apks[side], settings, steps)
         device.adb("emu", "kill", may_fail=True)
+        if not until(lambda: emulator.poll() is not None, 60):
+            emulator.kill()
+            emulator.wait()
     except Exception as error:
         result["failed"] = str(error)
     (OUT / "result.json").write_text(json.dumps(result, indent=2))

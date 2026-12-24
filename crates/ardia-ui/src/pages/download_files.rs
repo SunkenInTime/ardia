@@ -335,6 +335,7 @@ mod tests {
             staging: None,
             start_time: None,
             file: None,
+            tab: None,
             extra: Default::default(),
         }
     }

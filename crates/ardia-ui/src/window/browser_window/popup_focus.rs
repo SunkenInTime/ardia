@@ -85,7 +85,7 @@ impl BrowserWindowView {
         cx: &App,
     ) -> bool {
         !self.hero_typed_since_popup_opened(view, window, cx)
-            && !self.menu_or_prompt_holds_keys()
+            && !self.menu_or_prompt_holds_keys(cx)
             && (replaced.is_some_and(|replaced| replaced.is_focused(window))
                 || self.popup_keys.panel.holds_focus(window)
                 || self.chrome_free_for_page(window, cx))
@@ -112,7 +112,7 @@ impl BrowserWindowView {
         window: &Window,
         cx: &App,
     ) -> bool {
-        !self.menu_or_prompt_holds_keys()
+        !self.menu_or_prompt_holds_keys(cx)
             && (popup.is_focused(window)
                 || window
                     .focused(cx)
@@ -133,7 +133,7 @@ impl BrowserWindowView {
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
                 let prompt_holds_keys = browser
-                    .read_with(cx, |browser, _| browser.menu_or_prompt_holds_keys())
+                    .read_with(cx, |browser, _| browser.menu_or_prompt_holds_keys(cx))
                     .unwrap_or(true);
                 if !still_shown(host.as_ref(), &owner, view) {
                     ardia_telemetry::counts::count("extension_view_focus_dropped_for_replaced");

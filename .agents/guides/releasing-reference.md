@@ -148,7 +148,8 @@ phones a build that isn't a release says Dev.
   1,000,000 + patch × 1,000 plus the nightly number, or 999 for a stable (0.2.47-nightly.2 is 2047002, 0.2.47 is
   2047999; `apps/android/scripts/android-version.ts`). A build without one is Dev. It ships as an APK on GitHub Releases
   through `android-release.yml`, as a draft prerelease `android-v<version>` that only the owner publishes
-  (see `apps/android/README.md`). No Play listing.
+  (see `apps/android/README.md`). Publishing it deploys the site with the new APK link (`android-site.yml`).
+  No Play listing.
 - **CLI.** It has its own version and releases in ardia-browser/plugins (`cli-v<version>`). Each Ardia release, nightly
   or stable, bundles the version pinned in `apps/browser/official-plugins.json` and signs it with the app
   (`spec/cli.md`); a new command reaches users when the pin moves and the next Ardia release ships.
@@ -602,9 +603,17 @@ requirement. Only Developer ID builds use the login keychain; test instances (`A
 `ARDIA_BACKGROUND`) and ad hoc builds use Chrome's mock keychain. `carryover.sh` checks it: the previous build makes
 two profiles with tabs, persistent and session cookies, localStorage, saved passwords, bookmarks, history, an address,
 a site permission, a zoom level and an unpacked extension, and the new build, started without `ARDIA_DATA_DIR`,
-must find and read all of it. Saved passwords are shown only after macOS re-authentication, which a hidden instance
-grants only as the `ARDIA_TEST` `reauth=granted` fake, and that counts only in a test instance (a scratch
-`ARDIA_DATA_DIR`), so the new build reveals them in a second launch on the same folder named as `ARDIA_DATA_DIR`. Both run as test copies (bundle id `com.ardia.browser.carryover`, signed ad hoc) in
+must find and read all of it. Between two React Native builds, saved passwords are revealed in a second launch on the
+same folder named as `ARDIA_DATA_DIR`, because the `ARDIA_TEST` `reauth=granted` fake counts only in a test instance. The
+GPUI checks (`--gpui`, `--gpui-update`) never open Settings: the new build fills in a local login form and the password is
+compared with the one the previous build saved, so an entry whose password can't be read, or that gives back another
+password, fails (`lib/saved-login.mjs`). `--gpui` tries the first profile's password only and says so, and does it before it
+opens a new tab: a page may read a filled password only after a click, and Chromium drops clicks until the page has been
+painted, so a hidden tab's login can't be read. The check waits for that paint before it clicks (#14955). Both checks stop
+before they save or read a password when the copy isn't signed ad hoc or the engine doesn't confirm
+`--use-mock-keychain`. **The mock keychain doesn't prove the real one:** whether the updated app may still open the real
+`Ardia Safe Storage` item (its signature and access rights) is checked only by `signed-carryover.sh`, with a cookie and
+under a test bundle id. `carryover.sh` and its GPUI checks run as test copies (bundle id `com.ardia.browser.carryover`, signed ad hoc) in
 a fake home (`HOME` and `CFFIXED_USER_HOME`), so the real app's data, defaults and keychain are never touched.
 `carryover.sh <previous app> <new app> --back` (not part of `gpui-smoke.sh`) checks going back on the same setup: the previous build,
 then the new one adding a second session, then the previous one again must show both sessions' data without crashing
@@ -651,8 +660,8 @@ updates a React Native copy in place, and macOS keeps its permissions, keychain 
 
 **Cutting one.** Dispatch the Release workflow with the version (a nightly, `<next stable>-nightly.<n>`, or a stable,
 `<major>.<minor>.<patch>`, with its notes and `version.env` bumped) and `dry_run`. `gpui_ref` defaults to the dispatched commit. The preflight
-requires a successful full GPUI run from a push to main or a release tag, with all crate tests, Clippy, formatting,
-the schema, the bundle and platform harnesses. `gpui.yml` skips main pushes that touch none of its paths (a release
+requires a successful GPUI run from a push to main or a release tag. A main push run never builds the
+bundle and covers only what changed since the push before it, so it may have skipped Windows or the Mac (`testing.md#gpui-ci`). `gpui.yml` skips main pushes that touch none of its paths (a release
 notes or `version.env` bump), so for those the preflight takes the run of the newest main commit before it whose
 GPUI sources are the same. A failed or unfinished check on the commit blocks the release.
 Use the same tested commit for the dry run and release. Locally, run `scripts/release.sh <version>` with
@@ -710,15 +719,20 @@ with the newest nightly, a stable with the newest stable. A React Native release
   first GPUI stable, 0.2.51, and for every release after it while the feed lists 0.2.50, whose users can skip 0.2.51;
   a stable also has that build's Sparkle update a copy of it) makes two profiles of data with a pinned tab; the GPUI app, started without
   `ARDIA_DATA_DIR`, keeps its backup, restores and loads the active tab, keeps the pin, opens a new tab with its own
-  cookie and localStorage (`gpui-carryover.mjs`); then the React Native build reads every item back through its
+  cookie and localStorage, and fills in the saved password of the first profile (`gpui-carryover.mjs`); then the React Native build reads every item back through its
   engine, the GPUI-era tab, cookie and localStorage included. `signed-carryover.sh` (CI only, since it makes a
   throwaway keychain the default) repeats it on the real keychain: both apps re-signed with the Developer ID identity
   under one test bundle id and started as installed copies, the React Native app creates the Ardia Safe Storage item
-  and stores a cookie under it, and the GPUI app must decrypt it and send it back to the local server. Once the build it
-  replaces and the newest stable are both the GPUI app, `carryover.sh --gpui-update` runs too: that build starts on a two-tab session and saves a persistent and a session cookie and
-  localStorage in its active tab; this one restores that tab, reads them and adds its own; that build again restores
-  it and reads everything back, each keeping both tabs in `session.json` and the persistent cookies in the engine
-  profile (`gpui-update-carryover.mjs`, the same fake home and test bundle id), and neither crashes.
+  and stores a cookie under it, and the GPUI app must decrypt it, send it back to the local server and ask the local update feed. It refuses a runner
+  GitHub doesn't host and any Mac with a real Ardia on it, and in CI a refusal fails. Once the build it
+  replaces and the newest stable are both the GPUI app, `carryover.sh --gpui-update` runs too: that build starts on two tabs, with a second profile's window beside them, and saves a persistent and a session cookie and
+  localStorage in its active tab, plus a made-up login in each of two profiles; this one restores that tab, reads them, fills in both passwords and adds its own cookies; that build again restores
+  it and reads everything back, each keeping every tab in `session.json` and the persistent cookies in the engine
+  profile (`gpui-update-carryover.mjs`, the same fake home and test bundle id), and neither crashes. `signed-carryover.sh`
+  then runs from that build too, after the React Native one because both change the runner's keychain list. It proves that
+  this build still gets its key from the keychain item the previous one made, under a test bundle id and a test signature,
+  not from the item of someone who already uses Ardia. It only reports for now: `signed_update_must_pass` at the top of
+  `gpui-smoke.sh` becomes `1` once it has passed in a real nightly's dry run.
 - **A React Native release while the newest nightly is the GPUI app (the way back):** the same identity checks the
   other way, the GPUI app's Sparkle updates a copy to it, and data it made, used in the GPUI app, reads back in it.
 - **Neither:** nothing to check.
@@ -743,16 +757,17 @@ on any folder that isn't scratch, is refused with an alert, so an installed prof
 holding it.
 
 The snapshot, taken on the first run on a folder with a session (or only its daily backups), copies the top-level
-documents (`*.json`, `*.nns`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
+documents (`*.json`, `*.nns`, but not `sync-state.nns`, which a way back never restores and the sync move keeps in
+`sync/legacy-g<generation>/`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
 `Secure Preferences` (a few hundred KB) into a new `Backups/.partial-react-native-<ms>/`, writing each file and folder
 with a full fsync and recording every file's size and SHA-256 in the copy's `session-files.json`; then it renames the
 copy to `Backups/react-native-<ms>/` and writes `gpui-adopted.json` naming it. A copy an interrupted start left, whose
 manifest still matches the documents, is kept instead of copied again. It refuses a `Backups` that is a link or a file
 before cleaning anything, creates every file it writes exclusively without following links, and opens what it reads
 without following links and without blocking, checking it is a regular file, so a FIFO fails the check. A marker is
-trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next start
-makes a new backup. When the snapshot can't be made, the call answers nonzero: Chromium stops before opening anything,
-the app shows an alert and exits 4, and nothing of the folder was opened.
+trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next start makes
+a new backup. When the snapshot can't be made, the call answers nonzero: Chromium stops before opening anything, the app
+shows an alert and exits 4, and nothing of the folder was opened.
 
 The snapshot is what the React Native app could lose to the switch: its own documents and the engine's settings.
 Chromium's own stores (history, passwords, cookies, bookmarks, extensions' data) are shared live by both apps and are

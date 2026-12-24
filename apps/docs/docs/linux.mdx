@@ -158,6 +158,8 @@ Only proceed if the digests and signatures are OK. Install the file with `sudo d
 
 ## Flatpak
 
+Some things in Settings don't work in the Flatpak yet ([#15604](https://github.com/ardia-browser/ardia/issues/15604)). You can't save your Recovery Kit or show your sync code and recovery words, and you can't show, edit, delete or export saved passwords or show card numbers. Websites still get your saved passwords filled in. If you need any of the things that don't work, install the `.deb` or the AppImage instead, and don't import your passwords into the Flatpak. Installing another package doesn't bring your data along: the Flatpak keeps its own in `~/.var/app/dev.ardia.Ardia`.
+
 Download the `.flatpak` from [GitHub Releases](https://github.com/ardia-browser/ardia/releases). Substitute the downloaded filename and repeat with each new release.
 
 ```bash

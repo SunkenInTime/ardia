@@ -174,6 +174,7 @@ final class DeckCardActions {
   var open: (DeckTab, CGRect) -> Void = { _, _ in }
   var close: (DeckTab) -> Void = { _ in }
   var copy: (DeckTab) -> Void = { _ in }
+  var cleanLink: (URL) -> URL = { $0 }
   var pin: (DeckTab) -> Void = { _ in }
   var move: (DeckTab, DeckSpace) -> Void = { _, _ in }
   var group: (DeckTab, DeckGroupCommand) -> Void = { _, _ in }

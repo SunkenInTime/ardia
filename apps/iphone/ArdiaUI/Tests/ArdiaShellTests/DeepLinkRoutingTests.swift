@@ -1,10 +1,11 @@
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import ArdiaShell
 
 final class RoutingCore: CoreServices {
-  let base = PreviewCoreServices.demo()
+  let base = PreviewCoreServices(tabs: PreviewCoreServices.demo().tabsSnapshot().tabs, makeID: { UUID().uuidString })
   let searches: (any OmniboxServices)?
   let report: OutboxReport
   let ingests = Mutex(0)
@@ -122,7 +123,27 @@ struct DeepLinkRoutingTests {
     #expect(model.isIncognito)
     try open("ardiarust://voice?sig=secret")
     #expect(model.shell.cover == .voiceSearch)
+    #expect(model.shell.search == nil)
     #expect(!model.isIncognito)
+  }
+
+  @Test(arguments: [
+    "ardiarust://search", "ardiarust://search?sig=secret", "ardiarust://search?q=swift", "ardiarust://search?q=swift&sig=secret",
+    "ardiarust://voice", "ardiarust://voice?sig=secret", "ardiarust://incognito",
+  ])
+  func `a plain search replaces an open incognito search and keeps an open regular one`(text: String) throws {
+    let routing = DeepLinkRoutingTests(report: OutboxReport(), searches: false)
+    let model = routing.model
+    model.canSearchByVoice = { false }
+    try routing.open("ardiarust://incognito?sig=secret")
+    let incognitoEpoch = model.searchEpoch
+    try routing.open(text)
+    #expect(model.shell.search?.incognito == false)
+    #expect(!model.isIncognito)
+    #expect(model.searchEpoch != incognitoEpoch)
+    let regularEpoch = model.searchEpoch
+    try routing.open(text)
+    #expect(model.searchEpoch == regularEpoch)
   }
 
   @Test func `an open link closes what covers the page`() throws {
@@ -143,24 +164,107 @@ struct DeepLinkRoutingTests {
     #expect(model.shell.surface == .browsing)
   }
 
-  @Test func `a tab link restores an archived tab`() throws {
+  @Test func `a tab link restores an archived tab`() async throws {
     var asked: [String] = []
     let core = core
-    model.restoreArchivedTab = { id in
+    model.fetchArchivedTab = { $0.uppercased() }
+    model.restoreArchivedTab = { id, selecting in
+      #expect(selecting)
       asked.append(id)
       return (try? core.apply(.open(url: "https://restored.example/", isPrivate: false, fromAnotherApp: false), nowMs: 9)) != nil
     }
+    model.send(.present(.archive))
     try open("ardiarust://tab/archived-7?sig=secret")
-    #expect(asked == ["archived-7"])
+    await backgroundWorkFinished()
+    #expect(model.shell.sheet == nil)
+    #expect(asked == ["ARCHIVED-7"])
     #expect(model.selectedTab?.url == "https://restored.example/")
     #expect(model.shell.surface == .browsing)
   }
 
+  nonisolated enum Went: CaseIterable, Sendable {
+    case link, tab, address, sheet, sheetClosed, cover, search, searchClosing, deck, deckLeft, awayFromTheApp
+  }
+
+  func start(for went: Went) {
+    model.selectedTabLoader = { _ in true }
+    model.selectTab(id: "demo-1")
+    switch went {
+    case .sheetClosed: model.send(.present(.archive))
+    case .searchClosing: model.send(.openSearch(SearchSession(anchor: nil)))
+    case .deckLeft: model.send(.openDeck)
+    default: break
+    }
+  }
+
+  func go(_ went: Went) throws {
+    switch went {
+    case .link: try open("ardiarust://tab/demo-2")
+    case .tab: model.selectTab(id: "demo-2")
+    case .address: model.loadInSelectedTab(try core.validateExternalUrl("https://ardia.dev/docs", source: .typed))
+    case .sheet: model.send(.present(.settings(page: nil)))
+    case .sheetClosed: model.send(.dismissSheet)
+    case .cover: model.send(.presentCover(.voiceSearch))
+    case .search: model.send(.openSearch(SearchSession(anchor: nil)))
+    case .searchClosing: _ = model.beginSearchClose()
+    case .deck: model.send(.openDeck)
+    case .deckLeft: model.send(.closeDeck(selectedHasPage: true))
+    case .awayFromTheApp: model.scenePhaseChanged(.background)
+    }
+  }
+
+  @Test(arguments: Went.allCases)
+  func `an archived tab comes back behind when the person moved on while it was read`(went: Went) async throws {
+    var selecting: [Bool] = []
+    var shell: ShellState?
+    var selected: String?
+    model.fetchArchivedTab = { _ in
+      do { try go(went) } catch { Issue.record(error) }
+      shell = model.shell
+      selected = model.selectedTab?.id
+      return "archived-7"
+    }
+    model.restoreArchivedTab = { _, selects in
+      selecting.append(selects)
+      return true
+    }
+    start(for: went)
+    try open("ardiarust://tab/archived-7?sig=secret")
+    await backgroundWorkFinished()
+    #expect(selecting == [false])
+    #expect(model.shell == shell)
+    #expect(model.selectedTab?.id == selected)
+    #expect(!model.isIncognito)
+  }
+
+  @Test func `neither the app's own work nor a refused link counts as the person moving on`() async throws {
+    var selecting: [Bool] = []
+    model.fetchArchivedTab = { _ in
+      model.handle(.resync)
+      model.restore(ShellRestoration(surface: .deck, sheet: .archive, onboardingStep: nil))
+      model.send(.sheetDismissed, by: .app)
+      do {
+        try open("ardiarust://tab/archived-8")
+        try open("ardiarust://inbox")
+      } catch { Issue.record(error) }
+      return "archived-7"
+    }
+    model.restoreArchivedTab = { _, selects in
+      selecting.append(selects)
+      return true
+    }
+    try open("ardiarust://tab/archived-7?sig=secret")
+    await backgroundWorkFinished()
+    #expect(selecting == [true])
+    #expect(model.shell.sheet == nil)
+    #expect(model.shell.surface != .deck)
+  }
+
   @Test func `an unsigned tab link cannot restore an archived tab or read the inbox`() async throws {
     var asked: [String] = []
-    model.restoreArchivedTab = { id in
+    model.fetchArchivedTab = { id in
       asked.append(id)
-      return true
+      return id
     }
     try open("ardiarust://tab/archived-7")
     #expect(asked.isEmpty)
@@ -170,8 +274,11 @@ struct DeepLinkRoutingTests {
     #expect(model.shell.surface == .start)
   }
 
-  @Test func `a tab link to a tab that is gone changes nothing`() throws {
-    try open("ardiarust://tab/gone-1")
+  @Test func `a tab link to a tab that is gone changes nothing`() async throws {
+    model.send(.present(.archive))
+    try open("ardiarust://tab/gone-1?sig=secret")
+    await backgroundWorkFinished()
+    #expect(model.shell.sheet == .archive)
     #expect(model.shell.surface == .start)
     #expect(model.toasts.current == nil)
     #expect(model.tabs.tabs.count == 2)

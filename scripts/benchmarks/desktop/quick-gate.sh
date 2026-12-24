@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Quick nightly perf gate: a nightly candidate against the previous published nightly, five rows, two interleaved
+# Quick nightly perf gate: a nightly candidate against the previous published nightly, seven rows, two interleaved
 # rounds of `native-bench --quick` under the perflab lock (about 12-15 minutes on mini).
 #
 #   scripts/benchmarks/desktop/quick-gate.sh <candidate: Ardia.app, .dmg or .zip> [options]
@@ -10,7 +10,7 @@
 #     --port <n>             DevTools port for the instances (default 9387)
 #
 # Rows: launch → window shown with its content, tab switch → shown, idle wakeups/s at 1 tab (browser process),
-# profile swipe → main-thread run-loop turn p99, new window → on screen. A row fails when the pooled ranges separate
+# profile swipe → main-thread run-loop turn p99, swipe to an unopened and to an opened profile → page shown, new window → on screen. A row fails when the pooled ranges separate
 # or the candidate is worse in both rounds by more than the control's own round-to-round spread (gate-verdict.mjs).
 # Both copies are signed ad hoc (scratch launches use the mock keychain), so it runs over ssh with a locked keychain.
 # INT, TERM or HUP (scripts/agent/locked passes them to this script alone) stops the running bench's whole process group
@@ -158,14 +158,24 @@ code=12
 in_own_group "$out/prep.log" "${bench[@]}" --adhoc --only prepare --app "$cand_app" --control "$ctrl_app" "${labels[@]}" --out "$out/prep" ||
   die "the prepare failed ($out/prep.log)"
 rounds=()
+notes=()
 for r in 1 2; do
   dir="$out/round$r"
   rm -rf "$dir"
+  in_own_group "$dir.quiet.log" node "$here/quiet-mac.mjs" wait "$dir.quiet.json" || echo "couldn't check whether this Mac is quiet ($dir.quiet.log)" >> "$dir.quiet.log"
+  note="quick-gate: round $r: $(tail -1 "$dir.quiet.log")"
+  echo "$note"
+  notes+=("$note")
   if ! in_own_group "$dir.log" caffeinate -d -i "${bench[@]}" --prepared --app "$out/prep/candidate/app/Ardia.app" \
     --control "$out/prep/control/app/Ardia.app" "${labels[@]}" --out "$dir"; then
     code=$((12 + r)) die "round $r failed ($dir.log)"
   fi
   echo "quick-gate: round $r done"
+  disturbed="$(node "$here/quiet-mac.mjs" round "$dir.quiet.json" 2>&1 | tail -1)"
+  if [ -n "$disturbed" ]; then
+    echo "quick-gate: round $r: $disturbed"
+    notes+=("quick-gate: round $r: $disturbed")
+  fi
   rounds+=("$dir")
 done
 verdict="$(node "$here/gate-verdict.mjs" --quick --control control --candidate candidate --json "$out/verdict.json" "${rounds[@]}")"
@@ -173,5 +183,5 @@ status=$?
 printf '%s\n' "$verdict"
 grep -q '^gate: ' <<<"$verdict" || code=15 die "gate-verdict.mjs printed no verdict (exit $status)"
 rm -f "$out/verdict.md"
-printf '%s\n' "$verdict" > "$out/verdict.md" || code=15 die "couldn't save the verdict to $out/verdict.md"
+printf '%s\n' "$verdict" ${notes[@]+"${notes[@]}"} > "$out/verdict.md" || code=15 die "couldn't save the verdict to $out/verdict.md"
 exit "$status"

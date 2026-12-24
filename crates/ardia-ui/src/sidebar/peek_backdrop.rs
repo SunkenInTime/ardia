@@ -129,6 +129,14 @@ fn raised_rim(look: &Look, radius: f32, elevation: f32) -> Div {
         .border_color(colour)
 }
 
+pub(crate) fn hover_card_look(look: &Look) -> &Look {
+    if look.glass {
+        look.surface()
+    } else {
+        look.ink()
+    }
+}
+
 pub(crate) fn hover_card_surface(
     panel: gpui::Stateful<gpui::Div>,
     look: &crate::look::Look,

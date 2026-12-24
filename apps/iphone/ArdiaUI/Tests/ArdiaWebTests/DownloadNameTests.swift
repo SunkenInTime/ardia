@@ -51,11 +51,42 @@ import Testing
     #expect(next.hasSuffix(" 2.txt"))
   }
 
-  @Test func `attachments and unshowable main frame responses download`() {
+  @Test func `attachments in any frame and unshowable main frame responses download`() {
     #expect(ResponseDownload.wanted(canShow: true, isMainFrame: true, disposition: "attachment; filename=a.pdf"))
     #expect(ResponseDownload.wanted(canShow: true, isMainFrame: true, disposition: " Attachment"))
     #expect(ResponseDownload.wanted(canShow: false, isMainFrame: true, disposition: nil))
     #expect(!ResponseDownload.wanted(canShow: true, isMainFrame: true, disposition: "inline"))
-    #expect(!ResponseDownload.wanted(canShow: false, isMainFrame: false, disposition: "attachment"))
+    #expect(ResponseDownload.wanted(canShow: true, isMainFrame: false, disposition: "attachment; filename=clip.mp4"))
+    #expect(ResponseDownload.wanted(canShow: false, isMainFrame: false, disposition: "attachment"))
+    #expect(!ResponseDownload.wanted(canShow: true, isMainFrame: false, disposition: nil))
+    #expect(!ResponseDownload.wanted(canShow: false, isMainFrame: false, disposition: nil))
+  }
+
+  @Test func `a link preview never loads media, which would play over the menu`() {
+    #expect(ResponseDownload.isMedia("video/mp4"))
+    #expect(ResponseDownload.isMedia("Audio/MPEG"))
+    #expect(ResponseDownload.isMedia("application/vnd.apple.mpegurl"))
+    #expect(ResponseDownload.isMedia("application/x-mpegURL"))
+    #expect(!ResponseDownload.isMedia("text/html"))
+    #expect(!ResponseDownload.isMedia(nil))
+  }
+
+  @Test(arguments: [(200, false), (206, false), (403, true), (404, true), (500, true)])
+  func `an error page is never saved as the file`(status: Int, refused: Bool) throws {
+    let url = try #require(URL(string: "https://e.com/clip.mp4"))
+    let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+    #expect(ResponseDownload.isRefused(response) == refused)
+  }
+
+  @Test(arguments: [
+    ("https://a.example/page?q=1#top", "https://a.example/file", "https://a.example/page?q=1"),
+    ("https://a.example/page?q=1", "https://b.example/file", "https://a.example/"),
+    ("https://a.example/page", "http://a.example/file", nil),
+    ("http://a.example/page", "https://b.example/file", "http://a.example/"),
+    ("https://me:secret@a.example/page", "https://a.example:443/file", "https://a.example/page"),
+    ("about:blank", "https://b.example/file", nil),
+  ] as [(String, String, String?)])
+  func `a linked file is asked for with the page it was on`(page: String, file: String, referrer: String?) throws {
+    #expect(DownloadReferrer.value(from: URL(string: page), to: try #require(URL(string: file))) == referrer)
   }
 }

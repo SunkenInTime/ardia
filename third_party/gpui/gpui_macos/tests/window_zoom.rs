@@ -26,6 +26,7 @@ fn main() {
                 kind: WindowKind::Normal,
                 is_movable: true,
                 app_owns_titlebar_drag: false,
+                restore_position: false,
                 is_resizable: true,
                 is_minimizable: true,
                 focus: false,

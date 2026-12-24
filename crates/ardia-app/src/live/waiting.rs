@@ -1,7 +1,10 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use ardia_state::live::LiveAccount;
+use ardia_state::model::LiveItem;
 use ardia_state::tab_use::KeptOpen;
-use ardia_state::{BrowserStore, Interest, Subscription, TabId, Topics, Update};
+use ardia_state::{Action, BrowserStore, Interest, Subscription, TabId, Topics, Update};
 use parking_lot::Mutex;
 
 use super::LiveHub;
@@ -12,7 +15,61 @@ pub(super) struct WaitingTabs {
     watch: Mutex<Option<Subscription>>,
 }
 
+#[derive(Default)]
+pub(super) struct GithubMarks {
+    login: Mutex<Option<String>>,
+    another_accounts: AtomicBool,
+}
+
+impl GithubMarks {
+    pub(super) fn account_changes(&self, from: Option<&LiveAccount>, to: Option<&LiveAccount>) {
+        let mut login = self.login.lock();
+        if let Some(from) = from {
+            *login = Some(from.login.clone());
+        }
+        if let Some(to) = to
+            && login.replace(to.login.clone()).as_ref() != Some(&to.login)
+        {
+            self.another_accounts.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) fn are_another_accounts(&self) -> bool {
+        self.another_accounts.load(Ordering::Acquire)
+    }
+}
+
 impl LiveHub {
+    pub(super) fn forget_another_accounts_marks(&self) {
+        if !self.github_marks.are_another_accounts() {
+            return;
+        }
+        self.on_main(Box::new(|hub: &LiveHub| {
+            let Some(store) = &hub.store else {
+                return;
+            };
+            for tab in store.snapshot().tabs.values() {
+                if let Some(item) = tab
+                    .live_item
+                    .as_ref()
+                    .filter(|item| item.completed && item.item_id.starts_with("github:"))
+                {
+                    let _ = store.dispatch(Action::SetTabLiveItem {
+                        tab: tab.id.clone(),
+                        live_item: Some(LiveItem {
+                            completed: false,
+                            ..item.clone()
+                        }),
+                        home: None,
+                    });
+                }
+            }
+            hub.github_marks
+                .another_accounts
+                .store(false, Ordering::Release);
+        }));
+    }
+
     pub(super) fn watch_waiting_tabs(&self) {
         let Some(store) = &self.store else {
             return;

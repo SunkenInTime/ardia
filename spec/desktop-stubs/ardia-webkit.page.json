@@ -37,6 +37,7 @@
     "open": "desktop-only:webkit-engine-is-macos-only",
     "open_blocked": "desktop-only:webkit-engine-is-macos-only",
     "page_frame": "desktop-only:webkit-engine-is-macos-only",
+    "pages_before": "desktop-only:webkit-engine-is-macos-only",
     "popup_decisions_waiting": "desktop-only:webkit-engine-is-macos-only",
     "profile_of": "desktop-only:webkit-engine-is-macos-only",
     "recolor_backdrop": "desktop-only:webkit-engine-is-macos-only",

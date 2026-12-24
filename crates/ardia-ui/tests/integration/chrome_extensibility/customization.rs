@@ -226,6 +226,7 @@ fn held_download_bypasses_plugin_views_until_resolved(cx: &mut TestAppContext) {
         staging: None,
         start_time: None,
         file: None,
+        tab: None,
         extra: Default::default(),
     };
     opened.act(

@@ -436,7 +436,6 @@
     "usage_counts.linux_update_offers_package": "Linux update alerts shown to an install another package manager owns but that names none Ardia knows, with generic steps",
     "usage_counts.linux_update_offers_pacman": "Linux update alerts shown for an ardia-bin install managed by pacman",
     "usage_counts.linux_update_offers_rpm": "Linux update alerts shown to an .rpm install, naming dnf or zypper only where Ardia's repository is enabled",
-    "usage_counts.linux_update_relaunches": "Relaunches started after a Linux update installed, once Ardia had quit",
     "usage_counts.linux_update_release_page_opens": "Release pages opened from a Linux update alert",
     "usage_counts.linux_wayland_fallback_x11": "Launches on Linux that started again on X11 (XWayland) because the native Wayland start failed",
     "usage_counts.linux_wayland_native_started": "Launches on Linux where the app and its pages started natively on Wayland, sharing one connection to the compositor",
@@ -592,6 +591,7 @@
     "usage_counts.webkit_paused_video_overlay_clicks_passed": "Paused-video VisionKit subject highlight overlays whose hit-testing was bypassed so clicks reached the WebKit player",
     "usage_counts.webkit_pip_return_wait_timeouts": "WebKit Picture in Picture return-to-tab transitions whose view stayed hidden past the animation wait cap and fell back to closing",
     "usage_counts.webkit_popups_opened_fresh_in_their_store": "WebKit popups opened fresh in their tab's own store because the held popup belonged to another profile's store",
+    "usage_counts.webkit_stopped_redirects_ended_by_ardia": "WebKit loads Ardia ended itself because Stop was pressed while a redirect moved the page to another process and WebKit dropped the load without reporting it",
     "usage_counts.webkit_video_frame_save_failures": "Save Video Frame As\u2026 attempts from a WebKit page's right-click menu whose frame couldn't be captured or written",
     "usage_counts.webkit_video_frames_saved": "Video frames saved to a file with Save Video Frame As\u2026 from a WebKit page's right-click menu",
     "usage_counts.window_pages_shown_this_turn": "Tab switches whose new page the window drew in the same run-loop turn, instead of waiting for its next display frame",
@@ -604,8 +604,7 @@
     "usage_counts.windows_update_checks": "Windows update checks the GPUI app started against its channel's signed feed, scheduled or from Check Now, Update or a channel switch",
     "usage_counts.windows_update_download_failures": "Windows installer downloads that failed or whose size or SHA-256 didn't match the signed feed, so the file was deleted",
     "usage_counts.windows_update_downloads": "Windows installers downloaded and matched against the signed size and SHA-256, ready for Restart to Update",
-    "usage_counts.windows_update_install_failures": "Windows Update clicks whose verified installer changed on disk or didn't start, so the update was dropped",
-    "usage_counts.windows_update_installs": "Windows installers started silently with relaunch from the Update button, after which Ardia quits",
+    "usage_counts.windows_update_install_failures": "Windows Update clicks whose verified installer changed on disk, so the update was dropped",
     "$exception.crash_gpu_compositor_hang": "On a GPU helper crash report, true when the GPU process crashed itself because its compositor thread ran no task for at least one GPU watchdog timeout (25 s on macOS) while its main thread kept running, so the report also carries that thread's frames as a StalledCompositor entry"
   }
 }

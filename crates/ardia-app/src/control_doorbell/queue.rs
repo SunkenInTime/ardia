@@ -1,6 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 
-use super::{Ask, ONCE_CHOICES, ONLY_ONCE, Outcome, REMEMBER_CHOICES, WHAT_IT_CAN_DO};
+use super::{Ask, ONCE_CHOICES, ONLY_ONCE, Outcome, REMEMBER_CHOICES, Unanswered, WHAT_IT_CAN_DO};
 use crate::control_peer::plain;
 
 const CONTROLS: &[(char, char)] = &[
@@ -27,6 +27,8 @@ pub fn prompt_text(text: &str, limit: usize) -> String {
         kept.into_iter().collect()
     }
 }
+
+pub(super) const SHOWN_NAME_LIMIT: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
@@ -83,7 +85,7 @@ impl Question {
     pub fn message(&self) -> String {
         let who = format!(
             "“{}”: {}",
-            prompt_text(&self.name, 64),
+            prompt_text(&self.name, SHOWN_NAME_LIMIT),
             prompt_text(&self.signed_by, 120)
         );
         let path = prompt_text(&self.path, 300);
@@ -99,12 +101,19 @@ impl Question {
         lines.join("\n\n")
     }
 
-    pub fn answer_for(&self, result: PromptResult) -> Option<Outcome> {
+    pub(crate) fn count_shown(&self) {
+        let _counting = self.asked_under.enter();
+        ardia_telemetry::counts::count("cli_socket_doorbells_shown");
+    }
+
+    pub fn answer_for(&self, result: PromptResult) -> Outcome {
         match result {
-            PromptResult::Unshown => Some(Outcome::Unshown),
+            PromptResult::Unshown => Outcome::Unshown,
+            PromptResult::Replaced => Outcome::Replaced,
+            PromptResult::Busy => Outcome::Busy,
             PromptResult::Chose(choice) => choice
                 .and_then(|i| self.choices().get(i))
-                .map(|(_, outcome)| *outcome),
+                .map_or(Unanswered::WindowClosed.paused(), |(_, outcome)| *outcome),
         }
     }
 }
@@ -112,6 +121,8 @@ impl Question {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptResult {
     Chose(Option<usize>),
+    Replaced,
+    Busy,
     Unshown,
 }
 
@@ -151,10 +162,8 @@ impl PromptQueue {
             return Vec::new();
         };
         let mut steps = Vec::new();
-        if !self.ended.remove(&ask)
-            && let Some(outcome) = question.answer_for(result)
-        {
-            steps.push(PromptStep::Answer(ask, outcome));
+        if !self.ended.remove(&ask) {
+            steps.push(PromptStep::Answer(ask, question.answer_for(result)));
         }
         steps.extend(self.pump(now));
         steps

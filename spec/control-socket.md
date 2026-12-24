@@ -14,7 +14,7 @@ before its first line is read until the user allows it in the doorbell; a client
 and revoked, and the test-instance rule are in `spec/automation.md` › Who the program is. Every admitted connection is
 the owner: the methods below don't vary by client. `usage_counts.cli_socket_doorbells_shown` and
 `cli_socket_doorbell_<outcome>` (`once`, `half_hour`, `always`, `deny`, `unshown`, `timeout`, `left`, `stopped`,
-`unsaved`) count the doorbells and how they ended. A program the socket admitted can ask it for the engine's DevTools
+`unsaved`) count the doorbells a window really showed and how every ask ended; one that closed unanswered has no count of its own. A program the socket admitted can ask it for the engine's DevTools
 token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `ArdiaControl.json`.
 
 GPUI on Windows uses the same wire format on the local named pipe
@@ -235,37 +235,20 @@ UI update still happens.
     list as `{count}` and `truncated: true`;
   - a decide request that wouldn't fit isn't sent: Ardia goes on as if nobody answered (its default);
   - an error message is cut to 4 KiB.
-- **The native queue** (`ControlOutput.swift`, `ControlConnection.swift`) holds three kinds of line per connection:
-  - replies, and decide messages (requests and cancels, any line starting `{"decide":`): never dropped;
-  - events: evicted oldest first when a reader falls behind (past 4 MiB or 1,000 waiting events, or to make room for a
-    reply or decide message). The next event written starts with `"dropped": <n>`. If adding the marker would push
-    that event over 1 MiB, it goes out unmarked and the count moves to the next event.
-  - Everything waiting shares 34 MiB (32 pending requests of 1 MiB each, and room), less 64 bytes kept for the marker,
-    which no reply uses.
-  - The queue checks the line limit again: an event over 1 MiB is dropped and counted, and a reply over it is replaced
-    with a `failed` error for the same id.
-  - A connection is closed only when its own unread replies and decide messages fill the 34 MiB, it sends more than 32
-    requests without reading, a request line passes 1 MiB or stalls for 30 s, or control is turned off. Ardia doesn't
-    close it in the middle of a line by choice: it drops what was queued after that line (the replies are reported
-    unwritten), stops reading, finishes the line within 5 s and then closes. A peer that reads nothing for those 5 s
-    can see a cut line before the end of the stream; every shipped command reads an end of stream in the middle of a
-    line as a dropped connection whose outcome is unknown, which is what it is. A write error closes at once.
-  - A peer that closes only its writing side (it sent its requests and waits) gets only its replies: Ardia stops
-    reading, drops the events and decide messages still queued (finishing a line only if at least one byte of it was written:
-    a head that met a full socket with nothing written is dropped too), sends no new ones,
-    and writes the replies queued and those still being worked out until all are written or 5 s pass, then closes.
-  - A retiring connection keeps its descriptor and the one line it's finishing (at most 1 MiB) for up to 5 s but
-    no longer counts against the 16 connections the socket admits, so at most 16 retire at once: a 17th closes the
-    oldest retiring one at once, which can cut that client's line even during normal serving (a peer retired for
-    passing the request or queue limits while others are retiring). At worst the socket holds 16 live connections with 34 MiB of queued output each and 16 retiring ones with 1 MiB
-    each, about 560 MiB. That counts queued bytes; the line being written also holds up to 64 KiB of what already went
-    out (the queue releases the written prefix every 64 KiB), about 2 MiB more across all 32. An event counts as started, and leaves the 1,000-event count, only once a byte of it is written, and until then
-    it is evictable like any other: events behind a full socket drop oldest first, blocked head included (a
-    `dropped` count it already carried goes back to the next marker). Retiring connections already keep only their current line, so there's
-    no cheap cut left there; lowering the live 34 MiB would cut the 32
-    pending 1 MiB replies a client may have, which is a protocol change.
-  - `cli_socket_lines_shrunk` counts replies, events and decide requests that went out shortened.
-  - Linux has its own queue in `engine/ardiacore-linux` and doesn't have these rules yet; that's an engine change.
+- **What waits for a program** (`control_events/outbox.rs`, the same on macOS, Linux and Windows). Each connection has
+  one queue for its events and decide messages (requests and cancels, any line starting `{"decide":`):
+  - It holds at most 32 MiB and 4,096 events, plus the one line being written. Past that the oldest events are dropped,
+    and the next event written starts with `"dropped": <n>`. If adding the marker would push that event over 1 MiB, it
+    goes out unmarked and the count moves to the next event.
+  - A queued decide message is never dropped. A decide request that doesn't fit even without the events isn't sent:
+    Ardia goes on as if nobody answered.
+  - Replies don't use this queue. The thread that worked one out writes it: at most 32 at once on macOS and Linux, one
+    on Windows.
+  - Each connection has its own writer, so one program that doesn't read never holds up another or the app.
+- **A program that stops reading stays connected**, for as long as it likes: paused in a debugger, stopped with Ctrl-Z or
+  just busy. When it reads again it gets the newest events that were kept and the number of those that weren't.
+- `cli_socket_lines_shrunk` counts replies, events and decide requests that went out shortened, and `cli_events_dropped`
+  the events a full queue dropped.
 - **Telemetry.** Each call counts once in its method family (`cli_socket_calls_<family>`) and once in
   `cli_socket_call_failures` when it answers an error: counts only, never which method's params
   (`state/telemetry/cliCounts.ts`).
@@ -1131,7 +1114,9 @@ results instead of raw protocol data. Every method is in `methods` with its sche
 | `devtools.styles` | For the first element matching `selector`, which declaration wins each property (selector, specificity, origin, stylesheet line), each overridden one with why it lost, and the computed value |
 | `devtools.logpoint`, `devtools.logpoints`, `devtools.clearLogpoint` | Non-pausing logpoints on a tab the command opened; `url` may be an original source path named by a script's inline `data:` source map, and then the logpoint binds to that one script (`Debugger.setBreakpoint` by script id), not to every script sharing its URL. A logpoint the tab won't remove stays listed so it can be cleared again. The condition wraps the expression so it always answers `false`, so the page never pauses. The expression and condition are **not** a sandbox: they run as the page's own JavaScript where the line runs, with the page's privileges, and can change page state, so keep them to reads. At most 50 per connection; they end when the connection closes, control stops, or their tab's inspection session ends (when the tab closes, for example) |
 
-**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer process, from the selected navigation's start up to the next one.
+**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer
+process, from the selected navigation's start up to the next one. Chromium can write a second `navigationStart` without
+an address within 3 ms of the page's own; that one never ends the trace's window.
 
 **Isolation.** `InspectionSession` (`state/automation/devToolsSession.ts`) sends only `INSPECTION_METHODS`, never an
 emulation, network or audit override, so it can't reset what the command or DevTools set. Each session belongs to the
@@ -1139,6 +1124,21 @@ connection that opened it and ends when that connection closes or control stops,
 opening; once it starts closing it refuses new commands and waits for the ones in flight, for at most two seconds, before it cleans up; the transport is always closed, and an open still pending when its connection closes is abandoned at once. When it closes it removes its
 breakpoints, ends its trace and disables only the domains it enabled. Each trace is recorded into a buffer owned by
 that call and analysed into a model built for that call, so nothing carries over from one trace to the next.
+
+**Limits.** The app holds at most 64 MiB of an inspection's events, as JSON text, and 20,000 of them until the method
+reads them. Past that new events are dropped, except the one that ends a trace. A method whose events were dropped, there
+or in the engine, answers `truncated: true` and `eventsDropped` with how many, since its inspection opened (`perfTrace`
+always has `truncated`; everything else is added only then).
+
+- `eventsDropped` counts DevTools events. One `Tracing.dataCollected` event holds many trace entries.
+- It adds up what this limit dropped, what the engine says it dropped, and events the engine cut because they were over
+  16 MiB. Each is counted once.
+- It's `null` when some may be gone but the number can't be known. Either Ardia's queue for all engine events overflowed,
+  or on Windows and Linux a single event was still over 16 MiB when it reached the app. Neither tells which session lost
+  any, so every open inspection says so.
+- Not included: what the engine dropped after the last event it sent.
+- `perfTrace` can answer `truncated: true` without `eventsDropped`: Chromium's own trace buffer was full, or the trace had
+  more than 1,000,000 entries.
 
 **Field data is opt-in.** `includeFieldData: true` with your `fieldDataKey` asks the public field-data service for
 real-user metrics of the traced page's origin, read from the tab after the trace ends: only the origin, never a path or
@@ -1148,9 +1148,10 @@ and never for a private window's page.
 **Engine.** The tab-reading methods run on the engine's event-capable sessions (`engine.cliDevToolsOpen` with
 `scope: "inspect"`, `ac_cli_devtools_sessions.cc`, #4055): a separate DevTools client per session that never shares or
 resets another client's overrides, sends only the same `INSPECTION_METHODS` list again in the engine (an inspect session
-refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; trace chunks up
-to 16 MiB). On Windows, whose engine has no such session yet, they answer `failed` with "This Ardia can't open a DevTools
-inspection session on a tab yet." Ardia's app makes no request for a source map: React Native's `fetch` follows
+refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; events up to
+16 MiB arrive whole on every OS). A tab with no live page, such as a sleeping one, has nothing to attach to:
+`perfTrace`, `issues`, `styles` and `logpoint` then answer `failed` with "This Ardia can't open a DevTools inspection
+session on a tab yet.", on every OS. Ardia's app makes no request for a source map: React Native's `fetch` follows
 redirects and buffers whole bodies, so it can't enforce the limits such a fetch needs.
 
 **Why not the DevTools frontend's own trace engine.** `third_party/devtools-frontend`'s `models/trace` handlers and

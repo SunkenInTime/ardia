@@ -45,6 +45,7 @@
     "crates/ardia-app/src/last_window.rs": ["closed_window_waits", "opens_a_fresh_window", "restore_properties"],
     "crates/ardia-app/src/little_downloads.rs": ["little_tab_to_close"],
     "crates/ardia-app/src/live/mod.rs": ["close_completed_tabs_with", "close_folder_tabs", "mark_completed_tabs_for", "sync_tabs"],
+    "crates/ardia-app/src/live/waiting.rs": ["forget_another_accounts_marks"],
     "crates/ardia-app/src/media.rs": ["apply_auto_pip_for"],
     "crates/ardia-app/src/media_artwork.rs": ["artwork_settled"],
     "crates/ardia-app/src/menu_bridge.rs": ["diagnostics", "focused_window", "recently_closed_in"],

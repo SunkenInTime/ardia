@@ -5,8 +5,10 @@ import com.ardia.mobile.CoreConfig
 import com.ardia.mobile.CoreException
 import com.ardia.mobile.ImportCounts
 import com.ardia.mobile.LegacyImport
+import com.ardia.mobile.NoHandle
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
+import com.ardia.mobile.Settings
 import com.ardia.mobile.StorageCode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
@@ -32,6 +34,16 @@ class ExpoUpgradeTest {
             this.values.putAll(values)
             return true
         }
+    }
+
+    private class UnsavedSettings(private val real: Settings) : Settings(NoHandle) {
+        override fun all() = real.all()
+
+        override fun get(key: SettingKey) = real.get(key)
+
+        override fun set(key: SettingKey, value: SettingValue) = real.set(key, value)
+
+        override fun persistWaiting(): Unit = throw CoreException.Storage(StorageCode.BUSY)
     }
 
     private fun open(legacy: File? = null): Core = runBlocking {
@@ -76,6 +88,23 @@ class ExpoUpgradeTest {
         settings.set(SettingKey.BLOCKING_ENABLED, SettingValue.Bool(true))
         assertEquals(0, ExpoBlockingCarry(settings, preferences, receipt).run())
         assertEquals(SettingValue.Bool(true), settings.get(SettingKey.BLOCKING_ENABLED))
+        runBlocking { core.shutdown() }
+    }
+
+    @Test
+    fun blockingSettingsThatWereNotSavedLeaveNoReceipt() {
+        val core = open()
+        val settings = core.settings()
+        val receipt = File(folder.root, "core/${ExpoBlockingCarry.RECEIPT}")
+        val carry = ExpoBlockingCarry(UnsavedSettings(settings), StoredPreferences(mapOf("blocking.ads" to false)), receipt)
+        try {
+            carry.run()
+            fail("settings that were not saved must not count as carried")
+        } catch (unsaved: CoreException.Storage) {
+            assertEquals(StorageCode.BUSY, unsaved.code)
+        }
+        assertEquals(SettingValue.Bool(false), settings.get(SettingKey.BLOCKING_ADS))
+        assertFalse(receipt.exists())
         runBlocking { core.shutdown() }
     }
 

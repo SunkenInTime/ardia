@@ -8,7 +8,6 @@ use gpui::{
 };
 use serde_json::json;
 
-use crate::look::Look;
 use crate::scale::points;
 use crate::sidebar::{hover_card, peek_backdrop};
 use crate::window::chrome::{CardPage, TabHoverCard};
@@ -110,7 +109,7 @@ impl NativeWidget for TabHoverCardWidget {
         let Some(kit) = window_look(window) else {
             return unstyled(&cx);
         };
-        let look: &Look = kit.look.ink();
+        let look = peek_backdrop::hover_card_look(&kit.look);
         let face = TabFace::of(cx.props);
         let card = TabHoverCard::of_page(
             CardPage {

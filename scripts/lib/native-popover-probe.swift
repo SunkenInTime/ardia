@@ -14,8 +14,37 @@ final class PopoverTestApp: NSApplication {
   var events: [String] = []
 }
 
+extension NSScreen {
+  static var freeAreaReads = 0
+  @objc dynamic func countedVisibleFrame() -> NSRect {
+    NSScreen.freeAreaReads += 1
+    return countedVisibleFrame()
+  }
+}
+
 @main
 struct NativePopoverProbe {
+  static func freeAreaReads(during work: () -> Void) -> Int {
+    let before = NSScreen.freeAreaReads
+    work()
+    return NSScreen.freeAreaReads - before
+  }
+
+  static func checkFreeAreaReads(_ update: String) {
+    method_exchangeImplementations(
+      class_getInstanceMethod(NSScreen.self, #selector(getter: NSScreen.visibleFrame))!,
+      class_getInstanceMethod(NSScreen.self, #selector(NSScreen.countedVisibleFrame))!)
+    let updates = { for _ in 0..<20 { ardiaPopoverUpdate(update) } }
+    let steady = freeAreaReads(during: updates)
+    precondition(steady == 0, "20 updates read the free area \(steady) times")
+    let noticed = freeAreaReads {
+      NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: NSApp)
+    }
+    precondition(noticed > 0, "a screen change must read the free area again")
+    let after = freeAreaReads(during: updates)
+    precondition(after == 0, "20 updates after a screen change read the free area \(after) times")
+  }
+
   static func checkButtonInsets(_ button: FlatButton, row: DownloadRow, style: PopoverStyle) {
     let box = button.convert(button.bounds, to: row)
     let trailing = row.bounds.maxX - box.maxX
@@ -34,10 +63,13 @@ struct NativePopoverProbe {
     let body = content.subviews.first!
     precondition(body.frame.height >= body.fittingSize.height, "\(kind) body squashed to \(body.frame.height)")
     precondition(content.safeAreaRect.width == width, "\(kind) body is \(content.safeAreaRect.width) wide, wanted \(width)")
-    guard #available(macOS 14.0, *) else { return }
-    let fill = content.layer?.backgroundColor
+    let shown = content.convert(content.safeAreaRect, to: frame)
+    precondition(
+      shown.minX == frame.bounds.maxX - shown.maxX && shown.minY == frame.bounds.maxY - shown.maxY,
+      "\(kind) content sits at \(shown) in a panel of \(frame.bounds.size), off its center")
+    precondition(content.layer?.backgroundColor?.alpha == 1, "\(kind) without glass must keep its opaque fill")
+    guard #available(macOS 26.0, *) else { return }
     precondition(popover.hasFullSizeContent && content.frame == frame.bounds, "\(kind) fill must reach under the arrow")
-    precondition(fill?.alpha == 1, "\(kind) without glass must keep its opaque fill")
     let insets = content.safeAreaInsets
     precondition(min(insets.top, insets.bottom) > 0, "\(kind) must leave the arrow clear of its body")
   }
@@ -419,6 +451,7 @@ struct NativePopoverProbe {
       checkShownChrome(kind, width: kind == "site" ? 288 : 300)
       ardiaPopoverUpdate(payload(y: 520).replacingOccurrences(of: "\"dark\":false", with: "\"dark\":true"))
       checkShownChrome(kind, width: kind == "site" ? 288 : 300)
+      if kind == "downloads" { checkFreeAreaReads(payload(y: 520)) }
       app.selected = NSWindow()
       app.anchor.keyRequests = 0
       NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: app)

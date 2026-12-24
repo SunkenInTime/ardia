@@ -256,3 +256,64 @@ test("runCheck refuses a login password it can't type before it launches anythin
   assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, false);
   assert.equal(existsSync(join(out, "01-sync-row.png")), false);
 });
+
+test("runReauthLaunches overlaps launch 2 once launch 1 binds its display, keeps output ordered, and skips launch 2 when launch 1 fails early or login is unset", async () => {
+  const events = [];
+  let finishFirst;
+  const firstDone = new Promise((resolveDone) => {
+    finishFirst = resolveDone;
+  });
+  let secondRunning;
+  const secondEntered = new Promise((resolveEntered) => {
+    secondRunning = resolveEntered;
+  });
+  const overlapping = await check.runReauthLaunches({
+    hasLogin: true,
+    runFirst: async (out, onDisplayBound) => {
+      events.push("first-start");
+      onDisplayBound();
+      await secondEntered;
+      out.push("PASS  launch 1", "PASS  cancel", "PASS  wrong-password");
+      events.push("first-end");
+      finishFirst();
+    },
+    runSecond: async (out) => {
+      events.push("second-start");
+      secondRunning();
+      out.push("PASS  launch 2", "PASS  login-password");
+      await firstDone;
+      events.push("second-end");
+    },
+  });
+  assert.equal(overlapping.secondStarted, true);
+  assert.deepEqual(overlapping.failures, []);
+  assert.deepEqual(overlapping.results, ["PASS  launch 1", "PASS  cancel", "PASS  wrong-password", "PASS  launch 2", "PASS  login-password"]);
+  assert.deepEqual(events, ["first-start", "second-start", "first-end", "second-end"]);
+
+  const earlyFail = await check.runReauthLaunches({
+    hasLogin: true,
+    runFirst: async () => {
+      throw new Error("no display");
+    },
+    runSecond: async () => {
+      throw new Error("should not start");
+    },
+  });
+  assert.equal(earlyFail.secondStarted, false);
+  assert.equal(earlyFail.failures.length, 1);
+  assert.match(earlyFail.failures[0].message, /no display/);
+
+  const noLogin = await check.runReauthLaunches({
+    hasLogin: false,
+    runFirst: async (out, onDisplayBound) => {
+      onDisplayBound();
+      out.push("PASS  launch 1");
+    },
+    runSecond: async () => {
+      throw new Error("should not start without login");
+    },
+  });
+  assert.equal(noLogin.secondStarted, false);
+  assert.deepEqual(noLogin.failures, []);
+  assert.deepEqual(noLogin.results, ["PASS  launch 1", `SKIP  login-password: ${LOGIN_PASSWORD_ENV} is not set`]);
+});

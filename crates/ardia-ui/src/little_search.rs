@@ -293,7 +293,7 @@ impl LittleSearchView {
             return;
         }
         match event {
-            InputEvent::Changed { deleting } => {
+            InputEvent::Changed { edit } => {
                 self.state = self.host.store().snapshot();
                 let state = Arc::clone(&self.state);
                 self.panel.providers =
@@ -301,7 +301,7 @@ impl LittleSearchView {
                 self.panel.refresh(
                     &state,
                     &self.window_id,
-                    *deleting,
+                    *edit,
                     ardia_state::store::now_ms(),
                     cx,
                 );

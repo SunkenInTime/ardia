@@ -292,15 +292,18 @@ fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
             1u32 << bit_count
         } else {
             colors_used
-        }) * 4
+        })
+        .checked_mul(4)?
     } else if compression == 3 {
         12 // BI_BITFIELDS
     } else {
         0
     };
 
-    let pixel_offset = 14 + header_size + color_table_size;
-    let file_size = 14 + dib.len() as u32;
+    let pixel_offset = 14u32
+        .checked_add(header_size)?
+        .checked_add(color_table_size)?;
+    let file_size = 14u32.checked_add(u32::try_from(dib.len()).ok()?)?;
 
     let mut bmp = Vec::with_capacity(file_size as usize);
     bmp.extend_from_slice(b"BM");
@@ -399,4 +402,32 @@ impl Drop for LockedGlobal {
 pub(crate) fn read_raw_clipboard_text() -> Option<String> {
     let _clip = ClipboardGuard::open()?;
     get_clipboard_string(CF_UNICODETEXT.0 as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convert_dib_to_bmp;
+
+    fn paletted_dib(header_size: u32, colors_used: u32) -> [u8; 40] {
+        let mut dib = [0u8; 40];
+        dib[0..4].copy_from_slice(&header_size.to_le_bytes());
+        dib[14..16].copy_from_slice(&8u16.to_le_bytes());
+        dib[32..36].copy_from_slice(&colors_used.to_le_bytes());
+        dib
+    }
+
+    #[test]
+    fn rejects_overflowing_dib_pixel_offsets() {
+        assert!(convert_dib_to_bmp(&paletted_dib(40, u32::MAX)).is_none());
+        assert!(convert_dib_to_bmp(&paletted_dib(40, u32::MAX / 4)).is_none());
+        assert!(convert_dib_to_bmp(&paletted_dib(u32::MAX, 1)).is_none());
+    }
+
+    #[test]
+    fn a_valid_dib_points_past_its_palette() {
+        let bmp = convert_dib_to_bmp(&paletted_dib(40, 2)).unwrap();
+        assert_eq!(&bmp[0..2], b"BM");
+        assert_eq!(bmp[2..6], 54u32.to_le_bytes());
+        assert_eq!(bmp[10..14], 62u32.to_le_bytes());
+    }
 }

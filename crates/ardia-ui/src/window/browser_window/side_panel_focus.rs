@@ -84,7 +84,7 @@ impl BrowserWindowView {
             || keys.is_focused(window);
         if !window.is_window_active() {
             ardia_telemetry::counts::count("extension_side_panel_focus_left_inactive");
-        } else if self.menu_or_prompt_holds_keys() {
+        } else if self.menu_or_prompt_holds_keys(cx) {
             ardia_telemetry::counts::count("extension_side_panel_focus_left_with_owner");
         } else if keyboard_in_panel
             || (opened_fresh

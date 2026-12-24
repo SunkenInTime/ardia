@@ -1,9 +1,11 @@
 use super::FolderWatcher;
-use super::tests::{EVENT_CEILING, channel_watcher, expect_watched, tmp_sub, watch_single};
+use super::tests::{EVENT_CEILING, HELD, channel_watcher, expect_watched, tmp_sub, watch_single};
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
+
+pub(super) const SHORTEST_WAITING_STOP: Duration = HELD;
 
 pub(super) fn watch_and_write(
     watcher: &FolderWatcher,

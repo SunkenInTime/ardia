@@ -1,24 +1,25 @@
 package com.ardia.browser
 
-internal class ShownPage {
+class ShownPage internal constructor() {
+    var visible: () -> Set<String> = { emptySet() }
     private var id: String? = null
     private var inFront = false
 
-    fun isShown(pageId: String): Boolean = inFront && id == pageId
+    internal fun isShown(pageId: String): Boolean = inFront && id == pageId
 
-    fun show(next: String?): String? {
+    internal fun show(next: String?): String? {
         if (id == next) return null
         id = next
         return if (inFront) next else null
     }
 
-    fun enterFront(): String? {
+    internal fun enterFront(): String? {
         if (inFront) return null
         inFront = true
         return id
     }
 
-    fun leaveFront() {
+    internal fun leaveFront() {
         inFront = false
     }
 }

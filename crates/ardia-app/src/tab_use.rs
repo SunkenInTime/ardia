@@ -10,7 +10,7 @@ use crate::coordinator::{AppCoordinator, Bridge};
 impl Bridge {
     fn tab_uses(&self) -> HashMap<TabId, TabUse> {
         let mut uses: HashMap<TabId, TabUse> = HashMap::new();
-        for tab in &self.media.book.pip_open {
+        for tab in self.media.tabs_with_pip() {
             *uses.entry(tab.clone()).or_default() |= TabUse::PICTURE_IN_PICTURE;
         }
         for (tab, session) in &self.media.book.sessions {

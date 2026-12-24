@@ -1,0 +1,413 @@
+---
+import { CHAT } from "../../../data/agentChat";
+
+const { title, prompt, plan, summary, progress } = CHAT;
+const [thinking, ...topics] = progress;
+
+const trail = [0.64, 0.634, 0.611, 0.557, 0.464, 0.369, 0.305, 0.263, 0.236, 0.218, 0.207, 0.202];
+const dots = Array.from({ length: 25 }, (_, index) => {
+  const x = (index % 5) - 2;
+  const y = Math.floor(index / 5) - 2;
+  const turn = (Math.atan2(x, -y) / (2 * Math.PI) + 1) % 1;
+  const rest = index === 12 ? 0.64 : trail[Math.floor(((1.22 - turn) % 1) * 25)] ?? 0.2;
+  return { x: 7 + x * 3, y: 7 + y * 3, rest, delay: index === 12 ? undefined : `${((turn - 1) * 1.8).toFixed(3)}s` };
+});
+---
+
+<div class="agent-chat">
+  <div class="bar" aria-hidden="true">
+    <span class="lights"><i></i><i></i><i></i></span>
+    <span class="tab">
+      <svg class="icon" data-to="2" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 2.5H2.5V13.5H13.5V7.5M7.5 8.5V6.5L12.5 1.5L14.5 3.5L9.5 8.5H7.5Z" /></svg>
+      <span class="avatar" data-from="2">N</span>
+      <span class="title"><span data-to="2">New session</span><span data-from="2">{title}</span></span>
+      <svg class="busy" viewBox="0 0 16 16" width="14" height="14" fill="currentColor">{dots.map(({ x, y, rest, delay }) => <rect class:list={{ turning: delay }} x={x} y={y} width="2" height="2" rx=".48" style={{ opacity: rest, animationDelay: delay }} />)}</svg>
+      <span class="count">1</span>
+    </span>
+  </div>
+  <div class="panel">
+    <div class="views" data-from="2" aria-hidden="true"><span class="picked">Session</span><span>Changes</span><span>More...</span></div>
+    <div class="location" data-from="2" aria-hidden="true">
+      <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 13.5V2.5H5.5L8.5 5.5H14.5V13.5H1.5Z" /></svg>No project
+    </div>
+    <div class="log" data-chat-log>
+      <p class="user" data-from="2">{prompt}</p>
+      <p class="say plan" data-from="3" data-to="8">{plan}</p>
+      <p class="status" data-from="2" data-chat-status>
+        <span class="shimmer">{thinking.text}</span>
+        {topics.map(({ from, to, text }) => <span class="topic" data-from={from} data-to={to}>{text}</span>)}
+      </p>
+      <p class="activity" data-from="8">Used <span>ardia</span></p>
+      <p class="say answer" data-from="8">{summary}</p>
+      <p class="halted" data-chat-halted>Interrupted</p>
+      <svg class="copy" data-from="8" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 3.5V1.5H1.5V10.5H4.5M6.5 14.5V5.5H14.5V14.5H6.5Z" /></svg>
+    </div>
+    <div class="composer" aria-hidden="true">
+      <p class="input"><span data-chat-typed>{prompt}</span><span class="placeholder" data-chat-placeholder><span class="ask">Ask anything</span><span class="follow">Follow up</span>, / commands, @ context</span></p>
+      <div class="tools">
+        <span class="add"><svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5V13.5M2.5 8H13.5" /></svg></span>
+        <span class="pick">Build</span>
+        <span class="pick">GPT-6.3 Astra</span>
+        <span class="pick effort">High</span>
+        <span class="send">
+          <svg class="icon arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5M11.5 7L8 3.5L4.5 7" /></svg>
+          <svg class="icon stop" viewBox="0 0 16 16" fill="currentColor"><path d="M13 3H3V13H13V3Z" /></svg>
+        </span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<style>
+  .agent-chat {
+    --deep: #080808;
+    --base: #161616;
+    --layer-1: #242424;
+    --layer-2: #2e2e2e;
+    --text: #fafafa;
+    --dim: #aeaeae;
+    --faint: #808080;
+    --line: rgb(255 255 255 / 0.1);
+    --raised: 0 0 0 0.5px rgb(255 255 255 / 0.16), 0 -0.5px 0 rgb(255 255 255 / 0.06), 0 1px 2px rgb(0 0 0 / 0.3), 0 2px 4px rgb(0 0 0 / 0.3);
+    container-type: size;
+    background: var(--deep);
+    color: var(--text);
+    font: 440 13px/16px "Inter", "Inter Fallback", sans-serif;
+    letter-spacing: 0;
+  }
+  .icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+  .bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 10px;
+    height: 44px;
+    padding: 0 14px;
+  }
+  .tab {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 28px;
+    padding: 0 8px;
+  }
+  .tab > .icon {
+    color: #dbdbdb;
+  }
+  .avatar {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    background: radial-gradient(95% 62% at 50% -15%, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.105) 55%, transparent), rgb(255 255 255 / 0.07);
+    box-shadow: inset 0 0 0 0.5px rgb(255 255 255 / 0.11);
+    color: rgb(255 255 255 / 0.8);
+    font-size: 11px;
+    font-weight: 560;
+    text-align: center;
+  }
+  .title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .busy {
+    display: none;
+    flex: none;
+    color: var(--faint);
+  }
+  .count {
+    color: var(--dim);
+  }
+  .panel {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    margin: 0 1px 8px;
+    border-radius: 10px;
+    background: var(--base);
+    box-shadow: var(--raised);
+  }
+  .views {
+    display: flex;
+    flex: none;
+    height: 36px;
+    color: var(--dim);
+    letter-spacing: -0.04px;
+  }
+  .views span {
+    display: grid;
+    flex: 1;
+    place-items: center;
+    padding-bottom: 1px;
+    box-shadow: inset 0 -1px var(--line);
+  }
+  .views .picked {
+    box-shadow: inset 0 -1px var(--faint);
+    color: var(--text);
+  }
+  .location {
+    display: none;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    height: 36px;
+    padding: 0 14px;
+    box-shadow: inset 0 -1px var(--line);
+    color: var(--dim);
+    letter-spacing: -0.04px;
+  }
+  .log {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    padding: 16px 16px 0;
+  }
+  .log > * {
+    flex: none;
+  }
+  .user {
+    align-self: flex-end;
+    max-width: 100%;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--layer-2);
+    font-size: 14px;
+    line-height: 21px;
+  }
+  .say {
+    font-size: 14px;
+    line-height: 22.4px;
+  }
+  .plan {
+    margin-top: 29px;
+  }
+  .status {
+    display: flex;
+    gap: 8px;
+    margin-top: 32px;
+    color: var(--dim);
+    letter-spacing: -0.04px;
+    white-space: nowrap;
+  }
+  .shimmer {
+    background: linear-gradient(90deg, transparent, rgb(250 250 250 / 0.85), transparent) -140px 0 / 140px 100% no-repeat, var(--dim);
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  .activity {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 16px;
+    margin-top: 32px;
+    color: var(--dim);
+    letter-spacing: -0.04px;
+  }
+  .activity span {
+    padding: 0 5px;
+    border-radius: 4px;
+    background: rgb(250 250 250 / 0.058);
+    color: var(--text);
+    line-height: 20px;
+  }
+  .answer {
+    margin-top: 17px;
+  }
+  .copy {
+    display: none;
+    margin: 11px 0 0 1px;
+    color: var(--faint);
+  }
+  .halted {
+    margin-top: 8px;
+    color: var(--faint);
+    font-size: 12px;
+    line-height: 20px;
+    letter-spacing: 0.05px;
+  }
+  .composer {
+    flex: none;
+    margin: 0 12px 12px;
+    border-radius: 10px;
+    background: var(--layer-1);
+    box-shadow: var(--raised);
+  }
+  .input {
+    position: relative;
+    overflow: hidden;
+    margin: 0 12px 0 16px;
+    padding: 16px 0 8px;
+    font-size: 14px;
+    line-height: 21px;
+    white-space: nowrap;
+  }
+  .placeholder {
+    display: block;
+    color: var(--faint);
+  }
+  .follow,
+  .stop {
+    display: none;
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 44px;
+    padding: 0 8px;
+  }
+  .add,
+  .send {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+  }
+  .add {
+    margin-right: 2px;
+    color: var(--faint);
+  }
+  .pick {
+    padding: 0 10.7px;
+    color: var(--dim);
+    line-height: 28px;
+    letter-spacing: -0.04px;
+    font-feature-settings: "tnum";
+    white-space: nowrap;
+  }
+  .send {
+    margin-left: auto;
+    background: linear-gradient(rgb(255 255 255 / 0.6), transparent), #dbdbdb;
+    box-shadow: 0 -0.5px 0 rgb(255 255 255 / 0.3), 0 0 0 0.5px rgb(255 255 255 / 0.4), 0 1px 2px rgb(0 0 0 / 0.4);
+    color: var(--base);
+    opacity: 0.4;
+  }
+
+  :global(.demo[data-reached~="3"]) .status {
+    margin-top: 8px;
+  }
+  :global(.demo:not([data-reached~="3"])) .halted {
+    margin-top: 30px;
+  }
+  :global(.demo[data-step="1"]) .send,
+  :global(.demo[data-state="running"][data-reached~="2"]) .send {
+    opacity: 1;
+  }
+  :global(.demo[data-state="running"][data-reached~="2"]) :is(.busy, .stop) {
+    display: block;
+  }
+  :global(.demo[data-state="running"][data-reached~="2"]) .follow {
+    display: inline;
+  }
+  :global(.demo[data-state="running"][data-reached~="2"]) :is(.arrow, .ask) {
+    display: none;
+  }
+
+  @container (min-height: 431px) {
+    .copy {
+      display: block;
+    }
+  }
+  @container (min-height: 467px) {
+    .location {
+      display: flex;
+    }
+  }
+  @container (max-height: 393px) {
+    .log {
+      padding-top: 8px;
+    }
+  }
+  @container (max-height: 373px) {
+    .activity {
+      margin-top: 22px;
+    }
+  }
+  @container (max-width: 321px) {
+    .effort {
+      display: none;
+    }
+    .user {
+      padding-inline: 8px;
+    }
+  }
+  @container (max-width: 290px) {
+    .user,
+    .say {
+      font-size: 12px;
+      line-height: 18px;
+    }
+  }
+  @container (max-height: 320px) {
+    .views,
+    .plan {
+      display: none;
+    }
+    .log {
+      padding-top: 6px;
+    }
+    :global(.demo[data-reached~="2"]) .status {
+      margin-top: 20px;
+    }
+    :global(.demo[data-reached~="2"]) .halted {
+      margin-top: 18px;
+    }
+    .panel {
+      margin-bottom: 1px;
+    }
+    :global(.demo[data-reached~="8"]) :is(.user, .activity) {
+      display: none;
+    }
+    .answer {
+      margin-top: 4px;
+    }
+  }
+
+  @container (max-width: 290px) and (max-height: 320px) {
+    :global(.demo[data-reached~="2"]) :is(.status, .halted) {
+      margin-top: 10px;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .agent-chat .shimmer {
+      animation: opencode-sweep 1.33s linear infinite;
+    }
+    .turning {
+      animation: opencode-turn 1.8s linear infinite;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-chat .shimmer {
+      background: none;
+      color: var(--text);
+      font-weight: 530;
+    }
+  }
+  @keyframes opencode-sweep {
+    to { background-position: 53px 0; }
+  }
+  @keyframes opencode-turn {
+    0% { opacity: 1; }
+    4% { opacity: 0.634; }
+    12% { opacity: 0.557; }
+    20% { opacity: 0.369; }
+    28% { opacity: 0.263; }
+    40%, 95% { opacity: 0.2; }
+    100% { opacity: 1; }
+  }
+</style>

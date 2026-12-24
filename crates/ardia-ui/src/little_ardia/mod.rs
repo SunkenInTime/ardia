@@ -161,7 +161,7 @@ impl LittleArdiaWindowView {
         let panel = CommandPanel::new(cx);
         let rename = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
         let little_find = find::LittleFind::new(cx);
-        let focus = cx.focus_handle();
+        let focus = cx.focus_handle().leaves_keys_to_pointer();
         let subscriptions = vec![
             cx.on_focus(&focus, window, |_, window, cx| {
                 cx.defer_in(window, |this, window, cx| {
@@ -576,7 +576,7 @@ impl LittleArdiaWindowView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            InputEvent::Changed { deleting } => {
+            InputEvent::Changed { edit } => {
                 let state = Arc::clone(&self.state);
                 self.panel.providers = crate::omnibox::provider_queries::discover_providers(
                     self.host.as_ref(),
@@ -586,7 +586,7 @@ impl LittleArdiaWindowView {
                 self.panel.refresh(
                     &state,
                     &self.window_id,
-                    *deleting,
+                    *edit,
                     ardia_state::store::now_ms(),
                     cx,
                 );
@@ -1444,7 +1444,10 @@ impl LittleArdiaWindowView {
             ardia_theme::layout::lights::LITTLE_ARDIA_CENTER,
             &p,
             crate::window::caption_buttons::platform(),
-            window.is_maximized(),
+            crate::window::caption_buttons::maximized_for_buttons(
+                crate::window::caption_buttons::platform(),
+                window,
+            ),
             crate::window::caption_buttons::WindowFrame::of(window, window.is_fullscreen()),
             {
                 let host = Arc::clone(&self.host);
@@ -1621,6 +1624,7 @@ impl LittleArdiaWindowView {
                 let card = crate::popovers::extensions::extension_popup(
                     &chrome,
                     &popup,
+                    crate::site::seat::PanelColumn::whole(chrome.layout.page()),
                     width,
                     window.scale_factor(),
                     body,

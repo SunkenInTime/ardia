@@ -30,6 +30,11 @@ on:
       - "engine/ardiacore/src/ardia/core/**"
       - "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
       - "scripts/windows/**"
+      - "!scripts/windows/engine/**"
+      - "scripts/windows/engine/prebuilt.json"
+      - "scripts/windows/engine/inputs/Ardia.ico"
+      - "!scripts/windows/film-gpui.ps1"
+      - "!scripts/windows/keep-in-front.ps1"
       - "scripts/release/windows-*"
       - "scripts/verify-packaged-features.mjs"
       - "scripts/lib/control-start.mjs"
@@ -40,6 +45,7 @@ on:
       - "scripts/ci/gpui-plan.py"
       - "scripts/ci/gpui-tests.py"
       - ".github/actions/rust-env/**"
+      - "!.github/actions/rust-env/install-nextest/**"
       - ".github/actions/rust-cache-save/**"
       - ".github/actions/tune-runner/**"
       - ".github/actions/ubo/**"
@@ -291,7 +297,7 @@ jobs:
   gpui-x64-build:
     name: Windows GPUI (x64 build)
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.build != 'arm64-app' && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'arm64-app' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
@@ -307,11 +313,12 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
     steps:
-      - name: Skip the build when no Windows package input changed
+      - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
         shell: bash
         run: |
-          echo "::notice::Windows GPUI skips the build, smoke test and installer: this change touches no Windows packaging, platform, engine or dependency file."
+          echo "::error::The change scope didn't say whether to build, so nothing was built."
+          exit 1
       - &start-build-defender
         name: Start Windows Defender exclusions
         if: env.PACKAGE_BUILD == 'true' && runner.environment == 'github-hosted'
@@ -738,7 +745,7 @@ jobs:
   gpui-x64:
     name: Windows GPUI (x64)
     needs: [gate, identity, gpui-x64-build]
-    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && needs.gpui-x64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && needs.gpui-x64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'windows-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     permissions:
@@ -751,11 +758,12 @@ jobs:
       VERSION: ${{ needs.identity.outputs.version }}
       BUILD: ${{ needs.identity.outputs.build }}
     steps:
-      - name: Skip the package verification when no Windows package input changed
+      - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
         shell: bash
         run: |
-          echo "::notice::Windows GPUI skips packaging, smoke test and installer: this change touches no Windows packaging, platform, engine or dependency file."
+          echo "::error::The change scope didn't say whether to build, so nothing was built."
+          exit 1
       - &start-defender
         name: Start Windows Defender exclusions
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
@@ -1236,7 +1244,7 @@ jobs:
   gpui-arm64-build:
     name: Windows GPUI (arm64 build)
     needs: [gate, identity]
-    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && (needs.identity.outputs.arm64_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.arm64_build == 'true' && 'blacksmith-8vcpu-windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
@@ -1252,11 +1260,12 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
     steps:
-      - name: Skip the build when Windows Arm64 is not in scope
+      - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
         shell: bash
         run: |
-          echo "::notice::Windows GPUI (arm64) skips runs without full Windows scope. Releases, full Windows changes and the full-ci label build Windows Arm64."
+          echo "::error::The change scope didn't say whether to build, so nothing was built."
+          exit 1
       - *start-build-defender
       - name: Start MSVC ARM64 toolchain and redist check
         if: env.PACKAGE_BUILD == 'true'
@@ -1402,7 +1411,7 @@ jobs:
   gpui-arm64:
     name: Windows GPUI (arm64)
     needs: [gate, identity, gpui-arm64-build]
-    if: ${{ !cancelled() && inputs.build != 'arm64-app' && needs.identity.result == 'success' && needs.gpui-arm64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && inputs.build != 'arm64-app' && needs.identity.result == 'success' && (needs.identity.outputs.arm64_build != 'false' || inputs.version != '') && needs.gpui-arm64-build.result == 'success' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ${{ needs.identity.outputs.arm64_build == 'true' && 'windows-11-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
@@ -1414,11 +1423,12 @@ jobs:
       VERSION: ${{ needs.identity.outputs.version }}
       BUILD: ${{ needs.identity.outputs.build }}
     steps:
-      - name: Skip the package verification when Windows Arm64 is not in scope
+      - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
         shell: bash
         run: |
-          echo "::notice::Windows GPUI (arm64) skips runs without full Windows scope. Releases, full Windows changes and the full-ci label build Windows Arm64."
+          echo "::error::The change scope didn't say whether to build, so nothing was built."
+          exit 1
       - *start-defender
       - *windows-git
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
