@@ -172,7 +172,7 @@ pub enum ControlStopKind {
 
 impl ControlStopKind {
     pub fn of(reason: &str) -> ControlStopKind {
-        if reason.contains("turned off by your administrator") {
+        if reason.starts_with("Remote debugging is turned off by your administrator") {
             ControlStopKind::Policy
         } else if reason.starts_with("Couldn't listen") {
             ControlStopKind::Listen
@@ -1294,6 +1294,7 @@ mod tests {
             r"C:\Policy\Chromium has an access list that lets someone else write there: PC\Administrators.",
             r"C:\Listen\Chromium has an access list that lets someone else write there: ORGANIZATION\stopped.",
             r"C:\Stopped\Chromium belongs to another user: PC\Administrator.",
+            r"C:\Ardia\Chromium belongs to another user: PC\turned off by your administrator.",
         ] {
             assert_eq!(of(folder_refusal), ControlFailure::Publish);
         }
