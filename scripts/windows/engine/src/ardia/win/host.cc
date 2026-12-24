@@ -43,6 +43,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/win/windows_version.h"
@@ -319,6 +320,10 @@ LRESULT CALLBACK ParentProcedure(HWND window,
   }
   if (message == WM_NCDESTROY) {
     ::RemoveWindowSubclass(window, &ParentProcedure, id);
+  }
+  if (message == WM_SYSCOMMAND) {
+    base::CurrentThread::ScopedAllowApplicationTasksInNativeNestedLoop allow;
+    return ::DefSubclassProc(window, message, w_param, l_param);
   }
   return ::DefSubclassProc(window, message, w_param, l_param);
 }

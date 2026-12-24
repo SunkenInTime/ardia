@@ -208,8 +208,10 @@ The bullets below that name the React Native app describe what it did, for an up
   as a press outside every popover of its window.
 - Native modals (confirm and alert, the prompt, the open, save and folder pickers; `NativeDialogs.h`, `SaveDialog.h`)
   run on a thread of their own (`ModalThread.h` `RunModal`, a COM STA thread), never on the UI thread. The app shares
-  that thread with Chromium's browser UI, and Chromium runs none of its own tasks inside a native modal loop, so a
-  dialog there stalled every window's pages until it closed (#1672: in the VM, Chromium's DevTools list gave no answer
+  that thread with Chromium's browser UI, and Chromium runs none of its own tasks inside a native modal loop unless the
+  code that enters it allows them (`ParentProcedure` in `host.cc` does while an app window that holds pages is moved
+  or resized, #14380), so a dialog there stalled every window's pages until it closed (#1672: in the VM, Chromium's
+  DevTools list gave no answer
   for 5 s while "Close 2 tabs?" was open and a page asked in another window stayed "Untitled"). No dialog is owned by
   a window on another thread: that joins the two threads' input queues, and WinAppSDK's input (`Microsoft.UI.Input.dll`)
   then fails fast (`0xc0000602`) when the app quits. The dialog thread owns the dialog by a hidden window of its own
