@@ -231,7 +231,7 @@ pub fn file_icon_png(path: &str, points: f64) -> Option<Vec<u8>> {
     png_of(&shell_icon(path, side)?)
 }
 
-fn program_of(pid: i32) -> Option<String> {
+pub(crate) fn program_of(pid: i32) -> Option<String> {
     let process = unsafe {
         OpenProcess(
             PROCESS_QUERY_LIMITED_INFORMATION,
