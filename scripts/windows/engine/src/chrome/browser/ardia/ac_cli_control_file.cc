@@ -111,7 +111,7 @@ std::wstring SidText(PSID sid) {
   return raw;
 }
 
-std::wstring ThisPcSid() {
+std::wstring PcSidOutsideDomain() {
   LSA_OBJECT_ATTRIBUTES attributes{};
   LSA_HANDLE lsa = nullptr;
   void* info = nullptr;
@@ -120,7 +120,14 @@ std::wstring ThisPcSid() {
                                    POLICY_VIEW_LOCAL_INFORMATION, &lsa))) {
     return sid;
   }
+  bool outside_domain = false;
   if (LSA_SUCCESS(::LsaQueryInformationPolicy(
+          lsa, PolicyDnsDomainInformation, &info))) {
+    outside_domain = !static_cast<POLICY_DNS_DOMAIN_INFO*>(info)->Sid;
+    ::LsaFreeMemory(info);
+  }
+  if (outside_domain &&
+      LSA_SUCCESS(::LsaQueryInformationPolicy(
           lsa, PolicyAccountDomainInformation, &info))) {
     sid = SidText(static_cast<POLICY_ACCOUNT_DOMAIN_INFO*>(info)->DomainSid);
     ::LsaFreeMemory(info);
@@ -137,7 +144,7 @@ std::string AccountText(const std::wstring& sid) {
   SID_NAME_USE use = SidTypeUnknown;
   PSID raw = nullptr;
   bool missing = false;
-  if (policy::BelongsToThisPc(sid, ThisPcSid()) &&
+  if (policy::BelongsToThisPc(sid, PcSidOutsideDomain()) &&
       ::ConvertStringSidToSidW(sid.c_str(), &raw)) {
     const Local owned(raw);
     if (!::LookupAccountSidW(nullptr, raw, name.data(), &name_size,
