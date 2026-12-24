@@ -54,13 +54,12 @@ impl Page {
         let applied = policy(&self.profile, &origin);
         self.apply_rules(&applied);
         let me = Rc::downgrade(self);
-        let at = origin.clone();
         when_known(&self.profile, url, move || {
             let Some(page) = me.upgrade().filter(|page| !page.closed.get()) else {
                 return;
             };
-            let now = policy(&page.profile, &at);
-            let still_there = origin_of(&page.source()).as_deref() == Some(at.as_str());
+            let now = policy(&page.profile, &origin);
+            let still_there = origin_of(&page.source()).as_deref() == Some(origin.as_str());
             if still_there && (now.javascript, now.images) != (applied.javascript, applied.images) {
                 page.apply_rules(&now);
                 if let Some(live) = page.live() {

@@ -226,8 +226,9 @@ mod tests {
     }
 
     fn site(host: &str) -> String {
-        let parts: Vec<&str> = host.rsplit('.').take(2).collect();
-        parts.into_iter().rev().collect::<Vec<_>>().join(".")
+        let mut parts: Vec<&str> = host.rsplit('.').take(2).collect();
+        parts.reverse();
+        parts.join(".")
     }
 
     #[test]
