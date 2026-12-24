@@ -39,6 +39,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 ChangesAssociations=yes
+ChangesEnvironment=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
@@ -799,6 +800,36 @@ begin
     UpdateLoginItems;
 end;
 
+procedure TakeCommandOffPath(Folder, EnvironmentKey: String);
+var
+  Marker, Rest, Piece, Kept: String;
+  At: Integer;
+  Found: Boolean;
+begin
+  Marker := Folder + '\.on-path';
+  if not FileExists(Marker) then Exit;
+  if RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Rest) then
+  begin
+    Found := False;
+    Kept := '';
+    Rest := Rest + ';';
+    while Rest <> '' do
+    begin
+      At := Pos(';', Rest);
+      Piece := Copy(Rest, 1, At - 1);
+      Delete(Rest, 1, At);
+      if CompareText(RemoveBackslash(Piece), Folder) = 0 then
+        Found := True
+      else
+        Kept := Kept + Piece + ';';
+    end;
+    Delete(Kept, Length(Kept), 1);
+    if Found then
+      RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Kept);
+  end;
+  DeleteFile(Marker);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
@@ -810,5 +841,6 @@ begin
     RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
     RegDeleteKeyIfEmpty(HKCU, PendingOwnKey);
     RegDeleteKeyIfEmpty(HKCU, PendingOwnParentKey);
+    TakeCommandOffPath(ExpandConstant('{localappdata}\Ardia\bin'), 'Environment');
   end;
 end;

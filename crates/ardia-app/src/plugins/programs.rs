@@ -1476,6 +1476,8 @@ pub fn withdraw_all_but(
 
 mod launcher;
 mod os;
+mod settle;
+pub use settle::settle_bin;
 
 #[cfg(test)]
 pub mod tests;
