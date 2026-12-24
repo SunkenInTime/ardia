@@ -148,6 +148,7 @@ chromium chromium-ardia-linux-layer.patch linux
 chromium chromium-linux-background-windows.patch linux,win
 chromium chromium-linux-launch-config.patch linux
 chromium chromium-linux-companion-browsers.patch linux,win
+chromium chromium-desktop-hosted-closed-tabs.patch linux,win
 chromium chromium-linux-page-agent.patch linux,win
 chromium chromium-linux-page-prompts.patch linux,win
 chromium chromium-linux-navigation-hold-hook.patch linux,win

@@ -49,6 +49,7 @@
 #include "ardia/linux/ac_linux_sync_service.h"
 #include "ardia/linux/ac_linux_desktop_core.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
+#include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_platform.h"
 #include "ardia/desktop/ac_desktop_search_engine_policy.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
@@ -9142,6 +9143,7 @@ void StartLinuxHost() {
   ardia::desktop::Platform().InstallReauth();
   ardia::InstallCliTabInterceptors();
   ardia::desktop::InstallDesktopLeaveQuestion();
+  ardia::desktop::SkipAutomationTabsInTabRestore();
   ardiacore::InstallLinuxAgentPermissionPrompts();
   g_ardia_will_create_subresource_url_loader_factory =
       &ardia::MaybeProxyLeanURLLoaderFactory;

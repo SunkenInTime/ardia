@@ -3,6 +3,7 @@
 #include <memory>
 #include <utility>
 
+#include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
@@ -34,6 +35,7 @@
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/performance_manager/public/decorators/page_live_state_decorator.h"
 #include "components/prefs/pref_service.h"
+#include "components/sessions/content/content_live_tab.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_context.h"
@@ -102,6 +104,20 @@ CommittedQuitState CommittedQuitWatch::Read(
         return true;
       });
   return state;
+}
+
+namespace {
+
+bool LiveTabInAutomationWindow(sessions::LiveTab* live_tab, SessionID*) {
+  return live_tab &&
+         ardiacore::InAutomationWindow(
+             &static_cast<sessions::ContentLiveTab*>(live_tab)->GetWebContents());
+}
+
+}
+
+void SkipAutomationTabsInTabRestore() {
+  g_ardia_live_tab_skips_restore = &LiveTabInAutomationWindow;
 }
 
 DesktopHostCore::DesktopHostCore() = default;
