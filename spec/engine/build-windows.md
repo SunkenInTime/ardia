@@ -338,6 +338,7 @@ a Windows build needs.
 | `chromium-tab-strip-colors-without-active-tab.patch` | applies | OS-neutral | Gives empty strips a colour provider |
 | `chromium-cef-carryover-mac.patch` | left out (`mac`) | Mac only | Remote Cocoa and Mac key conversion build only on macOS. Bubble placement is the same on Windows either way, and only the Mac host supplies a ResourceBundle delegate to `LoadLocalState` |
 | `chromium-autofill-address-bubble-window.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
+| `chromium-fedcm-sign-in-prompt.patch` | applies | OS-neutral | Shared; companion Browsers' prompts go to the window that shows their page |
 | `chromium-device-chooser-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-media-access-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
 | `chromium-cast-dialog-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |

@@ -15,6 +15,7 @@ chromium chromium-private-profile-browser-lifetime.patch
 chromium chromium-tab-strip-colors-without-active-tab.patch
 chromium chromium-cef-carryover-mac.patch mac
 chromium chromium-autofill-address-bubble-window.patch
+chromium chromium-fedcm-sign-in-prompt.patch
 chromium chromium-device-chooser-hook.patch
 chromium chromium-media-access-hook.patch
 chromium chromium-cast-dialog-hook.patch

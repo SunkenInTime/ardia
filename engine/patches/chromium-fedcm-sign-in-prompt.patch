@@ -1,0 +1,97 @@
+SPDX-License-Identifier: GPL-3.0-only
+Reverts helium/core/disable-fedcm-bubble.patch (GPL-3.0, The Helium Authors), which hides every FedCM account
+bubble and leaves a passive "Sign in with" request pending. The bubble is parented to the window that holds its
+page: ArdiaCore's Mac Browsers have no page view to anchor to, and a companion Browser's own window is never
+shown. It hides while the host hides the page, which Chrome's tab strip doesn't report.
+
+--- a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc
++++ b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.cc
+@@ -1292,10 +1292,27 @@ std::unique_ptr<views::Widget> FedCmAcco
+   std::unique_ptr<views::Widget> dialog_widget;
+   CHECK(account_selection_view_);
+   if (dialog_type_ == DialogType::BUBBLE) {
++    const gfx::NativeWindow page_window =
++        web_contents()->GetTopLevelNativeWindow();
++    views::Widget* page_widget =
++        page_window ? views::Widget::GetWidgetForNativeWindow(page_window)
++                    : nullptr;
++    if (!page_widget) {
++      page_widget =
++          BrowserElementsViews::From(tab_->GetBrowserWindowInterface())
++              ->GetPrimaryWindowWidget();
++    }
++    views::View* anchor_view = GetAnchorView();
++    if (anchor_view && anchor_view->GetWidget() != page_widget) {
++      anchor_view = nullptr;
++    }
+     widget_delegate_ = std::make_unique<AccountSelectionBubbleDelegate>(
+         base::WrapUnique(views::AsViewClass<AccountSelectionBubbleView>(
+             parked_dialog_view_.release())),
+-        GetAnchorView());
++        anchor_view);
++    if (!anchor_view) {
++      widget_delegate_->AsBubbleDialogDelegate()->SetAnchorWidget(page_widget);
++    }
+     dialog_widget =
+         base::WrapUnique(views::BubbleDialogDelegate::CreateBubbleDeprecated(
+             widget_delegate_.get()->AsBubbleDialogDelegate(),
+@@ -1417,6 +1434,18 @@ void FedCmAccountSelectionView::PrimaryM
+   UpdateDialogVisibilityAndPosition();
+ }
+ 
++void FedCmAccountSelectionView::OnVisibilityChanged(
++    content::Visibility visibility) {
++  if (!tab_ || dialog_type_ != DialogType::BUBBLE) {
++    return;
++  }
++  if (dialog_widget_ && IsDialogManaged(dialog_widget_.get())) {
++    UpdateDialogVisibility(true);
++  } else if (visibility != content::Visibility::HIDDEN && tab_->IsActivated()) {
++    UpdateDialogVisibilityAndPosition();
++  }
++}
++
+ void FedCmAccountSelectionView::HideDialogWidget() {
+   UpdateDialogVisibility(false);
+   scoped_ignore_input_events_.reset();
+@@ -1631,8 +1660,28 @@ void FedCmAccountSelectionView::ShouldSh
+   }
+ 
+   if (dialog_type_ == DialogType::BUBBLE) {
+-    should_show = false;
+-    return;
++    // Hide the bubble dialog if it can't fit.
++    if (!CanFitInWebContents()) {
++      should_show = false;
++    }
++
++    // Or if a popup is showing.
++    if (popup_window_) {
++      should_show = false;
++    }
++
++    // Or if we want to hide until Show*() is called.
++    if (hide_dialog_widget_after_idp_login_popup_) {
++      should_show = false;
++    }
++
++    if (!tab_->CanShowModalUI()) {
++      should_show = false;
++    }
++
++    if (web_contents()->GetVisibility() == content::Visibility::HIDDEN) {
++      should_show = false;
++    }
+   }
+ }
+ 
+--- a/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h
++++ b/chrome/browser/ui/views/webid/fedcm_account_selection_view_desktop.h
+@@ -181,6 +181,7 @@ class FedCmAccountSelectionView : public
+           on_shown_async) override;
+   void CloseModalDialog() override;
+   void PrimaryMainFrameWasResized(bool width_changed) override;
++  void OnVisibilityChanged(content::Visibility visibility) override;
+ 
+   // views::WidgetObserver:
+   void OnWidgetVisibilityChanged(views::Widget* widget, bool visible) override;
