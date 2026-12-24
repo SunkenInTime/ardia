@@ -172,11 +172,12 @@ impl Tx<'_> {
     pub(super) fn set_window_frame(
         &mut self,
         window: &WindowId,
-        frame: Option<Frame>,
-        maximized: bool,
+        placement: Option<crate::windows::WindowPlacement>,
         fitted: bool,
     ) -> Result<(), ActionError> {
-        let frame = frame.filter(Frame::is_valid);
+        let maximized = placement.is_some_and(|p| p.maximized);
+        let placement = placement.filter(|p| p.frame.is_valid());
+        let frame = placement.map(|p| p.frame);
         let current = self.require_window(window)?;
         let resized = match (current.frame, frame) {
             (Some(was), Some(now)) => was.width != now.width || was.height != now.height,
@@ -189,6 +190,8 @@ impl Tx<'_> {
                 w.restored_frame = w.frame;
             }
             w.frame = frame;
+            w.frame_display = placement.and_then(|p| p.display);
+            w.chrome.frame_from_drop = false;
             w.maximized = maximized;
         })?;
         if let Some(frame) = frame.filter(|_| little && resized && !fitted) {
@@ -305,6 +308,7 @@ impl Tx<'_> {
             window: ClosedWindowFrame {
                 profile_id: Some(w.profile_id.clone()),
                 frame: w.frame,
+                frame_display: w.frame_display,
                 restored_frame: w.restored_frame,
                 maximized: w.maximized,
                 tab_layout: w.tab_layout,
@@ -1069,10 +1073,11 @@ impl Tx<'_> {
             None,
             frame,
         )?;
-        if let Some(on) = source.auto_hide_tabs {
-            if let Some(w) = self.window_mut(&id) {
-                w.auto_hide_tabs = Some(on);
-            }
+        if let Some(w) = self.window_mut(&id) {
+            w.chrome.frame_from_drop = frame.is_some();
+            w.auto_hide_tabs = source.auto_hide_tabs;
+        }
+        if source.auto_hide_tabs.is_some() {
             self.out.counts.push(("torn_off_windows_kept_auto_hide", 1));
         }
         let blank: Vec<TabId> = self.s.windows[&id]

@@ -570,8 +570,7 @@ fn downloads_at_the_window_corner_keep_their_rounded_edge(cx: &mut TestAppContex
                 .clone();
             host.dispatch(ardia_state::Action::SetWindowFrame {
                 window,
-                frame: Some(ardia_state::model::Frame::new(0.0, 0.0, 1280.0, 800.0)),
-                maximized: false,
+                placement: Some(ardia_state::model::Frame::new(0.0, 0.0, 1280.0, 800.0).into()),
                 fitted: false,
             });
         });

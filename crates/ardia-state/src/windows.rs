@@ -153,6 +153,7 @@ impl Toast {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowChrome {
     pub engine_window: Option<String>,
+    pub frame_from_drop: bool,
     pub sidebar_peeking: bool,
     pub pager_offset: f32,
     pub selection: Vec<TabId>,
@@ -179,6 +180,7 @@ impl WindowChrome {
     pub fn eq_ignoring_command_bar(&self, other: &WindowChrome) -> bool {
         let WindowChrome {
             engine_window,
+            frame_from_drop,
             sidebar_peeking,
             pager_offset,
             selection,
@@ -195,6 +197,7 @@ impl WindowChrome {
             strip_returns,
         } = self;
         *engine_window == other.engine_window
+            && *frame_from_drop == other.frame_from_drop
             && *sidebar_peeking == other.sidebar_peeking
             && *pager_offset == other.pager_offset
             && *selection == other.selection
@@ -235,6 +238,12 @@ pub struct BrowserWindow {
     pub auto_hide_tabs: Option<bool>,
     #[serde(default, deserialize_with = "frame")]
     pub frame: Option<Frame>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub frame_display: Option<DisplayUuid>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -299,13 +308,31 @@ pub struct EmptiedProfile {
     pub window_id: WindowId,
 }
 
+pub type DisplayUuid = [u8; 16];
+
 pub const LAST_WINDOW_PLACEMENT: &str = "lastWindowPlacement";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlacement {
     pub frame: Frame,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "json::lenient_option"
+    )]
+    pub display: Option<DisplayUuid>,
     #[serde(default)]
     pub maximized: bool,
+}
+
+impl From<Frame> for WindowPlacement {
+    fn from(frame: Frame) -> Self {
+        Self {
+            frame,
+            display: None,
+            maximized: false,
+        }
+    }
 }
 
 pub const LEGACY_WINDOW_KEYS: [&str; 3] = ["incognito", "sidebarOpen", "chromeWindow"];
@@ -330,6 +357,7 @@ impl BrowserWindow {
             tab_layout: None,
             auto_hide_tabs: None,
             frame: None,
+            frame_display: None,
             restored_frame: None,
             maximized: false,
             full_screen: None,
@@ -358,6 +386,7 @@ impl BrowserWindow {
             tab_layout,
             auto_hide_tabs,
             frame,
+            frame_display,
             restored_frame,
             maximized,
             full_screen,
@@ -378,6 +407,7 @@ impl BrowserWindow {
             && *tab_layout == other.tab_layout
             && *auto_hide_tabs == other.auto_hide_tabs
             && *frame == other.frame
+            && *frame_display == other.frame_display
             && *restored_frame == other.restored_frame
             && *maximized == other.maximized
             && *full_screen == other.full_screen
@@ -475,6 +505,7 @@ mod tests {
             with("tab_layout", |w| w.tab_layout = Some(TabLayout::Top)),
             with("auto_hide_tabs", |w| w.auto_hide_tabs = Some(true)),
             with("frame", |w| w.frame = Some(Frame::new(1.0, 2.0, 3.0, 4.0))),
+            with("frame_display", |w| w.frame_display = Some([7; 16])),
             with("restored_frame", |w| {
                 w.restored_frame = Some(Frame::new(1.0, 2.0, 3.0, 4.0))
             }),
@@ -501,6 +532,7 @@ mod tests {
             with("engine_window", |w| {
                 w.chrome.engine_window = Some("e".into())
             }),
+            with("frame_from_drop", |w| w.chrome.frame_from_drop = true),
             with("sidebar_peeking", |w| w.chrome.sidebar_peeking = true),
             with("pager_offset", |w| w.chrome.pager_offset = 0.5),
             with("pager_offset_nan", |w| w.chrome.pager_offset = f32::NAN),
@@ -614,6 +646,11 @@ mod tests {
         assert_eq!(out["kind"], json!("main"));
         assert_eq!(out["frame"], json!([0, 90, 1512, 859]));
         assert!(out.get("maximized").is_none());
+        assert!(out.get("frameDisplay").is_none());
+        let mut malformed = out;
+        malformed["frameDisplay"] = json!([1, 2]);
+        let back: BrowserWindow = serde_json::from_value(malformed).unwrap();
+        assert_eq!(back, webui);
     }
 
     #[test]

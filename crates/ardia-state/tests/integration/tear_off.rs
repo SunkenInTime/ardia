@@ -1,7 +1,7 @@
-use crate::common::{World, check_invariants, counted};
+use crate::common::{World, check_invariants, counted, reloaded};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::model::{Frame, TabPin};
-use ardia_state::windows::WindowKind;
+use ardia_state::windows::{WindowKind, WindowPlacement};
 use ardia_state::{TabId, WindowId};
 
 fn window_with(w: &mut World, urls: &[&str]) -> (WindowId, Vec<TabId>) {
@@ -26,6 +26,8 @@ fn torn_off_tabs_open_in_a_new_window_at_the_frame_asked_for() {
     assert_ne!(made, source);
     assert_eq!(w.state.windows[&made].kind, WindowKind::Main);
     assert_eq!(w.state.windows[&made].frame, Some(frame));
+    assert!(w.state.windows[&made].chrome.frame_from_drop);
+    assert!(!w.state.windows[&source].chrome.frame_from_drop);
     assert_eq!(
         w.urls(&made),
         ["https://b.com/", "https://c.com/"],
@@ -39,6 +41,28 @@ fn torn_off_tabs_open_in_a_new_window_at_the_frame_asked_for() {
     );
     assert!(w.urls(&source).contains(&"https://a.com/".to_owned()));
     assert_eq!(w.active(&source), tabs[0], "the source shows a tab it kept");
+    w.act(Action::SetWindowFrame {
+        window: made.clone(),
+        placement: Some(WindowPlacement {
+            frame,
+            display: Some([9; 16]),
+            maximized: false,
+        }),
+        fitted: false,
+    });
+    assert!(!w.state.windows[&made].chrome.frame_from_drop);
+    let restored = reloaded(&w.state, w.now);
+    assert_eq!(restored.windows[&made].frame_display, Some([9; 16]));
+    w.act(Action::CloseWindow { window: made });
+    w.state = reloaded(&w.state, w.now);
+    let reopened = w
+        .act(Action::ReopenClosed {
+            window: Some(source),
+        })
+        .window
+        .expect("reopened window");
+    assert_eq!(w.state.windows[&reopened].frame, Some(frame));
+    assert_eq!(w.state.windows[&reopened].frame_display, Some([9; 16]));
     check_invariants(&w.state);
 }
 
@@ -59,6 +83,7 @@ fn a_torn_off_window_keeps_its_source_windows_auto_hide_choice() {
             frame: None,
         });
         let made = out.window.clone().unwrap();
+        assert!(!w.state.windows[&made].chrome.frame_from_drop);
         assert_eq!(w.state.windows[&made].auto_hide_tabs, chosen, "{chosen:?}");
         assert_eq!(
             counted(&out.counts, "torn_off_windows_kept_auto_hide"),
