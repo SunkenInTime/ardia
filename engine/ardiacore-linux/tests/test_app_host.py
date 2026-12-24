@@ -772,13 +772,13 @@ int main() {
 
     def test_a_page_question_gets_the_keyboard_only_from_its_own_window(self):
         source = (REPO / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc').read_text()
-        notify = source[source.index('void PageQuestionKeyboard::Notify('):]
-        self.assertIn('GivePageQuestionTheKeyboard(dialog->web_contents())', notify[:notify.index('\n}\n')])
+        delegate = source[source.index('DesktopTabObserverDelegate ObserverDelegate() {'):]
+        self.assertRegex(delegate[:delegate.index('\n  }\n')],
+                         r'delegate\.question_shown = base::BindRepeating\(\s+&LinuxAppHost::GivePageQuestionTheKeyboard,')
         give = source[source.index('void GivePageQuestionTheKeyboard('):]
         give = give[:give.index('\n  }\n')]
         self.assertLess(give.index('WindowHasTheKeyboard(hosted->second.parent)'), give.index('FocusX11PageWindow('))
         self.assertIn('BackgroundInstance()', give)
-        self.assertIn('PageQuestionKeyboard page_question_keyboard_;', source)
         asks = source[source.index('bool AsksWithoutRaising('):]
         self.assertIn('AnotherProgramHasTheKeyboard() || WindowHasTheKeyboard(window)', asks[:asks.index('\n  }\n')])
         presents = source[source.index('bool PresentsHostedPage('):]

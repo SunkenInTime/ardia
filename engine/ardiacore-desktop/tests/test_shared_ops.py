@@ -4290,6 +4290,9 @@ void TestPageQuestionsNameTheirTab() {
     assert(topic == "tab" && *payload.FindString("name") == "questionShown");
     asked.push_back(*payload.FindString("key"));
   });
+  std::vector<content::WebContents*> told;
+  delegate.question_shown = base::BindRepeating(
+      [&](content::WebContents* contents) { told.push_back(contents); });
   content::WebContents first(nullptr, 1), second(nullptr, 2), unwatched(nullptr, 3);
   auto* observer = DesktopTabObserver::Attach(&first, "first", delegate);
   DesktopTabObserver::Attach(&second, "second", delegate);
@@ -4300,6 +4303,7 @@ void TestPageQuestionsNameTheirTab() {
   show(&second);
   show(&first);
   assert((asked == std::vector<std::string>{"second", "first"}));
+  assert((told == std::vector<content::WebContents*>{&second, &first}));
   observer->ReleaseKey();
   for (auto* silent : {&first, &unwatched, static_cast<content::WebContents*>(nullptr)}) show(silent);
   assert(asked.size() == 2);

@@ -78,6 +78,7 @@ struct DesktopTabObserverDelegate {
       committed_navigation;
   base::RepeatingCallback<void(content::WebContents*)> open_request;
   base::RepeatingCallback<void(content::RenderFrameHost*)> renderer_ready;
+  base::RepeatingCallback<void(content::WebContents*)> question_shown;
   bool watch_escape_shortcut = false;
 };
 
@@ -141,6 +142,7 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void NoteHistoryChange();
   void NotifyDiscardedIfNeeded();
   void Send(std::string_view name, base::DictValue data);
+  void QuestionShown();
   bool SendPageMessage(std::string_view kind,
                        std::string_view json,
                        std::string_view frame,

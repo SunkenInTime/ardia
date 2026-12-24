@@ -113,7 +113,8 @@ class WindowsApiV2Tests(unittest.TestCase):
         self.assertIn('ardia::desktop::DispatchDesktopWindowOp(op, args, ParentId(window),', window_op)
         engine_op = method_body(self.host, 'void Host::DispatchEngineOp(')
         self.assertIn('ardia::desktop::DispatchDesktopEngineOp(', engine_op)
-        self.assertIn('ardia::desktop::DesktopEngineOpHooks())', engine_op)
+        self.assertIn('ardia::desktop::DesktopEngineOpHooks hooks;', engine_op)
+        self.assertIn('DispatchDesktopEngineOp(op, args, hooks)', engine_op)
 
         open_ext = method_body(self.host, 'void Host::OpenExtensionView(')
         self.assertIn('FindLoadedProfile(', open_ext)

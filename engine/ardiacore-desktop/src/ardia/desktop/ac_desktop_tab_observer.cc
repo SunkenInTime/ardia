@@ -122,7 +122,7 @@ class PageQuestionObserver : public javascript_dialogs::AppModalDialogObserver {
     DesktopTabObserver* tab =
         contents ? DesktopTabObserver::FromWebContents(contents) : nullptr;
     if (tab) {
-      tab->Send("questionShown", base::DictValue());
+      tab->QuestionShown();
     }
   }
 };
@@ -142,6 +142,13 @@ DesktopTabObserver::DesktopTabObserver(
       discarded_(contents->WasDiscarded()),
       document_count_(contents->GetController().GetLastCommittedEntry() ? 1 : 0),
       last_visible_url_(contents->GetVisibleURL().spec()) {}
+
+void DesktopTabObserver::QuestionShown() {
+  if (delegate_.question_shown) {
+    delegate_.question_shown.Run(web_contents());
+  }
+  Send("questionShown", base::DictValue());
+}
 
 DesktopTabObserver::~DesktopTabObserver() {
   media_session_receiver_.reset();
