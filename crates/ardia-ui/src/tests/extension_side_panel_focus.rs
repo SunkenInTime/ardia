@@ -195,7 +195,8 @@ fn cancelling_the_switcher_gives_a_side_panel_beside_a_separate_page_its_keyboar
     leave_ardia(&browser, cx);
     assert!(
         !crate::sidebar::tab_switcher::is_open(browser.window.as_str())
-            && !panel_holds_focus(&browser, cx),
+            && !panel_holds_focus(&browser, cx)
+            && !browser.host.page_has_keyboard(),
         "leaving Ardia closes the switcher and focuses nothing behind the other app"
     );
     activate(cx, browser.handle.into());
