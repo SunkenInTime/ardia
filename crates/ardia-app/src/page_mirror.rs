@@ -270,6 +270,10 @@ fn note(mirrors: &mut Mirrors, window: HWND, gone: bool) {
     }
 }
 
+pub(crate) fn owners() -> Vec<isize> {
+    MIRRORS.with_borrow(|mirrors| mirrors.owners.iter().copied().collect())
+}
+
 pub(crate) fn copied() -> Vec<(isize, isize)> {
     MIRRORS.with_borrow(|mirrors| {
         mirrors

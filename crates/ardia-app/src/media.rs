@@ -1,5 +1,7 @@
 mod autoplay;
 mod pip;
+mod pop_out;
+pub(crate) use pop_out::APP_DECIDES_POP_OUTS;
 
 pub use autoplay::autoplay_blocked;
 
@@ -77,6 +79,7 @@ pub struct MediaState {
     pub(crate) wheel_zoom: AppliedSwitch,
     pub pip_glass_applied: Option<bool>,
     pub(crate) autoplay: autoplay::AutoplayCache,
+    pub(crate) pop_outs: pop_out::PopOuts,
     pip_caption_style: Option<pip::CaptionStyle>,
     pub autoplay_blocked_at: HashMap<TabId, std::time::Instant>,
     pub full_screen_refused_at: HashMap<TabId, std::time::Instant>,

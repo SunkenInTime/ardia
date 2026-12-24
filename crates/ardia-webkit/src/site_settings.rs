@@ -53,6 +53,12 @@ pub enum Autoplay {
     Deny = 3,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoplayRule {
+    Default,
+    Chosen,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SitePolicy {
     pub javascript: bool,
@@ -60,7 +66,7 @@ pub struct SitePolicy {
     pub cookies: bool,
     pub clipboard: String,
     pub autoplay: Option<Autoplay>,
-    pub autoplay_chosen: bool,
+    pub autoplay_rule: AutoplayRule,
 }
 
 impl Default for SitePolicy {
@@ -71,7 +77,7 @@ impl Default for SitePolicy {
             cookies: true,
             clipboard: "ask".into(),
             autoplay: None,
-            autoplay_chosen: false,
+            autoplay_rule: AutoplayRule::Default,
         }
     }
 }
@@ -86,7 +92,8 @@ pub fn block_autoplay_everywhere(on: bool) -> bool {
 impl SitePolicy {
     pub fn blocks_autoplay(&self) -> bool {
         let everywhere = BLOCK_AUTOPLAY_EVERYWHERE.load(std::sync::atomic::Ordering::Relaxed);
-        self.autoplay == Some(Autoplay::Deny) || (everywhere && !self.autoplay_chosen)
+        self.autoplay == Some(Autoplay::Deny)
+            || (everywhere && self.autoplay_rule == AutoplayRule::Default)
     }
 
     pub fn from_rules(rules: &Value) -> SitePolicy {
@@ -115,7 +122,11 @@ impl SitePolicy {
             cookies: value("cookies").as_deref() != Some("block"),
             clipboard: value("clipboard").unwrap_or_else(|| "ask".into()),
             autoplay,
-            autoplay_chosen: chosen("autoplay"),
+            autoplay_rule: if chosen("autoplay") {
+                AutoplayRule::Chosen
+            } else {
+                AutoplayRule::Default
+            },
         }
     }
 

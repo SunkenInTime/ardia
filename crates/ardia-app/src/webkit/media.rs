@@ -389,7 +389,11 @@ impl AppCoordinator {
         let window_seen = home
             .and_then(|window| self.engine_window(&window.id))
             .and_then(|engine_window| self.hosted_native_window(engine_window))
-            .and_then(|native| sight::window_seen(native.handle()));
+            .and_then(|native| sight::window_seen(native.handle()))
+            .or_else(|| {
+                home.filter(|_| crate::media::APP_DECIDES_POP_OUTS)
+                    .map(|window| crate::host_window::backend::window_in_sight(self, &window.id))
+            });
         let full_screen_state = sight::full_screen_state(tab);
         let held_in_full_screen = sight::held_in_full_screen(tab, full_screen_state);
         let view_seen = sight::seen(tab);

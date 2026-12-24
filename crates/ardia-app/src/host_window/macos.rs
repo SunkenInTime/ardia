@@ -258,6 +258,10 @@ pub fn set_zoomed(
     geometry(coordinator, window).ok_or(FrameOpError::NotOnScreen)
 }
 
+pub fn window_in_sight(_: &AppCoordinator, _: &WindowId) -> bool {
+    true
+}
+
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
     with_native_unlocked(coordinator, window, |ns| {
         if MainThreadMarker::new().is_none() {
