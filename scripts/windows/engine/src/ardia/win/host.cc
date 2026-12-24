@@ -628,6 +628,7 @@ void Host::Start() {
     if (!contents || event.GetType() != Input::Type::kRawKeyDown ||
         (modifiers & Input::kAltGrKey) || key == ui::VKEY_PROCESSKEY ||
         (!(modifiers & (Input::kControlKey | Input::kAltKey | Input::kMetaKey)) &&
+         key != ui::VKEY_ESCAPE &&
          (key < ui::VKEY_F1 || key > ui::VKEY_F24))) {
       return false;
     }
