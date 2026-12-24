@@ -3636,6 +3636,12 @@ impl App {
     }
 
     #[allow(missing_docs)]
+    pub fn active_drag_cursor_offset(&self) -> Option<Point<Pixels>> {
+        crate::fast::dependencies::read_active_drag(self);
+        self.active_drag.as_ref().map(|drag| drag.cursor_offset)
+    }
+
+    #[allow(missing_docs)]
     pub fn active_drag_value<T: 'static>(&self) -> Option<&T> {
         crate::fast::dependencies::read_active_drag(self);
         self.active_drag.as_ref()?.value.downcast_ref::<T>()
