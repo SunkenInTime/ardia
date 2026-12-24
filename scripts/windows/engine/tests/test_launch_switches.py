@@ -316,7 +316,7 @@ def build_memory_fixture(directory):
     desktop = ROOT.parents[2] / 'engine/ardiacore-desktop/src'
     cpp = directory / 'windows.cc'
     binary = directory / 'windows'
-    parts = [line for line in main.splitlines() if line.endswith('/ac_desktop_memory_policy.h"')]
+    parts = [line for line in main.splitlines() if line.endswith(('/ac_desktop_launch_policy.h"', '/ac_desktop_memory_policy.h"'))]
     parts.extend([FIXTURE, launch_helpers(main)])
     for signature, end in [('AddLaunchSwitches', 'std::wstring data_dir'),
                            ('BeforeWebUIChromeMain', 'if (IsBackgroundLaunch())')]:

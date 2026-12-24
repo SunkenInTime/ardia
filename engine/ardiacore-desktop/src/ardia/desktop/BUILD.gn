@@ -9,6 +9,7 @@ source_set("policies") {
     "ac_desktop_gesture_router.h",
     "ac_desktop_glass_geometry.h",
     "ac_desktop_idle_policy.h",
+    "ac_desktop_launch_policy.h",
     "ac_desktop_media_policy.h",
     "ac_desktop_memory_policy.h",
     "ac_desktop_page_keys.h",

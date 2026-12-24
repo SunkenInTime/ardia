@@ -315,7 +315,21 @@ apply.sh also has two hooks for idle wakeups:
   period while more than 5 GiB are free. At or below 5 GiB, or if the check fails, Chrome checks every 5 s.
 
 `ACMainDelegate::BasicStartupComplete` sets the first two (60 s) and turns on
-`PartitionAllocAdaptiveMemoryReclaimInterval`. HangWatcher stays on.
+`PartitionAllocAdaptiveMemoryReclaimInterval`. The cross-platform quiet launch defaults live in
+`engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_launch_policy.h` (`EnableHangWatcher`,
+`EnableHangWatcherOnGpuProcess`, `DevToolsAcceptDebuggingConnections`, `AutofillAiWalletPrivatePasses`,
+`SettingsGlowupJourneys`, `OptimizationHints`, `OptimizationTargetPrediction`, `SegmentationPlatform`,
+`LensOverlay`, `Compose`, `ShoppingList`, `BrowsingTopics`, `ScalableFrameEviction` and
+`TabHoverCardImages` off; `AlignWakeUps` and
+`ImprovedStartupBestEffortDelay:StartupDelayStopOnLoadingTimedOut/true` on; `--disable-stack-profiler`),
+applied by `InitializeLinuxLaunchConfig` and both Windows entry points (`AddLaunchSwitches` and
+`BeforeWebUIChromeMain`) through mergers that leave an explicit opposite feature switch alone. The hosted Windows shell
+turns `SettingsGlowupJourneys` off whatever the command line says (#2326). Linux keeps its
+unconditional `DevToolsAcceptDebuggingConnections` disable ahead of that call so Chromium's approval
+mode never replaces the CLI control server. `DeferSpellcheckInitialization` stays macOS-only because
+Chromium 159 defines it under `BUILDFLAG(IS_MAC)`. `test_every_macos_launch_default_reaches_linux_and_windows`
+checks parity against `crates/ardia-engine/src/launch.rs`, and `MACOS_ONLY_LAUNCH_FEATURES` names the
+entries that stay outside the shared header.
 
 In the browser process, `BasicStartupComplete` disables `TabHoverCardImages` to avoid generating thumbnails
 for unused hover cards. It enables `DeferSpellcheckInitialization` to start the Cocoa spellchecker after startup
