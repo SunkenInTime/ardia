@@ -1,5 +1,15 @@
 assert(is_linux || is_win)
 
+import("//mojo/public/tools/bindings/mojom.gni")
+
+mojom("page_mojom") {
+  sources = [ "mojom/page.mojom" ]
+  public_deps = [
+    "//mojo/public/mojom/base",
+    "//third_party/blink/public/mojom/tokens",
+  ]
+}
+
 source_set("policies") {
   sources = [
     "ac_desktop_bang_list_policy.h",
@@ -13,6 +23,7 @@ source_set("policies") {
     "ac_desktop_media_policy.h",
     "ac_desktop_memory_policy.h",
     "ac_desktop_page_keys.h",
+    "ac_desktop_page_policy.h",
     "ac_desktop_page_swipe.h",
     "ac_desktop_pager_spring.h",
     "ac_desktop_paths.h",
@@ -79,6 +90,8 @@ source_set("host") {
     "ac_desktop_host_core.h",
     "ac_desktop_link_to_copy.cc",
     "ac_desktop_link_to_copy.h",
+    "ac_desktop_page_channel.cc",
+    "ac_desktop_page_channel.h",
     "ac_desktop_pip.h",
     "ac_desktop_leave_question.cc",
     "ac_desktop_leave_question.h",
@@ -102,6 +115,7 @@ source_set("host") {
     "ac_desktop_window_ops.h",
   ]
   public_deps = [
+    ":page_mojom",
     ":policies",
     "//base",
     "//mojo/public/cpp/bindings",

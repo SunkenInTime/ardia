@@ -1,0 +1,14 @@
+module ardia.desktop_page.mojom;
+
+import "mojo/public/mojom/base/shared_memory.mojom";
+import "third_party/blink/public/mojom/tokens/tokens.mojom";
+
+interface PageHost {
+  Post(string kind, string json);
+  NotePageScript(blink.mojom.DocumentToken document, int32 script_id);
+};
+
+interface PageAgent {
+  SetPageScript(mojo_base.mojom.ReadOnlySharedMemoryRegion script, uint32 version);
+  Call(string kind, string json);
+};

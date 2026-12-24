@@ -1,10 +1,30 @@
-pub const PAGE_SCRIPT: &str = concat!(
-    "(function (post) {",
-    include_str!("../../../engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"),
-    r#"(url => post("faviconLinks", JSON.stringify({url}))); return "#,
-    include_str!("page_script.js"),
-    "(post); })"
-);
+macro_rules! page_script {
+    ($left_out:literal) => {
+        concat!(
+            "(function (post) {",
+            include_str!(
+                "../../../engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js"
+            ),
+            r#"(url => post("faviconLinks", JSON.stringify({url}))); return "#,
+            include_str!("page_script.js"),
+            "(post, ",
+            $left_out,
+            "); })"
+        )
+    };
+}
+
+pub const PAGE_SCRIPT: &str = page_script!("{}");
+pub const LINUX_PAGE_SCRIPT: &str = page_script!("{ peek: true, theme: true }");
+pub const WINDOWS_PAGE_SCRIPT: &str =
+    page_script!("{ peek: true, theme: true, passwordReveal: true }");
+
+pub fn offer_page_script(engine: &dyn crate::BrowserEngine, script: &str) {
+    if let Err(problem) = engine.set_page_script(Some(script)) {
+        log::warn!("the engine didn't take the page script: {problem}");
+    }
+}
+
 pub fn page_script_block(start: &str, end: &str) -> &'static str {
     let line_start = |at: usize| {
         PAGE_SCRIPT[..at]
@@ -35,6 +55,22 @@ mod tests {
                 .any(|line| line.trim_start().starts_with("//"))
         );
         assert!(!PAGE_SCRIPT.contains("/*"));
+    }
+
+    #[test]
+    fn each_desktop_script_leaves_out_only_what_its_engine_does_itself() {
+        assert!(PAGE_SCRIPT.ends_with("(post, {}); })"));
+        assert!(LINUX_PAGE_SCRIPT.ends_with("(post, { peek: true, theme: true }); })"));
+        assert!(
+            WINDOWS_PAGE_SCRIPT
+                .ends_with("(post, { peek: true, theme: true, passwordReveal: true }); })")
+        );
+        for name in ["peek", "theme", "passwordReveal"] {
+            assert!(PAGE_SCRIPT.contains(&format!("leftOut.{name}")));
+        }
+        for script in [LINUX_PAGE_SCRIPT, WINDOWS_PAGE_SCRIPT] {
+            assert!(script.len() < 1024 * 1024);
+        }
     }
 
     #[test]

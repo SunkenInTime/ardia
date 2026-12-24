@@ -40,7 +40,7 @@ pub use events::{
 };
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
-pub use page_script::{PAGE_SCRIPT, page_script_block};
+pub use page_script::*;
 pub use policy::{
     ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
 };

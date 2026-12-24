@@ -11,7 +11,7 @@ const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url
 
 const LATE_SECURE_OBJECTS = ["MediaKeySystemAccess", "MediaKeys", "MediaKeySession", "MediaKeyStatusMap", "Notification", "ServiceWorkerRegistration"];
 
-function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
+function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, hidden = false, viewport = { width: 1280, height: 800 }, overrides = {}, leftOut } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
   const frames = [];
@@ -627,7 +627,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   const installer = vm.runInContext(source, context);
   const receive = installer((kind, json) => {
     messages.push({ kind, data: JSON.parse(json) });
-  });
+  }, leftOut);
   for (const name of lateNames) delete sandbox[name];
   Object.assign(sandbox, { MediaKeySystemAccess, MediaKeys, MediaKeySession, MediaKeyStatusMap });
 
@@ -3395,6 +3395,53 @@ test("a scripted click cancels a pending Linux site peek at window capture ahead
   assert.equal(click.defaultPrevented, false);
   assert.deepEqual(peeks, []);
 });
+
+const leftOutIn = (name) => {
+  const rust = readFileSync(new NativeURL("../src/page_script.rs", import.meta.url), "utf8");
+  const found = rust.match(new RegExp(`${name}: &str =\\s*page_script!\\("(\\{[^"]*\\})"\\)`));
+  assert.ok(found, `${name} names what it leaves out`);
+  return vm.runInNewContext(`(${found[1]})`);
+};
+
+for (const name of ["LINUX_PAGE_SCRIPT", "WINDOWS_PAGE_SCRIPT"]) {
+  const leftOut = leftOutIn(name);
+
+  test(`${name} never samples the page's theme and still says hello and reports scrolling`, () => {
+    const themed = loadPageScript();
+    const env = loadPageScript({ leftOut });
+    for (const page of [themed, env]) {
+      page.paintFirstFrame();
+      page.sandbox.dispatchEvent(new page.sandbox.Event("load"));
+      page.runFrames();
+    }
+    const kinds = (page) => page.messages.map((m) => m.kind);
+    assert.ok(kinds(themed).includes("theme"));
+    assert.ok(themed.listenerTypes(themed.sandbox).includes("transitionend"));
+    assert.deepEqual(kinds(env), kinds(themed).filter((kind) => kind !== "theme"));
+    assert.ok(kinds(env).includes("hello"));
+    assert.equal(env.listenerTypes(env.sandbox).includes("transitionend"), false);
+    env.receive("scrollDirection", "true");
+    assert.ok(env.listenerTypes(env.sandbox).includes("scroll"));
+  });
+
+  test(`${name} never takes a modified click for Peek, whatever the app's config says`, () => {
+    const env = loadPageScript({ leftOut });
+    const { HTMLAnchorElement, MouseEvent } = env.sandbox;
+    env.receive("peekConfig", JSON.stringify({ modifier: "shift", split: "alt", otherSites: true }));
+    env.receive("config", JSON.stringify({ blockAutoplay: true, peek: "shift", split: "alt", peekOtherSites: true }));
+    const link = new HTMLAnchorElement({ attrs: { href: "https://other.example/" } });
+    const path = [link, env.document.body, env.document, env.sandbox];
+    for (const keys of [{ shiftKey: true }, { altKey: true }, {}]) {
+      const init = { target: link, path, timeStamp: 500, ...keys };
+      env.sandbox.dispatchEvent(new MouseEvent("mousedown", init));
+      env.sandbox.dispatchEvent(new MouseEvent("mouseup", init));
+      const click = new MouseEvent("click", init);
+      env.sandbox.dispatchEvent(click);
+      assert.equal(click.defaultPrevented, false);
+    }
+    assert.equal(env.messages.filter((m) => m.kind === "peek").length, 0);
+  });
+}
 
 test("iCloud Passwords manual popovers disable page CSS transitions and animations before opening", () => {
   const env = loadPageScript({ top: true });

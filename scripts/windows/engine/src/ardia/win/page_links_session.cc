@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_page_channel.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_links_internal.h"
 #include "base/functional/bind.h"
@@ -36,6 +37,7 @@ void PageLinks::RegisterHostBinder(content::RenderFrameHost& frame,
                                    blink::AssociatedInterfaceRegistry& registry) {
   registry.AddInterface<mojom::PageLinksHost>(
       base::BindRepeating(&PageLinks::BindWinPageHost, &frame));
+  ardia::desktop::DesktopPageChannel::RegisterBinder(frame, registry);
 }
 
 void PageLinks::BindWinPageHost(

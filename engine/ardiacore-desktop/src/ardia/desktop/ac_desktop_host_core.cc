@@ -7,6 +7,7 @@
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
+#include "ardia/desktop/ac_desktop_page_channel.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "base/auto_reset.h"
 #include "base/functional/bind.h"
@@ -155,6 +156,9 @@ content::WebContents* DesktopHostCore::FindTab(const std::string& key) const {
 void DesktopHostCore::SetTab(const std::string& key,
                              content::WebContents* contents) {
   tabs_[key] = contents;
+  if (contents) {
+    DesktopPageChannel::CreateForWebContents(contents);
+  }
 }
 
 void DesktopHostCore::TabDestroyed(DesktopTabObserver* observer) {
@@ -281,6 +285,7 @@ void DesktopHostCore::NoteOffer(
     base::TimeDelta deadline,
     scoped_refptr<base::SingleThreadTaskRunner> runner,
     std::string profile_name) {
+  DesktopPageChannel::CreateForWebContents(contents);
   const int id = DesktopTabObserver::TabIdOf(contents);
   offers_[id] = {contents->GetWeakPtr(), parent, false,
                  std::move(profile_name)};
@@ -460,7 +465,7 @@ content::WebContents* DesktopHostCore::OpenNewTab(
     }
     return nullptr;
   }
-  tabs_[key] = contents;
+  SetTab(key, contents);
   DesktopTabObserver* observer = std::move(attach_tab).Run(contents, key);
   if (observer) {
     if (url.empty()) {
@@ -748,7 +753,7 @@ void DesktopHostCore::ReplaceTabContents(
   const std::string profile_name = old_observer->profile_name();
   const bool was_closed_by_host = old_observer->closed_by_host();
   old_observer->ReleaseKey();
-  tabs_[key] = new_contents;
+  SetTab(key, new_contents);
   DesktopTabObserver* new_observer =
       DesktopTabObserver::Attach(new_contents, key, std::move(delegate));
   if (!profile_name.empty()) {

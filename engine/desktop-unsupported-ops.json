@@ -52,11 +52,6 @@
       "issue": 5077,
       "reason": "External app launch prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
     },
-    "engine.setPageScript": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Dynamic page script update op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.setPagesPickDisplayMedia": {
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit display media picker policy setter"
@@ -110,24 +105,9 @@
       "issue": 13519,
       "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
     },
-    "tab.callFrame": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Subframe page-script message op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.callPage": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Main-frame page-script message op is not wired in DispatchDesktopTabOp"
-    },
     "tab.coverPage": {
       "status": "macOS-only",
       "reason": "macOS NSView ACPageCover transition snapshot overlay"
-    },
-    "tab.deliverHeldPageMessages": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Deferred page message flush op is not wired in DispatchDesktopTabOp"
     },
     "tab.devToolsLayout": {
       "status": "tracked",
@@ -136,13 +116,8 @@
     },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",
-      "issue": 13138,
+      "issue": 13805,
       "reason": "Frame-targeted executeJavaScript falls through to tab.op executeJavaScript which is not wired in DispatchDesktopTabOp"
-    },
-    "tab.grantUserActivation": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Frame user-activation grant op is not wired in DispatchDesktopTabOp"
     },
     "tab.noteInShownSlot": {
       "status": "macOS-only",
@@ -263,11 +238,6 @@
       "issue": 13408,
       "reason": "External app launch prompt resolution op is not wired in Windows Host::DispatchEngineOp"
     },
-    "engine.setPageScript": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Dynamic page script update op is not wired in Windows Host::DispatchEngineOp"
-    },
     "engine.setPagesPickDisplayMedia": {
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit display media picker policy setter"
@@ -378,24 +348,9 @@
       "issue": 13143,
       "reason": "Left out of the Windows build, and the app doesn't open links in installed apps on Windows yet"
     },
-    "tab.callFrame": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Subframe page-script message op is not wired in DispatchDesktopTabOp"
-    },
-    "tab.callPage": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Main-frame page-script message op is not wired in DispatchDesktopTabOp"
-    },
     "tab.coverPage": {
       "status": "macOS-only",
       "reason": "macOS NSView ACPageCover transition snapshot overlay"
-    },
-    "tab.deliverHeldPageMessages": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Deferred page message flush op is not wired in DispatchDesktopTabOp"
     },
     "tab.devToolsLayout": {
       "status": "tracked",
@@ -404,13 +359,8 @@
     },
     "tab.executeJavaScriptInFrame": {
       "status": "tracked",
-      "issue": 13138,
+      "issue": 13805,
       "reason": "Frame-targeted executeJavaScript falls through to tab.op executeJavaScript which is not wired in DispatchDesktopTabOp"
-    },
-    "tab.grantUserActivation": {
-      "status": "tracked",
-      "issue": 13138,
-      "reason": "Frame user-activation grant op is not wired in DispatchDesktopTabOp"
     },
     "tab.nativeView": {
       "status": "tracked",

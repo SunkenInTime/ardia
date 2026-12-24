@@ -1091,6 +1091,49 @@ mod tests {
     }
 
     #[test]
+    fn page_channel_commands_keep_the_shapes_macos_answers() {
+        let s = setup(true);
+        let key = key_of(&s);
+        crate::offer_page_script(&s.engine, "(function (post) {})");
+        assert_eq!(
+            last(&s.host).1,
+            json!({ "op": "setPageScript", "script": "(function (post) {})" })
+        );
+        for (command, sent) in [
+            (
+                TabCommand::CallPage {
+                    kind: "scrollDirection".into(),
+                    json: "true".into(),
+                },
+                json!({ "op": "callPage", "key": key, "kind": "scrollDirection", "json": "true" }),
+            ),
+            (
+                TabCommand::CallFrame {
+                    frame: "7:3:9".into(),
+                    kind: "config".into(),
+                    json: "{}".into(),
+                },
+                json!({ "op": "callFrame", "key": key, "frame": "7:3:9", "kind": "config", "json": "{}" }),
+            ),
+            (
+                TabCommand::GrantUserActivation {
+                    frame: "7:3:9".into(),
+                },
+                json!({ "op": "grantUserActivation", "key": key, "frame": "7:3:9" }),
+            ),
+            (
+                TabCommand::DeliverHeldPageMessages,
+                json!({ "op": "deliverHeldPageMessages", "key": key }),
+            ),
+        ] {
+            s.engine.tab_command(s.tab, command).unwrap();
+            let (verb, args, _) = last(&s.host);
+            assert_eq!(verb, "tab.op");
+            assert_eq!(args, sent);
+        }
+    }
+
+    #[test]
     fn a_v1_engine_gets_no_op_verbs() {
         let s = setup(false);
         assert!(matches!(

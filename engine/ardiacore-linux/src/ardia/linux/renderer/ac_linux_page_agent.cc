@@ -5,6 +5,7 @@
 #include <tuple>
 
 #include "ardia/core/ac_page_script_report.h"
+#include "ardia/desktop/renderer/ac_desktop_page_agent.h"
 #include "ardia/desktop/renderer/favicon_links.h"
 #include "ardia/linux/ac_linux_page_messages.h"
 #include "ardia/linux/mojom/page.mojom.h"
@@ -134,6 +135,7 @@ class LinuxPageAgent : public content::RenderFrameObserver,
 
   static void OnSubframeInput(blink::WebLocalFrame* web_frame) {
     if (!web_frame) return;
+    WakeDesktopPageAgent(web_frame);
     content::RenderFrame* rf = content::RenderFrame::FromWebFrame(web_frame);
     if (LinuxPageAgent* agent = rf ? LinuxPageAgent::For(rf) : nullptr) {
       agent->EnsureDeferredInstalled();
@@ -141,6 +143,7 @@ class LinuxPageAgent : public content::RenderFrameObserver,
   }
 
   void RunAtDocumentStart() {
+    if (HasDesktopPageScript()) return;
     blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
     if (!frame) return;
     const GURL url = frame->GetDocument().Url();
@@ -414,10 +417,12 @@ class LinuxPageAgent : public content::RenderFrameObserver,
 
 void CreateLinuxPageAgent(content::RenderFrame* frame) {
   new LinuxPageAgent(frame);
+  CreateDesktopPageAgent(frame, &ConfigureArdiaPageWorld);
 }
 
 void RunLinuxPageAgentAtDocumentStart(content::RenderFrame* frame) {
   if (LinuxPageAgent* agent = LinuxPageAgent::For(frame)) agent->RunAtDocumentStart();
+  RunDesktopPageAgentAtDocumentStart(frame);
 }
 
 }

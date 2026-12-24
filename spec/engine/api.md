@@ -779,6 +779,17 @@ The Linux host sends `activation` with `reason: "extension"` when an extension a
 (`tabs.update` with `active` or `highlighted`, `tabs.highlight`): the app switches that tab's window to it without
 raising the window, and the engine answers `tabs.update` once `tab.show` puts the tab on screen, or after 1 s.
 
+### The page channel on Linux and Windows
+
+`ac_desktop_page_channel.*` in `engine/ardiacore-desktop` carries page messages with the macOS shapes, so the app's consumers need no OS branches. `DesktopHostCore` attaches it to every tab and offer.
+
+- **Script.** The app hands its page script over once with `setPageScript` (`LINUX_PAGE_SCRIPT` or `WINDOWS_PAGE_SCRIPT` in `crates/ardia-engine/src/page_script.rs`). The browser sends it to a renderer before the renderer commits a document. It runs in the isolated world `ISOLATED_WORLD_ID_ARDIA_PAGE`, never the page's own world as on macOS, so a feature that replaces a page API (notifications, `getDisplayMedia`) needs another way in.
+- **Subframes** install the script on the first trusted click, key or playback there. **Prerendered pages** install it when they are shown.
+- **Messages.** Only the kinds in `kMessageRules` (`ac_desktop_page_policy.h`) pass. To carry a new one, add its row there with `main_only` and `held`, drop its name from the script's left-out list if it has one, and update its row in `apps/browser/src/boundaries.json`.
+- **Left out for now:** `peek` (#7265, #10387) and `theme` (#8163, #8164), and the password reveal button on Windows. The app can still send those configs; the script ignores them.
+- **Frame ids** name one document: `<process>:<frame>:<document>`. A call to a frame that has navigated since is dropped.
+- **Held messages.** `hello` waits, within limits, until the app takes the tab and sends `deliverHeldPageMessages`.
+
 ## Questions
 
 Some engine decisions need the app's answer before the engine can go on (a key the page is about to get, whether a

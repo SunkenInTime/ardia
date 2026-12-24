@@ -1,5 +1,6 @@
-(function (post) {
+(function (post, leaveOut) {
   "use strict";
+  const leftOut = leaveOut || {};
   const web = /^(https?|file):$/.test(location.protocol);
   const sameOriginChild = location.protocol === "about:" && window !== window.top && /^https?:\/\//.test(self.origin);
   if (!web && !sameOriginChild) return () => {};
@@ -1456,7 +1457,7 @@
   let eyeListening = false;
   let eyeInputListening = false;
   const setEyeInputListener = (on) => {
-    if (on === eyeInputListening) return;
+    if (leftOut.passwordReveal || on === eyeInputListening) return;
     eyeInputListening = on;
     apply(on ? listen : unlisten, window, ["input", onEyeInput, true]);
   };
@@ -1789,6 +1790,7 @@
   let peekTrace = false;
   let peekOtherSites = false;
   handlers.peekConfig = (config) => {
+    if (leftOut.peek) return;
     peekKey = config && (config.modifier === "alt" || config.modifier === "shift") ? config.modifier : null;
     splitKey = config && (config.split === "alt" || config.split === "altShift") ? config.split : null;
     peekTrace = !!(config && config.trace);
@@ -2765,7 +2767,7 @@
     nextFrame(() => after(startOnce, 0));
     after(startOnce, THEME_FIRST_PAINT_WAIT_MS);
   };
-  onReady(startThemeAfterFirstPaint);
+  if (!leftOut.theme) onReady(startThemeAfterFirstPaint);
   const resetScrollBandCaches = () => {
     nonBandScrollers = new WeakMap();
     bandScrollers = new WeakSet();
@@ -2775,9 +2777,11 @@
     lastTheme = undefined;
     reportTheme();
   };
-  addEventListener("pageshow", (e) => e.persisted && resendTheme());
-  document.addEventListener("prerenderingchange", resendTheme);
-  addEventListener("load", scheduleTheme);
+  if (!leftOut.theme) {
+    addEventListener("pageshow", (e) => e.persisted && resendTheme());
+    document.addEventListener("prerenderingchange", resendTheme);
+    addEventListener("load", scheduleTheme);
+  }
   const bandClockNow = clock && clock.now;
   const bandNow = () => (bandClockNow ? apply(bandClockNow, clock, []) : 0);
   let bandSampleQueued = false;
@@ -2990,13 +2994,15 @@
     transitionPriority = priority;
     scheduleTransitionCheck(priority);
   };
-  addEventListener("scroll", scrollTheme, { passive: true, capture: true });
-  addEventListener("transitionend", transitionTheme, { passive: true, capture: true });
-  addEventListener("resize", () => {
-    resetScrollBandCaches();
-    scheduleTheme();
-  });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleTheme);
+  if (!leftOut.theme) {
+    addEventListener("scroll", scrollTheme, { passive: true, capture: true });
+    addEventListener("transitionend", transitionTheme, { passive: true, capture: true });
+    addEventListener("resize", () => {
+      resetScrollBandCaches();
+      scheduleTheme();
+    });
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleTheme);
+  }
 
   if (window.visualViewport) {
     let lastScale = 1;

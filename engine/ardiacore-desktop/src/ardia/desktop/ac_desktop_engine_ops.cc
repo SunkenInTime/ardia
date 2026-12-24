@@ -12,6 +12,7 @@
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_page_channel.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/base64.h"
@@ -434,6 +435,12 @@ std::optional<base::Value> DispatchDesktopEngineOp(
                             StringArg(args, "result"),
                             args.FindBool("remember").value_or(false));
     return base::Value(OkDict());
+  }
+  if (op == "setPageScript") {
+    return base::Value(
+        DesktopPageChannel::SetPageScript(StringArg(args, "script"))
+            ? OkDict()
+            : ErrorDict("the page script is too large"));
   }
   if (op == "resolveExtensionInstall") {
     ResolveDesktopExtensionInstall(StringArg(args, "requestId"),

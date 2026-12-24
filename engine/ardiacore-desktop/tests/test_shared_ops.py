@@ -2327,6 +2327,36 @@ class DesktopTabObserver {
 }
 #endif
 ''',
+    'ardia/desktop/ac_desktop_page_channel.h': r'''
+#ifndef ARDIA_DESKTOP_AC_DESKTOP_PAGE_CHANNEL_H_
+#define ARDIA_DESKTOP_AC_DESKTOP_PAGE_CHANNEL_H_
+#include <string>
+#include <string_view>
+#include <vector>
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
+namespace ardia::desktop {
+class DesktopPageChannel {
+ public:
+  static DesktopPageChannel* FromWebContents(content::WebContents*) { return attached; }
+  static bool SetPageScript(std::string_view script) {
+    page_script = script;
+    return script != "too large";
+  }
+  static std::string FrameId(content::RenderFrameHost*) { return "1:1:1"; }
+  void CallPage(const std::string& kind, const std::string& json) { calls.push_back("page " + kind + " " + json); }
+  void CallFrame(std::string_view frame, const std::string& kind, const std::string& json) {
+    calls.push_back("frame " + std::string(frame) + " " + kind + " " + json);
+  }
+  void GrantUserActivation(std::string_view frame) { calls.push_back("activate " + std::string(frame)); }
+  void DeliverHeld() { calls.push_back("held"); }
+  static inline DesktopPageChannel* attached = nullptr;
+  static inline std::string page_script;
+  std::vector<std::string> calls;
+};
+}
+#endif
+''',
     'ardia/desktop/ac_desktop_host_core.h': r'''
 #ifndef ARDIA_DESKTOP_AC_DESKTOP_HOST_CORE_H_
 #define ARDIA_DESKTOP_AC_DESKTOP_HOST_CORE_H_

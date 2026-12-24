@@ -39,6 +39,7 @@ source_set("page_agent") {
   deps = [
     ":page_links_mojom",
     "//ardia/desktop/renderer",
+    "//ardia/desktop/renderer:page_agent",
     "//base",
     "//chrome/common",
     "//content/public/renderer",

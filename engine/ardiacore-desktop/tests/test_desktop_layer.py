@@ -15,11 +15,12 @@ LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_cast.h', 'ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
                     'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
-                    'ac_desktop_host_core.h', 'ac_desktop_leave_question.h', 'ac_desktop_link_to_copy.h', 'ac_desktop_prompts.h',
+                    'ac_desktop_host_core.h', 'ac_desktop_leave_question.h', 'ac_desktop_link_to_copy.h', 'ac_desktop_page_channel.h', 'ac_desktop_prompts.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_tab_observer.h',
                     'ac_desktop_tab_calls.h', 'ac_desktop_tab_policy.h',
                     'ac_desktop_window_ops.h')
+RETIRED_WEBUI_HOST_ONLY = {'page_channel.cc', 'page_channel.h'}
 FORBIDDEN_INCLUDE = re.compile(r'#include [<"](unistd\.h|fcntl\.h|sys/|windows\.h|dwmapi\.h|gtk|gio/|glib|dbus/|ui/ozone|ui/gtk|'
                                r'wayland|X11/|ardia/linux/|ardia/win/|libsecret|base/posix/|base/win/)')
 
@@ -82,9 +83,10 @@ class DesktopLayerTests(unittest.TestCase):
 
     def test_the_hosts_link_the_layer_and_no_moved_copy_is_left(self):
         moved = {name[len('ac_desktop_'):] for name in layer_files() if name.startswith('ac_desktop_')}
-        for name in moved:
+        for name in moved - RETIRED_WEBUI_HOST_ONLY:
             with self.subTest(name=name):
                 self.assertFalse((LINUX / f'ac_linux_{name}').exists())
+        self.assertNotIn('LinuxPageChannel', (LINUX / 'ac_linux_app_host.cc').read_text())
         self.assertIn('"//ardia/desktop",', (LINUX / 'BUILD.gn').read_text())
         win_build = (WIN / 'BUILD.gn').read_text()
         self.assertIn('"//ardia/desktop",', win_build)
@@ -4027,7 +4029,7 @@ class MediaPolicyTests(unittest.TestCase):
 class TabCallDispatchTests(unittest.TestCase):
     def test_has_live_frame_and_set_zoom_match_desktop_protocol(self):
         tab_calls = (DESKTOP / 'ac_desktop_tab_calls.cc').read_text()
-        frame_helpers = tab_calls[tab_calls.index('std::string FrameIdOf('):tab_calls.index('\nbool WakeDesktopTabIfSleeping(')]
+        frame_helpers = tab_calls[tab_calls.index('std::string RequestedFrameId('):tab_calls.index('\nbool WakeDesktopTabIfSleeping(')]
         frame_helpers = frame_helpers.replace('\n}\n\nbool HasLiveDesktopFrame(', '\n\nbool HasLiveDesktopFrame(')
         zoom_branch_start = tab_calls.index('  if (op == "setZoom") {')
         zoom_branch = tab_calls[zoom_branch_start:tab_calls.index('\n  }\n', zoom_branch_start) + 4]
@@ -4124,6 +4126,12 @@ void ReplyDict(DummyReply& reply, base::DictValue dict) {
     reply.error = *err;
   }
 }
+struct DesktopPageChannel {
+  static std::string FrameId(content::RenderFrameHost* frame) {
+    return base::StrCat({base::NumberToString(frame->id.child_id.value), ":",
+                         base::NumberToString(frame->id.frame_routing_id)});
+  }
+};
 
 """ + frame_helpers + r"""
 

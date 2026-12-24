@@ -18,6 +18,7 @@
     "engine/ardiacore/src/ardia/core/ac_hooks.h",
     "engine/ardiacore/src/ardia/core/ac_content_hooks.h",
     "engine/ardiacore/src/ardia/core/ac_host_visibility.h",
+    "engine/ardiacore/src/ardia/core/ac_page_script_report.h",
     "engine/ardiacore/src/ardia/core/ac_windowless_page.h",
     "engine/ardiacore/src/ardia/core/ardia_page_snapshot.h",
     "engine/ardiacore/src/ardia/core/ac_launch_switches.cc",

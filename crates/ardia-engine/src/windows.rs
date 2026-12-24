@@ -14,7 +14,9 @@ pub type WindowsEngine = DesktopEngine<ApiTransport>;
 
 #[allow(clippy::missing_safety_doc)]
 pub unsafe fn from_api(api: *const ArdiaEngineApi) -> EngineResult<WindowsEngine> {
-    DesktopEngine::new(unsafe { ApiTransport::new(api, EngineBackend::Windows) }?)
+    let engine = DesktopEngine::new(unsafe { ApiTransport::new(api, EngineBackend::Windows) }?)?;
+    crate::offer_page_script(&engine, crate::WINDOWS_PAGE_SCRIPT);
+    Ok(engine)
 }
 
 const OFF_SCREEN: i32 = -32000;

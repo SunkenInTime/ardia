@@ -5,6 +5,7 @@
 #include <tuple>
 #include <utility>
 
+#include "ardia/desktop/renderer/ac_desktop_page_agent.h"
 #include "ardia/desktop/renderer/favicon_links.h"
 #include "ardia/win/mojom/page_links.mojom.h"
 #include "ardia/win/page_links_internal.h"
@@ -121,6 +122,7 @@ class WinPageAgent : public content::RenderFrameObserver,
 
   static void PrepareSubframe(blink::WebLocalFrame* web_frame) {
     if (!web_frame) return;
+    ardia::WakeDesktopPageAgent(web_frame);
     blink::WebFrame* top = web_frame->Top();
     if (!top || !top->IsWebLocalFrame()) return;
     content::RenderFrame* rf = content::RenderFrame::FromWebFrame(web_frame);
@@ -361,10 +363,12 @@ void CreateWinPageAgent(content::RenderFrame* frame) {
     blink::SetArdiaSubframeInputHook(&WinPageAgent::PrepareSubframe);
   }
   new WinPageAgent(frame);
+  ardia::CreateDesktopPageAgent(frame, &ConfigureArdiaPageWorld);
 }
 
 void RunWinPageAgentAtDocumentStart(content::RenderFrame* frame) {
   if (WinPageAgent* agent = WinPageAgent::For(frame)) agent->RunAtDocumentStart();
+  ardia::RunDesktopPageAgentAtDocumentStart(frame);
 }
 
 }

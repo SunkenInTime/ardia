@@ -14,6 +14,7 @@
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
+#include "ardia/desktop/ac_desktop_page_channel.h"
 #include "ardia/desktop/ac_desktop_pip.h"
 #include "ardia/desktop/ac_desktop_sleep_core.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
@@ -52,7 +53,6 @@
 #include "components/autofill/core/common/aliases.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/zoom/zoom_controller.h"
-#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/page.h"
@@ -250,12 +250,6 @@ class DesktopFocusedField
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(DesktopFocusedField);
 
-std::string FrameIdOf(content::RenderFrameHost* frame) {
-  const content::GlobalRenderFrameHostId id = frame->GetGlobalId();
-  return base::StrCat({base::NumberToString(id.child_id.GetUnsafeValue()), ":",
-                       base::NumberToString(id.frame_routing_id)});
-}
-
 std::string RequestedFrameId(const base::DictValue& args) {
   if (const std::string* frame = args.FindString("frame")) {
     return *frame;
@@ -282,7 +276,7 @@ bool HasLiveDesktopFrame(content::WebContents* contents,
   content::RenderFrameHost* target = nullptr;
   main->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
     if (!target && frame->GetPage().IsPrimary() &&
-        FrameIdOf(frame) == frame_id) {
+        DesktopPageChannel::FrameId(frame) == frame_id) {
       target = frame;
     }
   });
@@ -623,6 +617,28 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
     if (contents->IsFullscreen()) {
       contents->ExitFullscreen(false);
     }
+    ReplyOk(reply);
+    return true;
+  }
+  auto* page = DesktopPageChannel::FromWebContents(contents);
+  if (op == "callPage" && page) {
+    page->CallPage(StringArg(args, "kind"), StringArg(args, "json"));
+    ReplyOk(reply);
+    return true;
+  }
+  if (op == "callFrame" && page) {
+    page->CallFrame(StringArg(args, "frame"), StringArg(args, "kind"),
+                    StringArg(args, "json"));
+    ReplyOk(reply);
+    return true;
+  }
+  if (op == "grantUserActivation" && page) {
+    page->GrantUserActivation(StringArg(args, "frame"));
+    ReplyOk(reply);
+    return true;
+  }
+  if (op == "deliverHeldPageMessages" && page) {
+    page->DeliverHeld();
     ReplyOk(reply);
     return true;
   }

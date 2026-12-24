@@ -568,15 +568,35 @@ void DesktopTabObserver::EmitNowPlaying(
     payload.Set("controllable", state->controllable);
     json = SerializeJson(payload);
   }
+  SendPageMessage("nowPlaying", json, "", true,
+                  PrimaryFrameOrigin(web_contents()));
+}
+
+bool DesktopTabObserver::SendPageMessage(std::string_view kind,
+                                         std::string_view json,
+                                         std::string_view frame,
+                                         bool main,
+                                         std::string_view origin) {
+  if (key_.empty() || !delegate_.send) {
+    return false;
+  }
   base::DictValue event;
   event.Set("event", "pageMessage");
   event.Set("key", key_);
-  event.Set("kind", "nowPlaying");
-  event.Set("json", std::move(json));
-  event.Set("frame", "");
-  event.Set("main", true);
-  event.Set("origin", PrimaryFrameOrigin(web_contents()));
+  event.Set("kind", kind);
+  event.Set("json", json);
+  event.Set("frame", frame);
+  event.Set("main", main);
+  event.Set("origin", origin);
   delegate_.send.Run("bridge", std::move(event));
+  return true;
+}
+
+void DesktopTabObserver::ResendNowPlaying() {
+  if (media_session_sample_.active) {
+    last_now_playing_.reset();
+    UpdateNowPlaying();
+  }
 }
 
 void DesktopTabObserver::ClearMediaSession() {

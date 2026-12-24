@@ -129,7 +129,10 @@
       "id": "chromium-page-message:exclusive",
       "source": "frame",
       "guard": "Enum state for fullscreen and pointer lock UI; no privilege",
-      "checks": []
+      "checks": [
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#kMessageRules",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#MaySend"
+      ]
     },
     {
       "id": "chromium-page-message:fieldFocus",
@@ -160,7 +163,9 @@
       "source": "frame",
       "guard": "Configuration sent back to the same frame; the field provider only to same-site frames",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#kMessageRules",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#MaySend"
       ]
     },
     {
@@ -183,7 +188,10 @@
       "id": "chromium-page-message:autoplayBlocked",
       "source": "frame",
       "guard": "A count only, from any frame: AutoplayBlockedCount takes a finite number of at least 1 (not a boolean), clamps it to 20, and the receiver forwards at most one per second per tab; JS clamps again before counting usage_counts.autoplay_plays_blocked",
-      "checks": []
+      "checks": [
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#kMessageRules",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#MaySend"
+      ]
     },
     {
       "id": "chromium-page-message:linkFocus",
@@ -261,7 +269,9 @@
       "source": "frame",
       "guard": "Clears that frame's peek state only",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#kMessageRules",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#MaySend"
       ]
     },
     {
@@ -301,7 +311,9 @@
       "source": "page",
       "guard": "Main frame only; enum state for toolbar hiding",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#kMessageRules",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#MaySend"
       ]
     },
     {
@@ -309,7 +321,9 @@
       "source": "page",
       "guard": "Main frame only; text and finite rect for the selection UI",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#kMessageRules",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#MaySend"
       ]
     },
     {
@@ -331,6 +345,23 @@
       "source": "page",
       "guard": "Main frame only; the offer is bound to frame, navigation, profile and generation; filling needs a click on the chip",
       "checks": []
+    },
+    {
+      "id": "desktop-page-channel:PageHost",
+      "source": "page",
+      "guard": "The only way a page on GPUI Linux and Windows reaches the app. The app's page script runs in ISOLATED_WORLD_ID_ARDIA_PAGE, so the page's own scripts never see its post function, and untrusted UI events never reach it. It installs only in http, https and file documents, in subframes only after trusted input or playback there, and never while a page prerenders. The agent and then the browser both check the kind (at most 32 bytes, on the kMessageRules list) and the size (at most 64 KiB of UTF-8). DesktopPageChannel binds only for a tab DesktopHostCore attached, takes the sending frame from the Mojo receiver and never from the message, and fills in the tab key, frame id, main flag and origin itself. MaySend drops a frame that isn't live, active, in this tab's primary page and on a web or file address, and drops a main-frame-only kind from a subframe. Each document has its own budget (64 messages and 512 KiB at once, 32 messages and 256 KiB a second) and is muted after 256 refusals. Before the app takes a tab only hello is held, at most 16 KiB each, 64 messages and 256 KiB per tab, and it goes when its document goes. A frame id names one document, so callFrame and grantUserActivation from the app miss a frame that has navigated since, and never match another tab's or profile's frame. No page message grants user activation.",
+      "checks": [
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#kMessageRules",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#MaySend",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#DesktopPageChannel::FindFrame",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_channel.cc#budget.Admit",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_page_policy.h#class HeldMessages",
+        "engine/ardiacore-desktop/src/ardia/desktop/renderer/ac_desktop_page_agent.cc#ISOLATED_WORLD_ID_ARDIA_PAGE",
+        "engine/ardiacore-desktop/tests/page_channel_test.cc#void ForgedMessages",
+        "engine/ardiacore-desktop/tests/page_channel_test.cc#void NavigatingMidMessage",
+        "engine/ardiacore-desktop/tests/page_channel_test.cc#void Lifecycle"
+      ],
+      "detected": false
     },
     {
       "id": "page-script-message-count:page_script.js",

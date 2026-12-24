@@ -141,6 +141,12 @@ class DesktopTabObserver : public content::WebContentsObserver,
   void NoteHistoryChange();
   void NotifyDiscardedIfNeeded();
   void Send(std::string_view name, base::DictValue data);
+  bool SendPageMessage(std::string_view kind,
+                       std::string_view json,
+                       std::string_view frame,
+                       bool main,
+                       std::string_view origin);
+  void ResendNowPlaying();
   void SendZoom(bool user);
   void TargetURLChanged(const GURL& url);
   void RendererUnresponsive(content::RenderWidgetHost* host,

@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "ardia/core/ac_content_hooks.h"
+#include "ardia/desktop/ac_desktop_page_channel.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "ardia/linux/ac_linux_autoplay.h"
 #include "ardia/linux/ac_linux_page_evaluation.h"
@@ -699,6 +700,7 @@ void BindLinuxPageHost(content::RenderFrameHost* frame,
 
 void RegisterLinuxPageHostBinder(content::RenderFrameHost& frame, blink::AssociatedInterfaceRegistry& registry) {
   registry.AddInterface<ardia::linux_page::mojom::PageHost>(base::BindRepeating(&BindLinuxPageHost, &frame));
+  ardia::desktop::DesktopPageChannel::RegisterBinder(frame, registry);
 }
 
 void WatchLinuxShellInput(content::WebContents* shell) {
