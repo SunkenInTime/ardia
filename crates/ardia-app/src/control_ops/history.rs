@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ardia_engine::Services;
@@ -104,6 +104,32 @@ struct Visited {
     last_visit: i64,
 }
 
+type Kept = Arc<ardia_state::history::History>;
+
+fn merged(raw: Vec<Visited>, ended: bool, kept: Option<&Kept>) -> Vec<Visited> {
+    let known: HashSet<&str> = raw.iter().map(|page| page.url.as_str()).collect();
+    let oldest = raw.iter().map(|page| page.last_visit).min();
+    let missing: Vec<Visited> = kept
+        .into_iter()
+        .flat_map(|kept| kept.entries())
+        .filter(|page| !known.contains(page.url.as_str()))
+        .filter(|page| ended || oldest.is_none_or(|oldest| page.last_visit as i64 >= oldest))
+        .filter(|page| crate::history_sync::is_web_page_url(&page.url))
+        .map(|page| Visited {
+            url: page.url.clone(),
+            title: page.title.clone(),
+            visits: u64::from(page.visits),
+            last_visit: page.last_visit as i64,
+        })
+        .collect();
+    let mut all = raw;
+    if !missing.is_empty() {
+        all.extend(missing);
+        all.sort_by_key(|page| std::cmp::Reverse(page.last_visit));
+    }
+    all
+}
+
 fn visited(row: &Value) -> Option<Visited> {
     let url = row.get("u").and_then(Value::as_str)?.to_owned();
     if !crate::history_sync::is_web_page_url(&url) {
@@ -163,16 +189,25 @@ impl Search {
         }
     }
 
-    fn select(&self, answer: &Value, requested: usize) -> Option<Read> {
+    fn select(&self, answer: &Value, requested: usize, kept: Option<&Kept>) -> Option<Read> {
         let raw = answer
             .get("entries")
             .and_then(Value::as_array)
             .map_or(&[][..], Vec::as_slice);
         let ended = raw.len() < requested;
+        let raw: Vec<Visited> = raw
+            .iter()
+            .take(MAX_RAW_HISTORY_ROWS)
+            .filter_map(visited)
+            .collect();
+        let limited = !ended && raw.len() < self.count();
+        if limited && requested <= MAX_RAW_HISTORY_ROWS {
+            return None;
+        }
         let mut pages = 0;
         let mut hit_count = 0;
         let mut rows = Vec::new();
-        for row in raw.iter().take(MAX_RAW_HISTORY_ROWS).filter_map(visited) {
+        for row in merged(raw, ended, kept) {
             pages += 1;
             if pages <= HISTORY_SCAN
                 && self.since.is_none_or(|s| row.last_visit as f64 >= s)
@@ -186,10 +221,6 @@ impl Search {
                 }
                 hit_count += 1;
             }
-        }
-        let limited = !ended && pages < self.count();
-        if limited && requested <= MAX_RAW_HISTORY_ROWS {
-            return None;
         }
         let reason = if limited {
             Some("scanLimit")
@@ -211,6 +242,7 @@ impl Search {
         weak: &std::sync::Weak<AppCoordinator>,
         engine: &dyn ardia_engine::BrowserEngine,
         dir: &str,
+        kept: Option<Kept>,
     ) -> Result<Read, String> {
         let mut requested = self.count();
         loop {
@@ -223,12 +255,13 @@ impl Search {
                 return Err(crate::ipc::LEFT_BEFORE_ANSWER.into());
             };
             let search = self.clone();
+            let kept = kept.clone();
             let result = crate::history_sync::history_worker(&app, move || {
                 ardia_engine::services::parse_service_reply(
                     "ac_history_query",
                     Some(&String::from_utf8_lossy(&raw)),
                 )
-                .map(|answer| search.select(&answer, requested))
+                .map(|answer| search.select(&answer, requested, kept.as_ref()))
             })
             .await
             .and_then(|result| result)
@@ -271,8 +304,9 @@ fn search(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         limit,
     };
     let weak = c.weak();
+    let kept = s.history.get(&engine_name).cloned();
     c.spawn(async move {
-        let read = match search.read(&weak, engine.as_ref(), &dir).await {
+        let read = match search.read(&weak, engine.as_ref(), &dir, kept).await {
             Ok(read) => read,
             Err(problem) => return done(Err(failed(problem))),
         };
@@ -534,7 +568,7 @@ mod tests {
             limit: 1,
         };
         let first = json!({"entries":[{"u":"chrome://settings"}, {"u":"https://a.org"}, {"u":"https://b.org"}]});
-        assert!(search.select(&first, search.count()).is_none());
+        assert!(search.select(&first, search.count(), None).is_none());
         let all = json!({"entries":[
             {"u":"chrome://settings"},
             {"u":"https://a.org", "t":"skip", "v":[4]},
@@ -542,15 +576,60 @@ mod tests {
             {"u":"https://match.org", "v":[2]},
             {"u":"https://c.org", "t":"match", "v":[1]}
         ]});
-        let page = search.select(&all, MAX_RAW_HISTORY_ROWS + 1).unwrap();
+        let page = search.select(&all, MAX_RAW_HISTORY_ROWS + 1, None).unwrap();
         assert_eq!(page.total, Some(4));
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.rows[0].url, "https://b.org");
         search.query = "match".into();
         search.since = Some(2.0);
-        let page = search.select(&all, search.count()).unwrap();
+        let page = search.select(&all, search.count(), None).unwrap();
         assert_eq!(page.total, Some(2));
         assert_eq!(page.rows[0].url, "https://match.org");
+    }
+
+    #[test]
+    fn a_search_includes_pages_only_ardia_kept_such_as_edge_tabs() {
+        let kept = |url: &str, title: &str, at: u64| {
+            let mut history = ardia_state::history::History::default();
+            history.record_visit(url, title, None, at as _);
+            history.record_visit("https://a.org", "Known", None, 1 as _);
+            Arc::new(history)
+        };
+        let search = Search {
+            query: String::new(),
+            since: None,
+            until: None,
+            offset: 0,
+            limit: 10,
+        };
+        let answer = json!({"entries":[
+            {"u":"https://new.org", "v":[9]},
+            {"u":"https://a.org", "v":[5]}
+        ]});
+        let edge = kept("https://spotify.example", "Songs", 7);
+        let page = search
+            .select(&answer, MAX_RAW_HISTORY_ROWS + 1, Some(&edge))
+            .unwrap();
+        let urls: Vec<&str> = page.rows.iter().map(|row| row.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://new.org",
+                "https://spotify.example",
+                "https://a.org"
+            ]
+        );
+        assert_eq!(page.total, Some(3));
+        assert_eq!(page.rows[1].title, "Songs");
+
+        let short = Search { limit: 1, ..search };
+        let older = kept("https://spotify.example", "Songs", 2);
+        let page = short.select(&answer, 2, Some(&older)).unwrap();
+        assert_eq!(page.rows[0].url, "https://new.org");
+        assert_eq!(
+            page.hit_count, 2,
+            "a page past what was read waits its turn"
+        );
     }
 
     #[test]

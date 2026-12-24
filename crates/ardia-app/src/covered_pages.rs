@@ -19,6 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WINEVENT_OUTOFCONTEXT, WM_ACTIVATE, WM_NCACTIVATE, WM_SIZE,
 };
 
+mod capturing;
 mod cover;
 mod listening;
 mod picture;

@@ -274,4 +274,6 @@ pub fn profile_of(_: &TabId) -> Option<String> {
 }
 
 pub(super) fn apply_fraud_warnings(_: bool) {}
+
+pub(super) fn follow_autoplay_rules() {}
 pub(super) fn follow_default_zoom(_: f64) {}

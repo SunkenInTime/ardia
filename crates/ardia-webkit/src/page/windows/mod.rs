@@ -36,6 +36,7 @@ mod window;
 pub use asks::{forget_external_asks, resolve_external};
 pub use commands::*;
 pub use place::{is_in_fullscreen, shown_in_window};
+pub(super) use rules::follow_autoplay_rules;
 
 pub(super) mod presentation {
     pub(crate) use super::bridge;
