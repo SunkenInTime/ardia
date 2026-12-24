@@ -1451,7 +1451,9 @@ mod tests {
         answer(&s.host, "tab.op askBeforeLeaving", unsupported.clone());
         answer(&s.host, "profile.op info", unsupported.clone());
         answer(&s.host, "tab.op passwordPrompt", unsupported.clone());
+        answer(&s.host, "tab.op asksBeforeLeaving", unsupported.clone());
         answer(&s.host, "tab.op wakeIfSleeping", unsupported);
+        assert_eq!(s.engine.asks_before_leaving(s.tab), Ok(false));
         assert!(s.engine.ask_before_leaving(s.tab).block().unwrap());
         assert_eq!(s.engine.profile_info(s.profile).unwrap().name, "Work");
         assert_eq!(s.engine.password_prompt(s.tab).unwrap(), None);
@@ -1462,6 +1464,8 @@ mod tests {
             json!({ "leave": false }),
         );
         assert!(!s.engine.ask_before_leaving(s.tab).block().unwrap());
+        answer(&s.host, "tab.op asksBeforeLeaving", json!(true));
+        assert_eq!(s.engine.asks_before_leaving(s.tab), Ok(true));
     }
 
     #[test]

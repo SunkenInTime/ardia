@@ -2,9 +2,11 @@
 
 use std::io::Cursor;
 
+use ardia_app::CoordinatorConfig;
+use ardia_app::coordinator::ShellEffect;
 use ardia_app::menu_bridge::{IDC_INSTALL_PWA, IDC_OPEN_IN_PWA_WINDOW, IDC_PRINT, IDC_SAVE_PAGE};
-use ardia_engine::mock::MockCall;
-use ardia_engine::{BrowserEngine, EngineEvent, TabAction};
+use ardia_engine::mock::{MockBrowserEngine, MockCall};
+use ardia_engine::{BrowserEngine, EngineBackend, EngineEvent, QUESTION_ACTIVATION, TabAction};
 use ardia_state::TabId;
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::settings::SettingsPatch;
@@ -12,7 +14,7 @@ use ardia_state::windows::WindowKind;
 use ardia_theme::IconTheme;
 use ardia_ui::UiHost;
 
-use crate::common::Harness;
+use crate::common::{Harness, fresh_store};
 
 impl Harness {
     fn close(&self, tab: &TabId) {
@@ -31,6 +33,74 @@ fn png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
     let mut out = Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png).unwrap();
     out.into_inner()
+}
+
+#[test]
+fn a_window_on_windows_or_linux_asks_every_page_before_any_of_them_closes() {
+    for backend in [EngineBackend::Windows, EngineBackend::Linux] {
+        closes_only_when_every_page_leaves(backend);
+    }
+}
+
+fn closes_only_when_every_page_leaves(backend: EngineBackend) {
+    let h = Harness::started(
+        fresh_store("window-pages"),
+        MockBrowserEngine::started().reporting(backend),
+        CoordinatorConfig::default(),
+    );
+    let window = h.window();
+    let tabs = [
+        "https://one.example/",
+        "https://plain.example/",
+        "https://two.example/",
+    ]
+    .map(|url| h.open(&window, url));
+    let [one, plain, two] = tabs.each_ref().map(|tab| h.live(tab));
+    for live in [one, two] {
+        h.engine.set_asks_before_leaving(live, true).unwrap();
+    }
+    let close = || {
+        h.app
+            .dispatch_action(Action::CloseWindow {
+                window: window.clone(),
+            })
+            .unwrap();
+        h.pump();
+    };
+    let answer = |leave: bool| {
+        let asked = h.engine.leave_prompts();
+        assert_eq!(asked.len(), 1, "one question at a time");
+        assert!(h.engine.answer_leave_prompt(asked[0], leave));
+        h.pump();
+        asked[0]
+    };
+    let whole = |why: &str| {
+        assert!(h.state().window(window.as_str()).is_some(), "{why}");
+        for (tab, live) in tabs.iter().zip([one, plain, two]) {
+            assert!(h.state().tab(tab.as_str()).is_some(), "{why}: {tab}");
+            assert!(h.engine.live_tabs().contains(&live), "{why}: {tab}");
+        }
+    };
+
+    close();
+    whole("the first page is still being asked");
+    let first = answer(true);
+    whole("the second page is still being asked");
+    let second = answer(false);
+    assert!(first != second && ![first, second].contains(&plain));
+    assert!(h.engine.leave_prompts().is_empty());
+    whole("Cancel keeps the whole window, the page that said Leave too");
+
+    close();
+    answer(true);
+    answer(true);
+    assert!(
+        h.state().window(window.as_str()).is_none(),
+        "the window closes once every page was answered"
+    );
+    for live in [one, plain, two] {
+        assert!(!h.engine.live_tabs().contains(&live));
+    }
 }
 
 #[test]
@@ -173,6 +243,37 @@ fn closing_a_background_tab_with_beforeunload_never_steals_focus_when_no_dialog_
         h.state().window(window.as_str()).unwrap().profile_id,
         default_profile
     );
+}
+
+#[test]
+fn a_question_shows_its_tab_and_leaves_raising_the_window_to_the_shell() {
+    let h = Harness::new("pages");
+    let window = h.window();
+    let draft = h.open(&window, "https://draft.example/");
+    let live = h.live(&draft);
+    let front = h.open(&window, "https://browsing.example/");
+    assert_eq!(h.active(&window), front);
+    let effects = |reason: &str| {
+        h.app.take_effects();
+        h.engine.emit(EngineEvent::ActivationRequested {
+            tab: live,
+            reason: reason.into(),
+            from_other_app: false,
+        });
+        h.pump();
+        let effects = h.app.take_effects();
+        (
+            effects.contains(&ShellEffect::ShowQuestion {
+                window: window.clone(),
+            }),
+            effects.contains(&ShellEffect::FocusWindow {
+                window: window.clone(),
+            }),
+        )
+    };
+    assert_eq!(effects(QUESTION_ACTIVATION), (true, false));
+    assert_eq!(h.active(&window), draft);
+    assert_eq!(effects("page"), (false, true));
 }
 
 #[test]

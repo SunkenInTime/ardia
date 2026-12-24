@@ -1007,3 +1007,63 @@ fn a_question_closes_when_its_asker_stops_waiting(cx: &mut gpui::TestAppContext)
         "a question withdrawn before it was drawn never shows"
     );
 }
+
+#[gpui::test]
+fn a_question_raises_its_window_only_while_another_ardia_window_is_active(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ardia_engine::{BrowserEngine, MockBrowserEngine};
+    use ardia_state::ids::IdGen;
+    use ardia_ui::UiHost;
+    use std::sync::Arc;
+
+    struct Blank;
+    impl gpui::Render for Blank {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            gpui::div()
+        }
+    }
+
+    let store = Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+        "question-window",
+    )));
+    let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+    let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+    let window = ardia_state::WindowId::new("asks");
+    let asks: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+    app.register_gpui_window(window.clone(), asks);
+    let other: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+    let mut shell = super::Shell::new(app, super::ShellMode::Standalone);
+    let question = crate::ShellEffect::ShowQuestion { window };
+    cx.update(|cx| {
+        assert_eq!(cx.active_window(), None, "another program is in front");
+        shell.apply(question.clone(), cx);
+        assert_eq!(cx.active_window(), None);
+        other
+            .update(cx, |_, window, _| window.activate_window())
+            .unwrap();
+        shell.apply(question.clone(), cx);
+        assert_eq!(cx.active_window(), Some(asks));
+        shell.apply(question, cx);
+        assert_eq!(cx.active_window(), Some(asks));
+    });
+}
+
+#[test]
+fn a_question_asks_for_attention_only_while_no_ardia_window_is_active() {
+    use super::effects::{QuestionShown, question_shown};
+    for (active, background, shown) in [
+        (Some("asks"), false, QuestionShown::StaysAsItIs),
+        (Some("asks"), true, QuestionShown::StaysAsItIs),
+        (Some("other"), false, QuestionShown::RaisesItsWindow),
+        (Some("other"), true, QuestionShown::RaisesItsWindow),
+        (None, false, QuestionShown::AsksForAttention),
+        (None, true, QuestionShown::StaysAsItIs),
+    ] {
+        assert_eq!(question_shown(active, "asks", background), shown);
+    }
+}

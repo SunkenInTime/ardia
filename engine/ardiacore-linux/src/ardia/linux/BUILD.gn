@@ -478,6 +478,7 @@ source_set("linux") {
     "//components/password_manager/core/browser/password_store:password_store_interface",
     "//components/password_manager/core/common",
     "//components/input",
+    "//components/javascript_dialogs",
     "//components/password_manager/core/browser/import:importer",
     "//components/password_manager/core/browser/ui",
     "//components/performance_manager",

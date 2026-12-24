@@ -1636,14 +1636,11 @@
     },
     "closeTab": {
       "macos": "shared",
-      "windows": "tracked:#6739",
-      "linux": "tracked:#6739",
+      "windows": "shared",
+      "linux": "shared",
       "iphone": "shared",
       "android": "shared",
-      "mobileAction": "Close",
-      "needs": [
-        "op:tab.askBeforeLeaving"
-      ]
+      "mobileAction": "Close"
     },
     "closeTabGroup": {
       "macos": "shared",

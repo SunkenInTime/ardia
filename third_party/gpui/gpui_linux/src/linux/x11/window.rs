@@ -300,6 +300,7 @@ pub struct X11WindowState {
     hovered: bool,
     redraw_requested: bool,
     fullscreen: bool,
+    asked_for_attention: bool,
     kept_on_top: bool,
     mapped_by_client: bool,
     client_side_decorations_supported: bool,
@@ -911,6 +912,7 @@ impl X11WindowState {
                 hovered: false,
                 redraw_requested: false,
                 fullscreen: false,
+                asked_for_attention: false,
                 kept_on_top: false,
                 mapped_by_client: false,
                 maximized_vertical: false,
@@ -1263,7 +1265,6 @@ impl X11WindowStatePtr {
             .chunks_exact(4)
             .map(|chunk| u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
 
-        let was_active = state.active;
         let previous_axes = (state.maximized_vertical, state.maximized_horizontal);
         state.active = false;
         state.fullscreen = false;
@@ -1289,12 +1290,6 @@ impl X11WindowStatePtr {
         }
         state.kept_on_top =
             kept_on_top_after_state_change(state.mapped_by_client, state.kept_on_top, above);
-
-        // The urgency hint has no withdrawal signal of its own; ICCCM leaves that to
-        // the client, and focus is the conventional means for the user to zero it.
-        if state.active && !was_active {
-            set_wm_hints_urgency(&self.xcb, self.x_window, false);
-        }
 
         Ok((state.maximized_vertical, state.maximized_horizontal) != previous_axes)
     }
@@ -1585,6 +1580,11 @@ impl X11WindowStatePtr {
     }
 
     pub fn set_active(&self, focus: bool) {
+        // The urgency hint has no withdrawal signal of its own; ICCCM leaves that to
+        // the client, and focus is the conventional means for the user to zero it.
+        if focus && std::mem::take(&mut self.state.borrow_mut().asked_for_attention) {
+            set_wm_hints_urgency(&self.xcb, self.x_window, false);
+        }
         crate::fast::popup_host::x11::activated(self, focus);
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
@@ -1856,6 +1856,7 @@ impl PlatformWindow for X11Window {
             return;
         }
 
+        self.0.state.borrow_mut().asked_for_attention = true;
         set_wm_hints_urgency(&self.0.xcb, self.0.x_window, true);
     }
 

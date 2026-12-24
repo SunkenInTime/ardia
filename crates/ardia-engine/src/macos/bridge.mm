@@ -2980,6 +2980,7 @@ NSDictionary<NSString *, TabOp> *TabOps() {
       @"sleepIfHidden" : ^id(ArdiaCoreTab *tab, NSDictionary *a) { return [tab sleepIfHiddenFor:Num(a, @"seconds")] ?: @[]; },
       @"sleepIfUnused" : ^id(ArdiaCoreTab *tab, NSDictionary *a) { return SleepIfUnused(tab, Num(a, @"seconds")); },
       @"wakeIfSleeping" : TAB_BOOL(WakeIfSleeping(tab)),
+      @"asksBeforeLeaving" : TAB_BOOL(tab.asksBeforeLeaving),
       @"executeExtensionAction" : ^id(ArdiaCoreTab *tab, NSDictionary *a) { return [tab executeExtensionAction:Str(a, @"extensionId")] ?: @"none"; },
       @"actionStates" : ^id(ArdiaCoreTab *tab, NSDictionary *a) { return [tab actionStatesForExtensions:Strings(a, @"ids")] ?: @{}; },
       @"sidePanelUrl" : ^id(ArdiaCoreTab *tab, NSDictionary *a) { return [tab sidePanelURLForExtension:Str(a, @"extensionId")]; },

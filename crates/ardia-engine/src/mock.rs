@@ -1620,7 +1620,11 @@ impl BrowserEngine for MockBrowserEngine {
                 WindowCommand::Close if state.held_window_closes.contains(&window) => {}
                 WindowCommand::Close => {
                     let tabs = state.window(window)?.tabs.clone();
-                    let asking = tabs.iter().copied().find(|tab| {
+                    let app_asks = matches!(
+                        self.backend(),
+                        EngineBackend::Linux | EngineBackend::Windows
+                    );
+                    let asking = tabs.iter().copied().filter(|_| !app_asks).find(|tab| {
                         state
                             .tabs
                             .get(tab)
@@ -2448,6 +2452,10 @@ impl BrowserEngine for MockBrowserEngine {
             code: code.to_owned(),
         };
         self.gate.pass(kind, reply)
+    }
+
+    fn asks_before_leaving(&self, tab: EngineTabId) -> EngineResult<bool> {
+        Ok(self.state.lock().tab(tab)?.info.asks_before_leaving)
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {

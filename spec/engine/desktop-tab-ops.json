@@ -41,8 +41,27 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
+      }
+    },
+    "asksBeforeLeaving": {
+      "rustSource": "crates/ardia-engine/src/desktop.rs:asks_before_leaving",
+      "wireOp": "asksBeforeLeaving",
+      "desktop": {
+        "verb": "tab.op",
+        "wireOp": "asksBeforeLeaving",
+        "payloadKeys": []
+      },
+      "macos": {
+        "dispatch": "TabOps",
+        "wireOp": "asksBeforeLeaving",
+        "payloadKeys": []
+      },
+      "platforms": {
+        "macos": "supported",
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "autofillPrompt": {

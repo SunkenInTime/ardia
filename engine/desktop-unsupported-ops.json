@@ -110,11 +110,6 @@
       "issue": 13519,
       "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
     },
-    "tab.askBeforeLeaving": {
-      "status": "tracked",
-      "issue": 6739,
-      "reason": "beforeunload confirmation op is not wired in DispatchDesktopTabOp"
-    },
     "tab.callFrame": {
       "status": "tracked",
       "issue": 13138,
@@ -382,11 +377,6 @@
       "status": "tracked",
       "issue": 13143,
       "reason": "Left out of the Windows build, and the app doesn't open links in installed apps on Windows yet"
-    },
-    "tab.askBeforeLeaving": {
-      "status": "tracked",
-      "issue": 6739,
-      "reason": "beforeunload confirmation op is not wired in DispatchDesktopTabOp"
     },
     "tab.callFrame": {
       "status": "tracked",

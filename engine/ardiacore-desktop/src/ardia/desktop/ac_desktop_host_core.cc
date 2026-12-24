@@ -5,6 +5,7 @@
 
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_paths.h"
 #include "base/auto_reset.h"
 #include "base/functional/bind.h"
@@ -467,6 +468,18 @@ base::DictValue DesktopHostCore::CloseTab(
   const int index =
       model ? model->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
   DesktopTabObserver* observer = DesktopTabObserver::FromWebContents(contents);
+  if (allow_before_unload && !browser_shutdown::HasShutdownStarted() &&
+      DesktopLeaveQuestion::Asking(contents)) {
+    DesktopLeaveQuestion::CloseWhenAnswered(
+        contents,
+        base::BindOnce(
+            [](DesktopHostCore* core, const std::string& tab_key,
+               base::OnceCallback<void(Browser*)> hide) {
+              core->CloseTab(tab_key, true, std::move(hide));
+            },
+            base::Unretained(this), key, std::move(hide_if_shown)));
+    return OkDict();
+  }
   if (allow_before_unload) {
     if (observer) {
       observer->set_closed_by_host();

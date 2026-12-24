@@ -12,6 +12,7 @@
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
 #include "ardia/desktop/ac_desktop_pip.h"
 #include "ardia/desktop/ac_desktop_sleep_core.h"
@@ -627,6 +628,22 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
   }
   if (op == "hasLiveFrame") {
     std::move(reply).Run(base::Value(HasLiveDesktopFrame(contents, args)));
+    return true;
+  }
+  if (op == "asksBeforeLeaving") {
+    std::move(reply).Run(
+        base::Value(DesktopLeaveQuestion::PageWantsToAsk(contents)));
+    return true;
+  }
+  if (op == "askBeforeLeaving") {
+    DesktopLeaveQuestion::Ask(
+        contents, base::BindOnce(
+                      [](DesktopTabCallReply answer, bool leave) {
+                        base::DictValue result;
+                        result.Set("leave", leave);
+                        std::move(answer).Run(base::Value(std::move(result)));
+                      },
+                      std::move(reply)));
     return true;
   }
   if (op == "discard") {

@@ -28,7 +28,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
-pub use bridge_event::LinkActivation;
+pub use bridge_event::{LinkActivation, QUESTION_ACTIVATION};
 pub use capture::{CaptureArea, CaptureFrame, CapturedImage};
 pub use commands::{
     EngineQuery, GlobalCommand, ProfileCommand, TabAction, TabCommand, WindowCommand,
@@ -252,6 +252,7 @@ pub trait BrowserEngine {
     }
 
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>>;
+    fn asks_before_leaving(&self, tab: EngineTabId) -> EngineResult<bool>;
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool>;
     fn choose_files_to_open(&self, window: Option<EngineWindowId>) -> Reply<Vec<PathBuf>> {
         let _ = window;

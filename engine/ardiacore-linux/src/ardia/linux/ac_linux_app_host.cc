@@ -136,6 +136,8 @@
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/find_in_page/find_types.h"
 #include "components/input/native_web_keyboard_event.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_queue.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/prefs/pref_service.h"
@@ -242,6 +244,7 @@ using AppExtensionView = ardia::desktop::DesktopExtensionView;
 using AppExtensionViewKind = ardia::desktop::DesktopExtensionViewKind;
 using linux_app::AppLifecycle;
 using linux_app::AppPhase;
+using linux_app::AnotherProgramHasX11Keyboard;
 using linux_app::AsksAppForPageShortcut;
 using linux_app::AttachedWindows;
 using linux_app::ClearX11WindowShape;
@@ -519,6 +522,11 @@ class AppReply {
 class PageShortcutHandler : public ui::EventHandler {
  public:
   void OnKeyEvent(ui::KeyEvent* event) override;
+};
+
+class PageQuestionKeyboard : public javascript_dialogs::AppModalDialogObserver {
+ public:
+  void Notify(javascript_dialogs::AppModalDialogController* dialog) override;
 };
 
 class LinuxAppHost : public BrowserCollectionObserver,
@@ -1196,6 +1204,31 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return false;
   }
 
+  bool AnotherProgramHasTheKeyboard() const {
+    for (const uint64_t window : attached_windows_.Snapshot()) {
+      if (window != 0 && window <= 0xFFFFFFFFu) {
+        return AnotherProgramHasX11Keyboard(static_cast<uint32_t>(window));
+      }
+    }
+    return false;
+  }
+
+  bool WindowHasTheKeyboard(uint64_t window) const {
+    const uint32_t focused = FocusedX11Window();
+    const uint32_t parent = static_cast<uint32_t>(window);
+    return focused != 0 &&
+           (focused == parent || X11WindowIsDescendantOf(focused, parent));
+  }
+
+  bool AsksWithoutRaising(uint64_t window,
+                          content::WebContents* contents) const {
+    javascript_dialogs::AppModalDialogController* question =
+        javascript_dialogs::AppModalDialogQueue::GetInstance()->active_dialog();
+    return question && question->web_contents() == contents &&
+           IsRunningOnX11() &&
+           (AnotherProgramHasTheKeyboard() || WindowHasTheKeyboard(window));
+  }
+
   bool PresentsHostedPage(BrowserWindowInterface* window, bool activate) {
     if (!activate || !window) {
       return false;
@@ -1215,7 +1248,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
         Emit("bridge", base::DictValue()
                            .Set("event", "activation")
                            .Set("key", observer->key())
-                           .Set("reason", pip ? "pictureInPicture" : "page"));
+                           .Set("reason", pip ? "pictureInPicture"
+                                          : AsksWithoutRaising(hosted.parent, active)
+                                              ? "leave"
+                                              : "page"));
       }
       return true;
     }
@@ -1339,6 +1375,16 @@ class LinuxAppHost : public BrowserCollectionObserver,
     const std::optional<base::Value> answer =
         base::JSONReader::Read(*answer_json, base::JSON_PARSE_RFC);
     return answer && answer->is_bool() && answer->GetBool();
+  }
+
+  void GivePageQuestionTheKeyboard(content::WebContents* contents) {
+    auto hosted = hosted_.find(BrowserOf(contents));
+    if (hosted == hosted_.end() || !IsRunningOnX11() || BackgroundInstance()) {
+      return;
+    }
+    if (WindowHasTheKeyboard(hosted->second.parent)) {
+      FocusX11PageWindow(X11WindowOf(hosted->first));
+    }
   }
 
   void OfferPageShortcut(ui::KeyEvent* event) {
@@ -2735,7 +2781,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
                            weak_factory_.GetWeakPtr(), hosted->second.shown,
                            hosted->second.focus_generation));
       }
-    } else if (page_xid != 0 && !BackgroundInstance()) {
+    } else if (page_xid != 0 && !BackgroundInstance() &&
+               !AnotherProgramHasTheKeyboard()) {
       FocusX11PageWindow(page_xid);
     }
   }
@@ -3637,6 +3684,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   std::map<uint64_t, std::string> keyboard_wanted_;
   linux_app::ExtensionWindows extension_windows_{*this};
   PageShortcutHandler page_shortcuts_;
+  PageQuestionKeyboard page_question_keyboard_;
   bool page_shortcuts_watched_ = false;
   std::optional<AppReply> page_watch_;
   linux_app::PageNotices page_notices_;
@@ -3670,6 +3718,11 @@ class LinuxDeletionHost : public ardia::ProfileDeletionHost {
     TheHost().ForgetProfile(profile);
   }
 };
+
+void PageQuestionKeyboard::Notify(
+    javascript_dialogs::AppModalDialogController* dialog) {
+  TheHost().GivePageQuestionTheKeyboard(dialog->web_contents());
+}
 
 void PageShortcutHandler::OnKeyEvent(ui::KeyEvent* event) {
   TheHost().OfferPageShortcut(event);

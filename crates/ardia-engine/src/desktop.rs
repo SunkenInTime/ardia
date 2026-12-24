@@ -1501,6 +1501,11 @@ impl DesktopShared {
                     });
                 }
                 "favicon" => events.push(entry.favicon_changed(tab, text("url"))),
+                "asksToLeave" => events.push(EngineEvent::ActivationRequested {
+                    tab,
+                    reason: crate::QUESTION_ACTIVATION.into(),
+                    from_other_app: false,
+                }),
                 "status" => events.push(EngineEvent::StatusText {
                     tab,
                     text: text("text"),
@@ -3482,6 +3487,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             }),
         );
         reply
+    }
+
+    fn asks_before_leaving(&self, tab: EngineTabId) -> EngineResult<bool> {
+        unsupported_or(
+            self.tab_query(tab, json!({ "op": "asksBeforeLeaving" })),
+            false,
+        )
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
@@ -6184,6 +6196,26 @@ mod tests {
                 "{reply} is refused"
             );
         }
+    }
+
+    #[test]
+    fn a_page_that_asks_to_leave_comes_forward() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let events = engine.subscribe();
+        send(
+            &host,
+            "tab",
+            json!({ "key": key_of(&engine, tab), "name": "asksToLeave", "data": {} }),
+        );
+        assert_eq!(
+            events.drain(),
+            vec![EngineEvent::ActivationRequested {
+                tab,
+                reason: "leave".into(),
+                from_other_app: false,
+            }]
+        );
     }
 
     #[test]

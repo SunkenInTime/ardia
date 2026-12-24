@@ -60,6 +60,7 @@ bool X11WindowIsChildOf(uint32_t child_xid, uint32_t parent_xid);
 bool X11WindowIsDescendantOf(uint32_t child_xid, uint32_t ancestor_xid);
 void FocusX11PageWindow(uint32_t page_xid);
 uint32_t FocusedX11Window();
+bool AnotherProgramHasX11Keyboard(uint32_t app_window_xid);
 std::optional<WindowGeometry> X11WindowGeometry(uint32_t window_xid);
 
 }

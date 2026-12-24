@@ -7,6 +7,26 @@ use super::{
     UtilityWindowKind,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QuestionShown {
+    RaisesItsWindow,
+    AsksForAttention,
+    StaysAsItIs,
+}
+
+pub(super) fn question_shown<Handle: PartialEq>(
+    active: Option<Handle>,
+    asks: Handle,
+    background: bool,
+) -> QuestionShown {
+    match active {
+        Some(active) if active == asks => QuestionShown::StaysAsItIs,
+        Some(_) => QuestionShown::RaisesItsWindow,
+        None if background => QuestionShown::StaysAsItIs,
+        None => QuestionShown::AsksForAttention,
+    }
+}
+
 impl Shell {
     fn request_focus(
         &mut self,
@@ -33,6 +53,23 @@ impl Shell {
         }
     }
 
+    fn show_question(&mut self, window: ardia_state::WindowId, cx: &mut App) {
+        let Some(handle) = self.coordinator.gpui_window(&window) else {
+            return;
+        };
+        match question_shown(
+            cx.active_window(),
+            handle,
+            self.coordinator.config().background,
+        ) {
+            QuestionShown::RaisesItsWindow => self.request_focus(window, None, cx),
+            QuestionShown::AsksForAttention => {
+                let _ = handle.update(cx, |_, window, _| window.request_attention());
+            }
+            QuestionShown::StaysAsItIs => {}
+        }
+    }
+
     pub(super) fn apply(&mut self, effect: ShellEffect, cx: &mut App) {
         match effect {
             ShellEffect::OpenBrowserWindow { window, kind, host } => {
@@ -56,6 +93,7 @@ impl Shell {
             ShellEffect::FocusWindowWithToken { window, token } => {
                 self.request_focus(window, Some(token), cx)
             }
+            ShellEffect::ShowQuestion { window } => self.show_question(window, cx),
             ShellEffect::DockReopened => self.coordinator.reopen(cx),
             ShellEffect::ActivateNotification { window, token } => {
                 if !self.coordinator.config().background

@@ -162,7 +162,8 @@ impl AppCoordinator {
                 return Ok(Outcome::default());
             }
             crate::little_handoff::close_asked(self, window);
-            if self.close_through_engine(window) {
+            if self.ask_before_closing_window(&action, window) || self.close_through_engine(window)
+            {
                 return Ok(Outcome::default());
             }
         }

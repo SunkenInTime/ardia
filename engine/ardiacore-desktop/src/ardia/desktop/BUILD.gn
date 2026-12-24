@@ -80,6 +80,8 @@ source_set("host") {
     "ac_desktop_link_to_copy.cc",
     "ac_desktop_link_to_copy.h",
     "ac_desktop_pip.h",
+    "ac_desktop_leave_question.cc",
+    "ac_desktop_leave_question.h",
     "ac_desktop_profile_ops.cc",
     "ac_desktop_profile_ops.h",
     "ac_desktop_prompts.cc",

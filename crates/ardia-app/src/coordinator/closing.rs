@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use ardia_engine::{BrowserEngine, EngineTabId};
-use ardia_state::TabId;
+use ardia_engine::{BrowserEngine, EngineBackend, EngineTabId};
 use ardia_state::actions::Action;
 use ardia_state::windows::WindowKind;
+use ardia_state::{TabId, WindowId};
 
 use super::{AppCoordinator, LeaveState, action_name};
 
@@ -128,6 +128,37 @@ impl AppCoordinator {
         pages
     }
 
+    pub(super) fn ask_before_closing_window(&self, action: &Action, window: &WindowId) -> bool {
+        self.side.is_owner()
+            && matches!(
+                self.backend(),
+                EngineBackend::Linux | EngineBackend::Windows
+            )
+            && self.ask_before_closing(action, &self.pages_in_window(window))
+    }
+
+    fn pages_in_window(&self, window: &WindowId) -> ClosingPages {
+        let mut removed: Vec<TabId> = self
+            .shown_state()
+            .tabs
+            .values()
+            .filter(|tab| tab.window_id == *window)
+            .map(|tab| tab.id.clone())
+            .collect();
+        removed.sort();
+        ClosingPages {
+            removed,
+            ..ClosingPages::default()
+        }
+    }
+
+    fn pages_asked_about(&self, action: &Action) -> ClosingPages {
+        match action {
+            Action::CloseWindow { window } => self.pages_in_window(window),
+            action => self.pages_closed_by(action),
+        }
+    }
+
     pub(super) fn ask_before_closing(&self, action: &Action, closing: &ClosingPages) -> bool {
         let all = closing.all();
         if all.is_empty() {
@@ -177,8 +208,8 @@ impl AppCoordinator {
             .into_iter()
             .filter(|(_, engine_tab)| {
                 engine
-                    .tab_info(*engine_tab)
-                    .is_ok_and(|info| info.asks_before_leaving)
+                    .asks_before_leaving(*engine_tab)
+                    .is_ok_and(|asks| asks)
             })
             .collect();
         if asking.is_empty() {
@@ -206,10 +237,12 @@ impl AppCoordinator {
         let me = self.weak();
         let action = action.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
-        let all_or_nothing = matches!(
-            action,
-            Action::SwitchProfile { .. } | Action::ShareProfileData { .. }
-        );
+        let closes_window = matches!(action, Action::CloseWindow { .. });
+        let all_or_nothing = closes_window
+            || matches!(
+                action,
+                Action::SwitchProfile { .. } | Action::ShareProfileData { .. }
+            );
         let asked_tabs: HashSet<TabId> = asking.iter().map(|(tab, _)| tab.clone()).collect();
         self.spawn(ardia_telemetry::counts::counting_in(consent, async move {
             let mut staying = Vec::new();
@@ -263,7 +296,9 @@ impl AppCoordinator {
             }
             let goes_ahead = staying.is_empty()
                 && (!all_or_nothing || coordinator.still_closes_the_same_pages(&action, &all));
-            if goes_ahead {
+            if goes_ahead && closes_window {
+                leaving.clear();
+            } else if goes_ahead {
                 coordinator.retire_left(&mut leaving, &engine);
             } else {
                 let mut bridge = coordinator.bridge.lock();
@@ -343,7 +378,7 @@ impl AppCoordinator {
             .filter(|tab| state.tab(tab.as_str()).is_some())
             .cloned()
             .collect();
-        same_tabs(&self.pages_closed_by(action).all(), &still_listed)
+        same_tabs(&self.pages_asked_about(action).all(), &still_listed)
     }
 
     fn retire_left(&self, left: &mut Vec<(TabId, EngineTabId)>, engine: &Arc<dyn BrowserEngine>) {
@@ -380,6 +415,11 @@ impl AppCoordinator {
         asked: &HashSet<TabId>,
     ) {
         let state = self.store.snapshot();
+        if let Action::CloseWindow { window } = &action
+            && !staying.is_empty()
+        {
+            crate::little_handoff::close_cancelled(window);
+        }
         let expected: Vec<TabId> = all
             .iter()
             .filter(|tab| !staying.contains(tab) && state.tab(tab.as_str()).is_some())
@@ -431,10 +471,11 @@ impl AppCoordinator {
                 .all(|tab| !staying.contains(tab))
         };
         let matches_expected =
-            |candidate: &Action| same_tabs(&self.pages_closed_by(candidate).all(), expected);
+            |candidate: &Action| same_tabs(&self.pages_asked_about(candidate).all(), expected);
         if matches!(
             action,
-            Action::SwitchProfile { .. }
+            Action::CloseWindow { .. }
+                | Action::SwitchProfile { .. }
                 | Action::ShareProfileData { .. }
                 | Action::MoveTabToContainer { .. }
                 | Action::DeleteContainer { .. }

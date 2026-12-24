@@ -8,6 +8,7 @@
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/desktop/ac_desktop_crash.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
@@ -239,7 +240,7 @@ void DesktopTabObserver::CloseAfterUnloadHandlers(bool window_closing) {
       base::BindOnce(&DesktopTabObserver::EnforceCloseDeadline,
                      weak_factory_.GetWeakPtr(), false),
       base::Seconds(2));
-  if (window_closing) {
+  if (DesktopLeaveQuestion::TakeApproval(web_contents()) || window_closing) {
     StartUnload();
     return;
   }

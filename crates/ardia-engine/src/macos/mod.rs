@@ -1475,7 +1475,7 @@ impl BrowserEngine for MacEngine {
     fn copy_capture_image(
         &self,
         png: Vec<u8>,
-        points: (f64, f64),
+        (width, height): (f64, f64),
         job: u64,
     ) -> Reply<crate::CapturedImage> {
         let (id, reply) = REQUESTS.register_reply(|completion: Completion| {
@@ -1488,14 +1488,8 @@ impl BrowserEngine for MacEngine {
             })
         });
         let status = unsafe {
-            ffi::ardia_bridge_capture_copy_image(
-                png.as_ptr(),
-                png.len(),
-                points.0,
-                points.1,
-                job,
-                id,
-            )
+            let (bytes, size) = (png.as_ptr(), png.len());
+            ffi::ardia_bridge_capture_copy_image(bytes, size, width, height, job, id)
         };
         if status != ffi::OK {
             REQUESTS.withdraw(id);
@@ -1520,6 +1514,10 @@ impl BrowserEngine for MacEngine {
 
     fn release_capture(&self, frame: u64) {
         let _ = unsafe { ffi::ardia_bridge_capture_release(frame) };
+    }
+
+    fn asks_before_leaving(&self, tab: EngineTabId) -> EngineResult<bool> {
+        typed(self.tab_call(tab, &json!({ "op": "asksBeforeLeaving" }), false)?)
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {

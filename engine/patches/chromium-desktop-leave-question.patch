@@ -1,0 +1,50 @@
+--- a/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
++++ b/chrome/browser/ui/browser_web_contents_delegate/browser_web_contents_delegate.cc
+@@ -862,8 +862,13 @@
+   browser_ui_controller_->UpdateWindowForLoadingStateChanged(
+       source, should_show_loading_ui);
+ }
++
++bool (*g_ardia_leave_holds_close)(content::WebContents* contents) = nullptr;
+ 
+ void BrowserWebContentsDelegate::CloseContents(content::WebContents* source) {
++  if (g_ardia_leave_holds_close && g_ardia_leave_holds_close(source)) {
++    return;
++  }
+   unload_controller_->CloseContents(source);
+ }
+ 
+@@ -968,10 +973,20 @@
+   return false;
+ }
+ 
++content::JavaScriptDialogManager* (*g_ardia_leave_dialog_manager)(
++    content::WebContents* contents) = nullptr;
++
++bool (*g_ardia_leave_only_answered)(content::WebContents* contents) = nullptr;
++
+ void BrowserWebContentsDelegate::BeforeUnloadFired(
+     content::WebContents* web_contents,
+     bool proceed,
+     bool* proceed_to_fire_unload) {
++  if (g_ardia_leave_only_answered &&
++      g_ardia_leave_only_answered(web_contents)) {
++    *proceed_to_fire_unload = false;
++    return;
++  }
+   unload_controller_->BeforeUnloadFired(web_contents, proceed,
+                                         proceed_to_fire_unload);
+ }
+@@ -1229,6 +1244,12 @@
+ content::JavaScriptDialogManager*
+ BrowserWebContentsDelegate::GetJavaScriptDialogManager(
+     content::WebContents* source) {
++  if (g_ardia_leave_dialog_manager) {
++    if (content::JavaScriptDialogManager* manager =
++            g_ardia_leave_dialog_manager(source)) {
++      return manager;
++    }
++  }
+   auto* active =
+       javascript_dialogs::AppModalDialogQueue::GetInstance()->active_dialog();
+   const bool showing_leave_dialog =

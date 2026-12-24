@@ -3,6 +3,8 @@ use serde_json::Value;
 use crate::events::EngineEvent;
 use crate::types::*;
 
+pub const QUESTION_ACTIVATION: &str = "leave";
+
 fn id<T>(event: &Value, field: &str, make: fn(u64) -> Option<T>) -> Option<T> {
     event.get(field).and_then(Value::as_u64).and_then(make)
 }

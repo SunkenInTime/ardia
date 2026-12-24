@@ -453,6 +453,7 @@ mod linux_host {
             a_reused_floating_window_floats_over_the_window_it_was_brought_back_from(
                 &host, &platform, &engine,
             );
+            a_request_for_attention_ends_when_the_window_gets_the_focus(&host, &platform, &engine);
         }
         quit_asks_the_host(&host, &platform);
 
@@ -2167,6 +2168,51 @@ mod linux_host {
             "closing its parent leaves Settings open with no parent"
         );
         drop(settings);
+        host.pump_for(Duration::from_millis(50));
+    }
+
+    fn asks_for_attention(engine: &RustConnection, window: xproto::Window) -> bool {
+        const URGENCY: u32 = 1 << 8;
+        engine
+            .get_property(
+                false,
+                window,
+                xproto::AtomEnum::WM_HINTS,
+                xproto::AtomEnum::WM_HINTS,
+                0,
+                1,
+            )
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .and_then(|mut flags| flags.next())
+            .is_some_and(|flags| flags & URGENCY != 0)
+    }
+
+    fn a_request_for_attention_ends_when_the_window_gets_the_focus(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (asking, asking_xid) = open_window(platform, 9111);
+        let (other, other_xid) = open_window(platform, 9112);
+        host.pump_for(Duration::from_millis(100));
+        for _ in 0..2 {
+            focus_window(host, engine, other_xid);
+            asking.request_attention();
+            engine.sync().unwrap();
+            host.pump_for(Duration::from_millis(50));
+            assert!(asks_for_attention(engine, asking_xid));
+            focus_window(host, engine, asking_xid);
+            engine.sync().unwrap();
+            assert!(
+                !asks_for_attention(engine, asking_xid),
+                "looking at the window answers its request, whatever the window manager reports"
+            );
+        }
+        drop(asking);
+        drop(other);
         host.pump_for(Duration::from_millis(50));
     }
 

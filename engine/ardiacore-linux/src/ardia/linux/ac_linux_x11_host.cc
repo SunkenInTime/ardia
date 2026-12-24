@@ -363,7 +363,7 @@ void FocusX11PageWindow(uint32_t page_xid) {
   }
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
   x11::Connection* connection = ActiveX11Connection();
-  if (!connection) {
+  if (!connection || FocusedX11Window() == page_xid) {
     return;
   }
   connection->SetInputFocus({
@@ -385,6 +385,30 @@ uint32_t FocusedX11Window() {
   return reply ? static_cast<uint32_t>(reply->focus) : 0;
 #else
   return 0;
+#endif
+}
+
+bool AnotherProgramHasX11Keyboard(uint32_t app_window_xid) {
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+  x11::Connection* connection = ActiveX11Connection();
+  const uint32_t focused = FocusedX11Window();
+  constexpr uint32_t kPointerRoot = 1;
+  if (!connection || app_window_xid == 0 || focused <= kPointerRoot ||
+      focused == static_cast<uint32_t>(connection->default_root())) {
+    return false;
+  }
+  const uint32_t program = ~connection->setup().resource_id_mask;
+  if ((focused & program) == (app_window_xid & program) ||
+      (focused & program) == connection->setup().resource_id_base) {
+    return false;
+  }
+  x11::Window active = x11::Window::None;
+  return !connection->GetPropertyAs(connection->default_root(),
+                                    connection->GetAtom("_NET_ACTIVE_WINDOW"),
+                                    &active) ||
+         active != x11::Window::None;
+#else
+  return false;
 #endif
 }
 
