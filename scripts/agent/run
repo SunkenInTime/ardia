@@ -2,7 +2,7 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|macos-26|macos-15|ubuntu|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
 #                     -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
@@ -23,6 +23,7 @@
 #                    on battery or a short disk.
 #   --ci             go straight to CI.
 #   --runner ubuntu  run it on Blacksmith's Ubuntu 24.04 instead; this always goes to CI and can't take --local.
+#   --runner ubuntu-24.04  run it on GitHub's Ubuntu 24.04 instead (for tests that require GitHub's runner); always on CI.
 #   --runner macos-26|macos-15  run it on GitHub's Mac with that macOS, to try something on an older one; always on CI,
 #                    without the Cargo cache, which was built on macOS 27. GitHub runs five Macs at a time for the whole
 #                    org, so these can queue.
@@ -114,11 +115,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  macos-26 | macos-15 | ubuntu | windows | windows-arm)
+  macos-26 | macos-15 | ubuntu | ubuntu-24.04 | windows | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, macos-26, macos-15, ubuntu, windows or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"
@@ -566,9 +567,17 @@ REMOTE
   } | ssh "${ssh_options[@]}" "$1" bash -s
   exit "$2"
 }
+host_refuses() {
+  local answer asker
+  printf -v asker %q "${as:-agent}"
+  answer=$(ssh "${ssh_options[@]}" "$1" "gate=\$HOME/.config/ardia/build-gate; [ ! -x \"\$gate\" ] || \"\$gate\" ask $asker" 2>&1 </dev/null)
+  (($? == 75)) || return 1
+  host_why="$1 takes no new runs now, and nothing was copied there: ${answer:-it gave no reason}"
+}
 run_on_host() {
   local target=$1 push_error reply state code started fetch
   host_status=75
+  host_refuses "$target" && return 1
   if ! push_error=$(GIT_SSH_COMMAND="ssh ${ssh_options[*]}" git push -q --no-verify "$target:$remote_repo" "$commit:refs/agent-check/$nonce" 2>&1); then
     host_why="couldn't push the snapshot to $target:$remote_repo (${push_error%%$'\n'*})"
     return 1

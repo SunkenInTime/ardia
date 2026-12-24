@@ -37,6 +37,7 @@ mod exit_clear;
 mod features;
 mod flight;
 mod groups;
+mod icon_face;
 mod library;
 mod listed_icons;
 mod logging;
@@ -89,6 +90,7 @@ pub use crate::features::{
 };
 pub use crate::flight::FlightSample;
 pub use crate::groups::TabGroups;
+pub use crate::icon_face::{IconFace, icon_face};
 pub use crate::library::{BookmarkAdded, SettingEntry, Settings, Space};
 pub use crate::logging::{CoreLogger, LogLevel, clear_logger, set_logger};
 pub use crate::omnibox::{

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,6 +17,33 @@ pub const LAUNCH_HISTORY_RESTORED: &str = "launch_history_restored";
 pub const LAUNCH_HISTORY_MISSING: &str = "launch_history_missing";
 pub const REOPEN_HISTORY_FROM_FILE: &str = "reopen_history_from_file";
 const READ_IN_PLACE_BYTES: u64 = 64 * 1024;
+
+#[derive(Debug, Default)]
+pub(crate) struct HistoryPages(HashMap<TabId, bool>);
+
+impl HistoryPages {
+    pub(crate) fn bind(&mut self, tab: &TabId) {
+        self.0.insert(tab.clone(), true);
+    }
+
+    pub(crate) fn unload(&mut self, tab: &TabId) {
+        if let Some(bound) = self.0.get_mut(tab) {
+            *bound = false;
+        }
+    }
+
+    pub(crate) fn is_bound(&self, tab: &TabId) -> bool {
+        self.0.get(tab).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn forget(&mut self, tab: &TabId) {
+        self.0.remove(tab);
+    }
+
+    pub(crate) fn retain(&mut self, listed: impl Fn(&TabId) -> bool) {
+        self.0.retain(|tab, _| listed(tab));
+    }
+}
 
 pub fn history_file(profile_dir: &Path, tab: &TabId) -> PathBuf {
     let name: String = tab
@@ -130,6 +158,18 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn never_had_a_page(&self, listed: &Tab) -> bool {
+        listed.restored_at.is_none()
+            && self.store().ids().made(listed.id.as_str())
+            && !self
+                .bridge
+                .lock()
+                .lifecycle
+                .history_pages
+                .0
+                .contains_key(&listed.id)
+    }
+
     pub(crate) fn restore_saved_history(
         &self,
         listed: &Tab,
@@ -143,7 +183,8 @@ impl AppCoordinator {
             || listed.is_incognito()
             || listed.url.is_empty()
             || ardia_ui::pages::is_internal(&listed.url)
-            || self.bridge.lock().lifecycle.history_bound.contains(&tab)
+            || self.bridge.lock().lifecycle.history_pages.is_bound(&tab)
+            || (*key == tab && self.never_had_a_page(listed))
         {
             return false;
         }

@@ -128,7 +128,15 @@ pub fn open_browser_window(
         state.settings.window_buttons,
     ));
     if window::saved_frame::APP_SAVES_FRAMES {
-        window::saved_frame::restore(&mut options, &browser, cx);
+        let first = target.first_opening;
+        if let Some(aside) = window::saved_frame::restore(&mut options, &browser, first, cx) {
+            let placed = ardia_state::windows::WindowPlacement {
+                frame: aside,
+                maximized: false,
+                display: None,
+            };
+            window::saved_frame::note(&host, &browser.id, placed);
+        }
     }
     let regular = browser.kind == WindowKind::Main && !browser.profile_id.is_incognito();
     let id = target.window_id.clone();

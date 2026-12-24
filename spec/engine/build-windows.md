@@ -520,6 +520,7 @@ a Windows build needs.
 | `chromium-console-flood-limit.patch` | applies | OS-neutral | Shared; Blink's console messages take the same path on Windows, so the same limit protects the main process there (#14103) |
 | `chromium-split-view-needs-new-active-tab.patch` | applies | OS-neutral | Shared; the Windows host keeps such a new tab in the background until the app shows it |
 | `chromium-page-storage-open-retry.patch` | applies | OS-neutral | Shared; the same database holds localStorage on Windows, where a scanner can hold one of its files for a moment (#14633) |
+| `chromium-blank-page-embedded-document.patch` | applies | OS-neutral | Shared; the same check is in the Windows build |
 
 The plan (`series_win.py`) applies the shared patches marked "applies" in series order, followed by the
 [Windows-only patches](#windows-only-patches) in `series-win`. `test_patch_docs.py` fails when a

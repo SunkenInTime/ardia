@@ -35,6 +35,10 @@ use crate::import_readers::{
 };
 use ardia_ui::host_data::ImportBrowserProfile;
 
+use read::{
+    patience::{Patience, Waits},
+    read_plan_patiently,
+};
 pub use read::{read_plan, read_plan_reading, read_plan_with};
 pub use spaces::{IncomingTab, profile_color_for};
 pub use unlock::{ENCRYPTED_KINDS, UnlockedKey, UnlockedKeys, needs_unlock};
@@ -77,6 +81,7 @@ pub struct ReadProfile {
     pub favicons: Vec<ImportedFavicon>,
     pub notes: Vec<String>,
     pub refused: Vec<&'static str>,
+    pub unanswered: Vec<&'static str>,
     pub autofill: Option<Result<AutofillRead, String>>,
     pub search_engine: Option<ImportedSearchEngine>,
     pub default_profile: bool,
@@ -109,12 +114,12 @@ pub(crate) fn wants(plan: &ImportPlan, kind: &str) -> bool {
 pub const UNLOCK_IN_WINDOW: &str = "Open Import Browser Data to unlock it";
 
 pub fn run(coordinator: &AppCoordinator, plan: ImportPlan) {
-    run_locked(coordinator, plan, Vec::new());
+    run_locked(coordinator, plan, Vec::new(), Waits::Real);
 }
 
 pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan) {
     if family(&plan) == Family::Firefox {
-        run_locked(coordinator, plan, Vec::new());
+        run_locked(coordinator, plan, Vec::new(), Waits::Real);
         return;
     }
     plan.without_key = true;
@@ -126,7 +131,7 @@ pub fn run_without_unlocking(coordinator: &AppCoordinator, mut plan: ImportPlan)
         .collect();
     plan.kinds
         .retain(|kind| !ENCRYPTED_KINDS.contains(&kind.as_str()));
-    run_locked(coordinator, plan, locked);
+    run_locked(coordinator, plan, locked, Waits::Real);
 }
 
 fn start_stages(stages: &mut [ardia_ui::host_data::ImportStage]) {
@@ -137,7 +142,7 @@ fn start_stages(stages: &mut [ardia_ui::host_data::ImportStage]) {
     }
 }
 
-fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String>) {
+fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String>, waits: Waits) {
     let cancel = Arc::new(AtomicBool::new(false));
     if let Some(previous) = coordinator
         .bridge
@@ -194,8 +199,16 @@ fn run_locked(coordinator: &AppCoordinator, plan: ImportPlan, locked: Vec<String
     let spawned = std::thread::Builder::new()
         .name("ardia-import".into())
         .spawn(move || {
+            let tell = |quiet: Option<ardia_ui::import::QuietPart>| {
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.post(move |coordinator| {
+                        coordinator.update_import(run, |progress| progress.quiet = quiet);
+                    });
+                }
+            };
             let read = ardia_telemetry::counts::counting_under(consent.clone(), || {
-                read_plan_with(&plan, home.as_deref(), &cancel, unlocked)
+                let patience = Patience::new(&cancel, waits, &tell);
+                read_plan_patiently(&plan, home.as_deref(), unlocked, &patience)
             });
             if cancel.load(Ordering::Acquire) {
                 return;

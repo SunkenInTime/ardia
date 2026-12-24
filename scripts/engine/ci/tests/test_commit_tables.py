@@ -151,7 +151,7 @@ class CommitTablesSupersedeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="commit-tables-test-"))
         self.origin = checkout(self.tmp / "origin")
-        for name in ("commit-tables.sh", "superseded_tables.py"):
+        for name in ("commit-tables.sh", "superseded_tables.py", "gh_retry.py"):
             shutil.copy(CI / name, write(self.origin / "scripts/engine/ci" / name, ""))
         self.git(self.origin, "init", "-q", "-b", "main")
         self.git(self.origin, "add", "-A")
@@ -178,7 +178,7 @@ class CommitTablesSupersedeTest(unittest.TestCase):
 
     def env(self):
         return dict(os.environ, GIT_CONFIG_GLOBAL=SCRATCH_GIT_CONFIG, GIT_CONFIG_NOSYSTEM="1", PATH=f"{self.tmp}/bin:{os.environ['PATH']}",
-                    GITHUB_REPOSITORY="o/r", GH_TOKEN="fixture", GH_FIXTURE=str(self.state))
+                    GITHUB_REPOSITORY="o/r", GH_TOKEN="fixture", GH_FIXTURE=str(self.state), GH_RETRY_NO_SLEEP="1")
 
     def run_tables(self, rows=None, run="50-1"):
         rows = rows or [{"row-mac-arm64": f"{MAC}\tengine-{MAC[:12]}\t{SHA}", "row-linux-x64": f"{LINUX}\tengine-{LINUX[:12]}\t{SHA}"}]

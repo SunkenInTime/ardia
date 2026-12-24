@@ -121,28 +121,37 @@ def git_calls(command, directory):
                 directory, previous, stack = outer.pop()
 
 
-def wiped_main_checkout(payload):
+def cuts_history(subcommand, args):
+    return subcommand in ("fetch", "pull") and any(re.match(r"--(dep|dee|shallow-)", arg) for arg in args)
+
+
+def blocked_command(payload):
     home = git("-C", os.path.dirname(os.path.realpath(__file__)), "rev-parse", "--path-format=absolute", "--git-common-dir")
     if not home or os.environ.get("ARDIA_AGENT_GUARDS") != "1":
         return None
     for subcommand, args, where in git_calls(payload["tool_input"]["command"], payload.get("cwd") or os.getcwd()):
         if wipes(subcommand, args) and git("-C", where, "rev-parse", "--absolute-git-dir") == home:
-            return subcommand
+            return (
+                f"Blocked: `git {subcommand}` in the main checkout wipes work that others there haven't committed, and it can't be "
+                "recovered. Undo your own edits in the file, read an old version with `git show <rev>:<path>`, unstage with "
+                "`git restore --staged <path>`, and do branch work in a git worktree."
+            )
+        if cuts_history(subcommand, args) and git("-C", where, "rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository") == f"{home}\nfalse":
+            return (
+                f"Blocked: `git {subcommand}` with --depth, --deepen or --shallow-* cuts off the history of this whole clone, for "
+                "every worktree. Fetch the same ref without that option. For a small copy, make a separate one with "
+                "`git clone --depth 1`."
+            )
     return None
 
 
 if sys.argv[1:2] != ["--pre-push"]:
     try:
-        wiped = wiped_main_checkout(json.load(sys.stdin))
+        reason = blocked_command(json.load(sys.stdin))
     except (KeyError, TypeError, ValueError):
-        wiped = None
-    if wiped:
-        print(
-            f"Blocked: `git {wiped}` in the main checkout wipes work that others there haven't committed, and it can't be "
-            "recovered. Undo your own edits in the file, read an old version with `git show <rev>:<path>`, unstage with "
-            "`git restore --staged <path>`, and do branch work in a git worktree.",
-            file=sys.stderr,
-        )
+        reason = None
+    if reason:
+        print(reason, file=sys.stderr)
         sys.exit(2)
     sys.exit(0)
 remote = sys.argv[2] if len(sys.argv) > 2 else "the remote"

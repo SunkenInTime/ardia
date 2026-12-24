@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs origin/main's copy of a guard, so a session in an old worktree still runs today's rules. guard-git keeps a
 # push from updating main from anything but a local main branch, and stops git commands that wipe uncommitted work in
-# the main checkout. guard-kill stops killing processes by name or pattern.
+# the main checkout or cut off the clone's shared history. guard-kill stops killing processes by name or pattern.
 # A clone that never opts in gets no pre-push hook.
 #
 #   scripts/agent/guard-launch --enable            opt this clone in (git config ardia.agentGuards true) and install

@@ -7,6 +7,11 @@ pub fn sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
     })
 }
 
+pub(super) fn page_keys<'a>(c: &'a Chrome) -> (&'a str, ardia_state::ProfileId) {
+    let (space, _) = super::drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id);
+    (c.window.id.as_str(), space)
+}
+
 pub(super) fn header(c: &Chrome) -> AnyElement {
     compose(SlotId::SidebarHeader, c.window.id.as_str(), None, || {
         super::header::header(c)

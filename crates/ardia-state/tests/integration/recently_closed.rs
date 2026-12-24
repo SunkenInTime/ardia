@@ -2,6 +2,8 @@ use crate::common::{World, check_invariants, reloaded};
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::closed::MAX_CLOSED_TABS;
 use ardia_state::ids::{IdGen, ProfileId, TabId, WindowId};
+use ardia_state::model::{Orientation, PageKind, TabPin};
+use ardia_state::tab_use::TabUse;
 use ardia_state::windows::WindowKind;
 
 fn open_in(w: &mut World, kind: WindowKind, profile: Option<ProfileId>) -> WindowId {
@@ -142,45 +144,64 @@ fn with_no_window_open_the_window_the_dock_brings_back_is_kept() {
 
 #[test]
 fn a_reopened_tab_uses_its_own_id_once_the_engine_takes_its_page() {
-    let mut w = World::new();
-    let home = w.open();
-    let first = w.open_tab(&home, "https://history.example/");
-    w.close(&[&first]);
-    w.act(Action::ReopenClosed {
-        window: Some(home.clone()),
-    });
-    let reopened = w.active(&home);
-    assert_ne!(reopened, first);
-    let pending = |w: &World| {
-        w.state
-            .tab(reopened.as_str())
-            .and_then(|t| t.page.pending_restore().map(str::to_owned))
+    let address = "https://history.example/";
+    let chromium_binds = PageUpdate {
+        engine_tab_id: Some(Some("7".into())),
+        ..PageUpdate::default()
     };
-    assert_eq!(pending(&w).as_deref(), Some(first.as_str()));
-    let bound = w.act(Action::UpdatePage {
-        tab: reopened.clone(),
-        update: PageUpdate {
-            engine_tab_id: Some(Some("7".into())),
-            ..PageUpdate::default()
-        },
-    });
-    assert_eq!(
-        pending(&w),
-        None,
-        "the engine took the closed tab's history"
-    );
-    assert!(
-        bound.changes.persists_session(),
-        "the next launch reads the tab's own history"
-    );
-    w.close(&[&reopened]);
-    let entry = w.state.closed.tabs.last().expect("closed again");
-    assert_eq!(entry.tab_id.as_ref(), Some(&reopened));
-    assert_eq!(
-        entry.restore_from, None,
-        "the next reopen takes what this tab's own close recorded"
-    );
-    check_invariants(&w.state);
+    let webkit_commits = PageUpdate {
+        history_taken: true,
+        ..PageUpdate::default()
+    };
+    for update in [chromium_binds, webkit_commits] {
+        let mut w = World::new();
+        let home = w.open();
+        let first = w.open_tab(&home, address);
+        w.close(&[&first]);
+        w.act(Action::ReopenClosed {
+            window: Some(home.clone()),
+        });
+        let reopened = w.active(&home);
+        assert_ne!(reopened, first);
+        let pending = |w: &World| {
+            w.state
+                .tab(reopened.as_str())
+                .and_then(|t| t.page.pending_restore().map(str::to_owned))
+        };
+        w.act(Action::UpdatePage {
+            tab: reopened.clone(),
+            update: PageUpdate {
+                url: Some(address.into()),
+                ..PageUpdate::default()
+            },
+        });
+        assert_eq!(
+            pending(&w).as_deref(),
+            Some(first.as_str()),
+            "an address alone takes no history"
+        );
+        let taken = w.act(Action::UpdatePage {
+            tab: reopened.clone(),
+            update,
+        });
+        assert_eq!(
+            pending(&w),
+            None,
+            "the engine took the closed tab's history"
+        );
+        assert!(
+            taken.changes.persists_session(),
+            "the next launch reads the tab's own history"
+        );
+        w.close(&[&reopened]);
+        let entry = w.state.closed.tabs.last().expect("closed again");
+        assert_eq!(entry.tab_id.as_ref(), Some(&reopened));
+        assert_eq!(
+            entry.restore_from, None,
+            "the next reopen takes what this tab's own close recorded"
+        );
+        check_invariants(&w.state);
+    }
 }
 
 fn open_many(w: &mut World, window: &WindowId, count: usize, prefix: &str) -> Vec<TabId> {
@@ -253,4 +274,274 @@ fn the_list_holds_one_whole_big_close_and_drops_it_whole() {
         w.close(&[tab]);
     }
     assert_eq!(w.state.closed.tabs.len(), MAX_CLOSED_TABS);
+}
+
+const PIN_HOME: &str = "https://home.example/";
+const PIN_PAGE: &str = "https://page.example/";
+
+fn go_to(w: &mut World, tab: &TabId, url: &str) {
+    w.act(Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            url: Some(url.into()),
+            ..PageUpdate::default()
+        },
+    });
+}
+
+fn sleep(w: &mut World, tab: &TabId) {
+    w.act(Action::SleepTabs {
+        tabs: vec![tab.clone()],
+    });
+    assert_eq!(w.state.tabs[tab].page.kind, PageKind::Asleep);
+}
+
+fn pin_away_from_home(w: &mut World, window: &WindowId) -> TabId {
+    let pin = w.open_tab(window, PIN_HOME);
+    w.set_pin(&pin, Some(TabPin::Row));
+    go_to(w, &pin, PIN_PAGE);
+    w.open_tab(window, "https://front.example/");
+    pin
+}
+
+fn copy_in(w: &World, window: &WindowId, pin: &TabId) -> TabId {
+    w.order(window)
+        .into_iter()
+        .find(|id| w.state.tabs[id].pin_key() == pin.as_str())
+        .expect("the window lists the pin")
+}
+
+fn pages_listed(w: &World) -> Vec<String> {
+    w.state.closed.snapshots().map(|t| t.url.clone()).collect()
+}
+
+#[test]
+fn closing_a_pin_lists_the_page_it_leaves_once_awake_or_asleep() {
+    for asleep in [false, true] {
+        for back_to_home in [true, false] {
+            let case = format!("asleep: {asleep}, back to home: {back_to_home}");
+            let mut w = World::new();
+            w.set_setting("pinnedTabsReopenAtPinnedUrl", back_to_home);
+            let window = w.open();
+            let pin = pin_away_from_home(&mut w, &window);
+            if asleep {
+                sleep(&mut w, &pin);
+            }
+            w.close(&[&pin]);
+            w.close(&[&pin]);
+            let kept = if back_to_home { PIN_HOME } else { PIN_PAGE };
+            assert_eq!(w.state.tabs[&pin].url, kept, "{case}");
+            if asleep && !back_to_home {
+                assert!(pages_listed(&w).is_empty(), "{case}: the pin still has it");
+                continue;
+            }
+            assert_eq!(pages_listed(&w), [PIN_PAGE], "{case}");
+            w.act(Action::ReopenClosed {
+                window: Some(window.clone()),
+            });
+            let back = w.active(&window);
+            assert_eq!(w.state.tabs[&back].url, PIN_PAGE, "{case}");
+            assert!(w.state.tabs[&back].is_pinned(), "{case}");
+            check_invariants(&w.state);
+        }
+    }
+}
+
+#[test]
+fn closing_a_pin_two_windows_share_lists_its_page_once() {
+    for asleep in [false, true] {
+        let mut w = World::new();
+        let first = w.open();
+        let pin = pin_away_from_home(&mut w, &first);
+        w.act(Action::ActivateTab { tab: pin.clone() });
+        let second = w.open();
+        let copy = copy_in(&w, &second, &pin);
+        w.act(Action::ActivateTab { tab: copy });
+        let holder = w.active(&second);
+        let frozen = copy_in(&w, &first, &pin);
+        assert_eq!(
+            w.state.tabs[&frozen].page.kind,
+            PageKind::Frozen {
+                holder: holder.clone()
+            }
+        );
+        assert_eq!(w.state.tabs[&frozen].url, PIN_PAGE);
+        if asleep {
+            w.open_tab(&second, "https://front.example/");
+            w.open_tab(&first, "https://front.example/");
+            sleep(&mut w, &holder);
+        }
+        w.close(&[&frozen]);
+        assert_eq!(pages_listed(&w), [PIN_PAGE], "asleep: {asleep}");
+        check_invariants(&w.state);
+    }
+}
+
+fn relaunched_pin_in_two_windows(asleep: bool) -> (World, TabId, TabId) {
+    let mut w = World::new();
+    let first = w.open();
+    let pin = w.open_tab(&first, PIN_HOME);
+    w.set_pin(&pin, Some(TabPin::TILE));
+    go_to(&mut w, &pin, PIN_PAGE);
+    let second = w.open();
+    let shown = copy_in(&w, &second, &pin);
+    w.act(Action::ActivateTab { tab: shown });
+    w.open_tab(&first, "https://front.example/");
+    w.open_tab(&second, "https://front.example/");
+    w.state = reloaded(&w.state, w.now);
+    let copy = copy_in(&w, &second, &pin);
+    let pin = copy_in(&w, &first, &pin);
+    if !asleep {
+        w.act(Action::ActivateTab { tab: pin.clone() });
+        go_to(&mut w, &pin, PIN_PAGE);
+    }
+    (w, pin, copy)
+}
+
+#[test]
+fn closing_a_sleeping_copy_lists_nothing_while_its_page_plays_elsewhere() {
+    let (mut w, pin, copy) = relaunched_pin_in_two_windows(false);
+    w.act(play(&pin));
+    w.act(close(&[&copy]));
+    assert!(w.state.tabs[&pin].page.has_page());
+    assert!(pages_listed(&w).is_empty());
+    check_invariants(&w.state);
+}
+
+#[test]
+fn closing_a_pin_on_the_same_page_twice_keeps_the_older_entry_and_its_history() {
+    for from_the_copy in [true, false] {
+        let case = format!("second close from the sleeping copy: {from_the_copy}");
+        let (mut w, pin, copy) = relaunched_pin_in_two_windows(false);
+        w.act(close(&[&pin]));
+        assert_eq!(pages_listed(&w), [PIN_PAGE], "{case}");
+        let older = w.state.closed.tabs[0].clone();
+        assert_eq!(older.tab_id.as_ref(), Some(&pin), "{case}");
+        if from_the_copy {
+            assert_eq!(w.state.tabs[&copy].url, PIN_PAGE, "{case}");
+            assert!(!w.state.tabs[&copy].page.has_page(), "{case}");
+            w.act(close(&[&copy]));
+        } else {
+            w.act(Action::ActivateTab { tab: pin.clone() });
+            go_to(&mut w, &pin, PIN_PAGE);
+            w.act(close(&[&pin]));
+        }
+        assert_eq!(pages_listed(&w), [PIN_PAGE, PIN_PAGE], "{case}");
+        assert_eq!(w.state.closed.tabs[0], older, "{case}");
+        w.act(Action::RestoreClosed {
+            id: older.id.clone(),
+            window: None,
+        });
+        let back = &w.state.tabs[&pin];
+        assert_eq!(back.url, PIN_PAGE, "{case}");
+        let history = older.restore_from.as_deref().unwrap_or(pin.as_str());
+        assert_eq!(back.page.pending_restore(), Some(history), "{case}");
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn closing_a_pinned_split_in_two_windows_at_once_lists_the_page_of_each() {
+    for reversed in [false, true] {
+        let mut w = World::new();
+        let first = w.open();
+        let pin = w.open_tab(&first, PIN_HOME);
+        let beside = w.open_tab(&first, "https://beside.example/");
+        w.act(Action::SplitTabs {
+            tabs: vec![pin.clone(), beside],
+            orientation: Orientation::Horizontal,
+        });
+        w.act(Action::PinTabs {
+            tabs: vec![pin.clone()],
+            pin: Some(TabPin::Row),
+        });
+        let second = w.open();
+        let copy = copy_in(&w, &second, &pin);
+        for pane in [&pin, &copy] {
+            assert!(w.state.split_of(pane.as_str()).is_some());
+            w.act(Action::ActivateTab { tab: pane.clone() });
+            go_to(&mut w, pane, PIN_PAGE);
+        }
+        let mut panes = [&pin, &copy];
+        assert!(panes.iter().all(|id| w.state.tabs[*id].page.has_page()));
+        if reversed {
+            panes.reverse();
+        }
+        w.act(close(&panes));
+        for pane in panes {
+            let entries = w.state.closed.tabs.iter().filter(|c| c.tab.url == PIN_PAGE);
+            let entry = entries
+                .filter(|c| c.tab_id.as_ref() == Some(pane))
+                .map(|c| c.id.clone())
+                .next()
+                .unwrap_or_else(|| panic!("{pane} isn't listed, reversed: {reversed}"));
+            w.act(Action::RestoreClosed {
+                id: entry,
+                window: None,
+            });
+            let back = &w.state.tabs[pane];
+            assert_eq!(back.url, PIN_PAGE);
+            assert_eq!(back.page.pending_restore(), Some(pane.as_str()));
+        }
+        check_invariants(&w.state);
+    }
+}
+
+type Closes = fn(&TabId, &TabId) -> Vec<Action>;
+
+#[test]
+fn one_close_of_a_pin_and_its_sleeping_copy_lists_the_page_once() {
+    let closes: [(&str, bool, Closes); 3] = [
+        ("both asleep, together", true, |pin, copy| {
+            vec![close(&[pin, copy])]
+        }),
+        ("unloaded from the sleeping copy", false, |_, copy| {
+            vec![Action::UnloadTopApp { tab: copy.clone() }]
+        }),
+        (
+            "playing in the other window, together",
+            false,
+            |pin, copy| vec![play(pin), close(&[pin, copy])],
+        ),
+    ];
+    for (case, asleep, actions) in closes {
+        let (mut w, pin, copy) = relaunched_pin_in_two_windows(asleep);
+        for action in actions(&pin, &copy) {
+            w.act(action);
+        }
+        assert_eq!(w.state.tabs[&pin].url, PIN_HOME, "{case}");
+        assert_eq!(w.state.tabs[&copy].url, PIN_HOME, "{case}");
+        assert_eq!(pages_listed(&w), [PIN_PAGE], "{case}");
+        if !asleep {
+            let listed = w.state.closed.tabs[0].tab_id.as_ref();
+            assert_eq!(listed, Some(&pin), "{case}: it reopens where it was open");
+        }
+        check_invariants(&w.state);
+    }
+}
+
+#[test]
+fn closing_two_sleeping_copies_one_after_the_other_lists_the_page_for_each() {
+    let (mut w, pin, copy) = relaunched_pin_in_two_windows(true);
+    w.act(close(&[&copy]));
+    w.act(close(&[&pin]));
+    assert_eq!(pages_listed(&w), [PIN_PAGE, PIN_PAGE]);
+    check_invariants(&w.state);
+}
+
+fn close(tabs: &[&TabId]) -> Action {
+    Action::CloseTabs {
+        tabs: tabs.iter().map(|id| (*id).clone()).collect(),
+        last_closes_window: false,
+    }
+}
+
+fn play(tab: &TabId) -> Action {
+    Action::UpdatePage {
+        tab: tab.clone(),
+        update: PageUpdate {
+            in_use: Some(TabUse::PLAYING),
+            ..PageUpdate::default()
+        },
+    }
 }

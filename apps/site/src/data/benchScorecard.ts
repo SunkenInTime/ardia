@@ -36,6 +36,7 @@ export type Card = {
   caption: string;
   record: { won: number; of: number };
   footnotes: string[];
+  outdated: string | null;
 };
 
 
@@ -84,6 +85,12 @@ function stampOf(outcome: Outcome, winner: string): string {
   return "Ardia";
 }
 
+function outdatedNote(rows: Row[]): string | null {
+  const version = rows.find((row) => row.outdatedSince)?.outdatedSince;
+  if (!version) return null;
+  return `Measured with Ardia ${version}. From 0.2.53 on, every tab of a site has its own process again, so Ardia needs more memory and CPU with many tabs of one site. New numbers will follow.`;
+}
+
 function cardOf(group: Bench["groups"][number], roster: string[]): Card {
   const cases: Case[] = group.rows.map((row) => ({
     id: row.id,
@@ -123,6 +130,7 @@ function cardOf(group: Bench["groups"][number], roster: string[]): Card {
     caption: wide ? `${group.label}, in ${head.bars[0].unit}. ${head.meta}.` : head.caption,
     record: { won, of: cases.length },
     footnotes,
+    outdated: outdatedNote(group.rows),
   };
 }
 

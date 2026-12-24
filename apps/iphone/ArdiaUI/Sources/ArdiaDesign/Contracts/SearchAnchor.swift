@@ -20,12 +20,29 @@ nonisolated public enum SearchAnchorGlyph: Hashable, Sendable {
   case none
 }
 
+nonisolated public struct SearchAnchorEnds: Hashable, Sendable {
+  public let leading: String
+  public let leadingSize: CGFloat
+  public let trailing: String
+  public let trailingSize: CGFloat
+
+  public init(leading: String, leadingSize: CGFloat, trailing: String, trailingSize: CGFloat) {
+    self.leading = leading
+    self.leadingSize = leadingSize
+    self.trailing = trailing
+    self.trailingSize = trailingSize
+  }
+}
+
 nonisolated public protocol SearchAnchor: Sendable {
   var id: SearchAnchorID { get }
   var frame: CGRect { get }
   var shape: SearchAnchorShape { get }
   var glyph: SearchAnchorGlyph { get }
   var tint: RGBA? { get }
+  var scheme: ColorScheme? { get }
+  var glyphLeading: CGFloat? { get }
+  var ends: SearchAnchorEnds? { get }
 }
 
 nonisolated public struct ResolvedSearchAnchor: SearchAnchor, Hashable {
@@ -34,13 +51,28 @@ nonisolated public struct ResolvedSearchAnchor: SearchAnchor, Hashable {
   public let shape: SearchAnchorShape
   public let glyph: SearchAnchorGlyph
   public let tint: RGBA?
+  public let scheme: ColorScheme?
+  public let glyphLeading: CGFloat?
+  public let ends: SearchAnchorEnds?
 
-  public init(id: SearchAnchorID, frame: CGRect, shape: SearchAnchorShape, glyph: SearchAnchorGlyph, tint: RGBA? = nil) {
+  public init(
+    id: SearchAnchorID,
+    frame: CGRect,
+    shape: SearchAnchorShape,
+    glyph: SearchAnchorGlyph,
+    tint: RGBA? = nil,
+    scheme: ColorScheme? = nil,
+    glyphLeading: CGFloat? = nil,
+    ends: SearchAnchorEnds? = nil
+  ) {
     self.id = id
     self.frame = frame
     self.shape = shape
     self.glyph = glyph
     self.tint = tint
+    self.scheme = scheme
+    self.glyphLeading = glyphLeading
+    self.ends = ends
   }
 }
 
@@ -50,9 +82,21 @@ nonisolated public struct SearchAnchorSource {
   public let shape: SearchAnchorShape
   public let glyph: SearchAnchorGlyph
   public let tint: RGBA?
+  public let scheme: ColorScheme?
+  public let glyphLeading: CGFloat?
+  public let ends: SearchAnchorEnds?
 
   public func resolved(in proxy: GeometryProxy) -> ResolvedSearchAnchor {
-    ResolvedSearchAnchor(id: id, frame: proxy[bounds], shape: shape, glyph: glyph, tint: tint)
+    ResolvedSearchAnchor(
+      id: id,
+      frame: proxy[bounds],
+      shape: shape,
+      glyph: glyph,
+      tint: tint,
+      scheme: scheme,
+      glyphLeading: glyphLeading,
+      ends: ends
+    )
   }
 }
 
@@ -69,9 +113,39 @@ nonisolated extension EnvironmentValues {
 }
 
 extension View {
-  public func searchAnchor(_ id: SearchAnchorID, shape: SearchAnchorShape, glyph: SearchAnchorGlyph, tint: RGBA? = nil) -> some View {
-    anchorPreference(key: SearchAnchorPreferenceKey.self, value: .bounds) { bounds in
-      [id: SearchAnchorSource(id: id, bounds: bounds, shape: shape, glyph: glyph, tint: tint)]
+  public func searchAnchor(
+    _ id: SearchAnchorID,
+    shape: SearchAnchorShape,
+    glyph: SearchAnchorGlyph,
+    tint: RGBA? = nil,
+    glyphLeading: CGFloat? = nil,
+    ends: SearchAnchorEnds? = nil
+  ) -> some View {
+    modifier(SearchAnchorReport(id: id, shape: shape, glyph: glyph, tint: tint, glyphLeading: glyphLeading, ends: ends))
+  }
+}
+
+private struct SearchAnchorReport: ViewModifier {
+  let id: SearchAnchorID
+  let shape: SearchAnchorShape
+  let glyph: SearchAnchorGlyph
+  let tint: RGBA?
+  let glyphLeading: CGFloat?
+  let ends: SearchAnchorEnds?
+  @Environment(\.colorScheme) private var scheme
+
+  func body(content: Content) -> some View {
+    content.anchorPreference(key: SearchAnchorPreferenceKey.self, value: .bounds) { [id, shape, glyph, tint, scheme, glyphLeading, ends] bounds in
+      [id: SearchAnchorSource(
+        id: id,
+        bounds: bounds,
+        shape: shape,
+        glyph: glyph,
+        tint: tint,
+        scheme: scheme,
+        glyphLeading: glyphLeading,
+        ends: ends
+      )]
     }
   }
 }

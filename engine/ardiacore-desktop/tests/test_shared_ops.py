@@ -3552,6 +3552,23 @@ int main() {
 
 
 OBSERVER_EXTRA_STUBS = {
+    'components/javascript_dialogs/app_modal_dialog_controller.h': r'''
+#pragma once
+#include <cassert>
+namespace content { class WebContents; }
+namespace javascript_dialogs {
+struct AppModalDialogController {
+  content::WebContents* contents;
+  content::WebContents* web_contents() const { return contents; }
+};
+struct AppModalDialogObserver {
+  static inline AppModalDialogObserver* installed = nullptr;
+  AppModalDialogObserver() { assert(!installed); installed = this; }
+  virtual ~AppModalDialogObserver() = default;
+  virtual void Notify(AppModalDialogController* dialog) = 0;
+};
+}
+''',
     'ardia/core/ac_host_visibility.h': r'''
 #ifndef ARDIA_CORE_AC_HOST_VISIBILITY_H_
 #define ARDIA_CORE_AC_HOST_VISIBILITY_H_
@@ -4110,6 +4127,7 @@ OBSERVER_TEST_MAIN = r'''
 #include "base/time/time.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/devtools/devtools_window.h"
+#include "components/javascript_dialogs/app_modal_dialog_controller.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
@@ -4196,6 +4214,28 @@ void TestDesktopDevToolsLifetime() {
   b.reset();
   expect("b", false);
   DevToolsWindow::windows.clear();
+}
+
+void TestPageQuestionsNameTheirTab() {
+  std::vector<std::string> asked;
+  DesktopTabObserverDelegate delegate;
+  delegate.send = base::BindRepeating([&](std::string_view topic, base::DictValue payload) {
+    assert(topic == "tab" && *payload.FindString("name") == "questionShown");
+    asked.push_back(*payload.FindString("key"));
+  });
+  content::WebContents first(nullptr, 1), second(nullptr, 2), unwatched(nullptr, 3);
+  auto* observer = DesktopTabObserver::Attach(&first, "first", delegate);
+  DesktopTabObserver::Attach(&second, "second", delegate);
+  auto show = [](content::WebContents* contents) {
+    javascript_dialogs::AppModalDialogController dialog{contents};
+    javascript_dialogs::AppModalDialogObserver::installed->Notify(&dialog);
+  };
+  show(&second);
+  show(&first);
+  assert((asked == std::vector<std::string>{"second", "first"}));
+  observer->ReleaseKey();
+  for (auto* silent : {&first, &unwatched, static_cast<content::WebContents*>(nullptr)}) show(silent);
+  assert(asked.size() == 2);
 }
 
 void TestDesktopTabObserverMediaSession() {
@@ -4569,6 +4609,7 @@ void TestCloseAfterUnloadHandlersRunsClosePageAndEnforcesDeadline() {
 
 int main() {
   TestDesktopDevToolsLifetime();
+  TestPageQuestionsNameTheirTab();
   TestDesktopTabObserverMediaSession();
   TestFaviconUpdatesIncludeClears();
   TestSubframeLoadsSendNoNavigation();

@@ -363,6 +363,21 @@ impl Profile {
         }
     }
 
+    pub(crate) fn from_saved(key: &str, row: Value, legacy_icons: Option<bool>) -> Option<Self> {
+        let valid = crate::ids::is_own_id(key)
+            && !ProfileId::new(key).is_incognito()
+            && row.get("id").and_then(Value::as_str) == Some(key)
+            && row.get("name").is_some_and(Value::is_string);
+        let cleared = row.get("theme").is_some_and(Value::is_null);
+        let mut profile: Profile = serde_json::from_value(row).ok().filter(|_| valid)?;
+        profile.theme_cleared = cleared;
+        Some(
+            profile
+                .with_legacy_dots(legacy_icons)
+                .with_own_looks_seeded(),
+        )
+    }
+
     pub fn engine_profile(&self) -> String {
         let id = self.data_id.as_deref().unwrap_or(self.id.as_str());
         if id == DEFAULT_PROFILE_ID {

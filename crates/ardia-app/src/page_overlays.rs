@@ -14,6 +14,12 @@ pub struct PageOverlayBook {
     pages: HashMap<TabId, PageOverlay>,
 }
 
+fn show_gone(page: &mut PageOverlay, gone: PageGone) {
+    page.gone = Some(gone);
+    page.unresponsive = false;
+    page.status = None;
+}
+
 fn clear_crash(page: &mut PageOverlay) {
     page.gone = None;
 }
@@ -51,23 +57,29 @@ impl PageOverlayBook {
                 page.status_at_top = page.status.is_some() && status_at_top(from_bottom);
             }),
             EngineEvent::RendererGone { status, .. } if !quitting => self.edit(tab, |page| {
-                page.gone = Some(if status == "launchFailed" {
+                let gone = if status == "launchFailed" {
                     PageGone::LaunchFailed { can_restart: false }
                 } else {
                     PageGone::Crashed
-                });
-                page.unresponsive = false;
-                page.status = None;
+                };
+                show_gone(page, gone);
             }),
             EngineEvent::Unresponsive { .. } => self.edit(tab, |page| page.unresponsive = true),
             EngineEvent::Responsive { .. } => self.edit(tab, |page| page.unresponsive = false),
             EngineEvent::UrlChanged { .. } => self.edit(tab, |page| {
                 page.status = None;
             }),
-            EngineEvent::DocumentCommitted { .. } => self.edit(tab, clear_crash),
-            EngineEvent::TabWillClose { .. } => self.pages.remove(tab).is_some(),
+            EngineEvent::DocumentCommitted { .. } => self.edit(tab, |page| {
+                clear_crash(page);
+                page.unresponsive = false;
+            }),
+            EngineEvent::TabWillClose { .. } => self.forget(tab),
             _ => false,
         }
+    }
+
+    fn forget(&mut self, tab: &TabId) -> bool {
+        self.pages.remove(tab).is_some()
     }
 
     pub fn clear(&mut self, tab: &TabId, change: impl FnOnce(&mut PageOverlay)) -> bool {
@@ -93,6 +105,29 @@ pub fn opened_behind(disposition: &str) -> bool {
 }
 
 impl AppCoordinator {
+    fn change_page_overlays(&self, change: impl FnOnce(&mut PageOverlayBook) -> bool) {
+        let changed = change(&mut self.bridge.lock().page_overlays);
+        if changed {
+            self.signal.emit(HostTopics::PAGE);
+        }
+    }
+
+    pub(crate) fn show_webkit_crash(&self, tab: &TabId) {
+        if !self.pages_end_with_the_app() {
+            self.change_page_overlays(|book| {
+                book.edit(tab, |page| show_gone(page, PageGone::Crashed))
+            });
+        }
+    }
+
+    pub(crate) fn clear_webkit_crash(&self, tab: &TabId) {
+        self.change_page_overlays(|book| book.edit(tab, clear_crash));
+    }
+
+    pub(crate) fn forget_page_overlay(&self, tab: &TabId) {
+        self.change_page_overlays(|book| book.forget(tab));
+    }
+
     pub(crate) fn note_page_overlay(&self, event: &EngineEvent) {
         let Some(tab) = event.tab().and_then(|tab| self.state_tab(tab)) else {
             return;
@@ -104,14 +139,7 @@ impl AppCoordinator {
             }
             _ => None,
         };
-        let changed = self
-            .bridge
-            .lock()
-            .page_overlays
-            .apply(&tab, event, quitting, from_bottom);
-        if changed {
-            self.signal.emit(HostTopics::PAGE);
-        }
+        self.change_page_overlays(|book| book.apply(&tab, event, quitting, from_bottom));
     }
 
     pub(crate) fn note_background_tab(&self, window: &WindowId, tab: &TabId, source: TabId) {
@@ -139,6 +167,9 @@ impl AppCoordinator {
         let (mut overlay, handoff) = {
             let bridge = self.bridge.lock();
             let mut overlay = bridge.page_overlays.overlay(tab);
+            if bridge.runtime(tab).new_tab_shown.is_some() {
+                overlay.gone = None;
+            }
             if let Some(PageGone::LaunchFailed { can_restart }) = overlay.gone.as_mut() {
                 *can_restart = bridge.relaunch.is_some();
             }
@@ -449,6 +480,36 @@ mod tests {
             None
         ));
         assert!(!book.overlay(&tab).unresponsive);
+    }
+
+    #[test]
+    fn a_new_page_ends_the_question_about_the_stuck_one() {
+        let mut book = PageOverlayBook::default();
+        let tab = TabId::new("t");
+        let stuck = EngineEvent::Unresponsive { tab: engine_tab() };
+        let step = |book: &mut PageOverlayBook, event: &EngineEvent| {
+            book.apply(&tab, event, false, None);
+            book.overlay(&tab).unresponsive
+        };
+        assert!(step(&mut book, &stuck));
+        assert!(
+            step(
+                &mut book,
+                &EngineEvent::LoadingChanged {
+                    tab: engine_tab(),
+                    loading: true,
+                }
+            ),
+            "the stuck page is still there while the next one loads"
+        );
+        assert!(
+            !step(
+                &mut book,
+                &EngineEvent::DocumentCommitted { tab: engine_tab() }
+            ),
+            "the new page isn't stuck, so nothing covers it"
+        );
+        assert!(step(&mut book, &stuck), "the new page can get stuck too");
     }
 
     #[test]

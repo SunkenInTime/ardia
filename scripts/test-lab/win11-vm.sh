@@ -11,7 +11,8 @@ usage="usage: win11-vm.sh <command> [args]   (runs on an Apple Silicon Mac with 
                      take a screendump and quit: proves qemu, HVF, swtpm, edk2 and the discs before any ISO exists
   run                boot (or resume installing) headless, ssh forwarded to 127.0.0.1:2222; no VNC unless
                      ARDIA_LAB_WIN_VNC=1, which serves it on the unix socket <vm dir>/vnc.sock (the dir is 0700)
-  ssh [cmd...]       ssh into the guest as the lab user with the lab key
+  ssh [cmd...]       ssh into the guest as the lab user with the lab key; calls share one connection for 10 minutes, which
+                     stays open when Windows locks the account and refuses new logins (.agents/guides/test-lab.md)
   shot NAME          QMP screendump to <vm dir>/shots/NAME.png
   status             print one JSON line
   stop               quit qemu and swtpm
@@ -107,6 +108,14 @@ owned_pid() {
 qemu_pid() { owned_pid "$dir/qemu.pid" "qemu-system-aarch64 -name $vm "; }
 tpm_pid() { owned_pid "$dir/tpm/swtpm.pid" "swtpm socket --tpm2 --tpmstate dir=$dir/tpm"; }
 running() { qemu_pid >/dev/null; }
+
+guest_ssh() {
+  local connect_timeout="$1" shared="${dir//%/%%}/ssh"
+  shift
+  [ "${#dir}" -le 82 ] || shared=none
+  ssh -i "$key" -p "$ssh_port" -S "$shared" -o ControlMaster=auto -o ControlPersist=10m -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout="$connect_timeout" "$user@127.0.0.1" "$@"
+}
 
 verify_virtio() {
   [ "$(shasum -a 256 "$1" | awk '{print $1}')" = "$virtio_sha256" ]
@@ -283,13 +292,13 @@ case "$cmd" in
     boot_with_fallback "$iso"
     echo "running; ssh 127.0.0.1:$ssh_port$([ "$vnc" != 1 ] || echo ", VNC on $vnc_sock")"
     ;;
-  ssh) ssh -i "$key" -p "$ssh_port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=10 "$user@127.0.0.1" "$@" ;;
+  ssh) guest_ssh 10 "$@" ;;
   shot) mkdir -p "$dir/shots"; qmp "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$dir/shots/${1:?shot NAME}.png\",\"format\":\"png\"}}" >/dev/null && echo "$dir/shots/$1.png" ;;
   status)
     iso=""
     [ ! -e "$dir/windows.iso" ] || iso="$(readlink "$dir/windows.iso" || echo "$dir/windows.iso")"
     reach=false
-    if running && ssh -i "$key" -p "$ssh_port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=5 "$user@127.0.0.1" 'exit 0' >/dev/null 2>&1; then reach=true; fi
+    if running && guest_ssh 5 'exit 0' >/dev/null 2>&1; then reach=true; fi
     bool() { if "$@" >/dev/null 2>&1; then echo true; else echo false; fi; }
     python3 -I - "$vm" "$(bool test -f "$dir/unattend.iso")" "$(bool running)" "$reach" "$iso" "$(bool test -f "$virtio_iso")" \
       "$(bool command -v swtpm)" "$(bool command -v qemu-system-aarch64)" "$(bool qemu_share)" "$vnc" <<'PY'

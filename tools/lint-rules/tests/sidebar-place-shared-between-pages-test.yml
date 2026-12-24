@@ -1,0 +1,17 @@
+id: sidebar-place-shared-between-pages
+valid:
+  - "fn f() { list_motion::sliding(window, &place, space.as_str(), animate, child) }"
+  - "fn f() { list_motion::sliding(window, &TabId::from(format!(\"~group:{id}\").as_str()), &outer, animate, child) }"
+  - "fn f() { list_motion::section_edge_probe(window, profile.as_str(), SectionEdge::ListTop) }"
+  - "fn f(c: &Chrome) { drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id) }"
+  - "fn f(c: &Chrome) { list_motion::note_jumps(c.window.id.as_str(), jumped) }"
+  - "fn f(c: &Chrome) { list_motion::root_probe(window, drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id).0.as_str()) }"
+  - "fn f(c: &Chrome) { list_motion::sliding(window, &place, space.as_str(), animate, tab_row(c.window.profile_id.as_str())) }"
+invalid:
+  - "fn f(c: &Chrome) { list_motion::sliding(window, &place, c.window.profile_id.as_str(), animate, child) }"
+  - "fn f(c: &Chrome) { list_motion::section_edge_probe(window, c.window.profile_id.as_str(), SectionEdge::ListTop) }"
+  - "fn f(c: &Chrome) { crate::sidebar::list_motion::root_probe(window, c.window.profile_id.as_str()) }"
+  - "fn f() { list_motion::sliding(window, &TabId::from(NEW_TAB_ROW_KEY), space.as_str(), animate, child) }"
+  - "fn f() { list_motion::sliding(window, &TabId::from(\"~new-tab-row\"), space.as_str(), animate, child) }"
+  - "fn f() { list_motion::sliding(window, &ardia_state::TabId::from(NEW_TAB_ROW_KEY), space.as_str(), animate, child) }"
+  - "fn f(c: &Chrome) { list_motion::root_probe(window, page_name(&c.window.profile_id).as_str()) }"

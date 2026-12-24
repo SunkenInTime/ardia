@@ -1,0 +1,13 @@
+A blank page with an embedded document no longer stops the browser. The document is kept apart from the
+page, as in Chromium up to 157. Removable when SiteInstanceImpl accepts a page without a site here.
+
+--- a/content/browser/site_instance_impl.cc
++++ b/content/browser/site_instance_impl.cc
+@@ -1717,7 +1717,6 @@
+     const UrlInfo& url_info,
+     const url::Origin& parent_origin) {
+   CHECK(!IsDefaultSiteInstance(), base::NotFatalUntil::M158);
+-  CHECK(has_site_, base::NotFatalUntil::M158);
+   CHECK(!GetSecurityPrincipal().IsSandboxed(), base::NotFatalUntil::M158);
+   CHECK(url_info.url.IsAboutSrcdoc(), base::NotFatalUntil::M158);
+ 

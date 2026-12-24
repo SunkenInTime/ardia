@@ -13,6 +13,8 @@ mod watching;
 
 use watching::{UsedWatcher, Watch};
 
+mod schemas;
+
 pub const MAX_FILE: usize = 1 << 20;
 pub const CONFIG_FILE: &str = "config.json";
 
@@ -104,6 +106,7 @@ struct Shown {
 }
 
 pub struct ConfigTheme {
+    data_dir: Option<PathBuf>,
     config_dir: PathBuf,
     cli_dir: Option<PathBuf>,
     on_change: Box<dyn Fn() + Send + Sync>,
@@ -140,6 +143,7 @@ impl ConfigTheme {
             #[cfg(test)]
             meanwhile: Mutex::new(None),
             problems_hook: Mutex::new(None),
+            data_dir: None,
             width_hook: Mutex::new(None),
             settings_hook: Mutex::new(None),
             folder_hook: Mutex::new(None),
@@ -295,6 +299,12 @@ impl ConfigTheme {
     }
 
     pub fn reconcile(&self) -> bool {
+        let changed = self.read();
+        self.publish_schemas(false);
+        changed
+    }
+
+    fn read(&self) -> bool {
         let mut used = UsedWatcher::default();
         let changed = {
             let _one_at_a_time = self.reconciling.lock();
@@ -478,10 +488,11 @@ pub fn start(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) {
 }
 
 pub(crate) fn read_at_launch(theme: &ConfigTheme, coordinator: &Weak<AppCoordinator>) {
-    theme.reconcile();
+    theme.read();
     if let Some(c) = coordinator.upgrade() {
         c.post(AppCoordinator::end_launch_config_read);
     }
+    theme.publish_schemas(true);
 }
 
 pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<ConfigTheme> {
@@ -497,7 +508,8 @@ pub fn wired(coordinator: &Arc<AppCoordinator>, config_dir: PathBuf) -> Arc<Conf
             c.signal.emit(HostTopics::PLUGINS);
         }
     })
-    .with_command_line_dir(command_line_dir);
+    .with_command_line_dir(command_line_dir)
+    .with_data_dir(coordinator.config.data_dir.clone());
     let theme = Arc::new(theme);
     let sizer: Weak<AppCoordinator> = Arc::downgrade(coordinator);
     theme.on_sidebar_width(move |width| {

@@ -16,9 +16,8 @@ use crate::coordinator::quit::saving::save_everything_by;
 const LIMIT: Duration = Duration::from_secs(2);
 const STILL_HERE: Duration = Duration::from_secs(10);
 const ASKED: u8 = 1;
-const ASKED_BY_ARDIA: u8 = 2;
-const SAVED: u8 = 3;
-const STOPPED: u8 = 4;
+const SAVED: u8 = 2;
+const STOPPED: u8 = 3;
 
 static WAKE: AtomicI32 = AtomicI32::new(-1);
 static OWNER: AtomicI32 = AtomicI32::new(0);
@@ -129,7 +128,7 @@ fn mark_ended(_: &AppCoordinator, deadline: Instant) {
 
 struct Watch {
     wake: RawFd,
-    engines: libc::sigaction,
+    engines: Vec<(libc::c_int, libc::sigaction)>,
 }
 
 impl Watch {
@@ -138,72 +137,74 @@ impl Watch {
         limit: Duration,
         save: impl FnOnce(Instant) -> bool + Send + 'static,
     ) -> io::Result<Watch> {
-        let engines = swap_handler(None)?;
-        if [libc::SIG_DFL, libc::SIG_IGN].contains(&engines.sa_sigaction) {
+        let sigterm = swap_handler(libc::SIGTERM, None)?;
+        if !is_caught(&sigterm) {
             return Err(io::Error::other("Chromium has no SIGTERM handler yet"));
         }
+        let hangup = swap_handler(libc::SIGHUP, None)?;
+        let mut engines = vec![(libc::SIGTERM, sigterm)];
+        engines.extend(is_caught(&hangup).then_some((libc::SIGHUP, hangup)));
         let (woken, wake) = io::pipe()?;
         let (woken, wake) = (ManuallyDrop::new(woken), wake.into_raw_fd());
         if unsafe { libc::fcntl(wake, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
             return Err(io::Error::last_os_error());
         }
         spawn(Box::new(move || {
-            save_when_asked(woken, wake, &engines, spawn, limit, save)
+            save_when_asked(woken, wake, &sigterm, spawn, limit, save)
         }))?;
         OWNER.store(std::process::id().cast_signed(), Ordering::SeqCst);
         WAKE.store(wake, Ordering::SeqCst);
         let mut ours: libc::sigaction = unsafe { std::mem::zeroed() };
-        ours.sa_sigaction = on_sigterm as *const () as libc::sighandler_t;
-        ours.sa_flags = libc::SA_RESTART | libc::SA_ONSTACK | libc::SA_SIGINFO;
+        ours.sa_sigaction = on_session_end as *const () as libc::sighandler_t;
+        ours.sa_flags = libc::SA_RESTART | libc::SA_ONSTACK;
         let watch = Watch { wake, engines };
-        swap_handler(Some(&ours))?;
+        for (signal, _) in &watch.engines {
+            swap_handler(*signal, Some(&ours))?;
+        }
         Ok(watch)
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        if is_ours() {
-            let _ = swap_handler(Some(&self.engines));
+        for (signal, engines) in &self.engines {
+            if is_ours(*signal) {
+                let _ = swap_handler(*signal, Some(engines));
+            }
         }
         tell(self.wake, STOPPED);
     }
 }
 
-fn is_ours() -> bool {
-    swap_handler(None).is_ok_and(|now| now.sa_sigaction == on_sigterm as *const () as usize)
+fn is_caught(action: &libc::sigaction) -> bool {
+    ![libc::SIG_DFL, libc::SIG_IGN].contains(&action.sa_sigaction)
 }
 
-fn swap_handler(new: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
+fn is_ours(signal: libc::c_int) -> bool {
+    swap_handler(signal, None)
+        .is_ok_and(|now| now.sa_sigaction == on_session_end as *const () as usize)
+}
+
+fn swap_handler(signal: libc::c_int, new: Option<&libc::sigaction>) -> io::Result<libc::sigaction> {
     let new = new.map_or(std::ptr::null(), std::ptr::from_ref);
     let mut before: libc::sigaction = unsafe { std::mem::zeroed() };
-    match unsafe { libc::sigaction(libc::SIGTERM, new, &mut before) } {
+    match unsafe { libc::sigaction(signal, new, &mut before) } {
         0 => Ok(before),
         _ => Err(io::Error::last_os_error()),
     }
 }
 
-extern "C" fn on_sigterm(signal: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc::c_void) {
+extern "C" fn on_session_end(signal: libc::c_int) {
     unsafe {
         let errno = libc::__errno_location();
         let kept = *errno;
-        let me = libc::getpid();
-        if me == OWNER.load(Ordering::Relaxed) {
-            tell(WAKE.load(Ordering::Relaxed), asked_by(&*info, me));
+        if libc::getpid() == OWNER.load(Ordering::Relaxed) {
+            tell(WAKE.load(Ordering::Relaxed), ASKED);
         } else {
             libc::signal(signal, libc::SIG_DFL);
             libc::raise(signal);
         }
         *errno = kept;
-    }
-}
-
-fn asked_by(info: &libc::siginfo_t, me: libc::pid_t) -> u8 {
-    let names_its_sender = matches!(info.si_code, libc::SI_USER | libc::SI_TKILL);
-    if names_its_sender && unsafe { info.si_pid() } == me {
-        ASKED_BY_ARDIA
-    } else {
-        ASKED
     }
 }
 
@@ -214,12 +215,12 @@ fn tell(wake: RawFd, what: u8) {
 fn save_when_asked(
     mut woken: ManuallyDrop<PipeReader>,
     wake: RawFd,
-    engines: &libc::sigaction,
+    engines_sigterm: &libc::sigaction,
     spawn: fn(Job) -> io::Result<()>,
     limit: Duration,
     save: impl FnOnce(Instant) -> bool + Send + 'static,
 ) {
-    if !matches!(next(&mut woken, None), Some(ASKED | ASKED_BY_ARDIA)) {
+    if next(&mut woken, None) != Some(ASKED) {
         return;
     }
     let deadline = Instant::now() + limit;
@@ -229,9 +230,9 @@ fn save_when_asked(
         }
     }));
     if saving.is_ok() {
-        while next(&mut woken, Some(deadline)) == Some(ASKED_BY_ARDIA) {}
+        while next(&mut woken, Some(deadline)) == Some(ASKED) {}
     }
-    let _ = swap_handler(Some(engines));
+    let _ = swap_handler(libc::SIGTERM, Some(engines_sigterm));
     unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
 }
 
@@ -282,6 +283,7 @@ mod tests {
     const LATE_TAB: &str = "https://opened-just-before-the-logout.example/";
     const WITHIN_THE_LIMIT: i32 = 43;
     const AT_THE_LIMIT: i32 = 44;
+    const A_SLOWER_QUIT: i32 = 45;
     const NEVER: Duration = Duration::from_secs(3600);
     const SOON: Duration = Duration::from_millis(300);
     const GIVE_UP: Duration = Duration::from_secs(120);
@@ -300,21 +302,40 @@ mod tests {
 
     extern "C" fn slow_engines_handler(_: libc::c_int) {}
 
+    extern "C" fn engines_hangup_handler(_: libc::c_int) {
+        unsafe { libc::_exit(A_SLOWER_QUIT) };
+    }
+
+    fn set_handler(signal: libc::c_int, handler: libc::sighandler_t) {
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = handler;
+        swap_handler(signal, Some(&action)).unwrap();
+    }
+
     fn say(what: &str) {
         println!("\nSAID {what}");
     }
 
-    fn terminate_from_outside(process: libc::pid_t) {
+    fn send(signal: libc::c_int, process: libc::pid_t) {
         let sent = Command::new("sh")
-            .args(["-c", "kill -TERM \"$0\"", &process.to_string()])
+            .args(["-c", "kill -\"$0\" \"$1\""])
+            .args([signal.to_string(), process.to_string()])
             .status();
         assert!(sent.unwrap().success());
     }
 
-    fn terminate_from_inside() {
-        assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
-        let me = std::process::id().cast_signed();
-        assert_eq!(unsafe { libc::kill(me, libc::SIGTERM) }, 0);
+    fn signals_of(scenario: &str) -> Vec<libc::c_int> {
+        let named = |name| match name {
+            "SIGTERM" => Some(libc::SIGTERM),
+            "SIGHUP" => Some(libc::SIGHUP),
+            _ => None,
+        };
+        let named: Vec<_> = scenario.split(' ').filter_map(named).collect();
+        if named.is_empty() {
+            vec![libc::SIGTERM]
+        } else {
+            named
+        }
     }
 
     fn open_tab(app: &AppCoordinator) {
@@ -327,10 +348,10 @@ mod tests {
         .unwrap();
     }
 
-    fn sigterm_is(status: &str, field: &str) -> bool {
+    fn is_set(status: &str, field: &str, signal: libc::c_int) -> bool {
         let line = status.lines().find(|line| line.starts_with(field)).unwrap();
         let mask = u64::from_str_radix(line.split_whitespace().nth(1).unwrap(), 16).unwrap();
-        mask & (1 << (libc::SIGTERM - 1)) != 0
+        mask & (1 << (signal - 1)) != 0
     }
 
     #[test]
@@ -343,13 +364,21 @@ mod tests {
         let me = std::process::id().cast_signed();
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
         if scenario != "too early" {
-            let mut engines: libc::sigaction = unsafe { std::mem::zeroed() };
-            engines.sa_sigaction = match scenario {
-                "outlived" => slow_engines_handler as *const () as usize,
-                _ => engines_handler as *const () as usize,
-            };
-            swap_handler(Some(&engines)).unwrap();
+            set_handler(
+                libc::SIGTERM,
+                match scenario {
+                    "outlived" => slow_engines_handler as *const () as usize,
+                    _ => engines_handler as *const () as usize,
+                },
+            );
         }
+        set_handler(
+            libc::SIGHUP,
+            match scenario {
+                "hangup ignored" => libc::SIG_IGN,
+                _ => engines_hangup_handler as *const () as usize,
+            },
+        );
         let (store, _) = BrowserStore::open(DataDir::new(&folder), LoadOptions::default()).unwrap();
         let config = crate::CoordinatorConfig {
             data_dir: Some(folder.clone()),
@@ -363,7 +392,7 @@ mod tests {
             _ => spawn,
         };
         let limit = match scenario {
-            "stuck" | "outlived" | "asked again from inside" => SOON,
+            "stuck" | "outlived" => SOON,
             "quitting" => Duration::from_secs(5),
             _ => NEVER,
         };
@@ -372,10 +401,11 @@ mod tests {
         });
         if ["too early", "no thread"].contains(&scenario) {
             assert!(watch.is_err());
-            assert!(!is_ours());
+            assert!(!is_ours(libc::SIGTERM) && !is_ours(libc::SIGHUP));
         } else {
             assert!(watch.is_ok());
-            assert!(is_ours());
+            assert!(is_ours(libc::SIGTERM));
+            assert_eq!(is_ours(libc::SIGHUP), scenario != "hangup ignored");
         }
         let mut watch = watch.ok();
         if scenario != "before the first window" {
@@ -383,15 +413,10 @@ mod tests {
             app.pump();
             assert!(app.store().flush(GIVE_UP));
         }
-        let held = [
-            "stuck",
-            "asked twice",
-            "outlived",
-            "announced and stuck",
-            "asked again from inside",
-        ]
-        .contains(&scenario)
-        .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&folder));
+        let signals = signals_of(scenario);
+        let held = (["stuck", "outlived", "announced and stuck"].contains(&scenario)
+            || signals.len() > 1)
+            .then(|| ardia_state::persistence::pause_next_admitted_rename_in(&folder));
         match scenario {
             "before the first window" => {}
             "quitting" => {
@@ -401,30 +426,34 @@ mod tests {
             "a program it starts" => {
                 let output = Command::new("cat").arg("/proc/self/status").output();
                 let status = String::from_utf8(output.unwrap().stdout).unwrap();
-                for field in ["SigBlk:", "SigIgn:", "SigCgt:"] {
-                    assert!(!sigterm_is(&status, field), "{status}");
+                for signal in [libc::SIGTERM, libc::SIGHUP] {
+                    for field in ["SigBlk:", "SigIgn:", "SigCgt:"] {
+                        assert!(!is_set(&status, field, signal), "{status}");
+                    }
                 }
                 std::process::exit(0);
             }
             "a copy of itself" => {
-                let copy = unsafe { libc::fork() };
-                if copy == 0 {
-                    loop {
-                        unsafe { libc::pause() };
+                for signal in [libc::SIGTERM, libc::SIGHUP] {
+                    let copy = unsafe { libc::fork() };
+                    if copy == 0 {
+                        loop {
+                            unsafe { libc::pause() };
+                        }
                     }
+                    send(signal, copy);
+                    let mut ended = 0;
+                    assert_eq!(unsafe { libc::waitpid(copy, &mut ended, 0) }, copy);
+                    assert!(libc::WIFSIGNALED(ended));
+                    assert_eq!(libc::WTERMSIG(ended), signal);
+                    std::thread::sleep(Duration::from_millis(300));
+                    assert!(is_ours(signal), "the copy's end was taken for the app's");
                 }
-                terminate_from_outside(copy);
-                let mut ended = 0;
-                assert_eq!(unsafe { libc::waitpid(copy, &mut ended, 0) }, copy);
-                assert!(libc::WIFSIGNALED(ended));
-                assert_eq!(libc::WTERMSIG(ended), libc::SIGTERM);
-                std::thread::sleep(Duration::from_millis(300));
-                assert!(is_ours(), "the copy's end was taken for the app's");
                 std::process::exit(0);
             }
             "after the quit" => {
                 drop(watch.take());
-                assert!(!is_ours());
+                assert!(!is_ours(libc::SIGTERM) && !is_ours(libc::SIGHUP));
             }
             _ => open_tab(&app),
         }
@@ -440,22 +469,26 @@ mod tests {
             _ => {}
         }
         LIMIT_ENDS.set(Instant::now() + limit).unwrap();
-        if scenario == "asked from inside" {
-            terminate_from_inside();
-        } else {
-            terminate_from_outside(me);
+        if scenario == "hangup ignored" {
+            send(libc::SIGHUP, me);
+            std::thread::sleep(SOON);
+            let hangup = swap_handler(libc::SIGHUP, None).unwrap();
+            assert_eq!(hangup.sa_sigaction, libc::SIG_IGN);
+            assert!(is_ours(libc::SIGTERM), "an ignored SIGHUP ended the app");
         }
+        send(signals[0], me);
         match (scenario, &held) {
-            ("asked again from inside", Some((saving, _))) => {
+            (_, Some((saving, finish_saving))) if signals.len() > 1 => {
                 saving.recv_timeout(GIVE_UP).unwrap();
-                terminate_from_inside();
-            }
-            ("asked twice", Some((saving, _))) => {
-                saving.recv_timeout(GIVE_UP).unwrap();
-                terminate_from_outside(me);
+                for signal in &signals[1..] {
+                    send(*signal, me);
+                }
+                std::thread::sleep(SOON);
+                say("still saving");
+                finish_saving.send(()).unwrap();
             }
             ("outlived", Some((_, finish_saving))) => {
-                while is_ours() {
+                while is_ours(libc::SIGTERM) {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 finish_saving.send(()).unwrap();
@@ -552,44 +585,44 @@ mod tests {
     }
 
     #[test]
-    fn a_second_sigterm_from_outside_goes_on_to_chromium_at_once() {
-        let ran = run_fresh("asked twice");
+    fn a_hangup_ends_ardia_like_sigterm() {
+        let ran = run_fresh("SIGHUP");
         assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
-        assert!(!ran.said.contains("SAID marked as ended"), "{}", ran.said);
+        assert!(ran.session.contains(LATE_TAB), "{}", ran.session);
+        assert!(ran.said.contains("SAID marked as ended"), "{}", ran.said);
     }
 
     #[test]
-    fn a_sigterm_that_doesnt_name_its_sender_counts_as_one_from_outside() {
-        let me = std::process::id().cast_signed();
-        let sent = |code, sender| {
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let info = &raw mut info;
-            unsafe {
-                (*info).si_code = code;
-                let pid = std::mem::offset_of!(libc::siginfo_t, si_code) + size_of::<i32>();
-                let pid = pid.next_multiple_of(align_of::<libc::siginfo_t>());
-                info.cast::<u8>().add(pid).cast::<i32>().write(sender);
-                assert_eq!((*info).si_pid(), sender);
-                asked_by(&*info, me)
+    fn no_further_signal_cuts_the_save_short_or_starts_a_slower_quit() {
+        for scenario in [
+            "SIGTERM SIGHUP",
+            "SIGHUP SIGTERM",
+            "SIGTERM SIGTERM",
+            "SIGHUP SIGHUP",
+            "SIGTERM SIGHUP SIGTERM SIGHUP",
+        ] {
+            let ran = run_fresh(scenario);
+            assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{scenario}: {}", ran.said);
+            for said in ["SAID still saving", "SAID marked as ended"] {
+                assert_eq!(
+                    ran.said.matches(said).count(),
+                    1,
+                    "{scenario}: {}",
+                    ran.said
+                );
             }
-        };
-        for code in [libc::SI_USER, libc::SI_TKILL] {
-            assert_eq!(sent(code, me), ASKED_BY_ARDIA);
-            assert_eq!(sent(code, me + 1), ASKED);
-            assert_eq!(sent(code, 0), ASKED);
-        }
-        for code in [libc::SI_KERNEL, libc::SI_QUEUE, libc::SI_TIMER] {
-            assert_eq!(sent(code, me), ASKED);
+            assert!(
+                ran.session.contains(LATE_TAB),
+                "{scenario}: {}",
+                ran.session
+            );
         }
     }
 
     #[test]
-    fn a_sigterm_from_ardia_itself_asks_for_the_save_but_never_cuts_it_short() {
-        let asks = run_fresh("asked from inside");
-        assert_eq!(asks.code, Some(WITHIN_THE_LIMIT), "{}", asks.said);
-        assert!(asks.session.contains(LATE_TAB), "{}", asks.session);
-        let cuts = run_fresh("asked again from inside");
-        assert_eq!(cuts.code, Some(AT_THE_LIMIT), "{}", cuts.said);
+    fn a_hangup_ignored_before_the_start_stays_ignored() {
+        let ran = run_fresh("hangup ignored");
+        assert_eq!(ran.code, Some(WITHIN_THE_LIMIT), "{}", ran.said);
     }
 
     #[test]

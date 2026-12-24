@@ -16,13 +16,70 @@ fn holds_address(tab: &Tab) -> bool {
     is_page(&tab.url)
 }
 
+fn is_entry_of(entry: &crate::closed::ClosedTab, tab: &Tab) -> bool {
+    entry.tab_id.as_ref() == Some(&tab.id) && entry.tab.url == tab.url
+}
+
+fn is_entry_of_pin(entry: &crate::closed::ClosedTab, tab: &Tab) -> bool {
+    let id = entry.tab_id.as_ref().map(TabId::as_str);
+    entry.pin_key.as_deref().or(id) == Some(tab.pin_key())
+        && entry.tab.profile_id == tab.profile_id
+        && entry.tab.url == tab.url
+}
+
 fn was_opened(tab: &Tab) -> bool {
     tab.page.wake.is_some() || tab.last_active_at > tab.created_at
 }
 
-fn is_untouched(tab: &Tab) -> bool {
+fn is_at_home(tab: &Tab) -> bool {
     let home = tab.pinned_url.as_deref();
-    !was_opened(tab) && home.is_some_and(|home| same_address(home, &tab.url))
+    home.is_some_and(|home| same_address(home, &tab.url))
+}
+
+fn replaced_by_pictures(
+    before: &BrowserState,
+    authored: &BrowserState,
+    settled: &BrowserState,
+) -> Vec<Arc<Tab>> {
+    let was_open = |id: &TabId| before.tabs.get(id).is_some_and(|t| t.page.has_page());
+    let is_picture = |id: &TabId| {
+        let now = settled.tabs.get(id);
+        now.is_some_and(|t| crate::pin_share::holder_of_page(Some(t)).is_some())
+    };
+    let changed = crate::state::changed_tab_ids(&settled.tabs, &authored.tabs);
+    changed
+        .iter()
+        .filter(|id| was_open(id) && is_picture(id))
+        .filter_map(|id| authored.tabs.get(id))
+        .filter(|t| holds_address(t) && !is_at_home(t))
+        .filter(|t| !authored.closed.tabs.iter().any(|c| is_entry_of_pin(c, t)))
+        .cloned()
+        .collect()
+}
+
+impl BrowserState {
+    pub(in crate::actions) fn settle_pins_between_windows(
+        &mut self,
+        prev: &BrowserState,
+        now: Millis,
+        ids: &IdGen,
+        mut out: Outcome,
+    ) -> Outcome {
+        let Some(settled) = crate::pin_share::settle_shared_pins(self, prev) else {
+            return out;
+        };
+        let replaced = replaced_by_pictures(prev, self, &settled);
+        out.changes.note_settled(self, &settled);
+        *self = settled;
+        let mut tx = Tx::new(self, now, ids);
+        tx.out = out;
+        tx.record_left_pages(replaced);
+        tx.out
+    }
+}
+
+fn is_untouched(tab: &Tab) -> bool {
+    !was_opened(tab) && is_at_home(tab)
 }
 
 impl Tx<'_> {
@@ -126,6 +183,27 @@ impl Tx<'_> {
                 lost.push(tab);
             }
         }
+        self.record_pages(&lost, true);
+    }
+
+    pub(in crate::actions) fn record_left_pages(&mut self, mut left: Vec<Arc<Tab>>) {
+        if left.is_empty() {
+            return;
+        }
+        left.sort_by_key(|t| std::cmp::Reverse((was_opened(t), t.last_active_at)));
+        let open = self.s.tabs.values();
+        let mut known: HashSet<(&ProfileId, &str)> =
+            open.map(|t| (&t.profile_id, t.url.as_str())).collect();
+        let lost: Vec<Arc<Tab>> = left
+            .iter()
+            .filter(|t| known.insert((&t.profile_id, t.url.as_str())))
+            .filter(|t| !self.s.closed.tabs.iter().any(|c| is_entry_of(c, t)))
+            .cloned()
+            .collect();
+        self.record_pages(&lost, false);
+    }
+
+    fn record_pages(&mut self, lost: &[Arc<Tab>], joins_batch: bool) {
         if lost.is_empty() {
             return;
         }
@@ -135,10 +213,11 @@ impl Tx<'_> {
         let first = earlier.map_or(0, |at| at + 1);
         let batch = recorded
             .get(first)
+            .filter(|_| joins_batch)
             .and_then(|c| c.close_batch.clone())
             .or_else(|| (lost.len() > 1).then(|| self.ids.next("batch")));
         let mut entries = Vec::new();
-        for tab in &lost {
+        for tab in lost {
             let at = self.end_of_pins(&tab.window_id, &tab.profile_id);
             let mut entry = self.closed_entry_at(tab, batch.as_deref(), false, at, Some(at));
             entry.tab.pin = None;

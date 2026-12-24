@@ -184,10 +184,10 @@ function sharedFixture() {
   mkdirSync(join(tree, "apps"));
   rustGit(tree, "worktree", "add", "-q", "-b", "side", side, "origin/main");
   execFileSync("git", ["clone", "-q", tree, clone], { env: quietEnv() });
-  const verdict = (command, cwd = tree, extra = {}) => {
+  const verdict = (command, cwd = tree, extra = {}, reason = /^Blocked: `git \w+` in the main checkout wipes work/) => {
     const result = spawnSync(join(tree, "scripts", "agent", "guard-git"), { input: JSON.stringify({ tool_input: { command }, cwd }), encoding: "utf8", env: quietEnv(extra) });
     assert.ok([0, 2].includes(result.status), `${command}: ${result.stderr}`);
-    if (result.status === 2) assert.match(result.stderr, /^Blocked: `git \w+` in the main checkout wipes work/);
+    if (result.status === 2) assert.match(result.stderr, reason);
     return result.status === 2 ? "blocked" : "allowed";
   };
   return { base, tree, side, clone, verdict };
@@ -222,6 +222,26 @@ test("only the main checkout counts, wherever the command starts and moves to", 
     assert.equal(verdict(command), "allowed", command);
   }
   assert.equal(verdict(`cd ${base}/missing; git stash`), "blocked");
+});
+
+test("a fetch that would cut off the shared history is blocked in every worktree, and passes in another or an already shallow clone", () => {
+  const { base, tree, side, clone, verdict } = sharedFixture();
+  const shallow = (command, cwd) => verdict(command, cwd, {}, /^Blocked: `git (fetch|pull)` with --depth, .* history of this whole clone/);
+  const cutting = ["git fetch --depth 1 origin tag v1", "git fetch -q --depth=1 origin main", "git pull --depth 1", "git fetch --deepen=5", "git fetch --shallow-since=yesterday origin main", "git fetch --shallow-exclude=v1", "git status && git fetch origin main --depth 1", `git -C ${tree} fetch --depth 1`];
+  for (const command of cutting) for (const cwd of [tree, side]) assert.equal(shallow(command, cwd), "blocked", `${command} in ${cwd}`);
+  for (const command of ["git fetch origin main", "git fetch --no-tags origin main", "git pull", "git clone --depth 1 https://example.com/a.git", "git log --oneline", "git fetch --dry-run", 'git commit -m "fetch --depth 1"']) {
+    assert.equal(shallow(command, side), "allowed", command);
+  }
+  assert.equal(shallow("git fetch --depth 1", clone), "allowed");
+  assert.equal(shallow(`git -C ${clone} fetch --depth 1`, tree), "allowed");
+  assert.equal(shallow("git fetch --depth 1", base), "allowed");
+  assert.equal(verdict("git fetch --depth 1", side, guardsOff), "allowed");
+
+  rustGit(tree, "commit", "-q", "--allow-empty", "-m", "second");
+  rustGit(tree, "push", "-q", "origin", "HEAD:main");
+  rustGit(side, "fetch", "-q", "--depth", "1", `file://${join(base, "origin.git")}`, "main");
+  assert.equal(rustGit(tree, "rev-parse", "--is-shallow-repository"), "true", "one worktree's fetch cuts the whole clone");
+  assert.equal(shallow("git fetch --deepen 5", tree), "allowed");
 });
 
 test("the main checkout rule needs the opt-in, and runs through the launcher and any broken input", () => {

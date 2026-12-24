@@ -80,6 +80,7 @@ impl AppCoordinator {
         forget_frames(tab);
         self.webkit_logins_closed(tab);
         self.webkit_media_closed(tab);
+        self.forget_page_overlay(tab);
     }
 }
 

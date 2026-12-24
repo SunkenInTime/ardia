@@ -106,6 +106,7 @@ struct DeckPlusButton: View {
 
   var body: some View {
     Button {
+      app.haptics.play(.snap)
       onNewTab(incognito)
     } label: {
       Image(systemName: "plus")

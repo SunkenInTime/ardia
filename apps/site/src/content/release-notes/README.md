@@ -82,21 +82,23 @@ headline: Sites can share a tab without a second click.
 
 ## The live page
 
-From 0.2.53-nightly.6 on, every release also gets a page that shows its notes in the web demo:
-`https://ardia.dev/release-notes/live/<version>/`. The site builds it from the notes file by itself and links it from the
-release, and a point without a scene goes into a list at the end, so none can be missing.
+A release with scenes also gets a page that shows its notes in the web demo:
+`https://ardia.dev/release-notes/live/<version>/`. The release links to it, and a point without a scene goes into a list at
+the end, so none can be missing. Without scenes there is no page and no link, and the address leads to the notes.
 
-To show a point in the browser instead, add `apps/site/src/data/live/<version>.ts` and list it under `SCENES` in
+To give a release its page, add `apps/site/src/data/live/<version>.ts` and list it under `SCENES` in
 `apps/site/src/data/live/index.ts`. `0.2.53-nightly.7.ts` is a good one to copy. In each scene:
 
-- `points` holds the start of the bold lead of each note it covers, in lower case. Two or more need a `title`. The build warns
-  when one matches nothing.
+- `points` holds the start of the bold lead of each note it covers, in lower case. Two or more need a `title`.
+  `live.test.ts` fails when one matches nothing.
 - `before` and `after` are the words on the switch, 20 characters at most so they fit a phone.
 - `steps` drives the real browser UI. `after` runs on top of `before`. `types.ts` lists what it can do.
-- `props` draws what the demo can't do, such as a system dialog or a crash. Say only what the note says.
+- `props` draws what the demo can't do, such as a system dialog or a crash. Say only what the note says. A panel with `at`
+  stays inside one page at the demo's wide (1200 px) and narrow (620 px) size, or `live.test.ts` fails.
 - `camera` zooms in and `spot` outlines what changed.
 
-Group small fixes that share a before and after. Look at every scene on both sides, at desktop and phone width.
+The first scene must already change something. Group small fixes that share a before and after. Look at every scene on
+both sides, at desktop and phone width.
 
 ## Phones
 
@@ -154,7 +156,10 @@ user's expense.
 4. Sort each section by how many people it affects; crashes and data loss first.
 5. Credit outside contributors. When a change came from someone's pull request, or a commit has a
    `Co-authored-by:` who isn't the owner or Claude, end its item with `Thanks, [@handle](<PR url>).` (their
-   GitHub handle, linking the PR). One credit per item, even when several commits fed it.
+   GitHub handle, linking the PR). One credit per item, unless a second person built a
+   real part of it. When a maintainer carried a contributor's PR over into a new one, thank the contributor
+   and link the PR that was merged. `scripts/release/note-credits.mjs <notes file>` finds the ones you
+   missed.
 6. Pick the headline from the top item.
 7. Check it renders: `pnpm -C apps/site build`, then `pnpm -C apps/site preview` and open
    `http://localhost:4321/release-notes#<version>`.

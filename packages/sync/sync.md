@@ -236,7 +236,7 @@ revoked authorization follow the access flow. Background
 cycles can renew silently and must never open a sign-in prompt.
 
 On the Mac, Settings › General › Sync offers **Use Google Drive…** next to **Choose Folder…**.
-On Android, Settings › Sync With Mac offers the same choice in setup and when changing the sync
+On Android, Settings › Sync With Computer offers the same choice in setup and when changing the sync
 location. The Android choice uses the existing lab build switch. The Mac shows the choice in builds
 with its OAuth client configured and `ARDIA_GOOGLE_DRIVE_MAC_LAB=1` at build time. In both apps the same Google account and recovery phrase identify
 the chain. To move from iCloud Drive, turn off sync on the Mac, start a fresh Drive chain there, then
@@ -765,7 +765,7 @@ Settings › General › Sync. Dia puts sync in Account › Sync, with the secti
     whole cycle has completed against the new folder, so every owed snapshot and every write queued while the folder
     was gone has landed.
   - **Connect Another Device…** shows the steps for the other Mac and a QR code of the phrase: the
-    iPhone app scans it (Sync With Mac), or the iPhone's camera copies it to paste on another Mac with Universal
+    iPhone app scans it (Sync With Computer), or the iPhone's camera copies it to paste on another Mac with Universal
     Clipboard. It also has Show
     Words and Copy Words. Dia's version is an OTP between signed-in devices, which needs its
     server.

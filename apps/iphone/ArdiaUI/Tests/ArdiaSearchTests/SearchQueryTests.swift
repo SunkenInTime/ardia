@@ -11,7 +11,6 @@ struct SearchQueryTests {
   func makeQuery(
     omnibox: FakeOmnibox = FakeOmnibox(),
     fetcher: FakeFetcher = FakeFetcher(),
-    pasteboard: FakePasteboard = FakePasteboard(offer: nil, content: nil),
     context: SearchContext = SearchContext(),
     incognito: Bool = false
   ) -> SearchQuery {
@@ -20,7 +19,6 @@ struct SearchQueryTests {
       core: PreviewCoreServices(),
       omnibox: omnibox,
       fetcher: fetcher,
-      pasteboard: pasteboard,
       context: context,
       incognito: incognito,
       sleep: { try await sleeper.sleep($0) },
@@ -230,6 +228,38 @@ struct SearchQueryTests {
     #expect(query.rows.map(\.queryText) == ["swif"])
   }
 
+  @Test func `reopening a folding search reruns the suggestions its close cancelled`() async {
+    let omnibox = FakeOmnibox(remote: false, warm: false)
+    let query = makeQuery(omnibox: omnibox)
+    query.update("swi")
+    await settle { sleeper.pending == 1 }
+    query.cancel()
+    await settle { sleeper.pending == 0 }
+    #expect(query.rows.isEmpty)
+    query.resume()
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { !query.rows.isEmpty }
+    #expect(omnibox.calls.map(\.query) == ["swi"])
+    #expect(query.rows.first?.queryText == "swi")
+    #expect(query.text == "swi")
+  }
+
+  @Test func `reopening after the suggestions finished asks nothing again`() async {
+    let omnibox = FakeOmnibox(remote: false, warm: false)
+    let query = makeQuery(omnibox: omnibox)
+    query.update("swi")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { !query.rows.isEmpty }
+    let rows = query.rows
+    query.cancel()
+    query.resume()
+    #expect(omnibox.warmCalls.count == 1)
+    #expect(sleeper.pending == 0)
+    #expect(query.rows == rows)
+  }
+
   @Test func `a late answer for older text never replaces newer rows`() async {
     let omnibox = FakeOmnibox(remote: false, ignoresCancellation: true)
     omnibox.hold("old")
@@ -377,57 +407,17 @@ struct SearchQueryTests {
     let idle = OmniboxIdle(recentSearches: (1...8).map { "search \($0)" })
     let query = makeQuery(
       omnibox: FakeOmnibox(idle: idle),
-      pasteboard: FakePasteboard(offer: .link, content: "https://example.com"),
       context: SearchContext(currentPage: .init(url: "https://ardia.dev/", title: "Ardia", tabID: "t1"))
     )
     await query.start()
     #expect(query.rows.count == 6)
     #expect(query.rows.first?.id == "currentPage")
-    #expect(query.rows[1].kind == .paste(.link))
+    #expect(!query.rows.contains { $0.id == "paste" })
     #expect(!query.showsPins)
   }
 
-  @Test func `opening search detects a copied link without reading it`() async {
-    let pasteboard = FakePasteboard(offer: .link, content: "https://example.com/page")
-    let query = makeQuery(pasteboard: pasteboard)
-    await query.start()
-    #expect(pasteboard.detections == 1)
-    #expect(pasteboard.reads == 0)
-    #expect(query.rows.first?.kind == .paste(.link))
-    query.update("a")
-    #expect(!query.rows.contains { $0.kind == .paste(.link) })
-  }
 
-  @Test func `tapping Paste and Go reads once and opens the link`() async throws {
-    let pasteboard = FakePasteboard(offer: .link, content: "  https://example.com/page \n")
-    let query = makeQuery(pasteboard: pasteboard)
-    await query.start()
-    let row = try #require(query.rows.first)
-    guard case .open(let url, let incognito) = query.commit(row) else {
-      Issue.record("expected the pasted link to open")
-      return
-    }
-    #expect(url.url == "https://example.com/page")
-    #expect(!incognito)
-    #expect(pasteboard.reads == 1)
-  }
 
-  @Test(arguments: [
-    "data:text/html,<script>alert(1)</script>",
-    "javascript:alert(document.cookie)",
-    " JaVaScRiPt:alert(1)",
-    "blob:https://example.com/123",
-    "file:///etc/passwd",
-    "view-source:https://example.com",
-    "java\u{200B}script:alert(1)",
-  ])
-  func `pasted script and local schemes never open`(text: String) async throws {
-    let pasteboard = FakePasteboard(offer: .text, content: text)
-    let query = makeQuery(pasteboard: pasteboard)
-    await query.start()
-    let row = try #require(query.rows.first)
-    #expect(query.commit(row) == .refused)
-  }
 
   @Test(arguments: [
     "data:text/html,<h1>hi</h1>",
@@ -441,23 +431,7 @@ struct SearchQueryTests {
     #expect(query.commitTyped() == .refused)
   }
 
-  @Test func `pasted text is capped before it becomes a search`() async throws {
-    let huge = String(repeating: "a", count: 200_000)
-    let pasteboard = FakePasteboard(offer: .text, content: huge)
-    let query = makeQuery(pasteboard: pasteboard)
-    await query.start()
-    let row = try #require(query.rows.first)
-    guard case .open(let url, _) = query.commit(row) else {
-      Issue.record("expected a search to open")
-      return
-    }
-    #expect(url.url.utf8.count < SearchInput.longestQuery + 64)
-  }
 
-  @Test func `a link wrapped over lines joins back together`() {
-    #expect(SearchInput.pasted("https://example.com/a/very/\nlong/path") == "https://example.com/a/very/long/path")
-    #expect(SearchInput.pasted("two words\nand more") == "two words and more")
-  }
 
   @Test func `inline completion completes the typed text and stops on delete`() async {
     let omnibox = FakeOmnibox(remote: false, completion: { $0 == "git" ? "hub.com" : "" })
@@ -543,7 +517,7 @@ struct SearchQueryTests {
     #expect(InlineCompletion.spoken(typed: "git", completion: "") == "git")
   }
 
-  @Test func `arrow keys walk up from the row nearest the field and return opens it`() async {
+  @Test(arguments: [false, true]) func `arrow keys walk away from the field and back into it`(rowsBelowField: Bool) async {
     let query = makeQuery(omnibox: FakeOmnibox(remote: true))
     query.update("swift")
     await settle { sleeper.pending == 1 }
@@ -551,46 +525,28 @@ struct SearchQueryTests {
     await settle { sleeper.pending == 1 }
     sleeper.advance()
     await settle { query.rows.count == 3 }
-    query.moveHighlight(up: true)
-    query.moveHighlight(up: true)
-    #expect(query.highlighted == 1)
-    query.moveHighlight(up: true)
-    query.moveHighlight(up: true)
-    #expect(query.highlighted == 2)
-    query.moveHighlight(up: false)
-    query.moveHighlight(up: false)
-    query.moveHighlight(up: false)
+    let away = !rowsBelowField
+    query.moveHighlight(up: !away, rowsBelowField: rowsBelowField)
     #expect(query.highlighted == nil)
-    query.moveHighlight(up: true)
-    query.moveHighlight(up: true)
-    guard case .open(let url, _) = query.commitTyped() else {
-      Issue.record("expected the highlighted row to open")
-      return
-    }
-    #expect(url.url.hasSuffix("q=alpha"))
+    query.moveHighlight(up: away, rowsBelowField: rowsBelowField)
+    #expect(query.highlighted == 0)
+    query.moveHighlight(up: away, rowsBelowField: rowsBelowField)
+    query.moveHighlight(up: away, rowsBelowField: rowsBelowField)
+    query.moveHighlight(up: away, rowsBelowField: rowsBelowField)
+    #expect(query.highlighted == 2)
+    query.moveHighlight(up: !away, rowsBelowField: rowsBelowField)
+    #expect(query.highlighted == 1)
+    query.moveHighlight(up: !away, rowsBelowField: rowsBelowField)
+    query.moveHighlight(up: !away, rowsBelowField: rowsBelowField)
+    #expect(query.highlighted == nil)
   }
 
-  @Test func `under the command bar the rows hang below the field, so Down walks into them and Up walks back out`() async {
-    let query = makeQuery(omnibox: FakeOmnibox(remote: true))
-    query.update("swift")
-    await settle { sleeper.pending == 1 }
-    sleeper.advance()
-    await settle { sleeper.pending == 1 }
-    sleeper.advance()
-    await settle { query.rows.count == 3 }
-    query.moveHighlight(up: true, rowsBelowField: true)
-    #expect(query.highlighted == nil)
-    query.moveHighlight(up: false, rowsBelowField: true)
-    #expect(query.highlighted == 0)
-    query.moveHighlight(up: false, rowsBelowField: true)
-    query.moveHighlight(up: false, rowsBelowField: true)
-    query.moveHighlight(up: false, rowsBelowField: true)
-    #expect(query.highlighted == 2)
-    query.moveHighlight(up: true, rowsBelowField: true)
-    #expect(query.highlighted == 1)
-    query.moveHighlight(up: true, rowsBelowField: true)
-    query.moveHighlight(up: true, rowsBelowField: true)
-    #expect(query.highlighted == nil)
+  @Test func `the phone's field rests just above the keyboard whatever is listed`() {
+    let height = SearchGeometry.fieldHeight(fontScale: 1)
+    for container in [CGSize(width: 402, height: 520), CGSize(width: 874, height: 181)] {
+      let field = SearchGeometry.fieldFrame(container: container, height: height)
+      #expect(container.height - field.maxY == SearchGeometry.belowField)
+    }
   }
 
   @Test func `a calculator row copies its value`() {
@@ -610,6 +566,44 @@ struct SearchQueryTests {
     await query.forget("one")
     #expect(omnibox.forgotten == ["one"])
     #expect(query.rows.compactMap(\.queryText) == ["two"])
+  }
+
+  @Test func `asking for Incognito again while it folds undoes a switch to normal made in the field`() async {
+    let session = SearchSession(anchor: nil, incognito: true)
+    let fetcher = FakeFetcher()
+    let omnibox = FakeOmnibox(remote: true, warm: true)
+    let query = makeQuery(omnibox: omnibox, fetcher: fetcher, incognito: SearchQuery.privacy(for: session, appIncognito: true))
+    query.setIncognito(false)
+    query.update("swift")
+    await settle { sleeper.pending == 1 }
+    query.cancel()
+    await settle { sleeper.pending == 0 }
+    query.resume(requestedIncognito: SearchQuery.privacy(for: session, appIncognito: true))
+    #expect(query.incognito)
+    for _ in 0..<100 { await Task.yield() }
+    #expect(sleeper.pending == 0)
+    #expect(fetcher.requests.isEmpty)
+    #expect(query.remoteFetches == 0)
+    guard case .open(_, let incognito) = query.commitTyped() else {
+      Issue.record("expected a search to open")
+      return
+    }
+    #expect(incognito)
+  }
+
+  @Test func `catching the fold by tapping it keeps the privacy chosen in the field`() {
+    let query = makeQuery(incognito: true)
+    query.setIncognito(false)
+    query.update("swift")
+    query.cancel()
+    query.resume()
+    #expect(!query.incognito)
+  }
+
+  @Test func `a reused stage takes the privacy a new stage would`() {
+    #expect(SearchQuery.privacy(for: SearchSession(anchor: nil, incognito: true), appIncognito: false))
+    #expect(SearchQuery.privacy(for: SearchSession(anchor: nil, incognito: false), appIncognito: true))
+    #expect(!SearchQuery.privacy(for: SearchSession(anchor: nil, incognito: false), appIncognito: false))
   }
 
   @Test func `incognito searches open on the incognito side`() {
@@ -632,8 +626,6 @@ struct SearchRowTests {
   }
 
   @Test func `rows carry the spec copy`() {
-    #expect(SearchRow(id: "p", kind: .paste(.link)).detail == "Link You Copied")
-    #expect(SearchRow(id: "p", kind: .paste(.text)).detail == "Text You Copied")
     #expect(SearchRow(id: "t", kind: .page(url: "https://a.example", title: "A", tabID: "1")).detail == "Switch to Tab")
     #expect(SearchRow(id: "b", kind: .query(text: "!w cats", url: "", bangEngine: "Wikipedia", remembered: false)).detail == "Search Wikipedia")
     #expect(SearchRow(id: "c", kind: .calculator(expression: "2*3", value: "6")).title == "= 6")
@@ -697,6 +689,147 @@ struct SearchGeometryTests {
     #expect(frame.height >= 0)
   }
 
+  @Test func `a fold keeps the layout search landed in while the keyboard leaves`() {
+    let height = SearchGeometry.fieldHeight(fontScale: 1)
+    let reserve = SearchGeometry.pinsReserve(hasPins: true)
+    let landed = SearchGeometry.phoneLayout(container: CGSize(width: 874, height: 181), height: height, safeTop: 0, pinsReserve: reserve)
+    let live = SearchGeometry.phoneLayout(container: CGSize(width: 874, height: 402), height: height, safeTop: 0, pinsReserve: reserve)
+    #expect(landed != live)
+    #expect(PhoneSearchLayout.shown(live: live, landed: landed, tracks: false) == landed)
+    #expect(PhoneSearchLayout.shown(live: live, landed: landed, tracks: true) == live)
+    #expect(PhoneSearchLayout.shown(live: live, landed: nil, tracks: false) == live)
+    var machine = MorphMachine()
+    #expect(machine.tracksLayout)
+    _ = machine.close()
+    #expect(!machine.tracksLayout)
+    _ = machine.reopen()
+    #expect(!machine.tracksLayout)
+    _ = machine.settled(machine.generation)
+    #expect(machine.tracksLayout)
+  }
+
+  @Test func `every pin the core offers fits the phone row`() {
+    for screen in [320, 375, 402] as [CGFloat] {
+      #expect(PinMetrics.columns(width: screen - 2 * PinMetrics.side, limit: PinMetrics.phoneColumns) == 5)
+    }
+  }
+
+  @Test func `a short landscape screen keeps two rows and moves the pins into the list`() {
+    let landscape = CGSize(width: 874, height: 181)
+    let height = SearchGeometry.fieldHeight(fontScale: 1)
+    #expect(!SearchGeometry.pinsFitAboveField(container: landscape, height: height, safeTop: 0))
+    let rows = SearchGeometry.phoneRows(container: landscape, height: height, safeTop: 0, pinsReserve: 0)
+    #expect(rows == SearchGeometry.phoneRowsFloor)
+    let field = SearchGeometry.fieldFrame(container: landscape, height: height)
+    #expect(field.minY - SearchGeometry.aboveField - rows - SearchGeometry.rowsTop >= 0)
+    let small = CGSize(width: 375, height: 407)
+    #expect(SearchGeometry.pinsFitAboveField(container: small, height: height, safeTop: 20))
+    let reserve = SearchGeometry.pinsReserve(hasPins: true)
+    #expect(SearchGeometry.phoneRows(container: small, height: height, safeTop: 20, pinsReserve: reserve) > SearchGeometry.phoneRowsFloor)
+  }
+
+  @Test func `a tap catches the folding field where it is drawn, not the band it travels through`() {
+    let plus = CGRect(x: 120, y: 800, width: 160, height: 48)
+    let lowered = CGRect(x: 8, y: 770, width: 386, height: 52)
+    let halfway = SearchGeometry.morphFrame(from: plus, to: lowered, progress: 0.5)
+    let target = SearchGeometry.foldTarget(halfway)
+    #expect(target.contains(CGPoint(x: halfway.midX, y: halfway.midY)))
+    #expect(target.contains(CGPoint(x: halfway.minX - SearchGeometry.foldSlop + 1, y: halfway.midY)))
+    #expect(!target.contains(CGPoint(x: 201, y: 505)))
+    #expect(!target.contains(CGPoint(x: lowered.minX + 1, y: lowered.midY)))
+    #expect(SearchGeometry.foldTarget(lowered) == lowered.insetBy(dx: -SearchGeometry.foldSlop, dy: -SearchGeometry.foldSlop))
+  }
+
+  @Test func `the plus never shows over the field text or the sheet`() {
+    for step in 0...100 {
+      let progress = Double(step) / 100
+      let glyph = SearchMorph.glyphOpacity(progress)
+      let content = SearchMorph.contentOpacity(progress)
+      #expect(glyph == 0 || content == 0, "progress \(progress): glyph \(glyph), content \(content)")
+      #expect(SearchMorph.companionOpacity(progress) == 0 || glyph == 0, "the sheet shows while the plus is still visible at \(progress)")
+    }
+    #expect(SearchMorph.glyphOpacity(0) == 1)
+    #expect(SearchMorph.contentOpacity(0) == 0)
+    #expect(SearchMorph.glyphOpacity(1) == 0)
+    #expect(SearchMorph.contentOpacity(1) == 1)
+  }
+
+  @Test func `the sheet fades on one curve whichever way the field travels`() {
+    #expect(SearchMorph.companionOpacity(0) == 0)
+    #expect(SearchMorph.companionOpacity(SearchMorph.companionStart) == 0)
+    #expect(SearchMorph.companionOpacity(1) == 1)
+    var last = 0.0
+    for step in 0...100 {
+      let opacity = SearchMorph.companionOpacity(Double(step) / 100)
+      #expect(opacity >= last)
+      last = opacity
+    }
+  }
+
+  @Test func `the sheet's rows clear out before its glass on the way back`() {
+    for step in 0...100 {
+      let progress = Double(step) / 100
+      #expect(SearchMorph.companionContentOpacity(progress, folding: true) <= SearchMorph.companionOpacity(progress))
+      #expect(SearchMorph.companionContentOpacity(progress, folding: false) == SearchMorph.companionOpacity(progress))
+    }
+    #expect(SearchMorph.companionContentOpacity(SearchMorph.foldContentStart, folding: true) == 0)
+    #expect(SearchMorph.companionContentOpacity(1, folding: true) == 1)
+  }
+
+  @Test func `the command panel stays hidden until the field starts to travel`() {
+    #expect(SearchMorph.commandRise(0, reduceMotion: false).opacity == 0)
+    #expect(SearchMorph.commandRise(SearchMorph.companionStart, reduceMotion: false).opacity == 0)
+    #expect(SearchMorph.commandRise(1, reduceMotion: false).opacity == 1)
+    #expect(SearchMorph.commandRise(1, reduceMotion: false).scale == 1)
+    #expect(SearchMorph.commandRise(0, reduceMotion: true).opacity == 0)
+    #expect(SearchMorph.commandRise(0.5, reduceMotion: true).opacity == 0.5)
+    #expect(SearchMorph.commandRise(0.5, reduceMotion: true).scale == 1)
+  }
+
+  @Test func `a rotation during search folds toward the anchor where it now is`() {
+    let portrait = CGSize(width: 402, height: 874)
+    let landscape = CGSize(width: 874, height: 402)
+    let pressed = CGRect(x: 120, y: 800, width: 160, height: 48)
+    let moved = CGRect(x: 360, y: 340, width: 160, height: 48)
+    let resting = RestingAnchor(frame: pressed, screen: portrait)
+    #expect(RestingAnchor.frame(resting, screen: portrait, live: moved) == pressed)
+    #expect(RestingAnchor.frame(resting, screen: landscape, live: moved) == moved)
+    #expect(RestingAnchor.frame(nil, screen: portrait, live: moved) == moved)
+    #expect(RestingAnchor.frame(resting, screen: landscape, live: nil) == nil)
+  }
+
+  @Test(arguments: [false, true], [false, true])
+  func `a search asked for in the mode you are in keeps its stage and one in the other mode gets its own`(opened: Bool, switched: Bool) throws {
+    for requested in [false, true] {
+      let model = AppModel(core: PreviewCoreServices())
+      model.openSearch(SearchSession(anchor: nil, incognito: opened))
+      model.isIncognito = switched
+      let before = SearchStageIdentity(session: try #require(model.shell.search), epoch: model.searchEpoch)
+      model.openSearch(SearchSession(anchor: nil, incognito: requested))
+      let after = SearchStageIdentity(session: try #require(model.shell.search), epoch: model.searchEpoch)
+      #expect((after == before) == (requested == switched))
+      #expect(model.isIncognito == requested)
+    }
+  }
+
+  @Test func `the plus starts centered in its capsule and lands where the text begins`() {
+    let start = SearchMorph.glyphLeading(0, capsuleWidth: 44, glyphWidth: 18, rest: nil, landing: SearchGeometry.glyphLanding)
+    let end = SearchMorph.glyphLeading(1, capsuleWidth: 370, glyphWidth: 18, rest: nil, landing: SearchGeometry.glyphLanding)
+    #expect(start == 13)
+    #expect(end == SearchGeometry.glyphLanding)
+    let host = SearchMorph.glyphLeading(0, capsuleWidth: 270, glyphWidth: nil, rest: SearchGeometry.hostLeading, landing: SearchGeometry.glyphLanding)
+    #expect(host == SearchGeometry.hostLeading)
+  }
+
+  @Test func `the page address is selected again once the field lands`() {
+    let url = "https://ardia.dev/"
+    #expect(SearchMorph.reselectsOnLanding(landed: true, editsPage: true, opened: url, typed: url))
+    #expect(!SearchMorph.reselectsOnLanding(landed: false, editsPage: true, opened: url, typed: url))
+    #expect(!SearchMorph.reselectsOnLanding(landed: true, editsPage: false, opened: url, typed: url))
+    #expect(!SearchMorph.reselectsOnLanding(landed: true, editsPage: true, opened: url, typed: "https://ardia.de"))
+    #expect(!SearchMorph.reselectsOnLanding(landed: true, editsPage: true, opened: "", typed: ""))
+  }
+
   @Test func `clear and voice accessories share one slot width and center distance to incognito`() throws {
     #expect(SearchGeometry.accessorySlot == HitTarget.minimum)
     #expect(SearchGeometry.accessoryLead == Spacing.small)
@@ -720,5 +853,40 @@ struct SearchGeometryTests {
     #expect(!accessoriesBlock.contains(".padding(.trailing,"))
     #expect(toggle.contains("SearchFieldAccessoryButton("))
     #expect(toggle.contains(#"title: "Voice Search""#))
+  }
+
+  @Test func `the app switcher follows the Incognito switch inside search`() throws {
+    let stage = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/ArdiaSearch/Stage/SearchStage.swift").standardizedFileURL
+    let text = try String(contentsOf: stage, encoding: .utf8)
+    #expect(text.contains("private var incognito: Bool { query.incognito }"))
+    #expect(text.contains(".hidesInAppSwitcher(whileShowingIncognito: incognito)"))
+  }
+
+  @Test func `a result row is rebuilt when its stage is handed another search`() {
+    let row = SearchRow(id: "q", kind: .query(text: "swift", url: "", bangEngine: nil, remembered: false))
+    let actions = SearchRowActions(
+      open: { _ in },
+      fill: { _ in },
+      copyLink: { _ in },
+      copyValue: { _ in },
+      share: { _ in },
+      openOtherSide: { _ in },
+      delete: { _ in }
+    )
+    func view(_ session: SearchSession) -> SearchRowView {
+      SearchRowView(
+        session: session,
+        row: row,
+        typedPrefix: nil,
+        incognito: true,
+        highlighted: false,
+        wraps: false,
+        placement: .phone,
+        actions: actions
+      )
+    }
+    let normal = SearchSession(anchor: nil, incognito: false)
+    #expect(view(normal) == view(normal))
+    #expect(view(normal) != view(SearchSession(anchor: nil, incognito: true)))
   }
 }

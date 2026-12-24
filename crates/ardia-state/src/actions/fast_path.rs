@@ -24,7 +24,7 @@ impl BrowserState {
                 deselected: Arc::default(),
                 ..self.clone()
             };
-            return Ok(self.finish_settling(&prev, now, out, true));
+            return Ok(self.finish_settling(&prev, now, out, None));
         }
         let (next, out) = self.reduce(action, now, ids)?;
         *self = next;
@@ -79,7 +79,11 @@ impl BrowserState {
         let Action::UpdatePage { tab: id, update } = action else {
             return false;
         };
-        if update.url.is_some() || update.engine_tab_id.is_some() || update.requested.is_some() {
+        if update.url.is_some()
+            || update.engine_tab_id.is_some()
+            || update.requested.is_some()
+            || update.history_taken
+        {
             return false;
         }
         let Some(tab) = self.tabs.get(id).filter(|t| !t.live.peek) else {

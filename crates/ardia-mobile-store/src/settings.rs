@@ -169,4 +169,27 @@ mod tests {
             SettingValue::Text("disabled".into())
         );
     }
+
+    #[test]
+    fn switch_to_open_tab_defaults_on_and_toggles_off() {
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.get(SettingKey::SwitchToOpenTab),
+            SettingValue::Bool(true)
+        );
+        settings
+            .set(SettingKey::SwitchToOpenTab, &SettingValue::Bool(false))
+            .unwrap();
+        assert_eq!(
+            settings.get(SettingKey::SwitchToOpenTab),
+            SettingValue::Bool(false)
+        );
+        settings
+            .set(SettingKey::SwitchToOpenTab, &SettingValue::Unset)
+            .unwrap();
+        assert_eq!(
+            settings.get(SettingKey::SwitchToOpenTab),
+            SettingValue::Bool(true)
+        );
+    }
 }

@@ -560,7 +560,7 @@ impl AppCoordinator {
         let actions = owners
             .into_iter()
             .filter(|profile| engines.insert(state.engine_profile(profile)))
-            .map(|profile| Action::RemoveHistoryPages {
+            .map(|profile| Action::DropHistoryPages {
                 profile,
                 urls: urls.iter().copied().map(str::to_owned).collect(),
             })
@@ -752,6 +752,36 @@ mod tests {
         app.engine_history_changed(&event);
         assert!(!load.current(&app));
         assert_eq!(app.store.revision() - revision, 1);
+    }
+
+    #[test]
+    fn a_page_the_engine_dropped_leaves_the_history_but_not_the_closed_tabs() {
+        let (app, profile, _) = history_app();
+        let gone = "https://gone.example/";
+        let mut history = History::default();
+        history.record_visit(gone, "", None, 10);
+        app.store.edit(|state| {
+            let mut next = state.clone();
+            let engine = state.engine_profile(&profile);
+            Arc::make_mut(&mut next.history).insert(engine, Arc::new(history.clone()));
+            Arc::make_mut(&mut next.closed).tabs.push(
+                serde_json::from_value(json!({
+                    "id": "c1", "tabId": "t1", "closedAt": 20,
+                    "tab": { "url": gone, "profileId": profile.as_str() }
+                }))
+                .unwrap(),
+            );
+            Some((next, ()))
+        });
+        app.engine_history_changed(&ServiceEvent {
+            topic: "history.changed".into(),
+            profile: Some("Default".into()),
+            off_the_record: false,
+            payload: json!({"changes":[{"kind":"deleted","urls":[gone]}]}),
+        });
+        let state = app.store.snapshot();
+        assert!(state.history_of(&profile).unwrap().get(gone).is_none());
+        assert_eq!(state.closed.tabs.len(), 1);
     }
 
     #[test]

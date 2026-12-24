@@ -9,12 +9,14 @@ import { parseArgs } from "node:util";
 import { gitIn, lookAtLane, writeLane } from "../agent/ci-lane.mjs";
 import { REPO } from "../lib/repo.mjs";
 import { HOLD_MINUTES, holdCi, reviewHold } from "./nightly-hold.mjs";
+import { COMMIT_FIELDS, PULL_FIELDS, handles, missingCredits } from "./note-credits.mjs";
 import { channelOf, feedFacts, versionSettings } from "./preflight.mjs";
 
 const USAGE = `usage: scripts/release/nightly.mjs [status] [<version>]    only reads: which step comes next, or what it waits for
        scripts/release/nightly.mjs [<version>] --go        does that one step, except publishing
        scripts/release/nightly.mjs <version> --publish     publishes the dry run whose speed gate passed, nothing else
   --issue <n>   the release issue, for the two steps that open a PR
+  --credit-checked <PR>   a person read this PR and its thanks are right, whatever the check says; once for each PR
 While a build it started runs, other agents' checks on CI wait (scripts/agent/ci-lane), for ${HOLD_MINUTES} minutes at most.
 It never merges, labels, reruns or cancels. Exits 0 when a step is ready or done, 75 while it waits, 1 when
 something is wrong, 64 for a wrong command.`;
@@ -60,7 +62,7 @@ export function planScript(workflow) {
   return block.replace(/^ {10}/gm, "");
 }
 
-async function survey(io, wanted, issue) {
+async function survey(io, wanted, issue, checked) {
   const steps = [];
   const done = (name, detail) => void steps.push({ name, state: "done", detail });
   const end = (name, state, detail, extra) => steps.push({ name, state, detail, ...extra });
@@ -184,7 +186,16 @@ async function survey(io, wanted, issue) {
       if (item?.pull && (item.state === "open" || item.merged)) missing.push(`#${number} (${item.title})`);
     }
     if (missing.length) return end("notes", "blocked", `they describe work that isn't on main: ${missing.join(", ")}. Merge it, or take it out of the notes`);
-    return done("notes", `no PR named in them, or in the PRs that wrote them, is missing from main (${named.length} named, ${notes.match(/^- /gm)?.length ?? 0} items: check the others by hand)`);
+    const people = (name) => handles(local("git", "show", `${main}:.github/${name}.td`));
+    const uncredited = await missingCredits(notes, {
+      pull: async (number) => (await github(`${API}/pulls/${number}`, PULL_FIELDS, { missing: true }))[0],
+      commits: (number) => github(`${API}/pulls/${number}/commits?per_page=100`, COMMIT_FIELDS, { all: true }),
+      team: people("TEAM"),
+      owner: people("OWNER"),
+    }, checked);
+    const byHand = checked.length ? `. Thanks checked by a person: ${checked.map((number) => `#${number}`).join(", ")}` : "";
+    if (uncredited.length) return end("notes", "blocked", `they leave out who wrote a change: ${uncredited.join("; ")}. If a person has read the PR and the thanks are right, add --credit-checked <PR>${byHand}`);
+    return done("notes", `no PR named in them, or in the PRs that wrote them, is missing from main (${named.length} named, ${notes.match(/^- /gm)?.length ?? 0} items: check the others by hand)${byHand}`);
   }
 
   function enginesMissing() {
@@ -378,18 +389,20 @@ export async function nightly(argv, io) {
   const say = (code, text) => (io.say(text), code);
   let values, positionals;
   try {
-    ({ values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { go: { type: "boolean" }, publish: { type: "boolean" }, issue: { type: "string" }, help: { type: "boolean", short: "h" } } }));
+    ({ values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { go: { type: "boolean" }, publish: { type: "boolean" }, issue: { type: "string" }, "credit-checked": { type: "string", multiple: true, default: [] }, help: { type: "boolean", short: "h" } } }));
     const status = positionals[0] === "status" && positionals.shift();
-    if (positionals.length > 1 || [status, values.go, values.publish].filter(Boolean).length > 1 || !/^[1-9]\d*$/.test(values.issue ?? "1")) throw new Error("these arguments don't go together");
+    if (positionals.length > 1 || [status, values.go, values.publish].filter(Boolean).length > 1 || [values.issue ?? "1", ...values["credit-checked"]].some((number) => !/^[1-9]\d*$/.test(number))) throw new Error("these arguments don't go together");
   } catch (error) {
     return say(64, `error: ${error.message}\n${USAGE}`);
   }
   if (values.help) return say(0, USAGE);
   const [wanted] = positionals;
+  const checked = [...new Set(values["credit-checked"])];
   if (values.publish && !wanted) return say(64, "publishing needs the version by name: scripts/release/nightly.mjs <version> --publish");
   if (wanted && channelOf(wanted) !== "nightly") return say(64, `${wanted} isn't a nightly (<next stable>-nightly.<n>): a stable follows .agents/skills/release/SKILL.md`);
   try {
-    const { version, upcoming, main, steps, runs, beforePublish } = await survey(io, wanted, values.issue);
+    const { version, upcoming, main, steps, runs, beforePublish } = await survey(io, wanted, values.issue, checked);
+    const again = [SELF, version, ...checked.map((number) => `--credit-checked ${number}`)].join(" ");
     const last = steps.at(-1);
     io.say(`Nightly ${version}, main at ${main.slice(0, 10)}`);
     for (const { name, state, detail } of steps) io.say(`  ${state.padEnd(8)} ${name.padEnd(15)} ${detail}`);
@@ -397,14 +410,14 @@ export async function nightly(argv, io) {
     if (last.state === "done") return say(0, `${version} is published and checked. ${upcoming} needs the owner's word; then: ${SELF} ${upcoming} --go`);
     io.say(`  later    ${STEPS.slice(STEPS.indexOf(last.name) + 1).filter((name) => !steps.some((step) => step.name === name)).join(", ") || "nothing"}`);
     if (last.run) io.say(`${last.act ? "It will run" : "Run"}: ${last.run.join(" ")}`);
-    if (last.state === "waiting") return say(75, `Waiting at ${last.name}: run ${SELF} ${version} again later`);
-    if (last.state === "blocked") return say(1, `Stopped at ${last.name}: run ${SELF} ${version} again once that is settled`);
+    if (last.state === "waiting") return say(75, `Waiting at ${last.name}: run ${again} again later`);
+    if (last.state === "blocked") return say(1, `Stopped at ${last.name}: run ${again} again once that is settled`);
     if (beforePublish) io.say(`A nightly needs the owner's word: go on only if they asked for ${version}`);
     const flag = last.flag ?? "--go";
-    if (!values.go && !values.publish) return say(0, `Next: ${SELF} ${version} ${flag}`);
+    if (!values.go && !values.publish) return say(0, `Next: ${again} ${flag}`);
     if (!values[flag.slice(2)]) return say(1, `Nothing was done: the next step is ${last.name}, which needs ${flag}`);
     await last.act();
-    return say(0, `Done: ${last.name}. Run ${SELF} ${version} for what comes next`);
+    return say(0, `Done: ${last.name}. Run ${again} for what comes next`);
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
     return say(1, `Stopped: ${error.message}`);

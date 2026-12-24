@@ -48,8 +48,11 @@ mod ops;
 mod page_chrome;
 #[path = "desktop_peek.rs"]
 mod peek;
+mod profile_folder;
 #[path = "desktop_window_flags.rs"]
 mod window_flags;
+
+pub use profile_folder::profile_folder_on_disk;
 
 pub type Done = Box<dyn FnOnce(EngineResult<Value>) + Send>;
 
@@ -1599,6 +1602,7 @@ impl DesktopShared {
                 }
                 "unresponsive" => events.push(EngineEvent::Unresponsive { tab }),
                 "responsive" => events.push(EngineEvent::Responsive { tab }),
+                "questionShown" => events.push(EngineEvent::PageQuestionShown { tab }),
                 "focus" => events.push(EngineEvent::FocusGained { tab }),
                 other => events.push(EngineEvent::Service(ServiceEvent {
                     topic: format!("tab.{other}"),
@@ -2728,6 +2732,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn backend(&self) -> EngineBackend {
         self.transport.backend()
+    }
+
+    fn reopens_profiles_unasked(&self) -> bool {
+        matches!(
+            self.transport.backend(),
+            EngineBackend::Linux | EngineBackend::Windows
+        )
     }
 
     fn events(&self) -> &EventBus {
@@ -4711,6 +4722,15 @@ mod tests {
                 hidden + 1,
                 "showing it again after a hide always asks the engine"
             );
+        }
+    }
+
+    #[test]
+    fn windows_and_linux_reopen_a_closed_profile_unasked() {
+        let (engine, host, _, _) = desktop();
+        for linux in [false, true] {
+            *host.linux.lock() = linux;
+            assert!(engine.reopens_profiles_unasked(), "linux: {linux}");
         }
     }
 

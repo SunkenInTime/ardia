@@ -338,6 +338,22 @@ class ExpoSyncMigrationTest {
     }
 
     @Test
+    fun aFullListDropsTheOldestDevicesNeverTheReplacedPairingOrAnUnfinishedStop() {
+        fun pairing(id: String, ghosts: List<String> = emptyList()) = SyncPairing(id, "Phone", tree, null, "Docs", "x", ghosts = ghosts)
+        val full = (0 until SyncPairing.MOST_GHOSTS).map { "ghost$it" }
+        assertTrue(SyncStopping.record(pairing("stopped", full), native))
+        assertTrue(SyncStopping.ghost(listOf(deviceId, oldId), native))
+        val stopped = SyncStopping.load(native)
+        assertEquals(listOf("stopped", deviceId, oldId) + full.take(14), stopped?.deviceIds)
+        assertEquals(
+            listOf("replaced", "stopped") + full.take(14),
+            SyncPairing.replacedIds(pairing("replaced", full), stopped, excluding = "new"),
+        )
+        assertTrue(SyncStopping.record(pairing("later", listOf("newer")), native))
+        assertEquals(listOf("later", "stopped", "newer", deviceId, oldId) + full.take(12), SyncStopping.load(native)?.deviceIds)
+    }
+
+    @Test
     fun copiesAreVerifiedAndAtomic() {
         val from = folder.newFile("from").apply { writeBytes(ByteArray(200_000) { (it % 251).toByte() }) }
         val to = File(folder.root, "deep/to")

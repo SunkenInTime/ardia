@@ -7,11 +7,6 @@ nonisolated public protocol SuggestionFetching: Sendable {
   func fetch(_ url: URL, limit: Int, timeout: Duration) async throws -> Data
 }
 
-nonisolated public protocol PasteboardReading: Sendable {
-  @MainActor func detect() async -> PasteOffer?
-  @MainActor func read() -> String?
-}
-
 nonisolated public enum SuggestionFetchError: Error {
   case insecure
   case badStatus(Int)
@@ -48,33 +43,3 @@ nonisolated public struct URLSessionSuggestionFetcher: SuggestionFetching {
   }
 }
 
-nonisolated public struct SystemPasteboard: PasteboardReading {
-  public init() {}
-
-  @MainActor
-  public func detect() async -> PasteOffer? {
-    #if canImport(UIKit)
-    let pasteboard = UIPasteboard.general
-    guard pasteboard.hasStrings || pasteboard.hasURLs else { return nil }
-    let patterns = (try? await pasteboard.detectedPatterns(for: [\.probableWebURL])) ?? []
-    return patterns.contains(\.probableWebURL) ? .link : .text
-    #else
-    return nil
-    #endif
-  }
-
-  @MainActor
-  public func read() -> String? {
-    #if canImport(UIKit)
-    UIPasteboard.general.url?.absoluteString ?? UIPasteboard.general.string
-    #else
-    nil
-    #endif
-  }
-}
-
-nonisolated public struct NoPasteboard: PasteboardReading {
-  public init() {}
-  @MainActor public func detect() async -> PasteOffer? { nil }
-  @MainActor public func read() -> String? { nil }
-}

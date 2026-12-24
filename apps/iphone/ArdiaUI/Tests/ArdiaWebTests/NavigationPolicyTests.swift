@@ -123,6 +123,14 @@ import Testing
     #expect(PageApp(meta: "app-id=1234567890123", page: page) == nil)
     #expect(PageApp(meta: "app-id=", page: page) == nil)
   }
+
+  @Test func `open in app outcome falls back to the App Store or an unavailable toast`() throws {
+    let store = try #require(URL(string: "https://apps.apple.com/app/id544007664"))
+    #expect(PageApp.fallback(opened: true, storeURL: nil) == .opened)
+    #expect(PageApp.fallback(opened: true, storeURL: store) == .opened)
+    #expect(PageApp.fallback(opened: false, storeURL: store) == .askAppStore(store))
+    #expect(PageApp.fallback(opened: false, storeURL: nil) == .unavailable)
+  }
 }
 
 @Suite struct AppLinkMissesTests {

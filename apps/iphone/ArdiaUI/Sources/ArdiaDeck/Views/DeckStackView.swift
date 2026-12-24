@@ -76,6 +76,7 @@ private struct DeckStackCards: View {
 
   var body: some View {
     let tabs = deck.tabs
+    let geometry = deck.placed(geometry)
     let range = geometry.mountedRange(scroll: CGFloat(deck.scroll.value), count: tabs.count)
     let openingIndex = openingID.flatMap { id in tabs.firstIndex { $0.id == id } }
     let pulledIndex = hiddenID.flatMap { id in tabs.firstIndex { $0.id == id } }
@@ -199,7 +200,7 @@ private struct DeckFlightCard: View {
 
   var body: some View {
     let offset = CGFloat(flight.offset.value)
-    let pose = geometry.cardPose(flight.relative, isLast: flight.isLast, lift: offset, slide: shift)
+    let pose = geometry.centred(flight.centring).cardPose(flight.relative, isLast: flight.isLast, lift: offset, slide: shift)
     DeckCardView(
       tab: flight.tab,
       placement: DeckCardPlacement(

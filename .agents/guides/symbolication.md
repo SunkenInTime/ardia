@@ -134,11 +134,15 @@ keeps the label only for a build it can't match:
 
 - `scripts/symbols/build-versions.mjs` reads the published `Ardia-<version>-uuids.txt` files (straight from the release,
   no API quota, cached in `dist/frame-symbols/uuids`). `crashedVersionSql(label, builds)` puts them into a query.
-  `scripts/telemetry-causes.mjs` uses both and lists the crashes whose report named another version.
+  `scripts/telemetry-causes.mjs` uses both and lists the crashes whose report named another version;
+  `scripts/agent/release-health.mjs` and `scripts/stats.mjs` count by it too, and say so when no list could be read.
 - The dashboard reads the same files (`apps/dashboard/src/server/build-versions.ts`) for the versions in the
   repository's release tags, newest first and a limited number per load, and keeps them in memory. Errors says so on a
-  crash whose report named another version, and the pages say when GitHub hasn't given every list.
+  crash whose report named another version, a person's timeline names the version that ran, and the pages say when
+  GitHub hasn't given every list.
 - Both use one rule, `apps/dashboard/src/lib/published-builds.ts`: an ID published with two versions names neither.
+  A script or dashboard file that reads `crashed_version` without the build ID fails
+  `scripts/symbols/build-versions.test.mjs`.
 
 Never take the versions or the build IDs from events: anyone can send one with the app's public key, and a single forged
 `app_freeze` could move every crash of a build. Never use the `Chromium Framework` build ID for this: several versions share one engine.

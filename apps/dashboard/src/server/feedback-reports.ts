@@ -180,12 +180,12 @@ export function issue(number: number): Promise<Issue | null> {
 
 const EXCEPTION_TYPE = `coalesce(nullIf(JSONExtractString(LogAttributes['$exception_types'], 1), ''), nullIf(JSONExtractString(LogAttributes['$exception_list'], 1, 'type'), ''), 'Error')`;
 
-async function histories(people: string[], since: number, signal?: AbortSignal): Promise<Map<string, InstallHistory>> {
+async function histories(people: string[], since: number, signal?: AbortSignal): Promise<{ history: Map<string, InstallHistory>; buildsProblem: string }> {
   const out = new Map<string, InstallHistory>();
   const ids = people.filter((p) => /^[\w-]{6,64}$/.test(p));
-  if (!ids.length) return out;
+  if (!ids.length) return { history: out, buildsProblem: "" };
   const params = { ids: ids.join(",") };
-  const { builds } = await buildVersions();
+  const { builds, problem: buildsProblem } = await buildVersions();
   const [versions, exceptions] = await Promise.all([
     query(
       `SELECT DistinctId, groupUniqArray(toString(AppVersion)) FROM ${otelLogs(since)}
@@ -213,22 +213,23 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
   };
   for (const r of versions) entry(str(r[0])).versions = ((r[1] as string[]) ?? []).map(str);
   for (const r of exceptions) entry(str(r[0])).exceptions.push({ at: num(r[1]), version: str(r[2]), type: str(r[3]) });
-  return out;
+  return { history: out, buildsProblem };
 }
 
-export async function withStatus(reports: Report[], signal?: AbortSignal): Promise<ReportWithStatus[]> {
-  if (!reports.length) return [];
+export async function withStatus(reports: Report[], signal?: AbortSignal): Promise<{ reports: ReportWithStatus[]; buildsProblem: string }> {
+  if (!reports.length) return { reports: [], buildsProblem: "" };
   const numbers = [...new Set(reports.map((r) => r.issueNumber).filter((n): n is number => n !== null))];
-  const [found, gitHub, history] = await Promise.all([
+  const [found, gitHub, { history, buildsProblem }] = await Promise.all([
     Promise.all(numbers.map(async (n) => [n, await issue(n)] as const)).then((pairs) => new Map(pairs)),
     github().catch(() => null),
     histories([...new Set(reports.map((r) => r.person))], Math.min(...reports.map((r) => r.at)), signal),
   ]);
   const releases = gitHub?.releases ?? [];
-  return reports.map((r) => {
+  const withIssues = reports.map((r) => {
     const i = r.issueNumber ? found.get(r.issueNumber) ?? null : null;
     return { ...r, issue: i, status: fixStatus(r, i, releases, history.get(r.person)) };
   });
+  return { reports: withIssues, buildsProblem };
 }
 
 export async function listFeedback(signal?: AbortSignal) {
@@ -240,8 +241,8 @@ export async function listFeedback(signal?: AbortSignal) {
 export async function getFeedbackReport(id: string, signal?: AbortSignal) {
   const fixture = fixtureReports().find((r) => r.id.toLowerCase() === id.toLowerCase() || r.uuid === id.toLowerCase());
   const rows = fixture ? [fixture] : await loadReports(`(${RID} = {id:String} OR Uuid = {id:String})`, { id }, true, signal);
-  const [report] = await withStatus(rows.slice(0, 1), signal);
-  return report ?? null;
+  const { reports: [report], buildsProblem } = await withStatus(rows.slice(0, 1), signal);
+  return report ? { report, buildsProblem } : null;
 }
 
 export function feedbackFilesBases(): string[] {

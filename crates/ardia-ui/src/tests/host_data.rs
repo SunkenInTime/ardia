@@ -487,6 +487,24 @@ fn the_import_window_shows_the_old_progress_and_done_steps(cx: &mut TestAppConte
     visual.run_until_parked();
     assert!(visual.debug_bounds("import-stage:bookmarks").is_some());
     assert!(visual.debug_bounds("import-cancel").is_some());
+    assert!(visual.debug_bounds("import-quiet").is_none());
+    let quiet = crate::import::QuietPart {
+        title: "History",
+        key: false,
+    };
+    host.update_import(|progress| progress.quiet = Some(quiet));
+    visual.run_until_parked();
+    let named = visual
+        .debug_bounds("import-quiet")
+        .expect("a part that doesn't answer is named");
+    let rows = visual.debug_bounds("import-stage:bookmarks").unwrap();
+    assert!(
+        named.bottom() <= rows.top(),
+        "it stays above the rows, which can be more than the window shows"
+    );
+    host.update_import(|progress| progress.quiet = None);
+    visual.run_until_parked();
+    assert!(visual.debug_bounds("import-quiet").is_none());
     host.update_import(|progress| {
         for stage in &mut progress.stages {
             stage.state = if stage.key == "bookmarks" {

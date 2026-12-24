@@ -33,6 +33,15 @@ impl MainDrawableBudget {
             frame_drawable_wait(live, driver)
         }
     }
+
+    pub(super) fn gesture_wait(&self, live: bool) -> Duration {
+        self.startup_draws.set(MAX_STARTUP_DRAWS);
+        if live {
+            Duration::ZERO
+        } else {
+            COLD_DRAWABLE_WAIT
+        }
+    }
 }
 
 #[cfg(any(test, kani))]
@@ -206,6 +215,14 @@ mod tests {
                 check_waits(bits & 1 != 0, bits & 2 != 0, count, bits & 4 != 0);
             }
         }
+    }
+
+    #[test]
+    fn a_scroll_frame_waits_a_whole_60_hz_refresh_for_its_drawables() {
+        let budget = MainDrawableBudget::default();
+        assert!(budget.gesture_wait(false) >= Duration::from_secs_f64(1.0 / 60.0));
+        assert_eq!(budget.gesture_wait(true), Duration::ZERO);
+        assert_eq!(budget.wait(false, false, false), FRAME_DRAWABLE_WAIT);
     }
 
     #[test]

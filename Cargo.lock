@@ -926,6 +926,7 @@ name = "ardia-ui"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "ardia-browsing-core",
  "ardia-dev-dylib",
  "ardia-engine",
  "ardia-profile",

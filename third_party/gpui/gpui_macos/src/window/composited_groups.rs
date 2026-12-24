@@ -600,10 +600,8 @@ pub(super) struct CompositedHost {
 }
 
 impl CompositedHost {
-    pub(super) fn set_deadline(&self, deadline: Instant, continuing_gesture: bool) {
-        let previous = self.deadline.get().filter(|_| continuing_gesture);
-        self.deadline
-            .set(Some(previous.map_or(deadline, |first| first.min(deadline))));
+    pub(super) fn set_deadline(&self, deadline: Instant) {
+        self.deadline.set(Some(deadline));
     }
 
     pub(super) fn is_idle(&self) -> bool {
@@ -898,15 +896,13 @@ mod tests {
     use gpui::{point, size};
 
     #[test]
-    fn a_gesture_callback_cannot_restart_the_main_drawable_budget() {
+    fn collecting_the_glass_starts_its_wait_anew() {
         let host = CompositedHost::default();
-        let first = Instant::now() + FRAME_DRAWABLE_WAIT;
-        let next = first + FRAME_DRAWABLE_WAIT;
-        host.set_deadline(first, false);
-        host.set_deadline(next, true);
-        assert_eq!(host.deadline.get(), Some(first));
-        host.set_deadline(next, false);
-        assert_eq!(host.deadline.get(), Some(next));
+        let before_drawing = Instant::now();
+        let after_drawing = before_drawing + FRAME_DRAWABLE_WAIT;
+        host.set_deadline(before_drawing);
+        host.set_deadline(after_drawing);
+        assert_eq!(host.deadline.get(), Some(after_drawing));
     }
 
     fn scaled(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {

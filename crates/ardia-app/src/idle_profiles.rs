@@ -475,7 +475,7 @@ impl AppCoordinator {
                 return UnloadOutcome::Busy("history".into());
             }
             self.unbind_tab(tab);
-            self.bridge.lock().lifecycle.history_bound.remove(tab);
+            self.bridge.lock().lifecycle.history_pages.unload(tab);
             unloaded_tabs.push(tab.clone());
         }
         self.close_blocker_for_profile(engine_profile);
@@ -565,6 +565,17 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn retire_container_tabs(&self, tabs: Vec<TabId>) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        for tab in tabs {
+            if let Some(engine_tab) = self.engine_tab(&tab) {
+                self.retire_engine_tab(&tab, engine_tab, &engine);
+            }
+        }
+    }
+
     pub(crate) fn delete_container_data(
         &self,
         container: crate::coordinator::ContainerData,
@@ -575,13 +586,7 @@ impl AppCoordinator {
             engine_profile,
             tabs,
         } = container;
-        if let (Some(engine), true) = (self.engine(), !tabs.is_empty()) {
-            for tab in tabs {
-                if let Some(engine_tab) = self.engine_tab(&tab) {
-                    self.retire_engine_tab(&tab, engine_tab, &engine);
-                }
-            }
-        }
+        self.retire_container_tabs(tabs);
         self.container_work(ContainerWork::Delete, folder, engine_profile, container)
     }
 

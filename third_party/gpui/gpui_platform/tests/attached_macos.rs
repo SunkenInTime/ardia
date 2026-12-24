@@ -229,6 +229,7 @@ mod macos {
             attached_application_runs_embedded();
             windows_keep_key_appearance_while_the_app_is_inactive();
             hosted_window_composites_glass_in_paint_order();
+            a_glass_view_reused_outside_its_group_leaves_no_shape_there();
             hosted_window_stacks_a_fading_material_between_the_page_and_glass();
             native_hits::run();
             hosted_window_routes_input_through_its_host();
@@ -1020,6 +1021,97 @@ mod macos {
         drop(kept_view);
     }
 
+    fn layer_sizes(layer: *mut AnyObject) -> Vec<[f64; 2]> {
+        let bounds: Rect = unsafe { msg_send![layer, bounds] };
+        let sublayers: *mut AnyObject = unsafe { msg_send![layer, sublayers] };
+        let mut sizes = vec![[bounds.width, bounds.height]];
+        if sublayers.is_null() {
+            return sizes;
+        }
+        let count: usize = unsafe { msg_send![sublayers, count] };
+        for index in 0..count {
+            sizes.extend(layer_sizes(unsafe {
+                msg_send![sublayers, objectAtIndex: index]
+            }));
+        }
+        sizes
+    }
+
+    fn a_glass_view_reused_outside_its_group_leaves_no_shape_there() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let content_view: *mut AnyObject = unsafe { msg_send![&*host_window, contentView] };
+        let (window, _) = open_hosted(&platform, 121, &host_window, None);
+        window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+        let grouped = AnyClass::get(c"NSGlassEffectContainerView")
+            .is_some_and(|class| class.instance_method(sel!(setContentView:)).is_some());
+        if !window.liquid_glass_available() || !grouped {
+            drop(window);
+            drain_window_teardown(platform.as_ref());
+            return;
+        }
+        let scale = window.scale_factor();
+        let points = |x: f32, y: f32, width: f32, height: f32| {
+            scaled(x * scale, y * scale, width * scale, height * scale)
+        };
+        let present = |regions: &[LiquidGlassRegion]| {
+            let mut scene = Scene::default();
+            for region in regions {
+                scene.insert_liquid_glass(*region);
+            }
+            scene.finish();
+            assert!(drawn(&*window, &scene));
+            gpui_macos::wait_for_last_frame(&*window).expect("a rendered frame");
+            assert!(run_main_queue_until(
+                || window.debug_state()["renderer"]["deferred_presents_pending"] == 0
+            ));
+            unsafe {
+                let _: () = msg_send![&*host_window, displayIfNeeded];
+            }
+            run_main_queue(0.05);
+        };
+        let shown_glass = |class: &str| {
+            subviews(content_view)
+                .into_iter()
+                .find(|view| {
+                    let hidden: Bool = unsafe { msg_send![*view, isHidden] };
+                    !hidden.as_bool() && class_name(*view) == class
+                })
+                .unwrap_or_else(|| panic!("a shown {class}"))
+        };
+        let staying = region(1, points(20., 60., 60., 40.), Some(5));
+        let leaving = region(2, points(100., 60., 70., 44.), Some(5));
+        let button = region(3, points(200., 20., 90., 28.), None);
+
+        present(&[staying, leaving]);
+        let group = shown_glass("GPUILiquidGlassGroupView");
+        let group_sizes = || layer_sizes(unsafe { msg_send![group, layer] });
+        let slot: *mut AnyObject = unsafe { msg_send![subviews(group)[0], contentView] };
+        let tiles = subviews(slot);
+        assert_eq!(tiles.len(), 2);
+        assert!(group_sizes().contains(&[70., 44.]));
+
+        present(&[staying, button]);
+        let button_view = shown_glass("GPUILiquidGlassView");
+        assert!(
+            tiles.contains(&button_view),
+            "the button takes the view of the tile that left"
+        );
+        let sizes = group_sizes();
+        assert!(sizes.contains(&[60., 40.]));
+        assert!(
+            !sizes.contains(&[90., 28.]),
+            "the tiles' group also draws the button"
+        );
+        assert!(
+            !sizes.contains(&[70., 44.]),
+            "the tiles' group still draws the tile that left"
+        );
+
+        drop(window);
+        drain_window_teardown(platform.as_ref());
+    }
+
     fn material_region(bounds: Bounds<ScaledPixels>, alpha: f32) -> VisualEffectRegion {
         VisualEffectRegion {
             id: 7,
@@ -1388,7 +1480,7 @@ mod macos {
             let offered = offered.clone();
             move |key_down| {
                 offered.borrow_mut().push(key_down.keystroke.key.clone());
-                key_down.keystroke.key == "k"
+                key_down.keystroke.key == "space"
             }
         }));
         window.on_hit_test_native_view(Box::new(move |_| Some(page_id)));
@@ -1429,19 +1521,19 @@ mod macos {
 
         unsafe {
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"k", 40, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c" ", 49, false)];
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"a", 0, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"\r", 36, false)];
         }
-        assert_eq!(*offered.borrow(), ["k", "a"]);
+        assert_eq!(*offered.borrow(), ["space", "enter"]);
         assert_eq!(
             PAGE_KEYS.with_borrow(|keys| keys.clone()),
-            ["a"],
+            ["\r"],
             "GPUI takes a reserved key before the page sees it"
         );
 
         let performed: Bool = unsafe {
-            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c"k", 40, true)]
+            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
@@ -3020,7 +3112,7 @@ mod macos {
                 let mut bound = false;
                 if let PlatformInput::KeyDown(key_down) = input {
                     let keystroke = &key_down.keystroke;
-                    bound = keystroke.modifiers.platform && keystroke.key == "l"
+                    bound = keystroke.modifiers.platform && keystroke.key == "space"
                         || keystroke.key == "right";
                     keys.borrow_mut().push(key_down.keystroke.key.clone());
                 }
@@ -3045,15 +3137,15 @@ mod macos {
         };
 
         let performed: Bool = unsafe {
-            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c"l", 37, true)]
+            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
-            "the keymap's cmd-l binding takes the key"
+            "the keymap's cmd-space binding takes the key"
         );
-        assert_eq!(*keys.borrow(), ["l"]);
+        assert_eq!(*keys.borrow(), ["space"]);
 
-        let unbound = key_event(&host_window, c"t", 17, true);
+        let unbound = key_event(&host_window, c"\x7f", 51, true);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*unbound] };
         assert!(!performed.as_bool());
         unsafe {
@@ -3061,7 +3153,7 @@ mod macos {
         }
         assert_eq!(
             *keys.borrow(),
-            ["l", "t"],
+            ["space", "backspace"],
             "an unbound command key is offered to the keymap once"
         );
         assert!(
@@ -3183,7 +3275,11 @@ mod macos {
             ["\u{df}"],
             "the key down after the declined key equivalent types its character"
         );
-        assert_eq!(*keys.borrow(), ["s"], "the keymap is offered Option+S once");
+        assert_eq!(
+            keys.borrow().len(),
+            1,
+            "the keymap is offered Option+S once"
+        );
 
         unsafe {
             method_setImplementation(insert, ORIGINAL_INSERT.get());

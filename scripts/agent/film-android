@@ -13,7 +13,7 @@ import time
 import xml.etree.ElementTree as ElementTree
 
 HELP = """Films an Android change before and after on an emulator, with no Android SDK here: the builds, the emulator and the
-recording run on GitHub's ubuntu-24.04 through scripts/agent/run --ci. The two recordings come back and are stitched
+recording run on Blacksmith's Ubuntu 24.04 through scripts/agent/run --ci. The two recordings come back and are stitched
 side by side, before in red on the left, after in green on the right.
 
   scripts/agent/film-android --scenario FILE --out VIDEO.mp4 [--before REF] [--api 29|35] [--dry-run]
@@ -53,6 +53,7 @@ RUNNER = f"{PACKAGE}.test/androidx.test.runner.AndroidJUnitRunner"
 PREPARE = "com.ardia.android.film.PrepareApp"
 PREPARE_SOURCE = pathlib.Path(__file__).resolve().parent / "film-android-prepare.kt"
 PORT = "5556"
+BLACKSMITH_RUNNER = "blacksmith-8vcpu-ubuntu-2404"
 ALONE = {"enter", "back", "home", "recents", "stop", "launch", "shade", "unshade"}
 WITH_VALUE = {"setting", "open", "tap", "expect", "absent", "type", "wait", "shot"}
 VALUES = {"setting": r"[A-Z][A-Z0-9_]*", "open": r"https?://[^\s'\"\\$`;&|<>()]+", "type": r"[A-Za-z0-9 .,:/@_-]+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+"}
@@ -320,13 +321,18 @@ def film(device, side, apks, settings, steps):
         return [*problems, str(error)]
 
 
-def on_a_github_hosted_runner():
-    return os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+def on_a_throwaway_runner():
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return False
+    if os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        return True
+    name = os.environ.get("RUNNER_NAME", "")
+    return name.startswith(f"{BLACKSMITH_RUNNER}-") and os.environ.get("BLACKSMITH_VM_ID") == name
 
 
 def on_runner(options):
-    if not on_a_github_hosted_runner():
-        print("film-android: --on-runner deletes system folders and discards uncommitted work, so it only runs on a GitHub-hosted runner. Use --scenario and --out here; that starts one.", file=sys.stderr)
+    if not on_a_throwaway_runner():
+        print("film-android: --on-runner deletes system folders and discards uncommitted work, so it only runs on a throwaway CI machine: GitHub's own, or the Blacksmith one that scripts/agent/run starts. Use --scenario and --out here; that starts one.", file=sys.stderr)
         return 2
     settings, steps = parse_scenario(base64.b64decode(options.steps).decode())
     shutil.rmtree(OUT, ignore_errors=True)

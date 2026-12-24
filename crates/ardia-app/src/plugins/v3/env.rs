@@ -239,6 +239,14 @@ fn control_failure(error: crate::ipc::ControlError) -> String {
 
 fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
     use crate::control_ops::table::{self, Run};
+    if method == crate::control_protocol::OPEN_WINDOW && (params.is_null() || params.is_object()) {
+        return match c.control_admits(0, method) {
+            Ok(()) => {
+                c.open_launch_window_then(&params, |answer| done(answer.map_err(control_failure)))
+            }
+            Err(problem) => done(Err(control_failure(problem))),
+        };
+    }
     let Some((entry, later)) = table::find(method).and_then(|entry| match &entry.run {
         Run::Later(later) => Some((entry, *later)),
         Run::Now(_) => None,

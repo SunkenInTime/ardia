@@ -30,6 +30,8 @@ nonisolated public enum SearchDismiss {
   public static let keepVelocity: CGFloat = -250
   public static let projection: CGFloat = 0.12
   public static let foldDistance: CGFloat = 320
+  public static let tapSwallow: Duration = .milliseconds(250)
+  public static let keyboardReturnFallback: Duration = .milliseconds(700)
 
   public static func shouldDismiss(translation: CGFloat, velocity: CGFloat, height: CGFloat) -> Bool {
     if velocity >= flingVelocity { return true }

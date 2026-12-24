@@ -26,8 +26,8 @@ struct OnboardingCopyTests {
   }
 
   @Test func `sync subtitle follows the connection`() {
-    #expect(SyncCopy.subtitle(connected: false) == "Your Mac’s tabs, right here. End-to-end encrypted.")
-    #expect(SyncCopy.subtitle(connected: true) == "Your Mac’s tabs are here, end-to-end encrypted.")
+    #expect(SyncCopy.subtitle(connected: false) == "Your computer’s tabs, right here. End-to-end encrypted.")
+    #expect(SyncCopy.subtitle(connected: true) == "Your computer’s tabs are here, end-to-end encrypted.")
   }
 
   @Test func `default browser steps are numbered`() {

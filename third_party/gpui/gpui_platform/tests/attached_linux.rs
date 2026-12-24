@@ -441,6 +441,7 @@ mod linux_host {
             a_window_opens_at_the_origin_it_asked_for(&host, &platform, &engine);
             a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
             maximized_and_fullscreen_windows_keep_their_normal_bounds(&host, &platform, &engine);
+            a_frame_the_surface_refuses_is_asked_for_again(&host, &platform, &engine);
             a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
             a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
                 &host, &platform, &engine,
@@ -2749,6 +2750,39 @@ mod linux_host {
                 }
             }
         }
+    }
+
+    fn a_frame_the_surface_refuses_is_asked_for_again(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 61);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        host.pump_until(|| window.draw(&Scene::default()), "a first frame");
+        assert!(!window.awaits_presentation());
+
+        place(engine, xid, [120, 90, 700, 500]);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while window.draw(&Scene::default()) {
+            assert!(
+                Instant::now() < deadline,
+                "the surface refuses a frame once its window has another size"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            window.awaits_presentation(),
+            "a refused frame is presented again without waiting for input"
+        );
+
+        host.pump_until(
+            || window.draw(&Scene::default()),
+            "a frame at the window's new size",
+        );
+        assert!(!window.awaits_presentation());
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
     }
 
     fn a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(

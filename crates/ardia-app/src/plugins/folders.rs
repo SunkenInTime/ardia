@@ -241,12 +241,26 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 pub fn config_dir_for(data_dir: &Path, scratch: bool) -> PathBuf {
-    if scratch {
-        return data_dir.join("config");
-    }
     let config_home = platform::config_home();
-    user_config_dir(config_home.as_deref(), home_dir().as_deref())
-        .unwrap_or_else(|| data_dir.join("config"))
+    config_dir_in(
+        config_home.as_deref(),
+        home_dir().as_deref(),
+        data_dir,
+        scratch,
+    )
+}
+
+fn config_dir_in(
+    config_home: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+    data_dir: &Path,
+    scratch: bool,
+) -> PathBuf {
+    let named = data_dir.join("config");
+    if scratch {
+        return named;
+    }
+    user_config_dir(config_home, home).unwrap_or(named)
 }
 
 fn user_config_dir(config_home: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
@@ -359,5 +373,7 @@ pub fn config_file_settings(config_dir: &Path) -> serde_json::Map<String, Value>
         .unwrap_or_default()
 }
 
+#[cfg(test)]
+mod shared_table;
 #[cfg(all(test, unix))]
 mod tests;

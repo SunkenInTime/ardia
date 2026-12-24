@@ -16,7 +16,7 @@ struct NightShadeStartTests {
   }
 
   func controller(global: SiteNightShade = .always, webView: WKWebView) -> NightShadeController {
-    NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] }, defaults: defaults)
+    NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, webView.url?.host(), false)] }, defaults: defaults)
   }
 
   func webView() -> WKWebView {

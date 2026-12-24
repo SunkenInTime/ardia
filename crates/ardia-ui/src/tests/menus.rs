@@ -875,3 +875,57 @@ fn show_profiles_menu_opens_under_the_profile_button(cx: &mut TestAppContext) {
         );
     }
 }
+
+fn choices(entries: &[MenuEntry]) -> Vec<(String, Vec<Msg>)> {
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Item(item) => {
+                let mut next = Some(item);
+                while let Some(item) = next {
+                    out.push((item.title.to_string(), item.msgs.clone()));
+                    next = item.alternate.as_deref();
+                }
+            }
+            MenuEntry::Submenu(sub) => out.extend(choices(&sub.children)),
+            MenuEntry::Header(_) | MenuEntry::Separator => {}
+        }
+    }
+    out
+}
+
+#[gpui::test]
+fn every_choice_on_a_tab_out_of_view_names_that_tab(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let clicked = browser.active();
+    let window = window_of(&browser, &browser.state()).id;
+    browser.act(
+        cx,
+        Action::NewTab {
+            window,
+            tab: ardia_state::NewTab {
+                url: Some("https://in-view.example/".into()),
+                ..Default::default()
+            },
+        },
+    );
+    assert_ne!(browser.active(), clicked);
+    for pin in [None, Some(TabPin::Row), Some(TabPin::TILE)] {
+        browser.set_pin(cx, &clicked, pin.clone());
+        let state = browser.state();
+        let entries = tab_or_selection(&state, &window_of(&browser, &state), &clicked);
+        for (title, msgs) in choices(&entries) {
+            for msg in &msgs {
+                let acts_on_the_tab_in_view = match msg {
+                    Msg::Command(id) => id != "manageBookmarks" && !id.contains(clicked.as_str()),
+                    Msg::Store(Action::OpenSplitPane { .. } | Action::ActivateTab { .. }) => true,
+                    _ => false,
+                };
+                assert!(
+                    !acts_on_the_tab_in_view,
+                    "{title} ({pin:?}) relies on the tab in view: {msgs:?}"
+                );
+            }
+        }
+    }
+}

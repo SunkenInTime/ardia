@@ -353,9 +353,11 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     var engine = "google"
     if case .text(let id) = client.settings.get(key: .searchEngine) { engine = id }
     if case .bool(let on) = client.settings.get(key: .searchSuggestions) { setRemoteSuggestions(on) }
-    let config = SearchConfig(engineId: engine, customEngines: customEngines, websiteFirst: false, switchToOpenTab: true)
+    var switchToOpenTab = true
+    if case .bool(let on) = client.settings.get(key: .switchToOpenTab) { switchToOpenTab = on }
+    let config = SearchConfig(engineId: engine, customEngines: customEngines, websiteFirst: false, switchToOpenTab: switchToOpenTab)
     if (try? client.omnibox.configure(config: config)) == nil {
-      try? client.omnibox.configure(config: SearchConfig(engineId: "google", customEngines: customEngines, websiteFirst: false, switchToOpenTab: true))
+      try? client.omnibox.configure(config: SearchConfig(engineId: "google", customEngines: customEngines, websiteFirst: false, switchToOpenTab: switchToOpenTab))
     }
   }
 

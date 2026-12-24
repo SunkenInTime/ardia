@@ -20,6 +20,7 @@ on:
       - "crates/ardia-app/src/control_signals/**"
       - "crates/ardia-app/src/ipc.rs"
       - "crates/ardia-app/src/launch_open.rs"
+      - "crates/ardia-app/src/links.rs"
       - "crates/ardia-app/src/linux_update_kind.rs"
       - "crates/ardia-app/src/live/**"
       - "crates/ardia-app/src/notifications/**"

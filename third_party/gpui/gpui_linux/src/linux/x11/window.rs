@@ -1671,6 +1671,7 @@ impl X11Window {
             .shape_window(renderer.viewport_size(), scene.client_corner_radii);
         renderer.set_window_shaped(self.0.native_views.shapes_native_window());
         let drew = renderer.draw(scene);
+        self.0.frame_demand.record_draw(drew);
 
         if renderer.needs_redraw() {
             inner.redraw_requested = true;
@@ -2120,6 +2121,10 @@ impl PlatformWindow for X11Window {
 
     fn schedule_frame(&self) {
         self.0.frame_demand.request();
+    }
+
+    fn awaits_presentation(&self) -> bool {
+        self.0.frame_demand.retries_refused_frame()
     }
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {

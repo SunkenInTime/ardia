@@ -26,7 +26,7 @@ const description =
 
 const highlights = [
   { figure: launchWin?.deltaText ?? "1.6× faster", label: `Cold launch to window (${launchWin?.ardiaText} vs ${launchWin?.rivalText})` },
-  { figure: mem1?.deltaText ?? "27% less memory", label: `1 tab open (${mem1?.ardiaText} vs ${mem1?.rivalText})` },
+  ...(mem1 ? [{ figure: mem1.deltaText, label: `1 tab open (${mem1.ardiaText} vs ${mem1.rivalText})` }] : []),
   { figure: powerScroll?.deltaText ?? "46% less power", label: `Active scrolling (${powerScroll?.ardiaText} vs ${powerScroll?.rivalText})` },
   { figure: powerSwitch?.deltaText ?? "21% less power", label: `Tab switching (${powerSwitch?.ardiaText} vs ${powerSwitch?.rivalText})` },
 ];
@@ -50,7 +50,7 @@ const faq = [
   },
   {
     question: "How does Ardia perform against Helium?",
-    answer: `On ${cmp.machine} (${cmp.date}), Ardia beat Helium in ${cmp.wins} of ${cmp.total} interleaved tests — including ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText}), ${mem1?.deltaText} at 1 tab (${mem1?.ardiaText} vs ${mem1?.rivalText}) and ${powerScroll?.deltaText} while scrolling.`,
+    answer: `On ${cmp.machine} (${cmp.date}), Ardia beat Helium in ${cmp.wins} of ${cmp.total} interleaved tests — including ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText})${mem1 ? `, ${mem1.deltaText} at 1 tab (${mem1.ardiaText} vs ${mem1.rivalText})` : ""} and ${powerScroll?.deltaText} while scrolling.`,
   },
   {
     question: "What does Ardia add to Helium’s foundation?",

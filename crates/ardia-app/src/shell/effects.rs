@@ -379,6 +379,14 @@ impl Shell {
             ShellEffect::DismissOverlay { window, generation } => {
                 crate::popup_host::dismiss_overlay(&self.coordinator, &window, generation, cx)
             }
+            ShellEffect::InterruptHoverCards { window } => {
+                if let Some(handle) = self.coordinator.gpui_window(&window) {
+                    let _ = handle.update(cx, |_, native, cx| {
+                        ardia_ui::sidebar::hover_card::interrupt(window.as_str(), native, cx);
+                        ardia_ui::sidebar::strip_hover::interrupt(window.as_str(), native);
+                    });
+                }
+            }
             ShellEffect::RunPageShortcut {
                 window,
                 command,

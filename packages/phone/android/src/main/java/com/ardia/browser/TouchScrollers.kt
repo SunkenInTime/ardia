@@ -5,12 +5,16 @@ import java.util.WeakHashMap
 object TouchScrollers {
     const val MESSAGE_PREFIX = "touchScroller:"
     const val INNER_SCROLL_PREFIX = "innerScroll:"
+    const val TOUCH_KEPT_PREFIX = "touchKept:"
 
-    data class Report(val canScrollLeft: Boolean, val canScrollRight: Boolean, val atMillis: Long, val canScrollUp: Boolean = false)
+    data class Report(val canScrollLeft: Boolean, val canScrollRight: Boolean, val atMillis: Long, val keepsPull: Boolean = false)
 
     data class InnerScroll(val scroller: String, val offset: Double, val atEnd: Boolean)
 
+    private data class Kept(val byPage: Boolean, val atMillis: Long)
+
     private val reports = WeakHashMap<Any, Report>()
+    private val kept = WeakHashMap<Any, Kept>()
 
     fun parse(message: String?, atMillis: Long): Report? {
         val flags = message?.takeIf { it.startsWith(MESSAGE_PREFIX) }?.removePrefix(MESSAGE_PREFIX) ?: return null
@@ -29,6 +33,10 @@ object TouchScrollers {
     }
 
     fun report(view: Any, message: String?, atMillis: Long): Boolean {
+        if (message == "${TOUCH_KEPT_PREFIX}0" || message == "${TOUCH_KEPT_PREFIX}1") {
+            synchronized(reports) { kept[view] = Kept(message.endsWith("1"), atMillis) }
+            return true
+        }
         val parsed = parse(message, atMillis) ?: return false
         synchronized(reports) { reports[view] = parsed }
         return true
@@ -37,6 +45,11 @@ object TouchScrollers {
     fun since(view: Any?, downMillis: Long): Report? {
         view ?: return null
         return synchronized(reports) { reports[view] }?.takeIf { it.atMillis >= downMillis }
+    }
+
+    fun pageKept(view: Any?, downMillis: Long): Boolean? {
+        view ?: return null
+        return synchronized(reports) { kept[view] }?.takeIf { it.atMillis >= downMillis }?.byPage
     }
 
     fun everReported(view: Any?): Boolean {
@@ -58,8 +71,31 @@ object TouchScrollers {
     if (watchShadowRoot) watchShadowRoot(rootNode);
     return rootNode.host;
   };
+  const pageKeepsPull = (start) => {
+    let touchActionCounts = true;
+    for (let node = start; node && node.nodeType === 1; node = parentAcrossShadow(node)) {
+      const style = getComputedStyle(node);
+      if (touchActionCounts && !/auto|manipulation|pan-y|pan-up/.test(style.touchAction)) return true;
+      const isPage = node === document.documentElement || node === document.body;
+      if (!isPage && !scrolls(style.overflowY)) continue;
+      if (style.overscrollBehaviorY !== "auto") return true;
+      if (!isPage) touchActionCounts = false;
+    }
+    return false;
+  };
+  const later = window.setTimeout.bind(window);
+  let unanswered = null;
+  window.addEventListener("touchmove", (event) => {
+    if (!unanswered) return;
+    const start = unanswered;
+    unanswered = null;
+    later(() => {
+      try { ardiaPage.postMessage("$TOUCH_KEPT_PREFIX" + (start.defaultPrevented || event.defaultPrevented ? "1" : "0")); } catch (error) {}
+    }, 0);
+  }, { capture: true, passive: true });
   window.addEventListener("touchstart", (event) => {
-    if (event.touches.length !== 1) return;
+    unanswered = event.touches.length === 1 ? event : null;
+    if (!unanswered) return;
     let left = false;
     let right = false;
     let up = false;
@@ -83,6 +119,7 @@ object TouchScrollers {
       }
       if (left && right && up) break;
     }
+    up = up || pageKeepsPull(start);
     try { ardiaPage.postMessage("$MESSAGE_PREFIX" + (left ? "1" : "0") + (right ? "1" : "0") + (up ? "1" : "0")); } catch (error) {}
   }, { capture: true, passive: true });
   if (window !== window.top) return;

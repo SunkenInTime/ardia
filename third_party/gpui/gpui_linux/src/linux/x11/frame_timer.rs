@@ -100,9 +100,12 @@ impl AsFd for FrameTimer {
     }
 }
 
+const REFUSED_FRAME_RETRIES: u8 = 3;
+
 #[derive(Default)]
 pub(crate) struct FrameDemand {
     requested: Cell<bool>,
+    refused_in_a_row: Cell<u8>,
     timer: RefCell<Option<FrameTimer>>,
 }
 
@@ -132,6 +135,18 @@ impl FrameDemand {
 
     pub(crate) fn detach(&self) {
         self.timer.borrow_mut().take();
+    }
+
+    pub(crate) fn record_draw(&self, drew: bool) {
+        self.refused_in_a_row.set(if drew {
+            0
+        } else {
+            self.refused_in_a_row.get().saturating_add(1)
+        });
+    }
+
+    pub(crate) fn retries_refused_frame(&self) -> bool {
+        (1..=REFUSED_FRAME_RETRIES).contains(&self.refused_in_a_row.get())
     }
 
     pub(crate) fn begin_frame(&self) {
@@ -180,6 +195,36 @@ mod tests {
 
         demand.request_after(Duration::from_millis(5));
         assert!(pending(&timer), "the delayed frame comes");
+    }
+
+    #[test]
+    fn a_refused_frame_is_retried_three_times_until_one_is_drawn() {
+        for draws in 0..1u32 << 10 {
+            let demand = FrameDemand::default();
+            assert!(!demand.retries_refused_frame());
+            let mut refused = 0;
+            for step in 0..10 {
+                let drew = draws & (1 << step) != 0;
+                demand.record_draw(drew);
+                refused = if drew { 0 } else { refused + 1 };
+                assert_eq!(
+                    demand.retries_refused_frame(),
+                    refused > 0 && refused <= 3,
+                    "{draws:010b} step {step}"
+                );
+            }
+        }
+        let demand = FrameDemand::default();
+        for _ in 0..1_000 {
+            demand.record_draw(false);
+        }
+        assert!(
+            !demand.retries_refused_frame(),
+            "a surface that never recovers stops costing frames"
+        );
+        demand.record_draw(true);
+        demand.record_draw(false);
+        assert!(demand.retries_refused_frame());
     }
 
     #[test]

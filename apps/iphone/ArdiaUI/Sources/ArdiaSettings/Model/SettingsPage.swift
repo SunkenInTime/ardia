@@ -107,7 +107,7 @@ nonisolated public enum SettingsPage: Hashable, Sendable {
     case .myFilters: String(localized: "My Filters")
     case .clearData: String(localized: "Clear Browsing Data")
     case .sync: String(localized: "Sync")
-    case .syncConnect: String(localized: "Connect to Your Mac")
+    case .syncConnect: String(localized: "Connect to Your Computer")
     case .syncWords: String(localized: "Recovery Phrase")
     case .defaultBrowser: String(localized: "Default Browser")
     case .passwords: String(localized: "Passwords")
@@ -178,7 +178,7 @@ nonisolated public struct SettingsRootRow: Hashable, Sendable, Identifiable {
 
   public var id: String { route }
   var route: String { item.map { SettingsItem.routePrefix + $0.rawValue } ?? page.routeName ?? "" }
-  var title: String { label ?? item?.title ?? (page == .sync ? String(localized: "Sync With Mac") : page.title) }
+  var title: String { label ?? item?.title ?? (page == .sync ? String(localized: "Sync With Computer") : page.title) }
 
   init(page: SettingsPage, keywords: String = "", label: String? = nil) {
     self.page = page
@@ -205,7 +205,7 @@ nonisolated public struct SettingsRootRow: Hashable, Sendable, Identifiable {
 
   public static func rows(_ offers: SettingsOffers) -> [SettingsRootRow] {
     [
-      SettingsRootRow(page: .sync, keywords: "devices folder name iCloud Drive stop syncing"),
+      SettingsRootRow(page: .sync, keywords: "Mac Linux Windows devices folder name iCloud Drive stop syncing"),
       SettingsRootRow(page: .general, keywords: "links browsing"),
       SettingsRootRow(page: .appearance, keywords: "color interface style glass classic"),
       SettingsRootRow(page: .tabs),

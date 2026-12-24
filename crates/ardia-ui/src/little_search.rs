@@ -7,7 +7,8 @@ use ardia_state::{Action, BrowserState, WindowId};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FontWeight,
     IntoElement, MouseButton, ParentElement, Render, Styled, Subscription, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, prelude::*,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, div,
+    prelude::*,
 };
 
 use crate::host::UiHost;
@@ -114,6 +115,7 @@ fn options(background: bool, cx: &App) -> WindowOptions {
             traffic_light_position: None,
         }),
         window_background: WindowBackgroundAppearance::Transparent,
+        window_decorations: Some(WindowDecorations::Client),
         focus: !background,
         show: true,
         kind: WindowKind::PopUp,

@@ -746,8 +746,8 @@ impl Tx<'_> {
         let cosmetic = update.title.as_ref().is_some_and(|t| *t != tab.title)
             || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon)
             || tile_icon;
-        let restore_taken =
-            matches!(update.engine_tab_id, Some(Some(_))) && tab.page.pending_restore().is_some();
+        let restore_taken = tab.page.pending_restore().is_some()
+            && (update.history_taken || matches!(update.engine_tab_id, Some(Some(_))));
         let gains_page = update.url.is_some() && !tab.page.has_page();
         let topics = if persisted || cosmetic || restore_taken || gains_page {
             Topics::TABS | Topics::LIVE

@@ -107,7 +107,7 @@ function Versions({ rows }: { rows: Version[] }) {
   return (
     <DataTable
       dense
-      rows={rows.filter((r) => r.users > 0)}
+      rows={rows.filter((r) => r.users || r.crashes || r.jsErrors)}
       rowKey={(r) => r.version}
       limit={14}
       columns={[

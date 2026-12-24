@@ -88,6 +88,7 @@ impl Render for WindowPrompt {
                 )
         });
         let dialog = Dialog::sheet(("window-prompt", cx.entity_id()), SheetSize::S, &p)
+            .backdrop_closes(false)
             .max_width(available)
             .when(narrow, |dialog| dialog.pad(space::L))
             .when(compact, |dialog| dialog.pad(space::S))
@@ -141,6 +142,7 @@ impl Render for WindowPrompt {
             .occlude()
             .a11y(Role::AlertDialog, self.title.clone())
             .track_focus(&self.focus)
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .size_full()
             .font_family(ui_font())
             .child(dialog)

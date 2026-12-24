@@ -119,4 +119,15 @@ class PageScriptsTest {
         assertEquals("window.__ardiaNightShade && window.__ardiaNightShade(\"always\")", PageScripts.nightShadeCall(NightShadeMode.Always))
         assertTrue(PageScripts.mainFrameOnly("x()").startsWith("if (window === window.top) {"))
     }
+
+    @Test
+    fun allowPinchZoomScriptRunsInMainFrameAndWatchesViewportMutations() {
+        val script = PageScripts.allowPinchZoom
+        assertTrue(script.contains("window !== window.top"))
+        assertTrue(script.contains("window.__ardiaAllowPinchZoom"))
+        assertTrue(script.contains("MutationObserver"))
+        assertTrue(script.contains("user-scalable"))
+        assertTrue(script.contains("maximum-scale"))
+        assertTrue(script.contains("DOMContentLoaded"))
+    }
 }

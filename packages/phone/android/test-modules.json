@@ -38,6 +38,7 @@
     "com/ardia/phone/MotionPlanTest.kt",
     "com/ardia/phone/PageDragDecisionTest.kt",
     "com/ardia/phone/PageSettleTest.kt",
+    "com/ardia/phone/PullGestureTest.kt",
     "com/ardia/phone/PullReloadTest.kt",
     "com/ardia/phone/SitePermissionGateTest.kt",
     "com/ardia/phone/SitePermissionStoreTest.kt",

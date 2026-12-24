@@ -1,4 +1,5 @@
 use ardia_state::{BrowserState, ProfileId};
+use sha2::{Digest as _, Sha256};
 
 fn single_folder_component(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])
@@ -55,6 +56,17 @@ pub(crate) fn data_folder(engine: &dyn ardia_engine::BrowserEngine) -> Option<st
         .parent()
         .filter(|dir| dir.is_absolute())
         .map(std::path::Path::to_path_buf)
+}
+
+pub(super) fn container_folder(container: &str) -> std::path::PathBuf {
+    let hash: String = Sha256::digest(container.as_bytes())
+        .iter()
+        .take(16)
+        .map(|byte| format!("{byte:02X}"))
+        .collect();
+    std::path::Path::new("Storage")
+        .join("ext")
+        .join(format!("ardia-container-{hash}"))
 }
 
 pub(crate) fn same_folder_in(data: Option<&std::path::Path>, a: &str, b: &str) -> bool {

@@ -62,6 +62,7 @@ These count migration outcomes and retries, so they do not measure unique phones
   signing certificate in the same Google project as the Mac client.
 - Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
   can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
+- Lists of old sync devices are newest first and `SyncPairing.uniqueIds` keeps the first 16, so the oldest are forgotten.
 - Stop Syncing runs in the app's scope, not the page's, and takes turns with connecting and renaming on one lock.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
@@ -73,6 +74,15 @@ These count migration outcomes and retries, so they do not measure unique phones
   because settings are written in the background (#14446). Only turning it off removes that copy at once.
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
+
+## Interface styles
+
+Classic is laid out like the iPhone app and drawn with solid fills. Its bars are separate floating shapes with the page
+between them, where Material 3 joins the controls in one capsule. The buttons and their order are the same in both
+(#13308).
+
+Classic draws no shadows: bars, cards, menus and floating panels have a thin edge instead (#15211). Take a surface's
+shadow from `liftOf` or `Modifier.lifted`, which only raise it in Material 3.
 
 ## Address field
 

@@ -110,6 +110,7 @@ pub struct LittleArdiaWindowView {
     pub(crate) find: find::LittleFind,
     pub(crate) site: crate::site::SiteUi,
     prompts_drawn: bool,
+    install_on_screen: Option<String>,
     focus: FocusHandle,
     rename: Entity<TextInput>,
     pub(crate) natives: NativeViews,
@@ -227,6 +228,7 @@ impl LittleArdiaWindowView {
             find: little_find,
             site: crate::site::SiteUi::new(),
             prompts_drawn: false,
+            install_on_screen: None,
             focus,
             rename,
             natives: NativeViews::default(),
@@ -398,7 +400,16 @@ impl LittleArdiaWindowView {
         crate::sidebar::strip_drag::note_window_floating(&self.window_id, false);
         self.natives.release_all(self.gpui_window, cx);
         self.popup_natives.release_all(self.gpui_window, cx);
+        self.hold_page_for_install(None);
         self.host.unregister_gpui_window(self.window_id.clone());
+    }
+
+    fn hold_page_for_install(&mut self, request: Option<String>) {
+        let held = request.is_some();
+        if self.install_on_screen.is_some() != held {
+            self.host.set_page_inert(self.window_id.clone(), held);
+        }
+        self.install_on_screen = request;
     }
 
     fn show_panel(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -1191,6 +1202,8 @@ impl LittleArdiaWindowView {
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {
             return div().id("little-ardia").into_any_element();
         };
+        let install = self.host.extension_install(&self.window_id);
+        self.hold_page_for_install(install.as_ref().map(|install| install.request_id.clone()));
         let (width, height) = crate::scale::logical_size(window.viewport_size());
         let inset = state.settings.page_frame_inset(false, false);
         let (card, _) = little_ardia_layout(width, height, inset);
@@ -1639,6 +1652,14 @@ impl LittleArdiaWindowView {
             })
             .when_some(panel_layer, |this, layer| {
                 this.child(deferred(layer).with_priority(panel_priority))
+            })
+            .when_some(install, |this, install| {
+                this.child(
+                    deferred(crate::popovers::extension_dialogs::install_dialog(
+                        &chrome, &install,
+                    ))
+                    .with_priority(overlay_layers::MODAL_PRIORITY),
+                )
             })
             .map(|root| crate::window::client_frame::decorate(root, window))
             .into_any_element()

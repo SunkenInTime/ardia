@@ -31,7 +31,9 @@ pub use shutdown::*;
 
 use std::{ffi::OsString, sync::Arc};
 
+use ardia_engine::desktop::profile_folder_on_disk;
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
+use ardia_platform::OsKind;
 use ardia_state::persistence::{documents, session::SessionSource};
 use ardia_state::{BrowserStore, DataDir};
 
@@ -142,7 +144,10 @@ impl OwnerWrites {
 
 pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
     crate::private_folder::ensure(&config.data_dir)?;
-    let dir = DataDir::new(&config.data_dir);
+    let dir = DataDir::new(&config.data_dir)
+        .with_profile_folders(config.chromium_data_dir(), |folder| {
+            profile_folder_on_disk(folder, OsKind::current().is_windows())
+        });
     let saved = documents::load_onboarding(&dir);
     let ardia_state::launch_rescue::Opened {
         store,
@@ -442,6 +447,7 @@ pub fn hosted_coordinator(
             force_release_notes: config.overrides.force_release_notes,
             safe_mode: config.startup.safe_mode,
             relaunch_flags: crate::relaunch::RelaunchFlags::from_launch(config),
+            link_rules_wait: crate::automation_rules::LINK_RULES_WAIT,
             launch_window: crate::launch_open::launch_window_switch(&config.switches),
             ..CoordinatorConfig::default()
         },
@@ -528,6 +534,7 @@ fn run_standalone(
             force_release_notes: config.overrides.force_release_notes,
             safe_mode: config.startup.safe_mode,
             relaunch_flags: crate::relaunch::RelaunchFlags::from_launch(&config),
+            link_rules_wait: crate::automation_rules::LINK_RULES_WAIT,
             launch_window: crate::launch_open::launch_window_switch(&config.switches),
             ..CoordinatorConfig::default()
         },

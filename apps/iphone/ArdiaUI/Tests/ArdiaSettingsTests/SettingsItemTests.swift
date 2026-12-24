@@ -72,6 +72,7 @@ extension SettingsKey {
 
   @Test func searchFindsASettingByNameWithItsPath() throws {
     #expect(routes("block ads") == ["setting:blockAds"])
+    #expect(routes("switch to open tabs") == ["setting:switchToOpenTab"])
     #expect(routes("skip length") == ["setting:skipLength"])
     #expect(routes("close tabs after") == ["setting:archiveInactiveTabs"])
     #expect(routes("privacy trackers") == ["setting:blockTrackers"])

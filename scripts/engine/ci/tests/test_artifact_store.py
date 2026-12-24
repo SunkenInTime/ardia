@@ -492,22 +492,100 @@ class GitHubApiTest(ArtifactStoreTestBase):
         request = self.urlopen.call_args.args[0]
         self.assertEqual(request.get_header("User-agent"), f"ardia-engine-ci ({artifact_store.REPO})")
 
-    def test_api_waits_for_primary_limit_reset_with_a_cap(self):
-        for reset, delay in (("1012", 12), ("9000", artifact_store.BACKOFF_CAP), ("invalid", 0.5)):
-            with self.subTest(reset=reset), mock.patch.object(artifact_store, "NOW", return_value=1000, create=True):
+    def test_api_waits_for_primary_limit_reset_within_budget(self):
+        for reset, delay in (("1012", 13.0), ("1829", 830.0), ("invalid", 0.5)):
+            with self.subTest(reset=reset), mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True):
                 self.sleeps.clear()
                 error = http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})
                 self.assertEqual(self.request(error, io.BytesIO(b'{"id":1}')), {"id": 1})
                 self.assertEqual(self.sleeps, [delay])
                 self.assertTrue(error.closed)
 
-    def test_api_retries_secondary_limits_by_header_or_body(self):
-        for headers, body, delay in (({"Retry-After": "4"}, b"", 4),
-                                     ({}, b'{"message":"Secondary RATE LIMIT"}', 0.5)):
-            with self.subTest(headers=headers):
+    def test_api_fails_fast_when_primary_limit_reset_exceeds_budget(self):
+        with mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            error = http_error(
+                403,
+                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "9000"},
+                artifact_store.API + self.PATH,
+                b'{"message":"API rate limit exceeded for installation."}',
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.request(error)
+            self.assertIs(ctx.exception, error)
+            self.assertEqual(self.sleeps, [])
+            self.assertTrue(error.closed)
+            log = stderr.getvalue()
+            self.assertIn("X-RateLimit-Remaining=0", log)
+            self.assertIn("X-RateLimit-Reset=9000", log)
+            self.assertIn("exceeds budget", log)
+            self.assertIn("API rate limit exceeded for installation.", log)
+
+    def test_api_retries_secondary_limits_and_429_headers_case_insensitively(self):
+        http_date = "Thu, 01 Jan 1970 00:17:40 GMT"
+        for code, headers, body, delay in (
+            (403, {"Retry-After": "4"}, b"", 4.0),
+            (403, {"retry-after": "60"}, b"", 60.0),
+            (429, {"Retry-After": http_date}, b"", 60.0),
+            (429, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1090"}, b"", 91.0),
+            (403, {}, b'{"message":"Secondary RATE LIMIT"}', 0.5),
+        ):
+            with self.subTest(code=code, headers=headers), \
+                    mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True):
                 self.sleeps.clear()
-                self.assertEqual(self.request(http_error(403, headers, body=body), io.BytesIO(b"{}")), {})
+                self.assertEqual(self.request(http_error(code, headers, body=body), io.BytesIO(b"{}")), {})
                 self.assertEqual(self.sleeps, [delay])
+
+    def test_api_enforces_cumulative_rate_limit_budget(self):
+        with mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            first = http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700"})
+            second = http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700"},
+                                artifact_store.API + self.PATH, b'{"message":"API rate limit exceeded"}')
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.request(first, second)
+            self.assertIs(ctx.exception, second)
+            self.assertEqual(self.sleeps, [701.0])
+            self.assertIn("exceeds budget", stderr.getvalue())
+
+    def test_redirect_location_waits_for_rate_limit_reset_beyond_backoff_cap(self):
+        class RateLimitedRedirectOpener:
+            def __init__(self):
+                self.calls = 0
+
+            def open(self, request, timeout=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1120"})
+                raise http_error(302, {"Location": "https://blob.example/signed"})
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
+                mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                mock.patch.object(artifact_store.urllib.request, "build_opener", return_value=RateLimitedRedirectOpener()):
+            location = artifact_store.redirect_location(
+                {"id": 7, "name": "engine-part"},
+                sleep=self.sleeps.append,
+                uniform=self.uniform,
+            )
+        self.assertEqual(location, "https://blob.example/signed")
+        self.assertEqual(self.sleeps, [121.0])
+
+    def test_trusted_run_fails_closed_and_never_caches_api_errors(self):
+        artifact_store._runs.clear()
+        for error in (
+            http_error(403, {"X-RateLimit-Remaining": "10"}, artifact_store.API + self.PATH,
+                       b'{"message":"Resource not accessible by integration"}'),
+            http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "9000"},
+                       artifact_store.API + self.PATH, b'{"message":"API rate limit exceeded"}'),
+        ):
+            with self.subTest(remaining=error.headers.get("X-RateLimit-Remaining")), \
+                    mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
+                    mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                    mock.patch.object(artifact_store, "SLEEP", self.sleeps.append), \
+                    mock.patch.object(artifact_store.urllib.request, "urlopen", side_effect=error):
+                with self.assertRaises(urllib.error.HTTPError):
+                    artifact_store.trusted_run(99, "main")
+                self.assertNotIn(99, artifact_store._runs)
 
     def test_exhausted_body_only_limit_is_recoverable_after_close(self):
         errors = [http_error(403, url=artifact_store.API + self.PATH, body=b"API rate limit exceeded")

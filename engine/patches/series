@@ -200,6 +200,7 @@ chromium chromium-regexp-interpreter-fallback.patch
 chromium chromium-console-flood-limit.patch
 chromium chromium-split-view-needs-new-active-tab.patch
 chromium chromium-page-storage-open-retry.patch
+chromium chromium-blank-page-embedded-document.patch
 
 layer engine/chromium
 layer engine/ardiacore mac

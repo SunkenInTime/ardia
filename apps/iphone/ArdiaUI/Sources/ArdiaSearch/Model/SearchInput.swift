@@ -22,18 +22,6 @@ nonisolated public enum SearchInput {
     clamp(text.trimmingCharacters(in: .whitespacesAndNewlines), toUTF8: longestQuery)
   }
 
-  public static func pasted(_ text: String) -> String {
-    let capped = clamp(text, toUTF8: longestPaste)
-    let lines = capped.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    let joined: String
-    if lines.count > 1, lines.allSatisfy({ !$0.contains(" ") }), lines.first.map(looksLikeAddress) == true {
-      joined = lines.joined()
-    } else {
-      joined = lines.joined(separator: " ")
-    }
-    return clamp(joined, toUTF8: longestQuery)
-  }
-
   public static func isBlocked(_ text: String) -> Bool {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
     let cleaned = String(trimmed.unicodeScalars.filter { !$0.properties.isWhitespace && $0.properties.generalCategory != .format })

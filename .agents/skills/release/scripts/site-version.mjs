@@ -106,13 +106,20 @@ if (linux) {
   if (compareVersions(version, current.version) < 0) {
     throw new Error(`v${version} is older than the ${channel} Nix pin v${current.version}`);
   }
-  const digest = /^sha256:([a-f0-9]{64})$/.exec(linux.digest);
-  if (linux.state !== "uploaded" || !digest) {
-    throw new Error(`Run site-version.mjs again once GitHub has uploaded ${linuxName} and published its SHA-256`);
-  }
-  const hash = `sha256-${Buffer.from(digest[1], "hex").toString("base64")}`;
-  writeFileSync(pin, `${JSON.stringify({ version, hash }, null, 2)}\n`);
-  console.log(`Nix: pinned ${linuxName} (${hash})`);
+  const pinned = ({ name, state, digest }) => {
+    const sha256 = /^sha256:([a-f0-9]{64})$/.exec(digest);
+    if (state !== "uploaded" || !sha256) {
+      throw new Error(`Run site-version.mjs again once GitHub has uploaded ${name} and published its SHA-256`);
+    }
+    return { version, hash: `sha256-${Buffer.from(sha256[1], "hex").toString("base64")}` };
+  };
+  const armName = linuxTarball(version, "arm64");
+  const arm = assets.find((asset) => asset.name === armName);
+  const next = { ...pinned(linux), arm64: arm ? pinned(arm) : current.arm64 };
+  writeFileSync(pin, `${JSON.stringify(next, null, 2)}\n`);
+  console.log(`Nix: pinned ${linuxName} (${next.hash})`);
+  if (arm) console.log(`Nix: pinned ${armName} (${next.arm64.hash})`);
+  else console.log(`note: v${version} has no ${armName}, so the ${channel} Nix pin for ARM64 stays on ${current.arm64.version}`);
 } else {
   console.log(`note: v${version} has no ${linuxName}, so the Linux download and ${channel} Nix pin stay unchanged`);
 }

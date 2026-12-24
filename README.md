@@ -24,7 +24,7 @@
 
 | Platform | Downloads |
 | --- | --- |
-| macOS 14+ | [Download Ardia 0.2.52](https://github.com/ardia-browser/ardia/releases/download/v0.2.52/Ardia-0.2.52.dmg) (Apple Silicon, 196 MB DMG) · [Intel](https://ardia.dev/downloads/) · [Nightly](https://ardia.dev/nightly) |
+| macOS 14+ | [Download Ardia 0.2.53](https://github.com/ardia-browser/ardia/releases/download/v0.2.53/Ardia-0.2.53.dmg) (Apple Silicon, 209 MB DMG) · [Intel](https://ardia.dev/downloads/) · [Nightly](https://ardia.dev/nightly) |
 | Windows | [x64 and Arm64 installers](https://ardia.dev/downloads/) |
 | Linux | [Packages and install commands for x86-64 and Arm64](https://ardia.dev/docs/linux) · [NixOS](nix/README.md) |
 | iPhone | [TestFlight](https://testflight.apple.com/join/yXHasDmr) |

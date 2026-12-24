@@ -11,6 +11,7 @@
     ],
     "crates/ardia-app/src/automation_rules.rs": [
       "a_launch_action_the_window_runs_is_taken_before_the_next_one",
+      "a_launch_writes_the_schemas_the_ardia_command_reads",
       "approved_launch_actions_run_once_the_first_window_is_up",
       "launch_actions_wait_for_config_json_read_at_launch"
     ],

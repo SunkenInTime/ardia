@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,7 +35,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.ardia.android.browse.Browser
 import com.ardia.android.browse.parseTone
-import com.ardia.android.theme.LocalBarLook
 import com.ardia.browser.PageState
 import com.ardia.design.Corners
 import com.ardia.mobile.Tab
@@ -250,7 +250,9 @@ fun DeckFlyingCard(
     }
     val frame = transition.pose.frame(progress)
     val cornerDp = transition.pose.cornerDp(progress)
-    val elevationDp = transition.pose.shadowElevationDp(progress, transition.cardElevationDp)
+    val lift = liftOf(transition.pose.shadowElevationDp(progress, transition.cardElevationDp).dp)
+    val edge = flatEdge()
+    val shape = Corners.of(cornerDp.dp)
     val statusHeightPx = (statusBarHeightPx * (1f - progress.coerceIn(0f, 1f))).coerceAtLeast(0f)
     val title = tab.title.ifBlank { shownHost(tab.url).ifBlank { "Untitled Tab" } }
     val liveState = browser.pageOf(tab.id)?.state?.collectAsState()?.value
@@ -263,10 +265,11 @@ fun DeckFlyingCard(
             .offset { IntOffset(frame.left.roundToInt(), frame.top.roundToInt()) }
             .size(widthDp, heightDp)
             .graphicsLayer {
-                shadowElevation = elevationDp.dp.toPx()
-                shape = Corners.of(cornerDp.dp)
+                shadowElevation = lift.toPx()
+                this.shape = shape
                 clip = cornerDp > 0.1f
             }
+            .then(edge?.let { Modifier.border(it.width, scheme.outlineVariant.copy(alpha = FLAT_EDGE * progress.coerceIn(0f, 1f)), shape) } ?: Modifier)
             .background(tone ?: scheme.surfaceContainerLow),
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -299,7 +302,7 @@ fun DeckTransitionPageBar(browser: Browser, tab: Tab, modifier: Modifier) {
     val state = matchingPage?.state?.collectAsState()?.value ?: PageState(url = tab.url, title = tab.title)
     val line = if (tab.isPrivate) snapshot.privates else snapshot.open.filter { !it.isPrivate }
     val model = barModel(browser, state, tab.url, tab.faviconUrl, tab.isPrivate, line.size)
-    MaterialTheme(colorScheme = LocalBarLook.current.scheme ?: MaterialTheme.colorScheme) {
+    PageBarTheme {
         PageBar(
             model = model,
             recentTabs = emptyList(),

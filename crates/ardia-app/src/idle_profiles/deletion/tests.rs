@@ -15,12 +15,13 @@ use ardia_ui::popovers::tab_menu_extras::TAB_CONTAINERS;
 use ardia_ui::settings::DeletedData;
 use serde_json::json;
 
-use super::DELETE_PROFILE_DATA;
+use super::{DELETE_PROFILE_DATA, container_folder};
 use crate::control_scope::ControlScope;
 use crate::coordinator::{AppCoordinator, CoordinatorConfig};
 
 const WAIT: Duration = Duration::from_secs(20);
 const FOREVER: usize = usize::MAX;
+const DELETE_CONTAINER: &str = "container_delete";
 
 #[derive(Clone)]
 struct Life(Arc<AtomicUsize>);
@@ -91,7 +92,15 @@ impl Computer {
                 })
                 .unwrap();
         }
+        for note in &store.snapshot().persisted.data_to_delete {
+            store.profile_data_deleted(note).unwrap();
+        }
         assert_eq!(computer.containers.len(), 2);
+        assert!(
+            computer
+                .container("side-personal")
+                .ends_with("Storage/ext/ardia-container-553246490A969F7CF5527883CEF9F40C")
+        );
         if shared {
             store
                 .dispatch(Action::ShareProfileData {
@@ -123,7 +132,9 @@ impl Computer {
     }
 
     fn container(&self, id: &str) -> PathBuf {
-        self.path("Chromium").join(self.folder()).join(id)
+        self.path("Chromium")
+            .join(self.folder())
+            .join(container_folder(id))
     }
 
     fn containers_left(&self) -> usize {
@@ -142,7 +153,8 @@ impl Computer {
     }
 
     fn open(&self) -> Arc<BrowserStore> {
-        let dir = DataDir::new(self.path("Ardia"));
+        let dir = DataDir::new(self.path("Ardia"))
+            .with_profile_folders(self.path("Chromium"), |folder| folder.to_owned());
         Arc::new(BrowserStore::open(dir, LoadOptions::default()).unwrap().0)
     }
 
@@ -188,6 +200,21 @@ impl Computer {
             }
             Ok(json!({ "deleted": true }))
         });
+        let alive = life.clone();
+        engine.set_service_handler(DELETE_CONTAINER, move |profile, args| {
+            let id = args["container"].as_str().unwrap();
+            if alive.step() {
+                let _ = std::fs::remove_dir_all(Path::new(profile).join(container_folder(id)));
+                if alive.step() {
+                    return Ok(json!({}));
+                }
+            }
+            Err(EngineError::Cancelled)
+        });
+        self.start(engine)
+    }
+
+    fn start(&self, engine: Arc<MockBrowserEngine>) -> Run {
         let store = self.open();
         store.hold_saves();
         let app = AppCoordinator::new(store, engine.clone(), CoordinatorConfig::default());
@@ -217,17 +244,19 @@ impl Run {
             .unwrap();
     }
 
-    fn live(&self, computer: &Computer, life: &Life) {
+    fn delete_container(&self, container: &ContainerId) {
+        self.app
+            .dispatch_action(Action::DeleteContainer {
+                profile: side(),
+                container: container.clone(),
+            })
+            .unwrap();
+    }
+
+    fn live(&self, life: &Life) {
         let store = self.app.store();
         loop {
             self.pump();
-            for call in self.engine.take_calls() {
-                if let MockCall::ContainerDelete(_, id) = call
-                    && life.step()
-                {
-                    let _ = std::fs::remove_dir_all(computer.container(&id));
-                }
-            }
             if !store.has_unsaved_changes() || !life.step() {
                 break;
             }
@@ -290,19 +319,19 @@ fn a_kill_at_any_step_keeps_a_deleted_profile_whole_or_leaves_nothing_of_it() {
                 let life = Life::of(first);
                 let run = computer.launch(&life);
                 run.delete();
-                run.live(&computer, &life);
+                run.live(&life);
                 run.die();
                 first_ended = !life.over();
                 let named = check_after_a_kill(&computer, &case);
 
                 let life = Life::of(second);
                 let run = computer.launch(&life);
-                run.live(&computer, &life);
+                run.live(&life);
                 run.die();
                 assert_eq!(check_after_a_kill(&computer, &case), named, "{case}");
 
                 let run = computer.launch(&Life::of(FOREVER));
-                run.live(&computer, &Life::of(FOREVER));
+                run.live(&Life::of(FOREVER));
                 assert_eq!(run.toasts(), Vec::<String>::new(), "{case}");
                 run.die();
                 let saved = computer.saved();
@@ -327,6 +356,156 @@ fn a_kill_at_any_step_keeps_a_deleted_profile_whole_or_leaves_nothing_of_it() {
     }
 }
 
+fn check_container_after_a_kill(computer: &Computer, case: &str) -> bool {
+    let [deleted, listed] = &computer.containers[..] else {
+        panic!("two containers");
+    };
+    let saved = computer.saved();
+    let side = &saved.profiles[&side()];
+    assert!(side.container(listed).is_some(), "{case}");
+    assert!(computer.container(listed.as_str()).exists(), "{case}");
+    let named = side.container(deleted).is_some();
+    let whole = computer.container(deleted.as_str()).exists();
+    assert!(!named || whole, "{case}: data went first");
+    named
+}
+
+#[test]
+fn a_kill_at_any_step_keeps_a_deleted_container_whole_or_leaves_nothing_of_it() {
+    let _scope = ControlScope::isolated();
+    for shared in shared_or_not() {
+        let (mut kept, mut gone) = (0, 0);
+        for first in 0.. {
+            let mut first_ended = false;
+            for second in 0.. {
+                let case = format!("shared {shared}, killed after {first} and {second} steps");
+                let computer = Computer::new(shared);
+                let deleted = &computer.containers[0];
+
+                let life = Life::of(first);
+                let run = computer.launch(&life);
+                run.delete_container(deleted);
+                run.live(&life);
+                run.die();
+                first_ended = !life.over();
+                let named = check_container_after_a_kill(&computer, &case);
+
+                let life = Life::of(second);
+                let run = computer.launch(&life);
+                run.live(&life);
+                run.die();
+                assert_eq!(check_container_after_a_kill(&computer, &case), named);
+
+                let run = computer.launch(&Life::of(FOREVER));
+                run.live(&Life::of(FOREVER));
+                assert_eq!(run.toasts(), Vec::<String>::new(), "{case}");
+                run.die();
+                assert_eq!(check_container_after_a_kill(&computer, &case), named);
+                let whole = computer.container(deleted.as_str()).exists();
+                assert_eq!(whole, named, "{case}");
+                assert!(computer.saved().persisted.data_to_delete.is_empty());
+                if named {
+                    kept += 1;
+                } else {
+                    gone += 1;
+                }
+                if !life.over() {
+                    break;
+                }
+            }
+            if first_ended {
+                break;
+            }
+        }
+        assert!(kept > 0 && gone > 2, "{kept} {gone}");
+    }
+}
+
+#[test]
+fn a_container_whose_deletion_fails_once_goes_at_the_next_launch() {
+    let _scope = ControlScope::isolated();
+    let refused = EngineError::Service {
+        service: DELETE_CONTAINER.into(),
+        message: "busy".into(),
+    };
+    let still_here = "Ardia couldn't delete the data of “Personal”. It's still on this computer";
+    for (answer, toasts) in [
+        (Ok(json!({})), Vec::new()),
+        (Err(refused), vec![still_here.to_owned()]),
+        (
+            Err(EngineError::Unsupported("delete a container")),
+            vec![still_here.to_owned()],
+        ),
+        (
+            Err(EngineError::Cancelled),
+            vec!["Some data of “Personal” will be deleted when you restart Ardia".to_owned()],
+        ),
+    ] {
+        for shared in shared_or_not() {
+            let case = format!("{answer:?}, shared {shared}");
+            let computer = Computer::new(shared);
+            let deleted = computer.containers[0].clone();
+            let engine = Arc::new(MockBrowserEngine::started());
+            engine.set_profile_root(computer.path("Chromium").to_str().unwrap());
+            let answers = answer.clone();
+            engine.set_service_handler(DELETE_CONTAINER, move |_, _| answers.clone());
+            let run = computer.start(engine);
+            run.delete_container(&deleted);
+            run.live(&Life::of(FOREVER));
+            assert_eq!(run.toasts(), toasts, "{case}");
+            run.die();
+            assert!(!check_container_after_a_kill(&computer, &case), "{case}");
+            assert!(computer.is_whole(), "{case}");
+            let notes = computer.saved().persisted.data_to_delete.clone();
+            assert_eq!(notes.len(), 1, "{case}");
+            assert_eq!(notes[0].containers, [deleted], "{case}");
+            assert!(!notes[0].whole_folder, "{case}");
+
+            let run = computer.launch(&Life::of(FOREVER));
+            run.live(&Life::of(FOREVER));
+            assert_eq!(run.toasts(), Vec::<String>::new(), "{case}");
+            run.die();
+            assert!(!check_container_after_a_kill(&computer, &case), "{case}");
+            assert_eq!(computer.containers_left(), 1, "{case}");
+            assert!(computer.saved().persisted.data_to_delete.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_leftover_deletion_waits_until_the_profiles_used_since_can_be_read() {
+    let _scope = ControlScope::isolated();
+    let computer = Computer::new(false);
+    let store = computer.open();
+    let used = serde_json::to_value(&*store.snapshot().profiles[&side()]).unwrap();
+    store
+        .dispatch(Action::DeleteProfile { profile: side() })
+        .unwrap();
+    assert!(store.flush(WAIT));
+    drop(store);
+    let noted = computer.path("Ardia/unlisted-profiles.json");
+    std::fs::create_dir(&noted).unwrap();
+    let start = || {
+        let life = Life::of(FOREVER);
+        let run = computer.launch(&life);
+        run.live(&life);
+        run.die();
+        assert!(computer.is_whole());
+        computer.saved()
+    };
+
+    let saved = start();
+    assert!(!saved.profiles.contains_key(&side()));
+    assert_eq!(saved.persisted.data_to_delete.len(), 1);
+
+    std::fs::remove_dir(&noted).unwrap();
+    let doc = json!({"version": 1, "profiles": {"side": used}});
+    std::fs::write(&noted, doc.to_string()).unwrap();
+    let saved = start();
+    assert!(saved.profiles.contains_key(&side()));
+    assert!(saved.persisted.data_to_delete.is_empty());
+}
+
 #[test]
 fn a_profile_that_came_back_keeps_its_data() {
     let _scope = ControlScope::isolated();
@@ -341,7 +520,7 @@ fn a_profile_that_came_back_keeps_its_data() {
         let mut back = (*before).clone();
         Arc::make_mut(&mut back.persisted).data_to_delete = left;
         run.app.store().replace(back);
-        run.live(&computer, &life);
+        run.live(&life);
         assert!(computer.is_whole());
         run.die();
         let saved = computer.saved();
@@ -358,7 +537,7 @@ fn a_new_profile_with_a_noted_folder_keeps_its_data_and_containers_at_the_next_l
         let life = Life::of(1);
         let run = computer.launch(&life);
         run.delete();
-        run.live(&computer, &life);
+        run.live(&life);
         run.die();
         let saved = computer.saved();
         assert!(!saved.profiles.contains_key(&side()) && computer.is_whole());
@@ -377,7 +556,7 @@ fn a_new_profile_with_a_noted_folder_keeps_its_data_and_containers_at_the_next_l
 
         let life = Life::of(FOREVER);
         let run = computer.launch(&life);
-        run.live(&computer, &life);
+        run.live(&life);
         run.die();
         let exists = |container: &ContainerId| computer.container(container.as_str()).exists();
         assert!(own.iter().all(exists), "{id}");
@@ -410,7 +589,7 @@ fn shared_data_we_said_stays_is_kept_after_its_last_user_moves_away() {
             run.delete();
             run.app.dispatch_action(move_work_away()).unwrap();
         }
-        run.live(&computer, &life);
+        run.live(&life);
         assert!(!run.toasts().iter().any(|told| told.contains("“side”")));
         run.die();
         assert!(computer.path("Chromium/Profile work").exists());
@@ -663,7 +842,7 @@ fn a_note_kept_for_a_newer_builds_part_asks_nothing_and_says_nothing_at_the_next
             MockCall::Service { name, .. } if name == DELETE_PROFILE_DATA
         )));
         assert_eq!(run.toasts(), Vec::<String>::new());
-        run.live(&computer, &Life::of(FOREVER));
+        run.live(&Life::of(FOREVER));
         run.die();
         let saved = computer.saved();
         assert_eq!(saved.persisted.data_to_delete, kept);
@@ -681,9 +860,9 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
             let computer = Computer::new(shared);
             let life = Life::of(FOREVER);
             let run = computer.launch(&life);
-            run.live(&computer, &life);
+            run.live(&life);
             let loaded = run.app.resolve_profile(&side()).unwrap();
-            run.live(&computer, &life);
+            run.live(&life);
             let session = computer.path("Ardia").join(SESSION);
             let before = std::fs::read(&session).unwrap();
             std::fs::remove_file(&session).unwrap();
@@ -708,7 +887,7 @@ fn a_failed_save_deletes_nothing_says_so_once_and_tries_again() {
                 run.engine.release_profile(loaded).unwrap();
                 run.app.store().flush_soon();
                 run.wait_for("the deletion", || {
-                    run.live(&computer, &life);
+                    run.live(&life);
                     computer.is_gone()
                 });
                 run.die();

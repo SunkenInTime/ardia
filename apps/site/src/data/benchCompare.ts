@@ -1,5 +1,6 @@
 import rawBench from "./bench.json";
 import { computerUse } from "./computerUse";
+import { isOutdatedByTabProcesses } from "./tabProcesses";
 
 type RawEntry = {
   name: string;
@@ -90,6 +91,7 @@ export function compareAgainst(rivalKey: "dia" | "helium" | "chrome"): {
     const r = row.browsers[rivalKey];
     if (!a || typeof a.median !== "number") continue;
     if (!r) continue;
+    if (isOutdatedByTabProcesses(row.id, a.version ?? ardiaMeta.version)) continue;
     if (typeof r.median !== "number") {
       rows.push({
         id: row.id,

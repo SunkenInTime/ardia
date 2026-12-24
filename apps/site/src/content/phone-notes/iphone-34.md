@@ -8,7 +8,7 @@ headline: The Tabs button comes home.
 
 ## New
 
-- **The tab switcher follows your finger.** Swiping up from a page takes a shorter pull, cards keep their order and nothing overshoots. A long press shows the whole card. Thanks, [@shivamhwp](https://github.com/ardia-browser/ardia/pull/12910).
+- **The tab switcher follows your finger.** Swiping up from a page takes a shorter pull, cards keep their order and nothing overshoots. A long press shows the whole card. Thanks, [@slukedev](https://github.com/ardia-browser/ardia/pull/12910).
 - **Siri waits until your iPhone is unlocked.** Actions that read or change your browsing, such as summarizing a page or clearing history, no longer run from the Lock Screen. Thanks, [@slukedev](https://github.com/ardia-browser/ardia/pull/11086).
 
 ## Fixed

@@ -327,7 +327,9 @@ void WebLinksOnly(const std::string& directory) {
     assert(send(args) == hand_off::Verdict::kFailed);
   }
   for (const std::string& bad : Strings{"--new-window", "file:///a", "FiLe:///a", "javascript:1", "https://a/\n", "http://",
-                                        "https://" + std::string(32768, 'a')}) {
+                                        "https://" + std::string(32768, 'a'), "https:///a", "https://?a", "https://#a",
+                                        "https://\\a", "https://a\xc2\x81/", "https://a\xe2\x80\x8b", "https://a\xff/",
+                                        "https://a/" + std::string(32756, 'a') + "\xc2\x81"}) {
     Strings mixed = valid;
     mixed.push_back(bad);
     assert(send(mixed) == hand_off::Verdict::kFailed);
@@ -338,10 +340,17 @@ void WebLinksOnly(const std::string& directory) {
   assert(refused.verdict == hand_off::Verdict::kFailed);
   assert(Has(refused.err, "at most 64 links"));
   assert(pacer.events.empty());
-  const auto accepted = hand_off::HandOffWebLinksOnly(directory, valid, {"token", false}, pacer);
+  const std::string unencoded = "https://b\xc3\xbc" "cher.example/\xc3\xa9%20\xef\xbf\xbd";
+  const std::string longest = "https://e/" + std::string(32752, 'a');
+  Strings mixed = valid;
+  mixed.insert(mixed.end(), {unencoded, "https://c/\xc2\x81?\xe2\x80\x8b#\xef\xbb\xbf\xff", "https://d\\\xc2\xa0",
+                             longest + "\xc2\x81"});
+  const auto accepted = hand_off::HandOffWebLinksOnly(directory, mixed, {"token", false}, pacer);
   assert(accepted.verdict == hand_off::Verdict::kHandedOff);
-  assert(Has(accepted.out, "accepted the 2 links"));
-  assert((server.lines == Strings{hand_off::OpenUrlsRequest(1, {"HTTPS://a/", "hTtP://b/Two"}, {"token", false})}));
+  assert(Has(accepted.out, "accepted the 6 links"));
+  assert((server.lines == Strings{hand_off::OpenUrlsRequest(1, {"HTTPS://a/", "hTtP://b/Two", unencoded,
+                                                                "https://c/%C2%81?%E2%80%8B#%EF%BB%BF%EF%BF%BD",
+                                                                "https://d\\%C2%A0", longest + "%C2%81"}, {"token", false})}));
   running = hand_off::Descriptor();
   assert(send(valid) == hand_off::Verdict::kFailed);
   assert(server.lines.size() == 1);

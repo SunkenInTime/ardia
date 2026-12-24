@@ -229,6 +229,17 @@ pub(crate) struct EscapeFacts {
 }
 
 impl Bridge {
+    pub(crate) fn frames_page(&self, window: &WindowId, page: EngineTabId) -> bool {
+        let listed = self.tabs.by_right(&page);
+        let mut frames = self.page_slots.get(window).into_iter().flatten();
+        frames.any(|(tab, _)| Some(tab) == listed)
+    }
+
+    pub(crate) fn asks_in(&self, frames: &[(TabId, Rect)]) -> bool {
+        let asking = self.asking_tab.as_ref();
+        frames.iter().any(|(tab, _)| Some(tab) == asking)
+    }
+
     pub(crate) fn mark_chrome_recoverable(&mut self, window: WindowId, recoverable: bool) {
         if recoverable {
             self.chrome_recoverable.insert(window.clone());
@@ -310,6 +321,7 @@ pub struct Bridge {
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub(crate) busy_adoption_retry: bool,
+    pub(crate) asking_tab: Option<TabId>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
     pub(crate) relaunch: Option<crate::relaunch::RelaunchTarget>,
     pub(crate) gpu_access: crate::gpu_access::GpuAccess,
@@ -374,6 +386,7 @@ pub struct Bridge {
     pub(crate) gpui_geometry: crate::platform::host_window::GeometryCache,
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,
     pub gpui_requested: HashSet<WindowId>,
+    pub(crate) placed_windows: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
     pub extension_lists_revision: u64,
@@ -423,6 +436,7 @@ pub struct Bridge {
     pub menu_signature: Option<u64>,
     pub pin_handoffs: crate::pin_handoff::Handoffs,
     pub(crate) pin_links: HashMap<u64, (crate::links::LinkTab, Vec<crate::links::Batch>)>,
+    pub(crate) pin_splits: HashMap<u64, ardia_state::splits::SplitSide>,
     pub pin_moves: Vec<futures::channel::oneshot::Sender<()>>,
     pub tab_pictures: crate::tab_pictures::TabPictures,
     pub capture: crate::capture::Captures,

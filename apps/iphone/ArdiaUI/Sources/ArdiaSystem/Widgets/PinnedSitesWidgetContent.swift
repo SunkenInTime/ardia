@@ -17,7 +17,7 @@
     public var body: some View {
       Group {
         if !snapshot.isSyncEnabled {
-          MacTabsEmptyView(title: "Sync With Your Mac", message: nil, symbol: "pin", size: .medium)
+          MacTabsEmptyView(title: "Sync With Your Computer", message: nil, symbol: "pin", size: .medium)
             .widgetURL(SystemLink.macTabs.url(signedWith: key))
         } else if snapshot.pinnedSites.isEmpty {
           MacTabsEmptyView(title: "No Pinned Sites", message: nil, symbol: "pin", size: .medium)

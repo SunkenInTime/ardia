@@ -1,0 +1,46 @@
+id: sidebar-place-shared-between-pages
+language: rust
+severity: error
+message: "a sidebar place named for the window's current space, or by one fixed id, is shared by every page a space swipe draws"
+note: "A swipe draws two spaces' pages and the second overwrites the first's place, so a row animates from the other page. Take the page's space with drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id), pass it to list_motion, and put it in a row id that isn't a tab's."
+files:
+  - crates/ardia-ui/src/**/*.rs
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+utils:
+  the-windows-current-space:
+    all:
+      - kind: field_expression
+      - regex: \.window\.profile_id$
+      - not:
+          inside:
+            stopBy: end
+            kind: call_expression
+            has:
+              field: function
+              regex: (^|::)page_of$
+  one-fixed-row-id:
+    kind: call_expression
+    regex: ^([A-Za-z_]+::)*TabId::from\(\s*(([A-Za-z_]+::)*[A-Z][A-Z0-9_]*|"[^"]*")\s*\)$
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: ^(crate::sidebar::|super::)?(list_motion::)?(sliding|origin_probe|root_probe|section_edge_probe)$
+    - has:
+        field: arguments
+        has:
+          all:
+            - any:
+                - nthChild: 2
+                - nthChild: 3
+            - any:
+                - matches: the-windows-current-space
+                - matches: one-fixed-row-id
+                - has:
+                    stopBy: end
+                    any:
+                      - matches: the-windows-current-space
+                      - matches: one-fixed-row-id

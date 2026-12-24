@@ -2065,3 +2065,225 @@ fn site_moves_pages_deleted_from_history_do_not_return_with_webkits_saved_list()
     assert_eq!(lab.app.engine_back_of(&tab), None);
     assert_eq!(lab.app.opening_history(&tab), OpeningHistory::Fresh);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum MoveWaits {
+    ForPageReads,
+    OutTheSpacing,
+    ForTheOpenerCheck,
+    ForThePrompt,
+}
+
+type Kept = (Option<(PageEngine, String)>, bool);
+
+fn kept_for_back(lab: &Lab, tab: &TabId) -> Kept {
+    settle_a_while(lab);
+    assert_eq!(engine_of(lab, tab), PageEngine::Webkit, "it still moves");
+    (lab.app.engine_back_of(tab), heading_for(lab, tab).2)
+}
+
+fn moved_while(waits: MoveWaits, meanwhile: impl FnOnce(&Lab, &TabId, &str)) -> (String, Kept) {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let time = lab.hold_time();
+    let answers = opener_answers(&lab);
+    let run = moves_on(&lab, "{search}/");
+    let (mut tab, mut left) = (run.tab.clone(), format!("{}/", run.search));
+    match waits {
+        MoveWaits::ForPageReads => hold_page_reads(&lab),
+        MoveWaits::ForTheOpenerCheck => {
+            left = format!("{}/", lab.origin("shop"));
+            tab = opened_tab(&lab, &run.tab, &left, &answers, &[Opener::Gone]);
+            hold_opener_checks(&lab);
+        }
+        MoveWaits::OutTheSpacing | MoveWaits::ForThePrompt => {
+            for _ in 0..2 {
+                lab.app.toggle_engine_of(&tab);
+                settle_a_while(&lab);
+            }
+        }
+    }
+    lab.navigate(&tab, &format!("{}/a", run.read));
+    lab.settle();
+    if waits == MoveWaits::ForThePrompt {
+        unsaved_work_everywhere(&lab);
+        time.advance(&lab, SITE_MOVE_SPACING);
+    }
+    let waiting = match waits {
+        MoveWaits::ForPageReads | MoveWaits::ForTheOpenerCheck => !lab.held_replies().is_empty(),
+        MoveWaits::OutTheSpacing => lab.app.site_move_pending(&tab),
+        MoveWaits::ForThePrompt => !lab.app.bridge.lock().webkit.confirms.is_empty(),
+    };
+    assert!(waiting, "{waits:?}");
+    assert_eq!(engine_of(&lab, &tab), PageEngine::Chromium, "{waits:?}");
+    meanwhile(&lab, &tab, &left);
+    lab.settle();
+    match waits {
+        MoveWaits::ForPageReads | MoveWaits::ForTheOpenerCheck => {
+            lab.engine.gate().stop_holding();
+            lab.drain();
+        }
+        MoveWaits::OutTheSpacing => time.advance(&lab, SITE_MOVE_SPACING),
+        MoveWaits::ForThePrompt => lab.app.answer_confirm(1, true),
+    }
+    let kept = kept_for_back(&lab, &tab);
+    (left, kept)
+}
+
+fn delete_page(lab: &Lab, tab: &TabId, url: &str) {
+    lab.app.dispatch_quietly(Action::RemoveHistoryPages {
+        profile: profile_of(lab, tab),
+        urls: vec![url.into()],
+    });
+}
+
+fn clear_history(lab: &Lab, profile: ProfileId) {
+    lab.app.dispatch_quietly(Action::ClearHistory {
+        profile,
+        since: None,
+        until: i64::MAX - 1,
+    });
+}
+
+fn deleted_while_a_move_waits(waits: MoveWaits) {
+    let (_, kept) = moved_while(waits, delete_page);
+    assert_eq!(kept, (None, false), "{waits:?}: the deleted page is gone");
+    let (left, kept) = moved_while(waits, |lab, tab, _| {
+        delete_page(lab, tab, "https://unrelated.example/");
+        let work = lab
+            .app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .expect("a profile");
+        clear_history(lab, work);
+    });
+    assert_eq!(
+        kept,
+        (Some((PageEngine::Chromium, left)), true),
+        "{waits:?}: another page or profile drops nothing"
+    );
+}
+
+#[test]
+fn site_moves_a_page_deleted_while_a_move_reads_the_page_isnt_kept_for_back() {
+    deleted_while_a_move_waits(MoveWaits::ForPageReads);
+}
+
+#[test]
+fn site_moves_a_page_deleted_while_a_move_waits_out_the_spacing_isnt_kept_for_back() {
+    deleted_while_a_move_waits(MoveWaits::OutTheSpacing);
+}
+
+#[test]
+fn site_moves_a_page_deleted_while_a_move_checks_its_opener_isnt_kept_for_back() {
+    deleted_while_a_move_waits(MoveWaits::ForTheOpenerCheck);
+}
+
+#[test]
+fn site_moves_a_page_deleted_while_a_move_asks_about_unsaved_work_isnt_kept_for_back() {
+    deleted_while_a_move_waits(MoveWaits::ForThePrompt);
+}
+
+#[test]
+fn site_moves_pages_deleted_while_the_menu_command_waits_arent_kept_for_back() {
+    let chromium = |url: &str| (PageEngine::Chromium, url.to_owned());
+    for (deleted, kept) in [
+        (Some("https://unrelated.example/"), vec![FIRST, LIST]),
+        (Some(LIST), vec![FIRST]),
+        (Some(FIRST), vec![LIST]),
+        (None, vec![]),
+    ] {
+        let (_offered, lab) = webkit_lab(json!({}));
+        let tab = after_two_pages(&lab);
+        hold_page_reads(&lab);
+        lab.app.toggle_engine_of(&tab);
+        lab.settle();
+        assert!(!lab.held_replies().is_empty(), "the move waits");
+        match deleted {
+            Some(url) => delete_page(&lab, &tab, url),
+            None => clear_history(&lab, profile_of(&lab, &tab)),
+        }
+        lab.engine.gate().stop_holding();
+        lab.drain();
+        assert_eq!(
+            kept_for_back(&lab, &tab),
+            (kept.last().map(|url| chromium(url)), !kept.is_empty()),
+            "{deleted:?}"
+        );
+        let pages = lab.app.bridge.lock().webkit.engine_back.get(&tab).cloned();
+        let kept: Vec<_> = kept.into_iter().map(|url| (chromium(url), false)).collect();
+        assert_eq!(pages.unwrap_or_default(), kept, "{deleted:?}");
+    }
+}
+
+#[test]
+fn site_moves_back_stays_on_for_earlier_pages_when_the_one_a_move_leaves_is_deleted() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let time = lab.hold_time();
+    let tab = in_webkit_after_two_pages(&lab);
+    assert!(back(&lab, &tab));
+    let read = format!("{}/", lab.origin("read"));
+    lab.app.set_website_engine(&read, Some(PageEngine::Webkit));
+    time.advance(&lab, SITE_MOVE_SPACING);
+    hold_page_reads(&lab);
+    visit(&lab, &tab, &read);
+    assert!(!lab.held_replies().is_empty(), "the move waits");
+    delete_page(&lab, &tab, LIST);
+    lab.engine.gate().stop_holding();
+    lab.drain();
+    assert_eq!(
+        kept_for_back(&lab, &tab),
+        (Some((PageEngine::Chromium, FIRST.into())), true)
+    );
+}
+
+#[test]
+fn site_moves_pages_deleted_while_a_tab_leaves_webkit_dont_return_with_its_saved_list() {
+    let unrelated = "https://unrelated.example/";
+    for (returned, deleted, kept, history) in [
+        (true, vec![], vec![FIRST, LIST], OpeningHistory::Saved),
+        (false, vec![], vec![FIRST, LIST], OpeningHistory::Saved),
+        (
+            true,
+            vec![unrelated],
+            vec![FIRST, LIST],
+            OpeningHistory::Fresh,
+        ),
+        (true, vec![LIST], vec![FIRST], OpeningHistory::Fresh),
+        (true, vec![LIST, FIRST], vec![], OpeningHistory::Fresh),
+    ] {
+        let (_offered, lab) = webkit_lab(json!({}));
+        let tab = lab.open(WATCH);
+        open_in_webkit(&lab, &tab);
+        if returned {
+            leaves_webkit(&lab, &tab, &[FIRST, LIST]);
+        }
+        let work = lab
+            .app
+            .switch_engine(&tab, PageEngine::Chromium, None, true)
+            .expect("the menu command moves the tab");
+        for _ in 0..2 {
+            lab.app
+                .webkit_restored(&tab, &[FIRST.to_owned(), LIST.to_owned()]);
+        }
+        assert_eq!(lab.app.engine_back_of(&tab), None, "WebKit has them itself");
+        for url in &deleted {
+            delete_page(&lab, &tab, url);
+        }
+        lab.app.spawn(async move {
+            work.await;
+        });
+        settle_a_while(&lab);
+        assert_eq!(engine_of(&lab, &tab), PageEngine::Chromium);
+        assert_eq!(heading_for(&lab, &tab).2, !kept.is_empty(), "{deleted:?}");
+        let pages = lab.app.bridge.lock().webkit.engine_back.get(&tab).cloned();
+        let webkit = |url: &str| ((PageEngine::Webkit, url.to_owned()), true);
+        let kept: Vec<_> = kept.into_iter().map(webkit).collect();
+        assert_eq!(pages.unwrap_or_default(), kept, "{returned} {deleted:?}");
+        assert_eq!(lab.app.opening_history(&tab), history, "{deleted:?}");
+    }
+}

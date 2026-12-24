@@ -42,6 +42,9 @@ public final class WebSession {
   @ObservationIgnored public var configureWebView: ((WKWebView, Bool) -> Void)?
   @ObservationIgnored public var prepareNavigation: ((WKWebView, String?, Bool) -> Void)?
   @ObservationIgnored public var opensAppLinks: () -> Bool = { false }
+  @ObservationIgnored public var openUniversalLink: (URL) async -> Bool = { url in
+    await UIApplication.shared.open(url, options: [.universalLinksOnly: true])
+  }
   @ObservationIgnored public internal(set) var neverSave = NeverSaveList()
   @ObservationIgnored private var pendingSaves: [UUID: PendingSave] = [:]
   @ObservationIgnored public var background: any BackgroundWork = ImmediateBackgroundWork()
@@ -162,6 +165,7 @@ public final class WebSession {
     if let peek, peek.sourceID != core.id { closePeek() }
     let next = tab(for: core)
     if liveTabID != core.id {
+      if model?.shell.surface == .browsing, let opener = liveTab { next.continueBackground(from: opener) }
       liveTab?.park()
       liveTabID = core.id
     }
@@ -576,7 +580,18 @@ extension WebSession: PageCommands {
     existingTab(tabID)?.captureLiveSnapshot()
   }
   public var pageHasApp: Bool { selected?.pageApp != nil }
-  public func openInApp() { selected?.openInApp() }
+  public func openInApp() {
+    Task { await openInAppNow() }
+  }
+
+  func openInAppNow() async {
+    if let selected {
+      await selected.openInAppNow()
+    } else if let raw = model?.selectedTab?.url, let url = URL(string: raw), NavigationPolicy.isWebPage(url) {
+      let opened = await openUniversalLink(url)
+      if !opened { model?.toasts.show(.noAppCanOpen()) }
+    }
+  }
   public func startHidingItems() { selected?.startElementZap() }
   public func showHiddenItems() { selected?.showHiddenItems() }
 }

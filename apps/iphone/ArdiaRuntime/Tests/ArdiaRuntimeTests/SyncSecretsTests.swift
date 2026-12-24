@@ -577,6 +577,20 @@ struct SyncSecretsTests {
     await runtime.close()
   }
 
+  @Test("A sync status that arrives late doesn't replace the result of the last sync", .timeLimit(.minutes(1)))
+  func lateUnavailableStatus() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, sync) = try await syncing(scratch)
+    runtime.receive(.syncStatusChanged(status: .unavailable, chainSeen: true, pending: 0))
+    for _ in 0..<100 { await Task.yield() }
+    guard case .ok = sync.health else {
+      Issue.record("a late status left sync at \(sync.health)")
+      return
+    }
+    await runtime.close()
+  }
+
   @Test("A sync folder that is gone is reported as missing, and sync resumes when it is back", .timeLimit(.minutes(1)))
   func folderGoneWhileSyncing() async throws {
     let scratch = try Scratch()

@@ -47,6 +47,41 @@ unsafe fn frame_on(frame: Rect, screen: *mut AnyObject) -> Rect {
     }
 }
 
+fn upside_down(frame: Rect) -> Rect {
+    Rect {
+        y: -(frame.y + frame.h),
+        ..frame
+    }
+}
+
+unsafe fn step_aside(window: *mut AnyObject) {
+    let browsers: Vec<Retained<AnyObject>> = BOOK.with(|book| {
+        let book = book.borrow();
+        let browsers = book.watched.values().filter(|w| w.records_last_frame);
+        browsers.filter_map(|w| w.native.load()).collect()
+    });
+    let downward = |frame: NSRect| upside_down(rect(frame));
+    unsafe {
+        let open: Vec<Rect> = browsers
+            .iter()
+            .map(|browser| downward(msg_send![&**browser, frame]))
+            .collect();
+        let mut screen: *mut AnyObject = msg_send![window, screen];
+        if screen.is_null() {
+            screen = main_screen();
+        }
+        if screen.is_null() {
+            return;
+        }
+        let wanted = downward(msg_send![window, frame]);
+        let visible = downward(msg_send![screen, visibleFrame]);
+        let spot = ardia_state::window_fit::beside(wanted, &open, visible);
+        if spot != wanted {
+            let _: () = msg_send![window, setFrame: ns(upside_down(spot)), display: false];
+        }
+    }
+}
+
 fn mouse_location() -> NSPoint {
     unsafe { msg_send![objc2::class!(NSEvent), mouseLocation] }
 }
@@ -195,11 +230,22 @@ unsafe fn place_main(window: *mut AnyObject, frame: Option<Frame>, display: Opti
             }
         } else if let Some(source) = cascade_source() {
             let from: NSRect = msg_send![&*source, frame];
-            let sized = NSRect::new(NSPoint::new(0.0, 0.0), from.size);
-            let _: () = msg_send![window, setFrame: sized, display: false];
+            let _: () = msg_send![window, setFrame: from, display: false];
             let top_left = NSPoint::new(from.origin.x, from.origin.y + from.size.height);
             let next: NSPoint = msg_send![window, cascadeTopLeftFromPoint: top_left];
-            let _: () = msg_send![window, setFrameTopLeftPoint: next];
+            let mut screen: *mut AnyObject = msg_send![&*source, screen];
+            if screen.is_null() {
+                screen = main_screen();
+            }
+            if !screen.is_null() {
+                let visible: NSRect = msg_send![screen, visibleFrame];
+                let spot = ardia_state::window_fit::shifted_from(
+                    upside_down(rect(from)),
+                    [next.x - top_left.x, top_left.y - next.y],
+                    upside_down(rect(visible)),
+                );
+                let _: () = msg_send![window, setFrame: ns(upside_down(spot)), display: false];
+            }
         } else if let Some(last) = saved_string(window_frames::LAST_FRAME_KEY) {
             let _: () = msg_send![window, setFrameFromString: &*last];
         } else {
@@ -220,6 +266,9 @@ pub fn place(handle: NativeWindowHandle, placement: &Placement<'_>) -> Option<[f
             place_small(window, placement.little_size, placement.pointer)
         } else {
             place_main(window, placement.frame, placement.display);
+            if placement.first_opening {
+                step_aside(window);
+            }
             None
         }
     };

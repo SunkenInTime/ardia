@@ -28,7 +28,7 @@ nonisolated public struct SyncPairing: Codable, Hashable, Sendable {
     self.folderIdentity = folderIdentity
     self.folderSubfolder = folderSubfolder
     self.chainSeen = chainSeen
-    self.ghosts = Array(ghosts.suffix(16))
+    self.ghosts = SyncStopping.unique(ghosts, excluding: deviceId)
     self.expoSeen = expoSeen
   }
 
