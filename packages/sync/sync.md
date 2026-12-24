@@ -651,7 +651,9 @@ Saved passwords are Chrome's (its password manager).
 - **All or nothing.** A list reaches the adapter only when the engine answered with one. On the Mac one password that
   doesn't decrypt fails Chrome's whole read (`SkipUndecryptablePasswords` is off there, and nothing is deleted:
   Chrome never clears undecryptable passwords when `--user-data-dir` is set, which ArdiaHost always sets), and the
-  engine refuses to read at all with that feature on. A store error, the profile going away mid-read, no reply within
+  engine refuses to read or write at all with that feature on. On Windows, where Chrome turns it on,
+  `chromium-win-strict-login-list.patch` makes the read all or nothing instead, so the engine reads and writes with
+  it on (`PasswordReadsCanBePartial`). A store error, the profile going away mid-read, no reply within
   30 s or a malformed entry all give `null`, so the cycle skips passwords and nothing is tombstoned.
 - **Passwordless logins.** Chrome can successfully read an empty stored password blob. Omitting that login from
   a successful read would tell Sync to delete it on other devices. The engine returns `"passwordless": true`

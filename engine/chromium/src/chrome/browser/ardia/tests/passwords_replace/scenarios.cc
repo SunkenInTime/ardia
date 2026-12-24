@@ -12,6 +12,7 @@
 
 #include "base/task/sequenced_task_runner.h"
 #include "base/timer/timer.h"
+#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/ardia/ac_password_login_revision.h"
 #include "components/password_manager/core/browser/features/password_features.h"
@@ -1008,9 +1009,12 @@ void BadRequestsAreRefused() {
   Failed(Replace(world, "https://a.test/", "me", "pw"), "origin and password required");
   Failed(Replace(world, "https://a.test/path", "me", "pw"), "origin and password required");
   Failed(Replace(world, "HTTPS://A.test", "me", "pw"), "origin and password required");
+#if !BUILDFLAG(IS_WIN)
   password_manager::features::kSkipUndecryptablePasswords.enabled = true;
   Failed(Replace(world, "https://a.test", "me", "pw"), "partial password reads");
+  Failed(RemoveSynced(world, "https://a.test", "me", "pw"), "partial password reads");
   password_manager::features::kSkipUndecryptablePasswords.enabled = false;
+#endif
   world.profile.profile_store = nullptr;
   Failed(Replace(world, "https://a.test", "me", "pw"), "no password store");
   assert(world.profile_store->reads == 0);
@@ -1020,6 +1024,7 @@ void BadRequestsAreRefused() {
 
 int main(int argc, char** argv) {
   assert(ac_passwords_replace_sensitive.max_bytes >= 2 * (4096 + 65536) + 2 * 2048 + 2 * 1024 + 256);
+  password_manager::features::kSkipUndecryptablePasswords.enabled = BUILDFLAG(IS_WIN);
   const std::pair<const char*, void (*)()> scenarios[] = {
       {"GroupedRealmsKeepTheirOwnPasswords", &GroupedRealmsKeepTheirOwnPasswords},
       {"EveryFormOfTheLoginChanges", &EveryFormOfTheLoginChanges},
