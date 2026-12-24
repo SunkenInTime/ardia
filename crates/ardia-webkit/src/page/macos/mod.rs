@@ -124,6 +124,7 @@ pub struct Ivars {
     reported_theme: RefCell<Option<String>>,
     sampled_tint_counted: Cell<bool>,
     error_document: Cell<bool>,
+    asked_address: RefCell<Option<String>>,
     first_load: FirstLoadSlot,
     stopped_load: Cell<StoppedLoad>,
     own_navigations: RefCell<OwnNavigations<Retained<WKNavigation>>>,
@@ -183,6 +184,7 @@ impl Ivars {
             reported_theme: RefCell::new(None),
             sampled_tint_counted: Cell::new(false),
             error_document: Cell::new(false),
+            asked_address: RefCell::new(None),
             first_load: FirstLoadSlot::default(),
             stopped_load: Cell::default(),
             own_navigations: RefCell::new(OwnNavigations::default()),
@@ -361,6 +363,7 @@ impl PageDelegate {
 
     fn on_commit(&self, web: &WKWebView, finished_pending: bool) {
         self.track_stop(StoppedLoad::settled);
+        self.ivars().asked_address.take();
         self.reveal_after_first_paint(web);
         let url = current_url(web);
         let host = host_of(&url);

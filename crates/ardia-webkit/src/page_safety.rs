@@ -2955,10 +2955,10 @@ fn history_to_restore(web: &WKWebView, spec: &PageSpec) -> Option<SavedHistory> 
     }
     let folder = history_folder(&spec.profile)?;
     let generation = history_generation(&folder);
-    let (url, state) = copied.or_else(|| saved_history(&folder, &spec.tab))?;
-    if !text::same_page(&url, &spec.url) {
-        return None;
-    }
+    let of_this_page = |(url, _): &(String, Vec<u8>)| text::same_page(url, &spec.url);
+    let (_, state) = copied
+        .filter(of_this_page)
+        .or_else(|| saved_history(&folder, &spec.tab).filter(of_this_page))?;
     let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
     responds.then_some(SavedHistory { state, generation })
 }

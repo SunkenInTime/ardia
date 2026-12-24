@@ -9,6 +9,7 @@ import "../lib/scratch-git.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const script = join(root, "scripts/agent/film-android");
+const BLACKSMITH_RUNNER = "blacksmith-8vcpu-ubuntu-2404";
 
 function plan(t, scenario, ...options) {
   const dir = mkdtempSync(join(tmpdir(), "film-android-"));
@@ -18,9 +19,9 @@ function plan(t, scenario, ...options) {
   return spawnSync("python3", ["-I", script, "--scenario", file, "--before", "HEAD", "--dry-run", ...options], { encoding: "utf8" });
 }
 
-function python(body) {
+function python(body, env = {}) {
   const load = `import importlib.machinery, importlib.util, sys\nloader = importlib.machinery.SourceFileLoader("film", sys.argv[1])\nfilm = importlib.util.module_from_spec(importlib.util.spec_from_loader("film", loader))\nloader.exec_module(film)\n`;
-  const ran = spawnSync("python3", ["-I", "-B", "-c", load + body, script], { encoding: "utf8", timeout: 300_000 });
+  const ran = spawnSync("python3", ["-I", "-B", "-c", load + body, script], { encoding: "utf8", timeout: 300_000, env: { ...process.env, ...env } });
   assert.equal(ran.status, 0, ran.stderr);
   return ran.stdout.trim();
 }
@@ -79,15 +80,28 @@ test("the runner's half refuses any machine but a GitHub-hosted runner and chang
   const state = () => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).sort().map((path) => [path, readFileSync(path, "utf8")]);
   const before = state();
   const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout.trim();
-  const { GITHUB_ACTIONS: _actions, RUNNER_ENVIRONMENT: _runner, ...elsewhere } = process.env;
-  const machines = [{}, { GITHUB_ACTIONS: "true" }, { RUNNER_ENVIRONMENT: "github-hosted" }, { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" }, { GITHUB_ACTIONS: "false", RUNNER_ENVIRONMENT: "github-hosted" }];
+  const { GITHUB_ACTIONS: _actions, RUNNER_ENVIRONMENT: _runner, RUNNER_NAME: _name, BLACKSMITH_VM_ID: _vm, ...elsewhere } = process.env;
+  const ours = `${BLACKSMITH_RUNNER}-i3wurequz77uddtb`;
+  const own = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" };
+  const machines = [{}, { GITHUB_ACTIONS: "true" }, { RUNNER_ENVIRONMENT: "github-hosted" }, { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" }, { GITHUB_ACTIONS: "false", RUNNER_ENVIRONMENT: "github-hosted" },
+    { ...own, RUNNER_NAME: "mini2" }, { ...own, RUNNER_NAME: ours }, { ...own, BLACKSMITH_VM_ID: ours }, { ...own, RUNNER_NAME: "mini2", BLACKSMITH_VM_ID: "mini2" }, { ...own, RUNNER_NAME: "mini2", BLACKSMITH_VM_ID: ours },
+    { ...own, RUNNER_NAME: "blacksmith-6vcpu-macos-27-a1", BLACKSMITH_VM_ID: "blacksmith-6vcpu-macos-27-a1" }, { RUNNER_NAME: ours, BLACKSMITH_VM_ID: ours }];
   for (const machine of machines) {
     const steps = Buffer.from("open https://example.com").toString("base64");
     const ran = spawnSync(python, ["-I", "-B", join(dir, "scripts/agent/film-android"), "--on-runner", "--before", "HEAD", "--steps", steps], { cwd: dir, encoding: "utf8", env: { ...elsewhere, ANDROID_HOME: join(dir, "sdk"), JAVA_HOME_17_X64: dir, RUNNER_TEMP: dir, ...machine, PATH: `${bin}:${process.env.PATH}` } });
     assert.equal(ran.status, 2, JSON.stringify(machine));
-    assert.match(ran.stderr, /only runs on a GitHub-hosted runner/);
+    assert.match(ran.stderr, /only runs on a throwaway CI machine/);
     assert.deepEqual(state(), before, JSON.stringify(machine));
   }
+});
+
+test("the CI machines that scripts/agent/run starts are accepted", () => {
+  const label = readFileSync(join(root, ".github/workflows/agent-check.yml"), "utf8").match(/inputs\.runner == 'ubuntu' && '([^']+)'/)[1];
+  assert.equal(label, BLACKSMITH_RUNNER);
+  const name = `${label}-i3wurequz77uddtb`;
+  const accepted = (env) => python("import json; print(json.dumps(film.on_a_throwaway_runner()))", env);
+  assert.equal(JSON.parse(accepted({ GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted", RUNNER_NAME: name, BLACKSMITH_VM_ID: name })), true);
+  assert.equal(JSON.parse(accepted({ GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" })), true);
 });
 
 function filmed(t, { side = "after", steps = [["home", ""]], ...answers } = {}) {

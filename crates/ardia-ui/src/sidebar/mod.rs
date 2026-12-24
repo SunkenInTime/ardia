@@ -952,7 +952,7 @@ fn native_rows(
                 .gap(px(sidebar::row_gap()))
                 .child(list_motion::section_edge_probe(
                     c.window.id.as_str(),
-                    c.window.profile_id.as_str(),
+                    profile.as_str(),
                     list_motion::SectionEdge::ListTop,
                 ))
                 .when(inline_new_tab && new_tab_shown && new_tab_at_top, |this| {

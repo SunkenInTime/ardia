@@ -7,6 +7,9 @@ use crate::state::{BrowserState, TabMap};
 use crate::tabs::Tab;
 use crate::windows::{BrowserWindow, WindowKind};
 
+mod leaving_pages;
+pub use leaving_pages::leave_shared_pages;
+
 pub fn holder_of_page(tab: Option<&Tab>) -> Option<&TabId> {
     match &tab?.page.kind {
         PageKind::Frozen { holder } => Some(holder),

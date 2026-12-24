@@ -108,7 +108,7 @@ public final class LiveSettings: SettingsServices {
       return
     }
     switch key {
-    case .searchEngine, .searchSuggestions: runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
+    case .searchEngine, .searchSuggestions, .switchToOpenTab: runtime.configureOmnibox(client, customEngines: runtime.syncView?.search?.customEngines ?? [])
     case .blockingAds, .blockingTrackers, .blockingCookieBanners: hooks.refreshBlocking()
     case .nightShade: hooks.nightShadeChanged()
     case .talkToMe, .talkToMeVoice, .talkToMeSpeed: SettingsBridge.updateOldTalkToMe(key, to: self.value(key), defaults: .standard)
@@ -172,9 +172,9 @@ public final class LiveSettings: SettingsServices {
       else { String(localized: "Synced") }
     case .offline: String(localized: "Waiting for iCloud Drive")
     case .folderProblem: String(localized: "Ardia can’t find the sync folder.")
-    case .chainMissing: String(localized: "Your Mac hasn’t synced to this folder yet.")
+    case .chainMissing: String(localized: "Your computer hasn’t synced to this folder yet.")
     case .needsReset: String(localized: "Sync needs to be set up again.")
-    case .pairingLost: String(localized: "Sync was turned off when Ardia updated. Connect again with the code from your Mac.")
+    case .pairingLost: String(localized: "Sync was turned off when Ardia updated. Connect again with the code from your computer.")
     }
   }
 

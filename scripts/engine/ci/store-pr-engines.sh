@@ -36,24 +36,33 @@ repo=${GITHUB_REPOSITORY:?}
 max_bytes=$((1536 * 1024 * 1024))
 asset_limit=$((2 * 1024 * 1024 * 1024 - 1))
 : "${ENGINES_TOKEN:?}" "${AGE_IDENTITY:?}" "${GH_TOKEN:?}"
-engines_gh() { GH_TOKEN=$ENGINES_TOKEN gh "$@"; }
+gh_retry_read() { python3 -I "$here/gh_retry.py" read -- "$@"; }
+gh_retry_write() { python3 -I "$here/gh_retry.py" write -- "$@"; }
+engines_gh_read() { GH_TOKEN=$ENGINES_TOKEN gh_retry_read gh "$@"; }
+engines_gh_write() { GH_TOKEN=$ENGINES_TOKEN gh_retry_write gh "$@"; }
 command -v age >/dev/null || sudo apt-get install -y -qq age >/dev/null
 identity=$(mktemp)
-trap 'rm -f "$identity"' EXIT
+budget_file=""
+if [ -z "${GH_RETRY_BUDGET_FILE:-}" ]; then
+  budget_file=$(mktemp)
+  printf '%s\n' "${GH_RETRY_BUDGET_SECONDS:-600}" >"$budget_file"
+  export GH_RETRY_BUDGET_FILE=$budget_file
+fi
+trap 'rm -f "$identity" ${budget_file:+"$budget_file"}' EXIT
 printf '%s\n' "$AGE_IDENTITY" >"$identity"
 rm -rf "$work" && mkdir -p "$work"
 echo '[]' >"$work/stored.json"
 tag="pr-$pr"
 
-engines_gh release view "$tag" -R "$engines" >/dev/null 2>&1 ||
-  engines_gh release create "$tag" -R "$engines" --prerelease --latest=false --title "Pull request #$pr" \
+engines_gh_read release view "$tag" -R "$engines" >/dev/null 2>&1 ||
+  engines_gh_write release create "$tag" -R "$engines" --prerelease --latest=false --title "Pull request #$pr" \
     --notes "Engines Engine CI built for $repo#$pr. Vouched contributors and maintainers download them with scripts/engine/fetch-ci-engine.sh." >/dev/null
 
 existing_assets() {
-  engines_gh release view "$tag" -R "$engines" --json assets --jq '.assets[] | "\(.name)\t\(.size)"'
+  engines_gh_read release view "$tag" -R "$engines" --json assets --jq '.assets[] | "\(.name)\t\(.size)"'
 }
 
-gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
+gh_retry_read gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
   --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' |
   sort -k1,1nr >"$work/artifacts.txt"
 
@@ -66,8 +75,8 @@ while read -r id name size; do
   dest="$work/$platform-$id"
   prefix="$platform-${head:0:12}-$attempt"
   mkdir -p "$dest/sealed" "$dest/open"
-  curl -fsSL --proto =https --max-filesize "$max_bytes" -H "Authorization: Bearer $GH_TOKEN" \
-    "https://api.github.com/repos/$repo/actions/artifacts/$id/zip" -o "$dest/artifact.zip"
+  python3 -I "$here/gh_retry.py" curl-read --output "$dest/artifact.zip" -- -L --proto =https --max-filesize "$max_bytes" \
+    -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$repo/actions/artifacts/$id/zip"
   if ! python3 -I "$here/unpack_artifact.py" --zip "$dest/artifact.zip" --into "$dest/sealed" --max-bytes "$max_bytes" \
     --expect-pr "$pr" --expect-head "$head" --expect-attempt "$run_attempt" --expect-platform "$platform" >"$dest/files.tsv"; then
     echo "skip $name ($id): not this attempt's, or not well formed" >&2
@@ -85,7 +94,7 @@ while read -r id name size; do
     asset="$prefix-$file"
     have=$(awk -F'\t' -v n="$asset" '$1 == n { print $2 }' "$dest/existing.tsv")
     if [ -z "$have" ]; then
-      engines_gh release upload "$tag" -R "$engines" "$dest/open/$asset" >/dev/null
+      engines_gh_write release upload "$tag" -R "$engines" "$dest/open/$asset" >/dev/null
     elif [ "$have" != "$bytes" ]; then
       echo "$asset is already in $engines with another size" >&2
       exit 1
@@ -94,10 +103,10 @@ while read -r id name size; do
   manifest="manifest-$platform-$attempt.json"
   python3 -I "$here/unpack_artifact.py" --pointer --files "$dest/files.tsv" --meta "$dest/sealed/meta.json" \
     --pr "$pr" --head "$head" --attempt "$attempt" --platform "$platform" --prefix "$prefix" >"$dest/$manifest"
-  live_head=$(gh api "repos/$repo/pulls/$pr" --jq .head.sha)
+  live_head=$(gh_retry_read gh api "repos/$repo/pulls/$pr" --jq .head.sha)
   if [ "$live_head" = "$head" ]; then
     if ! awk -F'\t' -v n="$manifest" '$1 == n { found = 1 } END { exit !found }' "$dest/existing.tsv"; then
-      engines_gh release upload "$tag" -R "$engines" "$dest/$manifest" >/dev/null
+      engines_gh_write release upload "$tag" -R "$engines" "$dest/$manifest" >/dev/null
     fi
     python3 -I -c 'import json,sys; p=sys.argv[1]; s=json.load(open(p)); s.append({"platform":sys.argv[2],"head":sys.argv[3]}); json.dump(s,open(p,"w"))' \
       "$work/stored.json" "$platform" "$head"
@@ -109,5 +118,5 @@ while read -r id name size; do
   rm -rf "$dest/open" "$dest/sealed" "$dest/artifact.zip"
 done <"$work/artifacts.txt"
 for id in "${stored_ids[@]}"; do
-  gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null || echo "couldn't delete artifact $id" >&2
+  gh_retry_write gh api -X DELETE "repos/$repo/actions/artifacts/$id" >/dev/null || echo "couldn't delete artifact $id" >&2
 done

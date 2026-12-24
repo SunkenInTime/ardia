@@ -548,7 +548,7 @@ class PublishReuseTest(Scratch):
         script = ("set -euo pipefail\nsleep() { :; }\n" + tag_stub + functions +
                   "published_row K windows-engine-x64-k a.zip a.zip.sha256 || true\necho fell-through\n")
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", platform="win-x64",
-                   repo=str(self.tmp), dest=str(self.tmp))
+                   repo=str(self.tmp), ci_dir=str(CI), dest=str(self.tmp), GH_RETRY_NO_SLEEP="1")
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
 
     def asset(self, name, digest=True, size=10, state="uploaded"):
@@ -606,7 +606,8 @@ class PublishMarkTest(Scratch):
         source = (CI / "publish.sh").read_text()
         functions = source[source.index("release_json() {"):source.index("\ncase \"$platform\" in")]
         script = "set -euo pipefail\nsleep() { :; }\nkey=K\n" + functions + f"mark_published t a.zip {self.DIGEST} a.zip.sha256 sym.tar.xz\n"
-        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", dest=str(self.tmp))
+        env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", ci_dir=str(CI),
+                   dest=str(self.tmp), GH_RETRY_NO_SLEEP="1")
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
 
     def asset(self, name, size=10, state="uploaded", digest=None):
@@ -1544,7 +1545,7 @@ class PlanTest(Scratch):
     def test_plan_and_locked_recheck_recover_only_finished_release_rows(self):
         plan, repo, git = self.seed_repo()
         for path in ("scripts/engine/series_base.py", "scripts/engine/ci/plan.py", "scripts/engine/ci/publish.sh",
-                     "scripts/lib/releases.sh"):
+                     "scripts/engine/ci/gh_retry.py", "scripts/lib/releases.sh"):
             shutil.copy(plan.ROOT / path, write(repo / path, ""))
         key, digest = "a" * 40, "b" * 64
         write(repo / "engine/engine-key.sh", f"#!/bin/sh\necho {key}\n", 0o755)
@@ -2182,7 +2183,7 @@ class EngineTagTest(Scratch):
 
     def test_shallow_tables_fetch_the_windows_tag_commit(self):
         repo = self.tmp / "repo"
-        for name in ("commit-tables.sh", "windows_pin.py"):
+        for name in ("commit-tables.sh", "windows_pin.py", "gh_retry.py"):
             shutil.copy(CI / name, write(repo / "scripts/engine/ci" / name, ""))
         write(repo / "engine/engine-key.sh", '#!/bin/sh\ngit -C "$(dirname "$0")/.." show "${3:-HEAD}:key.txt"\n', 0o755)
         write(repo / "scripts/windows/engine/helium-pins.ini", "[chromium]\nversion = 123.0.0.1\n")
@@ -2269,8 +2270,8 @@ esac
                           f'published_row "{key}" "engine-{k}" "{asset}" "{companion}" || true\necho fell-through\n')
                 r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
                                    env=dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}",
-                                            repo=str(self.tmp / "repo"), gh_repo="o/r", platform=platform,
-                                            dest=str(self.tmp), **self.GIT_ENV))
+                                            repo=str(self.tmp / "repo"), ci_dir=str(CI), gh_repo="o/r", platform=platform,
+                                            dest=str(self.tmp), GH_RETRY_NO_SLEEP="1", **self.GIT_ENV))
                 if want_ok:
                     self.assertEqual(r.returncode, 0, (platform, r.stderr))
                     self.assertIn(f"row-{platform}={key}\tengine-{k}\t{digest}", r.stdout)

@@ -136,6 +136,8 @@ Storage
   it is, and the next launch adds the old device ids unless sync was connected again before that.
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
+- Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
+  Only `retire.json` is oldest first on disk, as released builds write it.
 - Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
   again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
@@ -203,6 +205,13 @@ Sync
 UI
 - WKWebView, one per tab, hosted through UIKit in `ArdiaWeb/Host`. Unloaded tabs keep their interaction state and a
   snapshot.
+- After a Stop during a redirect to another site, WebKit can drop the load without a callback and keep `isLoading` and
+  `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
+  dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.
+  Otherwise it saves the dropped load, and the tab reopens on it with that page one Back away (#15725).
+- After Stop ends a Back or Forward to another site, WebKit's history stays on the page never reached. `WebTab` asks for
+  that page again and refuses it, which puts history back without a reload; until then it shows the page's own address
+  and holds the next Back, Forward, Reload or typed address (#15800).
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
@@ -210,12 +219,30 @@ UI
   The exception is a page moving to or from Tabs, or during a bar swipe (`heldInsets`): its safe area shrinks as its
   top moves down the screen, and following it scrolls the page, so the insets stay fixed on `.never` until the page is
   at rest (#13310, #14014). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
+- Back or Forward while another page hasn't shown yet loses the tab's history in WebKit: the page moves and its list
+  doesn't. So `goBack()` and `goForward()` in `WebTab` stop that page first, and only then: stopping a page that has
+  shown would cut off what it still loads. `hasAllowedPage` is there because `isLoading` is false while a link to another
+  site waits to start. A stop during a redirect to another site goes through `StoppedLoad` too, or a step within the
+  page would show that site's address and load for good. Two gaps are left: WebKit can ignore the stop in the few
+  milliseconds around its policy answer or a redirect (#16221), and a swipe goes straight to WebKit, so it still loses
+  the history (#16068, #15927).
 - Stack puts the tab you used last on top, and bar swipes follow the same order, ignoring tab groups (`stack_order` in
   the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
   never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
   keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
-- The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
-  SearchStage animation was not ported.
+- The front card of a stack sits right of the centre on purpose, to leave room for the pile on its left. A card on its
+  own is centred over the bar. Place the current deck's cards with `DeckModel.placed(_:)`, which glides between the two.
+  A preview of another space goes by its own card count, and a card or page on its way out keeps the value it left with.
+  On the closed Duo the card stays put while the keyboard moves the bar, so tapping the field never shifts it (#16106).
+- The search morph is one progress value (`MorphingField`, `SearchMorph`): the field frame, the anchor glyph and
+  tint, the text and the sheet are all functions of it, so a fold retraces the open on the same curves.
+  `MorphMachine` (opening, open, closing, departing, gone) carries a generation so a stale completion never hands
+  the field back after a reopen. The open starts on `keyboardWillShow` with a 300 ms fallback. Asking for the same
+  search while it folds, or tapping the folding field, turns that stage around (`AppModel.resumeSearch`).
+  `AppModel.openSearch` compares the mode you are in now, not the one the open search started in: the same mode keeps
+  the stage and its text if the anchor matches too, the other mode gets a fresh stage through `searchEpoch`.
+  On the phone the field rests just above the keyboard and results list upward from it, best match nearest the field.
+  The Duo command bar keeps the field on top (#11094).
 - SwiftUI builds a sheet or cover twice when it opens as search closes, so its `onDisappear` must not end shared work
   while its route is still showing (#15233).
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
@@ -223,7 +250,7 @@ UI
   The shade fades to zero at both ends. Below Standard, `Glass.regular` gets a frost veil. Above Standard,
   `Glass.clear` gets a veil that thins to nothing at Clear. Use `clarityGlass` or `materializedGlass` in
   `ArdiaDesign` for app glass. Reduce Transparency disables the slider and drops both shade and veil.
-- The paste row detects clipboard patterns without reading them and reads only on tap, so no paste banner appears.
+- Search never offers what is on the clipboard and never reads it, so no paste banner appears from search.
 - Settings search finds single settings as well as pages. `SettingsItem` (`ArdiaSettings/Model`) declares each one
   once: its page, title, tile, search keywords and when it is shown. Pages draw them with `SettingToggle`,
   `SettingPicker`, `SettingsActionRow(_:)` or `.setting(_:)`, and `SettingsSearchIndex` reads the same list, so the
@@ -307,8 +334,9 @@ Security (every external input is untrusted)
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
-- The app switcher cover (`hidesPrivateContent`) also hides Incognito tabs still on screen after the mode is cleared.
-  Keep that check out of `isShowingPrivate`, which also decides when Incognito downloads can be listed or removed.
+- The app switcher cover (`hidesPrivateContent`) also hides Incognito tabs still on screen after the mode is cleared,
+  and a search switched to Incognito over a regular page. Keep that check out of `isShowingPrivate`, which also
+  decides when Incognito downloads can be listed or removed.
 - Copied and shared page links, and links dragged out of Tabs, the library and search, lose their trackers through
   `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
   `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)

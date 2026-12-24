@@ -44,7 +44,7 @@
       "title": "Auto-archive inactive tabs",
       "core": "ardia-browsing-core",
       "macos": "shared",
-      "windows": "shared",
+      "windows": "tracked:#16038",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared"
@@ -417,7 +417,7 @@
     },
     "cleanUpInactiveTabsAfterMinutes": {
       "macos": "shared",
-      "windows": "shared",
+      "windows": "tracked:#16038",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared",
@@ -484,8 +484,9 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#12925",
-      "android": "tracked:#12925"
+      "iphone": "shared",
+      "android": "shared",
+      "mobileKey": "browsing.switchToOpenTab"
     },
     "commandScrollZoom": {
       "macos": "implemented",
@@ -1580,7 +1581,7 @@
     },
     "cleanUpTabs": {
       "macos": "shared",
-      "windows": "shared",
+      "windows": "tracked:#16038",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared",
@@ -1993,7 +1994,7 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#8377",
+      "iphone": "implemented",
       "android": "implemented"
     },
     "openPeekAsTab": {

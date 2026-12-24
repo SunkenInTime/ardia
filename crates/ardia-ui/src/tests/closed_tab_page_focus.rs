@@ -561,3 +561,74 @@ fn closing_a_half_with_a_page_hands_the_keyboard_to_the_page_beside_it(cx: &mut 
     frames(&browser, cx, retry_frames());
     assert!(page_holds_focus(&browser, cx, &tabs[0]));
 }
+
+fn new_tabs_open(browser: &Browser, cx: &mut TestAppContext, address: &str) {
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("newTabOpens", "page")
+                .set("newTabUrl", address),
+            from_sync: false,
+        },
+    );
+}
+
+fn new_page_after(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    tabs: &[TabId],
+    command: &'static str,
+) -> TabId {
+    send_and_park(browser, cx, crate::msg::Msg::command(command));
+    let opened = browser.active();
+    assert!(!tabs.contains(&opened), "{command} opens a tab");
+    browser
+        .host
+        .set_native_views(opened.clone(), Some(page_view_of(7)), None);
+    browser.redraw(cx);
+    frames(browser, cx, retry_frames());
+    opened
+}
+
+const HOME: &str = "https://home.test/";
+
+#[gpui::test]
+fn a_new_tab_at_a_custom_address_takes_the_keyboard_from_search_tabs(cx: &mut TestAppContext) {
+    for command in ["newTab", "newTabInGroup"] {
+        let (browser, tabs) = pages_with_views(cx, 2);
+        browser.group_tabs(cx, vec![tabs[1].clone()], "Reading", false);
+        new_tabs_open(&browser, cx, HOME);
+        focused_on(&browser, cx, &tabs[1]);
+        let key = browser.window.as_str();
+        browser.keys(cx, "cmd-shift-a");
+        assert!(crate::sidebar::search_tabs::is_open(key));
+        let opened = new_page_after(&browser, cx, &tabs, command);
+        assert!(!crate::sidebar::search_tabs::is_open(key), "{command}");
+        assert!(page_holds_focus(&browser, cx, &opened), "{command}");
+    }
+}
+
+#[gpui::test]
+fn a_new_tab_at_a_custom_address_saves_an_unfinished_rename(cx: &mut TestAppContext) {
+    for address in ["", HOME] {
+        let (browser, tabs) = pages_with_views(cx, 2);
+        new_tabs_open(&browser, cx, address);
+        focused_on(&browser, cx, &tabs[1]);
+        let target = crate::msg::RenameTarget::Tab(tabs[1].clone());
+        send_and_park(&browser, cx, crate::msg::Msg::Rename(Some(target)));
+        browser.typed(cx, "Renamed");
+        let opened = new_page_after(&browser, cx, &tabs, "newTab");
+        assert_eq!(browser.view(cx, |view| view.ui.rename.clone()), None);
+        assert_eq!(
+            browser.state().tabs[&tabs[1]].display_title(),
+            "Renamed",
+            "{address:?}"
+        );
+        assert_eq!(
+            page_holds_focus(&browser, cx, &opened),
+            !address.is_empty(),
+            "{address:?}"
+        );
+    }
+}

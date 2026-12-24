@@ -2,6 +2,7 @@ use base64::Engine as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::profile_folder::windows_profile_directory;
 use super::*;
 use crate::wire_engine::{field_desktop as field, kept_by, typed_desktop as typed};
 
@@ -40,24 +41,6 @@ fn opened_tab(answer: &Value) -> Result<bool, String> {
         Some(tab) if tab.as_i64().is_some_and(|tab| i32::try_from(tab).is_ok()) => Ok(true),
         _ => Err(format!("opening a tab answered {answer}")),
     }
-}
-
-fn windows_profile_directory(wire_name: &str) -> String {
-    if wire_name.is_empty() {
-        return "Default".to_owned();
-    }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut dir = String::from("Ardia ");
-    for byte in wire_name.bytes() {
-        if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' {
-            dir.push(byte as char);
-        } else {
-            dir.push('_');
-            dir.push(HEX[(byte >> 4) as usize] as char);
-            dir.push(HEX[(byte & 0xf) as usize] as char);
-        }
-    }
-    dir
 }
 
 fn normalize_profile_info_path(

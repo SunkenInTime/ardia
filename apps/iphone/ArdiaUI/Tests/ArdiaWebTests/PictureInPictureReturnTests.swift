@@ -1,4 +1,5 @@
 import ArdiaShell
+import SwiftUI
 import Testing
 @testable import ArdiaWeb
 
@@ -34,6 +35,20 @@ import Testing
     model.returnFromPictureInPicture(to: video.id)
     #expect(model.shell.surface == .deck)
     #expect(model.selectedTab == nil)
+  }
+
+  @Test(arguments: ["demo-1", "demo-2"])
+  func `a regular video returning under an Incognito Browse for Me leaves it Incognito and hidden in the app switcher`(video: String) {
+    let model = AppModel.preview(surface: .browsing)
+    model.openSearch(SearchSession(anchor: nil, incognito: true))
+    model.handOverSearch(to: .browseForMe)
+    model.returnFromPictureInPicture(to: video)
+    #expect(model.selectedTab?.id == video)
+    #expect(model.shell.cover == .browseForMe)
+    #expect(model.isIncognito)
+    #expect(model.hidesPrivateContent(in: .inactive))
+    model.send(.dismissCover)
+    #expect(!model.isIncognito)
   }
 
   @Test func `returning from Picture in Picture in the app goes to its tab at once`() {

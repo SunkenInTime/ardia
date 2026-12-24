@@ -23,7 +23,7 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
   public static func unique(_ ids: [String], excluding: String?) -> [String] {
     var seen = Set<String>()
     let kept = ids.filter { $0 != excluding && LegacySyncPairing.isDeviceId($0) && seen.insert($0).inserted }
-    return Array(kept.suffix(mostGhosts))
+    return Array(kept.prefix(mostGhosts))
   }
 
   struct Slots {
@@ -90,7 +90,8 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
   private func merged(over older: SyncStopping?) -> SyncStopping {
     guard let older else { return self }
     let waiting = older.pending?.deviceId == landed ? nil : older.pending
-    var list = SyncStopping(pending: pending ?? waiting, ghosts: older.deviceIds.filter { $0 != landed } + ghosts)
+    let unfinished = waiting.map { [$0.deviceId] } ?? []
+    var list = SyncStopping(pending: pending ?? waiting, ghosts: unfinished + ghosts + older.ghosts.filter { $0 != landed })
     list.savedAt = savedAt
     list.landed = landed
     return list
@@ -102,13 +103,14 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
 
   public static func record(_ pairing: SyncPairing, directory: URL) throws {
     let slots = read(directory: directory)
-    try slots.save(SyncStopping(pending: pairing, ghosts: (slots.list?.deviceIds ?? []) + pairing.ghosts))
+    let unfinished = slots.list?.pending.map { [$0.deviceId] } ?? []
+    try slots.save(SyncStopping(pending: pairing, ghosts: unfinished + pairing.ghosts + (slots.list?.ghosts ?? [])))
   }
 
   public static func ghost(_ ids: [String], directory: URL) throws {
     guard !ids.isEmpty else { return }
     let slots = read(directory: directory)
-    try slots.save(SyncStopping(pending: slots.list?.pending, ghosts: (slots.list?.ghosts ?? []) + ids))
+    try slots.save(SyncStopping(pending: slots.list?.pending, ghosts: ids + (slots.list?.ghosts ?? [])))
   }
 
   public static func landed(_ deviceId: String, directory: URL) throws {

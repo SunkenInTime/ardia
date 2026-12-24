@@ -47,7 +47,7 @@ pub(super) mod presentation {
     };
     #[cfg(any(test, feature = "test-hooks"))]
     pub use super::paint::PaintMark;
-    pub use super::place::{Placed, place};
+    pub use super::place::{Placed, draw_while_covered, place};
     pub use super::rules::load_site_rules_with;
     pub use super::runtime::available;
     pub(crate) use super::runtime::{blocker_page, open_webs, with_environment as reached};
@@ -91,6 +91,7 @@ struct Page {
     finding: RefCell<String>,
     placed: RefCell<Option<Placed>>,
     owner: Cell<isize>,
+    resting: Cell<bool>,
     focus_wanted: Cell<bool>,
     giving_focus: Cell<bool>,
     navigation_queued: Cell<bool>,
@@ -169,6 +170,7 @@ impl Page {
             finding: RefCell::default(),
             placed: RefCell::default(),
             owner: Cell::new(0),
+            resting: Cell::new(false),
             focus_wanted: Cell::new(false),
             giving_focus: Cell::new(false),
             navigation_queued: Cell::new(false),

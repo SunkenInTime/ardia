@@ -57,7 +57,6 @@ public final class SyncCoordinator {
   @ObservationIgnored private var folderSettling: Task<Void, Never>?
   @ObservationIgnored private var isForeground = false
   @ObservationIgnored private var fetchedDue: [String] = []
-  @ObservationIgnored private var events: Task<Void, Never>?
   @ObservationIgnored private var retiring: Task<Void, Never>?
   @ObservationIgnored private var legacyInboxReplay: Task<LegacyInboxReplay, Never>?
   @ObservationIgnored private var legacyInboxFinished = false
@@ -89,7 +88,6 @@ public final class SyncCoordinator {
   public var deviceName: String { pairing?.deviceName ?? defaultDeviceName }
 
   public func start() async {
-    if events == nil { listenForEvents() }
     let generation = stopGeneration
     while session == nil, !Task.isCancelled, generation == stopGeneration {
       if let connecting {
@@ -111,16 +109,6 @@ public final class SyncCoordinator {
     if session == nil { await start() }
     guard session != nil, !Task.isCancelled else { return false }
     return await cycleNow(deadline: deadline)
-  }
-
-  private func listenForEvents() {
-    let stream = runtime.mobileEvents()
-    events = Task { [weak self] in
-      for await event in stream {
-        guard let self else { return }
-        self.handle(event)
-      }
-    }
   }
 
   private func performStart() async {
@@ -225,7 +213,7 @@ public final class SyncCoordinator {
       return nil
     case .migrated(var adopted):
       if adopted.deviceId == current.deviceId {
-        adopted.ghosts = SyncStopping.unique(current.ghosts + adopted.ghosts, excluding: adopted.deviceId)
+        adopted.ghosts = SyncStopping.unique(adopted.ghosts + current.ghosts, excluding: adopted.deviceId)
         try? pairingStore.save(adopted)
       } else {
         try? SyncStopping.ghost([current.deviceId] + current.ghosts, directory: paths.sync)
@@ -741,17 +729,6 @@ public final class SyncCoordinator {
     onViewChanged?(view)
   }
 
-  private func handle(_ event: MobileEvent) {
-    switch event {
-    case .syncNeedsAttention(.stateUnreadable): health = .needsReset
-    case .syncNeedsAttention(.chainMissing): health = .chainMissing
-    case .syncStatusChanged(let status, _, let pending):
-      self.pending = pending
-      if status == .unavailable, case .ok = health { health = .offline }
-    default: break
-    }
-  }
-
   public func checkPhrase(_ text: String) -> PhraseCheck {
     let words = text.prefix(1024).split(whereSeparator: \.isWhitespace).prefix(64).map(String.init)
     return phraseCheck(words: words)
@@ -804,7 +781,7 @@ public final class SyncCoordinator {
       return await reconnect(to: url, bookmark: bookmark, pairing: pairing, secret: secret)
     }
     guard let entropy = pendingEntropy else {
-      folderProblem = String(localized: "Add the code from your Mac first.")
+      folderProblem = String(localized: "Add the code from your computer first.")
       return false
     }
     let check = await Self.check(secret: entropy, folder: url)
@@ -839,7 +816,8 @@ public final class SyncCoordinator {
       let stopped = stopping.list?.deviceIds ?? []
       let replaced = (self.pairing.map { [$0.deviceId] + $0.ghosts } ?? []) + stopped
       let retiring = (try? LegacySyncPairing.retiring(directory: paths.sync)) ?? []
-      let ghosts = SyncStopping.unique(replaced + retiring, excluding: deviceId)
+      let kept = [self.pairing?.deviceId, stopping.list?.pending?.deviceId].compactMap(\.self) + retiring
+      let ghosts = SyncStopping.unique(kept + replaced, excluding: deviceId)
       try syncPrepareFresh(store: ProtectedLocalStore(directory: paths.sync), deviceId: deviceId, ghosts: ghosts)
       let pairing = SyncPairing(
         deviceId: deviceId, deviceName: deviceName, folderBookmark: bookmark, folderName: url.lastPathComponent,
@@ -891,7 +869,7 @@ public final class SyncCoordinator {
     let check = await Self.check(secret: secret, folder: url)
     guard !Task.isCancelled else { return false }
     guard check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
+      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
       return false
     }
     var updated = pairing
@@ -915,7 +893,7 @@ public final class SyncCoordinator {
     let check = await Self.check(secret: secret, folder: url)
     guard !Task.isCancelled else { return false }
     guard check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your Mac’s sync data.")
+      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
       health = .folderProblem
       return false
     }

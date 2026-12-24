@@ -6,6 +6,9 @@ use serde_json::Value;
 use crate::color::RgbaColor;
 use crate::tokens::{self, ColorRoles};
 
+mod schema;
+pub use schema::theme_schema;
+
 pub const THEME_KEYS: [&str; 6] = ["dark", "light", "type", "metrics", "layout", "icons"];
 pub const COLOR_RULE: &str = "a colour (#RGB, #RRGGBB, #RRGGBBAA, or rgb or rgba with r, g, b from 0 to 255 and a from 0 to 1)";
 

@@ -378,7 +378,7 @@ fn delete_profile_starts_on_cancel_and_escape_cancels_even_after_tab(cx: &mut Te
 }
 
 #[gpui::test]
-fn cancelling_delete_profile_does_not_click_the_settings_behind_it(cx: &mut TestAppContext) {
+fn a_click_beside_delete_profile_does_not_reach_the_settings_behind_it(cx: &mut TestAppContext) {
     cx.update(crate::alert::install_prompt_builder);
     let handle = open_settings(cx, &MockUiHost::fresh());
     let mut answer = handle.with_view(cx, |_, window, cx| {
@@ -396,7 +396,7 @@ fn cancelling_delete_profile_does_not_click_the_settings_behind_it(cx: &mut Test
     let tabs = visual.debug_bounds("settings-pane:Tabs").expect("Tabs");
     visual.simulate_click(tabs.center(), gpui::Modifiers::none());
     visual.run_until_parked();
-    assert_eq!(answer.try_recv(), Ok(Some(false)));
+    assert_eq!(answer.try_recv(), Ok(None));
     assert_eq!(
         handle
             .read_with(cx, |view, _| view.pane())
@@ -516,6 +516,44 @@ fn linux_prompts_keep_the_callers_indices_and_actions_above_long_text(cx: &mut T
     cx.run_until_parked();
     press(cx, window, "escape");
     assert_eq!(answer.try_recv(), Ok(Some(0)));
+}
+
+#[gpui::test]
+fn a_click_beside_a_linux_prompt_leaves_it_open_and_its_keys_working(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, PromptButton, PromptLevel};
+
+    cx.update(crate::alert::install_prompt_builder);
+    let browser = Browser::open(cx);
+    let window = browser.handle.into();
+    for (button, key) in [
+        (MouseButton::Left, "escape"),
+        (MouseButton::Left, "enter"),
+        (MouseButton::Right, "escape"),
+    ] {
+        let mut visual = VisualTestContext::from_window(window, cx);
+        let mut answer = visual.update(|window, cx| {
+            window.prompt(
+                PromptLevel::Warning,
+                "A program wants to control Ardia",
+                None,
+                &[
+                    PromptButton::new("Allow Once"),
+                    PromptButton::cancel("Don't Allow"),
+                ],
+                cx,
+            )
+        });
+        visual.run_until_parked();
+        let title = visual.debug_bounds("prompt-title").expect("title");
+        let beside = gpui::point(gpui::px(5.), title.center().y);
+        visual.simulate_mouse_down(beside, button, Modifiers::none());
+        visual.simulate_mouse_up(beside, button, Modifiers::none());
+        visual.run_until_parked();
+        assert_eq!(answer.try_recv(), Ok(None), "{button:?} click");
+        assert!(visual.update(|window, _| window.has_active_prompt()));
+        press(cx, window, key);
+        assert_eq!(answer.try_recv(), Ok(Some(1)), "{button:?} then {key}");
+    }
 }
 
 #[gpui::test]

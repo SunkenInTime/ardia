@@ -22,10 +22,10 @@ on:
         type: string
         default: ""
       runner:
-        description: ubuntu (Blacksmith Ubuntu 24.04), macos (Blacksmith macOS 27), macos-26 and macos-15 (GitHub's Macs, five at a time for the whole org, so they can queue), windows (GitHub windows-latest, x64) or windows-arm (GitHub windows-11-arm, Arm64)
+        description: ubuntu (Blacksmith Ubuntu 24.04), ubuntu-24.04 (GitHub Ubuntu 24.04, for tests that require GitHub's runner), macos (Blacksmith macOS 27), macos-26 and macos-15 (GitHub's Macs, five at a time for the whole org, so they can queue), windows (GitHub windows-latest, x64) or windows-arm (GitHub windows-11-arm, Arm64)
         required: false
         type: choice
-        options: [macos, macos-26, macos-15, ubuntu, windows, windows-arm]
+        options: [macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows, windows-arm]
         default: macos
       downloads:
         description: Artifacts of this repository's other runs, as RUN_ID/NAME separated by single spaces, put in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts
@@ -39,14 +39,14 @@ permissions:
 jobs:
   run:
     name: Command
-    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'windows' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-6vcpu-macos-27' }}
+    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || inputs.runner == 'windows' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-6vcpu-macos-27' }}
     timeout-minutes: 120
     permissions:
       actions: read
       contents: read
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: ${{ inputs.runner == 'ubuntu' && '1' || '0' }}
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
@@ -98,12 +98,43 @@ jobs:
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - run: echo /.agent-check-tools/ >> .git/info/exclude
+      - id: sticky_reader
+        name: Mount Linux build sticky disk (read-only)
+        if: inputs.runner == 'ubuntu'
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
+        with:
+          key: gpui-linux-build-v1
+          path: /home/runner/.gpui-cache/linux
+          commit: "false"
+      - name: Isolate Linux sticky disk writes
+        if: inputs.runner == 'ubuntu' && steps.sticky_reader.outcome == 'success'
+        run: |
+          set -euo pipefail
+          sticky=/home/runner/.gpui-cache/linux
+          .agent-check-tools/scripts/ci/gpui-linux-sticky.sh prepare "$sticky" "${{ steps.sticky_reader.outcome }}"
+          mkdir -p "$sticky/target" "$sticky/cargo/bin" "$sticky/rustup" "$sticky/gpui-apt"
+          if [ -d "$HOME/.rustup" ] && [ ! -L "$HOME/.rustup" ] && [ -z "$(ls -A "$sticky/rustup" 2>/dev/null)" ]; then
+            cp -a "$HOME/.rustup/." "$sticky/rustup/"
+          fi
+          if [ ! -e target ]; then
+            ln -s "$sticky/target" target
+          fi
+          {
+            echo "CARGO_TARGET_DIR=$sticky/target"
+            echo "CARGO_HOME=$sticky/cargo"
+            echo "RUSTUP_HOME=$sticky/rustup"
+            echo "AGENT_APT_CACHE=$sticky/gpui-apt"
+            echo "CARGO_PROFILE_DEV_DEBUG=0"
+            echo "CARGO_PROFILE_DEV_OPT_LEVEL=0"
+          } >> "$GITHUB_ENV"
+          echo "$sticky/cargo/bin" >> "$GITHUB_PATH"
       - id: xcode
         if: runner.os == 'macOS'
         run: .agent-check-tools/scripts/ci/xcode-cache-build.sh
       - id: cargo-cache
+        if: inputs.runner == 'macos'
         env:
-          PREFIX: ${{ inputs.runner == 'ubuntu' && 'gpui-linux-v3' || 'gpui-macos-v3' }}
+          PREFIX: gpui-macos-v3
           XCODE: ${{ steps.xcode.outputs.build }}
         run: |
           channel=""
@@ -113,7 +144,7 @@ jobs:
             echo "legacy_main=$PREFIX-$XCODE-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: runner.os != 'Windows' && inputs.runner != 'macos-26' && inputs.runner != 'macos-15'
+        if: inputs.runner == 'macos'
         with:
           path: |
             ~/.cargo/registry/index
@@ -137,19 +168,18 @@ jobs:
           } catch {
             Write-Host "Defender exclusions unavailable: $($_.Exception.Message)"
           }
-      - id: packages
-        if: inputs.runner == 'ubuntu'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/gpui-apt/*.deb
-          key: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('.agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh') }}-main
       - name: Linux dev packages
-        if: inputs.runner == 'ubuntu'
-        run: .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh --runtime "$RUNNER_TEMP/gpui-apt"
+        if: inputs.runner == 'ubuntu' || inputs.runner == 'ubuntu-24.04'
+        timeout-minutes: 6
+        run: |
+          if [ -n "${AGENT_APT_CACHE:-}" ]; then
+            .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh "$AGENT_APT_CACHE"
+          fi
+          .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh --runtime "$RUNNER_TEMP/gpui-apt"
       - name: Toolchain
         run: |
           RUSTUP_INIT_HOST="$AGENT_RUST_HOST" .agent-check-tools/scripts/ci/rustup.sh
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.cargo/bin:$PATH"
           if [ -n "$AGENT_RUST_HOST" ]; then rustup set default-host "$AGENT_RUST_HOST"; fi
           .agent-check-tools/scripts/ci/rustup.sh toolchain install
           .agent-check-tools/scripts/ci/rustup.sh component add clippy rustfmt
@@ -158,9 +188,17 @@ jobs:
             mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
             printf '[profile.test.package.%s]\nopt-level = %s\n' gpui 1 ardia-state 2 ardia-sync 2 ardia-sync-merge 2 >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
           fi
-          if [ "$(uname -s)" = Linux ] && command -v ld.lld >/dev/null; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          if [ "$(uname -s)" = Linux ]; then
+            linker=""
+            if command -v mold >/dev/null; then
+              linker=mold
+            elif command -v ld.lld >/dev/null; then
+              linker=lld
+            fi
+            if [ -n "$linker" ]; then
+              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=$linker" >> "$GITHUB_ENV"
+              echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=$linker" >> "$GITHUB_ENV"
+            fi
           fi
           if [ "$RUNNER_OS" = Windows ]; then
             host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
@@ -187,7 +225,7 @@ jobs:
         run: |
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
-          "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" target/gpui-source-times.json
+          "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" "${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
@@ -226,6 +264,9 @@ jobs:
           name: agent-check-${{ inputs.nonce }}
           path: ${{ runner.temp }}/artifact.tgz
           retention-days: 1
+      - name: Discard local sticky disk writes
+        if: always() && steps.sticky_reader.outcome == 'success'
+        run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux
 
   cleanup:
     name: Delete the scratch branch

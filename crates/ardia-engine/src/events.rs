@@ -292,6 +292,9 @@ pub enum EngineEvent {
     Responsive {
         tab: EngineTabId,
     },
+    PageQuestionShown {
+        tab: EngineTabId,
+    },
     MediaAccessChanged {
         tab: EngineTabId,
         access: MediaAccess,
@@ -400,6 +403,7 @@ impl EngineEvent {
             | DiscardedChanged { tab, .. }
             | Unresponsive { tab }
             | Responsive { tab }
+            | PageQuestionShown { tab }
             | MediaAccessChanged { tab, .. } => Some(*tab),
             _ => None,
         }
@@ -561,24 +565,6 @@ impl EngineEvent {
                 | QuitCancelled
                 | WillShutDown
         ) || matches!(self, MenuCommand { command, .. } if TERMINATE_COMMANDS.contains(&command.as_str()))
-    }
-
-    fn merge_into(self, older: EngineEvent) -> EngineEvent {
-        match (older, self) {
-            (
-                EngineEvent::RequestsBlocked { count: before, .. },
-                EngineEvent::RequestsBlocked {
-                    tab,
-                    count,
-                    last_url,
-                },
-            ) => EngineEvent::RequestsBlocked {
-                tab,
-                count: before.saturating_add(count),
-                last_url,
-            },
-            (_, newer) => newer,
-        }
     }
 }
 

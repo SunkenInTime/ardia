@@ -56,6 +56,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+ardia-browsing-core.workspace = true
 ardia-theme = { workspace = true, features = ["test-hooks"] }
 gpui = { workspace = true, features = ["test-support"] }
 proptest = "1"

@@ -57,6 +57,9 @@ pub const fn engine_version() -> &'static str {
 
 pub trait BrowserEngine {
     fn backend(&self) -> EngineBackend;
+    fn reopens_profiles_unasked(&self) -> bool {
+        false
+    }
     fn events(&self) -> &EventBus;
     fn set_policy(&self, policy: Arc<dyn HostPolicy>);
 

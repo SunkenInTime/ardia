@@ -25,7 +25,7 @@ public final class PageState {
   public internal(set) var tone: PageTone?
   public internal(set) var themeColor: RGB?
   public internal(set) var backgroundColor: RGB?
-  public var isNightShadeActive = false
+  public var nightShadeSurface: RGB?
   public internal(set) var hasPainted = false
   public internal(set) var isOnScreen = false
   public internal(set) var isFindPresented = false
@@ -70,6 +70,8 @@ public final class PageState {
     guard failure == nil, let url, NavigationPolicy.isWebPage(url) else { return nil }
     return url
   }
+
+  public var isNightShadeActive: Bool { nightShadeSurface != nil }
 
   public var barTone: PageTone? {
     guard failure == nil else { return nil }

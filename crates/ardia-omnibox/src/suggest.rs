@@ -1020,7 +1020,7 @@ fn suggest(
     };
     let renamed_tab = |c: &Candidate| c.renamed.then_some(SuggestionVia::RenamedTab);
 
-    let tabs_lead = options.switch_to_open_tab && options.website_first && guessed.is_none();
+    let tabs_lead = options.switch_to_open_tab && guessed.is_none();
     let tab_leads = tab_rows.first().filter(|t| tabs_lead && can_lead(t));
     let site_tab = match (inline_page, &inline) {
         (Some((root, _)), Some(i)) if tabs_lead => {

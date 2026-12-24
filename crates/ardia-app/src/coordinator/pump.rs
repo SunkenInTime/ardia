@@ -51,6 +51,7 @@ fn event_needs_reconcile(event: &ardia_engine::EngineEvent) -> bool {
         | EngineEvent::StatusText { .. }
         | EngineEvent::ProgressChanged { .. }
         | EngineEvent::PageMessage { .. }
+        | EngineEvent::PageQuestionShown { .. }
         | EngineEvent::TabActivated { .. } => false,
         EngineEvent::Service(service) => !service.is_tab_strip(),
         _ => true,

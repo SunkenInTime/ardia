@@ -1,4 +1,6 @@
-pub(super) use crate::platform::program_layout::{USES_BROWSER_LAUNCHER, program_dirs};
+pub(super) use crate::platform::program_layout::{
+    TELL_TERMINALS, USES_BROWSER_LAUNCHER, program_dirs,
+};
 pub use imp::*;
 
 use super::Swapped;
@@ -290,6 +292,8 @@ mod imp {
         true
     }
 
+    pub fn settle_runners(_bin: &Path, _store: &Path, _names: &[String]) {}
+
     pub fn bin_shadow(_bin: &Path, _name: &str) -> Option<PathBuf> {
         None
     }
@@ -312,6 +316,9 @@ mod imp {
 }
 
 #[cfg(windows)]
+mod runner;
+
+#[cfg(windows)]
 mod imp {
     use std::fs::{File, Metadata, OpenOptions};
     use std::io::{self, Read, Seek, Write};
@@ -329,6 +336,18 @@ mod imp {
         owned_by_us_or_the_system,
     };
     use crate::plugins::os_fs::{is_reparse, pointer};
+
+    use super::runner;
+
+    pub fn settle_runners(bin: &Path, store: &Path, names: &[String]) {
+        let native = |name: &String| {
+            read_launcher(&bin.join(launcher_file(name)), store)
+                .and_then(|target| parse(&target, store))
+                .is_some_and(|launcher| launcher.rest.to_ascii_lowercase().ends_with(".exe"))
+        };
+        let wanted: Vec<String> = names.iter().filter(|name| native(name)).cloned().collect();
+        runner::settle(bin, &wanted);
+    }
 
     const RUNNABLE: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
@@ -618,7 +637,7 @@ mod imp {
         cmd::shadowing_extensions(&listed)
             .into_iter()
             .map(|extension| bin.join(format!("{name}{extension}")))
-            .find(|path| std::fs::symlink_metadata(path).is_ok())
+            .find(|path| std::fs::symlink_metadata(path).is_ok() && !runner::is_runner(path))
     }
 
     pub fn launchable_path(relative: &str) -> bool {

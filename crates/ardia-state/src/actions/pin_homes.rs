@@ -58,6 +58,16 @@ pub fn keeps_last_page(settings: &crate::settings::Settings, tab: &Tab) -> bool 
     away_from_home(tab) && !reopens_at_pinned_url(settings, tab)
 }
 
+fn same_pin_page(a: &ClosedTab, b: &ClosedTab) -> bool {
+    let pin_of = |c: &ClosedTab| {
+        c.pin_key
+            .clone()
+            .or(c.tab_id.as_ref().map(TabId::to_string))
+    };
+
+    a.tab.profile_id == b.tab.profile_id && pin_of(a) == pin_of(b) && a.tab.url == b.tab.url
+}
+
 pub fn pin_home_of(tab: &Tab, housed: bool) -> Option<String> {
     if !housed {
         return None;
@@ -162,6 +172,31 @@ fn idle_pages_elsewhere(s: &BrowserState, ids: &[TabId]) -> Vec<(TabId, Arc<Tab>
 }
 
 impl Tx<'_> {
+    pub(super) fn close_loses_page(&self, tab: &Tab) -> bool {
+        away_from_home(tab)
+            && reopens_at_pinned_url(&self.s.settings, tab)
+            && crate::pin_share::holder_of(self.s, &tab.id).is_none()
+    }
+
+    pub(super) fn list_closed_pins(&mut self, entries: Vec<ClosedTab>, had_page: &HashSet<TabId>) {
+        let from_a_page = |entry: &ClosedTab| {
+            entry
+                .tab_id
+                .as_ref()
+                .is_some_and(|id| had_page.contains(id))
+        };
+        if entries.is_empty() {
+            return;
+        }
+
+        let mut kept: Vec<ClosedTab> = Vec::new();
+        for entry in entries {
+            kept.retain(|other| from_a_page(other) || !same_pin_page(other, &entry));
+            kept.push(entry);
+        }
+        self.closed_mut().push_tabs(kept);
+    }
+
     pub(super) fn close_asked_tabs(&mut self, ids: &[TabId], last_closes_window: bool) {
         for (copy, holder) in idle_pages_elsewhere(self.s, ids) {
             if let Some(listed) = self.tab_mut(&copy) {

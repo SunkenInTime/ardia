@@ -91,6 +91,10 @@ define_class!(
                 self.track_stop(StoppedLoad::settled);
                 with_safety(self, |s| s.pending_block_pages.clear());
                 self.ivars().early_stop.borrow_mut().process_gone();
+                let listed = unsafe { web.backForwardList().currentItem() }.is_some();
+                if listed && !self.ivars().first_load.waiting() {
+                    self.ivars().asked_address.take();
+                }
                 reveal_initial_page(web);
                 if let Some(tab) = self.ivars().tab.borrow().as_ref()
                     && let Some(host) = crate::host::current()

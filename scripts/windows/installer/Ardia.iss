@@ -39,6 +39,7 @@ WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
 ChangesAssociations=yes
+ChangesEnvironment=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
@@ -255,11 +256,11 @@ begin
   end;
 end;
 
-function ArdiaRuns(Launcher: String): Boolean;
+function ArdiaRuns(Launcher: String; IfUnknown: Boolean): Boolean;
 var
   Locator, Service, Found: Variant;
 begin
-  Result := True;
+  Result := IfUnknown;
   try
     StringChangeEx(Launcher, '\', '\\', True);
     StringChangeEx(Launcher, '''', '\''', True);
@@ -272,6 +273,31 @@ begin
   end;
 end;
 
+function ArdiaLeftOpen: Boolean;
+var
+  Launcher: String;
+  Waited: Integer;
+begin
+  Result := False;
+  if RelaunchAsked or WizardSilent then Exit;
+  Launcher := ExpandConstant('{app}\Ardia.exe');
+  while AppBlocksUpdate and ArdiaRuns(Launcher, False) do
+  begin
+    if MsgBox('Ardia is open, so setup can''t install this version yet.' + #13#10#13#10 + 'Choose Quit Ardia in Ardia''s menu, then click Retry. Or click Cancel to install nothing.', mbInformation, MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Log('Ardia stays open, so nothing is installed');
+      Result := True;
+      Exit;
+    end;
+    Waited := 0;
+    while AppBlocksUpdate and (Waited < 10000) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+  end;
+end;
+
 procedure ReopenArdia;
 var
   Launcher: String;
@@ -280,7 +306,7 @@ begin
   Launcher := ExpandConstant('{app}\Ardia.exe');
   if GetSystemMetrics($2000) <> 0 then
     Log('Windows is shutting down, so Ardia stays closed')
-  else if ArdiaRuns(Launcher) then
+  else if ArdiaRuns(Launcher, True) then
     Log('Ardia still runs, so it is not opened again')
   else if Exec(Launcher, '', '', SW_SHOWNORMAL, ewNoWait, Code) then
     Log('Ardia opens again on the version it had')
@@ -300,6 +326,11 @@ var
   Waited, Block: Integer;
 begin
   Result := '';
+  if ArdiaLeftOpen then
+  begin
+    Result := 'Ardia is still open, so nothing was installed or changed. Quit Ardia, then run this installer again.';
+    Exit;
+  end;
   Waited := 0;
   while RelaunchAsked and AppBlocksUpdate and (Waited < 30000) do
   begin
@@ -799,6 +830,36 @@ begin
     UpdateLoginItems;
 end;
 
+procedure TakeCommandOffPath(Folder, EnvironmentKey: String);
+var
+  Marker, Rest, Piece, Kept: String;
+  At: Integer;
+  Found: Boolean;
+begin
+  Marker := Folder + '\.on-path';
+  if not FileExists(Marker) then Exit;
+  if RegQueryStringValue(HKCU, EnvironmentKey, 'Path', Rest) then
+  begin
+    Found := False;
+    Kept := '';
+    Rest := Rest + ';';
+    while Rest <> '' do
+    begin
+      At := Pos(';', Rest);
+      Piece := Copy(Rest, 1, At - 1);
+      Delete(Rest, 1, At);
+      if CompareText(RemoveBackslash(Piece), Folder) = 0 then
+        Found := True
+      else
+        Kept := Kept + Piece + ';';
+    end;
+    Delete(Kept, Length(Kept), 1);
+    if Found then
+      RegWriteExpandStringValue(HKCU, EnvironmentKey, 'Path', Kept);
+  end;
+  DeleteFile(Marker);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
@@ -810,5 +871,6 @@ begin
     RegDeleteValue(HKCU, PendingOwnKey, PendingOwnValue);
     RegDeleteKeyIfEmpty(HKCU, PendingOwnKey);
     RegDeleteKeyIfEmpty(HKCU, PendingOwnParentKey);
+    TakeCommandOffPath(ExpandConstant('{localappdata}\Ardia\bin'), 'Environment');
   end;
 end;

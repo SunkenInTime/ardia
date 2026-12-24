@@ -45,6 +45,24 @@ impl EngineEvent {
         })
     }
 
+    pub(super) fn merge_into(self, older: EngineEvent) -> EngineEvent {
+        match (older, self) {
+            (
+                EngineEvent::RequestsBlocked { count: before, .. },
+                EngineEvent::RequestsBlocked {
+                    tab,
+                    count,
+                    last_url,
+                },
+            ) => EngineEvent::RequestsBlocked {
+                tab,
+                count: before.saturating_add(count),
+                last_url,
+            },
+            (_, newer) => newer,
+        }
+    }
+
     pub fn settles_state(&self) -> bool {
         match self {
             EngineEvent::Service(service) => {

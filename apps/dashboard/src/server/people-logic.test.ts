@@ -14,7 +14,7 @@ const event = (id: string, at: number, name: string, session = "", properties: R
   session,
   version: "0.2.45",
   properties,
-  ...describeEvent(name, properties),
+  ...describeEvent(name, properties, new Map()),
 });
 
 test("events with a session id group by it, older ones by 30-minute gaps and launches", () => {
@@ -34,6 +34,17 @@ test("events with a session id group by it, older ones by 30-minute gaps and lau
   assert.equal(sessions[0]!.session, "s1");
   assert.equal(sessions[0]!.crashed, true);
   assert.equal(sessions[1]!.crashed, false);
+});
+
+test("a crash names the version its build ID was published with, not the one the report names", () => {
+  const build = "11111111-1111-1111-1111-111111111111";
+  const builds = new Map([[build, "0.2.44"]]);
+  const crash = (crashed_version: string, uuid = build) =>
+    describeEvent("$exception", { source: "native_crash", $app_version: "0.2.45", crashed_version, crash_images: JSON.stringify([{ name: "Ardia", uuid }]) }, builds).detail;
+  assert.equal(crash("0.2.45"), "crashed on 0.2.44");
+  assert.equal(crash("0.2.46"), "crashed on 0.2.44");
+  assert.equal(crash("0.2.43", ""), "crashed on 0.2.43");
+  assert.equal(crash("0.2.45", ""), "");
 });
 
 const release = (version: string, published: string, prerelease: boolean): Release => ({

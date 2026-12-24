@@ -95,6 +95,14 @@ pub(super) fn still_idle(web: &WKWebView) -> bool {
     shown_address(web).is_none() && !still_loading(web)
 }
 
+pub(super) fn has_document(web: &WKWebView) -> bool {
+    if !responds(web, sel!(_committedURL)) {
+        return !still_idle(web);
+    }
+    let committed: Option<Retained<NSURL>> = unsafe { msg_send![web, _committedURL] };
+    committed.is_some()
+}
+
 pub(super) fn start_loading(web: &WKWebView, url: &str) -> Option<Retained<WKNavigation>> {
     if url.is_empty() {
         return None;
@@ -159,7 +167,13 @@ pub fn open(spec: PageSpec) -> Option<NativeViewHandle> {
             .filter(|_| spec.history == crate::page::OpeningHistory::Saved),
         url: spec.url.clone(),
     };
-    let ticket = (!plan.url.is_empty()).then(|| delegate.ivars().first_load.arm());
+    let ticket = (!plan.url.is_empty()).then(|| {
+        delegate
+            .ivars()
+            .asked_address
+            .replace(Some(plan.url.clone()));
+        delegate.ivars().first_load.arm()
+    });
     let handle = handle_of(&web);
     let first = Weak::from_retained(&web);
     PAGES.with(|pages| {
@@ -223,6 +237,7 @@ impl FirstLoadTarget for OpeningPage {
     fn restore(&self, state: &[u8]) -> bool {
         let restored = apply_history(&self.web, state);
         if restored && let Some(delegate) = delegate_of(&self.tab) {
+            delegate.ivars().asked_address.take();
             note_asked(&delegate, Some(committed_url(&self.web)));
             note_restoring(&delegate);
             delegate.emit(WebKitEvent::HistoryRestored(pages_before(&self.tab)));

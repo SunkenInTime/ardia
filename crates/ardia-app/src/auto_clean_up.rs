@@ -5,7 +5,7 @@ use ardia_platform::OsKind;
 use ardia_state::auto_clean_up;
 use ardia_state::model::Millis;
 use ardia_state::store::now_ms;
-use ardia_state::{Action, BrowserState, BrowserStore, Interest, Subscription, Topics};
+use ardia_state::{Action, BrowserState, BrowserStore, Interest, Subscription, TabId, Topics};
 use parking_lot::{Condvar, Mutex};
 
 pub const AUTO_TABS: &str = "clean_up_auto_tabs";
@@ -76,7 +76,7 @@ impl Shared {
         }
     }
 
-    fn sweep(&self) {
+    fn sweep(&self, safe_to_close: &dyn Fn(Vec<TabId>) -> Vec<TabId>) {
         if self.plan.lock().stopped {
             return;
         }
@@ -86,20 +86,20 @@ impl Shared {
         let consent = crate::counted::current_period();
         let swept_at = (self.clock)();
         if let Some(after) = auto_clean_up::inactive_for(&store.snapshot()) {
+            let clean_up = |window: &ardia_state::WindowId, hidden_up_to: Option<usize>| {
+                let state = store.snapshot();
+                let sweep =
+                    auto_clean_up::window_sweep(&state, window, after, hidden_up_to, swept_at);
+                let tabs = safe_to_close(sweep.tabs);
+                self.clean_up_window(&store, window, tabs, consent.as_ref());
+            };
             let windows: Vec<_> = store.snapshot().window_order.iter().cloned().collect();
             for window in &windows {
-                self.clean_up_window(&store, window, after, None, swept_at, consent.as_ref());
+                clean_up(window, None);
             }
             let limits = auto_clean_up::hidden_sweep_limits(&store.snapshot(), after, swept_at);
             for (window, limit) in limits {
-                self.clean_up_window(
-                    &store,
-                    &window,
-                    after,
-                    Some(limit),
-                    swept_at,
-                    consent.as_ref(),
-                );
+                clean_up(&window, Some(limit));
             }
         }
         self.schedule(Some(swept_at));
@@ -109,28 +109,22 @@ impl Shared {
         &self,
         store: &BrowserStore,
         window: &ardia_state::WindowId,
-        after: Millis,
-        hidden_up_to: Option<usize>,
-        now: Millis,
+        tabs: Vec<TabId>,
         consent: Option<&ardia_telemetry::Consent>,
     ) {
-        let before = store.snapshot();
-        let sweep = auto_clean_up::window_sweep(&before, window, after, hidden_up_to, now);
-        if sweep.tabs.is_empty() {
+        if tabs.is_empty() {
             return;
         }
+        let before = store.snapshot();
         let showing = before.windows.get(window).map(|w| w.profile_id.clone());
         if store
-            .dispatch(Action::CleanUpTabs {
-                tabs: sweep.tabs.clone(),
-            })
+            .dispatch(Action::CleanUpTabs { tabs: tabs.clone() })
             .is_err()
         {
             return;
         }
         let after_state = store.snapshot();
-        let gone: Vec<_> = sweep
-            .tabs
+        let gone: Vec<_> = tabs
             .iter()
             .filter(|id| !after_state.tabs.contains_key(*id))
             .filter_map(|id| before.tabs.get(id))
@@ -189,7 +183,7 @@ pub(crate) fn start_on(
     let weak = app.weak();
     start_timer(app.store(), clock, move |shared| {
         if let Some(coordinator) = weak.upgrade() {
-            coordinator.post(move |_| shared.sweep());
+            coordinator.post(move |app| shared.sweep(&|tabs| app.without_typed_text(tabs)));
         }
     })
 }
@@ -198,7 +192,7 @@ pub fn start_with(
     store: &Arc<BrowserStore>,
     clock: Box<dyn Fn() -> Millis + Send + Sync>,
 ) -> Option<AutoCleanUp> {
-    start_timer(store, clock, |shared| shared.sweep())
+    start_timer(store, clock, |shared| shared.sweep(&|tabs| tabs))
 }
 
 fn start_timer(
@@ -408,6 +402,100 @@ mod tests {
                 .iter()
                 .any(|entry| entry.tab.url == url)
         );
+    }
+
+    #[test]
+    fn a_tab_with_typed_text_outlives_every_clean_up() {
+        use ardia_ui::sidebar::clean_up_upsell::{UNDO_PREFIX, can_undo, clean_up_now};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(10);
+        let store = world.app.store();
+        let window = store.snapshot().tabs[&world.front].window_id.clone();
+        for (tab, (codes, hidden_hours)) in world.hidden.iter().zip([
+            (vec![7, 26], 2),
+            (vec![7, 26, 101], 2),
+            (vec![7, 26, 101], 8 * 24),
+            (vec![101], 2),
+            (vec![104], 2),
+            (vec![-1], 2),
+            (vec![7, 101], 2),
+            (vec![7, 101], 8 * 24),
+            (vec![7, 104], 2),
+            (vec![7, 13], 2),
+        ]) {
+            let engine_tab = world.engine_tab(tab);
+            world.engine.set_soft_keeps(engine_tab, codes);
+            world
+                .engine
+                .set_hidden_seconds(engine_tab, f64::from(hidden_hours) * 3600.0);
+        }
+        let (kept, old) = world.hidden.split_at(6);
+        let listed = |tab: &TabId| store.snapshot().tabs.contains_key(tab);
+        let clean_up_after = |minutes: f64| {
+            store
+                .dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("cleanUpInactiveTabsAfterMinutes", minutes),
+                    from_sync: false,
+                })
+                .expect("settings");
+        };
+        let announced = || -> Vec<(String, String)> {
+            let state = store.snapshot();
+            let toasts = state.windows[&window].chrome.toasts.iter();
+            toasts
+                .filter_map(|toast| {
+                    let undo = toast.action.as_deref()?.strip_prefix(UNDO_PREFIX)?;
+                    Some((toast.message.clone(), undo.to_owned()))
+                })
+                .collect()
+        };
+
+        clean_up_after(60.0);
+        let later = now_ms() + 2 * HOUR;
+        let timer = start_on(&world.app, Box::new(move || later)).unwrap();
+        eventually("the old tabs to be cleaned up by the timer", || {
+            world.pump();
+            !old.iter().any(listed)
+        });
+        assert!(kept.iter().all(listed));
+        let due = timer.shared.plan.lock().due.expect("the next look");
+        assert!(due > later + auto_clean_up::RETRY_FLOOR_MS);
+        drop(timer);
+
+        world.app.dispatch_quietly(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some("https://unused.example/".into()),
+                background: true,
+                ..NewTab::default()
+            },
+        });
+        world.pump();
+        clean_up_after(0.0001);
+        std::thread::sleep(Duration::from_millis(50));
+        clean_up_now(&*world.app, &window);
+        world.pump();
+        assert!(kept.iter().all(listed));
+        assert_eq!(
+            store.snapshot().windows[&window].active_tab(),
+            Some(&world.front)
+        );
+        let shown = announced();
+        let [(message, undo)] = shown.as_slice() else {
+            panic!("one toast with an Undo: {shown:?}");
+        };
+        assert_eq!(message, "Cleaned Up 1 Tab");
+        assert!(can_undo(&store.snapshot(), undo));
+
+        clean_up_now(&*world.app, &window);
+        assert_eq!(announced(), shown, "nothing closed, so no new toast");
+
+        world
+            .engine
+            .report_backend(ardia_engine::EngineBackend::Windows);
+        clean_up_now(&*world.app, &window);
+        assert!(!kept.iter().any(listed));
     }
 
     #[test]

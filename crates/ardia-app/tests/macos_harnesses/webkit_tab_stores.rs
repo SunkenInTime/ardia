@@ -808,6 +808,42 @@ mod macos {
         page::set_history_dir(None);
     }
 
+    fn a_reopened_webkit_tab_walks_back_through_the_pages_it_had(run: &mut Run) {
+        let h = Harness::new();
+        let base = serve();
+        h.app
+            .set_website_engine(&format!("{base}/"), Some(PageEngine::Webkit));
+        let [a, b, c] = ["a", "b", "c"].map(|name| format!("{base}/{name}"));
+        let (tab, visited) = opened_after_visiting(run, &h, &[&a, &b, &c]);
+        h.act(Action::CloseTabs {
+            tabs: vec![tab.clone()],
+            last_closes_window: false,
+        });
+        let saved =
+            page::history_saved_by(std::time::Instant::now() + Duration::from_secs(5)).finished;
+        let outcome = h.act(Action::ReopenClosed { window: None });
+        let (closed, reopened) = outcome.reopened_tabs.first().expect("a reopened tab");
+        let restored = settled_in(&h, reopened, PageEngine::Webkit, &c)
+            && page::pages_before(reopened) == [a.clone(), b.clone()];
+        let keeps_its_own_list = h
+            .state()
+            .tab(reopened.as_str())
+            .is_some_and(|listed| listed.page.pending_restore().is_none());
+        check_seen(
+            run,
+            &h,
+            reopened,
+            "a closed WebKit tab reopens under a new id with the pages before it",
+            visited && saved && *closed == tab && *reopened != tab && restored,
+        );
+        run.check(
+            "the reopened tab's next wake reads its own pages, not the closed tab's",
+            keeps_its_own_list,
+        );
+        back_walks(run, &h, reopened, &[&b, &a]);
+        page::close(reopened);
+    }
+
     fn settled_in(h: &Harness, tab: &TabId, engine: PageEngine, url: &str) -> bool {
         until(h, 15, || {
             let state = h.state();
@@ -842,7 +878,7 @@ mod macos {
         run.check(name, ok);
     }
 
-    fn moved_after_visiting(run: &mut Run, h: &Harness, urls: &[&String]) -> Option<TabId> {
+    fn opened_after_visiting(run: &mut Run, h: &Harness, urls: &[&String]) -> (TabId, bool) {
         let tab = h.new_tab(urls[0]);
         let visited = urls.iter().enumerate().all(|(n, url)| {
             if n > 0 {
@@ -851,9 +887,15 @@ mod macos {
             settled_in(h, &tab, PageEngine::Webkit, url)
         });
         check_seen(run, h, &tab, "each page opens in WebKit", visited);
-        let (shown, before) = urls.split_last().expect("a page");
+        let (_, before) = urls.split_last().expect("a page");
         let listed = page::pages_before(&tab).iter().eq(before.iter().copied());
         check_seen(run, h, &tab, "WebKit lists the pages before", listed);
+        (tab, visited)
+    }
+
+    fn moved_after_visiting(run: &mut Run, h: &Harness, urls: &[&String]) -> Option<TabId> {
+        let (tab, visited) = opened_after_visiting(run, h, urls);
+        let shown = urls.last().expect("a page");
         h.app.toggle_engine_of(&tab);
         let moved = visited && settled_in(h, &tab, PageEngine::Chromium, shown);
         check_seen(run, h, &tab, "the tab moves to Chromium", moved);
@@ -1022,6 +1064,7 @@ mod macos {
         a_private_tab_closed_right_after_loading_writes_no_tab_history(&mut run);
         a_webkit_page_that_retitles_itself_keeps_one_history_visit_per_load(&mut run);
         an_in_page_visit_after_back_from_the_cache_keeps_the_sites_icon(&mut run);
+        a_reopened_webkit_tab_walks_back_through_the_pages_it_had(&mut run);
         back_walks_the_pages_visited_in_webkit_once_across_an_engine_switch(&mut run);
         eprintln!("{} passed, {} failed", run.passed, run.failures.len());
         i32::from(!run.failures.is_empty())

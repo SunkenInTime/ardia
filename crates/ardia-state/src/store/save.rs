@@ -28,6 +28,12 @@ pub(super) fn save_dirty(
         }
     };
     if dirty.session {
+        note(
+            files
+                .note_profiles(&state.profiles, false)
+                .map_err(|e| format!("unlisted profiles: {e}")),
+            &mut failed.session,
+        );
         let unchanged = revision.is_some() && pin_guard.saved_revision == revision;
         let prepared = if unchanged {
             Ok(PinBackupOutcome::None)
@@ -49,6 +55,12 @@ pub(super) fn save_dirty(
                             pin_guard.commit(Arc::clone(state));
                             pin_guard.saved_revision = revision;
                         }
+                        note(
+                            files
+                                .note_profiles(&state.profiles, true)
+                                .map_err(|e| format!("unlisted profiles: {e}")),
+                            &mut failed.session,
+                        );
                         #[cfg(test)]
                         fence_tests::pause_before_daily_backup(dir.root());
                         note(

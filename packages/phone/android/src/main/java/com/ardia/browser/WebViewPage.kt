@@ -815,6 +815,9 @@ internal class WebViewPage(
             if (bottom - top != oldBottom - oldTop) scrollTracker.resized(SystemClock.uptimeMillis())
         }
         installNightShade(web, mutableState.value.url)
+        if (engine.supportsDocumentStartScripts) {
+            WebViewCompat.addDocumentStartJavaScript(web, PageScripts.allowPinchZoom, setOf("*"))
+        }
         val documents = if (engine.supportsDocumentStartScripts && engine.supportsMessageListener) {
             val generation = media.generation
             PageMediaDocument<JavaScriptReplyProxy>(
@@ -1101,6 +1104,7 @@ internal class WebViewPage(
         if (!engine.supportsDocumentStartScripts) {
             nightShadeSource?.let { web.evaluateJavascript(it, null) }
             if (desktopSite) web.evaluateJavascript(PageScripts.desktopViewport, null)
+            web.evaluateJavascript(PageScripts.allowPinchZoom, null)
             installedBundle?.let { web.evaluateJavascript(it, null) }
         } else if (changed) {
             installedBundle?.let { web.evaluateJavascript(it, null) }

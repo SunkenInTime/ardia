@@ -833,24 +833,42 @@ fn backup_manifest_scan_and_partial_limits_are_enforced() {
 }
 
 #[test]
-fn the_backup_leaves_out_the_sync_state_a_way_back_never_restores() {
+fn the_backup_leaves_out_the_sync_files_a_way_back_never_restores() {
     let d = react_native_folder();
     put(d.join("sync.json"), "{\"v\":3}");
+    put(d.join("sync-journal.nns"), "journal");
     crate::sparse_files::grow(
         &fs::File::create(d.join("sync-state.nns")).unwrap(),
         MAX_DOCUMENT + 1,
     )
     .unwrap();
+    for part in 1..=MAX_ENTRIES + 1 {
+        fs::write(d.join(format!("sync-journal-{part}.nns")), "part").unwrap();
+    }
+    let documents = sorted_names(&d);
     let Adopted { backup, files, .. } = adopt_now(&d).unwrap();
     assert_eq!(files, 8);
-    assert!(backup.join("sync.json").is_file() && !backup.join("sync-state.nns").exists());
+    assert_eq!(
+        sorted_names(&backup),
+        [
+            ENGINE_DIR,
+            "downloads.json",
+            "plugins.json",
+            MANIFEST_FILE,
+            "session.json",
+            "sync.json"
+        ]
+    );
+    let mut after = sorted_names(&d);
+    after.retain(|name| name != ADOPTED_FILE && name != BACKUPS_DIR);
+    assert_eq!(after, documents);
     assert_eq!(
         fs::metadata(d.join("sync-state.nns")).unwrap().len(),
         MAX_DOCUMENT + 1
     );
     assert_eq!(prepare(&d, true), Prepared::AlreadyAdopted);
 
-    for kept in ["sync-extensions.json", "sync-state.nns.json", "tabs.nns"] {
+    for kept in ["sync-extensions.json", "sync-journal-x.nns", "tabs.nns"] {
         put(d.join(kept), "kept");
         assert!(
             kept_sources(&d).unwrap().contains(&kept.to_owned()),

@@ -2,6 +2,7 @@ use crate::common::{World, check_invariants, reloaded};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::model::{Orientation, TabPin};
 use ardia_state::persistence::session::{LoadOptions, session_from_doc};
+use ardia_state::settings::SettingsPatch;
 use ardia_state::splits::SplitSide;
 use ardia_state::state::BrowserState;
 use ardia_state::windows::WindowKind;
@@ -662,4 +663,70 @@ fn a_fresh_split_from_a_pinned_row_still_leaves_the_new_tab_unpinned() {
     );
     listed_once(&w, &x.w);
     check_invariants(&w.state);
+}
+
+#[test]
+fn splitting_beside_a_tab_ends_like_switching_to_it_and_then_splitting() {
+    for (pinned, shared) in [(false, false), (true, false), (false, true), (true, true)] {
+        let run = |in_one_step: bool| {
+            let mut w = World::new();
+            w.act(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("shareTabsAcrossWindows", shared),
+                from_sync: false,
+            });
+            let first = window_at(&mut w, "https://a.com/");
+            let original = background(&mut w, &first, "https://b.com/");
+            if pinned {
+                pin_row(&mut w, &[&original]);
+            }
+            w.act(Action::ActivateTab {
+                tab: original.clone(),
+            });
+            let second = window_at(&mut w, "https://c.com/");
+            let copy = w.state.windows[&second]
+                .tab_ids
+                .iter()
+                .find(|id| host(&w, id) == "b")
+                .cloned();
+            assert_eq!(copy.is_some(), pinned || shared);
+            let clicked = copy.unwrap_or_else(|| {
+                let in_view = w.state.windows[&first]
+                    .tab_ids
+                    .iter()
+                    .find(|id| host(&w, id) == "a")
+                    .cloned()
+                    .unwrap();
+                w.act(Action::ActivateTab { tab: in_view });
+                original.clone()
+            });
+            let window = w.state.tabs[&clicked].window_id.clone();
+            let side = SplitSide::Right;
+            if in_one_step {
+                w.act(Action::SplitBeside { tab: clicked, side });
+            } else {
+                w.act(Action::ActivateTab { tab: clicked });
+                w.act(Action::OpenSplitPane {
+                    window: window.clone(),
+                    side,
+                    url: None,
+                });
+            }
+            check_invariants(&w.state);
+            assert_eq!(panes_of(&w, &window).len(), 1);
+            assert_eq!(panes_of(&w, &window)[0][0], "b", "the named tab is split");
+            [first, second].map(|win| {
+                let rows: Vec<_> = w.state.windows[&win]
+                    .tab_ids
+                    .iter()
+                    .map(|id| {
+                        let t = &w.state.tabs[id];
+                        (host(&w, id), t.pin.clone(), t.page.has_page())
+                    })
+                    .collect();
+                let active = w.state.windows[&win].active_tab().map(|id| host(&w, id));
+                (panes_of(&w, &win), rows, active)
+            })
+        };
+        assert_eq!(run(true), run(false), "pinned {pinned}, shared {shared}");
+    }
 }

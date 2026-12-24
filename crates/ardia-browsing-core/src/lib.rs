@@ -20,6 +20,7 @@ pub mod duplicates;
 pub mod exit_clear;
 pub mod features;
 pub mod history;
+pub mod icon_face;
 pub mod reading_list;
 pub mod settings;
 pub mod shared_hosts;

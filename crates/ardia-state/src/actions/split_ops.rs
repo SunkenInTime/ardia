@@ -5,7 +5,7 @@ impl Tx<'_> {
         &mut self,
         tabs: &[TabId],
         orientation: Orientation,
-    ) -> Result<SplitId, ActionError> {
+    ) -> Result<(), ActionError> {
         let unique: Vec<TabId> = tabs.iter().fold(Vec::new(), |mut acc, t| {
             push_unique(&mut acc, t);
             acc
@@ -100,8 +100,8 @@ impl Tx<'_> {
         push_unique(&mut self.out.changes.splits, &id);
         self.restore_dissolved_origins(dissolved);
         self.reorder_window(&first.window_id);
-        self.out.split = Some(id.clone());
-        Ok(id)
+        self.out.split = Some(id);
+        Ok(())
     }
 
     pub(super) fn open_split_pane(

@@ -36,6 +36,10 @@ impl UiHost for AppCoordinator {
         super::new_tab::dispatch_from_ui(self, action);
     }
 
+    fn tabs_safe_to_clean_up(&self, tabs: Vec<TabId>) -> Vec<TabId> {
+        self.without_typed_text(tabs)
+    }
+
     fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
         self.conditional_dispatcher()
     }
@@ -260,7 +264,7 @@ impl UiHost for AppCoordinator {
         frames: Vec<(TabId, Rect)>,
         holes: Vec<(TabId, ardia_engine::PageHole)>,
     ) {
-        if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
+        if self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
         let holes = if crate::popup_host::needs_page_holes(self.backend()) {
@@ -269,6 +273,9 @@ impl UiHost for AppCoordinator {
             Vec::new()
         };
         let mut bridge = self.bridge.lock();
+        if self.is_shutting_down() && !bridge.asks_in(&frames) {
+            return;
+        }
         let same_holes = bridge
             .page_holes
             .get(&window)
@@ -1641,18 +1648,7 @@ impl UiHost for AppCoordinator {
             CastCommand::Start { tab, device } => self.cast_to(&tab, &device),
             CastCommand::Stop { tab, device } => self.stop_cast(&tab, &device),
             CastCommand::Source { tab, screen } => self.choose_cast_source(&tab, screen),
-            CastCommand::StopRoute(route_id) => {
-                let Some(engine) = self.engine() else {
-                    return;
-                };
-                if let Err(problem) =
-                    engine.global(ardia_engine::GlobalCommand::TerminateCastRoute {
-                        route_id: route_id.clone(),
-                    })
-                {
-                    log::warn!("casting to {route_id} didn't stop: {problem}");
-                }
-            }
+            CastCommand::StopRoute(route_id) => self.stop_cast_route(&route_id),
         }
     }
 

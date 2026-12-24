@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use ardia_state::closed::{Removed, forget_removed_pages};
 use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES};
 use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
 use ardia_state::sync_engine::{IndexMap, IndexSet, canonical};
@@ -257,7 +258,14 @@ impl Adapter for HistoryAdapter {
         }
         self.cx
             .host
-            .update_state(|state| (merged_state(state, &self.profile, &plan.updates), ()))
+            .update_state(|state| {
+                let syncs = |profile: &ProfileId| {
+                    let doc = self.cx.doc.lock();
+                    let linked = doc.profiles.get(profile.as_str());
+                    linked.is_some_and(|link| link.enabled) && doc.types.get("tabs") == Some(&true)
+                };
+                (applied_state(state, &self.profile, &plan, &syncs), ())
+            })
             .is_some()
     }
 }
@@ -334,6 +342,20 @@ pub fn plan_apply(
         }
     }
     Some(plan)
+}
+
+pub fn applied_state(
+    state: &BrowserState,
+    profile: &ProfileId,
+    plan: &ApplyPlan,
+    open_tabs_sync: &dyn Fn(&ProfileId) -> bool,
+) -> Option<BrowserState> {
+    let merged = merged_state(state, profile, &plan.updates);
+    let changed = merged.is_some();
+    let mut next = merged.unwrap_or_else(|| state.clone());
+    let deleted = Removed::Pages(&plan.remove);
+    let forgot = forget_removed_pages(&mut next, profile, deleted, open_tabs_sync);
+    (changed || forgot).then_some(next)
 }
 
 pub fn merged_state(
@@ -433,6 +455,86 @@ mod tests {
             device,
             vec![adapter(cx, &ProfileId::default_profile())],
         );
+    }
+
+    #[test]
+    fn a_page_deleted_elsewhere_leaves_the_closed_tabs_and_one_that_aged_out_stays() {
+        let now = ardia_state::store::now_ms();
+        let (gone, aged) = ("https://gone.example/", "https://aged.example/");
+        let history = [
+            entry(gone, "", &[now]),
+            entry(aged, "", &[now - HISTORY_KEPT_MS - 1]),
+        ];
+        let with = |entries: Vec<HistoryEntry>| {
+            let mut state = state_with(entries);
+            Arc::make_mut(&mut state.closed).tabs = [gone, aged]
+                .map(|url| {
+                    serde_json::from_value(json!({
+                        "id": url, "closedAt": now, "tab": { "url": url, "profileId": "default" }
+                    }))
+                    .unwrap()
+                })
+                .to_vec();
+            state
+        };
+        let profile = ProfileId::default_profile();
+        let changed: IndexSet<String> = [gone, aged]
+            .map(|url| format!("{HISTORY}{url}"))
+            .into_iter()
+            .collect();
+        let known = History::from_entries(history.clone());
+        let plan = plan_apply(&known, &IndexMap::new(), &changed, now).unwrap();
+        for entries in [history.to_vec(), Vec::new()] {
+            let next = applied_state(&with(entries), &profile, &plan, &|_| true).unwrap();
+            assert_eq!(next.closed.tabs.len(), 1);
+            assert_eq!(next.closed.tabs[0].tab.url, aged);
+            assert!(applied_state(&next, &profile, &plan, &|_| true).is_none());
+        }
+    }
+
+    #[test]
+    fn a_shared_deletion_keeps_recently_cleaned_only_for_the_profile_that_syncs() {
+        let now = ardia_state::store::now_ms();
+        let gone = "https://gone.example/";
+        let mut state = BrowserState::default();
+        for (id, data) in [("default", None), ("work", Some("default"))] {
+            let profile = json!({ "id": id, "name": id, "syncTabs": true, "dataId": data });
+            let cleaned = json!({
+                "id": id, "closedAt": now, "tab": { "url": gone, "profileId": id }
+            });
+            Arc::make_mut(&mut state.profiles).insert(
+                ProfileId::new(id),
+                Arc::new(serde_json::from_value(profile).unwrap()),
+            );
+            let closed = Arc::make_mut(&mut state.closed);
+            closed
+                .cleaned_tabs
+                .push(serde_json::from_value(cleaned).unwrap());
+        }
+        let engine = state.engine_profile(&ProfileId::new("work"));
+        assert_eq!(engine, state.engine_profile(&ProfileId::default_profile()));
+        let visited = History::from_entries([entry(gone, "", &[now])]);
+        Arc::make_mut(&mut state.history).insert(engine, Arc::new(visited));
+        let (cx, _engine) = fake::context(state, "AAAA");
+        for (id, enabled) in [("default", true), ("work", false)] {
+            let link = ardia_state::sync::ProfileLink {
+                sync_id: id.into(),
+                enabled,
+                extra: Default::default(),
+            };
+            cx.doc.lock().profiles.insert(id.into(), link);
+        }
+        let mut history = HistoryAdapter {
+            cx,
+            profile: ProfileId::default_profile(),
+        };
+        let changed = [format!("{HISTORY}{gone}")].into_iter().collect();
+        let scope = ScopeState::default();
+        let records = ApplyRecords::new(&scope, now, 0, false, &|| false);
+        assert!(history.apply(&IndexMap::new(), &changed, &records));
+        let left = history.cx.host.state().closed.cleaned_tabs.clone();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].tab.profile_id, ProfileId::default_profile());
     }
 
     #[test]

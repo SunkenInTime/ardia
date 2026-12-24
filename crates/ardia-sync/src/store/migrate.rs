@@ -1285,7 +1285,7 @@ fn part_number(name: &str) -> Option<usize> {
     (legacy_part(n) == name).then_some(n)
 }
 
-fn sealed_name(name: &str) -> bool {
+pub fn sealed_name(name: &str) -> bool {
     let base = name
         .rsplit_once('.')
         .filter(|(_, tail)| tail.len() == 12 && tail.bytes().all(|b| b.is_ascii_hexdigit()))

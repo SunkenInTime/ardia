@@ -32,6 +32,24 @@ class FakeElement {
     this.sheet = null;
     this.background = null;
     this.disabled = false;
+    this.edges = { left: 0, right: 400 };
+    this.clientWidth = 400;
+  }
+
+  getBoundingClientRect() {
+    return this.edges;
+  }
+
+  getContext() {
+    let pixel = [0, 0, 0];
+    return {
+      fillStyle: "#000",
+      fillRect() {
+        const [r, g, b, alpha = 1] = this.fillStyle === "#fff" ? [255, 255, 255] : this.fillStyle.match(/[\d.]+/g).map(Number);
+        pixel = [r, g, b].map((value, index) => Math.round(value * alpha + pixel[index] * (1 - alpha)));
+      },
+      getImageData: () => ({ data: Uint8ClampedArray.of(...pixel, 255) }),
+    };
   }
 
   appendChild(child) {
@@ -66,6 +84,7 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     posted: [],
     pendingAnswers: [],
     observers: [],
+    frames: [],
     listeners: { document: [], window: [] },
   };
 
@@ -126,6 +145,7 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     matchMedia: () => ({ matches: prefersDark, addEventListener() {} }),
     addEventListener: addListener("window"),
     MutationObserver: FakeObserver,
+    requestAnimationFrame: (callback) => page.frames.push(callback),
     webkit: {
       messageHandlers: new Proxy({}, { get: (_, name) => ({ postMessage: (body) => receive(String(name), body) }) }),
     },
@@ -160,6 +180,16 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     loadEvent() {
       page.readyState = "complete";
       dispatch("window", "load", {});
+    },
+    drawFrame() {
+      for (const callback of page.frames.splice(0)) callback();
+    },
+    resize(width) {
+      root.clientWidth = width;
+      dispatch("window", "resize", {});
+    },
+    returnFromPageCache() {
+      dispatch("window", "pageshow", { persisted: true });
     },
     answerNative(answer) {
       for (const resolve of page.pendingAnswers.splice(0)) resolve(answer);
@@ -199,7 +229,40 @@ describe("the native iPhone app's Night Shade script", () => {
     page.domContentLoaded();
     await page.flush();
     assert.equal(page.isShaded(), true);
-    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false });
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false, surface: [41, 41, 41] });
+
+    const turnedLight = nativePage({ start: { ...light, knownDark: true }, inlineBackground: WHITE });
+    turnedLight.startHead();
+    turnedLight.startBody();
+    turnedLight.domContentLoaded();
+    turnedLight.drawFrame();
+    assert.equal(turnedLight.isShaded(), true);
+    assert.deepEqual(turnedLight.reports(), [{ type: "nightShadeState", active: true, dark: false, surface: [41, 41, 41] }], "a late first frame reports nothing");
+  });
+
+  test("reports the shaded color at the page's edge, and again when the page is resized or comes back", () => {
+    const open = (inlineBackground) => {
+      const page = nativePage({ start: light, inlineBackground });
+      page.startHead();
+      page.startBody();
+      assert.equal(page.reports().at(-1).surface, null, "unknown while the page loads");
+      page.domContentLoaded();
+      return page;
+    };
+    assert.deepEqual(open("rgb(255, 241, 229)").reports().at(-1).surface, [57, 47, 39]);
+    assert.deepEqual(open("rgb(255, 255, 0)").reports().at(-1).surface, [66, 66, 10], "each filter step clamps");
+    assert.deepEqual(open("rgba(255, 241, 229, 0.5)").reports().at(-1).surface, open("rgb(255, 248, 242)").reports().at(-1).surface);
+    const page = open("rgb(255, 241, 229)");
+    page.resize(900);
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: null, surface: [41, 41, 41] });
+    page.body.edges = { left: 8, right: 408 };
+    page.resize(400);
+    assert.deepEqual(page.reports().at(-1).surface, [41, 41, 41], "a shifted body leaves html showing beside it");
+    page.body.edges = { left: -0.4, right: 399.6 };
+    const before = page.reports().length;
+    page.returnFromPageCache();
+    assert.equal(page.reports().length, before + 1);
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false, surface: [57, 47, 39] });
   });
 
   test("lifts the shade from a page that turns out to have its own dark look", async () => {
@@ -209,11 +272,14 @@ describe("the native iPhone app's Night Shade script", () => {
     page.domContentLoaded();
     await page.flush();
     assert.equal(page.isShaded(), false);
-    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: false, dark: true });
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: false, dark: true, surface: null });
   });
 
   test("leaves a site it knows is dark alone", async () => {
     const page = nativePage({ start: { ...light, knownDark: true }, inlineBackground: DARK });
+    assert.deepEqual(page.reports(), [], "the last page is still on screen");
+    page.drawFrame();
+    assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();
     assert.equal(page.isShaded(), false);
@@ -224,11 +290,17 @@ describe("the native iPhone app's Night Shade script", () => {
 
   test("never shades a site that is off", async () => {
     const page = nativePage({ start: { ...light, mode: "disabled" }, inlineBackground: WHITE });
+    assert.deepEqual(page.reports(), [], "the last page is still on screen");
+    page.drawFrame();
+    assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();
     page.domContentLoaded();
     await page.flush();
     assert.equal(page.isShaded(), false);
+    page.head.appendChild(new FakeElement("style")).id = STYLE_ID;
+    page.resize(500);
+    assert.equal(page.reports().at(-1).active, false, "a page's own element with the style's id changes nothing");
   });
 
   test("in automatic mode shades only when the system is dark", () => {

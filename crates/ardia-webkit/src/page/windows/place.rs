@@ -73,6 +73,24 @@ pub fn place(owner: isize, wanted: &[Placed]) {
     }
 }
 
+pub fn draw_while_covered(host: isize, drawing: bool) -> bool {
+    let page = PAGES.with_borrow(|pages| {
+        pages
+            .values()
+            .find(|page| page.host.0 as isize == host)
+            .cloned()
+    });
+    let Some(page) = page else {
+        return false;
+    };
+    page.resting.set(!drawing);
+    if let Some(live) = page.live() {
+        let shown = drawing && page.placed.borrow().is_some();
+        let _ = unsafe { live.controller.SetIsVisible(shown) };
+    }
+    true
+}
+
 pub fn shown_in_window(tab: &TabId) -> bool {
     page_of(tab).is_some_and(|page| {
         page.placed.borrow().is_some() && unsafe { IsWindowVisible(page.host) }.as_bool()
@@ -293,7 +311,7 @@ impl Page {
             }
             let _ = ClientToScreen(owner, &mut origin);
         }
-        cloak(self.host, cloaked(owner));
+        cloak(self.host, self.resting.get() || cloaked(owner));
         if reshape {
             let radius = placed.radius.round() as i32;
             let holes: Vec<(RECT, i32)> = placed

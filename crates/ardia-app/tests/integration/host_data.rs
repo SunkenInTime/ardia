@@ -927,6 +927,83 @@ fn the_side_panel_shortcut_reopens_a_panel_closed_on_this_tab_before_the_panel_r
 }
 
 #[test]
+fn reopening_a_side_panel_closed_on_this_tab_loads_a_new_page_while_another_tab_still_has_it() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_side_panel_on_action_click("alpha", true);
+    });
+    let window = h.window();
+    let click = |tab: &TabId| {
+        h.app
+            .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+                tab: tab.clone(),
+                extension_id: "alpha".into(),
+                anchor: None,
+            });
+        h.app.pump();
+    };
+    let panel_pages = || -> Vec<EngineTabId> {
+        h.engine
+            .live_tabs()
+            .into_iter()
+            .filter(|tab| {
+                h.engine
+                    .tab_info(*tab)
+                    .is_ok_and(|info| info.url == "chrome-extension://alpha/panel.html")
+            })
+            .collect()
+    };
+    let first = h.active();
+    h.loaded_extensions(&window);
+    click(&first);
+    let second = h.new_tab(NewTab {
+        url: Some("https://second.example/".into()),
+        ..NewTab::default()
+    });
+    let _ = h.app.side_panel(&window);
+    h.app.pump();
+    let old = panel_pages();
+    assert_eq!(old.len(), 1, "both tabs share one panel page");
+
+    click(&second);
+    assert!(
+        h.app.side_panel(&window).is_none(),
+        "closed on the second tab"
+    );
+    assert_eq!(panel_pages(), old, "the first tab keeps its panel page");
+
+    let switch_to = |tab: &TabId| {
+        h.app.dispatch(Action::ActivateTab { tab: tab.clone() });
+        let _ = h.app.side_panel(&window);
+        h.app.pump();
+        h.app.side_panel(&window).is_some()
+    };
+    h.engine.set_extension_views_unsupported(true);
+    click(&second);
+    assert!(
+        h.app.side_panel(&window).is_none(),
+        "a refused reopen shows nothing"
+    );
+    assert_eq!(panel_pages(), old, "a refused reopen keeps the old page");
+    h.engine.set_extension_views_unsupported(false);
+    assert!(switch_to(&first), "still open on the first tab");
+    assert!(!switch_to(&second), "still closed on the second tab");
+    assert_eq!(panel_pages(), old, "switching tabs loads no page");
+
+    click(&second);
+    assert!(
+        h.app.side_panel(&window).is_some(),
+        "reopened on the second tab"
+    );
+    let new = panel_pages();
+    assert_eq!(new.len(), 1, "the old panel page is closed");
+    assert_ne!(new, old, "a new panel page loads");
+    assert!(switch_to(&first), "the first tab still has its panel");
+    assert_eq!(panel_pages(), new, "the first tab shows the new page");
+}
+
+#[test]
 fn two_toolbar_clicks_under_a_peek_with_its_own_side_panel_open_it_then_keep_it_closed() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         extensions_engine(engine);

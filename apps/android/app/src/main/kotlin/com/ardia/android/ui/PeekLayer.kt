@@ -152,7 +152,8 @@ fun PeekLayer(browser: Browser, browsing: Boolean) {
                 .semantics { paneTitle = PeekWords.PANE },
             shape = Corners.card,
             color = scheme.surface,
-            shadowElevation = 8.dp,
+            shadowElevation = liftOf(8.dp),
+            border = flatEdge(),
         ) {
             Column(Modifier.fillMaxSize()) {
                 PeekHeader(

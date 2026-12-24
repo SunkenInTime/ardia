@@ -222,7 +222,7 @@ struct PageMenuGapTests {
     let sites = SiteStore(defaults: defaults)
     var global = SiteNightShade.automatic
     let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] }, defaults: defaults)
+    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, nil, false)] }, defaults: defaults)
     #expect(controller.isOn(for: "a.example", isPrivate: false, dark: true))
     #expect(!controller.isOn(for: "a.example", isPrivate: false, dark: false))
     controller.setSite(false, host: "a.example", isPrivate: false)

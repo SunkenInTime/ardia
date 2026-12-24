@@ -21,13 +21,14 @@ function checkout(t) {
   const site = join(cwd, "apps/site/src/data/release.json");
   const pin = (channel) => join(cwd, "nix", `${channel}.json`);
   writeFileSync(site, '{"version":"0.2.9","linux":"0.2.9","windows":"0.2.9"}\n');
-  writeFileSync(pin("stable"), '{"version":"0.2.9","hash":"previous"}\n');
-  writeFileSync(pin("nightly"), '{"version":"0.2.10-nightly.9","hash":"previous"}\n');
+  writeFileSync(pin("stable"), '{"version":"0.2.9","hash":"previous","arm64":{"version":"0.2.8","hash":"previous"}}\n');
+  writeFileSync(pin("nightly"), '{"version":"0.2.10-nightly.9","hash":"previous","arm64":{"version":"0.2.10-nightly.8","hash":"previous"}}\n');
   writeFileSync(join(cwd, "README.md"), "Download Ardia 0.2.9");
   writeFileSync(join(cwd, "gh"), '#!/bin/sh\nprintf "%s" "$RELEASE"\n', { mode: 0o755 });
-  const run = (version, tarball, overrides = {}) => {
+  const run = (version, tarball, overrides = {}, armTarball) => {
     const assets = [{ name: `Ardia-${version}.dmg`, size: 42000000 }];
     if (tarball) assets.push({ name: `Ardia-${version}-linux-x64.tar.xz`, state: "uploaded", ...tarball });
+    if (armTarball) assets.push({ name: `Ardia-${version}-linux-arm64.tar.xz`, state: "uploaded", ...armTarball });
     const RELEASE = JSON.stringify({ assets, isDraft: false, isPrerelease: version.includes("-"), ...overrides });
     return spawnSync(process.execPath, [script, version], {
       cwd, encoding: "utf8", env: { PATH: `${cwd}:${process.env.PATH}`, RELEASE },
@@ -42,7 +43,24 @@ test("stable Linux releases pin the tarball digest in Nix format, including on a
     const result = run("0.2.10", { digest });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(site().linux, "0.2.10");
-    assert.deepEqual(pin("stable"), { version: "0.2.10", hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=" });
+    assert.deepEqual(pin("stable"), { version: "0.2.10", hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=", arm64: { version: "0.2.8", hash: "previous" } });
+  }
+});
+
+test("each Linux processor gets its own tarball's digest, and ARM64 keeps its release when a new one lacks it", (t) => {
+  const { run, pin } = checkout(t);
+  const armDigest = `sha256:${"0".repeat(64)}`;
+  const hash = "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=";
+  const arm64 = { version: "0.2.10", hash: `sha256-${"A".repeat(43)}=` };
+  assert.equal(run("0.2.10", { digest }, {}, { digest: armDigest }).status, 0);
+  assert.deepEqual(pin("stable"), { version: "0.2.10", hash, arm64 });
+  const later = run("0.2.11", { digest });
+  assert.equal(later.status, 0, later.stderr);
+  assert.match(later.stdout, /v0\.2\.11 has no Ardia-0\.2\.11-linux-arm64\.tar\.xz.* stays on 0\.2\.10/);
+  assert.deepEqual(pin("stable"), { version: "0.2.11", hash, arm64 });
+  for (const unfinished of [{}, { digest: armDigest, state: "starter" }]) {
+    assert.equal(run("0.2.12", { digest }, {}, unfinished).status, 1);
+    assert.deepEqual(pin("stable"), { version: "0.2.11", hash, arm64 });
   }
 });
 
@@ -54,7 +72,7 @@ test("nightly bumps only its own pin and compares build numbers numerically", (t
   assert.equal(site().linux, version);
   assert.equal(site().version, "0.2.9");
   assert.equal(pin("stable").version, "0.2.9");
-  const nightly = { version, hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=" };
+  const nightly = { version, hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=", arm64: { version: "0.2.10-nightly.8", hash: "previous" } };
   assert.deepEqual(pin("nightly"), nightly);
   assert.equal(run("0.2.10-nightly.9", { digest }).status, 1);
   assert.equal(site().linux, version);

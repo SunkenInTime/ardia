@@ -1,15 +1,28 @@
 import ArdiaDesign
+import ArdiaShell
 import SwiftUI
 
 nonisolated enum RowMetrics {
   static let minHeight: CGFloat = HitTarget.minimum
   static let spacing = Spacing.small
-  static let verticalInset = Spacing.hairline
+  static let verticalInset = Spacing.tight
+  static let lineGap = Spacing.scale[2]
   static let corner: CGFloat = Radius.row
-  static let leading = Spacing.medium
-  static let symbolSize = leading * SymbolSlot.pointsPerSide
-  static let trailingGlyph = TextRole.supporting.referenceSize
+  static let tile: CGFloat = 28
   static let trailingSlot: CGFloat = HitTarget.minimum
+  static let actionInset = Spacing.hairline
+}
+
+extension View {
+  @ViewBuilder
+  func liftShape(cornerRadius: CGFloat) -> some View {
+    #if os(iOS)
+    contentShape(.contextMenuPreview, .rect(cornerRadius: cornerRadius, style: .continuous))
+      .contentShape(.dragPreview, .rect(cornerRadius: cornerRadius, style: .continuous))
+    #else
+    self
+    #endif
+  }
 }
 
 nonisolated enum SymbolSlot {
@@ -21,7 +34,6 @@ nonisolated enum SearchInk {
   static let secondary = SemanticColor.supporting.scheme
   static let tertiary = ColorRoles.tertiaryInk
   static let rowIcon = SemanticColor.icon.scheme
-  static let rule = SemanticColor.border.scheme
 
   static func color(_ role: SchemeColor, scheme: ColorScheme, incognito: Bool) -> Color {
     role.resolved(for: incognito ? .dark : scheme).color
@@ -31,59 +43,14 @@ nonisolated enum SearchInk {
 nonisolated struct RowPlacement: Equatable, Sendable {
   let leadingInset: CGFloat
   let accessoryInset: CGFloat
-  let fieldBelow: Bool
 
   var textTrailing: CGFloat { leadingInset }
 
-  static let aboveField = RowPlacement(
+  static let phone = RowPlacement(
     leadingInset: SearchGeometry.fieldLeading,
-    accessoryInset: SearchGeometry.fieldTrailing,
-    fieldBelow: true
+    accessoryInset: SearchGeometry.fieldTrailing
   )
-  static let belowField = RowPlacement(leadingInset: Spacing.small, accessoryInset: 0, fieldBelow: false)
-}
-
-nonisolated enum SearchRowGroup: Hashable, Sendable {
-  case shortcut
-  case recent
-  case mac
-  case result
-
-  init(_ kind: SearchRow.Kind) {
-    switch kind {
-    case .currentPage, .paste: self = .shortcut
-    case .query(_, _, _, let remembered): self = remembered ? .recent : .result
-    case .macTab: self = .mac
-    case .page, .calculator, .browseForMe, .settings: self = .result
-    }
-  }
-}
-
-nonisolated struct SearchRowSection: Identifiable, Equatable, Sendable {
-  struct Entry: Equatable, Sendable {
-    let index: Int
-    let row: SearchRow
-  }
-
-  let group: SearchRowGroup
-  var entries: [Entry]
-
-  var id: String { "section:" + (entries.first?.row.id ?? "") }
-
-  static func split(_ rows: [SearchRow], nearestFirst: Bool) -> [SearchRowSection] {
-    var sections: [SearchRowSection] = []
-    for (index, row) in rows.enumerated() {
-      let group = SearchRowGroup(row.kind)
-      let entry = Entry(index: index, row: row)
-      if sections.last?.group == group {
-        sections[sections.count - 1].entries.append(entry)
-      } else {
-        sections.append(SearchRowSection(group: group, entries: [entry]))
-      }
-    }
-    guard !nearestFirst else { return sections }
-    return sections.reversed().map { SearchRowSection(group: $0.group, entries: $0.entries.reversed()) }
-  }
+  static let commandBar = RowPlacement(leadingInset: Spacing.small, accessoryInset: 0)
 }
 
 struct SearchRowActions {
@@ -97,6 +64,7 @@ struct SearchRowActions {
 }
 
 struct SearchRowView: View, Equatable {
+  let session: SearchSession
   let row: SearchRow
   let typedPrefix: Int?
   let incognito: Bool
@@ -106,9 +74,10 @@ struct SearchRowView: View, Equatable {
   let actions: SearchRowActions
 
   @Environment(\.colorScheme) private var scheme
+  @ScaledMetric(relativeTo: .body) private var tile = RowMetrics.tile
 
   nonisolated static func == (lhs: SearchRowView, rhs: SearchRowView) -> Bool {
-    lhs.row == rhs.row && lhs.typedPrefix == rhs.typedPrefix && lhs.incognito == rhs.incognito
+    lhs.session == rhs.session && lhs.row == rhs.row && lhs.typedPrefix == rhs.typedPrefix && lhs.incognito == rhs.incognito
       && lhs.highlighted == rhs.highlighted && lhs.wraps == rhs.wraps && lhs.placement == rhs.placement
   }
 
@@ -117,12 +86,14 @@ struct SearchRowView: View, Equatable {
       Button { actions.open(row) } label: { content }
         .buttonStyle(ArdiaPressStyle(.row, highlighted: highlighted))
         .containerShape(.rect(cornerRadius: RowMetrics.corner))
+        .liftShape(cornerRadius: RowMetrics.corner)
         .contextMenu { menu }
         .accessibilityHint(hint)
       if case .currentPage(let url, _) = row.kind {
         Button("Copy Link", systemImage: "link") { actions.copyLink(url) }
           .labelStyle(.iconOnly)
-          .font(.system(size: RowMetrics.trailingGlyph))
+          .textRole(.supporting)
+          .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
           .foregroundStyle(ink(SearchInk.rowIcon))
           .frame(width: RowMetrics.trailingSlot, height: HitTarget.minimum)
           .contentShape(.rect)
@@ -132,43 +103,76 @@ struct SearchRowView: View, Equatable {
     }
   }
 
+  private var content: some View {
+    let detail = supportingText
+    return HStack(spacing: RowMetrics.spacing) {
+      leading
+        .frame(width: min(tile, RowMetrics.tile * DynamicTypeCap.chrome), height: min(tile, RowMetrics.tile * DynamicTypeCap.chrome))
+      VStack(alignment: .leading, spacing: RowMetrics.lineGap) {
+        titleText
+          .textRole(titleRole)
+          .foregroundStyle(ink(SearchInk.primary))
+          .lineLimit(wraps ? 3 : 1)
+        if let detail {
+          Text(detail)
+            .textRole(.caption)
+            .foregroundStyle(ink(SearchInk.secondary))
+            .lineLimit(wraps ? 3 : 1)
+        }
+      }
+      .multilineTextAlignment(.leading)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      trailing.dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+    .padding(.leading, placement.leadingInset)
+    .padding(.trailing, trailingInset)
+    .padding(.vertical, RowMetrics.verticalInset)
+    .frame(minHeight: RowMetrics.minHeight)
+    .contentShape(.rect)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(accessibilityLabel(detail: detail))
+  }
+
   private var isBrowseForMe: Bool {
     if case .browseForMe = row.kind { return true }
     return false
   }
 
+  private var titleRole: TextRole {
+    switch row.kind {
+    case .query: .body
+    case .page, .macTab, .currentPage, .calculator, .browseForMe, .settings: .label
+    }
+  }
+
   private var trailingInset: CGFloat {
     switch row.kind {
     case .browseForMe, .macTab: placement.accessoryInset
-    case .currentPage: Spacing.hairline
-    case .query, .page, .calculator, .paste, .settings: placement.textTrailing
+    case .currentPage: RowMetrics.actionInset
+    case .query, .page, .calculator, .settings: placement.textTrailing
     }
   }
 
-  private var isHistoryRow: Bool {
-    guard typedPrefix == nil else { return false }
-    switch row.kind {
-    case .query(_, _, _, let remembered): return remembered
-    case .page: return true
-    default: return false
+  @ViewBuilder
+  private var leading: some View {
+    if isBrowseForMe, let symbol = row.symbol {
+      Image(systemName: symbol)
+        .textRole(.supporting)
+        .fontWeight(.semibold)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .foregroundStyle(ink(BadgeTone.accent.ink))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ink(BadgeTone.accent.fill), in: .circle)
+        .accessibilityHidden(true)
+    } else if let symbol = row.symbol {
+      Image(systemName: symbol)
+        .textRole(.supporting)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .foregroundStyle(ink(SearchInk.secondary))
+        .accessibilityHidden(true)
+    } else {
+      Favicon(image: nil, pageURL: row.pageURL, isPrivate: incognito, size: min(tile, RowMetrics.tile * DynamicTypeCap.chrome))
     }
-  }
-
-  private var content: some View {
-    SearchRowLabel(
-      title: titleText,
-      detail: isBrowseForMe ? nil : row.detail,
-      symbol: row.symbol,
-      pageURL: row.pageURL,
-      incognito: incognito,
-      wraps: wraps,
-      isAction: isBrowseForMe,
-      faded: isHistoryRow,
-      leadingInset: placement.leadingInset,
-      trailingInset: trailingInset,
-      trailing: trailing
-    )
-    .accessibilityLabel(accessibilityLabel)
   }
 
   @ViewBuilder
@@ -183,18 +187,33 @@ struct SearchRowView: View, Equatable {
         .accessibilityHidden(true)
     case .macTab(_, _, let device):
       Image(systemName: "laptopcomputer")
-        .font(.system(size: RowMetrics.trailingGlyph))
+        .textRole(.supporting)
         .symbolRenderingMode(.monochrome)
         .foregroundStyle(ink(SearchInk.rowIcon))
         .frame(width: RowMetrics.trailingSlot)
         .accessibilityLabel(device)
     case .currentPage:
-      Image(systemName: placement.fieldBelow ? "arrow.down.backward" : "arrow.up.backward")
-        .font(.system(size: RowMetrics.trailingGlyph))
+      Image(systemName: "arrow.up.backward")
+        .textRole(.supporting)
         .foregroundStyle(ink(SearchInk.rowIcon))
         .accessibilityHidden(true)
     default:
       EmptyView()
+    }
+  }
+
+  private var supportingText: String? {
+    switch row.kind {
+    case .page(let url, let title, nil), .currentPage(let url, let title):
+      guard !title.isEmpty, let host = Monogram.host(of: url), host != title else { return nil }
+      return host
+    case .macTab(let url, let title, _):
+      guard let host = Monogram.host(of: url), host != title else { return nil }
+      return host
+    case .browseForMe:
+      return nil
+    default:
+      return row.detail
     }
   }
 
@@ -203,18 +222,18 @@ struct SearchRowView: View, Equatable {
     guard let prefix = typedPrefix else { return Text(title) }
     let head = String(title.prefix(prefix))
     let tail = String(title.dropFirst(prefix))
-    return Text("\(Text(head).foregroundStyle(ink(SearchInk.secondary)))\(Text(tail))")
+    return Text("\(Text(head).foregroundStyle(ink(SearchInk.secondary)))\(Text(tail).font(TextRole.label.font))")
   }
 
   private func ink(_ role: SchemeColor) -> Color {
     SearchInk.color(role, scheme: scheme, incognito: incognito)
   }
 
-  private var accessibilityLabel: String {
+  private func accessibilityLabel(detail: String?) -> String {
     switch row.kind {
-    case .currentPage(_, let title): "Edit " + (title.isEmpty ? row.title : title)
-    case .macTab(_, _, let device): row.title + ", " + device
-    default: [row.title, row.detail].compactMap(\.self).joined(separator: ", ")
+    case .currentPage(_, let title): "Edit " + [title.isEmpty ? row.title : title, detail].compactMap(\.self).joined(separator: ", ")
+    case .macTab(_, _, let device): [row.title, detail, device].compactMap(\.self).joined(separator: ", ")
+    default: [row.title, detail].compactMap(\.self).joined(separator: ", ")
     }
   }
 
@@ -246,76 +265,8 @@ struct SearchRowView: View, Equatable {
       Button("Share", systemImage: "square.and.arrow.up") { actions.share(url) }
     case .calculator(_, let value):
       Button("Copy", systemImage: "doc.on.doc") { actions.copyValue(value) }
-    case .paste, .browseForMe, .settings:
+    case .browseForMe, .settings:
       EmptyView()
     }
-  }
-}
-
-struct SearchRowLabel<Trailing: View>: View {
-  let title: Text
-  let detail: String?
-  let symbol: String?
-  let pageURL: String?
-  let incognito: Bool
-  let wraps: Bool
-  var isAction = false
-  var faded = false
-  let leadingInset: CGFloat
-  let trailingInset: CGFloat
-  let trailing: Trailing
-
-  @Environment(\.colorScheme) private var scheme
-
-  var body: some View {
-    HStack(alignment: .center, spacing: RowMetrics.spacing) {
-      leading
-        .frame(width: RowMetrics.leading, height: RowMetrics.leading)
-      HStack(alignment: .firstTextBaseline, spacing: Spacing.tight) {
-        title
-          .textRole(isAction ? .label : .body)
-          .foregroundStyle(ink(faded ? SearchInk.secondary : SearchInk.primary))
-          .lineLimit(wraps ? 3 : 1)
-        if let detail {
-          Text(detail)
-            .textRole(.supporting)
-            .foregroundStyle(ink(faded ? SearchInk.tertiary : SearchInk.secondary))
-            .lineLimit(wraps ? 3 : 1)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      trailing
-    }
-    .padding(.leading, leadingInset)
-    .padding(.trailing, trailingInset)
-    .padding(.vertical, RowMetrics.verticalInset)
-    .frame(minHeight: RowMetrics.minHeight)
-    .contentShape(.rect)
-    .accessibilityElement(children: .combine)
-  }
-
-  @ViewBuilder
-  private var leading: some View {
-    if isAction, let symbol {
-      Image(systemName: symbol)
-        .font(.system(size: RowMetrics.symbolSize, weight: .semibold))
-        .foregroundStyle(ink(BadgeTone.accent.ink))
-        .frame(width: RowMetrics.leading, height: RowMetrics.leading)
-        .padding(Spacing.hairline)
-        .background(ink(BadgeTone.accent.fill), in: .circle)
-        .accessibilityHidden(true)
-    } else if let symbol {
-      Image(systemName: symbol)
-        .font(.system(size: RowMetrics.symbolSize))
-        .symbolRenderingMode(.monochrome)
-        .foregroundStyle(ink(SearchInk.rowIcon))
-        .accessibilityHidden(true)
-    } else {
-      Favicon(image: nil, pageURL: pageURL, isPrivate: incognito, size: FaviconSize.row)
-    }
-  }
-
-  private func ink(_ role: SchemeColor) -> Color {
-    SearchInk.color(role, scheme: scheme, incognito: incognito)
   }
 }

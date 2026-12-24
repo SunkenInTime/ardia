@@ -236,4 +236,27 @@ class CoreFlowTest {
         assertTrue(seen.any { it is CoreEvent.BookmarksChanged })
         assertTrue(seen.any { it is CoreEvent.TabsChanged })
     }
+
+    @Test
+    fun switchToOpenTabDefaultsOnAndDisablesDefaultTabRowWhenOff() = runBlocking {
+        val core = Core.open(config(folder.root))
+        assertEquals(SettingValue.Bool(true), core.settings().get(SettingKey.SWITCH_TO_OPEN_TAB))
+        val tab = checkNotNull(core.tabs().apply(open("https://example.com/"), now).opened)
+        val omnibox = core.omnibox()
+        val options = SuggestOptions(8u, now, null, null, false, RemoteSuggestions(emptyList(), emptyList()))
+
+        omnibox.configure(SearchConfig(engineId = "google", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = true))
+        val onFirst = omnibox.suggest("example.com", options, null).items.firstOrNull() as? Suggestion.Page
+        assertEquals(tab.id, onFirst?.tabId)
+
+        core.settings().set(SettingKey.SWITCH_TO_OPEN_TAB, SettingValue.Bool(false))
+        assertEquals(SettingValue.Bool(false), core.settings().get(SettingKey.SWITCH_TO_OPEN_TAB))
+        omnibox.configure(SearchConfig(engineId = "google", customEngines = emptyList(), websiteFirst = true, switchToOpenTab = false))
+        val offFirst = omnibox.suggest("example.com", options, null).items.firstOrNull() as? Suggestion.Page
+        assertNull(offFirst?.tabId)
+
+        core.checkpoint()
+        val reopened = Core.open(config(folder.root))
+        assertEquals(SettingValue.Bool(false), reopened.settings().get(SettingKey.SWITCH_TO_OPEN_TAB))
+    }
 }

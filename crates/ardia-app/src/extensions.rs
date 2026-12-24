@@ -192,6 +192,7 @@ pub struct SidePanelEntry {
     pub hidden: bool,
     pub shown_tabs: std::collections::HashSet<TabId>,
     pub closed_tabs: std::collections::HashSet<TabId>,
+    pub pages_before_reopen: std::collections::HashMap<TabId, Vec<EngineTabId>>,
     pub cards: Vec<SidePanelCard>,
     pub synced_for: Option<TabId>,
     pub sync_queued: bool,
@@ -1241,12 +1242,10 @@ impl AppCoordinator {
                 self.close_side_panel_on(window, shown_page);
             }
         } else {
-            self.open_side_panel(window, page, extension_id);
-            if let Some(shown) = shown_page
-                && let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
-            {
-                entry.closed_tabs.remove(&shown);
+            if let Some(shown) = &shown_page {
+                self.renew_side_panel_if_closed(window, shown);
             }
+            self.open_side_panel(window, page, extension_id);
         }
     }
 
@@ -1300,13 +1299,22 @@ impl AppCoordinator {
                 },
             );
         }
+        if let Some(tab) = &page {
+            self.renew_side_panel_if_closed(window, tab);
+        }
         if let Some(entry) = self.bridge.lock().side_panels.get_mut(window) {
-            if let Some(tab) = &page {
-                entry.closed_tabs.remove(tab);
-            }
             entry.opened = SIDE_PANEL_OPENS.fetch_add(1, Ordering::Relaxed) + 1;
         }
         self.sync_side_panel_on(window, page);
+    }
+
+    fn renew_side_panel_if_closed(&self, window: &WindowId, tab: &TabId) {
+        if let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
+            && entry.closed_tabs.contains(tab)
+        {
+            let pages = entry.cards.iter().map(|card| card.engine_tab).collect();
+            entry.pages_before_reopen.insert(tab.clone(), pages);
+        }
     }
 
     pub(crate) fn close_side_panel_on_tab(&self, window: &WindowId) {
@@ -1326,6 +1334,7 @@ impl AppCoordinator {
                 return;
             };
             entry.shown_tabs.remove(&tab);
+            entry.pages_before_reopen.remove(&tab);
             entry.closed_tabs.insert(tab);
             entry.shown_tabs.iter().any(|id| {
                 state
@@ -1357,13 +1366,15 @@ impl AppCoordinator {
     }
 
     fn sync_side_panel_on(&self, window: &WindowId, page: Option<TabId>) {
-        let Some((extension_id, closed)) = ({
+        let Some((extension_id, closed, pages_before_reopen)) = ({
             let mut bridge = self.bridge.lock();
             bridge.side_panels.get_mut(window).map(|entry| {
                 entry.synced_for = page.clone();
                 (
                     entry.extension_id.clone(),
                     page.as_ref().is_some_and(|t| entry.closed_tabs.contains(t)),
+                    page.as_ref()
+                        .and_then(|t| entry.pages_before_reopen.remove(t)),
                 )
             })
         }) else {
@@ -1371,7 +1382,9 @@ impl AppCoordinator {
         };
         if closed {
             self.hide_side_panel(window);
-            return;
+            if pages_before_reopen.is_none() {
+                return;
+            }
         }
         let Some(tab) = page else {
             return;
@@ -1414,8 +1427,15 @@ impl AppCoordinator {
             .side_panels
             .get(window)
             .and_then(|entry| {
-                let card = entry.cards.iter().find(|card| card.url == url)?;
-                let switched_back = entry.tab.as_ref() != Some(&tab) && card.owners.contains(&tab);
+                let card = entry.cards.iter().find(|card| {
+                    card.url == url
+                        && pages_before_reopen
+                            .as_ref()
+                            .is_none_or(|pages| !pages.contains(&card.engine_tab))
+                })?;
+                let switched_back = pages_before_reopen.is_none()
+                    && entry.tab.as_ref() != Some(&tab)
+                    && card.owners.contains(&tab);
                 Some((Some(card.engine_tab), switched_back))
             })
             .unwrap_or((None, false));
@@ -1454,12 +1474,18 @@ impl AppCoordinator {
                 return;
             };
             entry.shown_tabs.insert(tab.clone());
-            if !entry.cards.iter().any(|card| card.engine_tab == opened) {
-                entry.cards.push(SidePanelCard {
+            entry.closed_tabs.remove(&tab);
+            let mut dropped = Vec::new();
+            match entry.cards.iter_mut().find(|card| card.url == url) {
+                Some(card) if card.engine_tab != opened => {
+                    dropped.push(std::mem::replace(&mut card.engine_tab, opened));
+                }
+                Some(_) => {}
+                None => entry.cards.push(SidePanelCard {
                     url,
                     engine_tab: opened,
                     owners: Default::default(),
-                });
+                }),
             }
             for card in &mut entry.cards {
                 card.owners.remove(&tab);
@@ -1473,7 +1499,6 @@ impl AppCoordinator {
                     .is_some_and(|t| &t.window_id == window)
             };
             let closed = entry.closed_tabs.clone();
-            let mut dropped = Vec::new();
             entry.cards.retain(|card| {
                 let kept = card.engine_tab == opened
                     || card
@@ -2276,6 +2301,57 @@ mod tests {
         );
         assert_eq!(gate.release_all(), 1);
         world.app.poll_parked();
+    }
+
+    #[test]
+    fn a_reopened_side_panel_page_is_shared_with_a_peek_and_kept_for_its_other_tabs() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(3);
+        let app = &world.app;
+        let window = app.store().snapshot().window_order[0].clone();
+        let [base, peek, other] = &world.hidden[..] else {
+            panic!("three hidden tabs");
+        };
+        let shown = || {
+            app.bridge.lock().side_panels[&window]
+                .engine_tab
+                .expect("a panel page")
+        };
+        app.open_side_panel(&window, Some(world.front.clone()), "alpha");
+        for tab in [base, peek] {
+            app.sync_side_panel_on(&window, Some(tab.clone()));
+        }
+        world.pump();
+        let old = shown();
+        for tab in [base, peek] {
+            app.close_side_panel_on(&window, Some(tab.clone()));
+        }
+
+        app.renew_side_panel_if_closed(&window, peek);
+        app.open_side_panel(&window, Some(base.clone()), "alpha");
+        let renewed = shown();
+        assert_ne!(renewed, old, "reopening loads a new page");
+        app.sync_side_panel_on(&window, Some(peek.clone()));
+        assert_eq!(shown(), renewed, "the peek shares the new page");
+
+        app.bridge
+            .lock()
+            .side_panels
+            .get_mut(&window)
+            .expect("the panel")
+            .cards[0]
+            .url = "chrome-extension://alpha/first.html".into();
+        app.dispatch_quietly(ardia_state::Action::CloseTabs {
+            tabs: vec![base.clone(), peek.clone()],
+            last_closes_window: false,
+        });
+        world.pump();
+        app.sync_side_panel_on(&window, Some(other.clone()));
+        assert_ne!(shown(), renewed, "the other tab has its own page");
+        assert!(
+            world.engine.live_tabs().contains(&renewed),
+            "the front tab still owns the reopened page"
+        );
     }
 
     fn queued_extension_confirmation(enabled: Option<bool>, retry_succeeds: Option<bool>) {

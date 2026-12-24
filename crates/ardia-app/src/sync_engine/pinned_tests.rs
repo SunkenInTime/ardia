@@ -19,6 +19,7 @@ use ardia_theme::ProfileColor;
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
+use ardia_state::closed::{Removed, forget_removed_pages};
 use ardia_sync::adapters::pinned::open_tabs::{
     OPEN_GROUP, OPEN_TAB, OPEN_TABS_ON, closed_open_tabs,
 };
@@ -979,4 +980,37 @@ fn auto_cleanup_remote_close_and_shared_window_cleanup_preserve_open_tabs() {
     });
     assert_eq!(a.count_key("s1"), 0);
     assert!(closed_open_tabs(&before, &a.state(), false).is_empty());
+}
+
+#[test]
+fn a_cleaned_up_tab_stays_closed_here_and_open_elsewhere_after_clearing_the_history() {
+    for deleted_elsewhere in [false, true] {
+        let (folder, mut a, mut b) = open_pair();
+        a.add_regular("wA", "t1", "https://one.example/");
+        sync_both(&folder, &mut a, &mut b);
+        assert!(b.has_tab("t1"));
+        let before = a.state();
+        a.dispatch(Action::CleanUpTabs {
+            tabs: vec![TabId::new("t1")],
+        });
+        assert_eq!(a.send_closes_since(&before), 0);
+        if deleted_elsewhere {
+            a.edit(|s| {
+                let pages = ["https://one.example/".to_owned()];
+                forget_removed_pages(s, &profile(), Removed::Pages(&pages), &|_| true);
+            });
+        } else {
+            a.dispatch(Action::ClearHistory {
+                profile: profile(),
+                since: None,
+                until: NOW,
+            });
+        }
+        assert!(a.reopenable("one"));
+        for _ in 0..3 {
+            sync_both(&folder, &mut a, &mut b);
+        }
+        assert!(!a.has_tab("t1") && b.has_tab("t1"));
+        assert_eq!(a.count_url("https://one.example/"), 0);
+    }
 }

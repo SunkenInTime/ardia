@@ -49,6 +49,7 @@ mod reopen;
 mod settings_ops;
 mod shared_ungroup;
 mod shown_counts;
+mod split_beside;
 mod split_ops;
 mod split_origins;
 mod sync_mark;
@@ -790,12 +791,11 @@ impl<'a> Tx<'a> {
                 background,
                 place,
             } => self.move_group_to_profile(&group, &profile, background, place.as_ref()),
-            Action::SplitTabs { tabs, orientation } => {
-                self.split_tabs(&tabs, orientation).map(|_| ())
-            }
+            Action::SplitTabs { tabs, orientation } => self.split_tabs(&tabs, orientation),
             Action::OpenSplitPane { window, side, url } => {
                 self.open_split_pane(&window, side, url).map(|_| ())
             }
+            Action::SplitBeside { tab, side } => self.split_beside(&tab, side),
             Action::RemoveFromSplit { tab } => self.remove_from_split(tab),
             Action::Unsplit { split } => self.unsplit(split),
             Action::SwapPanes { a, b } => self.swap_panes(a, b),
@@ -950,9 +950,8 @@ impl<'a> Tx<'a> {
                 favicon,
             } => self.update_visit(profile, url, title, favicon),
             Action::RemoveHistory { profile, url } => self.remove_history(profile, url),
-            Action::RemoveHistoryPages { profile, urls } => {
-                self.remove_history_pages(profile, urls)
-            }
+            Action::RemoveHistoryPages { profile, urls } => self.remove_pages(profile, urls),
+            Action::DropHistoryPages { profile, urls } => self.drop_pages(profile, urls),
             Action::ClearHistory {
                 profile,
                 since,
@@ -1120,7 +1119,7 @@ impl BrowserState {
         } else {
             self.refresh_frozen_count();
         }
-        let out = self.finish_settling(prev, now, out, false);
+        let out = self.finish_settling(prev, now, out, Some(ids));
         (self, out)
     }
 
@@ -1129,7 +1128,7 @@ impl BrowserState {
         prev: &BrowserState,
         now: Millis,
         mut out: Outcome,
-        plain: bool,
+        shares: Option<&IdGen>,
     ) -> Outcome {
         let next = self;
         if crate::auto_clean_up::settle_changes(next, prev, now) {
@@ -1139,9 +1138,8 @@ impl BrowserState {
             next.groups = Arc::new(groups);
             out.changes.note(Topics::GROUPS, false);
         }
-        if !plain && let Some(settled) = crate::pin_share::settle_shared_pins(next, prev) {
-            out.changes.note_settled(next, &settled);
-            *next = settled;
+        if let Some(ids) = shares {
+            out = next.settle_pins_between_windows(prev, now, ids, out);
         }
         if let Some(settled) = peek::settle_stranded_peeks(next) {
             out.changes.note_settled(next, &settled);

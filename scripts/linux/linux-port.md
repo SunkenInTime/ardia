@@ -2068,6 +2068,8 @@ longer reached from the GPUI app.
   blocking listener: first tab paint was about 3.8 s instead of 2.0 s on an existing profile. The smoke test's
   `content-blocker` check fails a package whose `js/background.js` lacks this delay or the 600 s update delay after
   launch, or whose blocker has no seed that `js/start.js` loads.
+  An update from blocker version `1.77.4b45` or later with an unchanged `compiledMagic` builds this engine again from the
+  compiled lists it already has and compiles only My filters again; any other update compiles every list again (#14930).
 
 ### Memory Saver
 
@@ -2673,14 +2675,17 @@ Mac leaves `source` out too when it doesn't know.
 
 ### A second launch beside a running Ardia
 
-If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an
-already running Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only`
-marker before invoking that mode. In `BasicStartupComplete` the engine checks the original arguments and
-uses the existing `ardia.lock` and control socket protocol. It always exits there, including if the browser
-quit. No renderer starts and no sandbox switch is added. An older engine, a missing socket, files or additional
-switches leave the sandbox refusal in place. Exit zero means the running browser accepted the links for
-processing. An opening rule can still cancel or redirect them. If the connection closes or the reply times out
-after sending, check the running browser before retrying. The launcher never resends an unconfirmed request.
+If the AppImage launcher cannot start Chromium’s sandbox, it can still pass HTTP and HTTPS links to an already running
+Ardia. It checks for the control socket and for the engine’s retained `--ardia-hand-off-only` marker before invoking
+that mode. In `BasicStartupComplete` the engine checks the original arguments, percent-encodes the non-ASCII
+characters after each host that the running Ardia refuses (`UNSAFE_RANGES` in `crates/ardia-app/src/links.rs`), with
+each invalid UTF-8 byte as U+FFFD, and uses the existing `ardia.lock` and control socket protocol. Nothing is sent if
+any link has no host, one of those characters or bytes before its path, or an ASCII space, control character or DEL
+anywhere. It always exits there, including if the browser quit. No renderer starts and no sandbox switch is added. An
+older engine, a missing socket, files or additional switches leave the sandbox refusal in place. Exit zero means the
+running browser accepted the links for processing. An opening rule can still cancel or redirect them. If the
+connection closes or the reply times out after sending, check the running browser before retrying. The launcher never
+resends an unconfirmed request.
 
 When the engine hosts the GPUI app, a second launch for the same data folder never becomes a second browser. A launch
 normally reaches the running browser through Chromium's process singleton, which hands over its command line as stock:

@@ -1,0 +1,10 @@
+id: frameless-window-without-decorations
+valid:
+  - "fn f() -> WindowOptions { WindowOptions { window_background: WindowBackgroundAppearance::Transparent, window_decorations: Some(WindowDecorations::Client), kind: WindowKind::PopUp, ..WindowOptions::default() } }"
+  - "fn f() -> WindowOptions { WindowOptions { kind: WindowKind::PopUp, window_decorations, ..WindowOptions::default() } }"
+  - "fn f() -> WindowOptions { WindowOptions { kind: WindowKind::Normal, window_background: WindowBackgroundAppearance::Opaque, ..WindowOptions::default() } }"
+  - "fn f() -> WindowOptions { WindowOptions { titlebar: Some(TitlebarOptions::default()), focus: true, ..WindowOptions::default() } }"
+invalid:
+  - "fn f() -> WindowOptions { WindowOptions { window_background: WindowBackgroundAppearance::Transparent, focus: true, ..WindowOptions::default() } }"
+  - "fn f() -> gpui::WindowOptions { gpui::WindowOptions { kind: gpui::WindowKind::PopUp, ..Default::default() } }"
+  - "fn f() -> WindowOptions { WindowOptions { window_background: gpui::WindowBackgroundAppearance::Transparent, kind: WindowKind::PopUp, is_movable: false, ..WindowOptions::default() } }"

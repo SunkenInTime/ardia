@@ -4,6 +4,10 @@ use super::{KeptAwake, SleepVeto};
 
 pub(super) const DEVTOOLS_CLIENT_ATTACHED: i32 = 24;
 
+const EARLIER_DISCARD_FAILED: i32 = 2;
+
+const PAGE_REASONS: std::ops::Range<i32> = 100..ardia_engine::KEPT_SLEPT_PAST_SOFT_KEEPS;
+
 const OVERRIDDEN_BY_ASKING: [i32; 10] = [6, 7, 13, 14, 23, 25, 100, 101, 102, 103];
 
 pub fn slept_past_soft_keeps(kept_by: &[i32]) -> bool {
@@ -50,6 +54,20 @@ fn engine_code_veto(code: i32) -> SleepVeto {
         104 => SleepVeto::LiveConnection,
         _ => SleepVeto::Other,
     }
+}
+
+pub(super) fn may_hold_typed_text(kept_by: &[i32]) -> bool {
+    let typed_text_unchecked =
+        !kept_by.is_empty() && kept_by.iter().all(|code| PAGE_REASONS.contains(code));
+    typed_text_unchecked
+        || kept_by
+            .iter()
+            .any(|code| engine_code_veto(*code) == SleepVeto::TypedInput)
+}
+
+pub(super) fn page_went_unchecked(kept_by: &[i32]) -> bool {
+    kept_by.contains(&ardia_engine::KEPT_ALREADY_ASLEEP)
+        || kept_by.contains(&EARLIER_DISCARD_FAILED)
 }
 
 pub fn engine_veto(kept_by: &[i32]) -> Option<SleepVeto> {

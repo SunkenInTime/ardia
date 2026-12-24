@@ -121,6 +121,17 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn stop_cast_route(&self, route_id: &str) {
+        let Some(engine) = self.engine() else {
+            return;
+        };
+        if let Err(problem) = engine.global(GlobalCommand::TerminateCastRoute {
+            route_id: route_id.to_owned(),
+        }) {
+            log::warn!("casting to {route_id} didn't stop: {problem}");
+        }
+    }
+
     pub(crate) fn stop_cast(&self, tab: &TabId, device: &str) {
         let Some(dialog) = self.cast_dialog_for(tab) else {
             return;

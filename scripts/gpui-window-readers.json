@@ -39,7 +39,6 @@
     "crates/ardia-app/src/hidden_windows/reservation.rs": ["reserve_hidden"],
     "crates/ardia-app/src/icon_loader.rs": ["refresh_favicon_windows"],
     "crates/ardia-app/src/idle_profiles.rs": ["container_data", "shown_engine_profiles", "unload_idle_profile"],
-    "crates/ardia-app/src/import_run/platform/macos.rs": ["read_safari"],
     "crates/ardia-app/src/import_run/read/mod.rs": ["dia_profile_tabs"],
     "crates/ardia-app/src/import_run/spaces.rs": ["import_space"],
     "crates/ardia-app/src/last_window.rs": ["closed_window_waits", "opens_a_fresh_window", "restore_properties"],
@@ -111,7 +110,7 @@
     "crates/ardia-app/src/webkit/notifications.rs": ["webkit_notification_tab", "worker_window_for"]
   },
   "startsOnceShown": {
-    "crates/ardia-app/src/auto_clean_up.rs": ["clean_up_window", "sweep"]
+    "crates/ardia-app/src/auto_clean_up.rs": ["sweep"]
   },
   "givenShownState": {
     "crates/ardia-app/src/control_ops/menus/macos.rs": ["menu_bar_rows"],

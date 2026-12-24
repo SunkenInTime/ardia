@@ -1,10 +1,13 @@
 use std::sync::Weak;
 
-use ashpd::desktop::global_shortcuts::{BindShortcutsOptions, GlobalShortcuts, NewShortcut};
+use ashpd::desktop::global_shortcuts::{
+    Activated, BindShortcutsOptions, Deactivated, GlobalShortcuts, NewShortcut,
+};
 use ashpd::desktop::{CreateSessionOptions, Session};
+use ashpd::zbus;
+use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::Either;
-use futures::{FutureExt, Stream, StreamExt};
 
 use super::{hop, pressed, revoked};
 use crate::coordinator::AppCoordinator;
@@ -27,7 +30,6 @@ enum Op {
 pub struct KeySignal {
     pub session: String,
     pub id: String,
-    pub at: u64,
     pub down: bool,
     pub token: Option<String>,
 }
@@ -177,10 +179,6 @@ async fn release(bound: &mut Bound) {
     }
 }
 
-fn millis(at: std::time::Duration) -> u64 {
-    u64::try_from(at.as_millis()).unwrap_or(u64::MAX)
-}
-
 fn activation_token(
     options: &std::collections::HashMap<String, ashpd::zvariant::OwnedValue>,
 ) -> Option<String> {
@@ -188,23 +186,36 @@ fn activation_token(
     (!token.is_empty()).then(|| token.to_owned())
 }
 
-pub fn ready_in_order<S: Stream<Item = KeySignal> + Unpin>(
-    first: KeySignal,
-    signals: &mut S,
-) -> Vec<KeySignal> {
-    let mut batch = vec![first];
-    while let Some(Some(signal)) = signals.next().now_or_never() {
-        batch.push(signal);
+pub fn key_signal(message: &zbus::Message) -> Option<KeySignal> {
+    let body = message.body();
+    match message.header().member()?.as_str() {
+        "Activated" => {
+            let press: Activated = body.deserialize().ok()?;
+            Some(KeySignal {
+                session: press.session_handle().as_str().to_owned(),
+                id: press.shortcut_id().to_owned(),
+                down: true,
+                token: activation_token(press.options()),
+            })
+        }
+        "Deactivated" => {
+            let release: Deactivated = body.deserialize().ok()?;
+            Some(KeySignal {
+                session: release.session_handle().as_str().to_owned(),
+                id: release.shortcut_id().to_owned(),
+                down: false,
+                token: None,
+            })
+        }
+        _ => None,
     }
-    batch.sort_by_key(|signal| signal.at);
-    batch
 }
 
 pub fn admit(presses: &mut Presses, role: HotKeyRole, signal: &KeySignal) -> bool {
     if signal.down {
-        presses.pressed(role, signal.at)
+        presses.pressed(role)
     } else {
-        presses.released(role, signal.at);
+        presses.released(role);
         false
     }
 }
@@ -225,59 +236,40 @@ async fn serve(coordinator: Weak<AppCoordinator>, waiting: UnboundedReceiver<Op>
             return refuse_everything(&coordinator, waiting).await;
         }
     };
-    let signals = futures::try_join!(portal.receive_activated(), portal.receive_deactivated());
-    let (activated, deactivated) = match signals {
+    let mut keys = match portal.receive_all_signals().await {
         Ok(signals) => signals,
         Err(problem) => {
             log::info!("the global shortcuts portal didn't report presses: {problem}");
             return refuse_everything(&coordinator, waiting).await;
         }
     };
-    let presses_in = activated
-        .map(|press| KeySignal {
-            session: press.session_handle().as_str().to_owned(),
-            id: press.shortcut_id().to_owned(),
-            at: millis(press.timestamp()),
-            down: true,
-            token: activation_token(press.options()),
-        })
-        .boxed_local();
-    let releases_in = deactivated
-        .map(|release| KeySignal {
-            session: release.session_handle().as_str().to_owned(),
-            id: release.shortcut_id().to_owned(),
-            at: millis(release.timestamp()),
-            down: false,
-            token: None,
-        })
-        .boxed_local();
-    let mut keys = futures::stream::select(presses_in, releases_in);
     let mut waiting = waiting;
     let mut sessions: [Bound; 2] = [None, None];
     let mut presses = Presses::default();
     loop {
-        let signals = match futures::future::select(waiting.next(), keys.next()).await {
+        let message = match futures::future::select(waiting.next(), keys.next()).await {
             Either::Left((Some(op), _)) => {
                 apply(&portal, &coordinator, &mut sessions, &mut presses, op).await;
                 continue;
             }
-            Either::Right((Some(first), _)) => ready_in_order(first, &mut keys),
+            Either::Right((Some(message), _)) => message,
             Either::Left((None, _)) | Either::Right((None, _)) => return,
         };
-        for signal in signals {
-            let Some(role) = role_of(&signal.id) else {
-                continue;
-            };
-            let live = sessions[role.index()]
-                .as_ref()
-                .map(|live| (live.ticket, live.path.as_str()));
-            let Some(ticket) = ticket_for(live, &signal) else {
-                continue;
-            };
-            if admit(&mut presses, role, &signal) {
-                let token = signal.token;
-                hop(&coordinator, move |app| pressed(app, role, ticket, token));
-            }
+        let Some(signal) = key_signal(&message) else {
+            continue;
+        };
+        let Some(role) = role_of(&signal.id) else {
+            continue;
+        };
+        let live = sessions[role.index()]
+            .as_ref()
+            .map(|live| (live.ticket, live.path.as_str()));
+        let Some(ticket) = ticket_for(live, &signal) else {
+            continue;
+        };
+        if admit(&mut presses, role, &signal) {
+            let token = signal.token;
+            hop(&coordinator, move |app| pressed(app, role, ticket, token));
         }
     }
 }
@@ -327,62 +319,96 @@ async fn apply(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        KeySignal, activation_token, admit, ready_in_order, role_of, shortcut_id, ticket_for,
-    };
+    use super::{KeySignal, activation_token, admit, key_signal, role_of, shortcut_id, ticket_for};
     use crate::global_hotkey::registry::Presses;
     use crate::global_hotkey::search::HotKeyRole;
-    use ashpd::zvariant::{OwnedValue, Str};
-    use futures::{FutureExt, StreamExt};
+    use ashpd::zbus;
+    use ashpd::zvariant::{ObjectPath, OwnedValue, Str, Value};
 
-    fn signal(role: HotKeyRole, at: u64, down: bool) -> KeySignal {
+    const SESSION: &str = "/org/freedesktop/portal/desktop/session/1_7/new";
+
+    fn sent(name: &str, role: HotKeyRole, at: u64) -> zbus::Message {
+        let options = std::collections::HashMap::from([("activation_token", Value::from("xdg"))]);
+        let session = ObjectPath::try_from(SESSION).expect("a session path");
+        zbus::Message::signal(
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.GlobalShortcuts",
+            name,
+        )
+        .and_then(|signal| signal.build(&(session, shortcut_id(role), at, options)))
+        .expect("a portal signal")
+    }
+
+    fn signal(role: HotKeyRole, down: bool) -> KeySignal {
         KeySignal {
-            session: "/org/freedesktop/portal/desktop/session/1_7/new".to_owned(),
+            session: SESSION.to_owned(),
             id: shortcut_id(role).to_owned(),
-            at,
             down,
-            token: None,
+            token: down.then(|| "xdg".to_owned()),
+        }
+    }
+
+    fn fires(messages: &[zbus::Message]) -> Vec<bool> {
+        let mut presses = Presses::default();
+        messages
+            .iter()
+            .map(|message| {
+                let signal = key_signal(message).expect("a key signal");
+                let role = role_of(&signal.id).expect("our shortcut");
+                admit(&mut presses, role, &signal)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_press_fires_on_a_desktop_that_sends_zero_for_every_time() {
+        use HotKeyRole::Search;
+        let press = || sent("Activated", Search, 0);
+        let release = || sent("Deactivated", Search, 0);
+        assert_eq!(
+            fires(&[press(), release(), press(), release(), press()]),
+            [true, false, true, false, true]
+        );
+        assert_eq!(
+            fires(&[press(), press(), press(), release(), press()]),
+            [true, false, false, false, true],
+            "a held key still counts as one press"
+        );
+    }
+
+    #[test]
+    fn overlapping_presses_fire_in_the_order_they_arrive_whatever_their_times_say() {
+        use HotKeyRole::{Little, Search};
+        for times in [[0; 5], [1, 2, 3, 4, 5], [5, 4, 3, 2, 1]] {
+            let messages = [
+                sent("Activated", Little, times[0]),
+                sent("Activated", Search, times[1]),
+                sent("Deactivated", Search, times[2]),
+                sent("Deactivated", Little, times[3]),
+                sent("Activated", Search, times[4]),
+            ];
+            assert_eq!(fires(&messages), [true, true, false, false, true]);
         }
     }
 
     #[test]
-    fn overlapping_presses_replay_in_order_before_the_held_key_gate() {
-        use HotKeyRole::{Little, Search};
-        let downs = futures::stream::iter([signal(Little, 1, true), signal(Search, 2, true)]);
-        let ups = futures::stream::iter([signal(Search, 3, false), signal(Little, 4, false)]);
-        let mut keys = futures::stream::select(downs, ups);
-        let first = keys
-            .next()
-            .now_or_never()
-            .flatten()
-            .expect("a signal is ready");
-        let batch = ready_in_order(first, &mut keys);
-        assert_eq!(
-            batch.iter().map(|signal| signal.at).collect::<Vec<_>>(),
-            [1, 2, 3, 4]
-        );
-        let mut presses = Presses::default();
-        let fired: Vec<_> = batch
-            .iter()
-            .filter(|signal| {
-                admit(
-                    &mut presses,
-                    role_of(&signal.id).expect("our shortcut"),
-                    signal,
-                )
-            })
-            .map(|signal| signal.at)
-            .collect();
-        assert_eq!(fired, [1, 2]);
-        assert!(
-            admit(&mut presses, Search, &signal(Search, 5, true)),
-            "Search's next real press still fires after both keys were released"
-        );
+    fn only_presses_and_releases_are_read_from_the_portal() {
+        for role in HotKeyRole::ALL {
+            assert_eq!(
+                key_signal(&sent("Activated", role, 7)),
+                Some(signal(role, true))
+            );
+            assert_eq!(
+                key_signal(&sent("Deactivated", role, 7)),
+                Some(signal(role, false))
+            );
+            assert_eq!(key_signal(&sent("ShortcutsChanged", role, 7)), None);
+        }
     }
 
     #[test]
     fn a_signal_from_a_replaced_session_never_reaches_the_new_binding() {
-        let current = signal(HotKeyRole::Little, 7, true);
+        let current = signal(HotKeyRole::Little, true);
         let live = Some((9, current.session.as_str()));
         assert_eq!(ticket_for(live, &current), Some(9));
         let stale = KeySignal {

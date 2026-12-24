@@ -1,0 +1,31 @@
+id: frameless-window-without-decorations
+language: rust
+severity: error
+message: "a see-through or pop-up window doesn't say which frame it wants, so GPUI asks for the desktop's own and KDE draws a title bar and border around it"
+note: "Set window_decorations: Some(WindowDecorations::Client) next to window_background and kind. GNOME never draws a frame for the app, so the mistake can't be seen there."
+files:
+  - crates/**/*.rs
+ignores:
+  - third_party/**
+  - crates/**/macos.rs
+  - crates/**/tests/**
+rule:
+  kind: struct_expression
+  all:
+    - has:
+        field: name
+        regex: '(^|::)WindowOptions$'
+    - has:
+        field: body
+        has:
+          kind: field_initializer
+          regex: '^(window_background:[\s\S]*\bWindowBackgroundAppearance::Transparent|kind:[\s\S]*\bWindowKind::PopUp)\b'
+    - not:
+        has:
+          field: body
+          has:
+            any:
+              - kind: field_initializer
+                regex: '^window_decorations:'
+              - kind: shorthand_field_initializer
+                regex: '^window_decorations$'

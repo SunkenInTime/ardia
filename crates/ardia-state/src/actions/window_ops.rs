@@ -337,10 +337,12 @@ impl Tx<'_> {
     pub(crate) fn close_window(&mut self, window: &WindowId, keeps_last: bool) -> usize {
         let mut handed_over = 0;
         let mut pins_heir: Option<PinsHeir> = None;
+        let mut left = Vec::new();
         if self.s.windows.contains_key(window) {
-            let back = crate::pin_share::return_shared_pages(self.s, window);
-            self.out.changes.note_settled(self.s, &back);
-            *self.s = back;
+            let leaving = crate::pin_share::leave_shared_pages(self.s, window);
+            self.out.changes.note_settled(self.s, &leaving.state);
+            *self.s = leaving.state;
+            left = leaving.left;
             pins_heir = self.pins_heir(window);
             handed_over = self.hand_over_tabs(window);
         }
@@ -434,6 +436,7 @@ impl Tx<'_> {
         if let Some(heir) = pins_heir {
             self.hand_over_pins(heir);
         }
+        self.record_left_pages(left);
         handed_over
     }
 

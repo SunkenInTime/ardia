@@ -29,6 +29,8 @@ struct PagePlaceholder: View {
     Group {
       if let themed {
         Color(rgb: themed)
+      } else if let background = page.backgroundColor {
+        Color(rgb: background)
       } else {
         ColorRoles.canvasSurface.color
       }

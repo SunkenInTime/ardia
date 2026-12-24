@@ -42,7 +42,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal enum class SettingsPane(val title: String) {
     Root("Settings"),
-    Sync("Sync With Mac"),
+    Sync("Sync With Computer"),
     General("General"),
     Passwords(PasswordsWords.title),
     Tabs("Tabs"),

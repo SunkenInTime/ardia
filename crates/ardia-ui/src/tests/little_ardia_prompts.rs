@@ -6,7 +6,7 @@ use ardia_theme::layout::panel::POPOVER_MARGIN;
 use gpui::{Bounds, Pixels, TestAppContext, VisualTestContext, WindowHandle, px, size};
 
 use super::support::OpenWindow;
-use crate::host_data::HostTopics;
+use crate::host_data::{ExtensionInstallView, HostTopics};
 use crate::little_ardia::LittleArdiaWindowView;
 use crate::mock::{HostCall, MockUiHost};
 use crate::site::model::{
@@ -449,7 +449,7 @@ fn window_prompt_actions_fit_a_narrow_window_at_maximum_scale(cx: &mut TestAppCo
         "{detail:?} {cancel:?} {close:?}"
     );
     assert!(cancel.bottom() < close.top(), "{cancel:?} {close:?}");
-    visual.simulate_click(gpui::point(px(5.), px(5.)), gpui::Modifiers::none());
+    visual.simulate_click(cancel.center(), gpui::Modifiers::none());
     visual.run_until_parked();
     assert_eq!(reply.try_recv(), Ok(Some(1)));
 
@@ -587,4 +587,59 @@ fn little_ardia_shows_an_extension_requested_popup_and_dismisses_it_first(cx: &m
             .iter()
             .any(|call| matches!(call, HostCall::CloseWindow(_)))
     );
+}
+
+#[gpui::test]
+fn little_ardia_asks_before_adding_an_extension_and_stays_open(cx: &mut TestAppContext) {
+    let little = Little::open(cx);
+    let window = little
+        .handle
+        .with_view(cx, |view, _, _| view.window_id().clone());
+    let [min_width, min_height] = ardia_theme::layout::LITTLE_ARDIA_MIN_SIZE;
+    let visual = little.visual(cx);
+    visual.simulate_resize(size(px(min_width), px(min_height)));
+    for (request, accepted) in [("by-escape", false), ("by-button", true)] {
+        little.host.take_calls();
+        little.host.set_extension_install(
+            window.clone(),
+            ExtensionInstallView {
+                request_id: request.into(),
+                name: "Reader".into(),
+                kind: "permissions".into(),
+                icon: None,
+                permissions: vec!["Read browsing history".into(); 30],
+            },
+        );
+        cx.run_until_parked();
+        let dialog = little.drawn(cx, "extension-install");
+        assert!(little.host.page_is_inert(&window));
+        for button in ["install-cancel", "install-accept"] {
+            let bounds = little.drawn(cx, button);
+            assert!(
+                bounds.left() >= px(0.0)
+                    && bounds.right() <= px(min_width)
+                    && bounds.bottom() <= px(min_height),
+                "{button} stays inside the smallest window: {bounds:?} in {dialog:?}"
+            );
+        }
+        if accepted {
+            little.click(cx, "install-accept");
+        } else {
+            cx.simulate_keystrokes(little.handle.into(), "escape");
+            cx.run_until_parked();
+        }
+        assert!(little.bounds(cx, "extension-install").is_none());
+        assert!(!little.host.page_is_inert(&window));
+        let calls = little.host.take_calls();
+        assert!(
+            calls.contains(&HostCall::ResolveInstall(request.into(), accepted)),
+            "{request}: {calls:?}"
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, HostCall::CloseWindow(_))),
+            "the question takes Escape, Little Ardia stays open"
+        );
+    }
 }

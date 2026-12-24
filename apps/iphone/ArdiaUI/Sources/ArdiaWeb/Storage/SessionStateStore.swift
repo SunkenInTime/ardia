@@ -31,9 +31,11 @@ nonisolated public final class SessionStateStore: Sendable {
     return SessionStateStore(directory: base?.appending(path: "ArdiaWeb/Sessions", directoryHint: .isDirectory))
   }
 
-  public func save(_ data: Data, for tabID: String) {
-    guard data.count <= Self.longest, file(for: tabID) != nil else { return }
+  @discardableResult
+  public func save(_ data: Data, for tabID: String) -> Bool {
+    guard data.count <= Self.longest, file(for: tabID) != nil else { return false }
     enqueue(.write(data), for: tabID)
+    return true
   }
 
   public func remove(_ tabID: String) {

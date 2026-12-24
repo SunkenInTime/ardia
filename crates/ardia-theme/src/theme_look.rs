@@ -6,6 +6,9 @@ use serde_json::{Map, Value};
 
 use crate::tokens::TypeSize;
 
+mod schema;
+pub(crate) use schema::{look_schema, schema_number};
+
 pub const LOOK_KEYS: [&str; 4] = ["type", "metrics", "layout", "icons"];
 pub const MONO_FAMILY: &str = if cfg!(target_os = "macos") {
     "Menlo"
@@ -51,6 +54,11 @@ pub const CHROME_PARTS: [&str; 7] = [
     "profile",
 ];
 const PLACES: [&str; 2] = ["top", "bottom"];
+const SCALE: (f32, f32) = (0.85, 1.3);
+const ROW_HEIGHTS: (f32, f32) = (24.0, 56.0);
+const ROW_GAPS: (f32, f32) = (0.0, 12.0);
+const PINNED_HEIGHTS: (f32, f32) = (28.0, 72.0);
+const SIDEBAR_WIDTHS: (f32, f32) = (160.0, 400.0);
 pub const ROW_HEIGHT: f32 = 34.0;
 pub const ROW_GAP: f32 = 3.0;
 pub const PINNED_HEIGHT: f32 = 41.0;
@@ -161,9 +169,9 @@ fn parse_type(
                     "{at} must be a font family name (1 to 64 characters, no space at either end)"
                 )),
             },
-            "scale" => match number(value, 0.85, 1.3) {
+            "scale" => match number(value, SCALE.0, SCALE.1) {
                 Some(v) => scale = v,
-                None => report(format!("{at} {}", number_rule(0.85, 1.3))),
+                None => report(format!("{at} {}", number_rule(SCALE.0, SCALE.1))),
             },
             "sizes" => {
                 let Some(given) = value.as_object() else {
@@ -240,22 +248,22 @@ fn parse_metrics(
         };
         match key.as_str() {
             "rowHeight" => {
-                if let Some(v) = set(24.0, 56.0, report) {
+                if let Some(v) = set(ROW_HEIGHTS.0, ROW_HEIGHTS.1, report) {
                     look.metrics.row_height = v;
                 }
             }
             "rowGap" => {
-                if let Some(v) = set(0.0, 12.0, report) {
+                if let Some(v) = set(ROW_GAPS.0, ROW_GAPS.1, report) {
                     look.metrics.row_gap = v;
                 }
             }
             "pinnedHeight" => {
-                if let Some(v) = set(28.0, 72.0, report) {
+                if let Some(v) = set(PINNED_HEIGHTS.0, PINNED_HEIGHTS.1, report) {
                     look.metrics.pinned_height = v;
                 }
             }
             "sidebarWidth" => {
-                if let Some(v) = set(160.0, 400.0, report) {
+                if let Some(v) = set(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1, report) {
                     look.sidebar_width = Some(v);
                 }
             }

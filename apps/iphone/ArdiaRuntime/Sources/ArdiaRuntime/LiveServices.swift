@@ -139,7 +139,7 @@ public final class LiveServices {
     web.hiddenElements = LiveHiddenElements(runtime: runtime)
     web.sites = sites
     web.configureWebView = { [weak nightShade] webView, isPrivate in
-      nightShade?.install(in: webView, isPrivate: isPrivate)
+      nightShade?.install(in: webView, host: nil, isPrivate: isPrivate)
     }
     web.prepareNavigation = { [weak nightShade] webView, host, isPrivate in
       nightShade?.prepare(webView, host: host, isPrivate: isPrivate)

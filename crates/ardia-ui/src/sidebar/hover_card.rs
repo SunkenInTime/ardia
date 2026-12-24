@@ -1305,12 +1305,10 @@ fn actions(c: &Chrome, tab: &Tab) -> Vec<AnyElement> {
             Icon::Split,
             "Split",
             false,
-            vec![
-                Msg::Store(ardia_state::Action::ActivateTab {
-                    tab: tab.id.clone(),
-                }),
-                Msg::command("openSplitPane"),
-            ],
+            vec![Msg::Store(ardia_state::Action::SplitBeside {
+                tab: tab.id.clone(),
+                side: ardia_state::splits::SplitSide::Right,
+            })],
         ));
     }
     let pip = c.media_pip_open(&tab.id);

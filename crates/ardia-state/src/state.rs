@@ -1,11 +1,10 @@
 use crate::air_traffic::{AirTrafficConfig, LinkSource, OpenAs, RoutedBy};
 use crate::bookmarks::BookmarkTree;
-use crate::closed::{ClearedTabs, ClosedEntry, ClosedLists, ParkedPins};
+use crate::closed::{ClearedTabs, ClosedEntry, ClosedLists};
 use crate::downloads::DownloadList;
 use crate::groups::{self, Groups, TabGroup};
 use crate::history::History;
 use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
-use crate::json::Fields;
 use crate::model::{EffectiveLayout, Millis, PageKind, SidebarSide, TabLayout, TabPin};
 use crate::omnibox::engines::{SearchEngine, all_engines, engine_by_id, extension_engine_id};
 use crate::omnibox::suggest::SuggestionIndex;
@@ -29,6 +28,7 @@ pub type BookmarkMap = IndexMap<String, Arc<BookmarkTree>>;
 pub type ProfileMap = IndexMap<ProfileId, Arc<Profile>>;
 pub type WindowMap = IndexMap<WindowId, Arc<BrowserWindow>>;
 pub use crate::tab_map::TabMap;
+pub use persisted::Persisted;
 pub type SplitMap = IndexMap<SplitId, Arc<SplitView>>;
 
 type SplitLookup = OnceLock<(Arc<SplitMap>, HashMap<String, SplitId>)>;
@@ -48,18 +48,6 @@ impl FastLookups {
     pub(crate) fn reset_groups(&mut self) {
         self.groups = Arc::new(OnceLock::new());
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Persisted {
-    pub orphaned_profile_data: Vec<String>,
-    pub data_to_delete: Vec<ProfileDataToDelete>,
-    pub parked_pins: IndexMap<ProfileId, ParkedPins>,
-    pub pin_choices: Fields,
-    pub pin_sync: Fields,
-    pub top_apps_merged: String,
-    pub extra: Fields,
-    pub row_tables: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -127,6 +115,7 @@ fn sort_sections(ids: &mut [TabId], tabs: &TabMap, pinned: &HashSet<TabId>) {
     ids.sort_by_key(|id| tabs.get(id).map_or(2, |t| section_rank(t, pinned)));
 }
 
+mod persisted;
 mod relisted;
 mod restore_order;
 use restore_order::restore_order;
@@ -445,6 +434,7 @@ impl BrowserState {
         let persisted = Persisted {
             orphaned_profile_data: data.orphaned_profile_data,
             data_to_delete: data.data_to_delete,
+            deletions_wait: data.deletions_wait,
             parked_pins: data
                 .parked_pins
                 .into_iter()

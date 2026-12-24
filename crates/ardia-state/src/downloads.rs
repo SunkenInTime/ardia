@@ -296,7 +296,7 @@ fn canonical_profile_folder(raw: &str) -> String {
     }
 }
 
-fn saved_profile_folder(profile: &str) -> Option<String> {
+pub(crate) fn saved_profile_folder(profile: &str) -> Option<String> {
     if profile == "." || profile == ".." || profile.contains(['/', '\\', '\0']) {
         return None;
     }

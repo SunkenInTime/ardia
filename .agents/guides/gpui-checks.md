@@ -38,6 +38,7 @@ scripts unless noted. Errors fail the check; warnings are printed.
 | `http-client-without-redirect-rule` | error | a `reqwest` client built with the default redirects, which allow HTTPS to HTTP: send through `crate::net`, or set `redirect_policy(crate::net::redirects::policy())` |
 | `no-comments` | error | comments in Rust code (AGENTS.md); attributes, `SAFETY:` notes and licence headers stay |
 | `owned-sections-copy` | error | `sections_for(` outside the sidebar model: a deep copy of the sidebar model; draw code takes `shared_sections_for` |
+| `sidebar-place-shared-between-pages` | error | a `list_motion` place or probe named for `c.window.profile_id` or one fixed row id: a space swipe draws two pages, and the second overwrites the first's place; take the page's space from `drag::page_of` |
 | `clone-in-render` | warning | cloning a whole entity state or a collection field inside a render body |
 | `collect-then-iterate` | warning | `.collect::<Vec<_>>()` followed by `.iter()`, `.into_iter()`, `.len()` or `.is_empty()` |
 | `rescan-per-item` | error | `xs.iter().find_map(\|x\| helper(x, xs))` and other adapters that hand the collection being iterated to a per-item call, which can rescan it for every item (the O(N²) drag aim, #11895); resolve the lookup once before the loop |

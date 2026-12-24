@@ -1284,3 +1284,58 @@ fn a_windows_install_refuses_an_unlaunchable_program_before_switching() {
         None
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn a_windows_program_runs_by_name_through_updates_and_leaves_nothing_when_removed() {
+    let s = scratch();
+    let shell = PathBuf::from(std::env::var_os("SYSTEMROOT").unwrap()).join(r"System32\cmd.exe");
+    let put = |version: &str| {
+        let folder = s.root.join("plugins").join(format!("kit-{version}"));
+        std::fs::create_dir_all(folder.join("bin")).unwrap();
+        let text = format!(
+            r#"{{"manifest":2,"name":"kit","title":"kit","version":"{version}","contributes":{{"programs":[{{"name":"kit","path":"bin/kit.exe"}}]}}}}"#
+        );
+        std::fs::write(folder.join(MANIFEST_FILE), &text).unwrap();
+        std::fs::copy(&shell, folder.join(r"bin\kit.exe")).unwrap();
+        let program = Program {
+            name: "kit".to_owned(),
+            path: "bin/kit.exe".to_owned(),
+        };
+        let approved = approval_hash(&text, "id");
+        let linked = install(
+            "kit",
+            &folder,
+            "id",
+            &approved,
+            Some(version),
+            &[program],
+            &s.places,
+        )
+        .unwrap();
+        launcher::settle_bin(&s.places);
+        assert_eq!(linked.linked, ["kit"], "{:?}", linked.refused);
+        linked.version
+    };
+    let runner = PathBuf::from(runnable_path(&s.places.bin_dir.join("kit.exe")));
+    for version in ["1.0.0", "2.0.0"] {
+        let folder = put(version);
+        let ran = std::process::Command::new(&runner)
+            .args(["/d", "/c", "echo", "%ARDIA_VERSION%", "a=^>b"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout).trim(),
+            format!("{folder} a=>b"),
+            "{ran:?}"
+        );
+    }
+    assert!(remove("kit", &s.places));
+    launcher::settle_bin(&s.places);
+    let left: Vec<String> = std::fs::read_dir(&s.places.bin_dir)
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.contains("kit"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}

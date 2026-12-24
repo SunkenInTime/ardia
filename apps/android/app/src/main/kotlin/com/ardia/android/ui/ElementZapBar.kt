@@ -29,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -102,7 +101,7 @@ fun ElementZapBar(state: ZapState, controller: ElementZapController) {
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = Spacing.small, vertical = Spacing.tight)
-            .shadow(Spacing.tight, Corners.panel)
+            .lifted(Spacing.tight, Corners.panel)
             .clip(Corners.panel)
             .background(scheme.surfaceContainerHigh)
             .padding(Spacing.small),

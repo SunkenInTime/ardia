@@ -29,7 +29,7 @@ const description =
 const highlights = [
   { figure: launchWin?.deltaText ?? "6.5× faster", label: `Cold launch to window (${launchWin?.ardiaText} vs ${launchWin?.rivalText})` },
   { figure: newWin?.deltaText ?? "5.6× faster", label: `New window to first paint (${newWin?.ardiaText} vs ${newWin?.rivalText})` },
-  { figure: mem10?.deltaText ?? "29% less memory", label: `10 tabs open (${mem10?.ardiaText} vs ${mem10?.rivalText})` },
+  ...(mem10 ? [{ figure: mem10.deltaText, label: `10 tabs open (${mem10.ardiaText} vs ${mem10.rivalText})` }] : []),
   { figure: powerIdle?.deltaText ?? "242× less power", label: `11 tabs idle in view (${powerIdle?.ardiaText} vs ${powerIdle?.rivalText})` },
 ];
 

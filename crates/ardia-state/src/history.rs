@@ -2,6 +2,7 @@ use crate::json;
 use crate::model::Millis;
 use crate::omnibox::suggest::PageRow;
 use rows::Rows;
+pub(crate) use rows::key as page_key;
 pub use rows::same_entry;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

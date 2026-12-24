@@ -757,17 +757,17 @@ on any folder that isn't scratch, is refused with an alert, so an installed prof
 holding it.
 
 The snapshot, taken on the first run on a folder with a session (or only its daily backups), copies the top-level
-documents (`*.json`, `*.nns`, but not `sync-state.nns`, which a way back never restores and the sync move keeps in
-`sync/legacy-g<generation>/`) and the engine's `Local State`, `Last Version` and each profile's `Preferences` and
-`Secure Preferences` (a few hundred KB) into a new `Backups/.partial-react-native-<ms>/`, writing each file and folder
-with a full fsync and recording every file's size and SHA-256 in the copy's `session-files.json`; then it renames the
-copy to `Backups/react-native-<ms>/` and writes `gpui-adopted.json` naming it. A copy an interrupted start left, whose
-manifest still matches the documents, is kept instead of copied again. It refuses a `Backups` that is a link or a file
-before cleaning anything, creates every file it writes exclusively without following links, and opens what it reads
-without following links and without blocking, checking it is a regular file, so a FIFO fails the check. A marker is
-trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next start makes
-a new backup. When the snapshot can't be made, the call answers nonzero: Chromium stops before opening anything, the app
-shows an alert and exits 4, and nothing of the folder was opened.
+documents (`*.json`, `*.nns`, but not `sync-state.nns` and `sync-journal*.nns`, which a way back never restores and the
+sync move keeps in `sync/legacy-g<generation>/`) and the engine's `Local State`, `Last Version` and each profile's
+`Preferences` and `Secure Preferences` (a few hundred KB) into a new `Backups/.partial-react-native-<ms>/`, writing each
+file and folder with a full fsync and recording every file's size and SHA-256 in the copy's `session-files.json`; then
+it renames the copy to `Backups/react-native-<ms>/` and writes `gpui-adopted.json` naming it. A copy an interrupted
+start left, whose manifest still matches the documents, is kept instead of copied again. It refuses a `Backups` that is
+a link or a file before cleaning anything, creates every file it writes exclusively without following links, and opens
+what it reads without following links and without blocking, checking it is a regular file, so a FIFO fails the check. A
+marker is trusted only while every file in that manifest is there, regular, with its size and hash; otherwise the next
+start makes a new backup. When the snapshot can't be made, the call answers nonzero: Chromium stops before opening
+anything, the app shows an alert and exits 4, and nothing of the folder was opened.
 
 The snapshot is what the React Native app could lose to the switch: its own documents and the engine's settings.
 Chromium's own stores (history, passwords, cookies, bookmarks, extensions' data) are shared live by both apps and are

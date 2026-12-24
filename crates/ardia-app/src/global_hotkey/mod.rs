@@ -644,10 +644,12 @@ mod tests {
         };
         assert_eq!(behind(), 0, "nothing is judged before half a second");
         let deadline = std::time::Instant::now() + LANDING_CHECK * 6;
-        while app.queued_jobs() == 0 && std::time::Instant::now() < deadline {
+        let mut counted = 0;
+        while counted == 0 && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
+            app.pump();
+            counted += behind();
         }
-        app.pump();
-        assert_eq!(behind(), 1);
+        assert_eq!(counted, 1);
     }
 }

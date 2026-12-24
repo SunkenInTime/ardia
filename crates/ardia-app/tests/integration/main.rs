@@ -43,6 +43,7 @@ mod translate;
 mod typed_redirects;
 mod usage_counts;
 mod window_stack_props;
+mod windows_after_quit;
 
 #[cfg_attr(target_os = "macos", path = "macos_integration/mod.rs")]
 mod platform;

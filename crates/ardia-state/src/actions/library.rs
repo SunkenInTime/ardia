@@ -1,4 +1,5 @@
 use super::*;
+use crate::closed::Removed;
 use crate::ids::DownloadId;
 
 impl Tx<'_> {
@@ -200,6 +201,7 @@ impl Tx<'_> {
         profile: ProfileId,
         url: String,
     ) -> Result<(), ActionError> {
+        self.forget_closed(&profile, Removed::Pages(std::slice::from_ref(&url)));
         self.history_mut(&profile).remove(&url);
         super::changes::push_unique(&mut self.out.changes.history_deleted_profiles, &profile);
         self.edit_typed_redirects(&profile, |list, engine| {
@@ -208,7 +210,22 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(super) fn remove_history_pages(
+    pub(super) fn forget_closed(&mut self, profile: &ProfileId, removed: Removed<'_>) {
+        if crate::closed::forget_removed_pages(self.s, profile, removed, &|_| true) {
+            self.out.changes.note(Topics::CLOSED, false);
+        }
+    }
+
+    pub(super) fn remove_pages(
+        &mut self,
+        profile: ProfileId,
+        urls: Vec<String>,
+    ) -> Result<(), ActionError> {
+        self.forget_closed(&profile, Removed::Pages(&urls));
+        self.drop_pages(profile, urls)
+    }
+
+    pub(super) fn drop_pages(
         &mut self,
         profile: ProfileId,
         urls: Vec<String>,
@@ -267,6 +284,12 @@ impl Tx<'_> {
         since: Option<Millis>,
         until: Millis,
     ) -> Result<(), ActionError> {
+        let removed = Removed::Visited {
+            since,
+            until,
+            before: None,
+        };
+        self.forget_closed(&profile, removed);
         self.history_mut(&profile)
             .remove_between(since.unwrap_or(Millis::MIN), until.saturating_add(1));
         super::changes::push_unique(&mut self.out.changes.history_deleted_profiles, &profile);

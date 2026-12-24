@@ -12,7 +12,9 @@ pub fn load(tab: &TabId, url: &str) {
     }
     let armed = with_page(tab, |page| {
         cancel_dialogs(&page.delegate);
-        (page.web.clone(), page.delegate.ivars().first_load.arm())
+        let ivars = page.delegate.ivars();
+        ivars.asked_address.replace(Some(url.to_owned()));
+        (page.web.clone(), ivars.first_load.arm())
     });
     if let Some((web, ticket)) = armed {
         queue_navigation(tab.clone(), &web, ticket, url.to_owned());
@@ -41,8 +43,14 @@ pub fn reload(tab: &TabId, ignore_cache: bool) {
         from_origin: ignore_cache,
     };
     queue_page_step(tab, step, |page| {
-        error_reload_waiting(&page.delegate) || !still_idle(&page.web)
+        error_reload_waiting(&page.delegate) || has_document(&page.web) || can_ask_again(page)
     });
+}
+
+fn can_ask_again(page: &Page) -> bool {
+    let ivars = page.delegate.ivars();
+    let listed = unsafe { page.web.backForwardList().currentItem() }.is_some();
+    !ivars.first_load.waiting() && (listed || ivars.asked_address.borrow().is_some())
 }
 
 fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) {

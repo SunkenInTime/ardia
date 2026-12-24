@@ -42,7 +42,6 @@ Ardia can be set up from plain files in a config folder, so you can keep your se
     - plugin.json
 - config.schema.json
 - theme.schema.json
-- plugin.schema.json
 
 </FileTree>
 
@@ -55,6 +54,10 @@ Ardia can be set up from plain files in a config folder, so you can keep your se
 | `*.schema.json` | Written by Ardia so your editor can check the other files as you type. |
 
 Ardia never creates the folder. Create it yourself, or run `ardia config init`, which also writes a starter `config.json` and the schemas. `ardia config path` prints where it is. The folder and the files in it may be symlinks.
+
+<Callout type="warning">
+  **On Linux, Command Line 0.12.1 and older use another folder.** Their `ardia config` and `ardia plugins` commands work in `~/.config/ardia/config/`, and Ardia doesn't read settings or plugins from there. Until you have a newer version, edit `~/.config/ardia/config.json` yourself and put plugins into `~/.config/ardia/plugins/`. `ardia --version` shows your version.
+</Callout>
 
 Ardia watches the folder: save a file and the change applies at once, with no restart.
 

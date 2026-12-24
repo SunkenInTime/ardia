@@ -1,0 +1,29 @@
+id: wait-for-any-queued-job
+language: rust
+severity: error
+message: "Looping until queued_jobs() leaves zero ends on any queued job, not on the one this wait is for"
+note: "Background work posts to the same queue, so a stray job ends the wait before the awaited one arrives (#15553). Wait for a signal only the awaited work can give: a channel it sends on, the state it sets or the count it records. Draining with `while app.queued_jobs() > 0` and checking `queued_jobs() == 0` once everything has settled are fine."
+files:
+  - crates/**/*.rs
+rule:
+  kind: while_expression
+  has:
+    field: condition
+    any:
+      - matches: queue-still-empty
+      - has:
+          stopBy: end
+          matches: queue-still-empty
+utils:
+  queue-still-empty:
+    all:
+      - any:
+          - pattern: $APP.queued_jobs() == 0
+          - pattern: 0 == $APP.queued_jobs()
+          - pattern: $APP.queued_jobs() < 1
+      - not:
+          inside:
+            stopBy:
+              kind: while_expression
+            kind: unary_expression
+            regex: ^!
