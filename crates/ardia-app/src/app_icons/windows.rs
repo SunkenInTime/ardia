@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::Graphics::Gdi::{
@@ -209,7 +210,10 @@ fn shell_icon(path: &str, side: i32) -> Option<Icon> {
     (!info.hIcon.is_null()).then_some(Icon(info.hIcon))
 }
 
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 pub fn file_icon_png(path: &str, points: f64) -> Option<Vec<u8>> {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let _apartment = Apartment::enter();
     let side = (points * 2.0).round().clamp(16.0, 256.0) as i32;
     if path.to_ascii_lowercase().ends_with(".exe") {
