@@ -48,7 +48,7 @@ impl BrowserWindowView {
                     .keyed
                     .replace((view, keys.clone()))
                     .map(|(_, replaced)| replaced);
-                if !window.is_window_active() {
+                if !self.keyboard_is_ours(window) {
                     ardia_telemetry::counts::count("extension_popup_focus_left_inactive");
                 } else if self.chrome_free_for_popup(view, replaced.as_ref(), window, cx) {
                     window.focus(&keys, cx);
@@ -75,6 +75,22 @@ impl BrowserWindowView {
             *edited = true;
         }
         self.popup_keys.panel.note_chrome_edit();
+    }
+
+    pub(super) fn keyboard_is_ours(&self, window: &Window) -> bool {
+        window.is_window_active() || self.host.page_has_keyboard_in(window.window_handle())
+    }
+
+    pub(super) fn leave_extension_view_for_pressed_page(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.popup_natives.holds_focus(window, cx)
+            && self.host.page_has_keyboard_in(window.window_handle())
+        {
+            window.focus(&self.focus, cx);
+        }
     }
 
     fn chrome_free_for_popup(

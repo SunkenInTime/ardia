@@ -5,7 +5,7 @@ use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 
 use super::support::{
     Browser, activate, advance_frames as frames, handle_of, outlast_page_focus_wait,
-    page_holds_focus,
+    page_holds_focus, press_separate_page, separate_page_with_keyboard,
 };
 use crate::host_data::SidePanelView;
 use crate::mock::HostCall;
@@ -115,6 +115,38 @@ fn opening_a_side_panel_gives_its_page_the_keyboard_once_it_settles(cx: &mut Tes
         engine_focus_asks_for(&browser, PANEL_VIEW),
         1,
         "the engine is asked to focus the side panel's web contents once"
+    );
+}
+
+#[gpui::test]
+fn a_side_panel_takes_the_keyboard_from_a_page_in_its_own_window_until_that_page_is_pressed(
+    cx: &mut TestAppContext,
+) {
+    motion_clock::step_by_hand();
+    let browser = separate_page_with_keyboard(cx);
+
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    settle(&browser, cx);
+    assert!(
+        panel_holds_focus(&browser, cx),
+        "a held click gives the page the keyboard back before the panel opens (#15850)"
+    );
+
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 6);
+    assert!(panel_holds_focus(&browser, cx));
+    assert!(
+        !browser.host.page_has_keyboard(),
+        "Ardia's window coming forward for the panel doesn't return the keyboard to the page"
+    );
+
+    press_separate_page(&browser, cx);
+    assert!(!panel_holds_focus(&browser, cx));
+    set_panel(&browser, cx, Some(panel(OTHER_PANEL_VIEW, 2)));
+    settle(&browser, cx);
+    assert!(
+        !panel_holds_focus(&browser, cx) && browser.host.page_has_keyboard(),
+        "switching panels leaves the page the user went back to"
     );
 }
 

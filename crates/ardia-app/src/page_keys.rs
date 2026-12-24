@@ -247,18 +247,24 @@ pub fn watches(window: AnyWindowHandle) -> bool {
     PAGE_KEYS.with_borrow(|keys| keys.watched.iter().any(|watched| watched.window == window))
 }
 
+fn owner_of_page_with_keyboard(window: AnyWindowHandle) -> Option<isize> {
+    let owner = hosted_page_owner((KEYBOARD.get().holder)())?;
+    PAGE_KEYS
+        .with_borrow(|keys| {
+            keys.watched
+                .iter()
+                .any(|watched| watched.window == window && watched.owner == owner)
+        })
+        .then_some(owner)
+}
+
+pub(crate) fn page_has_keyboard_in(window: AnyWindowHandle) -> bool {
+    owner_of_page_with_keyboard(window).is_some()
+}
+
 pub(crate) fn take_keyboard_from_page(window: AnyWindowHandle) {
-    let keyboard = KEYBOARD.get();
-    let Some(owner) = hosted_page_owner((keyboard.holder)()) else {
-        return;
-    };
-    let matches = PAGE_KEYS.with_borrow(|keys| {
-        keys.watched
-            .iter()
-            .any(|watched| watched.window == window && watched.owner == owner)
-    });
-    if matches {
-        (keyboard.give)(owner as HWND);
+    if let Some(owner) = owner_of_page_with_keyboard(window) {
+        (KEYBOARD.get().give)(owner as HWND);
     }
 }
 
@@ -714,10 +720,18 @@ mod tests {
         keyboard_moves(true);
         for page in [ardia.page, ardia.page_window] {
             FAKE_FOCUS.set(page as isize);
+            assert!(page_has_keyboard_in(handle));
             take_keyboard_from_page(handle);
             assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
+            assert!(!page_has_keyboard_in(handle));
         }
+        FAKE_FOCUS.set(0);
+        assert!(
+            !page_has_keyboard_in(handle),
+            "another app in front leaves this thread without a focused window"
+        );
         FAKE_FOCUS.set(other.page as isize);
+        assert!(!page_has_keyboard_in(handle));
         take_keyboard_from_page(handle);
         assert_eq!(FAKE_FOCUS.get(), other.page as isize);
         forget(handle);

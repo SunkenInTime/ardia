@@ -242,8 +242,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn tracks_page_slots(&self) -> bool {
-        self.engine()
-            .is_some_and(|engine| engine.app_owns_windows())
+        self.engine().is_some_and(|e| e.app_owns_windows())
     }
 
     fn page_views_never_attach(&self) -> bool {
@@ -1389,6 +1388,11 @@ impl UiHost for AppCoordinator {
     #[cfg(windows)]
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {
         crate::page_keys::take_keyboard_from_page(window);
+    }
+
+    #[cfg(windows)]
+    fn page_has_keyboard_in(&self, window: AnyWindowHandle) -> bool {
+        crate::page_keys::page_has_keyboard_in(window)
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {

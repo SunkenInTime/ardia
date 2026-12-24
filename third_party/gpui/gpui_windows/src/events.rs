@@ -993,6 +993,9 @@ impl WindowsWindowInner {
 
         self.executor
             .spawn(async move {
+                if activated {
+                    this.native_views.follow_activation(this.hwnd());
+                }
                 if let Some(mut func) = this.state.callbacks.active_status_change.take() {
                     func(activated);
                     this.state.callbacks.active_status_change.set(Some(func));

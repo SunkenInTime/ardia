@@ -364,6 +364,15 @@ impl NativeViews {
         }
     }
 
+    pub(crate) fn follow_activation(&self, window: HWND) {
+        let focus = unsafe { GetFocus() };
+        if let Some(id) = self.view_containing(focus) {
+            self.notify_focused(id);
+        } else if focus == window {
+            self.set_focused(window, self.focused.get());
+        }
+    }
+
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> Option<NativeViewId> {
         let mut callback = self.hit_test.take()?;
         let id = callback(position);

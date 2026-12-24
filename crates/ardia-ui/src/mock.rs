@@ -2044,16 +2044,12 @@ impl UiHost for MockUiHost {
         self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
     }
 
+    fn page_has_keyboard_in(&self, _: AnyWindowHandle) -> bool {
+        self.separate_page_window_has_keyboard()
+    }
+
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
-        let (page, refused) = {
-            let mut recorded = self.recorded.lock();
-            recorded.page_focus_asks.push(tab_id.clone());
-            recorded.keyboard = keyboard::KeyboardHolder::Page;
-            let (page, _) = *recorded.views.get(&tab_id)?;
-            (page, recorded.page_focus_refused.contains(&tab_id))
-        };
-        self.record(HostCall::FocusPage { tab: tab_id });
-        (page != 0).then_some(!refused)
+        self.give_page_keyboard(tab_id)
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
