@@ -12,7 +12,7 @@ use windows::Win32::{
             SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
+        Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
@@ -68,16 +68,29 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
 }
 
 pub(crate) fn write_to_clipboard(item: ClipboardItem) {
+    let bitmaps: Vec<_> = item
+        .entries()
+        .iter()
+        .map(|entry| match entry {
+            ClipboardEntry::Image(image) => bitmap_of(image),
+            _ => None,
+        })
+        .collect();
     let Some(_clip) = ClipboardGuard::open() else {
         return;
     };
 
     let result: Result<()> = (|| {
         unsafe { EmptyClipboard()? };
-        for entry in item.entries() {
+        for (entry, bitmap) in item.entries().iter().zip(&bitmaps) {
             match entry {
                 ClipboardEntry::String(string) => write_string(string)?,
-                ClipboardEntry::Image(image) => write_image(image)?,
+                ClipboardEntry::Image(image) => {
+                    write_image(image)?;
+                    if let Some(bitmap) = bitmap {
+                        set_clipboard_bytes(bitmap, CF_DIBV5.0 as u32)?;
+                    }
+                }
                 ClipboardEntry::ExternalPaths(_) => {}
             }
         }
@@ -220,6 +233,54 @@ fn write_image(item: &Image) -> Result<()> {
     Ok(())
 }
 
+const LARGEST_BITMAP: u64 = 256 * 1024 * 1024;
+
+fn bitmap_of(item: &Image) -> Option<Vec<u8>> {
+    if item.format == ImageFormat::Svg {
+        return None;
+    }
+    let format = gpui_to_image_format(item.format)?;
+    let picture = image::load_from_memory_with_format(item.bytes(), format)
+        .map_err(|e| log::warn!("Failed to decode image for the clipboard: {e}"))
+        .ok()?
+        .into_rgba8();
+    let size = u64::from(picture.width()) * u64::from(picture.height()) * 4;
+    (size <= LARGEST_BITMAP).then(|| dib_v5(&picture))
+}
+
+/// `BITMAPV5HEADER` followed by bottom-up BGRA rows, which programs that only
+/// know bitmaps read. Windows derives `CF_DIB` and `CF_BITMAP` from it.
+fn dib_v5(picture: &image::RgbaImage) -> Vec<u8> {
+    const HEADER: usize = 124;
+    const BITFIELDS: u32 = 3;
+    const SRGB: u32 = 0x7352_4742;
+    const PERCEPTUAL: u32 = 4;
+    let (width, height) = picture.dimensions();
+    let pixels = picture.as_raw().len();
+    let mut dib = Vec::with_capacity(HEADER + pixels);
+    dib.extend((HEADER as u32).to_le_bytes());
+    dib.extend((width as i32).to_le_bytes());
+    dib.extend((height as i32).to_le_bytes());
+    dib.extend(1u16.to_le_bytes());
+    dib.extend(32u16.to_le_bytes());
+    dib.extend(BITFIELDS.to_le_bytes());
+    dib.extend((pixels as u32).to_le_bytes());
+    dib.extend([0; 16]);
+    for mask in [0x00FF_0000u32, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000, SRGB] {
+        dib.extend(mask.to_le_bytes());
+    }
+    dib.extend([0; 48]);
+    dib.extend(PERCEPTUAL.to_le_bytes());
+    dib.extend([0; 12]);
+    for row in picture.rows().rev() {
+        for pixel in row {
+            let [red, green, blue, alpha] = pixel.0;
+            dib.extend([blue, green, red, alpha]);
+        }
+    }
+    dib
+}
+
 fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
     let img_format = gpui_to_image_format(format)?;
     let image = image::load_from_memory_with_format(bytes, img_format)
@@ -349,11 +410,21 @@ struct ClipboardGuard;
 
 impl ClipboardGuard {
     fn open() -> Option<Self> {
-        match unsafe { OpenClipboard(None) } {
-            Ok(()) => Some(Self),
-            Err(e) => {
-                log::error!("Failed to open clipboard: {e}");
-                None
+        // Clipboard history, remote desktops and password managers hold the
+        // clipboard for a moment after every change.
+        const TRIES: u32 = 10;
+        let mut tried = 1;
+        loop {
+            match unsafe { OpenClipboard(None) } {
+                Ok(()) => return Some(Self),
+                Err(_) if tried < TRIES => {
+                    tried += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => {
+                    log::error!("Failed to open clipboard: {e}");
+                    return None;
+                }
             }
         }
     }
@@ -406,7 +477,28 @@ pub(crate) fn read_raw_clipboard_text() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::convert_dib_to_bmp;
+    use super::{convert_dib_to_bmp, dib_v5};
+
+    #[test]
+    fn a_picture_becomes_a_bitmap_windows_programs_can_read_back() {
+        let mut picture = image::RgbaImage::new(2, 2);
+        picture.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        picture.put_pixel(1, 1, image::Rgba([0, 0, 255, 128]));
+        let dib = dib_v5(&picture);
+        assert_eq!(dib.len(), 124 + 16);
+        assert_eq!(dib[0..4], 124u32.to_le_bytes());
+        assert_eq!(dib[56..60], *b"BGRs");
+        assert_eq!(dib[124 + 8..124 + 12], [0, 0, 255, 255]);
+        let mut bmp = b"BM".to_vec();
+        bmp.extend((14 + dib.len() as u32).to_le_bytes());
+        bmp.extend([0; 4]);
+        bmp.extend((14 + 124u32).to_le_bytes());
+        bmp.extend(&dib);
+        let read = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)
+            .unwrap()
+            .to_rgba8();
+        assert_eq!(read, picture);
+    }
 
     fn paletted_dib(header_size: u32, colors_used: u32) -> [u8; 40] {
         let mut dib = [0u8; 40];
