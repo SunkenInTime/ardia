@@ -145,9 +145,11 @@ pub enum TabCommand {
     MoveToSpace {
         ids: Vec<String>,
         space_id: Option<String>,
+        now: i64,
     },
     SetSpaceFilter {
         filter: SpaceFilter,
+        now: i64,
     },
     AutoArchive {
         interval: AutoArchiveInterval,
@@ -208,6 +210,14 @@ impl TabLifecycle {
             .iter()
             .chain(self.privates.iter())
             .find(|tab| tab.id == id)
+    }
+
+    #[must_use]
+    pub fn relaunch_tab(&self) -> Option<&TabEntry> {
+        self.open
+            .iter()
+            .find(|tab| self.selected_id.as_ref() == Some(&tab.id))
+            .or_else(|| ops::most_recent(self.open.iter()))
     }
 }
 
@@ -458,6 +468,7 @@ mod tests {
             8 => TabCommand::MoveToSpace {
                 ids: lc.open.iter().take(2).map(|t| t.id.clone()).collect(),
                 space_id: spaces[usize::try_from(next_u64() % 3).unwrap_or(0)].clone(),
+                now,
             },
             9 => TabCommand::SetSpaceFilter {
                 filter: SpaceFilter {
@@ -465,6 +476,7 @@ mod tests {
                     default_id: Some("work".to_owned()),
                     known: vec!["work".to_owned(), "play".to_owned()],
                 },
+                now,
             },
             _ => TabCommand::AutoArchive {
                 interval: AutoArchiveInterval::Day,

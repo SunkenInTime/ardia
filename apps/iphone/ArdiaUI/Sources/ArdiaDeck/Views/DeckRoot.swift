@@ -59,6 +59,7 @@ public struct DeckRoot: View {
       openingTab = nil
     }
     .onChange(of: app.tabs.revision) { _, _ in controller.deck.refresh() }
+    .hidesInAppSwitcher(whileShowingIncognito: controller.deck.showsIncognito)
   }
 
   private func enter() {
@@ -174,8 +175,7 @@ public struct DeckRoot: View {
   }
 
   private func newTab(_ incognito: Bool) {
-    app.isIncognito = incognito
-    app.send(.openSearch(SearchSession(anchor: .deckPlus, incognito: incognito)))
+    app.openSearch(SearchSession(anchor: .deckPlus, incognito: incognito))
   }
 }
 #endif

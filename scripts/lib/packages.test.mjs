@@ -41,6 +41,19 @@ test("a missing package is linked once, then loads", () => {
   assert.equal(links, 1);
 });
 
+test("what the setup said is passed on when the package loads", () => {
+  const { root, install } = checkout();
+  const told = [];
+  const link = () => {
+    install("tool");
+    return "worktree-setup: warning: feat/test tracks origin/main";
+  };
+  const tell = (line) => told.push(line);
+  assert.equal(requirePackage("tool", { root, link, tell }), "loaded");
+  assert.equal(requirePackage("tool", { root, link, tell }), "loaded");
+  assert.deepEqual(told, ["worktree-setup: warning: feat/test tracks origin/main"]);
+});
+
 test("a link that was cut short is finished before anything loads from it", () => {
   const { root, install } = checkout();
   install("tool");

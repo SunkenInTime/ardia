@@ -141,7 +141,7 @@ class ArdiaRustApp : Application(), SyncOwner {
         val store = browser.store
         NativeTelemetry.start(this, store, scope)
         browser.blocking.startBackgroundWork()
-        browser.reading.warmUp(this)
+        browser.reading.warmUp(this, store)
         if (store.expoUpgrade.expoDataLeftBehind) {
             browser.notice("Ardia couldn’t import your previous browser data. The original files are still on this phone.")
         }

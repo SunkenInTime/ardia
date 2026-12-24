@@ -657,7 +657,7 @@ jobs:
     name: GPUI Linux (x64) shard ${{ matrix.shard }}
     needs: [plan, linux]
     if: ${{ !cancelled() && needs.linux.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -1084,12 +1084,76 @@ jobs:
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
           crates: ${{ env.GPUI_CRATES }}
+      - id: bundle-day
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        run: echo "day=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+      - id: bundle-probe
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-day.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          lookup-only: true
+          path: &bundle-paths |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: &bundle-key gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-${{ steps.bundle-day.outputs.day }}
+      - id: isolate-native
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-probe.outcome == 'success' && steps.bundle-probe.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: mv target "$RUNNER_TEMP/native-target"
+      - id: bundle-cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.isolate-native.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: *bundle-paths
+          key: *bundle-key
+          restore-keys: |
+            gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-
+            gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}-main-
+      - id: warm-bundle
+        name: Warm the default app features for PR bundles
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bundle-cache.outcome == 'success' && steps.bundle-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          MATCHED: ${{ steps.bundle-cache.outputs.cache-matched-key }}
+        run: |
+          if [[ -z "$MATCHED" ]]; then
+            if [[ -d target ]]; then mv target "$RUNNER_TEMP/incomplete-target"; fi
+            mv "$RUNNER_TEMP/native-target" target
+          else
+            find . \( -path ./.git -o -path ./target \) -prune -o -exec touch -ch {} +
+            python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
+          fi
+          . scripts/lib/releases.sh
+          MACOSX_DEPLOYMENT_TARGET="$(app_version_setting ARDIA_MIN_MACOS)"
+          export MACOSX_DEPLOYMENT_TARGET
+          ARDIA_LINK_CHROMIUM_FRAMEWORK="" cargo build --locked -p ardia-app --bin ardia --features bin --message-format=json-render-diagnostics > "$RUNNER_TEMP/bundle.jsonl"
+          python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.warm-bundle.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/rust-cache-save
+        with:
+          key_prefix: gpui-bundle-macos-v2${{ steps.env.outputs.cache_suffix }}
+          lock: ${{ steps.env.outputs.lock }}
+          main_scope: main-${{ steps.env.outputs.lock }}-${{ steps.env.outputs.xcode_build }}-${{ steps.bundle-day.outputs.day }}
+          metal_stamp: ${{ steps.env.outputs.metal_stamp }}
+          xcode_build: ${{ steps.env.outputs.xcode_build }}
+          save: "true"
+          crates: ardia-app
 
   macos-lint:
     name: GPUI lint (macOS)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_lint == 'true' }}
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
@@ -1219,7 +1283,7 @@ jobs:
             xattr -d com.apple.quarantine Ardia-$HEAD_SHA.dmg
           EOF
           for attempt in 1 2 3; do
-            hdiutil create -quiet -volname "$volume" -srcfolder "$stage/Ardia.app" -srcfolder "$readme" -ov -format ULFO "$DMG" && break
+            hdiutil create -quiet -volname "$volume" -srcfolder "$stage/Ardia.app" -srcfolder "$readme" -ov -format UDZO -imagekey zlib-level=1 "$DMG" && break
             [ "$attempt" = 3 ] && { echo "::error::DMG creation failed 3 times"; exit 1; }
             echo "::warning::DMG creation failed on attempt $attempt, retrying"
             sleep $((attempt * 5))

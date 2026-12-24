@@ -10,6 +10,7 @@ type Job = Box<dyn FnOnce()>;
 struct Held {
     now: Duration,
     waiting: Vec<(Duration, Job)>,
+    refuses_next: bool,
 }
 
 thread_local! {
@@ -22,6 +23,10 @@ impl HeldClock {
     pub(crate) fn start() -> Self {
         HELD.set(Some(Held::default()));
         Self
+    }
+
+    pub(crate) fn refuse_next(&self) {
+        HELD.with_borrow_mut(|held| held.as_mut().unwrap().refuses_next = true);
     }
 
     pub(crate) fn waiting(&self) -> usize {
@@ -62,6 +67,15 @@ pub(crate) fn hold(wait: Duration, job: impl FnOnce() + 'static) {
         let held = held.as_mut().unwrap();
         held.waiting.push((held.now + wait, Box::new(job)));
     });
+}
+
+pub(crate) fn hold_unless_refused(wait: Duration, job: impl FnOnce() + 'static) -> bool {
+    let refused =
+        HELD.with_borrow_mut(|held| std::mem::take(&mut held.as_mut().unwrap().refuses_next));
+    if !refused {
+        hold(wait, job);
+    }
+    !refused
 }
 
 pub(crate) fn hold_for(

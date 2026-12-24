@@ -68,12 +68,12 @@ fn tabs_and_settings_survive_a_reopen() {
 }
 
 #[test]
-fn archive_inactive_tabs_defaults_to_one_day() {
+fn archive_inactive_tabs_defaults_to_never() {
     let dir = tempfile::tempdir().unwrap();
     let store = open_store(dir.path());
     assert_eq!(
         store.setting(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
 }
 
@@ -539,6 +539,38 @@ fn a_commit_updates_the_tab_and_records_one_visit_however_often_it_repeats() {
 }
 
 #[test]
+fn a_tab_keeps_its_title_only_while_it_stays_on_the_same_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_store(dir.path());
+    for private in [false, true] {
+        let tab = open_tab(&store, "https://start.example/", private);
+        let steps = [
+            ("https://a.example/", "Article", "Article"),
+            ("https://a.example/", "", "Article"),
+            ("https://a.example/#part", "", "Article"),
+            ("https://b.example/", "", ""),
+            ("https://b.example/", "Late", "Late"),
+            ("https://a.example/", "Article", "Article"),
+            ("https://a.example/?page=2", "", ""),
+        ];
+        for (step, (url, title, shown)) in (1u64..).zip(steps) {
+            store
+                .commit_navigation(commit(&tab, step, url, title))
+                .unwrap();
+            let snapshot = store.snapshot();
+            let mut tabs = snapshot.open.iter().chain(&snapshot.privates);
+            let now = tabs.find(|t| t.id == tab).unwrap();
+            assert_eq!((now.url.as_str(), now.title.as_str()), (url, shown));
+        }
+    }
+    store.flush().unwrap();
+    store.close().unwrap();
+    let saved = open_store(dir.path()).snapshot();
+    assert_eq!(saved.open[0].url, "https://a.example/?page=2");
+    assert_eq!(saved.open[0].title, "");
+}
+
+#[test]
 fn every_way_in_cleans_a_tab_title_and_group_name() {
     const HOSTILE: &str = " Pay\u{202E}\u{2028}now\u{2067} (3)\u{200F}\n";
     const CLEAN: &str = "Pay now (3)\u{200F}";
@@ -779,7 +811,7 @@ fn a_snapshot_never_pairs_new_spaces_with_the_revision_before_them() {
         );
         calls
     };
-    store.set_spaces(spaces("space-a")).unwrap();
+    store.set_spaces(spaces("space-a"), 0).unwrap();
     std::thread::scope(|scope| {
         let done = &done;
         let _stop = StopReaders(done);
@@ -800,7 +832,7 @@ fn a_snapshot_never_pairs_new_spaces_with_the_revision_before_them() {
             } else {
                 "space-b"
             };
-            store.set_spaces(spaces(current)).unwrap();
+            store.set_spaces(spaces(current), i64::from(call)).unwrap();
         }
     });
     assert_eq!(store.revision(), start + 20_000);

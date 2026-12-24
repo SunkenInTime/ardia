@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { guardPushes } from "./worktree-push.mjs";
+import { guardPushes, warnMainUpstream } from "./worktree-push.mjs";
 import { mainCheckoutOf, seedTarget } from "../agent/warm-main-lib.mjs";
 
 export const MARKER = ".ardia-linked-deps.json";
@@ -996,6 +996,7 @@ export function main(argv) {
     return 0;
   }
   if (options.command === "if-missing") {
+    warnMainUpstream(worktree);
     const result = linkIfMissing(worktree, { cacheRoot, replace: options.replace, install: options.install });
     if (!result.linked) process.stderr.write(`worktree-setup: left ${result.worktree} alone: ${result.reason}\n`);
     return 0;

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import com.ardia.android.chatgpt.ChatGPTAccount
 import com.ardia.android.chatgpt.ChatGPTCloudWriter
+import com.ardia.android.core.CoreStore
 import com.ardia.android.talk.TalkToMeHost
 import com.ardia.browser.BrowserUrl
 import com.ardia.browser.Page
@@ -284,7 +285,7 @@ class Reading(
 
     private var warmedUp = false
 
-    fun warmUp(context: Context) {
+    fun warmUp(context: Context, store: CoreStore) {
         if (warmedUp) return
         warmedUp = true
         chatGPT?.let { account ->
@@ -292,7 +293,7 @@ class Reading(
         }
         scope.launch(Dispatchers.Main.immediate) {
             val problem = withContext(Dispatchers.IO) { TalkToMeHost.engineProblem() }
-            if (problem == null) offerTalk(TalkToMeHost(context) { name, fields -> report(name, fields) })
+            if (problem == null) offerTalk(TalkToMeHost(context, store) { name, fields -> report(name, fields) })
         }
     }
 

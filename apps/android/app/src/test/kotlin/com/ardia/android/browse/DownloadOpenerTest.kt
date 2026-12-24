@@ -199,6 +199,14 @@ class DownloadOpenerTest {
     }
 
     @Test
+    fun aFileServedOnlyAsBinaryOpensAsWhatItIs() {
+        showList()
+        tap(finished("c", "photo.jpg", "application/octet-stream"))
+        mediaAnswers()
+        assertEquals("image/jpeg", opened().single().type)
+    }
+
+    @Test
     fun theListsOwnWorkerIsNeverTheMainThread() {
         showList(worker = null)
         tap(report)

@@ -23,6 +23,7 @@ fixtures="$(cd "${3:?$usage}" && pwd -P)"
 earlier="${4:+$(cd "$4" && pwd -P)}"
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 . "$root/scripts/lib/launchservices.sh"
+. "$root/scripts/lib/app-pid.sh"
 case "$app" in /Applications/*) echo "error: never an installed app" >&2; exit 1 ;; esac
 case "$earlier" in /Applications/*) echo "error: never an installed app" >&2; exit 1 ;; esac
 read -r pinned file sha < <(python3 -I -c 'import json, sys; p = next(p for p in json.load(open(sys.argv[1]))["plugins"] if p["name"] == "cli"); a = p["artifacts"]["macos-arm64"]; print(p["version"], a["file"], a["sha256"])' "$root/apps/browser/official-plugins.json")
@@ -63,7 +64,7 @@ launch() {
   echo '{"version":1,"completedAt":1}' >"$1/onboarding.json"
   open -g -n --env ARDIA_BACKGROUND=1 --env "ARDIA_DATA_DIR=$1" --env "ARDIA_INSTANCE=cliBinDir=$2${3:+,officialPluginsFrom=$3}" \
     --stdout "$1/app.out.log" --stderr "$1/app.out.log" "$which"
-  for _ in $(seq 1 100); do pid="$(pgrep -n -f "^$which/Contents/MacOS/Ardia" || true)"; [ -n "$pid" ] && break; sleep 0.1; done
+  for _ in $(seq 1 100); do pid="$(pid_of_executable "$which/Contents/MacOS/Ardia" || true)"; [ -n "$pid" ] && break; sleep 0.1; done
 }
 
 installed_profile() {

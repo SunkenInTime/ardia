@@ -78,21 +78,32 @@ export function KindPill({ kind }: { kind: string }) {
 
 export const watchDaysLeft = (watchUntil: number | null | undefined, now = Date.now()) => (watchUntil && watchUntil > now ? Math.ceil((watchUntil - now) / 86_400_000) : 0);
 
+const SAFE_ISSUE_URL = /^https:\/\/github\.com\/ardia-browser\/ardia\/issues\/\d+\/?$/;
+
 export function IssueChip({ number, url, state, watchUntil }: { number: number | null; url: string; state?: "open" | "closed" | null; watchUntil?: number | null }) {
   if (!number) return <span className="text-muted-foreground">–</span>;
   const Icon = state === "closed" ? CircleCheck : CircleDot;
   const watching = state === "closed" ? watchDaysLeft(watchUntil) : 0;
+  const tone = state === "closed" ? "border-chart-4/30 text-chart-4" : state === "open" ? "border-good/30 text-good" : "text-muted-foreground";
+  const content = (
+    <>
+      <Icon className="size-3" aria-hidden />#{number}
+      {state ? <span className="font-normal opacity-80">· {state}</span> : null}
+      {watching ? <span className="font-normal opacity-80">· watching {watching} {watching === 1 ? "day" : "days"}</span> : null}
+    </>
+  );
+  if (!SAFE_ISSUE_URL.test(url)) {
+    return <span className={cn(pill, tone)}>{content}</span>;
+  }
   return (
     <a
       href={url}
       target="_blank"
       rel="noreferrer"
       onClick={(e) => e.stopPropagation()}
-      className={cn(pill, "hover:bg-accent", state === "closed" ? "border-chart-4/30 text-chart-4" : state === "open" ? "border-good/30 text-good" : "text-muted-foreground")}
+      className={cn(pill, "hover:bg-accent", tone)}
     >
-      <Icon className="size-3" aria-hidden />#{number}
-      {state ? <span className="font-normal opacity-80">· {state}</span> : null}
-      {watching ? <span className="font-normal opacity-80">· watching {watching} {watching === 1 ? "day" : "days"}</span> : null}
+      {content}
     </a>
   );
 }

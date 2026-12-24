@@ -417,12 +417,13 @@ impl Tx<'_> {
         {
             g = Arc::clone(parent);
         }
-        let (open_tabs, tabs): (Vec<TabId>, Vec<TabSnapshot>) = g
+        let pages: Vec<Arc<Tab>> = g
             .tab_ids
             .iter()
             .filter_map(|t| self.s.tabs.get(t))
-            .map(|t| (t.id.clone(), t.snapshot()))
-            .unzip();
+            .map(|t| self.closing_page(t))
+            .collect();
+        let tabs: Vec<TabSnapshot> = pages.iter().map(|t| t.snapshot()).collect();
         let private = self
             .s
             .windows
@@ -449,10 +450,8 @@ impl Tx<'_> {
                         .collect(),
                 })
                 .collect();
-            let engine_ids = g
-                .tab_ids
+            let engine_ids = pages
                 .iter()
-                .filter_map(|t| self.s.tabs.get(t))
                 .map(|t| self.page_owner(t).history_key().to_string())
                 .collect();
             let entry = ClosedGroup {
@@ -461,7 +460,7 @@ impl Tx<'_> {
                 group: ClosedGroup::header_of(&g),
                 tabs,
                 tab_ids: Some(engine_ids),
-                closed_tab_ids: open_tabs,
+                closed_tab_ids: g.tab_ids.clone(),
                 nested,
                 window_id: g.window_id.clone(),
                 index: self

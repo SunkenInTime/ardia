@@ -1903,16 +1903,7 @@ impl AppCoordinator {
             let wanted = chromium_profile_folder(&folder);
             let loaded = self
                 .shared_loaded_profile(&state, &wanted, engine.as_ref())
-                .or_else(|| {
-                    engine.default_profile().ok().filter(|id| {
-                        engine.profile_info(*id).is_ok_and(|info| {
-                            !info.destroyed
-                                && std::path::Path::new(&info.path)
-                                    .file_name()
-                                    .is_some_and(|name| name == wanted.as_str())
-                        })
-                    })
-                });
+                .or_else(|| engine_default_in(engine.as_ref(), &wanted));
             if let Some(id) = loaded {
                 {
                     let mut bridge = self.bridge.lock();
@@ -2959,6 +2950,7 @@ impl AppCoordinator {
                 self.bridge.lock().runtime_mut(&tab).engine.applied = Some(next);
             }
         }
+        self.tell_menu_sleeps_kept_awake();
     }
 }
 
@@ -3166,6 +3158,20 @@ fn changed_profile(
                         && profiles.engine_of(other) == Some(bound)
                 })
             }
+        })
+    })
+}
+
+pub(crate) fn engine_default_in(
+    engine: &dyn BrowserEngine,
+    folder: &str,
+) -> Option<EngineProfileId> {
+    engine.default_profile().ok().filter(|id| {
+        engine.profile_info(*id).is_ok_and(|info| {
+            !info.destroyed
+                && std::path::Path::new(&info.path)
+                    .file_name()
+                    .is_some_and(|name| name == folder)
         })
     })
 }

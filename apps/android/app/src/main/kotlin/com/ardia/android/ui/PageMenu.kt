@@ -458,6 +458,12 @@ fun LinkMenuSheet(browser: Browser, menu: LinkMenu) {
                             shareLink(context, link, null)
                         }
                     }
+                    item {
+                        MenuRow(ArdiaSymbols.arrowDownCircleFill, "Download Linked File") {
+                            browser.dismissLinkMenu()
+                            browser.pageOf(menu.tabId)?.download(link)
+                        }
+                    }
                 }
                 if (target is PressTarget.Image) {
                     item { MenuRow(ArdiaSymbols.globe, "Open Image in New Tab") { browser.openLink(target.url, privately, background = true) } }

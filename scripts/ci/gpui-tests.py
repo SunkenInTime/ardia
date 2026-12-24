@@ -617,7 +617,76 @@ def hashed_cargo_output(unit, name, suffix):
     return folder / f"{name.replace('-', '_')}-{digest}{suffix}"
 
 
+def cargo_dep_info_paths(path, package_root, target_root_dir):
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    if len(data) < 10:
+        return None
+    version = int.from_bytes(data[0:4], "little")
+    if version != 1 or data[4] != 0xFF or data[5] != 1:
+        return None
+    count = int.from_bytes(data[6:10], "little")
+    offset = 10
+    paths = []
+    for _ in range(count):
+        if offset + 5 > len(data):
+            return None
+        kind = data[offset]
+        length = int.from_bytes(data[offset + 1:offset + 5], "little")
+        offset += 5
+        if offset + length + 1 > len(data):
+            return None
+        try:
+            text = data[offset:offset + length].decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        offset += length
+        checksum = data[offset]
+        offset += 1
+        if checksum != 0:
+            return None
+        if kind == 0:
+            if package_root is None:
+                continue
+            paths.append(package_root / text)
+        elif kind == 1:
+            paths.append(target_root_dir / text)
+        elif kind == 2:
+            paths.append(Path(text))
+        else:
+            return None
+    return paths
+
+
+def unit_compiled_inputs_stale(unit, key, package_roots, cutoff_ns):
+    directory, package, target, _, _ = key
+    folder = unit if unit.parent.name == ".fingerprint" else unit / "fingerprint"
+    dep_info = folder / f"dep-{target}"
+    stamp = folder / "invoked.timestamp"
+    if not (dep_info.is_file() and stamp.is_file()):
+        return False
+    try:
+        threshold = max(cutoff_ns, stamp.stat().st_mtime_ns)
+    except OSError:
+        return False
+    paths = cargo_dep_info_paths(dep_info, package_roots.get(package), directory.parent)
+    if not paths:
+        return False
+    for path in paths:
+        if not path.is_symlink():
+            try:
+                if path.stat().st_mtime_ns > threshold:
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def outdated_test_binaries(units, providers, current, active, declared):
+    if not declared:
+        return
     linked = {}
     for unit in current:
         (_, package, target, _, _), fingerprint, _ = units[unit]
@@ -626,6 +695,7 @@ def outdated_test_binaries(units, providers, current, active, declared):
             if library in active and library.is_file():
                 linked[fingerprint] = library.stat().st_mtime_ns
     referenced = {dep for _, _, deps in units.values() for dep in deps}
+    candidates = []
     for unit, (key, fingerprint, dependencies) in units.items():
         _, package, target, _, _ = key
         if unit in current or fingerprint in referenced or package not in declared or not target.startswith(TEST_TARGETS):
@@ -633,9 +703,40 @@ def outdated_test_binaries(units, providers, current, active, declared):
         name = next(target[len(prefix):] for prefix in TEST_TARGETS if target.startswith(prefix))
         binary = hashed_cargo_output(unit, name, ".exe" if sys.platform == "win32" else "")
         if binary.is_file() and not binary.is_symlink():
-            modified = binary.stat().st_mtime_ns
-            if any(linked.get(dep, 0) > modified for dep in dependencies):
-                yield unit
+            candidates.append((unit, key, dependencies, binary.stat().st_mtime_ns))
+    if not candidates:
+        return
+    package_roots = None
+    stale_dep_cache = {}
+
+    def dep_unit_stale(dep_unit, cutoff_ns):
+        cached = stale_dep_cache.get((dep_unit, cutoff_ns))
+        if cached is not None:
+            return cached
+        dep_key = units[dep_unit][0]
+        if dep_key[1] not in declared:
+            stale_dep_cache[(dep_unit, cutoff_ns)] = False
+            return False
+        nonlocal package_roots
+        if package_roots is None:
+            package_roots = {
+                pkg: Path(meta["manifest_path"]).parent for pkg, meta in workspace_packages().items()
+            }
+        result = unit_compiled_inputs_stale(dep_unit, dep_key, package_roots, cutoff_ns)
+        stale_dep_cache[(dep_unit, cutoff_ns)] = result
+        return result
+
+    for unit, key, dependencies, modified in candidates:
+        transitive = cargo_dependency_closure(units, providers, [unit]) - {unit}
+        if any(linked.get(dep, 0) > modified for dep in dependencies) or any(
+            linked.get(units[dep_unit][1], 0) > modified for dep_unit in transitive
+        ):
+            yield unit
+            continue
+        if dep_unit_stale(unit, modified) or any(
+            dep_unit not in current and dep_unit_stale(dep_unit, modified) for dep_unit in transitive
+        ):
+            yield unit
 
 
 def propagate_stale_dependencies(units, providers, current, reasons, variants):

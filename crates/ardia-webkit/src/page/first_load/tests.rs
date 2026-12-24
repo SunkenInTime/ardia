@@ -1142,6 +1142,20 @@ fn a_restore_counts_its_own_start_once_and_the_next_unknown_start_is_the_page() 
 }
 
 #[test]
+fn a_stop_before_a_restore_starts_is_passed_on_once_unless_a_newer_load_was_sent() {
+    let mut own = OwnNavigations::<u32>::default();
+    own.restoring();
+    assert!(own.hold_stop());
+    assert!(own.take_held_stop());
+    assert!(!own.take_held_stop());
+    own.restoring();
+    assert!(own.hold_stop());
+    own.sent(1);
+    assert!(!own.hold_stop());
+    assert!(!own.take_held_stop());
+}
+
+#[test]
 fn own_navigations_hold_only_the_newest_sends() {
     let mut own = OwnNavigations::<usize>::default();
     for id in 0..=OWN_NAVIGATIONS_HELD {

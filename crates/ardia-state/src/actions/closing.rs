@@ -297,7 +297,7 @@ impl Tx<'_> {
         self.closed_entry_at(tab, batch, small, index, profile_index)
     }
 
-    fn closed_entry_at(
+    pub(super) fn closed_entry_at(
         &self,
         tab: &Tab,
         batch: Option<&str>,

@@ -154,6 +154,7 @@ test("the energy count is the process's own, which Apple silicon fills in, and a
   assert.doesNotMatch(probe, /ri_billed_energy/);
   const bench = readFileSync(new URL("./native-bench.mjs", import.meta.url), "utf8");
   assert.match(bench, /const countsEnergy = b\.some\(\(u\) => u\.energyNj > 0\)/);
+  assert.match(readFileSync(new URL("./energy.mjs", import.meta.url), "utf8"), /const countsEnergy = b\.some\(\(u\) => u\.energyNj > 0\);[\s\S]*mw: countsEnergy \? /);
   assert.match(bench, /opt\["video-file"\] \?\?= ownVideo\(\)/);
 });
 

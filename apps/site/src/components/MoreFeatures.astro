@@ -1,0 +1,145 @@
+---
+import EngineSwap from "./EngineSwap.astro";
+import LittleCard from "./features/LittleCard.astro";
+import PhoneCard from "./features/PhoneCard.astro";
+import PictureCard from "./features/PictureCard.astro";
+---
+
+<section id="features" aria-labelledby="features-title">
+  <div class="wrap">
+  <h2 class="poster" id="features-title">And then some.</h2>
+  <div class="features">
+    <EngineSwap />
+    <PictureCard />
+    <LittleCard />
+    <PhoneCard />
+  </div>
+  </div>
+</section>
+
+<script>
+  import { conduct } from "../scripts/features/conductor";
+  import { engines } from "../scripts/features/engines";
+  import { little } from "../scripts/features/little";
+  import { picture } from "../scripts/features/picture";
+
+  const card = (name: string) => document.querySelector<HTMLElement>(`[data-${name}]`);
+  const [engineCard, pictureCard, littleCard] = ["engines", "picture", "little"].map(card);
+  if (engineCard && pictureCard && littleCard) {
+    let handBack = () => {};
+    const touched = () => handBack();
+    const show = conduct(
+      [picture(pictureCard, touched), little(littleCard, touched)],
+      [{ card: engineCard, run: engines(engineCard) }],
+    );
+    handBack = show.yield;
+  }
+</script>
+
+<style>
+  h2 {
+    margin-bottom: var(--section-head);
+    font-size: var(--t-h2);
+  }
+  .features {
+    --gap: 20px;
+    --row: clamp(316px, (100svh - var(--navbar-height) - 2 * var(--section) - var(--section-head) - 48px - var(--gap)) / 2, 372px);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-rows: var(--row);
+    gap: var(--gap);
+  }
+  .features > :global(.feature) {
+    --pad: clamp(24px, 2.3vw, 32px);
+    position: relative;
+    overflow: clip;
+    padding: var(--pad);
+    border-radius: var(--radius-panel);
+    background: var(--surface-card);
+  }
+  .features > :global(.feature)::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 6;
+    border-radius: inherit;
+    box-shadow: var(--surface-ring);
+    pointer-events: none;
+  }
+  .features > :global(.engines) {
+    display: flex;
+    flex-direction: column;
+  }
+  .features > :global(.phone) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 20px;
+  }
+  .features > :global(.wide) {
+    display: grid;
+    grid-column: span 2;
+    grid-template-columns: minmax(0, 12.5rem) minmax(0, 1fr);
+    gap: 28px;
+  }
+  .features :global(h3) {
+    font-size: 1.5rem;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  .features :global(h3 + p) {
+    margin-top: 8px;
+    color: var(--ink-2);
+    font-size: 1rem;
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+  @media (max-width: 1040px) {
+    .features {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-auto-rows: 360px;
+    }
+    .features > :global(:is(.engines, .phone)) {
+      display: grid;
+      grid-column: span 2;
+      grid-template-columns: minmax(0, 12.5rem) minmax(0, 1fr);
+      gap: 0 28px;
+    }
+    .features > :global(.engines) {
+      grid-template-rows: auto 1fr;
+    }
+    .features :global(.engines > .art) {
+      grid-area: 1 / 2 / span 2;
+      margin-block: 0;
+    }
+    .features > :global(.phone) {
+      justify-items: center;
+    }
+  }
+  @media (max-width: 640px) {
+    .features {
+      grid-template-columns: minmax(0, 1fr);
+      grid-auto-rows: auto;
+    }
+    .features > :global(.engines) {
+      display: flex;
+      grid-column: auto;
+      min-height: 390px;
+    }
+    .features :global(.engines > .art) {
+      margin-block: 12px -8px;
+    }
+    .features > :global(.phone) {
+      grid-column: auto;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto auto;
+      gap: 22px;
+    }
+    .features > :global(.wide) {
+      grid-column: auto;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto 300px;
+      gap: 22px;
+    }
+  }
+</style>

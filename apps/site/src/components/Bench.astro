@@ -1,4 +1,5 @@
 ---
+import "../styles/benchmarks.css";
 import { base } from "../data/site";
 import { bench, display, BENCH_METHOD, type Figure } from "../data/bench";
 import { scorecardOf } from "../data/benchScorecard";
@@ -23,19 +24,25 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
 
 {
   bench && card && (
-    <section class:list={["bb paint", { edge: !page, "bb-page": page }]} id="speed" aria-labelledby="bench-title" data-shot="bench" data-bench>
+    <section
+      class:list={["bb benchmark paint", { edge: !page, "benchmark-page": page }]}
+      data-paint="golden"
+      id="speed"
+      aria-labelledby="bench-title"
+      data-shot="bench"
+      data-bench
+    >
       <div class="wrap">
-        <header class="bb-head">
+        <header class="bb-head page-grid">
           <div class="bb-title">
-            <Title class="poster bb-heading" id="bench-title" data-reveal>
+            <Title class="poster benchmark-heading" id="bench-title" data-reveal>
               {page && <span class="visually-hidden">Ardia vs Dia vs Helium: </span>}Benchmarks
             </Title>
-            {bench.sample && <p class="label sample">Sample numbers. Not measured. Dev only.</p>}
+            {bench.sample && <p class="label benchmark-status">Sample numbers. Not measured. Dev only.</p>}
           </div>
-
         </header>
 
-        <ul class="cards" role="list">
+        <ul class="cards benchmark-grid" role="list">
           {card.cards.map((c) => (
             <li class:list={["card", c.outcome, { wide: c.wide, solo: c.solo }]} data-bench-land>
               <div class="card-top">
@@ -89,7 +96,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
                     <tbody>
                       {c.cases.map((k) => (
                         <tr>
-                          <th scope="row" title={k.fullLabel}>
+                          <th scope="row" aria-label={k.fullLabel} data-hint={k.fullLabel}>
                             {k.label}
                           </th>
                           {k.lanes.map((l, j) =>
@@ -202,66 +209,19 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
 }
 
 <style>
-  .bb {
-    --bg: var(--golden);
-    --wash: linear-gradient(180deg, var(--noon-end) 0%, var(--golden) 40%, var(--golden-late) 100%);
-    --bg-top: var(--noon-end);
-    --ink-2: #3a372f;
-    --muted: #8c6a4c;
-    --card: #faf2df;
-    --card-edge: rgb(22 19 15 / 0.82);
-    --radius: 7px 12px 8px 14px / 11px 7px 13px 8px;
-    padding: var(--section) 0 clamp(72px, 9vw, 140px);
-  }
-
-  .bb-page {
-    padding-top: clamp(40px, 5vw, 88px);
-  }
   .bb-head {
-    display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    column-gap: var(--gutter);
     align-items: end;
-    margin-bottom: clamp(32px, 4.4vw, 64px);
+    margin-bottom: var(--section-head);
   }
   .bb-title {
     grid-column: 1 / span 7;
   }
-  .bb-heading {
-    font-size: var(--t-h2);
-  }
-  .sample {
-    display: inline-block;
-    margin-top: 20px;
-    padding: 4px 10px;
-    color: var(--stamp);
-    border: 1.5px solid currentColor;
-    border-radius: 3px;
-    transform: rotate(-1.5deg);
-  }
-
   .cards {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     grid-auto-flow: row dense;
-    gap: clamp(10px, 1.3vw, 18px);
   }
   .card {
     position: relative;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    padding: clamp(14px, 1.4vw, 20px);
-    border: 1.5px solid var(--card-edge);
-    border-radius: var(--radius);
-    background-color: var(--card);
-    background-image: var(--impasto-soft);
-    background-size: 520px;
-    background-blend-mode: soft-light;
-    box-shadow: 0 16px 28px -22px rgb(90 50 20 / 0.55);
     contain: layout style;
   }
   .card.wide {
@@ -277,17 +237,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
-  }
-  .card-title {
-    font-family: var(--poster);
-    font-weight: 740;
-    font-stretch: 85%;
-    text-transform: uppercase;
-    letter-spacing: 0.02em;
-    font-size: 0.98rem;
-    line-height: 1.15;
-    text-wrap: balance;
+    gap: var(--ardia-space-small);
   }
   .tick {
     flex: none;
@@ -306,7 +256,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     max-width: 9em;
     padding: 3px 7px;
     border: 1.5px solid currentColor;
-    border-radius: 3px;
+    border-radius: var(--radius-mark);
     color: var(--stamp);
     font-weight: 600;
     line-height: 1.25;
@@ -315,8 +265,8 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
   }
   .record {
     flex: none;
-    padding: 3px 8px;
-    border-radius: 3px;
+    padding: 3px var(--ardia-space-tight);
+    border-radius: var(--radius-mark);
     background: var(--forest);
     color: var(--paper);
     font-weight: 560;
@@ -332,11 +282,11 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     flex-direction: column;
   }
   .call {
-    margin-top: clamp(12px, 1.4vw, 20px);
+    margin-top: var(--ardia-space-small);
   }
   .context {
     color: var(--ink-2);
-    margin-bottom: 4px;
+    margin-bottom: var(--ardia-space-hairline);
   }
   .verdict {
     position: relative;
@@ -345,7 +295,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     gap: 10px;
     font-size: clamp(3.4rem, 1.4rem + 4.2vw, 6.2rem);
     line-height: 0.82;
-    color: var(--forest-deep);
+    color: var(--figure);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     contain: layout style;
@@ -362,7 +312,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     align-self: center;
     padding: 3px 6px;
     border: 1.5px solid currentColor;
-    border-radius: 3px;
+    border-radius: var(--radius-mark);
     font-size: 0.6rem;
     font-weight: 600;
     line-height: 1.2;
@@ -379,23 +329,26 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     line-height: 1.2;
   }
   .note {
-    margin-top: 4px;
-    font-size: 0.86rem;
+    margin-top: var(--ardia-space-hairline);
+    font-size: var(--t-fine);
     line-height: 1.3;
     color: var(--ink-2);
   }
 
+  .wide .note {
+    min-block-size: 2lh;
+  }
   .lanes {
     margin-top: auto;
-    padding-top: clamp(16px, 1.8vw, 24px);
+    padding-top: var(--ardia-space-page);
     display: grid;
-    row-gap: 8px;
+    row-gap: 6px;
   }
   .lane {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: baseline;
-    column-gap: 8px;
+    column-gap: var(--ardia-space-tight);
     row-gap: 3px;
   }
   .lane-name {
@@ -404,12 +357,12 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     font-stretch: 85%;
     text-transform: uppercase;
     letter-spacing: 0.03em;
-    font-size: 0.8rem;
+    font-size: var(--t-caption);
     line-height: 1.1;
     color: var(--ink-2);
   }
   .lane.us .lane-name {
-    color: var(--forest-deep);
+    color: var(--figure);
     font-weight: 900;
   }
   .lane-val {
@@ -424,7 +377,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     font-weight: 640;
   }
   .lane.empty .lane-val {
-    color: var(--muted);
+    color: var(--ink-3);
   }
   .lane-track {
     grid-column: 1 / -1;
@@ -436,7 +389,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     width: max(4px, calc(100% * var(--w)));
     height: 100%;
     border-radius: 3px 6px 4px 7px / 5px 3px 6px 4px;
-    background-color: var(--muted);
+    background-color: var(--rival);
     background-image: var(--impasto);
     background-size: 200px;
     background-blend-mode: soft-light;
@@ -446,9 +399,9 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     background-color: var(--forest);
   }
   .lane.empty .lane-track {
-    border-top: 1.5px dashed rgb(22 19 15 / 0.28);
+    border-top: 1.5px dashed color-mix(in srgb, var(--ink) 28%, transparent);
     height: 0;
-    margin-top: 4px;
+    margin-top: var(--ardia-space-hairline);
   }
   .lane.empty .lane-bar {
     display: none;
@@ -458,7 +411,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     flex: none;
     display: grid;
     grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
-    column-gap: clamp(16px, 2vw, 28px);
+    column-gap: clamp(var(--ardia-space-page), 2vw, 28px);
     align-items: start;
   }
   .card.wide .verdict {
@@ -466,15 +419,15 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
   }
   .sheet {
     width: 100%;
-    margin-top: clamp(16px, 1.8vw, 24px);
+    margin-top: var(--ardia-space-tight);
     border-collapse: collapse;
     font-variant-numeric: tabular-nums;
   }
   .sheet th,
   .sheet td {
-    padding: 6px 0 6px 8px;
+    padding: 5px 0 5px var(--ardia-space-tight);
     text-align: right;
-    vertical-align: baseline;
+    vertical-align: middle;
   }
   .sheet th:first-child {
     padding-left: 0;
@@ -487,7 +440,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     font-weight: 560;
   }
   .sheet thead th.us {
-    color: var(--forest-deep);
+    color: var(--figure);
     font-weight: 700;
   }
   .sheet thead .unit {
@@ -497,7 +450,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     border-top: 1px solid var(--rule);
   }
   .sheet tbody th {
-    font-size: 0.86rem;
+    font-size: var(--t-fine);
     font-weight: 520;
     line-height: 1.2;
   }
@@ -505,7 +458,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     position: relative;
     font-family: var(--mono);
     font-stretch: 87.5%;
-    font-size: 0.78rem;
+    font-size: var(--t-caption);
     color: var(--ink-2);
     white-space: nowrap;
   }
@@ -514,19 +467,19 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     font-weight: 700;
   }
   .sheet td.best.us .num {
-    color: var(--forest-deep);
+    color: var(--figure);
   }
   .sheet td.none {
-    color: var(--muted);
+    color: var(--ink-3);
   }
   .dash {
     position: absolute;
     right: 0;
     bottom: 2px;
-    width: calc((100% - 8px) * var(--w));
+    width: calc((100% - var(--ardia-space-tight)) * var(--w));
     height: 3px;
     border-radius: 2px;
-    background: rgb(22 19 15 / 0.22);
+    background: color-mix(in srgb, var(--ink) 22%, transparent);
     transform-origin: right center;
   }
   .best .dash {
@@ -538,75 +491,31 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
 
   .card-foot {
     margin-top: auto;
-    padding-top: 14px;
+    padding-top: var(--ardia-space-tight);
   }
   .meta {
     color: var(--ink-2);
   }
   .foot {
-    margin-top: 8px;
+    margin-top: var(--ardia-space-tight);
     padding-left: 10px;
     border-left: 2px solid var(--stamp);
-    font-size: 0.86rem;
+    font-size: var(--t-fine);
     line-height: 1.3;
   }
 
-  .colophon {
-    grid-column: 1 / -1;
-    border-top: 1.5px solid var(--ink);
-    border-bottom: 1px solid var(--rule);
-    font-size: 0.84rem;
-    line-height: 1.45;
-    color: var(--ink-2);
-  }
-  .colophon-title {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    min-height: 44px;
-    padding: 8px 2px;
-    color: var(--ink);
-    list-style: none;
-    cursor: pointer;
-    touch-action: manipulation;
-  }
-  .colophon-title::-webkit-details-marker {
-    display: none;
-  }
-  .colophon-title .chev {
-    flex: none;
-    transition: transform 160ms var(--ease-out);
-  }
-  .colophon-fold[open] .colophon-title .chev {
-    transform: rotate(180deg);
-  }
   .colophon-body {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 4px 2px 16px;
+    gap: var(--ardia-space-tight);
     max-width: 60em;
   }
   .colophon-links {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px 24px;
-    margin-top: 4px;
+    gap: var(--ardia-space-tight) var(--ardia-space-large);
+    margin-top: var(--ardia-space-hairline);
   }
-  .colophon .link {
-    color: var(--ink);
-    font-weight: 600;
-  }
-  .colophon .link::after {
-    content: " →";
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .colophon-title .chev {
-      transition: none;
-    }
-  }
-
   @media (prefers-reduced-motion: no-preference) {
     :global(.js) .bb [data-bench-land] {
       transition:
@@ -646,20 +555,14 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     }
   }
   @media (max-width: 600px) {
-    .bb {
-      --radius: 5px 9px 6px 10px / 8px 5px 9px 6px;
-    }
-    .cards {
-      gap: 8px;
-    }
-    .card {
-      padding: 12px;
-    }
-    .card-title {
-      font-size: 0.78rem;
-    }
     .card-top {
       gap: 6px;
+    }
+    .card-top:has(.stamp) {
+      flex-wrap: wrap;
+    }
+    .card-top:has(.stamp) .card-title {
+      letter-spacing: -0.025em;
     }
     .tick {
       width: 18px;
@@ -667,7 +570,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     }
     .stamp {
       font-size: 0.56rem;
-      padding: 2px 5px;
+      padding: var(--ardia-space-micro) 5px;
       max-width: 7.5em;
     }
     .verdict {
@@ -691,10 +594,10 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
     }
     .photo {
       font-size: 0.5rem;
-      padding: 2px 4px;
+      padding: var(--ardia-space-micro) var(--ardia-space-hairline);
     }
     .line {
-      margin-top: 8px;
+      margin-top: var(--ardia-space-tight);
       font-size: 0.88rem;
     }
     .note {
@@ -705,7 +608,7 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
       row-gap: 6px;
     }
     .lane-name {
-      font-size: 0.7rem;
+      font-size: var(--t-label);
     }
     .lane-val {
       font-size: 0.62rem;
@@ -714,13 +617,10 @@ const tick = "M3 13.5c2.2 1.4 4.3 3.6 6.4 6.6C13 13 17.6 7.4 25 2.6";
       height: 7px;
     }
     .sheet tbody th {
-      font-size: 0.8rem;
+      font-size: var(--t-caption);
     }
     .sheet td {
       font-size: 0.72rem;
-    }
-    .colophon {
-      grid-column: 1 / -1;
     }
   }
 </style>

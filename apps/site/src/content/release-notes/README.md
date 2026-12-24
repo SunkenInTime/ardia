@@ -80,6 +80,31 @@ headline: Sites can share a tab without a second click.
 - **Sharing a tab starts from the first click.** …
 ```
 
+## The live page
+
+From 0.2.53-nightly.6 on, every release also gets a page that shows its notes in the web demo:
+`https://ardia.dev/release-notes/live/<version>/`. The site builds it from the notes file by itself and links it from the
+release, and a point without a scene goes into a list at the end, so none can be missing.
+
+To show a point in the browser instead, add `apps/site/src/data/live/<version>.ts` and list it under `SCENES` in
+`apps/site/src/data/live/index.ts`. `0.2.53-nightly.7.ts` is a good one to copy. In each scene:
+
+- `points` holds the start of the bold lead of each note it covers, in lower case. Two or more need a `title`. The build warns
+  when one matches nothing.
+- `before` and `after` are the words on the switch, 20 characters at most so they fit a phone.
+- `steps` drives the real browser UI. `after` runs on top of `before`. `types.ts` lists what it can do.
+- `props` draws what the demo can't do, such as a system dialog or a crash. Say only what the note says.
+- `camera` zooms in and `spot` outlines what changed.
+
+Group small fixes that share a before and after. Look at every scene on both sides, at desktop and phone width.
+
+## Phones
+
+iPhone and Android releases live in `apps/site/src/content/phone-notes/`, one file per public release: `iphone-<build>.md` for a
+TestFlight build that public testers can install, `android-<version>.md` for a published APK. The release notes page shows them
+under its iPhone and Android tabs. Frontmatter is `platform` (`iphone` or `android`), `version`, `build` (iPhone only), `date`
+and `headline`. The body follows the rules above. List only changes in a build people can already install.
+
 ## Voice
 
 The notes are plain and useful. The wit goes in the headline only.

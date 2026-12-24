@@ -1079,8 +1079,9 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     which the runtime lacks: set it in the desktop's settings (#3643). The bundle has no remote, so `flatpak update`
     doesn't see new releases until Ardia is on Flathub (#3645, the submission kit is [flathub.md](flathub.md));
     existing bundle installs keep their disabled origin after publication and need to migrate to Flathub
-    ([flathub.md](flathub.md) › What changes in Ardia) before `flatpak update` updates them. The polkit reauthentication action can't be installed
-    from a Flatpak, so revealing saved passwords falls back to the login password.
+    ([flathub.md](flathub.md) › What changes in Ardia) before `flatpak update` updates them. Saving the
+    Recovery Kit, showing the sync code and words, showing, editing, deleting and exporting saved passwords and
+    showing card numbers don't work in the Flatpak (#15604). Saved passwords are still filled in on websites.
 
   `scripts/linux/flatpak-install-test.sh <bundle>` installs the bundle as an ordinary user in privileged
   `ubuntu:24.04` and `fedora:43` containers: the runtime comes from Flathub, the ref is `app/dev.ardia.Ardia/x86_64/stable`

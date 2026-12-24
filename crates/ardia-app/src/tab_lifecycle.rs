@@ -3,6 +3,7 @@ mod budget;
 mod engine_codes;
 mod facts;
 mod memory_pressure;
+mod menu_sleep;
 mod power_reading;
 pub mod pressure_budget;
 
@@ -36,6 +37,8 @@ pub use memory_pressure::{
     effective_memory_pressure, footprint_memory_pressure, memory_saver_request, pressure_field,
     sleep_floor,
 };
+pub use menu_sleep::KeptAwake;
+use menu_sleep::MenuSleeps;
 
 pub const LAUNCH_SETTLES_AFTER: Duration = Duration::from_millis(1500);
 pub const NEW_TAB_PREWARM_DELAY: Duration = Duration::from_millis(120);
@@ -330,7 +333,7 @@ pub fn recent_reload_count(system: &SystemState) -> usize {
         || system.on_battery
         || system.low_power_mode
         || system.memory_pressure != MemoryPressure::Normal;
-    let gib = system.physical_memory as f64 / GIB;
+    let gib = (system.physical_memory as f64 / GIB).ceil();
     match () {
         _ if busy => 0,
         _ if gib >= 32.0 => 4,
@@ -637,7 +640,7 @@ pub struct LifecycleBook {
     unused_ask_again_at: HashMap<TabId, Millis>,
     unused_slot: Option<Millis>,
     on_screen: HashSet<TabId>,
-    menu_sleeps: HashMap<TabId, (Millis, Option<Consent>)>,
+    pub(crate) menu_sleeps: MenuSleeps,
     pub(crate) reopening: HashMap<TabId, Option<Consent>>,
     counted_vetoes: HashSet<(TabId, SleepVeto)>,
     counted_in: CountedConsent,
@@ -651,12 +654,6 @@ enum CountedConsent {
     #[default]
     Unset,
     In(Option<Consent>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MenuSleepConsent {
-    None,
-    Recorded(Option<Consent>),
 }
 
 impl LifecycleBook {
@@ -817,25 +814,6 @@ impl LifecycleBook {
         &self.on_screen
     }
 
-    pub fn note_menu_sleeps(&mut self, tabs: &[TabId], now: Millis, consent: Option<Consent>) {
-        self.menu_sleeps
-            .retain(|_, (at, _)| now - *at < MENU_SLEEP_SETTLES_MS);
-        for tab in tabs {
-            self.menu_sleeps.insert(tab.clone(), (now, consent.clone()));
-        }
-    }
-
-    pub fn take_menu_sleep(&mut self, tab: &TabId, now: Millis) -> MenuSleepConsent {
-        match self
-            .menu_sleeps
-            .remove(tab)
-            .filter(|(at, _)| now - *at < MENU_SLEEP_SETTLES_MS)
-        {
-            Some((_, consent)) => MenuSleepConsent::Recorded(consent),
-            None => MenuSleepConsent::None,
-        }
-    }
-
     pub fn unused_sweep_needs_main(&self, wanted: bool, now: Millis) -> bool {
         if !wanted {
             return self.unused_slot.is_some();
@@ -871,7 +849,7 @@ impl LifecycleBook {
         self.front.retain(|_, front| front != tab);
         self.ask_again_at.remove(tab);
         self.kept_at.remove(tab);
-        self.menu_sleeps.remove(tab);
+        self.menu_sleeps.forget(tab);
         self.history_bound.remove(tab);
     }
 
@@ -902,8 +880,7 @@ impl LifecycleBook {
         self.ask_again_at.retain(|tab, at| listed(tab) && *at > now);
         self.kept_at
             .retain(|tab, at| listed(tab) && now - *at < KEPT_RECENTLY_MS);
-        self.menu_sleeps
-            .retain(|tab, (at, _)| listed(tab) && now - *at < MENU_SLEEP_SETTLES_MS);
+        self.menu_sleeps.retain(now, listed);
         self.history_bound.retain(|tab| listed(tab));
     }
 }
@@ -1991,29 +1968,29 @@ impl AppCoordinator {
         engine: &std::sync::Arc<dyn BrowserEngine>,
     ) -> bool {
         let mut past_automatic = false;
-        let kept_by: Option<&'static str> = if self.tab_in_use(listed) {
-            Some("playingOrSharing")
+        let kept_by = if self.tab_in_use(listed) {
+            Some(self.why_in_use(listed))
         } else {
             match engine.sleep_if_hidden(engine_tab, 0.0) {
                 Ok(kept_by) if kept_by.is_empty() => None,
                 Ok(kept_by) if only_automatic_protections(&kept_by) => {
                     past_automatic = engine.discard(engine_tab).unwrap_or(false);
-                    (!past_automatic).then_some("other")
+                    (!past_automatic).then_some(KeptAwake::Other)
                 }
-                Ok(kept_by) => Some(kept_awake_reason(&kept_by)),
-                Err(_) => Some("noPage"),
+                Ok(kept_by) => Some(self.why_kept(&listed.id, kept_by)),
+                Err(_) => Some(KeptAwake::NoPage),
             }
         };
         let slept = kept_by.is_none();
-        let from_menu = self
-            .bridge
-            .lock()
-            .lifecycle
-            .take_menu_sleep(&listed.id, ardia_state::store::now_ms());
-        if let MenuSleepConsent::Recorded(consent) = from_menu {
+        let from_menu = self.bridge.lock().lifecycle.menu_sleeps.settle(
+            &listed.id,
+            kept_by,
+            ardia_state::store::now_ms(),
+        );
+        if let Some(menu_sleep::MenuSleep { consent, .. }) = from_menu {
             if let Some(reason) = kept_by {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_kept_awake", 1);
-                note_menu_sleep_kept_reason(consent.as_ref(), reason);
+                note_menu_sleep_kept_reason(consent.as_ref(), reason.field());
             }
             if past_automatic {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_past_automatic", 1);
@@ -2206,6 +2183,17 @@ pub(crate) mod tests {
         assert_eq!(recent_reload_count(&system(24)), 3);
         assert_eq!(recent_reload_count(&system(8)), 1);
         assert_eq!(recent_reload_count(&system(4)), 0);
+        for (gib, exact, reserved) in [(7, 0, 1), (15, 1, 3), (31, 3, 4)] {
+            assert_eq!(recent_reload_count(&system(gib)), exact);
+            assert_eq!(recent_reload_count(&system(gib + 1)), reserved);
+            for extra in [1, 1 << 28, (1 << 30) - 1] {
+                let firmware_reserved = SystemState {
+                    physical_memory: (gib << 30) + extra,
+                    ..SystemState::default()
+                };
+                assert_eq!(recent_reload_count(&firmware_reserved), reserved);
+            }
+        }
         let unplugged = SystemState {
             on_battery: true,
             ..system(48)
@@ -2820,6 +2808,29 @@ pub(crate) mod tests {
             self.pump();
         }
 
+        fn sleep_from_menu(&self, tabs: &[&TabId]) -> Vec<String> {
+            use ardia_ui::{HostCommand, UiHost};
+            let tabs = tabs.iter().copied().cloned().collect();
+            self.app.send(HostCommand::SleepTabsFromMenu(tabs));
+            self.pump();
+            self.take_toasts()
+        }
+
+        fn take_toasts(&self) -> Vec<String> {
+            let state = self.app.store().snapshot();
+            let window = state.tabs[&self.front].window_id.clone();
+            let toasts = state.windows[&window].chrome.toasts.iter();
+            toasts
+                .map(|toast| {
+                    self.app.dispatch_quietly(Action::DismissToast {
+                        window: window.clone(),
+                        id: toast.id,
+                    });
+                    toast.message.clone()
+                })
+                .collect()
+        }
+
         fn unused_asks(&self) -> Vec<(EngineTabId, f64)> {
             self.engine
                 .take_calls()
@@ -3426,11 +3437,16 @@ pub(crate) mod tests {
 
     #[test]
     fn a_menu_sleep_kept_awake_records_which_protection_kept_it() {
-        use ardia_ui::{HostCommand, UiHost};
         let started = crate::telemetry::test_client::start(true);
         let consent = ardia_telemetry::consent_now();
         let world = World::new(2);
         let [playing, capturing] = [&world.hidden[0], &world.hidden[1]];
+        for (tab, title) in [(playing, "Radio"), (capturing, "Call")] {
+            world.app.dispatch_quietly(Action::RenameTab {
+                tab: tab.clone(),
+                title: Some(title.into()),
+            });
+        }
         world
             .engine
             .set_soft_keeps(world.engine_tab(playing), vec![13, 5]);
@@ -3438,18 +3454,18 @@ pub(crate) mod tests {
             .engine
             .set_soft_keeps(world.engine_tab(capturing), vec![16]);
         taken(consent.as_ref());
-        world
-            .app
-            .send(HostCommand::SleepTabsFromMenu(vec![playing.clone()]));
-        world.pump();
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake: sound is playing"]
+        );
         assert!(!world.asleep(playing), "audio keeps the tab awake");
         let counts = taken(consent.as_ref());
         assert_eq!(field(&counts, "menu_sleeps_kept_awake"), 1);
         assert_eq!(counts.get("menu_sleep_kept_reason"), Some(&json!("audio")));
-        world
-            .app
-            .send(HostCommand::SleepTabsFromMenu(vec![capturing.clone()]));
-        world.pump();
+        assert_eq!(
+            world.sleep_from_menu(&[capturing]),
+            ["“Call” stayed awake: the camera, microphone or screen is in use"]
+        );
         let counts = taken(consent.as_ref());
         assert_eq!(
             counts.get("menu_sleep_kept_reason"),
@@ -3460,21 +3476,89 @@ pub(crate) mod tests {
             None,
             "the reason goes out once"
         );
+        let picture_in_picture = |active| {
+            world.engine.emit(ardia_engine::EngineEvent::PipChanged {
+                tab: world.engine_tab(playing),
+                state: ardia_engine::PipState {
+                    active,
+                    ..ardia_engine::PipState::default()
+                },
+            });
+            world.pump();
+        };
+        picture_in_picture(true);
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake: Picture in Picture is open"]
+        );
+        picture_in_picture(false);
+        let inspected = world.engine_tab(playing);
+        world.engine.set_soft_keeps(inspected, vec![24]);
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake"],
+            "Ardia's own DevTools sessions aren't Developer Tools"
+        );
+        world.engine.show_devtools(inspected).unwrap();
+        world.pump();
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake: Developer Tools are open"]
+        );
+        world.engine.close_devtools(inspected).unwrap();
+        world.pump();
+        world.engine.set_soft_keeps(inspected, vec![24, 27]);
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake: you typed in it"]
+        );
+        world.engine.set_soft_keeps(inspected, vec![13, 5]);
+        let both = [playing, capturing];
+        assert_eq!(world.sleep_from_menu(&both), ["2 tabs stayed awake"]);
+        for tab in both {
+            world.engine.set_soft_keeps(world.engine_tab(tab), vec![27]);
+        }
+        assert_eq!(
+            world.sleep_from_menu(&both),
+            ["2 tabs stayed awake: you typed in them"]
+        );
+        world
+            .engine
+            .set_soft_keeps(world.engine_tab(playing), vec![2]);
+        assert_eq!(
+            world.sleep_from_menu(&[playing]),
+            ["“Radio” stayed awake"],
+            "a reason that tells nothing isn't shown"
+        );
+        world.app.dispatch_quietly(Action::SleepTabs {
+            tabs: both.map(TabId::clone).to_vec(),
+        });
+        world.pump();
+        assert!(!world.asleep(playing) && !world.asleep(capturing));
+        assert!(
+            world.take_toasts().is_empty(),
+            "only a sleep asked from a menu says why the tab stayed awake"
+        );
         drop(started);
     }
 
     #[test]
     fn kept_awake_reasons_skip_the_protections_asking_overrides() {
-        assert_eq!(kept_awake_reason(&[13, 5]), "audio");
-        assert_eq!(kept_awake_reason(&[-1]), "noPage");
-        assert_eq!(kept_awake_reason(&[8]), "pictureInPicture");
-        assert_eq!(kept_awake_reason(&[20]), "device");
-        assert_eq!(kept_awake_reason(&[27]), "typedInput");
-        assert_eq!(kept_awake_reason(&[24]), "devTools");
-        assert_eq!(kept_awake_reason(&[13, 104]), "liveConnection");
-        assert_eq!(kept_awake_reason(&[100, 2]), "other");
-        assert_eq!(kept_awake_reason(&[2]), "other");
-        assert_eq!(kept_awake_reason(&[]), "other");
+        assert_eq!(kept_awake_reason(&[13, 5]), KeptAwake::Audio);
+        assert_eq!(kept_awake_reason(&[-1]), KeptAwake::NoPage);
+        assert_eq!(kept_awake_reason(&[8]), KeptAwake::PictureInPicture);
+        assert_eq!(kept_awake_reason(&[20]), KeptAwake::Device);
+        assert_eq!(kept_awake_reason(&[27]), KeptAwake::TypedInput);
+        assert_eq!(kept_awake_reason(&[24]), KeptAwake::DevTools);
+        assert_eq!(kept_awake_reason(&[13, 104]), KeptAwake::LiveConnection);
+        assert_eq!(kept_awake_reason(&[100, 2]), KeptAwake::Other);
+        assert_eq!(kept_awake_reason(&[2]), KeptAwake::Other);
+        assert_eq!(kept_awake_reason(&[]), KeptAwake::Other);
+        for windows_code in [100, 101, 102, 103, 105] {
+            for several in [false, true] {
+                assert_eq!(kept_awake_reason(&[windows_code]).wording(several), None);
+            }
+        }
     }
 
     #[test]

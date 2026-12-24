@@ -127,8 +127,8 @@ chmod 0755 "$work"
 if [[ ${ARDIA_RPM_PREPARE_TOOLS:-} == 1 && ${#images[@]} == 1 ]]; then
   (
     pull "${images[0]}"
-    "$engine" run --name "$tag-tools" -e ARDIA_DNF_CACHE_HIT -v "$ARDIA_RPM_CACHE_MOUNT" \
-      -v "$here/install-test-deps.sh:/deps.sh:ro" "${images[0]}" bash /deps.sh rpm
+    trap 'timeout -k 5 15 "$engine" rm -f "$tag-tools" >/dev/null 2>&1 || true' EXIT
+    "$here/prepare-install-tools.sh" "$engine" "${images[0]}" "$tag-tools" "$ARDIA_RPM_CACHE_MOUNT" rpm
     "$engine" commit --change 'ENV ARDIA_TOOLS_READY=1' "$tag-tools" "$tag-tools"
   ) &
   prepare_pid=$!

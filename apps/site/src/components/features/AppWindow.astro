@@ -1,0 +1,181 @@
+---
+interface Props {
+  theme: "winter" | "ink";
+  layout: "sidebar" | "strip";
+}
+const { theme, layout } = Astro.props;
+---
+
+<div class:list={["app", theme, layout]}>
+  <div class="chrome">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <slot name="tabs" />
+  </div>
+  <div class="content"><slot /></div>
+</div>
+
+<style is:global>
+  @property --u {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 1px;
+  }
+  .app {
+    --u: calc(1em / 13);
+    --glass: 255 255 255;
+    position: absolute;
+    inset: 0;
+    isolation: isolate;
+    overflow: hidden;
+    border-radius: calc(14 * var(--u)) calc(14 * var(--u)) 0 0;
+    box-shadow: 0 0 0 0.5px rgb(15 24 44 / 0.3), 0 20px 44px -18px rgb(15 24 44 / 0.4);
+    color: var(--chrome-ink);
+    font: 400 0.75rem/1.3 "Inter", "Inter Fallback", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .app.winter {
+    --chrome-ink: #14233c;
+    background: linear-gradient(#bbd1e5, #d9e4ef);
+  }
+  .app.ink {
+    --chrome-ink: #eef2fb;
+    background: radial-gradient(ellipse 87% 160% at 0% 108% in oklab, #534366, transparent 96%), linear-gradient(120deg in oklab, #090e22, #3b465e);
+  }
+  .app :is(p, h4, ul, figure) {
+    margin: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    letter-spacing: normal;
+  }
+  .app svg {
+    display: block;
+    flex: none;
+  }
+  .app .site-icon {
+    width: calc(16 * var(--u));
+    height: calc(16 * var(--u));
+  }
+  .app .lights {
+    position: absolute;
+    top: calc(20 * var(--u));
+    left: calc(20 * var(--u));
+    display: flex;
+    gap: calc(9 * var(--u));
+  }
+  .app .lights i {
+    width: calc(14 * var(--u));
+    height: calc(14 * var(--u));
+    border-radius: 50%;
+    background: #ec6b60;
+    box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.18);
+  }
+  .app .lights i:nth-child(2) {
+    background: #f4bf4f;
+  }
+  .app .lights i:nth-child(3) {
+    background: #61c554;
+  }
+  .app .name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 16px), transparent);
+  }
+  .app.sidebar {
+    --rail: calc(176 * var(--u));
+  }
+  .app.sidebar .chrome {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: var(--rail);
+    padding: calc(54 * var(--u)) calc(6 * var(--u)) 0;
+  }
+  .app.sidebar .content {
+    position: absolute;
+    inset: calc(6 * var(--u)) calc(6 * var(--u)) 0 var(--rail);
+  }
+  .app.strip .lights {
+    top: calc(17 * var(--u));
+    left: calc(16 * var(--u));
+    gap: calc(8 * var(--u));
+  }
+  .app.strip .lights i {
+    width: calc(12 * var(--u));
+    height: calc(12 * var(--u));
+  }
+  .app.strip .content {
+    position: absolute;
+    inset: calc(46 * var(--u)) calc(6 * var(--u)) 0;
+  }
+  .app .bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: calc(14 * var(--u));
+    height: calc(38 * var(--u));
+    padding: 0 calc(12 * var(--u));
+    border-bottom: 1px solid rgb(0 0 0 / 0.08);
+    color: rgb(0 0 0 / 0.7);
+  }
+  .app .bar .off {
+    opacity: 0.36;
+  }
+  .app .field {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    margin-left: calc(-2 * var(--u));
+    padding: 0 calc(8 * var(--u));
+    border-radius: calc(7 * var(--u));
+    background: rgb(0 0 0 / 0.055);
+    line-height: calc(27 * var(--u));
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .app .night {
+    background: #0f0f10;
+    color: #fff;
+  }
+  .app .night .bar {
+    border-color: rgb(255 255 255 / 0.1);
+    color: rgb(255 255 255 / 0.82);
+  }
+  .app .night .field {
+    background: rgb(255 255 255 / 0.13);
+  }
+  @container (max-width: 270px) {
+    .app .bar {
+      gap: calc(11 * var(--u));
+      padding: 0 calc(10 * var(--u));
+    }
+    .app .bar .off {
+      display: none;
+    }
+  }
+  .hand {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 5;
+    width: 20px;
+    height: 24px;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 200ms ease;
+  }
+  .hand[data-shown] {
+    opacity: 1;
+  }
+  .hand svg {
+    display: block;
+    filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.4));
+    transform-origin: 3px 2px;
+    transition: transform 130ms ease;
+  }
+  .hand[data-pressed] svg {
+    transform: scale(0.84);
+  }
+</style>

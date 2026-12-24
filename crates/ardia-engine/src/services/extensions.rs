@@ -59,4 +59,11 @@ impl<E: BrowserEngine + ?Sized> Extensions<'_, E> {
     pub fn load_health(&self) -> Reply<Value> {
         self.0.call("ac_extensions_load_health", json!({}))
     }
+
+    pub fn component_storage(&self, id: &str, key: &str) -> Reply<Value> {
+        self.0.call(
+            "ac_component_extension_storage_read",
+            json!({ "id": id, "key": key }),
+        )
+    }
 }

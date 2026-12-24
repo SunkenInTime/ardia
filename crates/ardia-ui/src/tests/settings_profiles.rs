@@ -293,6 +293,36 @@ fn profile_pills_align_pick_jump_from_menu_and_reorder(cx: &mut TestAppContext) 
     );
 }
 
+#[gpui::test]
+fn a_long_profile_name_can_be_dragged_past_short_ones_to_both_ends(cx: &mut TestAppContext) {
+    let (host, handle, mut v) = settings(cx, |h| {
+        add_profiles(h, &["Research and writing", "Me"]);
+    });
+    draw_requested_frames(handle, &mut v);
+    let long = host.store().snapshot().profile_order[1].clone();
+    for (toward, expected) in [(400., 2), (-400., 0)] {
+        let start = pill_bounds(&mut v, &long).center();
+        v.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        v.run_until_parked();
+        let mut at = start;
+        for step in 1..=20u8 {
+            at = point(start.x + px(toward * f32::from(step) / 20.), start.y);
+            v.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+            v.run_until_parked();
+        }
+        v.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        draw_requested_frames(handle, &mut v);
+        assert_eq!(
+            host.store()
+                .snapshot()
+                .profile_order
+                .iter()
+                .position(|id| *id == long),
+            Some(expected)
+        );
+    }
+}
+
 const MORE_THAN_THE_TRAY_FITS: [&str; 7] = [
     "Work",
     "Course A",

@@ -19,6 +19,7 @@ ardia_sources = [
   "ac_cli_cdp.h",
   "ac_cli_console_ring.cc",
   "ac_cli_console_ring.h",
+  "ac_component_extension_storage.cc",
   "ac_console_allowance.h",
   "ac_container_partitions.cc",
   "ac_container_partitions.h",
@@ -295,7 +296,9 @@ source_set("ardia") {
     "//content/public/common",
     "//crypto",
     "//extensions/browser",
+    "//extensions/browser/api/storage",
     "//extensions/common",
+    "//extensions/common/api",
     "//net",
     "//pdf:buildflags",
     "//pdf:features",
@@ -320,8 +323,6 @@ source_set("ardia") {
       "//components/services/storage/public/mojom",
       "//extensions/browser/api/alarms",
       "//extensions/browser/api/permissions",
-      "//extensions/browser/api/storage",
-      "//extensions/common/api",
     ]
   }
 

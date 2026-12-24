@@ -1,0 +1,69 @@
+---
+import Wordmark from "../../assets/sponsors/blacksmith.svg";
+---
+
+<svg viewBox="0 0 600 260" aria-hidden="true" data-sponsor-art="blacksmith" fill="#202020">
+  <defs>
+    <pattern id="forge-dots" width="8" height="8" patternUnits="userSpaceOnUse">
+      <rect x="3" y="3" width="1.3" height="1.3" />
+    </pattern>
+  </defs>
+  <rect width="600" height="260" fill="#f0fb29" />
+  <rect width="600" height="260" fill="url(#forge-dots)" opacity=".54" />
+  <path transform="translate(158 78) scale(.4)" d="M144 0H0V48C26.5097 48 48 69.4903 48 96H144V0Z" />
+  <Wordmark x="37" y="139" width="300" height="30" color="#202020" />
+  <g class="anvil">
+    <path d="M428 142H556V164H532A20 20 0 0 0 512 184V190L532 202V216H420V202L440 190V184C440 174 434 170 424 168S395 162 380 149H428Z" />
+    <path d="M428 153H556M440 190H512" stroke="#f0fb29" stroke-width="2" />
+    <rect x="536" y="142" width="7" height="6" fill="#f0fb29" />
+  </g>
+  <g class="hammer">
+    <rect x="478" y="102" width="104" height="12" rx="3" />
+    <path d="M451 142V126L455 121V98L463 78H473L481 98V121L485 126V142Z" />
+    <path d="M451 131H485M455 99H481M548 101V115" stroke="#f0fb29" stroke-width="2" />
+  </g>
+  {[-1, 1].map(side => (
+    <g transform={`translate(${468 + 19 * side} 140) scale(${side} 1)`}>
+      {[[-12, 33], [-38, 28], [-65, 21]].map(([angle, distance]) => (
+        <g transform={`rotate(${angle})`}>
+          <rect class="spark" width="4" height="4" style={`--distance:${distance}px`} />
+        </g>
+      ))}
+    </g>
+  ))}
+</svg>
+
+<style>
+  .hammer {
+    transform-origin: 578px 108px;
+    transform: rotate(22deg);
+  }
+  .spark {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [data-play] .hammer {
+      animation: strike 555ms;
+    }
+    [data-play] .anvil {
+      animation: recoil 100ms 210ms;
+    }
+    [data-play] .spark {
+      animation: scatter 220ms 210ms;
+    }
+  }
+  @keyframes strike {
+    0%, 100% { transform: rotate(22deg); }
+    20% { transform: rotate(29deg); animation-timing-function: cubic-bezier(.6, 0, .9, .35); }
+    38%, 44% { transform: rotate(0); }
+    60% { transform: rotate(7deg); }
+  }
+  @keyframes recoil {
+    30% { transform: translateY(1.5px); }
+  }
+  @keyframes scatter {
+    0% { opacity: 1; }
+    55% { opacity: 1; }
+    100% { transform: translateX(var(--distance)); opacity: 0; }
+  }
+</style>

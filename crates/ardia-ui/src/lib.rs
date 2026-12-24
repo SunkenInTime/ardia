@@ -34,6 +34,7 @@ pub mod press_telemetry;
 pub mod primitives;
 pub mod profiled;
 pub mod profiles;
+mod reorder_row;
 pub mod report;
 pub mod scale;
 pub mod settings;

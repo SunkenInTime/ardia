@@ -1917,9 +1917,9 @@ export function watchProcessFamily(rootPid, { marker = null, everyMs = 500, tabl
   };
 }
 
-export async function quitOnceReady(dataDir, { signal = null, until = Date.now() + 150_000 } = {}) {
+export async function quitOnceReady(dataDir, { signal = null, now = Date.now, until = now() + 150_000 } = {}) {
   const socketPath = join(dataDir, SOCKET_NAME);
-  const live = () => !signal?.aborted && Date.now() < until;
+  const live = () => !signal?.aborted && now() < until;
   while (live()) {
     if (existsSync(socketPath)) {
       let client = null;

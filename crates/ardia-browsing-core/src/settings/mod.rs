@@ -179,7 +179,7 @@ pub fn language_code(raw: &str) -> bool {
 }
 
 settings! {
-    AutoArchiveInterval = "tabs.autoArchiveInterval", Kind::Pattern(auto_archive_interval), SettingValue::Text(AutoArchiveInterval::Day.key().into());
+    AutoArchiveInterval = "tabs.autoArchiveInterval", Kind::Pattern(auto_archive_interval), SettingValue::Text(AutoArchiveInterval::Never.key().into());
     NightShade = "browsing.nightShade", Kind::Choice(NIGHT_SHADE), SettingValue::Text("disabled".into());
     AdaptiveDarkSites = "browsing.adaptiveDarkSites", Kind::Pattern(adaptive_dark_sites), SettingValue::Text("{}".into());
     SwipeNavigation = "browsing.swipeNavigation", Kind::Choice(SWIPE), SettingValue::Text("screenEdges".into());

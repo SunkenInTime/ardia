@@ -31,6 +31,7 @@ use crate::settings::memo::{Listed, Memos, Same, SameArc, group_piece, wrapped};
 use crate::settings::rows::{self, Act, Control, Custom, Pane, Row, rows_for};
 use crate::settings::shortcut_rows::{command_rows, expanded_rows, menu_anchor};
 
+mod app_icon;
 mod shortcut_names;
 
 use crate::settings::subpages::Preferences;
@@ -2636,22 +2637,7 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                     )
                     .map(|face| PushButton::picture_frame(face, group_name, selected, &p)),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(space::XS))
-                    .when(selected, |this| {
-                        this.child(icon(Icon::CheckCircleFill, 12., p.form_accent))
-                    })
-                    .child(
-                        div()
-                            .text_size(px(crate::primitives::tokens::type_size::small()))
-                            .text_color(if selected { p.text } else { p.text_secondary })
-                            .truncate()
-                            .child(choice.name.clone()),
-                    ),
-            )
+            .child(app_icon::label(choice, selected, &p))
     };
     let choices = view.app_icons();
     let both = choices.iter().any(|c| c.flat) && choices.iter().any(|c| !c.flat);

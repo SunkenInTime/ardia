@@ -27,6 +27,43 @@ pub(crate) fn fresh_store(ids: IdGen) -> BrowserStore {
     )
 }
 
+pub(crate) fn link_brings_ardia_forward(
+    app: &crate::AppCoordinator,
+    engine: &ardia_engine::MockBrowserEngine,
+    opener: ardia_engine::EngineTabId,
+) -> bool {
+    let page = ardia_engine::BrowserEngine::tab_info(engine, opener).expect("the opener is open");
+    assert!(page.url.starts_with("https://"), "{opener} is a web page");
+    let state = app.shown_state();
+    let main = state
+        .window_order
+        .iter()
+        .find(|id| {
+            state
+                .window(id.as_str())
+                .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::Main)
+        })
+        .cloned()
+        .expect("a main window");
+    let window = app.engine_window(&main).expect("an engine window");
+    engine
+        .simulate_link_tab(window, opener, "foreground_tab")
+        .expect("a link tab");
+    engine.emit(ardia_engine::EngineEvent::ShowRequested {
+        window,
+        active: true,
+    });
+    let _ = app.take_effects();
+    for _ in 0..12 {
+        if app.pump().rounds == 0 {
+            break;
+        }
+    }
+    app.take_effects().iter().any(
+        |effect| matches!(effect, crate::ShellEffect::FocusWindow { window } if *window == main),
+    )
+}
+
 const MOST_UPDATES_DELIVERED_AT_THE_END: usize = 10_000;
 
 #[must_use = "window updates left waiting are delivered when this is dropped"]

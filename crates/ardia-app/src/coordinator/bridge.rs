@@ -286,6 +286,8 @@ pub struct Bridge {
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) little_downloads:
         HashMap<EngineTabId, crate::counted::Counted<crate::little_downloads::LittleDownload>>,
+    pub(crate) little_page_downloads:
+        HashMap<EngineTabId, crate::little_downloads::LittlePageDownloads>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
@@ -384,6 +386,8 @@ pub struct Bridge {
     pub popups: HashMap<WindowId, crate::extensions::PopupEntry>,
     pub popup_tabs: HashMap<EngineTabId, WindowId>,
     pub engine_made_unshown: HashSet<WindowId>,
+    pub strip_tabs: HashMap<EngineTabId, EngineWindowId>,
+    pub app_links_unshown: HashMap<EngineWindowId, (EngineTabId, std::time::Instant)>,
     pub engine_made: HashSet<WindowId>,
     pub engine_popups: HashSet<WindowId>,
     pub opening_extension_popups: HashSet<WindowId>,

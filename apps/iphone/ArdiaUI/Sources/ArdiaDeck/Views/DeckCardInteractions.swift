@@ -221,9 +221,9 @@ final class DeckCardInteractionView: UIView, UIContextMenuInteractionDelegate, U
   private func itemProvider(for card: Card) -> NSItemProvider? {
     switch card.drag {
     case .link:
-      card.tab.webURL.map { NSItemProvider(object: $0 as NSURL) }
+      card.tab.webURL.map { NSItemProvider(object: card.actions.cleanLink($0) as NSURL) }
     case .tile:
-      DeckGridTile.provider(for: card.tab)
+      DeckGridTile.provider(for: card.tab, cleanLink: card.actions.cleanLink)
     }
   }
 

@@ -359,7 +359,13 @@ fn base_actions(platform: crate::platform::Platform, incognito: bool) -> Vec<Com
         .iter()
         .filter(|spec| !spec.command.id().starts_with("std:"))
         .filter(|spec| spec.offered_on(platform) && !needs_a_window(spec.command))
-        .filter(|spec| !incognito || spec.command != Command::ToggleAdaptiveDarkModeForSite)
+        .filter(|spec| {
+            !incognito
+                || !matches!(
+                    spec.command,
+                    Command::ToggleAdaptiveDarkModeForSite | Command::TogglePinnedRow
+                )
+        })
         .filter(|spec| spec.variants.is_empty() || spec.chooses.is_some())
         .flat_map(|spec| {
             let base = spec.command.id();
@@ -2178,13 +2184,14 @@ mod tests {
         assert!(actions.iter().any(|a| a.id == "setAppearance:dark"));
         assert!(actions.iter().all(|a| !a.id.starts_with("std:")));
         assert!(!actions.iter().any(|a| a.id == "selectTab"));
-        let site_command = Command::ToggleAdaptiveDarkModeForSite.id();
-        assert!(actions.iter().any(|a| a.id == site_command));
-        assert!(
-            !base_actions(Platform::current(), true)
-                .iter()
-                .any(|a| a.id == site_command)
-        );
+        let private = base_actions(Platform::current(), true);
+        for command in [
+            Command::ToggleAdaptiveDarkModeForSite,
+            Command::TogglePinnedRow,
+        ] {
+            assert!(actions.iter().any(|a| a.id == command.id()));
+            assert!(!private.iter().any(|a| a.id == command.id()));
+        }
     }
 
     #[test]

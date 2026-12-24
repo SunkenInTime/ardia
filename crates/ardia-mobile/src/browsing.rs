@@ -106,10 +106,6 @@ impl Tabs {
             .await
     }
 
-    pub fn fetch_archived_waiting(&self, id: String) -> CoreResult<bool> {
-        Ok(self.inner.store.fetch_archived(&id)?)
-    }
-
     pub fn close_duplicate_tabs(&self, in_use: Vec<String>, now_ms: i64) -> CoreResult<TabsChange> {
         Ok(self
             .inner

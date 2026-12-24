@@ -3,11 +3,14 @@ import Foundation
 nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
   public static let currentVersion = 1
   public static let file = "stopping.json"
+  static let files = [file, "stopping-2.json"]
   public static let mostGhosts = 16
 
   public var version: Int
   public var pending: SyncPairing?
   public var ghosts: [String]
+  var savedAt: Int64?
+  var landed: String?
 
   public init(pending: SyncPairing?, ghosts: [String]) {
     version = Self.currentVersion
@@ -23,42 +26,96 @@ nonisolated public struct SyncStopping: Codable, Hashable, Sendable {
     return Array(kept.suffix(mostGhosts))
   }
 
-  static func url(_ directory: URL) -> URL { directory.appending(path: file) }
+  struct Slots {
+    var list: SyncStopping?
+    var writable: [URL] = []
+    var problem: (any Error)?
+    var stored = 0
 
-  public static func load(directory: URL) -> SyncStopping? {
-    guard let handle = try? FileHandle(forReadingFrom: url(directory)) else { return nil }
-    defer { try? handle.close() }
-    guard let data = try? handle.read(upToCount: SyncPairing.largest + 1), data.count <= SyncPairing.largest,
+    func save(_ list: SyncStopping) throws {
+      var next = list
+      next.savedAt = max(Int64(Date.now.timeIntervalSince1970 * 1_000_000), (self.list?.savedAt ?? 0) + 1)
+      next.landed = next.landed ?? self.list?.landed
+      let finished = next.pending == nil && next.ghosts.isEmpty
+      if finished, stored < 2, problem == nil { return clear() }
+      if let problem, writable.isEmpty { throw problem }
+      try FileManager.default.createDirectory(at: writable[0].deletingLastPathComponent(), withIntermediateDirectories: true)
+      try JSONEncoder().encode(next).write(to: writable[0], options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      let removed = writable.dropFirst().map(Self.remove)
+      if finished, problem == nil, removed.allSatisfy({ $0 }) { _ = Self.remove(writable[0]) }
+    }
+
+    func clear() {
+      for file in writable { _ = Self.remove(file) }
+    }
+
+    private static func remove(_ file: URL) -> Bool {
+      try? FileManager.default.removeItem(at: file)
+      return !FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+    }
+  }
+
+  static func read(directory: URL) -> Slots {
+    var slots = Slots()
+    var found: [SyncStopping] = []
+    for file in files.map({ directory.appending(path: $0) }) {
+      do {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        if let stored = decode(try handle.read(upToCount: SyncPairing.largest + 1)) { found.append(stored) }
+        slots.writable.append(file)
+      } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+        slots.writable.append(file)
+      } catch {
+        slots.problem = error
+      }
+    }
+    if found.count == 2, found[0].savedAt ?? 0 > found[1].savedAt ?? 0 { found.swapAt(0, 1) }
+    slots.stored = found.count
+    slots.list = found.reduce(nil) { older, newer in newer.merged(over: older) }
+    return slots
+  }
+
+  private static func decode(_ data: Data?) -> SyncStopping? {
+    guard let data, data.count <= SyncPairing.largest,
       let stored = try? JSONDecoder().decode(SyncStopping.self, from: data), stored.version == currentVersion
     else { return nil }
     let pending = stored.pending.flatMap { LegacySyncPairing.isDeviceId($0.deviceId) ? $0 : nil }
-    return SyncStopping(pending: pending, ghosts: stored.ghosts)
+    var list = SyncStopping(pending: pending, ghosts: stored.ghosts)
+    list.savedAt = stored.savedAt
+    list.landed = stored.landed
+    return list
+  }
+
+  private func merged(over older: SyncStopping?) -> SyncStopping {
+    guard let older else { return self }
+    let waiting = older.pending?.deviceId == landed ? nil : older.pending
+    var list = SyncStopping(pending: pending ?? waiting, ghosts: older.deviceIds.filter { $0 != landed } + ghosts)
+    list.savedAt = savedAt
+    list.landed = landed
+    return list
+  }
+
+  public static func load(directory: URL) -> SyncStopping? {
+    read(directory: directory).list.flatMap { $0.deviceIds.isEmpty ? nil : $0 }
   }
 
   public static func record(_ pairing: SyncPairing, directory: URL) throws {
-    let previous = load(directory: directory)
-    try SyncStopping(pending: pairing, ghosts: (previous?.deviceIds ?? []) + pairing.ghosts).save(directory: directory)
+    let slots = read(directory: directory)
+    try slots.save(SyncStopping(pending: pairing, ghosts: (slots.list?.deviceIds ?? []) + pairing.ghosts))
   }
 
   public static func ghost(_ ids: [String], directory: URL) throws {
     guard !ids.isEmpty else { return }
-    let previous = load(directory: directory)
-    try SyncStopping(pending: previous?.pending, ghosts: (previous?.ghosts ?? []) + ids).save(directory: directory)
+    let slots = read(directory: directory)
+    try slots.save(SyncStopping(pending: slots.list?.pending, ghosts: (slots.list?.ghosts ?? []) + ids))
   }
 
   public static func landed(_ deviceId: String, directory: URL) throws {
-    guard let previous = load(directory: directory), previous.pending?.deviceId == deviceId else { return }
-    guard !previous.ghosts.isEmpty else { return clear(directory: directory) }
-    try SyncStopping(pending: nil, ghosts: previous.ghosts).save(directory: directory)
-  }
-
-  public static func clear(directory: URL) {
-    try? FileManager.default.removeItem(at: url(directory))
-  }
-
-  func save(directory: URL) throws {
-    guard pending != nil || !ghosts.isEmpty else { return Self.clear(directory: directory) }
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try JSONEncoder().encode(self).write(to: Self.url(directory), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    let slots = read(directory: directory)
+    guard let list = slots.list, list.pending?.deviceId == deviceId else { return }
+    var next = SyncStopping(pending: nil, ghosts: list.ghosts)
+    next.landed = deviceId
+    try slots.save(next)
   }
 }

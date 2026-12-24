@@ -35,6 +35,7 @@ fn sample_download(id: &str, name: &str, state: DownloadState) -> Download {
         staging: None,
         start_time: None,
         file: None,
+        tab: None,
         extra: Default::default(),
     }
 }

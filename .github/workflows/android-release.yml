@@ -49,7 +49,7 @@ env:
 
 jobs:
   release:
-    if: ${{ contains(fromJSON('["mantrakp04"]'), github.actor) && contains(fromJSON('["mantrakp04"]'), github.triggering_actor) }}
+    if: ${{ contains(fromJSON('["mantrakp04","shivamhwp"]'), github.actor) && contains(fromJSON('["mantrakp04","shivamhwp"]'), github.triggering_actor) }}
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 120
     permissions:

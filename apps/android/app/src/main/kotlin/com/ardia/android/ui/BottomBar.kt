@@ -409,6 +409,7 @@ fun DeckBar(
     onIncognito: () -> Unit,
     onCloseIncognito: () -> Unit,
     onNewTab: () -> Unit,
+    onNewRegularTab: () -> Unit,
     onNewIncognitoTab: () -> Unit,
     onReopen: () -> Unit,
     onCloseAll: () -> Unit,
@@ -493,7 +494,7 @@ fun DeckBar(
                 containerColor = plusMenuFill(),
             ) {
                 if (incognito) {
-                    menuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewTab() })
+                    menuItem(text = { Text("New Tab") }, leadingIcon = { Symbol(ArdiaSymbols.plus) }, onClick = { plusMenu = false; onNewRegularTab() })
                 } else {
                     menuItem(text = { Text("New Incognito Tab") }, leadingIcon = { Symbol(ArdiaSymbols.eyes) }, onClick = { plusMenu = false; onNewIncognitoTab() })
                 }

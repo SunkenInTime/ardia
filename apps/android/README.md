@@ -60,12 +60,17 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
+  can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
+- Stop Syncing runs in the app's scope, not the page's, and takes turns with connecting and renaming on one lock.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.
 - To enable Talk to Me, run `scripts/phonon/build-phonon-android --abi arm64-v8a --print-dir` from
   the repository root. Pass the printed directory as `-PardiaPhononDir=<directory>` and select the same
   ABI when building. The APK includes the engine and its third-party notices.
+  Its choices live in the Rust settings. The old `talk_to_me` copies stay until a later launch finds them there,
+  because settings are written in the background (#14446). Only turning it off removes that copy at once.
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
 

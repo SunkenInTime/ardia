@@ -9,9 +9,9 @@ ignores:
   - third_party/**
 rule:
   kind: call_expression
-  regex: '^(?:std::)?(?:fs::)?File::open\s*\((?:[^()]|\([^()]*\))*\)[\s\S]{0,120}\.set_modified\('
+  regex: '^<?(?:std::)?(?:fs::)?File>?::open\s*\((?:[^()]|\([^()]*\))*\)[\s\S]{0,120}\.set_modified\('
   not:
     inside:
       kind: call_expression
       stopBy: end
-      regex: '^(?:std::)?(?:fs::)?File::open\s*\((?:[^()]|\([^()]*\))*\)[\s\S]{0,120}\.set_modified\('
+      regex: '^<?(?:std::)?(?:fs::)?File>?::open\s*\((?:[^()]|\([^()]*\))*\)[\s\S]{0,120}\.set_modified\('

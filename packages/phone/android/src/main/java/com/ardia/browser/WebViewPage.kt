@@ -1454,7 +1454,7 @@ internal class WebViewPage(
         val pageMade = isBlob || isData
         val fallbackName = engine.appContext.getString(R.string.download_fallback_name)
         val linkName = if (!pageMade && mimeType == null && contentDisposition == null) DownloadRules.linkName(url, null, null) { null } else null
-        val guessedName = (knownName?.takeIf { it.isNotBlank() } ?: if (isData) fallbackName else linkName ?: DownloadRules.servedName(contentDisposition) { URLUtil.guessFileName(url, contentDisposition, mimeType) })
+        val guessedName = (knownName?.takeIf { it.isNotBlank() } ?: if (isData) fallbackName else linkName ?: DownloadRules.servedName(contentDisposition) { URLUtil.guessFileName(url, contentDisposition, DownloadRules.namingType(mimeType)) })
             .replace('/', '-')
             .replace(':', '-')
             .trim()

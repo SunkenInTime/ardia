@@ -131,6 +131,88 @@ struct SearchQueryTests {
     #expect(fetcher.requests.first?.0.absoluteString.hasSuffix("swift") == true)
   }
 
+  @Test func `web rows stay under the next letters until an answer replaces them or fails`() async {
+    let fetcher = FakeFetcher()
+    let query = makeQuery(omnibox: FakeOmnibox(remote: true, warm: true), fetcher: fetcher)
+    func shown() -> [String] { query.rows.compactMap(\.queryText) }
+    query.update("alph")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 3 }
+    query.update("alpha")
+    #expect(shown() == ["alpha", "beta", "alph"])
+    await settle { sleeper.pending == 1 }
+    query.update("alphab")
+    await settle { sleeper.pending == 1 && sleeper.durations.count == 3 }
+    #expect(shown() == ["alphab", "beta", "alph"])
+    fetcher.answers("gamma")
+    sleeper.advance()
+    await settle { query.rows.count == 2 }
+    #expect(shown() == ["alphab", "gamma"])
+    fetcher.answers("", status: 500)
+    query.update("alphabe")
+    #expect(shown() == ["alphabe", "gamma"])
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 1 }
+    #expect(shown() == ["alphabe"])
+  }
+
+  @Test func `the highlight follows a held row the web answer moves and clears when it is gone`() async {
+    let fetcher = FakeFetcher()
+    let query = makeQuery(omnibox: FakeOmnibox(remote: true, warm: true), fetcher: fetcher)
+    query.update("swift")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 3 }
+    query.update("swifty")
+    query.highlighted = 2
+    #expect(query.rows.last?.queryText == "beta")
+    fetcher.answers("beta,gamma")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.last?.queryText == "gamma" }
+    #expect(query.highlighted == 1)
+    query.update("swiftya")
+    query.highlighted = 1
+    fetcher.answers("delta,epsilon")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.last?.queryText == "epsilon" }
+    #expect(query.rows.count == 3)
+    #expect(query.highlighted == nil)
+  }
+
+  private func coldWithWebRows(_ omnibox: FakeOmnibox) async -> SearchQuery {
+    let query = makeQuery(omnibox: omnibox)
+    query.update("swift")
+    await settle { sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { !query.rows.isEmpty && sleeper.pending == 1 }
+    sleeper.advance()
+    await settle { query.rows.count == 3 }
+    #expect(query.rows.count == 3)
+    return query
+  }
+
+  @Test func `turning Incognito on drops web rows before a cold core answers`() async {
+    let query = await coldWithWebRows(FakeOmnibox(remote: true))
+    query.setIncognito(true)
+    #expect(query.rows.compactMap(\.queryText) == ["swift"])
+  }
+
+  @Test func `a cold core that fails drops web rows and keeps the last local ones`() async {
+    let omnibox = FakeOmnibox(remote: true)
+    let query = await coldWithWebRows(omnibox)
+    omnibox.fail("swifty")
+    query.update("swifty")
+    await settle { sleeper.pending == 1 }
+    #expect(query.rows.count == 3)
+    sleeper.advance()
+    await settle { query.rows.count == 1 }
+    #expect(query.rows.compactMap(\.queryText) == ["swift"])
+  }
+
   @Test func `new text cancels the suggestion still running in the core`() async {
     let omnibox = FakeOmnibox(remote: false)
     omnibox.hold("swi")

@@ -1,5 +1,5 @@
 use ardia_state::TabId;
-use gpui::{Context, Focusable as _, Window};
+use gpui::{App, Context, Focusable as _, Window};
 
 use super::{BrowserWindowView, FocusRestore};
 
@@ -15,17 +15,18 @@ impl BrowserWindowView {
                 .is_some_and(|browser| browser.chrome.popover.is_some())
     }
 
-    pub(super) fn owe_page_focus(&mut self, tab: &TabId) -> bool {
-        let owes = !self.removed && !self.menu_blocks_commit_focus() && self.overlay_covers_page();
+    pub(super) fn owe_page_focus(&mut self, tab: &TabId, cx: &App) -> bool {
+        let owes =
+            !self.removed && !self.menu_blocks_commit_focus(cx) && self.overlay_covers_page();
         if owes {
             self.owed_page_focus.0 = Some(tab.clone());
         }
         owes
     }
 
-    pub(super) fn owe_dropped_page_focus(&mut self, tab: &TabId) {
-        if !self.owe_page_focus(tab)
-            && self.menu_or_prompt_holds_keys()
+    pub(super) fn owe_dropped_page_focus(&mut self, tab: &TabId, cx: &App) {
+        if !self.owe_page_focus(tab, cx)
+            && self.menu_or_prompt_holds_keys(cx)
             && !self.commit_refocus_after_menu.contains(tab)
         {
             self.commit_refocus_after_menu.push(tab.clone());
@@ -35,7 +36,7 @@ impl BrowserWindowView {
     pub(super) fn settle_owed_page_focus(&self, window: &Window, cx: &mut Context<Self>) {
         if self.owed_page_focus.0.is_none()
             || self.overlay_covers_page()
-            || self.menu_or_prompt_holds_keys()
+            || self.menu_or_prompt_holds_keys(cx)
             || !window.is_window_active()
         {
             return;
@@ -48,7 +49,7 @@ impl BrowserWindowView {
             if shown && view.page_keeps_keys_after_commit(&tab, window, cx) {
                 view.focus_engine_page(tab, FocusRestore::None, window, cx);
             } else if shown {
-                view.owe_page_focus(&tab);
+                view.owe_page_focus(&tab, cx);
             }
         });
     }

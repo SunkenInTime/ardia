@@ -3,6 +3,7 @@ use std::io::ErrorKind;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::system_state::{MemoryPressure, SystemState, WatchHub};
@@ -230,7 +231,7 @@ impl PowerFiles {
         }
     }
 
-    fn wait_for_state(&self) -> SystemState {
+    fn wait_for_power(&self) -> SystemState {
         let (on_battery, battery_level) = power_state(&self.supplies);
         SystemState {
             on_battery,
@@ -238,8 +239,19 @@ impl PowerFiles {
             low_power_mode: crate::posix::read_lossy(&self.profile)
                 .is_some_and(|profile| low_power_profile(&profile)),
             power_unread: false,
-            ..read_memory_now()
+            ..SystemState::default()
         }
+    }
+
+    fn wait_for_state(&self) -> SystemState {
+        let power = self.wait_for_power();
+        read_memory_now().with_power_of(power)
+    }
+}
+
+impl WatchHub {
+    fn refresh_power(&self, reader: impl FnOnce() -> SystemState) {
+        self.refresh(reader, SystemState::with_power_of);
     }
 }
 
@@ -366,13 +378,15 @@ impl Watcher {
         }
     }
 
-    fn run(mut self, hub: &WatchHub, files: &PowerFiles) {
+    fn run(mut self, hub: &WatchHub, memory: impl Fn() -> SystemState, power_due: &SyncSender<()>) {
         loop {
             self.sample_psi();
-            if let Some(level) = psi_pressure() {
-                hub.refresh_memory_pressure(level);
-            }
-            hub.refresh_with(|| files.wait_for_state());
+            let now = memory();
+            hub.refresh_memory(|state| {
+                state.memory_pressure = now.memory_pressure;
+                state.physical_memory = now.physical_memory;
+            });
+            let _ = power_due.try_send(());
             let deadline = Instant::now() + Duration::from_millis(self.next_timeout_ms());
             self.wait_for_cycle(deadline);
         }
@@ -515,20 +529,46 @@ impl Watcher {
     }
 }
 
-fn watch_power(
+fn read_power_when_due(
+    hub: &'static WatchHub,
+    files: PowerFiles,
+    due: Receiver<()>,
+) -> std::io::Result<()> {
+    crate::counted::thread_under("ardia-power", crate::counted::token(), move || {
+        ardia_platform::scheduling::ThreadRole::Utility.apply();
+        while due.recv().is_ok() {
+            hub.refresh_power(|| files.wait_for_power());
+        }
+    })
+}
+
+fn watch_system(
     hub: &'static WatchHub,
     files: PowerFiles,
     uevents: fn() -> Option<OwnedFd>,
+    memory: impl Fn() -> SystemState + Send + 'static,
+    start_reader: impl FnOnce(&'static WatchHub, PowerFiles, Receiver<()>) -> std::io::Result<()>,
 ) -> bool {
+    let (power_due, due) = sync_channel(1);
+    if let Err(problem) = start_reader(hub, files.clone(), due) {
+        log::warn!("battery changes aren't read: {problem}");
+    }
     crate::counted::thread_under("ardia-sys-state", crate::counted::token(), move || {
-        Watcher::open(&files, uevents()).run(hub, &files);
+        Watcher::open(&files, uevents()).run(hub, memory, &power_due);
     })
     .is_ok()
 }
 
 pub(crate) fn start_notifications() -> bool {
-    WatchHub::existing()
-        .is_some_and(|hub| watch_power(hub, PowerFiles::of_this_machine(), uevent_socket))
+    WatchHub::existing().is_some_and(|hub| {
+        watch_system(
+            hub,
+            PowerFiles::of_this_machine(),
+            uevent_socket,
+            read_memory_now,
+            read_power_when_due,
+        )
+    })
 }
 
 #[cfg(test)]
@@ -855,18 +895,23 @@ mod tests {
         );
     }
 
-    fn a_silent_battery_never_holds_the_caller(uevents: fn() -> Option<OwnedFd>) {
-        const GIVE_UP: Duration = Duration::from_secs(60);
-        let root = tempfile::tempdir().expect("tempdir");
-        let battery = root.path().join("BAT0");
+    const GIVE_UP: Duration = Duration::from_secs(60);
+
+    fn silent_battery(root: &Path) -> PathBuf {
         supply(
-            root.path(),
+            root,
             "BAT0",
             &[("status", "Discharging"), ("capacity", "60")],
         );
-        let kind = battery.join("type");
+        let kind = root.join("BAT0/type");
         let name = std::ffi::CString::new(kind.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        kind
+    }
+
+    fn a_silent_battery_never_holds_the_caller(uevents: fn() -> Option<OwnedFd>) {
+        let root = tempfile::tempdir().expect("tempdir");
+        let kind = silent_battery(root.path());
         let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(read_memory_now())));
         let (tell, notices) = std::sync::mpsc::channel();
         hub.subscribe(Arc::new(move || {
@@ -883,7 +928,7 @@ mod tests {
         std::thread::spawn(move || {
             let ours = files.clone();
             hub.start_with(
-                || watch_power(hub, files, uevents),
+                || watch_system(hub, files, uevents, read_memory_now, read_power_when_due),
                 move || ours.wait_for_state(),
             );
             let _ = started.send(crate::system_state::current_for_hub(Some(hub), false));
@@ -897,7 +942,7 @@ mod tests {
 
         let mut answer = std::fs::OpenOptions::new().write(true).open(&kind).unwrap();
         assert!(hub.snapshot().power_unread);
-        let plain = battery.join("plain");
+        let plain = root.path().join("BAT0/plain");
         std::fs::write(&plain, "Battery\n").unwrap();
         std::fs::rename(&plain, &kind).unwrap();
         std::io::Write::write_all(&mut answer, b"Battery\n").unwrap();
@@ -913,5 +958,84 @@ mod tests {
     fn a_silent_battery_never_holds_the_caller_with_or_without_change_notices() {
         a_silent_battery_never_holds_the_caller(uevent_socket);
         a_silent_battery_never_holds_the_caller(|| None);
+    }
+
+    #[test]
+    fn memory_pressure_still_arrives_while_the_battery_never_answers_or_has_no_reader() {
+        for start_reader in [
+            read_power_when_due as fn(&'static WatchHub, PowerFiles, _) -> std::io::Result<()>,
+            |_, _, _| Err(std::io::Error::other("no more threads")),
+        ] {
+            let root = tempfile::tempdir().expect("tempdir");
+            silent_battery(root.path());
+            let calm = SystemState {
+                physical_memory: 16 << 30,
+                power_unread: true,
+                ..SystemState::default()
+            };
+            let pressed = SystemState {
+                memory_pressure: MemoryPressure::Critical,
+                ..calm
+            };
+            let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(calm)));
+            let (tell, notices) = std::sync::mpsc::channel();
+            hub.subscribe(Arc::new(move || {
+                let _ = tell.send(hub.snapshot());
+            }));
+            let files = PowerFiles {
+                supplies: root.path().to_path_buf(),
+                profile: root.path().join("missing"),
+            };
+            let looks = AtomicU64::new(0);
+            let memory = move || match looks.fetch_add(1, Ordering::Relaxed) {
+                0 => calm,
+                _ => pressed,
+            };
+            assert!(watch_system(hub, files, || None, memory, start_reader));
+            assert_eq!(notices.recv_timeout(GIVE_UP), Ok(pressed));
+        }
+    }
+
+    fn one_notice() -> Option<OwnedFd> {
+        let (sender, notices) = std::os::unix::net::UnixDatagram::pair().ok()?;
+        sender.send(b"SUBSYSTEM=power_supply\0").ok()?;
+        Some(notices.into())
+    }
+
+    #[test]
+    fn a_changed_memory_size_still_arrives_while_the_battery_never_answers() {
+        let calm = SystemState {
+            physical_memory: 16 << 30,
+            power_unread: true,
+            ..SystemState::default()
+        };
+        let shrunk = SystemState {
+            physical_memory: 8 << 30,
+            ..calm
+        };
+        let root = tempfile::tempdir().expect("tempdir");
+        silent_battery(root.path());
+        let hub: &'static WatchHub = Box::leak(Box::new(WatchHub::new(calm)));
+        let (tell, notices) = std::sync::mpsc::channel();
+        hub.subscribe(Arc::new(move || {
+            let _ = tell.send(hub.snapshot());
+        }));
+        let files = PowerFiles {
+            supplies: root.path().to_path_buf(),
+            profile: root.path().join("missing"),
+        };
+        let looks = AtomicU64::new(0);
+        let memory = move || match looks.fetch_add(1, Ordering::Relaxed) {
+            0 => calm,
+            _ => shrunk,
+        };
+        assert!(watch_system(
+            hub,
+            files,
+            one_notice,
+            memory,
+            read_power_when_due
+        ));
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(shrunk));
     }
 }

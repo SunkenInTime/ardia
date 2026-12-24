@@ -1,0 +1,195 @@
+.scene-track, .scene-stage, .site-window {
+  display: contents;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root.js .scene-track {
+    display: block;
+    height: 184svh;
+    margin-top: calc(-1 * var(--navbar-height));
+    overflow-anchor: none;
+  }
+
+  :root.js:not([data-takeover]) .scene-track {
+    overflow: clip;
+  }
+
+  :root.js .hero.navbar-underlay {
+    min-height: 100svh;
+    margin-top: 0;
+  }
+}
+
+:root[data-takeover] {
+  --demo-backdrop: color-mix(in oklab, var(--night), var(--twilight) 24%);
+  --browser-gradient: linear-gradient(160deg, oklch(48% .093 258), oklch(46% .054 227));
+
+  & .bar:not([data-framed]) .links a[data-section="demo"]:not(:hover)::after {
+    opacity: 0;
+  }
+
+  & .scene-stage {
+    position: sticky;
+    background: var(--demo-backdrop);
+    top: 0;
+    height: 100svh;
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr);
+    overflow: clip;
+    isolation: isolate;
+  }
+
+  & .site-window {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    overflow: hidden;
+    transform-origin: 0 0;
+    will-change: transform;
+    background: var(--paper) var(--paper-grain);
+  }
+
+  & .showcase {
+    padding: 0;
+    position: relative;
+    margin-top: 0;
+  }
+
+  & .showcase-figure {
+    max-width: none;
+  }
+
+  & .showcase .showcase-plate {
+    padding: 0;
+    box-shadow: none;
+    transform-origin: 0 0;
+    will-change: transform;
+  }
+
+  & :is(.showcase-plate .clip, .band) { display: none; }
+  & .demo-controls { display: none; }
+  & .showcase-plate .window::before {
+    content: "";
+    position: absolute;
+    inset: 2px;
+    border-radius: 16px;
+    box-shadow: 0 4px 7px rgb(22 12 30 / 14%), 0 28px 60px -14px rgb(14 8 32 / 44%);
+  }
+  & [data-demo] {
+    --page-left: 256;
+    --page-top: 9;
+    --light-center: 24;
+    --top-radius: 8;
+    width: 100%;
+    isolation: isolate;
+    overflow: hidden;
+    border-radius: calc(17.5 * var(--unit));
+  }
+  & [data-demo][data-toolbar] {
+    --page-top: 50;
+    --light-center: 30;
+    --top-radius: 0;
+  }
+  & [data-demo]:not([data-live]) .demo-frame {
+    min-height: 660px;
+  }
+  & [data-demo] :is(.demo-stage, .demo-poster) {
+    border-radius: 0;
+    box-shadow: none;
+  }
+  & [data-demo]:is(:not([data-engaged]), [data-host-hero]) {
+    --underlap: 1px;
+    background: linear-gradient(#e4d2d6, #f0e8ea);
+  }
+  & [data-demo][data-live]:is(:not([data-engaged]), [data-host-hero]):not([data-openings]) .demo-stage {
+    --left: calc(var(--page-left) * var(--unit));
+    --upper: calc(var(--page-top) * var(--unit));
+    --far: calc(100% - 9 * var(--unit));
+    --bevel: calc(var(--top-radius) * var(--unit));
+    --round: calc(8 * var(--unit));
+    --back: calc(-1 * var(--round));
+    clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0,
+      var(--left) calc(var(--upper) + var(--bevel)), calc(var(--left) + var(--bevel)) var(--upper),
+      calc(var(--far) - var(--bevel)) var(--upper), var(--far) calc(var(--upper) + var(--bevel)), var(--far) calc(var(--far) - var(--round)),
+      calc(var(--far) - var(--round)) var(--far), calc(var(--left) + var(--round)) var(--far),
+      var(--left) calc(var(--far) - var(--round)), var(--left) calc(var(--upper) + var(--bevel)), 0 0);
+    @supports (clip-path: shape(from 0 0, hline to 100%, close)) {
+      clip-path: shape(evenodd from 0 0, hline to 100%, vline to 100%, hline to 0, close,
+        move to var(--left) calc(var(--upper) + var(--bevel)),
+        arc by var(--bevel) calc(-1 * var(--bevel)) of var(--bevel) cw, hline to calc(var(--far) - var(--bevel)),
+        arc by var(--bevel) var(--bevel) of var(--bevel) cw, vline to calc(var(--far) - var(--round)),
+        arc by var(--back) var(--round) of var(--round) cw, hline to calc(var(--left) + var(--round)),
+        arc by var(--back) var(--back) of var(--round) cw, close);
+    }
+  }
+  & [data-demo]::after {
+    --sidebar: calc(var(--page-left) * var(--unit) + var(--underlap, 0px));
+    --toolbar: calc(var(--page-top) * var(--unit) + var(--underlap, 0px));
+    --top: calc(var(--top-radius) * var(--unit));
+    --edge: calc(100% - 9 * var(--unit) - var(--underlap, 0px));
+    --corner: calc(8 * var(--unit));
+    --bend: calc(-1 * var(--corner));
+    --diameter: calc(14 * var(--unit));
+    --radius: calc(var(--diameter) / 2);
+    --light-y: calc(var(--light-center) * var(--unit));
+    --light: arc by var(--diameter) 0 of var(--radius), arc by calc(-1 * var(--diameter)) 0 of var(--radius), close;
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    pointer-events: none;
+    background: var(--browser-gradient);
+    mix-blend-mode: overlay;
+    clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0,
+      var(--sidebar) calc(var(--toolbar) + var(--top)), calc(var(--sidebar) + var(--top)) var(--toolbar),
+      calc(var(--edge) - var(--top)) var(--toolbar), var(--edge) calc(var(--toolbar) + var(--top)), var(--edge) calc(var(--edge) - var(--corner)),
+      calc(var(--edge) - var(--corner)) var(--edge), calc(var(--sidebar) + var(--corner)) var(--edge),
+      var(--sidebar) calc(var(--edge) - var(--corner)), var(--sidebar) calc(var(--toolbar) + var(--top)), 0 0);
+    @supports (clip-path: shape(from 0 0, hline to 100%, close)) {
+      clip-path: shape(evenodd from 0 0, hline to 100%, vline to 100%, hline to 0, close,
+        move to var(--sidebar) calc(var(--toolbar) + var(--top)),
+        arc by var(--top) calc(-1 * var(--top)) of var(--top) cw, hline to calc(var(--edge) - var(--top)),
+        arc by var(--top) var(--top) of var(--top) cw, vline to calc(var(--edge) - var(--corner)),
+        arc by var(--bend) var(--corner) of var(--corner) cw, hline to calc(var(--sidebar) + var(--corner)),
+        arc by var(--bend) var(--bend) of var(--corner) cw, close,
+        move to calc(18 * var(--unit)) var(--light-y), var(--light),
+        move to calc(41 * var(--unit)) var(--light-y), var(--light),
+        move to calc(64 * var(--unit)) var(--light-y), var(--light));
+    }
+  }
+  & .site-window > .hero .scene::after { display: none; }
+  & [data-demo][data-live] .demo-stage {
+    transition: opacity 0s 320ms;
+  }
+  & [data-demo] .demo-poster {
+    background: linear-gradient(#d3dee6, #e9eef2);
+    transition: visibility 0s 340ms;
+    & .shot { display: none; }
+  }
+  & .sidebar-still {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: calc(256 * var(--unit));
+    height: 100%;
+    & img {
+      width: 100%;
+      height: auto;
+    }
+  }
+
+  & .scene-stage[data-interactive]:has([data-demo][data-engaged]:not([data-host-hero])) .site-window {
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  @media (width <= 820px) {
+    & .showcase-figure { max-width: 100%; }
+    & .site-window .hero-foot {
+      transform-origin: left bottom;
+      transform: scale(var(--picker-scale, 1));
+    }
+  }
+}

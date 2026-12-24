@@ -4,7 +4,6 @@ use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div};
 use crate::look::Palette;
 use crate::primitives::tokens::space;
 use crate::scale::px;
-use crate::settings::mini_window::Look;
 use crate::sidebar::row_look::{ContainerMark, container_wash_inset};
 
 const TAB_HEIGHT: f32 = 14.0;
@@ -38,7 +37,7 @@ fn tab(base: Hsla, style: Option<ContainerIndicator>) -> AnyElement {
 }
 
 pub fn preview(p: &Palette, style: ContainerIndicator) -> AnyElement {
-    let plain = Look::settings(p).bar;
+    let plain = p.row_selected;
     div()
         .size_full()
         .flex()

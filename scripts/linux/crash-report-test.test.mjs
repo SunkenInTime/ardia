@@ -141,14 +141,14 @@ function runFake(t, bug, cases, machine = null) {
   writeFileSync(join(app, "bug"), bug);
   for (const name of ["ardia", "ardia-launch"]) chmodSync(join(app, name), 0o755);
   const release = join(dir, `Ardia-9.9.9-linux-${process.arch}.tar.xz`);
-  assert.equal(spawnSync("tar", ["-cJf", release, "-C", join(dir, "build"), "."]).status, 0);
+  assert.equal(spawnSync("tar", ["-cJf", release, "-C", join(dir, "build"), "."], { env: { ...process.env, XZ_OPT: "-0" } }).status, 0);
   writeFileSync(`${release}.sha256`, createHash("sha256").update(readFileSync(release)).digest("hex"));
   mkdirSync(join(dir, "bin"));
   writeFileSync(join(dir, "bin/curl"), `#!/usr/bin/env bash\nwhile [ $# -gt 1 ]; do if [ "$1" = -o ]; then to=$2; fi; shift; done\ncp "${dir}/$(basename "$1")" "$to"\n`);
   chmodSync(join(dir, "bin/curl"), 0o755);
   const out = join(dir, "out");
   const renamed = machine ? ["unshare", "--uts", "bash", "-c", 'hostname "$1"; shift; exec "$@"', "renamed", machine] : [];
-  const args = ["-n", ...renamed, "env", `PATH=${join(dir, "bin")}:${process.env.PATH}`, "bash", script, "--version", "9.9.9", "--out", out, "--no-install", "--repeat", "1", "--settle", "2", "--patience", "20", "--cases", cases];
+  const args = ["-n", ...renamed, "env", `PATH=${join(dir, "bin")}:${process.env.PATH}`, "bash", script, "--version", "9.9.9", "--out", out, "--no-install", "--repeat", "1", "--settle", "0.4", "--patience", "20", "--cases", cases];
   return new Promise((resolve) => {
     const child = spawn("sudo", args, { stdio: ["ignore", "pipe", "pipe"] });
     let text = "";

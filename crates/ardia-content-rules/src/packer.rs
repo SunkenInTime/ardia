@@ -8,6 +8,11 @@ pub struct NetworkRule {
     pub json: String,
 }
 
+#[must_use]
+pub fn readable(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+}
+
 #[derive(Clone)]
 struct Rule<'a> {
     priority: i64,

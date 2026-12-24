@@ -34,8 +34,8 @@ struct LegacySyncPairingTests {
     try Data(json.utf8).write(to: sync.appending(path: LegacySyncPairing.expoFile))
   }
 
-  func migrate(_ entropy: @escaping (String) throws(KeychainProblem) -> Data) -> LegacySyncPairing.Outcome {
-    LegacySyncPairing.migrate(directory: sync, defaultDeviceName: "iPhone", readEntropy: entropy)
+  func migrate(_ entropy: @escaping (String) throws(KeychainProblem) -> Data) throws -> LegacySyncPairing.Outcome {
+    try LegacySyncPairing.migrate(directory: sync, defaultDeviceName: "iPhone", readEntropy: entropy)
   }
 
   @Test("A paired Expo install keeps its device id, folder and chain state")
@@ -43,7 +43,7 @@ struct LegacySyncPairingTests {
     defer { scratch.remove() }
     try writeExpo(try expoMeta(retiring: Self.retiringId))
     var asked: [String] = []
-    let outcome = migrate { id throws(KeychainProblem) in
+    let outcome = try migrate { id throws(KeychainProblem) in
       asked.append(id)
       return Data(repeating: 7, count: 32)
     }
@@ -61,7 +61,7 @@ struct LegacySyncPairingTests {
     #expect(pairing.folderIdentity == LegacySyncPairing.expoIdentity(scope: picked, subfolder: "Ardia Sync"))
     #expect(pairing.folderIdentity.hasSuffix("/Ardia%20Sync/"))
     #expect(try SyncPairingStore(directory: sync).load() == pairing)
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
   }
 
   @Test("sync.json stays where the Expo app left it, byte for byte, whatever the outcome", arguments: ["migrated", "lost", "later", "off"])
@@ -71,7 +71,7 @@ struct LegacySyncPairingTests {
     let file = sync.appending(path: LegacySyncPairing.expoFile)
     let before = try ExpoFileState(file)
     for _ in 0..<2 {
-      _ = migrate { _ throws(KeychainProblem) in
+      _ = try migrate { _ throws(KeychainProblem) in
         switch outcome {
         case "lost": throw .missing
         case "later": throw .unavailable
@@ -86,10 +86,10 @@ struct LegacySyncPairingTests {
   func rewrittenExpoFileMigratesAgain() throws {
     defer { scratch.remove() }
     try writeExpo(try expoMeta())
-    #expect(migrate { _ throws(KeychainProblem) in throw .missing } == .lost(retiring: [Self.deviceId]))
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
+    #expect(try migrate { _ throws(KeychainProblem) in throw .missing } == .lost(retiring: [Self.deviceId]))
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
     try writeExpo(try expoMeta(retiring: Self.retiringId))
-    guard case .migrated = migrate({ _ throws(KeychainProblem) in Data(count: 32) }) else {
+    guard case .migrated = try migrate({ _ throws(KeychainProblem) in Data(count: 32) }) else {
       Issue.record("expected the new Expo pairing to migrate")
       return
     }
@@ -99,7 +99,7 @@ struct LegacySyncPairingTests {
   func pickedFolderIsTheSyncFolder() throws {
     defer { scratch.remove() }
     try writeExpo(try expoMeta(subfolder: nil))
-    guard case .migrated(let pairing) = migrate({ _ throws(KeychainProblem) in Data(count: 32) }) else {
+    guard case .migrated(let pairing) = try migrate({ _ throws(KeychainProblem) in Data(count: 32) }) else {
       Issue.record("expected a migrated pairing")
       return
     }
@@ -111,31 +111,31 @@ struct LegacySyncPairingTests {
   func lockedKeychainWaits() throws {
     defer { scratch.remove() }
     try writeExpo(try expoMeta())
-    #expect(migrate { _ throws(KeychainProblem) in throw .unavailable } == .later)
+    #expect(try migrate { _ throws(KeychainProblem) in throw .unavailable } == .later)
     #expect(FileManager.default.fileExists(atPath: sync.appending(path: LegacySyncPairing.expoFile).path(percentEncoded: false)))
     #expect(try SyncPairingStore(directory: sync).load() == nil)
-    #expect(LegacySyncPairing.retiring(directory: sync).isEmpty)
+    #expect(try LegacySyncPairing.retiring(directory: sync).isEmpty)
   }
 
   @Test("A missing sync key never re-pairs and queues the old device to be retired")
   func missingKeyIsLost() throws {
     defer { scratch.remove() }
     try writeExpo(try expoMeta(retiring: Self.retiringId))
-    #expect(migrate { _ throws(KeychainProblem) in throw .missing } == .lost(retiring: [Self.deviceId, Self.retiringId]))
+    #expect(try migrate { _ throws(KeychainProblem) in throw .missing } == .lost(retiring: [Self.deviceId, Self.retiringId]))
     #expect(try SyncPairingStore(directory: sync).load() == nil)
-    #expect(LegacySyncPairing.retiring(directory: sync) == [Self.deviceId, Self.retiringId])
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
+    #expect(try LegacySyncPairing.retiring(directory: sync) == [Self.deviceId, Self.retiringId])
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
     LegacySyncPairing.clearRetiring(directory: sync)
-    #expect(LegacySyncPairing.retiring(directory: sync).isEmpty)
+    #expect(try LegacySyncPairing.retiring(directory: sync).isEmpty)
   }
 
   @Test("A key of the wrong size or an unknown subfolder cannot be trusted")
   func badPiecesAreLost() throws {
     defer { scratch.remove() }
     try writeExpo(try expoMeta())
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 16) } == .lost(retiring: [Self.deviceId]))
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 16) } == .lost(retiring: [Self.deviceId]))
     try writeExpo(try expoMeta(subfolder: "../Elsewhere"))
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .lost(retiring: [Self.deviceId]))
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .lost(retiring: [Self.deviceId]))
   }
 
   @Test("Sync that was off in the Expo app, or a damaged file, migrates nothing", arguments: ["off", "garbage", "badId"])
@@ -146,7 +146,7 @@ struct LegacySyncPairingTests {
     case "badId": try writeExpo(try expoMeta().replacingOccurrences(of: Self.deviceId, with: "../../etc"))
     default: try writeExpo("{\"deviceId\":")
     }
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
     #expect(try SyncPairingStore(directory: sync).load() == nil)
   }
 
@@ -169,7 +169,7 @@ struct LegacySyncPairingTests {
     defer { scratch.remove() }
     try writeExpo(try expoMeta(retiring: Self.retiringId, outOfSync: true))
     var asked: [String] = []
-    let outcome = migrate { id throws(KeychainProblem) in
+    let outcome = try migrate { id throws(KeychainProblem) in
       asked.append(id)
       return Data(repeating: 7, count: 32)
     }
@@ -183,7 +183,7 @@ struct LegacySyncPairingTests {
     defer { scratch.remove() }
     try writeExpo(try expoMeta(enabled: false, retiring: Self.retiringId))
     var asked: [String] = []
-    let outcome = migrate { id throws(KeychainProblem) in
+    let outcome = try migrate { id throws(KeychainProblem) in
       asked.append(id)
       return Data(repeating: 7, count: 32)
     }
@@ -196,29 +196,29 @@ struct LegacySyncPairingTests {
     #expect(stopped.folderSubfolder == "Ardia Sync")
     #expect(SyncStopping.load(directory: sync)?.pending == stopped)
     #expect(try SyncPairingStore(directory: sync).load() == nil)
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
   }
 
   @Test("Sync the Expo app turned off cleanly leaves nothing to retire")
   func cleanExpoStopLeavesNothing() throws {
     defer { scratch.remove() }
     try writeExpo(try expoMeta(enabled: false))
-    #expect(migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
+    #expect(try migrate { _ throws(KeychainProblem) in Data(count: 32) } == .nothing)
     #expect(SyncStopping.load(directory: sync) == nil)
   }
 
   @Test("A pairing notices when the Expo app rewrote sync.json after a rollback")
   func expoRewriteIsNoticed() throws {
     defer { scratch.remove() }
-    #expect(LegacySyncPairing.expoStamp(directory: sync) == "")
+    #expect(try LegacySyncPairing.expoStamp(directory: sync) == "")
     #expect(!LegacySyncPairing.expoChanged(since: "", directory: sync))
     try writeExpo(try expoMeta())
     #expect(LegacySyncPairing.expoChanged(since: "", directory: sync))
-    guard case .migrated(let pairing) = migrate({ _ throws(KeychainProblem) in Data(count: 32) }) else {
+    guard case .migrated(let pairing) = try migrate({ _ throws(KeychainProblem) in Data(count: 32) }) else {
       Issue.record("expected a migrated pairing")
       return
     }
-    #expect(pairing.expoSeen == LegacySyncPairing.expoStamp(directory: sync))
+    #expect(pairing.expoSeen == (try LegacySyncPairing.expoStamp(directory: sync)))
     #expect(!LegacySyncPairing.expoChanged(since: pairing.expoSeen, directory: sync))
     try writeExpo(try expoMeta(enabled: false))
     #expect(LegacySyncPairing.expoChanged(since: pairing.expoSeen, directory: sync))

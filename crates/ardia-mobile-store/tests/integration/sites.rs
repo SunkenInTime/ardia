@@ -374,12 +374,12 @@ fn reopening_a_closed_tab_selects_its_space_in_the_deck() {
         default_id: Some("home".into()),
         known: vec!["home".into(), "work".into()],
     };
-    store.set_spaces(spaces("home")).unwrap();
+    store.set_spaces(spaces("home"), 0).unwrap();
     let home = open_tab(&store, "https://home.example/", 1);
     store
         .apply(TabAction::Close { id: home.clone() }, 2)
         .unwrap();
-    store.set_spaces(spaces("work")).unwrap();
+    store.set_spaces(spaces("work"), 2).unwrap();
     let request = OpenRequest {
         space_id: Some("work".into()),
         ..OpenRequest::new("https://work.example/", TabOrigin::Typed)

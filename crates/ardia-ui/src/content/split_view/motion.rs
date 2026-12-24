@@ -32,6 +32,7 @@ struct Settling {
     rest: Panes,
     from: Option<Panes>,
     since: Instant,
+    drawn_in_flight: bool,
 }
 
 struct Flight {
@@ -120,7 +121,14 @@ impl Settling {
             rest,
             from,
             since: now,
+            drawn_in_flight: false,
         }
+    }
+
+    fn drawn(&mut self, now: Instant) -> Option<Flight> {
+        let flight = self.flight(now);
+        self.drawn_in_flight |= flight.is_some();
+        flight
     }
 
     fn flight(&self, now: Instant) -> Option<Flight> {
@@ -173,11 +181,11 @@ pub(crate) fn note_whole(window: &WindowId, tab: &TabId) {
 
 fn observe(split: &SplitView, rest: Panes, now: Instant) -> Option<Flight> {
     SHOWN.with_borrow_mut(|shown| {
-        let next = match shown.get_mut(&split.window_id) {
+        let mut next = match shown.get_mut(&split.window_id) {
             Some(Shown::Split(known)) if known.split == split.id => {
                 if known.orientation == split.orientation && known.slots == split.slots {
                     known.rest = rest;
-                    return known.flight(now);
+                    return known.drawn(now);
                 }
                 let from = (!follows(split)).then(|| known.shown(now));
                 Settling::new(split, rest, from, now)
@@ -188,7 +196,7 @@ fn observe(split: &SplitView, rest: Panes, now: Instant) -> Option<Flight> {
             }
             _ => Settling::new(split, rest, None, now),
         };
-        let flight = next.flight(now);
+        let flight = next.drawn(now);
         shown.insert(split.window_id.clone(), Shown::Split(next));
         flight
     })
@@ -300,6 +308,7 @@ fn dividers_between(
     out
 }
 
+#[cfg(test)]
 pub(crate) fn moving(window: &WindowId) -> bool {
     let now = motion_clock::now();
     SHOWN.with_borrow(|shown| match shown.get(window) {
@@ -308,11 +317,18 @@ pub(crate) fn moving(window: &WindowId) -> bool {
     })
 }
 
+pub(super) fn take_owed_frame(window: &WindowId) -> bool {
+    SHOWN.with_borrow_mut(|shown| match shown.get_mut(window) {
+        Some(Shown::Split(known)) => std::mem::take(&mut known.drawn_in_flight),
+        _ => false,
+    })
+}
+
 pub(crate) fn frames(window: &WindowId) -> impl IntoElement {
     let window = window.clone();
     canvas(
         move |_, w, _| {
-            if moving(&window) {
+            if take_owed_frame(&window) {
                 w.request_animation_frame();
             }
         },

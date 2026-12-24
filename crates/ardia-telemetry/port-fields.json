@@ -591,6 +591,7 @@
     "usage_counts.webkit_paused_video_overlay_clicks_passed": "Paused-video VisionKit subject highlight overlays whose hit-testing was bypassed so clicks reached the WebKit player",
     "usage_counts.webkit_pip_return_wait_timeouts": "WebKit Picture in Picture return-to-tab transitions whose view stayed hidden past the animation wait cap and fell back to closing",
     "usage_counts.webkit_popups_opened_fresh_in_their_store": "WebKit popups opened fresh in their tab's own store because the held popup belonged to another profile's store",
+    "usage_counts.webkit_stopped_redirects_ended_by_ardia": "WebKit loads Ardia ended itself because Stop was pressed while a redirect moved the page to another process and WebKit dropped the load without reporting it",
     "usage_counts.webkit_video_frame_save_failures": "Save Video Frame As\u2026 attempts from a WebKit page's right-click menu whose frame couldn't be captured or written",
     "usage_counts.webkit_video_frames_saved": "Video frames saved to a file with Save Video Frame As\u2026 from a WebKit page's right-click menu",
     "usage_counts.window_pages_shown_this_turn": "Tab switches whose new page the window drew in the same run-loop turn, instead of waiting for its next display frame",

@@ -114,6 +114,7 @@ impl SidebarState {
     }
 
     fn card(&self, index: usize, look: &Look, window: &Window, cx: &Context<Gallery>) -> Div {
+        let look = peek_backdrop::hover_card_look(look);
         let away = index == 2 && self.pinned(index) && !self.returned;
         let (name, title, url) = match index {
             0 => (

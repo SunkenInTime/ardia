@@ -90,7 +90,8 @@ export class Snowfall {
         screenX: 0, screenY: Infinity, pixel: 0,
       });
     }
-    this.time += dt;
+    const drift = dt * 0.62;
+    this.time += drift;
     const damping = Math.exp(-3.2 * dt);
     const wind = 0.07 + 0.095 * Math.sin(this.time * 0.62);
     let cursor = 0;
@@ -100,9 +101,9 @@ export class Snowfall {
       const flutter = f.phase + this.time * (1.1 + f.speed * 2);
       f.vx *= damping;
       f.vy *= damping;
-      f.x += dt * (wind + 0.064 * gust + 0.052 * Math.sin(flutter) + f.vx);
+      f.x += drift * (wind + 0.064 * gust + 0.052 * Math.sin(flutter)) + dt * f.vx;
       const previousY = f.y;
-      f.y -= dt * (f.speed * (0.76 + this.intensity * 0.035) + 0.03 * Math.cos(flutter) + f.vy);
+      f.y -= drift * (f.speed * (0.76 + this.intensity * 0.035) + 0.03 * Math.cos(flutter)) + dt * f.vy;
       if (f.x < -span || f.x > span) f.x = ((f.x / span + 3) % 2 - 1) * span;
       const depth = view[3] * f.x + view[7] * f.y + view[11] * f.z + view[15];
       const from = f.screenY;

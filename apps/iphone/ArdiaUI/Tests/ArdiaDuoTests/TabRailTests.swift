@@ -2,6 +2,7 @@ import ArdiaDesign
 import ArdiaDuo
 import ArdiaShell
 import CoreGraphics
+import Foundation
 import SwiftUI
 import Testing
 
@@ -87,6 +88,21 @@ struct TabRailTests {
     #expect(DuoTabTitle.title(titled) == "Example")
     #expect(DuoTabTitle.title(untitled) == "example.com")
     #expect(DuoTabTitle.title(blank) == DuoTabTitle.newTab)
+  }
+
+  @Test func `every button that opens a new tab says when it is incognito`() throws {
+    #expect(DuoTabTitle.newTabLabel(incognito: true) == "New Incognito Tab")
+    #expect(DuoTabTitle.newTabLabel(incognito: false) == DuoTabTitle.newTab)
+    let views = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/ArdiaDuo/Views").standardizedFileURL
+    let labels = [
+      "DuoTabRail.swift": ".accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))",
+      "DuoSidebar.swift": ".accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))",
+      "DuoToolbar.swift": "else { return DuoTabTitle.newTabLabel(incognito: incognito) }",
+    ]
+    for (file, label) in labels {
+      let text = try String(contentsOf: views.appendingPathComponent(file), encoding: .utf8)
+      #expect(text.contains(label), "\(file)")
+    }
   }
 
   @Test func `hiding the sidebar on an empty deck leaves the deck, and a deck with a page hands back to it`() {

@@ -180,6 +180,14 @@ impl Database {
         })
     }
 
+    pub fn persist(&self) -> StoreResult<()> {
+        self.writer.flush()?;
+        let mut log = self.path.as_os_str().to_owned();
+        log.push("-wal");
+        fs::OpenOptions::new().write(true).open(log)?.sync_all()?;
+        Ok(())
+    }
+
     pub fn close(&self) -> StoreResult<()> {
         self.readers.lock().clear();
         self.writer.close()

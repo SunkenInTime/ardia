@@ -119,8 +119,18 @@ mod macos {
             println!("attached_macos: parked pages placed");
             return;
         }
-        if std::env::args().any(|arg| arg == "--parked-window") {
-            parked_window::every_order();
+        if let Some(arg) = std::env::args()
+            .find(|arg| arg == "--parked-window" || arg.starts_with("--parked-window="))
+        {
+            if let Some(spec) = arg.strip_prefix("--parked-window=") {
+                let (shard, total) = spec.split_once('/').expect("shard/total");
+                parked_window::every_order_shard(
+                    shard.parse().expect("shard index"),
+                    total.parse().expect("shard count"),
+                );
+            } else {
+                parked_window::every_order();
+            }
             return;
         }
         if std::env::args().any(|arg| arg == "--parked-windows") {
@@ -192,72 +202,83 @@ mod macos {
             traffic_lights_hold_still_while_a_sheet_is_attached();
             a_hosted_window_dropped_during_a_sheet_gives_the_host_its_buttons_back_after_it();
         });
-        a_frame_moves_the_traffic_lights_as_it_presents(112);
-        attached_application_runs_embedded();
-        windows_keep_key_appearance_while_the_app_is_inactive();
-        hosted_window_composites_glass_in_paint_order();
-        hosted_window_stacks_a_fading_material_between_the_page_and_glass();
-        native_hits::run();
-        hosted_window_routes_input_through_its_host();
-        hosted_window_forwards_drags_to_the_page_beneath();
-        hosted_window_drags_text_and_files_out();
-        hosted_window_hears_pinches_over_the_page_beneath();
-        hosted_window_keeps_gestures_it_handles_from_the_page_beneath();
-        hosted_window_presents_pinches_over_the_page_beneath_like_its_own();
-        a_gesture_delivered_during_dispatch_is_dropped_without_deadlock();
-        hosted_window_scales_and_fades_the_page_beneath();
-        hosted_window_leaves_a_full_screen_page_to_its_window();
-        a_native_fullscreen_window_uses_an_opaque_backdrop();
-        a_native_fullscreen_window_keeps_behind_window_effects_opaque();
-        a_hosted_window_updates_its_backdrop_on_fullscreen_notifications();
-        a_full_screen_page_moved_to_another_window_moves_its_placeholder_registration();
-        hosted_window_can_be_replaced_at_once();
-        hosted_window_will_close_stops_display_link_immediately();
-        let fallback = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--cv-display-link")
-            .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
-            .env_remove("ARDIA_FRAME_TAP")
-            .status()
-            .expect("the CVDisplayLink check runs");
-        assert!(fallback.success());
-        a_hidden_first_frame_stays_quiet_after_its_drawable_lands();
-        let shown = std::env::temp_dir().join(format!("gpui-refused-link-{}", std::process::id()));
-        let refused = std::process::Command::new(std::env::current_exe().unwrap())
-            .arg("--refused-link")
-            .env("ARDIA_FRAME_TAP", &shown)
-            .env("ARDIA_BACKGROUND", "1")
-            .status()
-            .expect("the refused-link check runs");
-        let _ = std::fs::remove_dir_all(&shown);
-        assert!(refused.success());
-        own_window_tears_down_with_its_glass();
-        own_window_presents_material_changes_with_the_transaction();
-        moving_chrome_uses_one_presentation_clock();
-        a_draw_while_its_drawable_is_still_being_fetched_draws_nothing_until_it_lands();
-        own_window_presents_native_view_motion_with_the_transaction();
-        own_window_shows_fading_materials_at_their_own_alpha();
-        own_window_fades_a_material_and_its_content_as_one_layer();
-        an_unfocused_dark_window_hides_what_is_behind_it();
-        a_bare_system_region_follows_its_window_into_dark_without_a_redraw();
-        classic_window_glass_pins_its_window_side_until_the_next_frame();
-        a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits();
-        own_window_keeps_material_changes_for_the_frame_that_presents_them();
-        material_motion_submits_on_the_first_display_link_callback();
-        a_parked_window_awaits_no_presentation();
-        a_parked_unseen_window_keeps_placing_its_pages();
-        parked_window::run();
-        own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
-        a_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
-        a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
-        a_closed_host_presents_nothing_its_stalled_gpu_schedules_later();
-        a_deferred_frame_sets_the_layer_opacity_as_it_presents();
-        a_page_wakes_behind_the_shown_page_while_frames_wait_for_the_gpu();
-        a_woken_page_stays_warming_over_queued_frames_that_showed_it();
-        a_deferred_gesture_frame_looks_for_the_pointer_as_it_presents();
-        own_window_renders_its_last_scene_to_an_image();
-        own_deep_color_window_draws_half_floats_without_edr();
-        keyboard_checks();
-        html_only_clipboard_reads_as_plain_text_on_the_main_thread();
+        std::thread::scope(|scope| {
+            let fallback = scope.spawn(|| {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("--cv-display-link")
+                    .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
+                    .env_remove("ARDIA_FRAME_TAP")
+                    .status()
+                    .expect("the CVDisplayLink check runs");
+                assert!(status.success(), "the CVDisplayLink check failed");
+            });
+            let refused = scope.spawn(|| {
+                let shown =
+                    std::env::temp_dir().join(format!("gpui-refused-link-{}", std::process::id()));
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("--refused-link")
+                    .env("ARDIA_FRAME_TAP", &shown)
+                    .env("ARDIA_BACKGROUND", "1")
+                    .status()
+                    .expect("the refused-link check runs");
+                let _ = std::fs::remove_dir_all(&shown);
+                assert!(status.success(), "the refused-link check failed");
+            });
+            let parked = scope.spawn(parked_window::run_every_order_shards);
+            a_frame_moves_the_traffic_lights_as_it_presents(112);
+            attached_application_runs_embedded();
+            windows_keep_key_appearance_while_the_app_is_inactive();
+            hosted_window_composites_glass_in_paint_order();
+            hosted_window_stacks_a_fading_material_between_the_page_and_glass();
+            native_hits::run();
+            hosted_window_routes_input_through_its_host();
+            hosted_window_forwards_drags_to_the_page_beneath();
+            hosted_window_drags_text_and_files_out();
+            hosted_window_hears_pinches_over_the_page_beneath();
+            hosted_window_keeps_gestures_it_handles_from_the_page_beneath();
+            hosted_window_presents_pinches_over_the_page_beneath_like_its_own();
+            a_gesture_delivered_during_dispatch_is_dropped_without_deadlock();
+            hosted_window_scales_and_fades_the_page_beneath();
+            hosted_window_leaves_a_full_screen_page_to_its_window();
+            a_native_fullscreen_window_uses_an_opaque_backdrop();
+            a_native_fullscreen_window_keeps_behind_window_effects_opaque();
+            a_hosted_window_updates_its_backdrop_on_fullscreen_notifications();
+            a_full_screen_page_moved_to_another_window_moves_its_placeholder_registration();
+            hosted_window_can_be_replaced_at_once();
+            hosted_window_will_close_stops_display_link_immediately();
+            a_hidden_first_frame_stays_quiet_after_its_drawable_lands();
+            own_window_tears_down_with_its_glass();
+            own_window_presents_material_changes_with_the_transaction();
+            moving_chrome_uses_one_presentation_clock();
+            a_draw_while_its_drawable_is_still_being_fetched_draws_nothing_until_it_lands();
+            own_window_presents_native_view_motion_with_the_transaction();
+            own_window_shows_fading_materials_at_their_own_alpha();
+            own_window_fades_a_material_and_its_content_as_one_layer();
+            an_unfocused_dark_window_hides_what_is_behind_it();
+            a_bare_system_region_follows_its_window_into_dark_without_a_redraw();
+            classic_window_glass_pins_its_window_side_until_the_next_frame();
+            a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits();
+            own_window_keeps_material_changes_for_the_frame_that_presents_them();
+            material_motion_submits_on_the_first_display_link_callback();
+            a_parked_window_awaits_no_presentation();
+            a_parked_unseen_window_keeps_placing_its_pages();
+            parked_window::run_missed();
+            own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
+            a_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
+            a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
+            a_closed_host_presents_nothing_its_stalled_gpu_schedules_later();
+            a_deferred_frame_sets_the_layer_opacity_as_it_presents();
+            a_page_wakes_behind_the_shown_page_while_frames_wait_for_the_gpu();
+            a_woken_page_stays_warming_over_queued_frames_that_showed_it();
+            a_deferred_gesture_frame_looks_for_the_pointer_as_it_presents();
+            own_window_renders_its_last_scene_to_an_image();
+            own_deep_color_window_draws_half_floats_without_edr();
+            keyboard_checks();
+            html_only_clipboard_reads_as_plain_text_on_the_main_thread();
+            fallback.join().expect("the CVDisplayLink worker finished");
+            refused.join().expect("the refused-link worker finished");
+            parked.join().expect("the parked-window worker finished");
+        });
         println!("attached_macos: all checks passed");
     }
 
@@ -682,6 +703,7 @@ mod macos {
             kind: WindowKind::Normal,
             is_movable: true,
             app_owns_titlebar_drag: false,
+            restore_position: false,
             is_resizable: true,
             is_minimizable: true,
             focus: false,

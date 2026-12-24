@@ -83,6 +83,7 @@ public final class DeckModel {
     publishScope()
     reloadClosedAndDuplicates()
     app.refreshSpaceScope = { [weak self] in self?.refresh() }
+    app.deckShowsIncognito = { [weak self] in self?.showsIncognito ?? false }
   }
 
   public static let recentlyClosedLimit = 10
@@ -102,6 +103,8 @@ public final class DeckModel {
   public var hasIncognitoTabs: Bool { snapshot.privateCount > 0 }
 
   public var pageKey: DeckPageKey { DeckPageKey(side: side, spaceID: snapshot.currentSpace?.id) }
+
+  public var showsIncognito: Bool { side.isIncognito || leaving?.isIncognito == true }
 
   public var isPageMoving: Bool { isSpacePaging || leaving != nil }
 

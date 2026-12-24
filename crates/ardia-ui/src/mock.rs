@@ -336,6 +336,8 @@ pub struct Staged {
     pub official_installing: Vec<String>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    #[cfg(test)]
+    pub current_app_icon: Option<String>,
     pub app_icon_note: Option<&'static str>,
     pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
@@ -1388,6 +1390,11 @@ impl UiHost for MockUiHost {
         self.staged().app_icons
     }
 
+    #[cfg(test)]
+    fn current_app_icon(&self) -> Option<String> {
+        self.staged().current_app_icon
+    }
+
     fn app_icon_note(&self) -> Option<&'static str> {
         self.staged().app_icon_note
     }
@@ -1405,12 +1412,8 @@ impl UiHost for MockUiHost {
         _window_id: &WindowId,
         tab_id: &TabId,
     ) -> Option<Arc<gpui::Image>> {
-        self.recorded
-            .lock()
-            .staged
-            .frozen_tab_pictures
-            .get(tab_id)
-            .cloned()
+        let recorded = self.recorded.lock();
+        recorded.staged.frozen_tab_pictures.get(tab_id).cloned()
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {

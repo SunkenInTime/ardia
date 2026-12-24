@@ -76,6 +76,16 @@ impl SystemState {
     }
 }
 
+fn trace_memory_pressure(previous: SystemState, next: SystemState) {
+    if previous.memory_pressure != next.memory_pressure {
+        ardia_profile::trace::flight::note(
+            ardia_profile::trace::flight::EventKind::MemoryPressure,
+            next.memory_pressure.severity().into(),
+            0,
+        );
+    }
+}
+
 pub const LOW_POWER_TEST_KEY: &str = "lowPowerMode";
 
 pub fn low_power_forced(scratch: bool, test: Option<&str>) -> bool {
@@ -107,12 +117,12 @@ pub(crate) struct WatchHub {
 
 static WATCH_HUB: OnceLock<WatchHub> = OnceLock::new();
 
-fn ask_later(ask: impl FnOnce() + Send + 'static) {
+fn ask_later(ask: impl FnOnce() + Send + 'static) -> bool {
     #[cfg(test)]
     if crate::held_clock_tests::holds() {
-        return crate::held_clock_tests::hold(POWER_ASKED_AGAIN_AFTER, ask);
+        return crate::held_clock_tests::hold_unless_refused(POWER_ASKED_AGAIN_AFTER, ask);
     }
-    crate::counted::schedule_under("ardia-power-read", POWER_ASKED_AGAIN_AFTER, ask);
+    crate::counted::schedule_under("ardia-power-read", POWER_ASKED_AGAIN_AFTER, ask)
 }
 
 impl WatchHub {
@@ -164,10 +174,11 @@ impl WatchHub {
     }
 
     fn keep_asking_for_power(&'static self) {
-        ask_later(move || {
+        let waits = ask_later(move || {
             self.ask_for_power();
             self.keep_asking_for_power();
         });
+        self.repeat_waits.store(waits, Ordering::SeqCst);
     }
 
     pub(crate) fn ask_for_power(&'static self) {
@@ -188,12 +199,15 @@ impl WatchHub {
             self.power_being_read.store(false, Ordering::SeqCst);
             log::warn!("the battery state isn't read: {problem}");
             if !self.repeat_waits.swap(true, Ordering::SeqCst) {
-                ask_later(move || {
+                let waits = ask_later(move || {
                     self.repeat_waits.store(false, Ordering::SeqCst);
                     if self.power_asked.load(Ordering::SeqCst) {
                         self.ask_for_power();
                     }
                 });
+                if !waits {
+                    self.repeat_waits.store(false, Ordering::SeqCst);
+                }
             }
         }
     }
@@ -215,18 +229,21 @@ impl WatchHub {
     }
 
     pub(crate) fn refresh_with(&self, reader: impl FnOnce() -> SystemState) {
+        self.refresh(reader, |_, read| read);
+    }
+
+    pub(crate) fn refresh(
+        &self,
+        reader: impl FnOnce() -> SystemState,
+        merge: impl FnOnce(SystemState, SystemState) -> SystemState,
+    ) {
         let changed = {
             let _refresh = self.refresh_lock.lock();
-            let next = reader();
+            let read = reader();
             let mut guard = self.state.lock();
+            let next = merge(*guard, read);
             let previous = std::mem::replace(&mut *guard, next);
-            if previous.memory_pressure != next.memory_pressure {
-                ardia_profile::trace::flight::note(
-                    ardia_profile::trace::flight::EventKind::MemoryPressure,
-                    next.memory_pressure.severity().into(),
-                    0,
-                );
-            }
+            trace_memory_pressure(previous, next);
             previous.on_battery != next.on_battery
                 || previous.low_power_mode != next.low_power_mode
                 || previous.memory_pressure != next.memory_pressure
@@ -239,11 +256,13 @@ impl WatchHub {
         }
     }
 
-    pub fn refresh_memory_pressure(&self, pressure: MemoryPressure) {
+    pub(crate) fn refresh_memory(&self, change: impl FnOnce(&mut SystemState)) {
         let changed = {
             let mut guard = self.state.lock();
-            let previous = std::mem::replace(&mut guard.memory_pressure, pressure);
-            previous != pressure
+            let previous = *guard;
+            change(&mut guard);
+            trace_memory_pressure(previous, *guard);
+            previous != *guard
         };
         if changed {
             self.notify_listeners();
@@ -676,6 +695,23 @@ mod tests {
     }
 
     #[test]
+    fn a_timer_that_cannot_start_leaves_the_next_request_its_repeat() {
+        for notified in [true, false] {
+            let clock = HeldClock::start();
+            clock.refuse_next();
+            let (hub, notices) = hub_whose_workers_fail(2, notified);
+            assert_eq!(clock.waiting(), 0);
+            let marked = hub.repeat_waits.load(Ordering::SeqCst);
+            assert!(!marked, "nothing waits, notified: {notified}");
+            hub.ask_for_power();
+            assert_eq!(clock.waiting(), 1, "notified: {notified}");
+            clock.advance(POWER_ASKED_AGAIN_AFTER);
+            assert_eq!(notices.recv_timeout(GIVE_UP), Ok(READ_LATE));
+            assert_eq!(clock.waiting(), 0, "notified: {notified}");
+        }
+    }
+
+    #[test]
     fn a_waiting_repeat_asks_nothing_once_a_worker_took_the_request() {
         let clock = HeldClock::start();
         let (hub, notices) = hub_whose_workers_fail(1, true);
@@ -762,9 +798,9 @@ mod tests {
         let _id = hub.subscribe(Arc::new(move || {
             counter.fetch_add(1, Ordering::Relaxed);
         }));
-        hub.refresh_memory_pressure(MemoryPressure::Normal);
+        hub.refresh_memory(|state| state.memory_pressure = MemoryPressure::Normal);
         assert_eq!(hits.load(Ordering::Relaxed), 0);
-        hub.refresh_memory_pressure(MemoryPressure::Warning);
+        hub.refresh_memory(|state| state.memory_pressure = MemoryPressure::Warning);
         assert_eq!(hits.load(Ordering::Relaxed), 1);
         assert_eq!(
             hub.snapshot(),
@@ -773,7 +809,7 @@ mod tests {
                 ..initial
             }
         );
-        hub.refresh_memory_pressure(MemoryPressure::Critical);
+        hub.refresh_memory(|state| state.memory_pressure = MemoryPressure::Critical);
         assert_eq!(hits.load(Ordering::Relaxed), 2);
         assert_eq!(hub.snapshot().memory_pressure, MemoryPressure::Critical);
         assert_eq!(hub.snapshot().battery_level, Some(0.65));

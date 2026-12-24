@@ -15,8 +15,8 @@ use smallvec::SmallVec;
 
 use crate::{
     Axis, GestureEvent, InputEvent, IsZero, Modifiers, MouseButton, MouseDownEvent, MouseEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchEvent,
-    TouchId, TouchPhase, point, px, seal::Sealed,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollPhase,
+    ScrollSource, TouchEvent, TouchId, TouchPhase, point, px, seal::Sealed,
 };
 
 const SCROLL_EVENT_SEPARATION: Duration = Duration::from_millis(28);
@@ -633,7 +633,7 @@ impl TouchGestureRecognizer {
         match event.phase {
             TouchPhase::Started => {
                 let caught_fling = if let Some(momentum) = self.momentum.take() {
-                    recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
+                    recognized.push(RecognizedTouchGesture::Scroll(momentum_event(
                         momentum.position,
                         Point::default(),
                         TouchPhase::Ended,
@@ -1041,13 +1041,13 @@ impl TouchGestureRecognizer {
         let position = momentum.position;
         if elapsed >= momentum.duration {
             self.momentum = None;
-            Some(RecognizedTouchGesture::Scroll(scroll_event(
+            Some(RecognizedTouchGesture::Scroll(momentum_event(
                 position,
                 delta,
                 TouchPhase::Ended,
             )))
         } else {
-            Some(RecognizedTouchGesture::Scroll(scroll_event(
+            Some(RecognizedTouchGesture::Scroll(momentum_event(
                 position,
                 delta,
                 TouchPhase::Moved,
@@ -1068,6 +1068,20 @@ fn scroll_event(
         touch_phase,
         source: ScrollSource::Touch,
         ..Default::default()
+    }
+}
+
+fn momentum_event(
+    position: Point<Pixels>,
+    delta: Point<Pixels>,
+    touch_phase: TouchPhase,
+) -> ScrollEvent {
+    ScrollEvent {
+        momentum_phase: match touch_phase {
+            TouchPhase::Ended => ScrollPhase::Ended,
+            _ => ScrollPhase::Changed,
+        },
+        ..scroll_event(position, delta, touch_phase)
     }
 }
 
@@ -1946,6 +1960,7 @@ mod tests {
             panic!("expected closing and opening scrolls, got {recognized:?}");
         };
         assert_eq!(closing.touch_phase, TouchPhase::Ended);
+        assert_eq!(closing.momentum_phase, ScrollPhase::Ended);
         assert!(closing.delta.pixel_delta(px(16.)).is_zero());
         assert_eq!(opening.touch_phase, TouchPhase::Started);
         assert!(opening.delta.pixel_delta(px(16.)).is_zero());

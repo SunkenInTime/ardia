@@ -317,12 +317,12 @@ pub fn page_secure(tab: &TabId) -> bool {
 
 pub fn page_url(tab: &TabId) -> Option<String> {
     let web = crate::page::web_of(tab)?;
-    let url = unsafe { web.URL() }?;
+    let url = crate::page::shown_address(&web)?;
     url.absoluteString().map(|s| s.to_string())
 }
 
 pub fn page_loading(tab: &TabId) -> bool {
-    crate::page::web_of(tab).is_some_and(|web| unsafe { web.isLoading() })
+    crate::page::web_of(tab).is_some_and(|web| crate::page::still_loading(&web))
 }
 
 pub fn frame_is_secure(tab: &TabId, key: &str) -> bool {

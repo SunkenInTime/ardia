@@ -838,6 +838,7 @@ mod tests {
                 history_deleted_profiles: Vec::new(),
                 groups: Vec::new(),
                 closed_cast_dialogs: Vec::new(),
+                forgotten_tabs: Vec::new(),
                 splits: Vec::new(),
                 cosmetic_only: false,
                 in_memory: false,

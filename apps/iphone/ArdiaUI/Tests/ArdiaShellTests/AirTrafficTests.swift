@@ -1,13 +1,11 @@
 import ArdiaDesign
+import ArdiaTestSupport
 import Foundation
 import Testing
 @testable import ArdiaShell
 
 func freshDefaults() throws -> UserDefaults {
-  let name = "ardia.tests." + UUID().uuidString
-  let defaults = try #require(UserDefaults(suiteName: name))
-  defaults.removePersistentDomain(forName: name)
-  return defaults
+  ScratchDefaults()
 }
 
 struct AirTrafficMatcherTests {

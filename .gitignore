@@ -58,6 +58,7 @@ apps/browser/sim-out/
 /packages/core-rs/target/
 
 /target
+proptest-regressions/
 
 *.db
 report.*.json

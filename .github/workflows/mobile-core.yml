@@ -293,7 +293,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' }}
     name: Format, lint, test and deny
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
@@ -582,7 +582,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.android == 'true' }}
     name: Android app and Rust bindings
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
@@ -781,6 +781,13 @@ jobs:
           path: ${{ runner.temp }}/android/*/test-results/testDebugUnitTest/*.xml
           if-no-files-found: ignore
           retention-days: 7
+      - name: Wait for the Gradle daemon to exit
+        if: ${{ success() && steps.prebuilt.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          for pid in $(pgrep -f org.gradle.launcher.daemon.bootstrap.GradleDaemon || true); do
+            timeout 60 tail --pid="$pid" -f /dev/null || { echo "::error::Gradle daemon $pid is still running after 60 seconds"; exit 1; }
+          done
       - name: Trim volatile Gradle files before cache save
         if: ${{ success() && (!startsWith(steps.gradle.outputs.cache-matched-key, steps.gradle-key.outputs.prefix) || steps.gradle-bc-check.outputs.present != 'true') && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
@@ -856,7 +863,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.android == 'true' }}
     name: Android page engine tests
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       GRADLE_OPTS: -Xmx2g -XX:+UseParallelGC

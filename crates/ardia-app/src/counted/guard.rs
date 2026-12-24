@@ -151,7 +151,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("recorder/macos.rs drive executor", "per-event"),
     ("report.rs finish_trace thread", "no-telemetry"),
     ("report.rs save_draft thread", "no-telemetry"),
-    ("auto_clean_up.rs start_with thread", "token-captured"),
+    ("auto_clean_up.rs start_timer thread", "token-captured"),
     (
         "saved_history.rs restore_saved_history thread",
         "no-telemetry",

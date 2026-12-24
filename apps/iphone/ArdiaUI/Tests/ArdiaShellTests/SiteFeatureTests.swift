@@ -1,3 +1,4 @@
+import ArdiaTestSupport
 import Foundation
 import Testing
 @testable import ArdiaShell
@@ -77,10 +78,9 @@ struct PageTranslationTests {
 @Suite("Site store")
 struct SiteStoreTests {
   let defaults: UserDefaults
-  let suite = "ardia.tests.sites.\(UUID().uuidString)"
 
   init() throws {
-    defaults = try #require(UserDefaults(suiteName: suite))
+    defaults = ScratchDefaults()
   }
 
   @Test func nightShadeOverridesPersistPerNormalizedHost() {
@@ -90,11 +90,9 @@ struct SiteStoreTests {
     #expect(store.nightShade(for: "other.com", isPrivate: false, default: .automatic) == .automatic)
     let reopened = SiteStore(defaults: defaults)
     #expect(reopened.nightShade(for: "www.example.com", isPrivate: false, default: .disabled) == .always)
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test func desktopModeFollowsTheDestinationAndPrivateOverridesExpire() {
-    defer { defaults.removePersistentDomain(forName: suite) }
     let store = SiteStore(defaults: defaults)
     store.update("www.example.com", isPrivate: false) { $0.desktopSite = true }
     store.update("example.com", isPrivate: true) { $0.desktopSite = nil }
@@ -115,7 +113,6 @@ struct SiteStoreTests {
     #expect(SiteStore(defaults: defaults).sites.isEmpty)
     store.endPrivateBrowsing()
     #expect(store.nightShade(for: "example.com", isPrivate: true, default: .disabled) == .disabled)
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test func keepsOtherSiteFieldsFromTheExpoApp() throws {
@@ -126,7 +123,6 @@ struct SiteStoreTests {
     #expect(store.entry(for: "example.com", isPrivate: false).nightShade == nil)
     store.setNightShade(.disabled, for: "example.com", isPrivate: false)
     #expect(SiteStore(defaults: defaults).entry(for: "example.com", isPrivate: false) == SiteEntry(pageZoom: 1.25, nightShade: .disabled))
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test func readsAndRevokesExpoPermissionGrants() throws {
@@ -142,7 +138,6 @@ struct SiteStoreTests {
     #expect(reopened.grants.map(\.host) == ["meet.google.com"])
     #expect(reopened.allows([.microphone], origin: "https://meet.google.com"))
     #expect(!reopened.allows([.camera], origin: "https://meet.google.com"))
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test func grantsAreCappedDroppingTheOldest() {
@@ -154,7 +149,6 @@ struct SiteStoreTests {
     }
     #expect(store.grants.count == SiteStore.grantLimit)
     #expect(!store.grants.contains { $0.host == "s0.example" })
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test(arguments: [("https", "a.example", 443, "https://a.example"), ("http", "A.example", 8080, "http://a.example:8080"), ("https", "a.example", nil, "https://a.example")] as [(String, String, Int?, String)])

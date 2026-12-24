@@ -614,16 +614,13 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         Some(stored) => {
             let card_key = TabId::new(format!("live|{folder}|{}", item.id));
             let width = crate::live::card::card_width(&stored);
-            let host = std::sync::Arc::clone(c.host);
-            let emit = c.emit.clone();
-            let window_id = c.window.id.clone();
             crate::sidebar::hover_card::attach_card(row, c, &card_key, width, hover, move || {
                 crate::live::card::live_item_card(
                     &crate::live::card::CardContext {
-                        host: host.as_ref(),
-                        p: &p,
-                        emit: &emit,
-                        window: &window_id,
+                        host: c.host.as_ref(),
+                        p: &super::peek_backdrop::hover_card_look(c.look).p,
+                        emit: c.emit,
+                        window: &c.window.id,
                         now: now_millis(),
                     },
                     &folder,

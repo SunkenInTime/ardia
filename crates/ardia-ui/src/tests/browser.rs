@@ -341,6 +341,7 @@ impl H {
             staging: None,
             start_time: None,
             file: None,
+            tab: None,
             extra: Default::default(),
         });
         self.act(cx, Action::UpsertDownload { download });
@@ -1303,6 +1304,7 @@ fn close_all_tabs_closes_the_selected_tab_when_it_is_the_only_one_left(cx: &mut 
 
     b.toast_action(cx, toasts[0].id, "undoClearTabs");
     assert!(b.active_tab().url == START_URL && b.toasts().is_empty());
+    assert_eq!(b.tab_count(), 1);
 }
 
 #[gpui::test]

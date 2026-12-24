@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -36,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -327,27 +329,27 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
                     )
                 }
-                LazyColumn(
+                SuggestionList(
+                    query = results?.query,
+                    rows = rows,
+                    key = { it.rowKey() },
                     modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 340.dp).padding(horizontal = Spacing.page),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.micro),
-                ) {
-                    itemsIndexed(rows, key = { _, row -> row.rowKey() }) { index, row ->
-                        SuggestionRow(
-                            row = row,
-                            shape = segmentShape(index, rows.size),
-                            onActivate = {
-                                when (row) {
-                                    is Suggestion.Page -> row.tabId?.let(browser::switchToTab) ?: browser.go(row.url, TabOrigin.TYPED)
-                                    is Suggestion.Search -> browser.go(row.url, TabOrigin.SEARCH)
-                                    is Suggestion.Calc -> browser.go(row.url, TabOrigin.SEARCH)
-                                }
-                            },
-                            onRefine = { text ->
-                                address.replace(text)
-                                warm(text)
-                            },
-                        )
-                    }
+                ) { index, row ->
+                    SuggestionRow(
+                        row = row,
+                        shape = segmentShape(index, rows.size),
+                        onActivate = {
+                            when (row) {
+                                is Suggestion.Page -> row.tabId?.let(browser::switchToTab) ?: browser.go(row.url, TabOrigin.TYPED)
+                                is Suggestion.Search -> browser.go(row.url, TabOrigin.SEARCH)
+                                is Suggestion.Calc -> browser.go(row.url, TabOrigin.SEARCH)
+                            }
+                        },
+                        onRefine = { text ->
+                            address.replace(text)
+                            warm(text)
+                        },
+                    )
                 }
                 offered?.takeIf { searchScope == null }?.let { offer ->
                     OfferedScopeChip(offer, onEnter = { enterScope(offer) }, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp))
@@ -419,6 +421,22 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun <T> SuggestionList(query: String?, rows: List<T>, key: (T) -> String, modifier: Modifier = Modifier, row: @Composable (Int, T) -> Unit) {
+    val list = rememberLazyListState()
+    DisposableEffect(query) {
+        list.requestScrollToItem(0)
+        onDispose { }
+    }
+    DisposableEffect(rows.firstOrNull()?.let(key)) {
+        if (!list.canScrollBackward) list.requestScrollToItem(0)
+        onDispose { }
+    }
+    LazyColumn(modifier, list, verticalArrangement = Arrangement.spacedBy(Spacing.micro)) {
+        itemsIndexed(rows, key = { _, item -> key(item) }) { index, item -> row(index, item) }
     }
 }
 

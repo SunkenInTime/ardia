@@ -412,3 +412,67 @@ test("in-form type=button and form-less JS logins capture after trusted password
   searchPage.clickNode(unlockBtn);
   assert.deepEqual(structuredClone(searchPage.sent), [{ type: "capture", username: "", password: "unlock-secret" }]);
 });
+
+test("command fill refuses cross-origin forms, focused iframes, unrelated inputs, and out-of-form OTP fields", () => {
+  const cross = new Page(ORIGIN);
+  const badForm = cross.form();
+  badForm.attrs.set("action", "https://evil.example/steal");
+  const badUser = cross.input(badForm, "email");
+  const badPass = cross.input(badForm, "password");
+  cross.focus(badPass);
+  const badOffer = cross.send({ type: "identify" }) as { request: number | null };
+  assert.equal(badOffer.request, null);
+  assert.deepEqual([badUser.value, badPass.value], ["", ""]);
+
+  const framed = new Page(ORIGIN);
+  const loginForm = framed.form();
+  const loginUser = framed.input(loginForm, "email");
+  const loginPass = framed.input(loginForm, "password");
+  const iframe = framed.group();
+  iframe.tagName = "IFRAME";
+  framed.focus(iframe);
+  const framedOffer = framed.send({ type: "identify" }) as { request: number | null };
+  assert.equal(framedOffer.request, null);
+  assert.deepEqual([loginUser.value, loginPass.value], ["", ""]);
+
+  const comment = new Page(ORIGIN);
+  const commentForm = comment.form();
+  const commentBox = comment.input(commentForm, "text");
+  const otherForm = comment.form();
+  const otherPass = comment.input(otherForm, "password");
+  comment.focus(commentBox);
+  const commentOffer = comment.send({ type: "identify" }) as { request: number | null };
+  assert.equal(commentOffer.request, null);
+  assert.deepEqual([commentBox.value, otherPass.value], ["", ""]);
+
+  const scoped = new Page(ORIGIN);
+  const formA = scoped.form();
+  const userA = scoped.input(formA, "email");
+  const passA = scoped.input(formA, "password");
+  const formB = scoped.form();
+  const alienOtp = scoped.input(formB, "text");
+  alienOtp.autocomplete = "one-time-code";
+  scoped.focus(passA);
+  const scopedOffer = scoped.send({ type: "identify" }) as { request: number };
+  assert.equal(typeof scopedOffer.request, "number");
+  scoped.send({ type: "fill", expectOrigin: ORIGIN, request: scopedOffer.request, username: "octo", password: "secret", totp: "654321" });
+  assert.deepEqual([userA.value, passA.value, alienOtp.value], ["octo", "secret", ""]);
+
+  const otpOnly = new Page(ORIGIN);
+  const otpForm = otpOnly.form();
+  const otpInput = otpOnly.input(otpForm, "text");
+  otpInput.autocomplete = "one-time-code";
+  otpOnly.focus(otpInput);
+  const otpOffer = otpOnly.send({ type: "identify" }) as { request: number };
+  assert.equal(typeof otpOffer.request, "number");
+  otpOnly.send({ type: "fill", expectOrigin: ORIGIN, request: otpOffer.request, username: "octo", password: "secret", totp: "987654" });
+  assert.equal(otpInput.value, "987654");
+
+  const crossOtp = new Page(ORIGIN);
+  const badOtpForm = crossOtp.form();
+  badOtpForm.attrs.set("action", "https://evil.example/otp");
+  const badOtp = crossOtp.input(badOtpForm, "text");
+  badOtp.autocomplete = "one-time-code";
+  crossOtp.focus(badOtp);
+  assert.equal((crossOtp.send({ type: "identify" }) as { request: number | null }).request, null);
+});

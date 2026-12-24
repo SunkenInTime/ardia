@@ -137,7 +137,7 @@ fn within_this_period(start_ns: u64, store: impl FnOnce()) {
 fn note_done(culprit: Culprit, start_ns: u64, end_ns: u64) {
     if on_main() {
         within_this_period(start_ns, || {
-            SLEPT_BEFORE_LAST_DONE_NS.store(slept_ns(), Relaxed);
+            SLEPT_BEFORE_LAST_DONE_NS.store(notice_sleep(), Relaxed);
             LAST_DONE.store(stamped(culprit, end_ns), Relaxed);
         });
     }
@@ -208,10 +208,11 @@ pub fn span(span: Span) -> SpanGuard {
             slept_before_ns: 0,
         };
     }
-    let (previous, slept_before_ns) = if on_main() {
-        (CURRENT_SPAN.swap(span as u8, Relaxed), slept_ns())
+    let slept_before_ns = notice_sleep();
+    let previous = if on_main() {
+        CURRENT_SPAN.swap(span as u8, Relaxed)
     } else {
-        (OFF_MAIN, 0)
+        OFF_MAIN
     };
     let period = current_period();
     SpanGuard {
@@ -313,18 +314,20 @@ fn in_period(start_ns: u64, period: Option<u64>) -> bool {
 #[inline]
 fn finish(span: Span, start: Instant, end: Instant, period: Option<u64>, claim_culprit: bool) {
     let elapsed = end.saturating_duration_since(start);
+    let slept = Duration::from_nanos(slept_between_ns(ns_at(start), ns_at(end)));
+    let awake = elapsed.saturating_sub(slept);
     if let Some(_deciding) = Deciding::begin()
         && in_period(ns_at(start), period)
     {
-        SPANS[span as usize].record(elapsed);
+        SPANS[span as usize].record(awake);
     }
     if claim_culprit && span.is_main_work() {
-        offer_culprit(Culprit::Span(span), elapsed.as_micros() as u64);
+        offer_culprit(Culprit::Span(span), awake.as_micros() as u64);
         note_done(Culprit::Span(span), ns_at(start), ns_at(end));
     }
     #[cfg(debug_assertions)]
     if on_main() {
-        crate::strict::note_span(span.name(), ns_at(start), elapsed);
+        crate::strict::note_span(span.name(), ns_at(start), awake);
     }
     if trace::on() {
         trace::push(span.name(), ns_at(start), elapsed);
@@ -380,7 +383,7 @@ impl Drop for CommandGuard {
             return;
         };
         let end = clock_now();
-        let us = end.saturating_duration_since(start).as_micros() as u64;
+        let us = awake_between_ns(ns_at(start), ns_at(end)) / 1_000;
         let index = intern(self.name);
         if let Some(index) = index {
             note_last_action(Culprit::Label(index), ns_at(start), ns_at(end));
@@ -413,7 +416,7 @@ pub fn keystroke_handled(action: Option<&'static str>) {
         return;
     };
     let end_ns = now_ns();
-    let us = end_ns.saturating_sub(started) / 1_000;
+    let us = awake_between_ns(started, end_ns) / 1_000;
     if let Some(_deciding) = Deciding::begin()
         && began_in_period(started, KEY_PERIOD.load(Relaxed))
     {
@@ -567,7 +570,8 @@ fn settle_opens(window: u64, end_ns: u64, admitted: bool) {
             {
                 let elapsed = Duration::from_nanos(end_ns.saturating_sub(started));
                 if admitted && began_in_period(started, open.period.load(Relaxed)) {
-                    SPANS[slot.first_frame_span() as usize].record(elapsed);
+                    let awake = Duration::from_nanos(awake_between_ns(started, end_ns));
+                    SPANS[slot.first_frame_span() as usize].record(awake);
                 }
                 if trace::on() {
                     trace::push(slot.first_frame_span().name(), started, elapsed);

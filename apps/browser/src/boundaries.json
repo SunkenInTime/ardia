@@ -1724,7 +1724,7 @@
     {
       "id": "iphone-favicons:siteIcon",
       "source": "page",
-      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, through the checked fetcher in iphone-page-images:addresses. The loader itself keeps at most 8 MB of icon files in Caches/SiteIcons, named by a hash of the host, and clearing deletes that folder. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. The loader has no network access until the app gives it that fetcher. Files over 1 MiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded",
+      "guard": "The iPhone app draws a site's icon from the site itself. The host comes from the page's address and must be an http(s) name with a dot that is not .localhost, .local or .internal; only https://<host>/apple-touch-icon.png and /favicon.ico are requested, plus, for the five Google apps on docs.google.com, a fixed ssl.gstatic.com address that the shared core picks (ardia-browsing-core shared_hosts::app_icon), through the checked fetcher in iphone-page-images:addresses. The loader itself keeps at most 8 MB of icon files in Caches/SiteIcons, named by a hash of the host or of that fixed address, and clearing deletes that folder. Incognito views pass isPrivate, which the Favicon initializer requires, and never request or store an icon. The loader has no network access until the app gives it that fetcher. Files over 1 MiB and images over 4096 px on a side are refused before decoding, and at most 192 px is decoded",
       "checks": [
         "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#nonisolated static func siteHost",
         "apps/iphone/ArdiaUI/Sources/ArdiaDesign/Components/FaviconLoader.swift#public func load",
@@ -3746,6 +3746,18 @@
         "crates/ardia-app/src/plugins/v3/inspector/ledger.rs#pub fn inert(",
         "crates/ardia-app/src/plugins/v3/inspector/mod.rs#pub fn kill(",
         "crates/ardia-app/src/plugins/v3/inspector/proc_stats/mod.rs#pub fn sample("
+      ],
+      "detected": false
+    },
+    {
+      "id": "programmable-plugin:component-extension-storage",
+      "source": "plugin",
+      "guard": "A plugin can name ac_component_extension_storage_read through ardia/engine.call with any extension id and key. The host checks the service name (service_refusal) and records the call in the plugin's audit log. The engine reads only from an extension that is enabled in that profile and built into Ardia (IsComponentLocation, never one the person installed), takes only the one named key from its local storage, and only reads. An unknown, empty or installed extension's id is refused before storage is asked",
+      "checks": [
+        "crates/ardia-app/src/plugins/v3/host/engine.rs#pub(crate) fn service_refusal(",
+        "engine/chromium/src/chrome/browser/ardia/ac_component_extension_storage.cc#extensions::Manifest::IsComponentLocation(extension->location())",
+        "engine/chromium/src/chrome/browser/ardia/tests/component_extension_storage/scenarios.cc#OnlyAnEnabledComponentExtensionIsRead",
+        "engine/chromium/src/chrome/browser/ardia/tests/test_component_extension_storage.py#test_a_read_answers_once_and_only_for_a_component_extension"
       ],
       "detected": false
     },

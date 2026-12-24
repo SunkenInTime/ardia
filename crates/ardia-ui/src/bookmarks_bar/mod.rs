@@ -335,6 +335,15 @@ pub fn holds_keyboard(window: &WindowId, cx: &App) -> bool {
         .is_some_and(|ui| ui.read(cx).holds_keyboard())
 }
 
+pub fn menu_open_over(window: &WindowId, active: Option<&TabId>, cx: &App) -> bool {
+    cx.try_global::<BarWindows>()
+        .and_then(|all| all.0.get(window))
+        .is_some_and(|ui| {
+            let ui = ui.read(cx);
+            ui.menu_open() && ui.active_tab.as_ref() == active
+        })
+}
+
 pub fn ui_for(window: &WindowId, cx: &mut App) -> Entity<BarUi> {
     if let Some(found) = cx
         .try_global::<BarWindows>()

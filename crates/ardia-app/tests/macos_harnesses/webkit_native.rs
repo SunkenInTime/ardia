@@ -69,6 +69,7 @@ mod macos {
     }
 
     static HELD_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+    static HOLD_RESTORED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     struct Server {
         port: u16,
@@ -111,7 +112,13 @@ mod macos {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        let other_site = format!("Location: http://localhost:{}/pending\r\n", server.port);
+        if path == "/restored-held" && HOLD_RESTORED.load(std::sync::atomic::Ordering::SeqCst) {
+            *server.pending.lock().expect("held restore") = Some(stream);
+            return;
+        }
         let (status, kind, extra, content): (&str, &str, &str, Vec<u8>) = match path.as_str() {
+            "/to-other-site" => ("302 Found", "text/plain", other_site.as_str(), Vec::new()),
             "/" | "/again" | "/third" | "/held" | "/restored-waits" | "/restored-closed" => {
                 ("200 OK", "text/html", "", INDEX.as_bytes().to_vec())
             }
@@ -148,6 +155,12 @@ mod macos {
                 b"<title>cookie</title>".to_vec(),
             ),
             "/strict" => ("200 OK", "text/html", "", b"<title>strict</title>".to_vec()),
+            "/restored-held" => (
+                "200 OK",
+                "text/html",
+                "Cache-Control: no-store\r\n",
+                b"<title>restored-held</title>".to_vec(),
+            ),
             "/popper" => (
                 "200 OK",
                 "text/html",
@@ -245,6 +258,7 @@ mod macos {
             hidden_until_painted: true,
             backdrop: None,
             generation: page::next_generation(),
+            history: page::OpeningHistory::Saved,
             sink: Arc::new(move |tab: TabId, event: WebKitEvent| {
                 if let Ok(mut events) = sink.lock() {
                     events.push((tab, event));
@@ -807,6 +821,71 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         }
     }
 
+    fn one_run_loop_turn(_: Duration) {
+        unsafe {
+            let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), currentRunLoop];
+            let past: *mut AnyObject = msg_send![class!(NSDate), distantPast];
+            let mode = NSString::from_str("kCFRunLoopDefaultMode");
+            let _: bool = msg_send![run_loop, runMode: &*mode, beforeDate: past];
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    fn a_stop_while_a_redirect_changes_process_ends_the_load(
+        run: &mut Run,
+        tab: &TabId,
+        base: &str,
+        seen: &Seen,
+        server: &Server,
+    ) {
+        let home = services::page_url(tab).unwrap_or_default();
+        let changing = (0..5).any(|round| {
+            page::load(tab, &format!("{base}/to-other-site"));
+            let changing =
+                crate::common::wait_until(Duration::from_secs(3), one_run_loop_turn, || {
+                    services::page_loading(tab)
+                        && page::web_of(tab)
+                            .is_some_and(|web| unsafe { web.estimatedProgress() } >= 1.0)
+                });
+            if !changing {
+                eprintln!("redirect round {round} missed the change of process");
+                page::stop(tab);
+                drop(server.pending.lock().expect("pending request").take());
+                wait(5, || !services::page_loading(tab));
+            }
+            changing
+        });
+        run.check(
+            "a redirect to another site leaves its old process before the new one reports a start",
+            changing,
+        );
+        let before = seen.lock().map_or(0, |events| events.len());
+        page::stop(tab);
+        run.check(
+            "Stop ends a load whose redirect is changing process",
+            wait(5, || !services::page_loading(tab)),
+        );
+        run.check(
+            "a stopped redirect puts back the address of the page still showing",
+            wait(5, || {
+                seen.lock().is_ok_and(|events| {
+                    events.iter().skip(before).any(|(_, e)| {
+                        matches!(e, WebKitEvent::Navigation(n) if !n.loading && n.url == home && n.committed_url == home)
+                    })
+                })
+            }) && services::page_url(tab).as_deref() == Some(home.as_str()),
+        );
+        drop(server.pending.lock().expect("pending request").take());
+        let documents = page::document_count(tab);
+        page::load(tab, &format!("{base}/theme"));
+        run.check(
+            "the next load after a stopped redirect finishes",
+            wait(10, || {
+                page::document_count(tab) > documents && !services::page_loading(tab)
+            }),
+        );
+    }
+
     struct Backdrop {
         color: Rgba,
         size: [f64; 2],
@@ -1100,6 +1179,60 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             let loading: bool = msg_send![web, isLoading];
             url.is_null() && !loading
         }
+    }
+
+    fn a_stop_before_a_restored_load_starts_ends_it(run: &mut Run, base: &str, server: &Server) {
+        let tab = TabId::new("native-restored-stop");
+        let address = format!("{base}/restored-held");
+        let visits: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(spec(&tab, format!("{base}/strict"), &visits)).is_some()
+            && wait(10, titled(&visits, "strict"));
+        page::load(&tab, &address);
+        let visited = first && wait(10, titled(&visits, "restored-held"));
+        page::close(&tab);
+        page::flush_history();
+        let rules_ready = wait(5, || {
+            content_rules::state()["ready"].as_bool() == Some(true)
+                && content_rules::loads_waiting() == 0
+        });
+
+        HOLD_RESTORED.store(true, std::sync::atomic::Ordering::SeqCst);
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let opened = page::open(spec(&tab, address, &seen)).is_some();
+        let sent = rules_ready && opened && content_rules::loads_waiting() == 0;
+        let restored = page::web_of(&tab).is_some_and(|web| unsafe { web.canGoBack() });
+        let loading = services::page_loading(&tab);
+        page::stop(&tab);
+
+        let asked = || server.pending.lock().is_ok_and(|held| held.is_some());
+        let load_ended = || any(&seen, |e| matches!(e, WebKitEvent::PendingLoadEnded));
+        let stopped = wait(10, || {
+            !services::page_loading(&tab) && (asked() || load_ended())
+        });
+        let commits = page::document_count(&tab);
+        let ended =
+            visited && sent && restored && loading && stopped && page::has(&tab) && commits == 0;
+        if !ended {
+            let state = page::web_of(&tab).map(|web| unsafe {
+                (
+                    web.isLoading(),
+                    web.estimatedProgress(),
+                    page::current_url(&web),
+                )
+            });
+            eprintln!(
+                "restored Stop: visited {visited}, rules ready {rules_ready}, restore sent {sent}, can go back {restored}, loading before Stop {loading}, stopped {stopped}, commits {commits}, server asked {}, load ended {}, (isLoading, progress, URL) {state:?}",
+                asked(),
+                load_ended(),
+            );
+        }
+        run.check(
+            "Stop before a restored tab's load starts ends that load",
+            ended,
+        );
+        HOLD_RESTORED.store(false, std::sync::atomic::Ordering::SeqCst);
+        page::close(&tab);
+        drop(server.pending.lock().expect("held restore").take());
     }
 
     fn titled<'a>(seen: &'a Seen, title: &'static str) -> impl FnMut() -> bool + 'a {
@@ -1895,6 +2028,9 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::load(&tab, &format!("{base}/upload"));
         if wait(10, titled(&seen, "upload")) {
             uploads_reach_the_page(&mut run, &tab, &scratch, &base, &seen, &server);
+            a_stop_while_a_redirect_changes_process_ends_the_load(
+                &mut run, &tab, &base, &seen, &server,
+            );
         } else {
             run.check("the upload page loads", false);
         }
@@ -2105,6 +2241,7 @@ true"#,
                 .is_some_and(|(current, retired)| current != retired),
         );
         page::close(&tab);
+        a_stop_before_a_restored_load_starts_ends_it(&mut run, &base, &server);
 
         let source = TabId::new("native-copy-source");
         let source_seen: Seen = Arc::new(Mutex::new(Vec::new()));

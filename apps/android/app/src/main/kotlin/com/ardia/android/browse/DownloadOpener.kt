@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import com.ardia.browser.DownloadRules
 import com.ardia.mobile.DownloadRecord
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -64,7 +65,7 @@ internal fun rememberDownloadOpener(isShown: () -> Boolean, notice: (String) -> 
 private fun viewing(resolver: ContentResolver, record: DownloadRecord): Intent? {
     val uri = locate(resolver, record.fileName) ?: return null
     return Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, record.mimeType ?: resolver.getType(uri))
+        .setDataAndType(uri, DownloadRules.namingType(record.mimeType) ?: resolver.getType(uri))
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
 }
 

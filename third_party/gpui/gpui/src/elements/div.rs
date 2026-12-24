@@ -1365,6 +1365,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    #[allow(missing_docs)]
+    fn hit_outset(mut self, outset: Edges<Pixels>) -> Self {
+        self.interactivity().hit_outset = outset;
+        self
+    }
+
     /// Block non-scroll mouse interactions with elements behind this element's hitbox.
     /// The fluent API equivalent to [`Interactivity::block_mouse_except_scroll`].
     ///
@@ -1910,10 +1916,11 @@ pub enum HoverListenerMode {
 
 impl HoverListenerMode {
     pub(crate) fn is_hovered(self, hitbox: &Hitbox, window: &Window) -> bool {
-        match self {
-            Self::InputModalityAware => hitbox.is_hovered(window),
-            Self::InputModalityIndependent => hitbox.id.is_hovered_ignoring_last_input(window),
-        }
+        !window.last_input_was_touch()
+            && match self {
+                Self::InputModalityAware => hitbox.is_hovered(window),
+                Self::InputModalityIndependent => hitbox.id.is_hovered_ignoring_last_input(window),
+            }
     }
 }
 
@@ -5149,6 +5156,7 @@ pub struct Interactivity {
     pub(crate) tooltip_show_delay: Option<Duration>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
+    pub(crate) hit_outset: Edges<Pixels>,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -5230,6 +5238,7 @@ impl Interactivity {
             tooltip_show_delay: Default::default(),
             window_control: Default::default(),
             hitbox_behavior: Default::default(),
+            hit_outset: Default::default(),
             tab_index: Default::default(),
             tab_group: Default::default(),
             tab_stop: Default::default(),
@@ -5529,7 +5538,10 @@ impl Interactivity {
                         style.overflow_mask(bounds, window.current_rem_size()),
                         |window| {
                             let hitbox = if self.should_insert_hitbox(style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                Some(window.insert_hitbox(
+                                    bounds.extend(self.hit_outset),
+                                    self.hitbox_behavior,
+                                ))
                             } else {
                                 None
                             };
@@ -6243,7 +6255,7 @@ impl Interactivity {
                         .clone();
                     let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
                     let pending_mouse_down = pending_mouse_down.clone();
-                    let origin = hitbox.origin;
+                    let origin = hitbox.origin + point(self.hit_outset.left, self.hit_outset.top);
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             return;
@@ -8883,6 +8895,67 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn hover_listeners_end_with_a_touch_and_come_back_with_the_mouse(cx: &mut TestAppContext) {
+        let transitions = [
+            Rc::new(RefCell::new(Vec::new())),
+            Rc::new(RefCell::new(Vec::new())),
+        ];
+        let windows: [AnyWindowHandle; 2] = [
+            cx.add_window({
+                let hover_transitions = transitions[0].clone();
+                move |_, _| HoverListenerLayoutTestView {
+                    target_left: px(0.),
+                    hover_transitions,
+                }
+            })
+            .into(),
+            cx.add_window({
+                let hover_transitions = transitions[1].clone();
+                move |_, _| HoverListenerModeLayoutTestView {
+                    target_left: px(0.),
+                    hover_transitions,
+                }
+            })
+            .into(),
+        ];
+        let over = point(px(10.), px(10.));
+        for (window, transitions) in windows.into_iter().zip(transitions) {
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_mouse_move(over, cx);
+            })
+            .unwrap();
+            assert_eq!(*transitions.borrow(), [true]);
+
+            cx.update_window(window, |_, window, cx| {
+                for (phase, y) in [
+                    (TouchPhase::Started, 10.),
+                    (TouchPhase::Moved, 40.),
+                    (TouchPhase::Ended, 40.),
+                ] {
+                    window.dispatch_event(
+                        TouchEvent {
+                            id: TouchId(1),
+                            phase,
+                            position: point(px(10.), px(y)),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                }
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            assert_eq!(*transitions.borrow(), [true, false]);
+
+            cx.update_window(window, |_, window, cx| window.simulate_mouse_move(over, cx))
+                .unwrap();
+            assert_eq!(*transitions.borrow(), [true, false, true]);
+        }
     }
 
     #[gpui::test]

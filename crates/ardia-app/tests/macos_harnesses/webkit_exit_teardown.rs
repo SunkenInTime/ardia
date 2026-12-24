@@ -175,6 +175,7 @@ mod macos {
             hidden_until_painted: false,
             backdrop: None,
             generation: page::next_generation(),
+            history: page::OpeningHistory::Saved,
             sink: Arc::new(|_: TabId, _: WebKitEvent| {}),
         }
     }

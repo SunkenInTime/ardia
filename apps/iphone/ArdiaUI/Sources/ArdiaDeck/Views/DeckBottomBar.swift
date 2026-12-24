@@ -128,7 +128,7 @@ struct DeckPlusButton: View {
     .searchAnchor(.deckPlus, shape: .circle, glyph: .symbol("plus"), tint: SpaceInk.glassTint(for: app.spaceLook, incognito: incognito))
     .contextMenu { menu }
     .roundMenuPreview()
-    .accessibilityLabel("New Tab")
+    .accessibilityLabel(incognito ? "New Incognito Tab" : "New Tab")
     .confirmationDialog(
       deck.confirmation?.title ?? "",
       isPresented: confirmationShown,

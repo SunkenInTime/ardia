@@ -32,6 +32,7 @@ mod linux_host {
     };
     use x11rb::{
         connection::Connection,
+        properties::{WmSizeHints, WmSizeHintsSpecification},
         protocol::{
             Event,
             shape::{self, ConnectionExt as _},
@@ -436,8 +437,10 @@ mod linux_host {
                 "attached_linux: placement checks skipped, a window manager places windows here"
             );
         } else {
+            initial_window_hints_match_the_requested_placement(&platform, &engine);
             a_window_opens_at_the_origin_it_asked_for(&host, &platform, &engine);
             a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
+            maximized_and_fullscreen_windows_keep_their_normal_bounds(&host, &platform, &engine);
             a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
             a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
                 &host, &platform, &engine,
@@ -556,6 +559,7 @@ mod linux_host {
             kind: WindowKind::Normal,
             is_movable: true,
             app_owns_titlebar_drag: false,
+            restore_position: false,
             is_resizable: true,
             is_minimizable: true,
             focus: true,
@@ -580,11 +584,20 @@ mod linux_host {
         id: u64,
         params: WindowParams,
     ) -> (Box<dyn PlatformWindow>, xproto::Window) {
+        let (mut window, xid) = unmapped_window(platform, id, params);
+        window.map_window().expect("the window maps");
+        (window, xid)
+    }
+
+    fn unmapped_window(
+        platform: &Rc<dyn Platform>,
+        id: u64,
+        params: WindowParams,
+    ) -> (Box<dyn PlatformWindow>, xproto::Window) {
         let handle = WindowHandle::<Blank>::new(WindowId::from(id)).into();
-        let mut window = platform
+        let window = platform
             .open_window(handle, params)
             .expect("an attached platform opens windows");
-        window.map_window().expect("the window maps");
         let xid = match window.window_handle().map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Xcb(handle)) => handle.window.get(),
             Ok(RawWindowHandle::Xlib(handle)) => handle.window as u32,
@@ -1935,7 +1948,10 @@ mod linux_host {
         assert_eq!(focus(), other_app, "another app keeps the keys");
         focus_window(host, engine, xid);
         assert_eq!(focus(), page, "the page gets them when its window returns");
-        assert!(!window.keys_are_elsewhere(), "a page's keys are its window's");
+        assert!(
+            !window.keys_are_elsewhere(),
+            "a page's keys are its window's"
+        );
 
         window.set_focused_native_view(None);
         focus_window(host, engine, xproto::InputFocus::POINTER_ROOT.into());
@@ -2261,6 +2277,478 @@ mod linux_host {
         );
         drop(window);
         host.pump_for(Duration::from_millis(20));
+    }
+
+    fn initial_window_hints_match_the_requested_placement(
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let placements = [
+            (WindowKind::Normal, false),
+            (WindowKind::Floating, false),
+            (WindowKind::Normal, true),
+        ];
+        for (index, (kind, restore_position)) in placements.into_iter().enumerate() {
+            let params = WindowParams {
+                kind,
+                restore_position,
+                bounds: Bounds::new(point(px(120.), px(90.)), size(px(800.), px(600.))),
+                ..window_params()
+            };
+            let (window, xid) = unmapped_window(platform, 114 + index as u64, params);
+            let hints = WmSizeHints::get_normal_hints(engine, xid)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .unwrap();
+            if !restore_position {
+                assert!(hints.position.is_none());
+                assert_eq!(hints.win_gravity, None);
+                continue;
+            }
+            let [x, y, _, _] = device_bounds(window.as_ref());
+            assert!(
+                matches!(hints.position, Some((WmSizeHintsSpecification::ProgramSpecified, left, top)) if (left, top) == (x, y))
+            );
+            assert_eq!(hints.win_gravity, Some(xproto::Gravity::STATIC));
+            window.zoom();
+            assert!(!is_viewable(engine, xid));
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(window.bounds())
+            );
+            let reply = engine
+                .get_property(
+                    false,
+                    xid,
+                    atom(engine, b"_NET_WM_STATE"),
+                    xproto::AtomEnum::ATOM,
+                    0,
+                    u32::MAX,
+                )
+                .unwrap()
+                .reply()
+                .unwrap();
+            let states: Vec<_> = reply.value32().unwrap().collect();
+            for name in [
+                b"_NET_WM_STATE_MAXIMIZED_VERT",
+                b"_NET_WM_STATE_MAXIMIZED_HORZ",
+            ] {
+                assert!(states.contains(&atom(engine, name)));
+            }
+        }
+    }
+
+    fn maximized_and_fullscreen_windows_keep_their_normal_bounds(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let maximized = [
+            atom(engine, b"_NET_WM_STATE_MAXIMIZED_VERT"),
+            atom(engine, b"_NET_WM_STATE_MAXIMIZED_HORZ"),
+        ];
+        let fullscreen = [atom(engine, b"_NET_WM_STATE_FULLSCREEN")];
+        let tiled = [1 << 6];
+        queued_maximize_after_resize(host, platform, engine, &maximized);
+        paired_placement_properties(host, platform, engine, &maximized, &fullscreen, &tiled);
+        single_placement_property(host, platform, engine, &maximized, &fullscreen, &tiled);
+    }
+
+    fn queued_maximize_after_resize(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        maximized: &[u32],
+    ) {
+        for focus_queued in [false, true] {
+            let (window, xid) = open_window(platform, 119 + u64::from(focus_queued));
+            host.pump_until(|| is_viewable(engine, xid), "the window to map");
+            place(engine, xid, [40, 60, 820, 620]);
+            host.pump_until(
+                || device_bounds(window.as_ref()) == [40, 60, 820, 620],
+                "the initial placement",
+            );
+            window.confirm_window_bounds();
+            let confirmed = window.bounds();
+            if focus_queued {
+                engine
+                    .change_property32(
+                        xproto::PropMode::REPLACE,
+                        xid,
+                        atom(engine, b"_NET_WM_STATE"),
+                        xproto::AtomEnum::ATOM,
+                        &[atom(engine, b"_NET_WM_STATE_FOCUSED")],
+                    )
+                    .unwrap();
+            }
+            place(engine, xid, [40, 60, 960, 630]);
+            engine
+                .change_property32(
+                    xproto::PropMode::REPLACE,
+                    xid,
+                    atom(engine, b"_NET_WM_STATE"),
+                    xproto::AtomEnum::ATOM,
+                    maximized,
+                )
+                .unwrap();
+            place(engine, xid, [0, 0, 1050, 800]);
+            host.pump_until(
+                || window.is_maximized() && device_bounds(window.as_ref()) == [0, 0, 1050, 800],
+                "a resize, maximize and configure queued together",
+            );
+            let scale = window.scale_factor();
+            let expected =
+                Bounds::new(point(px(40.), px(60.)), size(px(960.), px(630.))).map(|v| v / scale);
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(if focus_queued { confirmed } else { expected })
+            );
+        }
+    }
+
+    fn paired_placement_properties(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        maximized: &[u32],
+        fullscreen: &[u32],
+        tiled: &[u32],
+    ) {
+        let edges = atom(engine, b"_GTK_EDGE_CONSTRAINTS");
+        let wm_state = atom(engine, b"_NET_WM_STATE");
+        for order in 0..12 {
+            let (window, xid) = open_window(platform, 180 + order);
+            host.pump_until(
+                || is_viewable(engine, xid),
+                "the split-property window to map",
+            );
+            let resize = |bounds| {
+                place(engine, xid, bounds);
+                host.pump_until(
+                    || device_bounds(window.as_ref()) == bounds,
+                    "the split-property resize",
+                );
+            };
+            resize([40, 60, 820, 620]);
+            window.confirm_window_bounds();
+            resize([40, 60, 960, 630]);
+            let normal = window.bounds();
+            let resized = Rc::new(Cell::new(false));
+            let seen = resized.clone();
+            window.on_resize(Box::new(move |_, _| seen.set(true)));
+            let change = |edge: bool, entering: bool| {
+                let property = if edge { edges } else { wm_state };
+                resized.set(false);
+                if entering {
+                    let (kind, values) = if edge {
+                        (xproto::AtomEnum::CARDINAL, tiled)
+                    } else {
+                        (xproto::AtomEnum::ATOM, maximized)
+                    };
+                    engine
+                        .change_property32(xproto::PropMode::REPLACE, xid, property, kind, values)
+                        .unwrap();
+                } else {
+                    engine.delete_property(xid, property).unwrap();
+                }
+                engine.sync().unwrap();
+                host.pump_until(
+                    || {
+                        if edge {
+                            resized.get()
+                        } else {
+                            window.is_maximized() == entering
+                        }
+                    },
+                    "the individual placement property",
+                );
+            };
+            let enter_edges_first = order & 1 == 0;
+            let exit_edges_first = order & 2 == 0;
+            let resize_step = order / 4;
+            change(enter_edges_first, true);
+            change(!enter_edges_first, true);
+            resize([0, 0, 1050, 800]);
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(normal),
+                "property order {order}, resize step {resize_step}"
+            );
+            window.confirm_window_bounds();
+            let restored = [65, 85, 880, 640];
+            if resize_step == 0 {
+                resize(restored);
+            }
+            change(exit_edges_first, false);
+            if resize_step == 1 {
+                resize(restored);
+            }
+            change(!exit_edges_first, false);
+            if resize_step == 2 {
+                if enter_edges_first {
+                    window.zoom();
+                } else {
+                    window.toggle_fullscreen();
+                }
+                assert_eq!(
+                    window.window_bounds(),
+                    WindowBounds::Windowed(normal),
+                    "property order {order}, resize step {resize_step}"
+                );
+                resize(restored);
+            }
+            let restored = window.bounds();
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Windowed(restored),
+                "property order {order}, resize step {resize_step}"
+            );
+            resize([0, 0, 1050, 800]);
+            change(false, true);
+            assert_eq!(
+                window.window_bounds(),
+                WindowBounds::Maximized(restored),
+                "property order {order}, resize step {resize_step}"
+            );
+            if order == 0 {
+                engine
+                    .change_property32(
+                        xproto::PropMode::APPEND,
+                        xid,
+                        wm_state,
+                        xproto::AtomEnum::ATOM,
+                        fullscreen,
+                    )
+                    .unwrap();
+                engine.sync().unwrap();
+                host.pump_until(|| window.is_fullscreen(), "fullscreen while maximized");
+                resize([0, 0, 1200, 900]);
+                window.confirm_window_bounds();
+                resize([85, 90, 910, 660]);
+                let next = window.bounds();
+                change(false, true);
+                host.pump_until(
+                    || !window.is_fullscreen(),
+                    "fullscreen to clear before maximization",
+                );
+                change(false, false);
+                assert_eq!(window.window_bounds(), WindowBounds::Windowed(next));
+                resize([0, 0, 1050, 800]);
+                change(false, true);
+                assert_eq!(window.window_bounds(), WindowBounds::Maximized(next));
+            }
+        }
+    }
+
+    fn single_placement_property(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        maximized: &[u32],
+        fullscreen: &[u32],
+        tiled: &[u32],
+    ) {
+        let mut id = 120;
+        for (atoms, wrap) in [
+            (maximized, WindowBounds::Maximized as fn(_) -> _),
+            (fullscreen, WindowBounds::Fullscreen),
+            (&maximized[..1], WindowBounds::Windowed),
+            (&maximized[1..], WindowBounds::Windowed),
+            (tiled, WindowBounds::Windowed),
+        ] {
+            for (move_only, configure_first, dispatch_between) in
+                [false, true].into_iter().flat_map(|move_only| {
+                    [(false, false), (true, false), (false, true), (true, true)]
+                        .map(|(first, dispatch)| (move_only, first, dispatch))
+                })
+            {
+                id += 1;
+                let (window, xid) = open_window(platform, id);
+                host.pump_until(|| is_viewable(engine, xid), "the window to map");
+                let settled = [40, 60, 820, 620];
+                place(engine, xid, settled);
+                host.pump_until(
+                    || device_bounds(window.as_ref()) == settled,
+                    "a normal resize",
+                );
+                window.confirm_window_bounds();
+                if !configure_first {
+                    let resized = [40, 60, 960, 630];
+                    place(engine, xid, resized);
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == resized,
+                        "a normal resize immediately before an external mode change",
+                    );
+                }
+                let normal = window.bounds();
+                let state_seen = Rc::new(Cell::new(false));
+                let seen = state_seen.clone();
+                let (property, kind) = if atoms == tiled {
+                    window.on_resize(Box::new(move |_, _| seen.set(true)));
+                    (
+                        atom(engine, b"_GTK_EDGE_CONSTRAINTS"),
+                        xproto::AtomEnum::CARDINAL,
+                    )
+                } else {
+                    window.on_moved(Box::new(move || seen.set(true)));
+                    (atom(engine, b"_NET_WM_STATE"), xproto::AtomEnum::ATOM)
+                };
+                let changed =
+                    || window.is_maximized() || window.is_fullscreen() || state_seen.get();
+                let initial = device_bounds(window.as_ref());
+                let target = if move_only {
+                    [initial[0] + 120, initial[1] + 90, initial[2], initial[3]]
+                } else {
+                    [0, 0, 1050, 800]
+                };
+                if configure_first {
+                    let intermediate = [target[0], initial[1], initial[2], initial[3]];
+                    place(engine, xid, intermediate);
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == intermediate,
+                        "the first step of a move and resize",
+                    );
+                    place(engine, xid, target);
+                    if dispatch_between {
+                        host.pump_until(
+                            || device_bounds(window.as_ref()) == target,
+                            "geometry before the window manager publishes the new state",
+                        );
+                    }
+                }
+                state_seen.set(false);
+                engine
+                    .change_property32(xproto::PropMode::REPLACE, xid, property, kind, atoms)
+                    .unwrap();
+                engine.sync().unwrap();
+                if !configure_first {
+                    if dispatch_between {
+                        host.pump_until(
+                            changed,
+                            "window state before the window manager changes geometry",
+                        );
+                    }
+                    place(engine, xid, target);
+                }
+                host.pump_until(
+                    || device_bounds(window.as_ref()) == target && changed(),
+                    "the window manager's state and geometry",
+                );
+                assert_eq!(
+                    window.window_bounds(),
+                    wrap(normal),
+                    "move only {move_only}, configure first {configure_first}, dispatch between {dispatch_between}"
+                );
+
+                let settled_before_restore = move_only;
+                if settled_before_restore {
+                    window.confirm_window_bounds();
+                }
+                let maximized_before_restore = window.is_maximized();
+                let window: Rc<dyn PlatformWindow> = Rc::from(window);
+                let weak = Rc::downgrade(&window);
+                let observed = Rc::new(RefCell::new(Vec::new()));
+                let moves = observed.clone();
+                let seen = state_seen.clone();
+                window.on_moved(Box::new(move || {
+                    seen.set(true);
+                    moves
+                        .borrow_mut()
+                        .push(weak.upgrade().unwrap().window_bounds());
+                }));
+                let restored = [65, 85, 880, 640];
+                if configure_first {
+                    place(engine, xid, restored);
+                }
+                if configure_first && dispatch_between {
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == restored,
+                        "the restore before unmaximizing",
+                    );
+                }
+                state_seen.set(false);
+                engine.delete_property(xid, property).unwrap();
+                engine.sync().unwrap();
+                if !configure_first {
+                    if dispatch_between {
+                        host.pump_until(
+                            || state_seen.get() || (atoms == fullscreen && !window.is_fullscreen()),
+                            "the state to clear before the restore configure",
+                        );
+                        if settled_before_restore {
+                            assert_eq!(window.window_bounds(), WindowBounds::Windowed(normal));
+                        }
+                    }
+                    place(engine, xid, restored);
+                }
+                host.pump_until(
+                    || {
+                        device_bounds(window.as_ref()) == restored
+                            && (state_seen.get()
+                                || (atoms == fullscreen && !window.is_fullscreen()))
+                    },
+                    "the window to return to its normal size",
+                );
+                let restored = window.bounds();
+                assert_eq!(
+                    window.window_bounds(),
+                    WindowBounds::Windowed(restored),
+                    "restoring {atoms:?}, move only {move_only}, configure first {configure_first}, dispatch between {dispatch_between}"
+                );
+                if configure_first && maximized_before_restore {
+                    assert_eq!(*observed.borrow(), [WindowBounds::Windowed(restored)]);
+                }
+                if configure_first && settled_before_restore {
+                    place(engine, xid, target);
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == target,
+                        "the second maximize geometry before its state",
+                    );
+                }
+                engine
+                    .change_property32(
+                        xproto::PropMode::REPLACE,
+                        xid,
+                        atom(engine, b"_NET_WM_STATE"),
+                        xproto::AtomEnum::ATOM,
+                        maximized,
+                    )
+                    .unwrap();
+                engine.sync().unwrap();
+                host.pump_until(|| window.is_maximized(), "maximize again after restoring");
+                assert_eq!(window.window_bounds(), WindowBounds::Maximized(restored));
+                if configure_first && settled_before_restore {
+                    let property = atom(engine, b"_NET_WM_STATE");
+                    if dispatch_between {
+                        window.confirm_window_bounds();
+                        engine.delete_property(xid, property).unwrap();
+                        engine.sync().unwrap();
+                        host.pump_until(
+                            || !window.is_maximized(),
+                            "maximize to clear before fullscreen",
+                        );
+                    }
+                    engine
+                        .change_property32(
+                            xproto::PropMode::REPLACE,
+                            xid,
+                            property,
+                            xproto::AtomEnum::ATOM,
+                            fullscreen,
+                        )
+                        .unwrap();
+                    engine.sync().unwrap();
+                    host.pump_until(|| window.is_fullscreen(), "fullscreen after maximize");
+                    place(engine, xid, [0, 0, 1200, 900]);
+                    host.pump_until(
+                        || device_bounds(window.as_ref()) == [0, 0, 1200, 900],
+                        "the fullscreen configure",
+                    );
+                    assert_eq!(window.window_bounds(), WindowBounds::Fullscreen(restored));
+                }
+            }
+        }
     }
 
     fn a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
@@ -2859,6 +3347,44 @@ mod linux_host {
             [526, 328, 700, 500],
             "a framed window moved with its frame reports the frame's new place"
         );
+        window.confirm_window_bounds();
+        engine
+            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(320))
+            .unwrap();
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((450, 400)));
+        host.pump_until(
+            || device_bounds(window.as_ref())[0] == 326,
+            "the pointer to report the frame's move without ConfigureNotify",
+        );
+        let normal = window.bounds();
+        place(engine, xid, [6, 28, 1050, 800]);
+        host.pump_until(
+            || device_bounds(window.as_ref())[2] == 1050,
+            "an early resize before a mode change",
+        );
+        engine
+            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(220))
+            .unwrap();
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((460, 410)));
+        host.pump_until(
+            || device_bounds(window.as_ref())[0] == 226,
+            "a pointer event during the resize",
+        );
+        engine
+            .change_property32(
+                xproto::PropMode::REPLACE,
+                xid,
+                atom(engine, b"_NET_WM_STATE"),
+                xproto::AtomEnum::ATOM,
+                &[
+                    atom(engine, b"_NET_WM_STATE_MAXIMIZED_VERT"),
+                    atom(engine, b"_NET_WM_STATE_MAXIMIZED_HORZ"),
+                ],
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(|| window.is_maximized(), "maximize after the frame moved");
+        assert_eq!(window.window_bounds(), WindowBounds::Maximized(normal));
         drop(window);
         engine.destroy_window(frame).unwrap();
         engine.sync().unwrap();

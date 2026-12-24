@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { gitVersionAtLeast, guardPushes } from "./worktree-push.mjs";
 import { SCRATCH_GIT_CONFIG } from "./scratch-git.mjs";
 
@@ -113,6 +114,23 @@ test("setup unsets a main upstream and gives the worktree push config of its own
   ok(linked, "push", "-q");
   assert.equal(ok(origin, "rev-parse", "main"), mainBefore);
   assert.equal(ok(origin, "rev-parse", "feat/next"), ok(linked, "rev-parse", "HEAD"));
+});
+
+test("the setup a build runs by itself names a main upstream and changes no git config", (t) => {
+  const { base, main, linked } = fixture();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const setup = fileURLToPath(new URL("./worktree-deps.mjs", import.meta.url));
+  const build = (worktree) => {
+    const result = spawnSync(process.execPath, [setup, "--if-missing", worktree], { encoding: "utf8", env });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stderr;
+  };
+  const before = ok(linked, "config", "--list", "--show-origin");
+  assert.match(build(linked), /feat\/test tracks origin\/main, so a bare git push can land on main\. Run git branch --unset-upstream, then push with git push -u origin HEAD:feat\/test/);
+  assert.equal(ok(linked, "config", "--list", "--show-origin"), before);
+  assert.doesNotMatch(build(main), /tracks/);
+  ok(linked, "branch", "--unset-upstream");
+  assert.doesNotMatch(build(linked), /tracks/);
 });
 
 test("a second run changes nothing and says nothing about upstreams", (t) => {

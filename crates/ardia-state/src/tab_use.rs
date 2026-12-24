@@ -53,11 +53,20 @@ pub fn shown_in(state: &BrowserState, window: &BrowserWindow) -> Vec<TabId> {
     shown
 }
 
-pub fn page_in_use(state: &BrowserState, tab: &Tab) -> bool {
-    let page = holder_of_page(Some(tab))
+fn page_holder<'a>(state: &'a BrowserState, tab: &'a Tab) -> &'a Tab {
+    holder_of_page(Some(tab))
         .and_then(|holder| state.tab(holder.as_str()))
-        .map_or(tab, |holder| holder);
+        .map_or(tab, |holder| holder)
+}
+
+pub fn page_in_use(state: &BrowserState, tab: &Tab) -> bool {
+    let page = page_holder(state, tab);
     page.live.audible || page.live.in_use != TabUse::NONE
+}
+
+pub fn only_in_picture_in_picture(state: &BrowserState, tab: &Tab) -> bool {
+    let page = page_holder(state, tab);
+    !page.live.audible && page.live.in_use == TabUse::PICTURE_IN_PICTURE
 }
 
 pub struct KeptOpen<'a> {

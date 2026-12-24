@@ -6,6 +6,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+mod dropped_copies;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Item {
     pub tab: Arc<Tab>,
@@ -1014,18 +1016,14 @@ impl Tx<'_> {
             g.parent_id = src.parent.as_ref().and_then(|p| group_of.get(p).cloned());
             groups.insert(id, Arc::new(g));
         }
-        let shown: HashSet<TabId> = w.active_tab_ids.values().cloned().collect();
         let leaving: Vec<Arc<Tab>> = mine
             .iter()
             .filter(|t| !used.contains(&t.id))
             .cloned()
             .collect();
-        let off_screen_copy = |t: &Tab| {
-            matches!(t.page.kind, PageKind::Frozen { .. }) && t.profile_id != w.profile_id
-        };
         let demoted: Vec<TabId> = leaving
             .iter()
-            .filter(|t| t.page.has_page() || (shown.contains(&t.id) && !off_screen_copy(t)))
+            .filter(|t| dropped_copies::outlives_its_pin(&w, t))
             .map(|t| t.id.clone())
             .collect();
         let gone: Vec<TabId> = leaving

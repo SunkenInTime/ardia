@@ -303,8 +303,15 @@ fn walk(id: u64, apart: f64, paths: &[Vec<Step>]) -> usize {
     hidden
 }
 
+const EVERY_ORDER_SHARDS: usize = 3;
+const SHARD_RESULT_PREFIX: &str = "parked-window-shard ";
+
+fn all_orders() -> Vec<Vec<Step>> {
+    STARTS.into_iter().flat_map(paths).collect()
+}
+
 pub(super) fn every_order() {
-    let paths: Vec<_> = STARTS.into_iter().flat_map(paths).collect();
+    let paths = all_orders();
     let hidden = walk(151, 0., &paths);
     assert!(hidden > 0 && hidden < paths.len());
     println!(
@@ -313,15 +320,82 @@ pub(super) fn every_order() {
     );
 }
 
-pub(super) fn run() {
+pub(super) fn every_order_shard(shard: usize, total: usize) {
+    assert!(total > 0 && shard < total, "invalid shard {shard}/{total}");
+    let paths: Vec<_> = all_orders()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, path)| (index % total == shard).then_some(path))
+        .collect();
+    let hidden = walk(151, 0., &paths);
+    println!("{SHARD_RESULT_PREFIX}{} {hidden}", paths.len());
+}
+
+pub(super) fn run_missed() {
     let hidden = walk(152, APART, &MISSED.map(<[Step]>::to_vec));
     assert_eq!(hidden, 0);
     println!("attached_macos: a parked window recovers without its display link");
-    let walked = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--parked-window")
-        .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
-        .env_remove("ARDIA_FRAME_TAP")
-        .status()
-        .expect("the walk runs");
-    assert!(walked.success());
+}
+
+pub(super) fn run_every_order_shards() {
+    let exe = std::env::current_exe().expect("the harness executable");
+    let expected = all_orders().len();
+    let children: Vec<_> = (0..EVERY_ORDER_SHARDS)
+        .map(|shard| {
+            let child = std::process::Command::new(&exe)
+                .arg(format!("--parked-window={shard}/{EVERY_ORDER_SHARDS}"))
+                .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
+                .env_remove("ARDIA_FRAME_TAP")
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("the parked-window shard starts");
+            (shard, child)
+        })
+        .collect();
+    let mut checked = 0usize;
+    let mut hidden = 0usize;
+    let mut failures = Vec::new();
+    for (shard, child) in children {
+        match child.wait_with_output() {
+            Ok(output) if output.status.success() => {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let parsed = text.lines().find_map(|line| {
+                    let rest = line.strip_prefix(SHARD_RESULT_PREFIX)?;
+                    let (count, hidden_count) = rest.split_once(' ')?;
+                    Some((
+                        count.parse::<usize>().ok()?,
+                        hidden_count.parse::<usize>().ok()?,
+                    ))
+                });
+                match parsed {
+                    Some((count, hidden_count)) => {
+                        checked += count;
+                        hidden += hidden_count;
+                    }
+                    None => failures.push(format!("shard {shard} missing summary: {text}")),
+                }
+            }
+            Ok(output) => failures.push(format!(
+                "shard {shard} exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout)
+            )),
+            Err(error) => failures.push(format!("shard {shard} failed to wait: {error}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "parked-window shards failed:\n{}",
+        failures.join("\n")
+    );
+    assert_eq!(checked, expected, "every parked-window order must run");
+    assert!(hidden > 0 && hidden < checked);
+    println!(
+        "attached_macos: a parked window recovers, {checked} orders, {hidden} of them end hidden"
+    );
+}
+
+pub(super) fn run() {
+    run_missed();
+    run_every_order_shards();
 }

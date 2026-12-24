@@ -225,6 +225,41 @@ async fn the_outbox_opens_shared_pages_once() {
     assert_eq!(core.tabs().snapshot().open.len(), 1);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_page_stays_in_the_outbox_until_its_tab_is_synced() {
+    let dir = tempfile::tempdir().unwrap();
+    let group = tempfile::tempdir().unwrap();
+    let id = outbox_enqueue(
+        group.path().to_string_lossy().into_owned(),
+        OutboxAction::Open {
+            url: "https://shared.example/".into(),
+        },
+        ardia_mobile_store::now_ms(),
+    )
+    .unwrap();
+    let item = outbox::outbox_dir(group.path()).join(format!("{id}.json"));
+    let core = Core::open(config(dir.path(), Some(group.path())))
+        .await
+        .unwrap();
+    crate::omnibox::refresh_index(&core.inner).unwrap();
+    let log = dir.path().join("Core").join("browser.sqlite-wal");
+    let aside = dir.path().join("wal-aside");
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 1);
+    assert!(item.is_file());
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 0);
+    assert!(item.is_file());
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 0);
+    assert!(!item.exists());
+    let open = core.tabs().snapshot().open;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].url, "https://shared.example/");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_round_trip_and_reject_bad_values() {
     let dir = tempfile::tempdir().unwrap();
@@ -232,7 +267,7 @@ async fn settings_round_trip_and_reject_bad_values() {
     let settings = core.settings();
     assert_eq!(
         settings.get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
     settings
         .set(
@@ -255,6 +290,44 @@ async fn settings_round_trip_and_reject_bad_values() {
         .unwrap();
     assert!(entry.is_explicit);
     assert_eq!(entry.name, "browsing.swipeNavigation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setting_counts_as_saved_only_once_it_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    core.inner
+        .store
+        .database()
+        .writer()
+        .call(|conn| Ok(conn.busy_timeout(std::time::Duration::ZERO)?))
+        .unwrap();
+    let other = rusqlite::Connection::open(database_in(dir.path())).unwrap();
+    let stored = || -> i64 {
+        other
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key = 'blocking.ads' AND value = 'false'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let settings = core.settings();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    settings
+        .set(SettingKey::BlockingAds, SettingValue::Bool(false))
+        .unwrap();
+    assert_eq!(
+        settings.persist_waiting(),
+        Err(CoreError::Storage {
+            code: crate::StorageCode::Busy
+        })
+    );
+    assert_eq!(stored(), 0);
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(settings.persist_waiting(), Ok(()));
+    assert_eq!(stored(), 1);
+    core.close().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

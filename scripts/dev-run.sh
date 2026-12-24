@@ -295,8 +295,8 @@ safe_profile_dir() {
   printf '%s' "$resolved"
 }
 data_dir="$(safe_profile_dir "$data_dir")" || exit 1
-running="$(ps -axo pid=,command= 2>/dev/null |
-  EXE="$dst" awk '{ line = $0; sub(/^ *[0-9]+ /, "", line); if (line == ENVIRON["EXE"] || index(line, ENVIRON["EXE"] " ") == 1) found = $1 } END { if (found != "") print found }')"
+. "$repo/scripts/lib/app-pid.sh"
+running="$(pid_of_executable "$dst")"
 if [[ -n "$running" ]]; then
   say "quitting the running dev Ardia ($running)"
   kill -TERM "$running" 2>/dev/null || true

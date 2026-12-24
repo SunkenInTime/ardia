@@ -266,7 +266,8 @@ extern "C" fn refresh_from_source(_context: *mut c_void) {
 
 extern "C" fn refresh_memory_pressure_from_source(_context: *mut c_void) {
     if let Some(hub) = crate::system_state::WatchHub::existing() {
-        hub.refresh_memory_pressure(read_memory_pressure_only());
+        let pressure = read_memory_pressure_only();
+        hub.refresh_memory(|state| state.memory_pressure = pressure);
     }
 }
 

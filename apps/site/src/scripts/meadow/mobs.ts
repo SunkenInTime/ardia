@@ -434,6 +434,39 @@ const smooth = (edge0: number, edge1: number, x: number) => {
   const t = clamp01((x - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
 };
+
+function appearance(time: number, start: number, end: number) {
+  return smooth(0, 2, Math.min(time - start, end - time));
+}
+
+export function winterCast(seconds: number, delivery: number | undefined, reduced: boolean) {
+  if (delivery !== undefined) {
+    return {
+      sky: delivery < 21 ? 1 : 0,
+      family: appearance(delivery, 22, 36),
+      walker: appearance(delivery, 37, 47),
+    };
+  }
+  if (reduced) return { sky: 0, family: 1, walker: 0 };
+  const t = seconds % 160;
+  return {
+    sky: appearance(t, 2, 16) + appearance(t, 114, 133),
+    family: appearance(t, 18, 41) + appearance(t, 69, 110),
+    walker: appearance(t, 45, 66) + appearance(t, 136, 157),
+  };
+}
+
+const dayGroups: Temper[] = ["sheep", "cow", "villager", "chicken"];
+const nightGroups: Temper[] = ["zombie", "spider", "skeleton", "creeper", "enderman"];
+
+function meadowGroup(kind: Kind, time: number, night: number) {
+  const groups = kind.night ? nightGroups : dayGroups;
+  const period = 10 * groups.length;
+  const phase = (time + period + 12 - 10 * groups.indexOf(kind.temper)) % period;
+  const daylight = kind.night ? smooth(0.4, 0.65, night) : 1 - smooth(0.15, 0.4, night);
+  return daylight * appearance(phase, 0, 28);
+}
+
 const angleDelta = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 const turnToward = (from: number, to: number, limit: number) => from + Math.max(-limit, Math.min(limit, angleDelta(from, to)));
 
@@ -490,6 +523,7 @@ class Mob {
   act: Act = "rest";
   actTime = 0;
   presence = 0;
+  groupFade = 1;
   blink = 1;
   jumped = false;
   swell = 0;
@@ -605,6 +639,7 @@ export class Mobs {
   private unsettled = 0;
   private searchFrames = 0;
   private time = 0;
+  private familyFade = 1;
   private sx = 0;
   private sy = 0;
   private gx = 0;
@@ -612,6 +647,7 @@ export class Mobs {
 
   private readonly reduced: boolean;
   private readonly winter: boolean;
+  private readonly limitCast: boolean;
   private lake?: Lake;
   private bay?: Lake;
   private walker?: Mob;
@@ -624,9 +660,10 @@ export class Mobs {
   private sleep = 0;
   private snowProbe?: (x: number, z: number) => boolean;
 
-  constructor(reduced: boolean, winter = false) {
+  constructor(reduced: boolean, winter = false, limitCast = false) {
     this.winter = winter;
     this.reduced = reduced;
+    this.limitCast = limitCast;
     let day = 0;
     let night = 0;
     const roster = winter ? COLONY : ROSTER;
@@ -694,7 +731,7 @@ export class Mobs {
 
   get familyMoving() {
     if (this.adultParts.shake || this.chickParts.shake || this.walkerParts.shake) return true;
-    if (!this.home || this.daylight === undefined) return false;
+    if (!this.familyFade || !this.home || this.daylight === undefined) return false;
     return this.dip > 0 || this.feed > 0 || this.mobs.some((mob) => mob.placed &&
       (mob.mode === WALK || mob.gait > 0.02 || mob.fallAge < RESUME_AT || Math.abs(angleDelta(mob.yaw, mob.faceTo)) > 0.02));
   }
@@ -786,15 +823,17 @@ export class Mobs {
   footprints(): Footprint[] {
     const list: Footprint[] = [];
     for (const mob of this.mobs) {
-      if (!mob.placed || mob.presence * mob.blink < 0.5 || !this.frame(mob.kind, mob.x, mob.z)) continue;
+      if (!mob.placed || mob.presence * mob.blink * mob.groupFade < 0.5 || !this.frame(mob.kind, mob.x, mob.z)) continue;
       list.push({ kind: mob.kind.temper, x: (this.rect.left + this.rect.right) / 2, y: this.rect.bottom, top: this.rect.top });
     }
     return list;
   }
 
-  step(dt: number, night: number) {
+  step(dt: number, night: number, pace = 1, familyFade = 1) {
     if (!this.laidOut) return;
-    if (!this.reduced) this.time += dt;
+    this.familyFade = familyFade;
+    const motion = dt * pace;
+    if (!this.reduced) this.time += motion;
     if (this.walker && this.walker.fallAge < REARM_AT) this.walker.fallAge += dt;
     this.budget = SEARCH_BUDGET;
     this.unsettled = 0;
@@ -803,6 +842,7 @@ export class Mobs {
       this.revalidate();
     }
     for (const mob of this.mobs) {
+      mob.groupFade = this.winter ? familyFade : this.limitCast ? meadowGroup(mob.kind, this.time, night) : 1;
       mob.delay = Math.max(0, mob.delay - dt);
       const target = this.presenceFor(mob, night);
       if (mob.presence === 0) {
@@ -827,8 +867,8 @@ export class Mobs {
         mob.fallAge += dt;
         if (mob.fallAge < RESUME_AT) continue;
       }
-      if (this.lake && this.home && this.daylight !== undefined) this.tendFamily(mob, this.lake, this.home, this.daylight, dt);
-      else this.behave(mob, dt);
+      if (this.lake && this.home && this.daylight !== undefined) this.tendFamily(mob, this.lake, this.home, this.daylight, motion);
+      else this.behave(mob, motion);
     }
     this.searchFrames = this.unsettled > 0 ? this.searchFrames + 1 : 0;
   }
@@ -896,7 +936,7 @@ export class Mobs {
     for (let index = 0; index < castSize; index++) {
       const mob = this.mobs[index] ?? this.walker;
       if (!mob?.placed) continue;
-      const fade = mob.presence * mob.blink;
+      const fade = mob.presence * mob.blink * mob.groupFade;
       if (fade <= 0.002) continue;
       const kind = mob.kind;
       const penguin = mob === this.walker ? this.walkerParts

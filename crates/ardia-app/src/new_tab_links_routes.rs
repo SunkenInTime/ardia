@@ -509,6 +509,39 @@ fn count_of(counts: &serde_json::Map<String, Value>, name: &str) -> u64 {
     counts.get(name).and_then(Value::as_u64).unwrap_or(0)
 }
 
+#[test]
+fn a_link_tab_not_listed_yet_opens_a_tab_and_ardia_stays_in_the_background() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::answering("unlisted-focus");
+    f.app
+        .dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("newTabLinksOpenIn", "littleArdia"),
+            from_sync: false,
+        })
+        .expect("settings");
+    let opener = page_opener(&f);
+    let link = f.click_link_from(&opener);
+    assert!(f.until(|| !f.decides().is_empty()));
+    assert!(f.app.state_tab(link).is_none());
+    assert!(!f.app.bridge.lock().pending_links.contains_key(&link));
+    assert!(
+        !crate::test_fixtures::link_brings_ardia_forward(&f.app, &f.engine, link),
+        "a link tab that isn't listed yet must not bring Ardia forward"
+    );
+    f.engine
+        .force_adoption(link, Some(ardia_engine::Adoption::Busy));
+    crate::peek_links::note_mouse_up(0, Instant::now());
+    let waits = || {
+        let bridge = f.app.bridge.lock();
+        bridge.strays.values().any(|stray| *stray == link)
+    };
+    assert!(f.until_answering(|_| Value::Null, waits));
+    assert!(
+        !crate::test_fixtures::link_brings_ardia_forward(&f.app, &f.engine, link),
+        "a page waiting to move to Little Ardia must not bring Ardia forward"
+    );
+}
+
 fn page_opener(f: &Fixture) -> TabId {
     let main = f.window_of(WindowKind::Main);
     let opener = f.active_in(&main);

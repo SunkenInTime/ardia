@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use ardia_engine::mock_gate::HeldKind;
 use ardia_engine::{EngineEvent, EngineTabId, PageMessage};
 use ardia_state::Action;
+use ardia_state::actions::PageUpdate;
 use ardia_state::engines::tab_engine;
 use ardia_state::model::PageEngine;
 use ardia_state::settings::SettingsPatch;
@@ -13,6 +14,7 @@ use ardia_state::{ProfileId, TabId};
 use serde_json::{Map, Value, json};
 
 use crate::coordinator::AppCoordinator;
+use crate::webkit::page::OpeningHistory;
 use crate::webkit::swap::SWAP_DEADLINE;
 use crate::webkit::tabs::{OPENER_GIVE_UP, OPENER_RETRY, SITE_MOVE_SPACING};
 
@@ -1914,12 +1916,10 @@ fn kept_page_in(lab: &Lab, kind: WindowKind, profile: Option<ProfileId>) -> TabI
         .expect("its tab")
         .id
         .clone();
-    lab.app
-        .bridge
-        .lock()
-        .webkit
-        .engine_back
-        .insert(tab.clone(), vec![(PageEngine::Chromium, LIST.into())]);
+    lab.app.bridge.lock().webkit.engine_back.insert(
+        tab.clone(),
+        vec![((PageEngine::Chromium, LIST.into()), false)],
+    );
     tab
 }
 
@@ -1975,4 +1975,93 @@ fn site_moves_history_deleted_inside_chromium_drops_the_pages_back_remembers() {
         .engine_history_changed(&deleted(json!({ "kind": "deleted", "all": true })));
     assert_eq!(lab.app.engine_back_of(&tab), None);
     assert!(!heading_for(&lab, &tab).2);
+}
+
+fn leaves_webkit(lab: &Lab, tab: &TabId, visited: &[&str]) {
+    let pages = visited
+        .iter()
+        .map(|url| (PageEngine::Webkit, (*url).to_owned()));
+    lab.app.keep_pages_before(tab, pages.collect(), true);
+    assert_eq!(lab.app.opening_history(tab), OpeningHistory::Saved);
+}
+
+fn commits_in_webkit(lab: &Lab, tab: &TabId) {
+    let state = lab.state();
+    let listed = state.tab(tab.as_str()).expect("the tab");
+    lab.app.apply_webkit_commit(listed, &listed.url);
+}
+
+#[test]
+fn site_moves_back_offers_each_page_visited_in_webkit_once() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let part = format!("{WATCH}#one");
+    let tab = lab.open(&format!("{WATCH}#two"));
+    leaves_webkit(&lab, &tab, &[WATCH, &part]);
+    for (url, shows_back) in [(part.as_str(), true), (WATCH, false)] {
+        assert!(back(&lab, &tab));
+        assert_eq!(
+            heading_for(&lab, &tab),
+            (url.to_owned(), PageEngine::Webkit, shows_back)
+        );
+        assert_eq!(
+            lab.app.opening_history(&tab),
+            OpeningHistory::Fresh,
+            "the saved list belongs to the page Back left"
+        );
+        commits_in_webkit(&lab, &tab);
+        assert_eq!(lab.app.opening_history(&tab), OpeningHistory::Saved);
+    }
+
+    let tab = after_two_pages(&lab);
+    let kept = || lab.app.engine_back_of(&tab).map(|(_, url)| url);
+    lab.app
+        .keep_pages_before(&tab, vec![(PageEngine::Webkit, FIRST.into())], false);
+    leaves_webkit(&lab, &tab, &[LIST, &part]);
+    let older: [&[&str]; 3] = [&[], &[LIST], &[&part, LIST]];
+    for urls in older.map(|urls| urls.iter().map(|url| (*url).to_owned()).collect::<Vec<_>>()) {
+        lab.app.webkit_restored(&tab, &urls);
+        assert_eq!(kept(), Some(part.clone()), "an older list drops nothing");
+    }
+    lab.app
+        .webkit_restored(&tab, &[LIST.to_owned(), part.clone()]);
+    assert_eq!(kept(), Some(FIRST.into()), "WebKit has the others itself");
+    commits_in_webkit(&lab, &tab);
+    lab.app.adjust_page_update(
+        &tab,
+        &mut PageUpdate {
+            can_go_back: Some(false),
+            ..PageUpdate::default()
+        },
+    );
+    assert!(back(&lab, &tab));
+    assert_eq!(
+        lab.app.opening_history(&tab),
+        OpeningHistory::Saved,
+        "the page before a move to another site brings its own list back"
+    );
+}
+
+#[test]
+fn site_moves_pages_deleted_from_history_do_not_return_with_webkits_saved_list() {
+    let (_offered, lab) = webkit_lab(json!({}));
+    let tab = lab.open(WATCH);
+    let profile = profile_of(&lab, &tab);
+    leaves_webkit(&lab, &tab, &[FIRST, LIST]);
+    lab.app.dispatch_quietly(Action::RemoveHistory {
+        profile: profile.clone(),
+        url: FIRST.into(),
+    });
+    assert_eq!(
+        lab.app.engine_back_of(&tab),
+        Some((PageEngine::Webkit, LIST.into()))
+    );
+    assert_eq!(lab.app.opening_history(&tab), OpeningHistory::Fresh);
+    leaves_webkit(&lab, &tab, &[FIRST, LIST]);
+    lab.app.dispatch_quietly(Action::ClearHistory {
+        profile,
+        since: None,
+        until: i64::MAX - 1,
+    });
+    assert_eq!(lab.app.engine_back_of(&tab), None);
+    assert_eq!(lab.app.opening_history(&tab), OpeningHistory::Fresh);
 }

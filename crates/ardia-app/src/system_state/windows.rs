@@ -125,7 +125,7 @@ unsafe extern "system" fn memory_wait_callback(
 ) {
     let pressure = if let Some(hub) = crate::system_state::WatchHub::existing() {
         let next = read_memory_pressure_only();
-        hub.refresh_memory_pressure(next);
+        hub.refresh_memory(|state| state.memory_pressure = next);
         next
     } else {
         MemoryPressure::Normal

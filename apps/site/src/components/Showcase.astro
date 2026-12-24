@@ -3,32 +3,34 @@ import { base } from "../data/site";
 import Shot from "./Shot.astro";
 import DownloadButton from "./DownloadButton.astro";
 import Plate from "./Plate.astro";
+import DemoNotes from "./DemoNotes.astro";
 import windowShot from "../assets/shots/window.webp";
+import sidebarTop from "../assets/demo/story-sidebar-top.webp";
+import sidebarBottom from "../assets/demo/story-sidebar-bottom.webp";
 
 const fullPage = /\/try\/?$/.test(Astro.url.pathname);
-const demoSrc = `${base}/demo/?embed`;
+const demoSrc = `${base}/demo/?embed${fullPage ? "" : "&address=sidebar&story"}`;
 ---
 
 <section class="showcase" id="demo" aria-label="The app" data-shot="office">
   <div class="wrap">
     <figure class="showcase-figure">
       <Plate hour="morning" sun={{ x: 0.84, y: 0.16 }} still class="showcase-plate">
-        <div class="demo" data-demo style={`--demo-ratio: ${windowShot.width} / ${windowShot.height}`}>
-          <p class="label demo-cue">
-            <span>Try the sidebar.</span>
-            <span class="demo-cue-swap">
-              <span class="demo-nudge"><span class="by-pointer">Click</span><span class="by-touch">Tap</span> a tab</span>
-              <span class="demo-told" aria-hidden="true">Try Split View.</span>
-            </span>
-          </p>
+        <div class="demo" data-demo data-hint="Try the sidebar. Click a tab." style={`--demo-ratio: ${windowShot.width} / ${windowShot.height}`}>
           <div class="demo-poster" data-demo-poster>
             <Shot
               src={windowShot}
               alt="Ardia in light mode with pinned tiles and tabs in the sidebar and Wikipedia open on the right."
               sizes="(max-width: 1440px) 88vw, 1240px"
             />
+            {!fullPage && (
+              <div class="sidebar-still" aria-hidden="true">
+                <img src={sidebarTop.src} alt="" width={sidebarTop.width} height={sidebarTop.height} decoding="async" />
+                <img src={sidebarBottom.src} alt="" width={sidebarBottom.width} height={sidebarBottom.height} decoding="async" />
+              </div>
+            )}
           </div>
-          <div class="demo-stage" data-demo-stage>
+          <div class="demo-stage" data-demo-stage inert>
             <iframe
               class="demo-frame"
               src={fullPage ? demoSrc : undefined}
@@ -37,6 +39,7 @@ const demoSrc = `${base}/demo/?embed`;
               allow="clipboard-write; fullscreen"
               loading={fullPage ? "eager" : "lazy"}></iframe>
           </div>
+          <DemoNotes />
         </div>
       </Plate>
       <div class="demo-controls" data-demo-controls hidden>
@@ -71,10 +74,6 @@ const demoSrc = `${base}/demo/?embed`;
 </script>
 
 <style>
-  .showcase {
-    padding-top: clamp(24px, 4vw, 64px);
-    padding-bottom: calc(var(--edge) + clamp(32px, 4vw, 64px));
-  }
   .showcase-figure {
     margin: 0 auto;
   }
@@ -86,66 +85,6 @@ const demoSrc = `${base}/demo/?embed`;
   .demo {
     position: relative;
     aspect-ratio: var(--demo-ratio);
-  }
-  .demo-cue {
-    position: absolute;
-    bottom: 100%;
-    left: 0;
-    z-index: 1;
-    display: flex;
-    gap: 0.7em;
-    margin: 0 0 clamp(10px, 1.2vw, 13px);
-    padding: 0.72em 1em 0.66em;
-    border-radius: 4px;
-    background: var(--ink);
-    color: var(--paper);
-    font-size: clamp(0.66rem, 0.6rem + 0.3vw, 0.78rem);
-    white-space: nowrap;
-    box-shadow:
-      0 1px 2px rgb(22 19 15 / 0.2),
-      0 8px 18px -6px rgb(22 19 15 / 0.35);
-    visibility: hidden;
-    pointer-events: none;
-  }
-  .demo-cue::after {
-    content: "";
-    position: absolute;
-    top: 100%;
-    left: 1.6em;
-    border: 6px solid transparent;
-    border-top-color: var(--ink);
-    border-bottom: 0;
-  }
-  .demo[data-live] .demo-cue {
-    visibility: visible;
-  }
-  .demo-cue-swap {
-    display: grid;
-    color: var(--sun-pale);
-  }
-  .demo-nudge,
-  .demo-told {
-    grid-area: 1 / 1;
-    transition: opacity 200ms var(--ease-out);
-  }
-  .demo-told,
-  .demo[data-engaged] .demo-nudge {
-    opacity: 0;
-  }
-  .demo[data-engaged] .demo-told {
-    opacity: 1;
-    transition-delay: 100ms;
-  }
-  .by-touch {
-    display: none;
-  }
-  @media (hover: none) {
-    .by-touch {
-      display: inline;
-    }
-    .by-pointer {
-      display: none;
-    }
   }
   .showcase :global(.showcase-plate) {
     padding-top: clamp(50px, 6.5%, 78px);
@@ -159,8 +98,11 @@ const demoSrc = `${base}/demo/?embed`;
     overflow: hidden;
     border-radius: calc(17.5px * var(--demo-scale, 1));
     box-shadow:
-      0 1px 2px rgb(22 19 15 / 0.14),
-      0 22px 44px rgb(22 19 15 / 0.2);
+      0 1px 2px color-mix(in srgb, var(--day-ink) 14%, transparent),
+      0 22px 44px color-mix(in srgb, var(--day-ink) 20%, transparent);
+  }
+  .sidebar-still {
+    display: none;
   }
   .demo-stage {
     z-index: 2;
@@ -198,34 +140,27 @@ const demoSrc = `${base}/demo/?embed`;
     display: flex;
     flex-wrap: wrap;
     justify-content: center;
-    gap: 12px;
+    gap: var(--ardia-space-small);
   }
   .demo-controls[hidden] {
     display: none;
   }
-  :global(.js) .demo-controls[hidden] {
+  :global(.js:not([data-takeover])) .demo-controls[hidden] {
     display: flex;
     visibility: hidden;
   }
   .demo-action {
-    --h: 44px;
+    --h: var(--control-height);
     --btn-fg: var(--ink);
-    --btn-wipe: color-mix(in srgb, var(--ink) 10%, transparent);
-    box-shadow: inset 0 0 0 1.5px var(--ink);
-    padding: 0 20px;
-    cursor: pointer;
-    border: 0;
-    text-decoration: none;
-  }
-  .demo-action:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    --btn-wipe: var(--control-hover);
+    box-shadow: var(--control-outline);
+    padding: 0 var(--ardia-space-medium);
   }
   .band {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 20px 32px;
+    gap: var(--ardia-space-medium) var(--ardia-space-section);
     margin-top: clamp(40px, 5vw, 72px);
     padding: 22px 0;
     border-top: 2px solid var(--ink);

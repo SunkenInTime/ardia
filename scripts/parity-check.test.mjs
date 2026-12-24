@@ -33,6 +33,7 @@ import {
   refusalErrors,
   repositoryUnmetNeeds,
   resolveWorkspaceCrates,
+  uncalledActionErrors,
   unreadSettingErrors,
   validateParity,
 } from "./parity-check.mjs";
@@ -45,6 +46,18 @@ test("repository feature-matrix.json matches desktop settings, commands, mobile 
   assert.ok(counts.commands > 0);
   assert.ok(counts.mobileSettings > 0);
   assert.ok(counts.mobileActions > 0);
+});
+
+test("a phone can't share a command whose core action it only matches on and never calls", () => {
+  const commands = { cleanUpTabs: { iphone: "shared", android: "shared", mobileAction: "RunAutoArchive" } };
+  const called = { iphone: "if case .day = interval { run(.runAutoArchive(interval: day)) }", android: "apply(TabAction.RunAutoArchive(day))" };
+  assert.deepEqual(uncalledActionErrors(commands, called), []);
+  const matched = { iphone: "case .archive(ids: _), .runAutoArchive: true\ncase let .runAutoArchive(interval, inUse): true", android: "is\n TabAction.RunAutoArchive -> true" };
+  assert.deepEqual(uncalledActionErrors(commands, matched), [
+    'Command "cleanUpTabs" is shared on iphone, but no iphone code calls RunAutoArchive',
+    'Command "cleanUpTabs" is shared on android, but no android code calls RunAutoArchive',
+  ]);
+  assert.deepEqual(uncalledActionErrors({ cleanUpTabs: { ...commands.cleanUpTabs, iphone: "tracked:#1", android: "tracked:#1" } }, matched), []);
 });
 
 test("validateParity rejects unregistered desktop settings and commands", () => {
@@ -312,6 +325,22 @@ test("validateParity verifies shared mobile command actions and bases", () => {
           android: "shared",
           mobileBasis: "Invalid Basis!",
         },
+        generalActionCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "tracked:#1",
+          android: "implemented",
+          mobileAction: "Open",
+        },
+        generalPatchCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "shared",
+          android: "shared",
+          mobileAction: "Update",
+        },
         missingProofCmd: {
           macos: "shared",
           windows: "shared",
@@ -335,6 +364,23 @@ test("validateParity verifies shared mobile command actions and bases", () => {
           android: "shared",
           mobileBasis: "mobile-store-bookmarks",
         },
+        okGeneralActionWithBasisCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "shared",
+          android: "shared",
+          mobileAction: "Open",
+          mobileBasis: "mobile-store-bookmarks",
+        },
+        okTrackedGeneralActionCmd: {
+          macos: "shared",
+          windows: "shared",
+          linux: "shared",
+          iphone: "tracked:#1",
+          android: "desktop-only:desktop-windowing",
+          mobileAction: "Open",
+        },
         unknownActionCmd: {
           macos: "shared",
           windows: "shared",
@@ -346,15 +392,27 @@ test("validateParity verifies shared mobile command actions and bases", () => {
       },
     },
     desktopSettings: [],
-    desktopCommands: ["badBasisCmd", "missingProofCmd", "okActionCmd", "okBasisCmd", "unknownActionCmd"],
+    desktopCommands: [
+      "badBasisCmd",
+      "generalActionCmd",
+      "generalPatchCmd",
+      "missingProofCmd",
+      "okActionCmd",
+      "okBasisCmd",
+      "okGeneralActionWithBasisCmd",
+      "okTrackedGeneralActionCmd",
+      "unknownActionCmd",
+    ],
     mobileSettings: [],
-    mobileActions: ["Close", "Open"],
+    mobileActions: ["Close", "Open", "Update"],
   });
 
-  assert.equal(errors.length, 3);
+  assert.equal(errors.length, 5);
   assert.ok(errors.some((e) => e.includes('Command "missingProofCmd" claims shared mobile parity without')));
   assert.ok(errors.some((e) => e.includes('Command "unknownActionCmd" references unknown mobileAction "DoesNotExist"')));
   assert.ok(errors.some((e) => e.includes('Command "badBasisCmd" has invalid mobileBasis')));
+  assert.ok(errors.some((e) => e.includes('Command "generalActionCmd" claims mobile parity with only mobileAction "Open", which is too general')));
+  assert.ok(errors.some((e) => e.includes('Command "generalPatchCmd" claims mobile parity with only mobileAction "Update", which is too general')));
 });
 
 test("validateParity validates feature core crates and Cargo.toml dependencies", () => {

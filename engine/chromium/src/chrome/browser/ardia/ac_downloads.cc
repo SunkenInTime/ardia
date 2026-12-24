@@ -36,6 +36,7 @@
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_interrupt_reasons.h"
 #include "components/download/public/common/download_item.h"
+#include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
 #include "extensions/browser/webstore_installer.h"
@@ -70,6 +71,12 @@ bool Listed(DownloadItem* item) {
       content::DownloadItemUtils::GetBrowserContext(item);
   return !context || !download_crx_util::IsTrustedExtensionDownload(
                          Profile::FromBrowserContext(context), *item);
+}
+
+int TabOf(DownloadItem* item) {
+  content::WebContents* contents =
+      content::DownloadItemUtils::GetWebContents(item);
+  return contents ? sessions::SessionTabHelper::IdForTab(contents).id() : -1;
 }
 
 bool IsOffTheRecord(DownloadItem* item) {
@@ -111,6 +118,7 @@ base::DictValue Describe(DownloadItem* item) {
   const int64_t total = item->GetTotalBytes();
   return base::DictValue()
       .Set("id", item->GetGuid())
+      .Set("tab", TabOf(item))
       .Set("url", item->GetOriginalUrl().spec())
       .Set("filename", ardia::PathToUTF8(name))
       .Set("path", ardia::PathToUTF8(path))

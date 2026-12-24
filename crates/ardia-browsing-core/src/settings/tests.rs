@@ -33,7 +33,7 @@ fn every_key_is_unique_round_trips_and_default_validates() {
 fn auto_archive_uses_shared_archive_intervals() {
     assert_eq!(
         Settings::default().get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text(AutoArchiveInterval::Day.key().into())
+        SettingValue::Text(AutoArchiveInterval::Never.key().into())
     );
     for interval in AutoArchiveInterval::ALL {
         assert_eq!(

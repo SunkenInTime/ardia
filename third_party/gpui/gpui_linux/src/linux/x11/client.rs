@@ -1326,6 +1326,9 @@ impl X11Client {
                     self.0.borrow_mut().xdnd_state.retrieved = true;
                 }
             }
+            Event::ReparentNotify(event) => {
+                self.get_window(event.window)?.reparented(event.parent);
+            }
             Event::ConfigureNotify(event) => {
                 let bounds = Bounds {
                     origin: Point {
@@ -1339,7 +1342,7 @@ impl X11Client {
                 };
                 let window = self.get_window(event.window)?;
                 window
-                    .set_bounds(bounds)
+                    .set_bounds(bounds, event.response_type & 0x80 != 0)
                     .context("X11: Failed to set window bounds")
                     .log_err();
             }

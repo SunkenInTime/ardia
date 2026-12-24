@@ -342,8 +342,8 @@ impl AppCoordinator {
         }
         let mut showing_windows = false;
         for _ in 0..MAX_PUMP_ROUNDS {
-            let events = self.feed.take_counted();
             let jobs: Vec<Job> = self.jobs.lock().drain(..).collect();
+            let events = self.feed.take_counted();
             let urls: Vec<crate::counted::Counted<(String, Batch)>> = if self.is_started() {
                 std::mem::take(&mut *self.pending_urls.lock())
             } else {

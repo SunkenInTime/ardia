@@ -39,6 +39,7 @@ fn finished(id: &str, path: &str) -> Download {
         staging: None,
         start_time: Some(1_000.0),
         file: None,
+        tab: None,
         extra: Default::default(),
     }
 }

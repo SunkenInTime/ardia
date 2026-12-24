@@ -78,6 +78,26 @@ struct HydrationHoldTests {
     #expect(model.shell.surface == .browsing)
   }
 
+  @Test func `the last of two archived tab links queued at launch is the one shown`() async throws {
+    let core = OpeningCore(tabs: [restoredTab], selectedId: restoredTab.id)
+    let (finished, work) = AsyncStream.makeStream(of: Void.self)
+    let model = AppModel(
+      core: core, signer: SignedWith(key: "secret"), background: AwaitedBackgroundWork(finished: work), toastClock: ManualClock())
+    var selecting: [String: Bool] = [:]
+    model.fetchArchivedTab = { $0 }
+    model.restoreArchivedTab = { id, selects in
+      selecting[id] = selects
+      return true
+    }
+    for id in ["first", "second"] {
+      model.receive(url: try #require(URL(string: "ardiarust://tab/\(id)?sig=secret")))
+    }
+    core.finishOpening()
+    model.handle(.resync)
+    for await _ in finished.prefix(2) {}
+    #expect(selecting == ["first": false, "second": true])
+  }
+
   @Test func `finishing onboarding before the core opens keeps the incoming link`() throws {
     let core = OpeningCore()
     let model = model(core)

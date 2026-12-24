@@ -153,7 +153,7 @@ struct SearchStage: View {
       maxHeight: maxHeight,
       opensDownward: opensDownward,
       rowActions: rowActions,
-      pinActions: SearchPinActions(open: openPin, copyLink: copyLink, share: share),
+      pinActions: SearchPinActions(open: openPin, copyLink: copyLink, share: share, cleanLink: { model.core.cleanLink($0).url }),
       close: { close(fromDrag: false) },
       scrolled: { listScroll = $0 }
     )
@@ -490,9 +490,9 @@ struct SearchStage: View {
     case .browseForMe(let text):
       let isPrivate = incognito
       depart {
-        model.send(.closeSearch)
-        guard BrowseForMeRequests.shared.browse(text, isPrivate: isPrivate) else { return }
-        model.send(.presentCover(.browseForMe))
+        guard BrowseForMeRequests.shared.browse(text, isPrivate: isPrivate) else { return model.send(.closeSearch) }
+        model.isIncognito = isPrivate
+        model.handOverSearch(to: .browseForMe)
       }
     case .fillField(let url):
       query.update(url)

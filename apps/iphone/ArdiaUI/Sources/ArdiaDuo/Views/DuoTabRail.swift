@@ -94,7 +94,7 @@ struct DuoTabRail: View {
     }
     .buttonStyle(.ardiaGlyphOnGlass)
     .clarityGlass(glass(incognito: incognito), clarity: clarity, in: .circle)
-    .accessibilityLabel(DuoTabTitle.newTab)
+    .accessibilityLabel(DuoTabTitle.newTabLabel(incognito: incognito))
   }
 }
 #endif

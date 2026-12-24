@@ -1,6 +1,11 @@
 use super::*;
 
 impl Tx<'_> {
+    pub(in crate::actions) fn forget_tabs(&mut self, ids: &[TabId]) {
+        self.out.changes.forgotten_tabs.extend_from_slice(ids);
+        self.close_tabs_recording(ids, false, false);
+    }
+
     pub(in crate::actions) fn close_tabs_closed_elsewhere(&mut self, ids: &[TabId]) {
         let regular: Vec<TabId> = ids
             .iter()

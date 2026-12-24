@@ -5,6 +5,11 @@ valid:
   - "fn presence() -> PeekSpring { PeekSpring::new(1.0, SCRIM_RESPONSE) }"
   - "fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 { x }"
   - "#[cfg(test)] mod tests { fn ease_out_cubic(t: f32) -> f32 { t } }"
+  - "fn wrapped() -> Wrapper<CubicBezier> { Wrapper::<CubicBezier>::new(0.2, 0.0, 0.0, 1.0) }"
+  - "fn other() -> OtherBezier { <OtherBezier>::new(0.2, 0.0, 0.0, 1.0) }"
+  - "fn wrapped() -> Wrapper<PeekSpring> { Wrapper::<PeekSpring>::new(0.0, 0.2) }"
+  - "fn other() -> OtherSpring { <OtherSpring>::new(0.0, 0.2) }"
+  - "fn presence() -> PeekSpring { <PeekSpring>::new(1.0, SCRIM_RESPONSE) }"
 invalid:
   - "fn ease_out_quart(t: f32) -> f32 { 1.0 - (1.0 - t).powi(4) }"
   - "pub fn ease_in_out_quad(t: f32) -> f32 { t }"
@@ -13,3 +18,6 @@ invalid:
   - "pub const FOLD_CURVE: CubicBezier = CubicBezier::new(0.33, 1.0, 0.68, 1.0);"
   - "fn intro(t: f32) -> f32 { ardia_theme::motion::CubicBezier::new(0.37, 0.0, 0.63, 1.0).ease(f64::from(t)) as f32 }"
   - "fn scrim() -> PeekSpring { PeekSpring::new(0.0, 0.2) }"
+  - "const FOLD_CURVE: CubicBezier = <CubicBezier>::new(0.2, 0.0, 0.0, 1.0);"
+  - "const FOLD_CURVE: CubicBezier = <ardia_theme::motion::CubicBezier>::new(0.2, 0.0, 0.0, 1.0);"
+  - "fn scrim() -> PeekSpring { <PeekSpring>::new(0.0, 0.2) }"

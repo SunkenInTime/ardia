@@ -3,6 +3,7 @@ package com.ardia.talk
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
 import java.util.Collections
 import org.junit.After
@@ -66,8 +67,10 @@ class TalkVoiceFolderRecoveryTest {
             TalkVoiceFolder.install(store, pinned) { pin ->
                 if (pin.path == "voices/Harper.safetensors") {
                     val incoming = store.listFiles().orEmpty().single { it.name.startsWith("incoming-") }
-                    Thread.sleep(20)
-                    File(incoming, "model.q8.gguf").writeText("weightz")
+                    val model = File(incoming, "model.q8.gguf")
+                    val later = FileTime.fromMillis(model.lastModified() + 5_000)
+                    model.writeText("weightz")
+                    Files.setLastModifiedTime(model.toPath(), later)
                 }
                 contents.getValue(pin.path).byteInputStream()
             }.close()

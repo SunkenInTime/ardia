@@ -15,6 +15,7 @@ struct LibraryView: View {
   @State private var width: CGFloat = 0
 
   @Environment(LibraryStore.self) private var store
+  @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
 
   init(initial: LibrarySection, showsPicker: Bool) {
@@ -27,6 +28,8 @@ struct LibraryView: View {
       LibraryPager(section: $section, page: page)
       .background { searchField }
       .onChange(of: section) { searching = false }
+      .onChange(of: section) { app.personActed() }
+      .onChange(of: path) { app.personActed() }
       .navigationTitle(section.title)
       .navigationBarTitleDisplayMode(.inline)
       .toolbar(removing: showsPicker ? .title : nil)

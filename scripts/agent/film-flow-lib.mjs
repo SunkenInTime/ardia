@@ -276,6 +276,39 @@ export const SCENARIOS = Object.freeze({
       { label: "revealed", atSec: 1.9 },
     ],
   },
+  "tab-hover-card-glass": {
+    name: "tab-hover-card-glass",
+    description: "Hover a sidebar tab over a white page with Liquid Glass on and a gray light-mode theme whose adaptive sidebar text is light, holding the hover card open",
+    route: "https://example.com/",
+    fps: DEFAULT_FPS,
+    window: "main",
+    seed: {
+      sidebarOpen: true,
+      settings: { tabLayout: "sidebar", interfaceStyle: "glass", adaptTextToColor: true, spacesFollowAppearance: false },
+      profileTheme: {
+        mode: "light",
+        stops: [
+          { color: { r: 0.38, g: 0.4, b: 0.42 }, x: 0.2, y: 0.2 },
+          { color: { r: 0.38, g: 0.4, b: 0.42 }, x: 0.8, y: 0.8 },
+        ],
+        intensity: 1,
+        translucency: 0,
+      },
+      env: {},
+    },
+    actions: [
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 700, y: 400 }] }, label: "rest-pointer" },
+      { type: "wait", ms: 1500, label: "settle-page" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 90, y: 78 }, { type: "move", x: 100, y: 78 }] }, label: "hover-tab" },
+      { type: "wait", ms: 2500, label: "hold-card", capture: "card" },
+      { type: "rpc", method: "input", params: { actions: [{ type: "move", x: 700, y: 400 }] }, label: "leave-tab" },
+      { type: "wait", ms: 900, label: "settle-final" },
+    ],
+    keyframes: [
+      { label: "before-hover", atSec: 1.2 },
+      { label: "card", atSec: 3.4 },
+    ],
+  },
   "sidebar-outer-edge": {
     name: "sidebar-outer-edge",
     description: "Reveal the hidden sidebar, let the pointer leave past its outer window edge, come back, then leave and enter the page (both builds need the input method's leave action, so a before build predating it must be this branch with the sidebar change reverted)",
@@ -960,10 +993,10 @@ export const SCENARIOS = Object.freeze({
 
 export const SLOW_PAGE = Object.freeze({ headerDelayMs: 1500, chunks: 30, chunkMs: 200 });
 
-export function serveSlowPage({ headerDelayMs, chunks, chunkMs } = SLOW_PAGE) {
+export function serveSlowPage({ headerDelayMs, chunks, chunkMs, schedule = setTimeout } = SLOW_PAGE) {
   const timers = new Set();
   const later = (ms, run) => {
-    const timer = setTimeout(() => {
+    const timer = schedule(() => {
       timers.delete(timer);
       run();
     }, ms);
