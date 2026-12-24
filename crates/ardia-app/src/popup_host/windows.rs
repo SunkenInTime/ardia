@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::popup_host::{NativePopupHostBridge, PopupHostBridge};
-use crate::{AppCoordinator, page_inert, page_keys};
+use crate::{AppCoordinator, page_inert, page_keys, page_mirror};
 
 impl PopupHostBridge for NativePopupHostBridge {
     fn page_surface(&self, window: &gpui::Window) -> Option<HostWindowHandle> {
@@ -18,6 +18,7 @@ impl PopupHostBridge for NativePopupHostBridge {
 
     fn watch_keys(&self, owner: HostWindowHandle, handle: gpui::AnyWindowHandle, cx: &gpui::App) {
         page_keys::watch(owner.raw() as isize, handle, cx.to_async());
+        page_mirror::watch(owner.raw() as isize);
     }
 
     fn hold_page(&self, app: &AppCoordinator, window: &WindowId) {
