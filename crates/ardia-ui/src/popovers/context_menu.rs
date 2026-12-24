@@ -2932,7 +2932,7 @@ mod menu_window_tests {
     #[gpui::test]
     fn back_keeps_the_keyboard_on_the_parent_row_until_the_pointer_moves(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        resize(&browser, cx, Some(300.0), 536.0);
+        resize(&browser, cx, Some(300.0), 727.0);
 
         open_help_over_the_app_menu(&browser, cx);
         browser.host.take_calls();

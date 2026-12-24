@@ -144,14 +144,14 @@ fn the_sidebar_speaks_its_rows_tiles_and_folders(cx: &mut TestAppContext) {
     assert_spoken(
         &tree,
         &[
-            (Role::Button, "Tile Page"),
-            (Role::Button, "First Page"),
-            (Role::Button, "Second Page"),
-            (Role::Button, "Third Page"),
+            (Role::Tab, "Tile Page"),
+            (Role::Tab, "First Page"),
+            (Role::Tab, "Second Page"),
+            (Role::Tab, "Third Page"),
             (Role::Button, "Kyrra"),
         ],
     );
-    let third = find(&tree, Role::Button, "Third Page");
+    let third = find(&tree, Role::Tab, "Third Page");
     assert_eq!(third.selected, Some(true), "the active row says so");
     assert!(third.presses, "rows answer AXPress");
 
@@ -175,7 +175,7 @@ fn pressing_a_row_through_assistive_technology_selects_its_tab(cx: &mut TestAppC
     titled(&browser, cx, "https://two.example", "Second Page");
     browser.settle_rows(cx);
     let tree = spoken(cx, browser.handle.into());
-    let row = find(&tree, Role::Button, "First Page").node;
+    let row = find(&tree, Role::Tab, "First Page").node;
     press(cx, browser.handle.into(), row);
     assert_eq!(browser.active(), first);
 }
@@ -605,7 +605,9 @@ fn enter_on_a_focused_menu_row_runs_that_row_once(cx: &mut TestAppContext) {
 fn arrows_after_a_row_took_focus_run_the_row_they_reach(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     open_app_menu_with_settings_focused(&browser, cx);
-    browser.keys(cx, "up");
+    for _ in 0..3 {
+        browser.keys(cx, "up");
+    }
     browser.host.take_calls();
     press_enter(&browser, cx);
     let calls = browser.host.take_calls();
@@ -619,7 +621,7 @@ fn arrows_after_a_row_took_focus_run_the_row_they_reach(cx: &mut TestAppContext)
                 }
             )
         }),
-        "Up from the focused Settings row steps to Print, the row above it, and Enter runs it: {calls:?}"
+        "Up three times from the focused Settings row reaches Print, and Enter runs it: {calls:?}"
     );
     assert_eq!(
         settings_opened(&calls),

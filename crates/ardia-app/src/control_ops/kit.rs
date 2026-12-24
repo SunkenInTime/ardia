@@ -153,6 +153,37 @@ pub struct EngineTarget {
     pub profile: ardia_state::ProfileId,
 }
 
+const READS_A_PROFILE: [&str; 7] = [
+    "autofill",
+    "downloads",
+    "extensions",
+    "favicons",
+    "history",
+    "passwords",
+    "sites",
+];
+
+pub(crate) fn once_profile_open(
+    c: &AppCoordinator,
+    method: &str,
+    params: Value,
+    then: impl FnOnce(&AppCoordinator, Value) + Send + 'static,
+) {
+    let family = method.split_once('.').map_or(method, |(family, _)| family);
+    let profile = READS_A_PROFILE
+        .contains(&family)
+        .then(|| profile_arg(&now(c), params.get("profile")).ok())
+        .flatten()
+        .filter(|profile| c.service_profile_dir(profile).is_none());
+    let Some(profile) = profile else {
+        return then(c, params);
+    };
+    let ticket = crate::request_ticket::current();
+    c.with_service_profile(&profile, move |c, _| {
+        crate::request_ticket::under(ticket, || then(c, params));
+    });
+}
+
 pub fn engine_target(c: &AppCoordinator, params: &Value) -> Result<EngineTarget, ControlError> {
     let s = now(c);
     let profile = profile_arg(&s, params.get("profile"))?;

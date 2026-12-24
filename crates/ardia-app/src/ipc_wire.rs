@@ -204,7 +204,13 @@ fn answer_parsed(
             match (admitted, &entry.run) {
                 (Err(problem), _) => done(Err(problem)),
                 (Ok(()), crate::control_ops::table::Run::Later(run)) => {
-                    run(coordinator, connection, params, done)
+                    let run = *run;
+                    crate::control_ops::kit::once_profile_open(
+                        coordinator,
+                        &method,
+                        params,
+                        move |coordinator, params| run(coordinator, connection, params, done),
+                    )
                 }
                 (Ok(()), crate::control_ops::table::Run::Now(run)) => {
                     done(run(coordinator, connection, &params))

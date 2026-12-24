@@ -1,5 +1,4 @@
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -51,8 +50,6 @@ fn signal_of(message: u32, wparam: usize) -> Option<Signal> {
 }
 
 type WhenLocked = std::rc::Rc<dyn Fn()>;
-
-static LISTENING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static LISTENER: Cell<isize> = const { Cell::new(0) };
@@ -116,7 +113,6 @@ fn listen() {
         return;
     }
     LISTENER.set(window as isize);
-    LISTENING.store(true, Ordering::Relaxed);
     let power: HPOWERNOTIFY =
         unsafe { RegisterSuspendResumeNotification(window, DEVICE_NOTIFY_WINDOW_HANDLE) };
     if power == 0 {
@@ -134,7 +130,7 @@ fn listen() {
 }
 
 pub fn observe() {
-    if !LISTENING.load(Ordering::Relaxed) {
+    if LISTENER.get() == 0 {
         log::debug!("sleep, wake and screen lock are followed once the app is on screen");
     }
 }

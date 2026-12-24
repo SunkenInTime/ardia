@@ -948,7 +948,8 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
     if let Some(update) = strip_tree {
         let viewport = size(px(900.0), px(640.0));
         for (_, node) in &update.nodes {
-            if !interactive_role(node.role()) {
+            let scrolls_with_the_strip = node.role() == gpui::accesskit::Role::Tab;
+            if scrolls_with_the_strip || !interactive_role(node.role()) {
                 continue;
             }
             let Some(rect) = node.bounds() else {

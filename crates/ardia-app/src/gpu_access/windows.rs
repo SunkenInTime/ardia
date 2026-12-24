@@ -1,7 +1,6 @@
-use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_state::WindowId;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -16,20 +15,15 @@ use crate::gpu_access::GpuReading;
 
 pub(crate) type Hardware = i32;
 
-type Exited = Arc<dyn Fn() + Send + Sync>;
-
-static WATCHED: Mutex<Option<HashMap<usize, Exited>>> = Mutex::new(None);
-static NEXT: AtomicUsize = AtomicUsize::new(1);
-
-fn with_watched<R>(run: impl FnOnce(&mut HashMap<usize, Exited>) -> R) -> R {
-    let mut watched = WATCHED.lock().unwrap_or_else(PoisonError::into_inner);
-    run(watched.get_or_insert_with(HashMap::new))
+struct Watched {
+    stopped: AtomicBool,
+    exited: Box<dyn Fn() + Send + Sync>,
 }
 
 unsafe extern "system" fn process_exited(context: *mut c_void, _: bool) {
-    let exited = with_watched(|watched| watched.get(&(context as usize)).cloned());
-    if let Some(exited) = exited {
-        exited();
+    let watched = unsafe { Arc::from_raw(context.cast::<Watched>().cast_const()) };
+    if !watched.stopped.load(Ordering::Acquire) {
+        (watched.exited)();
     }
 }
 
@@ -38,32 +32,43 @@ pub(crate) fn hardware(pid: i32, reading: GpuReading) -> Option<Hardware> {
 }
 
 pub(crate) struct ExitWatch {
-    id: usize,
+    watched: Arc<Watched>,
     process: isize,
     wait: isize,
 }
 
 impl ExitWatch {
     pub(crate) fn new(pid: Hardware, exited: impl Fn() + Send + Sync + 'static) -> Self {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let exited: Exited = Arc::new(exited);
+        let watched = Arc::new(Watched {
+            stopped: AtomicBool::new(false),
+            exited: Box::new(exited),
+        });
         let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid as u32) };
         let mut wait: HANDLE = std::ptr::null_mut();
         if process.is_null() {
-            std::thread::spawn(move || exited());
+            let gone = watched.clone();
+            let told = crate::counted::thread_under(
+                "ardia-graphics-exit",
+                crate::counted::token(),
+                move || (gone.exited)(),
+            );
+            if let Err(problem) = told {
+                log::warn!("the end of the graphics process wasn't followed up: {problem}");
+            }
         } else {
-            with_watched(|watched| watched.insert(id, exited));
+            let context = Arc::into_raw(watched.clone());
             let watching = unsafe {
                 RegisterWaitForSingleObject(
                     &raw mut wait,
                     process,
                     Some(process_exited),
-                    id as *const c_void,
+                    context.cast(),
                     INFINITE,
                     WT_EXECUTEONLYONCE,
                 )
             } != 0;
             if !watching {
+                drop(unsafe { Arc::from_raw(context) });
                 log::warn!(
                     "the graphics process can't be watched: {}",
                     std::io::Error::last_os_error()
@@ -71,7 +76,7 @@ impl ExitWatch {
             }
         }
         Self {
-            id,
+            watched,
             process: process as isize,
             wait: wait as isize,
         }
@@ -80,7 +85,7 @@ impl ExitWatch {
 
 impl Drop for ExitWatch {
     fn drop(&mut self) {
-        with_watched(|watched| watched.remove(&self.id));
+        self.watched.stopped.store(true, Ordering::Release);
         unsafe {
             if self.wait != 0 {
                 UnregisterWait(self.wait as HANDLE);
