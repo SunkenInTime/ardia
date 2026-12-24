@@ -243,6 +243,10 @@ The bullets below that name the React Native app describe what it did, for an up
   The launch log records each request and why a request was skipped ("menu: …"), and `page_focus_return_requests_after_menu` counts the requests, including ones a focused app field or a later foreground change refuses. The self-check holds a real confirm and a real menu on both
   threads and checks that a page loads only in the first case; `dialog_pages_asked` and `dialog_pages_stalled` count
   pages asked while a dialog or a menu was open and how many hadn't loaded 10 s later.
+- Moving or resizing any window on the UI thread, Settings included, keeps every page running (#15321): `Host::Start`
+  hooks `EVENT_SYSTEM_MOVESIZESTART`, and `MoveLoopStarting` in `host.cc` opens and closes Chromium's native loop scope
+  at once. That is enough to make its message pump wake through window messages until its own loop runs again, and
+  nothing is left held if the window closes mid-drag. A loop entered from inside a Chromium task is left alone.
 - A launch while the previous Ardia on the same profile is still closing waits for it to end (up to 45 s) instead of
   handing its command line to a browser that is shutting down, or starting a second browser on the same profile once
   that one has let go of Chromium's process singleton (which happens before its shutdown is over: the old process
