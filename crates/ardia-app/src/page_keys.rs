@@ -6,14 +6,14 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, IsWindowEnabled, SetFocus,
     ToUnicodeEx, VK_CONTROL, VK_ESCAPE, VK_F4, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN,
-    VK_SHIFT, VK_SPACE,
+    VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
     IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, RegisterWindowMessageW, SC_CLOSE,
-    SC_KEYMENU, SendMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR,
-    WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SendMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR,
+    WM_KEYDOWN, WM_KEYUP, WM_NULL, WM_SYSCHAR, WM_SYSCOMMAND, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
@@ -396,28 +396,23 @@ fn taken_for(
     }
 }
 
-fn post_window_command(
-    message: u32,
-    target: HWND,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> Option<isize> {
+fn post_window_close(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     let alt_held = lparam & (1 << 29) != 0;
     let control_held = unsafe { GetKeyState(i32::from(VK_CONTROL)) < 0 };
     let repeat = lparam & (1 << 30) != 0;
-    if message != WM_SYSKEYDOWN || !alt_held || control_held || repeat {
+    if message != WM_SYSKEYDOWN
+        || wparam & 0xFFFF != usize::from(VK_F4)
+        || !alt_held
+        || control_held
+        || repeat
+    {
         return None;
     }
-    let (command, detail) = match u16::try_from(wparam & 0xFFFF).ok()? {
-        VK_F4 => (SC_CLOSE, 0),
-        VK_SPACE => (SC_KEYMENU, isize::from(b' ')),
-        _ => return None,
-    };
     let owner = hosted_page_owner(target)?;
     let watched =
         PAGE_KEYS.with_borrow(|keys| keys.watched.iter().any(|watched| watched.owner == owner));
     let posted = watched
-        && unsafe { PostMessageW(owner as HWND, WM_SYSCOMMAND, command as WPARAM, detail) } != 0;
+        && unsafe { PostMessageW(owner as HWND, WM_SYSCOMMAND, SC_CLOSE as WPARAM, 0) } != 0;
     posted.then_some(owner)
 }
 
@@ -477,7 +472,7 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
                 if escape {
                     forward_page_escape(target);
                 }
-                let Some(owner) = post_window_command(message, target, wparam, lparam) else {
+                let Some(owner) = post_window_close(message, target, wparam, lparam) else {
                     return Route::Leave;
                 };
                 PAGE_KEYS.with_borrow_mut(|keys| {
@@ -545,7 +540,7 @@ mod tests {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         EnableWindow, GetKeyboardLayoutList, KLF_NOTELLSHELL, LoadKeyboardLayoutW, MAPVK_VK_TO_VSC,
-        MapVirtualKeyExW, SetKeyboardState, UnloadKeyboardLayout, VK_TAB,
+        MapVirtualKeyExW, SetKeyboardState, UnloadKeyboardLayout, VK_SPACE, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, PeekMessageW,
@@ -667,7 +662,6 @@ mod tests {
             0x09 => 0x0F,
             0x11 => 0x1D,
             VK_F4 => 0x3E,
-            VK_SPACE => 0x39,
             _ => 0,
         }
     }
@@ -882,81 +876,73 @@ mod tests {
     }
 
     #[gpui::test]
-    fn alt_f4_and_alt_space_in_a_hosted_page_act_on_its_ardia_window(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn alt_f4_in_a_hosted_page_closes_its_ardia_window(cx: &mut gpui::TestAppContext) {
         let handle = browser(cx);
         let ardia = hosted();
         let stranger = hosted();
         watch(ardia.owner as isize, handle, cx.to_async());
         keyboard_moves(true);
+        let close = (SC_CLOSE as WPARAM, 0isize);
 
-        for (key, command) in [
-            (VK_F4, (SC_CLOSE as WPARAM, 0isize)),
-            (VK_SPACE, (SC_KEYMENU as WPARAM, 0x20)),
-        ] {
-            for page in [ardia.page, ardia.page_window] {
-                FAKE_FOCUS.set(page as isize);
-                let alt = Held::keys(&[VK_MENU]);
+        for page in [ardia.page, ardia.page_window] {
+            FAKE_FOCUS.set(page as isize);
+            let alt = Held::keys(&[VK_MENU]);
+            assert_eq!(
+                sent_with_alt(page, WM_SYSKEYDOWN, VK_F4, true),
+                (page, WM_SYSKEYDOWN),
+                "a key held since another window had the keyboard doesn't act on this one"
+            );
+            assert_eq!(
+                sent_with_alt(page, WM_SYSKEYDOWN, VK_SPACE, false),
+                (page, WM_SYSKEYDOWN),
+                "Windows opens no menu for an inactive window, so Alt+Space stays the page's"
+            );
+            assert!(queued_for(ardia.owner, WM_SYSCOMMAND).is_empty());
+            for (message, repeat, commands) in [
+                (WM_SYSKEYDOWN, false, vec![close]),
+                (WM_SYSKEYDOWN, true, vec![]),
+                (WM_SYSKEYUP, false, vec![]),
+                (WM_SYSKEYDOWN, false, vec![close]),
+            ] {
+                assert_eq!(sent_with_alt(page, message, VK_F4, repeat).1, WM_NULL);
+                assert_eq!(queued_for(ardia.owner, WM_SYSCOMMAND), commands);
+            }
+            cx.run_until_parked();
+            assert_eq!(
+                FAKE_FOCUS.get(),
+                page as isize,
+                "the page keeps the keyboard, so a cancelled close leaves it typing"
+            );
+            drop(alt);
+            for message in [WM_KEYDOWN, WM_KEYUP] {
                 assert_eq!(
-                    sent_with_alt(page, WM_SYSKEYDOWN, key, true),
-                    (page, WM_SYSKEYDOWN),
-                    "a key held since another window had the keyboard doesn't act on this one"
-                );
-                assert!(queued_for(ardia.owner, WM_SYSCOMMAND).is_empty());
-                for (message, repeat, commands) in [
-                    (WM_SYSKEYDOWN, false, vec![command]),
-                    (WM_SYSCHAR, false, vec![]),
-                    (WM_SYSKEYDOWN, true, vec![]),
-                    (WM_SYSKEYUP, false, vec![]),
-                    (WM_SYSKEYDOWN, false, vec![command]),
-                ] {
-                    assert_eq!(sent_with_alt(page, message, key, repeat).1, WM_NULL);
-                    assert_eq!(queued_for(ardia.owner, WM_SYSCOMMAND), commands);
-                }
-                cx.run_until_parked();
-                assert_eq!(
-                    FAKE_FOCUS.get(),
-                    page as isize,
-                    "the page keeps the keyboard, so a cancelled close or menu leaves it typing"
-                );
-                drop(alt);
-                assert_eq!(
-                    delivered(page, WM_KEYDOWN, usize::from(key), scan_for(key), true),
-                    (page, WM_KEYDOWN),
-                    "the menu swallowed the last release, and a plain press is still the page's"
-                );
-                assert_eq!(
-                    delivered(page, WM_CHAR, 0x20, scan_for(key), true),
-                    (page, WM_CHAR)
-                );
-                assert_eq!(
-                    delivered(page, WM_KEYUP, usize::from(key), scan_for(key), true),
-                    (page, WM_KEYUP)
+                    delivered(page, message, usize::from(VK_F4), scan_for(VK_F4), true),
+                    (page, message),
+                    "the last release was missed, and a plain F4 is still the page's"
                 );
             }
+        }
 
-            let _alt = Held::keys(&[VK_MENU]);
-            {
-                let _control = Held::keys(&[VK_CONTROL]);
-                assert_eq!(
-                    sent_with_alt(ardia.page, WM_SYSKEYDOWN, key, false),
-                    (ardia.page, WM_SYSKEYDOWN),
-                    "Ctrl+Alt with the key is the page's"
-                );
-            }
-            unsafe { EnableWindow(ardia.owner, 0) };
-            for page in [stranger.page, ardia.page] {
-                assert_eq!(
-                    sent_with_alt(page, WM_SYSKEYDOWN, key, false),
-                    (page, WM_SYSKEYDOWN),
-                    "an unwatched window and one a modal dialog disabled take nothing"
-                );
-            }
-            unsafe { EnableWindow(ardia.owner, 1) };
-            for window in [stranger.owner, ardia.owner, ardia.page_window, ardia.page] {
-                assert!(queued_for(window, WM_SYSCOMMAND).is_empty());
-            }
+        let _alt = Held::keys(&[VK_MENU]);
+        {
+            let _control = Held::keys(&[VK_CONTROL]);
+            assert_eq!(
+                sent_with_alt(ardia.page, WM_SYSKEYDOWN, VK_F4, false),
+                (ardia.page, WM_SYSKEYDOWN),
+                "Ctrl+Alt+F4 is the page's"
+            );
+        }
+        unsafe { EnableWindow(ardia.owner, 0) };
+        for page in [stranger.page, ardia.page] {
+            assert_eq!(
+                sent_with_alt(page, WM_SYSKEYDOWN, VK_F4, false),
+                (page, WM_SYSKEYDOWN),
+                "an unwatched window and one a modal dialog disabled take nothing"
+            );
+        }
+        unsafe { EnableWindow(ardia.owner, 1) };
+        for window in [stranger.owner, ardia.owner, ardia.page_window, ardia.page] {
+            assert!(queued_for(window, WM_SYSCOMMAND).is_empty());
         }
         forget(handle);
     }
