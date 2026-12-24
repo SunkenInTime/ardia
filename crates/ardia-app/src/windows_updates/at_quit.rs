@@ -8,8 +8,7 @@ use ardia_ui::host::UpdateChannel;
 use super::{Failure, Held, note_block};
 
 pub(crate) const START_LIMIT: Duration = Duration::from_secs(10);
-#[cfg(windows)]
-const INSTALLER_ARGS: [&str; 4] = [
+pub(super) const INSTALLER_ARGS: [&str; 4] = [
     "/VERYSILENT",
     "/SUPPRESSMSGBOXES",
     "/NORESTART",

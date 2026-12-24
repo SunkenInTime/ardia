@@ -157,6 +157,14 @@ function Write-KeptFileList([string]$path) {
   [System.IO.File]::WriteAllText($path, (($GpuiKeptFiles -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding $false))
 }
 
+function Write-UninstallList([string]$root, [string]$path) {
+  $base = (Resolve-Path -LiteralPath $root).Path.TrimEnd('\', '/')
+  $files = @(Get-ChildItem -LiteralPath $base -Recurse -File -Force | ForEach-Object { $_.FullName.Substring($base.Length + 1) }) + $GpuiLayout.Manifest, "Ardia.ico"
+  $folders = @(Get-ChildItem -LiteralPath $base -Recurse -Directory -Force | ForEach-Object { $_.FullName.Substring($base.Length + 1) } | Sort-Object Length -Descending)
+  $lines = @($files | ForEach-Object { "Type: files; Name: `"{app}\$($_.Replace('/', '\').Replace('{', '{{'))`"" }) + @($folders | ForEach-Object { "Type: dirifempty; Name: `"{app}\$($_.Replace('/', '\').Replace('{', '{{'))`"" })
+  [System.IO.File]::WriteAllText($path, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding $true))
+}
+
 function Find-TestMarkers([string]$root) {
   return @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -Filter $GpuiLayout.TestMarker -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
 }

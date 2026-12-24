@@ -129,6 +129,9 @@ if ($load::LoadLibraryExW($env:ARDIA_CHECK_LAUNCHER, [IntPtr]::Zero, 1) -eq [Int
   )
   foreach ($case in $cases) {
     $ready = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-installer-check-$([guid]::NewGuid().ToString('N')).ready"
+    $longer = [System.IO.File]::Open($launcher, "Append")
+    $longer.WriteByte(0)
+    $longer.Dispose()
     [System.IO.File]::SetLastWriteTimeUtc($launcher, $stamp)
     $env:ARDIA_CHECK_LAUNCHER = $launcher
     $env:ARDIA_CHECK_READY = $ready
@@ -160,6 +163,7 @@ $before = Browser-Leftovers
 if ($before.Count) { throw "Ardia's browser registration is already here before the install: $($before -join ', ')" }
 
 & (Join-Path $PSScriptRoot "installer\blocked.test.ps1")
+& (Join-Path $PSScriptRoot "installer\swap.test.ps1")
 
 $seededExe = Join-Path $folder "Ardia.exe"
 $loginSeed = @{ Retired = "Ardia WebUI"; RetiredCommand = "`"$seededExe`" --ardia-shell=webui"; Item = "Ardia" }
