@@ -1845,9 +1845,9 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
         (57, _) => 'n',
         (58, _) => 'm',
         (59, false) => ',',
-        (59, true) => '>',
+        (59, true) => '<',
         (60, false) => '.',
-        (60, true) => '<',
+        (60, true) => '>',
         (61, false) => '/',
         (61, true) => '?',
 
@@ -2158,6 +2158,13 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_shifted_comma_or_period_reads_as_its_us_symbol() {
+        assert_eq!(guess_ascii(Keycode::new(59), true), Some('<'));
+        assert_eq!(guess_ascii(Keycode::new(60), true), Some('>'));
+    }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]

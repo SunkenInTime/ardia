@@ -5800,6 +5800,11 @@ mod tests {
             (press(0x7B, "", Modifiers::NONE), "toggleDevTools"),
             (press(0x57, "w", ctrl), "closeTab"),
             (press(0x54, "T", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
+            (press(0x54, "е", ctrl), "newTab"),
+            (press(0x4C, "م", ctrl), "focusCommandBar"),
+            (press(0xBC, "ת", ctrl), "openSettings"),
+            (press(0x57, "'", ctrl), "closeTab"),
+            (press(0x54, "Τ", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
             (press(0x09, "\t", ctrl), "tabSwitcher:forward"),
         ] {
             assert!(
@@ -6577,6 +6582,8 @@ mod tests {
         h.app.take_effects();
         for (event, id) in [
             (press(0x4A, "j", ctrl), "downloads"),
+            (press(0x4A, "о", ctrl), "downloads"),
+            (press(0x48, "ا", ctrl), "showHistory"),
             (press(0x0D, "\r", ctrl), "returnToPinnedUrl"),
             (press(0x75, "", Modifiers::NONE), "focusCommandBar"),
             (press(0x53, "s", ctrl), "toggleSidebar"),
@@ -6689,6 +6696,32 @@ mod tests {
             assert_eq!(ask("handleKey", "down", key, modifiers), Some(false));
         }
         assert!(h.app.take_effects().is_empty());
+        for (key, typed, expected) in [
+            (0x46, "ب", "findInPage"),
+            (0x4A, "о", "downloads"),
+            (0x48, "י", "showHistory"),
+        ] {
+            let taken = questions(&json!({
+                "question": "handleKey",
+                "window": window,
+                "tab": tab,
+                "event": {
+                    "kind": "down",
+                    "keyCode": key,
+                    "charactersIgnoringModifiers": typed,
+                    "modifiers": ctrl
+                }
+            }));
+            assert_eq!(taken.and_then(|taken| taken.as_bool()), Some(true));
+            let effects = h.app.take_effects();
+            assert!(
+                matches!(
+                    effects.as_slice(),
+                    [ShellEffect::RunCommand { command, .. }] if command == expected
+                ),
+                "Ctrl and the key that types {typed}: {effects:?}"
+            );
+        }
     }
 
     #[test]

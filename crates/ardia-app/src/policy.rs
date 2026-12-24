@@ -422,13 +422,23 @@ impl AppCoordinator {
         ) {
             return false;
         }
-        let Some(command) = ardia_ui::keybindings::page_command_for_keys_on(
-            platform,
-            &state,
-            &keys,
-            little_ardia,
-            reach,
-        ) else {
+        let command_for = |keys: &[String], reach| {
+            ardia_ui::keybindings::page_command_for_keys_on(
+                platform,
+                &state,
+                keys,
+                little_ardia,
+                reach,
+            )
+        };
+        let Some(command) = command_for(&keys, reach).or_else(|| {
+            let latin =
+                crate::linux_page_keys::latin_keystrokes(event, platform == Platform::Windows);
+            if latin.is_empty() || command_for(&keys, PageKeyReach::Unhandled).is_some() {
+                return None;
+            }
+            command_for(&latin, reach)
+        }) else {
             return false;
         };
         if platform == Platform::Windows {

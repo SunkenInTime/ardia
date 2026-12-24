@@ -191,6 +191,25 @@ pub fn keystrokes(event: &KeyEvent) -> Vec<String> {
     out
 }
 
+pub fn latin_keystrokes(event: &KeyEvent, alt_gr_holds_control: bool) -> Vec<String> {
+    let modifiers = event.modifiers;
+    let may_type =
+        alt_gr_holds_control && modifiers.contains(Modifiers::CONTROL | Modifiers::OPTION);
+    let letter_key = (0x41..=0x5A).contains(&event.key_code);
+    let not_latin = typed_key(event).is_some_and(|key| {
+        key.chars()
+            .any(|c| gpui::types_another_script(c) || (letter_key && c.is_ascii_punctuation()))
+    });
+    if may_type || !not_latin || keystrokes(event).is_empty() {
+        return Vec::new();
+    }
+    let shift = modifiers.contains(Modifiers::SHIFT);
+    named_key(event.key_code)
+        .map(|key| format!("{}{key}", prefix(modifiers, shift)))
+        .into_iter()
+        .collect()
+}
+
 pub const CHROMIUM_FINDS_IN_LINUX_PAGES: &[&str] = &[
     "findInPage",
     "findNext",
@@ -287,6 +306,52 @@ mod tests {
         assert_eq!(keystrokes(&press(0xBC, ";", ctrl)), ["ctrl-;"]);
         assert_eq!(keystrokes(&press(0x31, "", ctrl)), ["ctrl-1"]);
         assert_eq!(keystrokes(&press(0x20, " ", ctrl)), ["ctrl-space"]);
+    }
+
+    #[test]
+    fn a_letter_of_another_script_also_reads_as_the_key_it_sits_on() {
+        let ctrl = Modifiers::CONTROL;
+        for (key_code, typed, us) in [
+            (0x46, "а", "ctrl-f"),
+            (0x4A, "ت", "ctrl-j"),
+            (0x48, "י", "ctrl-h"),
+            (0x54, "τ", "ctrl-t"),
+            (0xBC, "б", "ctrl-,"),
+            (0x57, "'", "ctrl-w"),
+            (0x51, ";", "ctrl-q"),
+        ] {
+            let event = press(key_code, typed, ctrl);
+            assert_eq!(keystrokes(&event), [format!("ctrl-{typed}")]);
+            assert_eq!(latin_keystrokes(&event, true), [us]);
+        }
+        assert_eq!(
+            latin_keystrokes(&press(0x54, "Е", ctrl | Modifiers::SHIFT), true),
+            ["ctrl-shift-t"]
+        );
+    }
+
+    #[test]
+    fn latin_layouts_and_typed_text_have_no_second_reading() {
+        let ctrl = Modifiers::CONTROL;
+        for (key_code, typed) in [
+            (0x32, "é"),
+            (0xC0, "ö"),
+            (0xBA, "ü"),
+            (0xDB, "ß"),
+            (0x51, "a"),
+            (0x49, "ı"),
+            (0xDC, "µ"),
+            (0x45, "€"),
+        ] {
+            assert!(
+                latin_keystrokes(&press(key_code, typed, ctrl), true).is_empty(),
+                "{typed} belongs to a Latin layout"
+            );
+        }
+        assert!(latin_keystrokes(&press(0x54, "е", Modifiers::NONE), true).is_empty());
+        let alt_gr = press(0x4C, "д", ctrl | Modifiers::OPTION);
+        assert!(latin_keystrokes(&alt_gr, true).is_empty());
+        assert_eq!(latin_keystrokes(&alt_gr, false), ["ctrl-alt-l"]);
     }
 
     #[test]
