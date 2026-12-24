@@ -299,6 +299,15 @@ fn hosted_page_owner(target: HWND) -> Option<isize> {
     Some(owner as isize)
 }
 
+fn extension_view_owner(target: HWND) -> Option<isize> {
+    let class = class_of(target);
+    if class != PAGE_CLASS && !class.starts_with(PAGE_WINDOW_CLASS_PREFIX) {
+        return None;
+    }
+    let root = unsafe { GetAncestor(target, GA_ROOT) };
+    (root != target && unsafe { IsWindowEnabled(root) } != 0).then_some(root as isize)
+}
+
 fn docked_devtools_focused(target: HWND) -> bool {
     let root = unsafe { GetAncestor(target, GA_ROOT) };
     *DEVTOOLS_FOCUS != 0 && unsafe { SendMessageW(root, *DEVTOOLS_FOCUS, 0, 0) != 0 }
@@ -350,7 +359,11 @@ fn taken_for(
     if message != WM_KEYDOWN && message != WM_SYSKEYDOWN {
         return None;
     }
-    let owner = hosted_page_owner(target)?;
+    let owner = match hosted_page_owner(target) {
+        Some(owner) => owner,
+        None if escape => return None,
+        None => extension_view_owner(target)?,
+    };
     let (window, mut cx) = PAGE_KEYS.with_borrow(|keys| {
         keys.watched
             .iter()
@@ -1098,6 +1111,78 @@ mod tests {
             "a command that focused a field (the command bar) keeps the keyboard"
         );
         drop(held);
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn a_reserved_shortcut_pressed_in_an_extension_view_goes_to_its_ardia_window_and_back(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        let host = window(&wide("STATIC"), WS_CHILD, ardia.owner);
+        let view = window(&class("Chrome_WidgetWin_1"), WS_CHILD, host);
+        let inner = window(&class(PAGE_CLASS), WS_CHILD, view);
+        for shown in [ardia.owner, host, view, inner] {
+            unsafe { ShowWindow(shown, SW_SHOWNOACTIVATE) };
+        }
+        keyboard_moves(true);
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(
+            sent(view, WM_KEYDOWN, T, true),
+            view,
+            "a view in a window Ardia doesn't watch keeps its keys"
+        );
+        watch(ardia.owner as isize, handle, cx.to_async());
+
+        for target in [view, inner] {
+            FAKE_FOCUS.set(target as isize);
+            assert!(
+                !page_has_keyboard_in(handle),
+                "an extension view isn't a page"
+            );
+            assert_eq!(sent(target, WM_KEYDOWN, T, true), ardia.owner);
+            assert_eq!(repeated(target, T), ardia.owner);
+            assert_eq!(typed(target, 't', T), ardia.owner);
+            assert_eq!(sent(target, WM_KEYUP, T, true), ardia.owner);
+            assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
+            cx.run_until_parked();
+            assert_eq!(
+                FAKE_FOCUS.get(),
+                target as isize,
+                "a command that took nothing for itself leaves the view typing"
+            );
+        }
+        unsafe { EnableWindow(ardia.owner, 0) };
+        assert_eq!(sent(view, WM_KEYDOWN, T, true), view);
+        unsafe { EnableWindow(ardia.owner, 1) };
+
+        assert_eq!(sent(view, WM_KEYDOWN, T, true), ardia.owner);
+        cx.update_window(handle, |_, window, cx| {
+            let field = cx.focus_handle();
+            window.focus(&field, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            ardia.owner as isize,
+            "a command that focused a field (the command bar) keeps the keyboard"
+        );
+        assert_eq!(sent(ardia.owner, WM_KEYUP, T, true), ardia.owner);
+        drop(held);
+
+        assert_eq!(sent(view, WM_KEYDOWN, T, true), view, "a plain T is typing");
+        assert_eq!(typed(view, 't', T), view);
+        assert_eq!(sent(view, WM_KEYUP, T, true), view);
+        let id = ardia_state::WindowId::from("held-behind-a-popup");
+        crate::page_inert::hold(std::sync::Weak::new(), id.clone(), ardia.owner as isize);
+        assert_eq!(
+            sent(view, WM_KEYDOWN, VK_ESCAPE, true),
+            view,
+            "a popup's own Escape stays with it even while the page under it is held"
+        );
+        crate::page_inert::release(&id);
         forget(handle);
     }
 

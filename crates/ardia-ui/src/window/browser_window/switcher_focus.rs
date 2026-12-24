@@ -12,13 +12,20 @@ impl BrowserWindowView {
             window.window_handle().window_id(),
             self.window_id.as_str(),
         );
-        let viewless_page_had_keys =
-            self.host.page_views_never_attach() && self.focus.is_focused(window);
+        let viewless = self.host.page_views_never_attach();
+        let viewless_page_had_keys = viewless && self.focus.is_focused(window);
+        let extension_view = self
+            .popup_natives
+            .focused_slot(window, cx)
+            .filter(|_| viewless)
+            .map(|(slot, _)| slot);
         if !self.switcher_took_page_focus
             && (self.natives.holds_focus(window, cx)
                 || viewless_page_had_keys
+                || extension_view.is_some()
                 || (self.page_focus.is_some() && self.focus.is_focused(window)))
         {
+            self.popup_keys.before_switcher = extension_view;
             self.switcher_took_page_focus = true;
             window.focus(&self.focus, cx);
         }
@@ -34,7 +41,12 @@ impl BrowserWindowView {
             return;
         }
         if self.focus.is_focused(window) {
-            self.refocus_page(window, cx);
+            let view = self.popup_keys.before_switcher.take();
+            let returned = window.is_window_active()
+                && view.is_some_and(|slot| self.popup_natives.focus(&slot, window, cx));
+            if !returned {
+                self.refocus_page(window, cx);
+            }
         }
     }
 }

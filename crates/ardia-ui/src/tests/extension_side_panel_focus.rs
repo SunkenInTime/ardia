@@ -151,6 +151,38 @@ fn a_side_panel_takes_the_keyboard_from_a_page_in_its_own_window_until_that_page
 }
 
 #[gpui::test]
+fn cancelling_the_switcher_gives_a_side_panel_beside_a_separate_page_its_keyboard_back(
+    cx: &mut TestAppContext,
+) {
+    motion_clock::step_by_hand();
+    let browser = separate_page_with_keyboard(cx);
+    browser.new_tab(cx, "https://second.example/");
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    settle(&browser, cx);
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 6);
+    assert!(panel_holds_focus(&browser, cx));
+
+    browser.keys(cx, "ctrl-tab");
+    assert!(crate::sidebar::tab_switcher::is_open(
+        browser.window.as_str()
+    ));
+    assert!(
+        !panel_holds_focus(&browser, cx),
+        "the switcher holds the keyboard while it's open"
+    );
+    browser.keys(cx, "ctrl-escape");
+    frames(&browser, cx, 4);
+    assert!(!crate::sidebar::tab_switcher::is_open(
+        browser.window.as_str()
+    ));
+    assert!(
+        panel_holds_focus(&browser, cx) && !browser.host.page_has_keyboard(),
+        "the panel that had the keyboard gets it back, not the page"
+    );
+}
+
+#[gpui::test]
 fn closing_a_focused_side_panel_hands_the_keyboard_back_to_the_page(cx: &mut TestAppContext) {
     let (browser, tab) = shown_page(cx);
     set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
