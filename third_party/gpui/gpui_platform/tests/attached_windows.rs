@@ -1226,8 +1226,8 @@ mod windows_host {
             "a press in the view to activate its window",
         );
         assert_eq!(
-            *heard.borrow(),
-            [Heard::Focused(view), Heard::Active(true)],
+            heard.borrow().first(),
+            Some(&Heard::Focused(view)),
             "GPUI learns which view has the keyboard before it hears it is active (#15850)"
         );
 
@@ -1242,6 +1242,20 @@ mod windows_host {
             unsafe { GetFocus() },
             page,
             "the view that had the keyboard has it again when its window comes back"
+        );
+        window.set_focused_native_view(None);
+        pump_for(Duration::from_millis(50));
+        heard.borrow_mut().clear();
+        assert_eq!(unsafe { GetFocus() }, hwnd);
+        unsafe { SetFocus(Some(page)).ok() };
+        pump_until(
+            || !heard.borrow().is_empty(),
+            "GPUI to hear that a view took the keyboard from its active window",
+        );
+        assert_eq!(
+            *heard.borrow(),
+            [Heard::Focused(view)],
+            "a view pressed while its window is already active has GPUI's focus too (#16035)"
         );
         window.set_focused_native_view(None);
         unsafe { DestroyWindow(other).ok() };

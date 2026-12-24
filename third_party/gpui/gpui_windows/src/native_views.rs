@@ -365,12 +365,17 @@ impl NativeViews {
     }
 
     pub(crate) fn follow_activation(&self, window: HWND) {
-        let focus = unsafe { GetFocus() };
-        if let Some(id) = self.view_containing(focus) {
-            self.notify_focused(id);
-        } else if focus == window {
+        if !self.follow_keyboard() && unsafe { GetFocus() } == window {
             self.set_focused(window, self.focused.get());
         }
+    }
+
+    pub(crate) fn follow_keyboard(&self) -> bool {
+        let Some(id) = self.view_containing(unsafe { GetFocus() }) else {
+            return false;
+        };
+        self.notify_focused(id);
+        true
     }
 
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> Option<NativeViewId> {

@@ -125,6 +125,7 @@ impl WindowsWindowInner {
             // So, let's eagerly activate the window.
             WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
             WM_ACTIVATE => self.handle_activate_msg(wparam),
+            WM_KILLFOCUS => self.handle_kill_focus_msg(),
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(handle, wparam, lparam),
@@ -1003,6 +1004,16 @@ impl WindowsWindowInner {
             })
             .detach();
 
+        None
+    }
+
+    fn handle_kill_focus_msg(self: &Rc<Self>) -> Option<isize> {
+        let this = self.clone();
+        self.executor
+            .spawn(async move {
+                this.native_views.follow_keyboard();
+            })
+            .detach();
         None
     }
 

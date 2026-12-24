@@ -150,10 +150,12 @@ fn a_side_panel_takes_the_keyboard_from_a_page_in_its_own_window_until_that_page
     );
 }
 
-#[gpui::test]
-fn cancelling_the_switcher_gives_a_side_panel_beside_a_separate_page_its_keyboard_back(
-    cx: &mut TestAppContext,
-) {
+fn leave_ardia(browser: &Browser, cx: &mut TestAppContext) {
+    VisualTestContext::from_window(browser.handle.into(), cx).deactivate_window();
+    frames(browser, cx, 4);
+}
+
+fn switcher_open_over_a_focused_panel(cx: &mut TestAppContext) -> Browser {
     motion_clock::step_by_hand();
     let browser = separate_page_with_keyboard(cx);
     browser.new_tab(cx, "https://second.example/");
@@ -171,6 +173,14 @@ fn cancelling_the_switcher_gives_a_side_panel_beside_a_separate_page_its_keyboar
         !panel_holds_focus(&browser, cx),
         "the switcher holds the keyboard while it's open"
     );
+    browser
+}
+
+#[gpui::test]
+fn cancelling_the_switcher_gives_a_side_panel_beside_a_separate_page_its_keyboard_back(
+    cx: &mut TestAppContext,
+) {
+    let browser = switcher_open_over_a_focused_panel(cx);
     browser.keys(cx, "ctrl-escape");
     frames(&browser, cx, 4);
     assert!(!crate::sidebar::tab_switcher::is_open(
@@ -179,6 +189,35 @@ fn cancelling_the_switcher_gives_a_side_panel_beside_a_separate_page_its_keyboar
     assert!(
         panel_holds_focus(&browser, cx) && !browser.host.page_has_keyboard(),
         "the panel that had the keyboard gets it back, not the page"
+    );
+
+    browser.keys(cx, "ctrl-tab");
+    leave_ardia(&browser, cx);
+    assert!(
+        !crate::sidebar::tab_switcher::is_open(browser.window.as_str())
+            && !panel_holds_focus(&browser, cx),
+        "leaving Ardia closes the switcher and focuses nothing behind the other app"
+    );
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 4);
+    assert!(
+        panel_holds_focus(&browser, cx) && !browser.host.page_has_keyboard(),
+        "coming back gives the panel the keyboard the switcher took (#16035)"
+    );
+}
+
+#[gpui::test]
+fn a_page_pressed_after_leaving_the_switcher_keeps_the_keyboard_from_the_side_panel(
+    cx: &mut TestAppContext,
+) {
+    let browser = switcher_open_over_a_focused_panel(cx);
+    leave_ardia(&browser, cx);
+    press_separate_page(&browser, cx);
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 4);
+    assert!(
+        !panel_holds_focus(&browser, cx) && browser.host.page_has_keyboard(),
+        "the page the user pressed on the way back keeps the keyboard (#16035)"
     );
 }
 
