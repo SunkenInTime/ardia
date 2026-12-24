@@ -1,3 +1,6 @@
+#[cfg(windows)]
+use crate::ipc::socket::Pipe as Stream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream as Stream;
 use std::sync::atomic::Ordering;
 
@@ -13,7 +16,6 @@ impl AppCoordinator {
         stream: &Stream,
         stop: &AtomicBool,
     ) -> Result<Grant, Option<Refused>> {
-        use std::os::fd::AsRawFd;
         let policy = self.control_policy();
         let gate = self.control_gate();
         let instance = Grant {
@@ -24,7 +26,17 @@ impl AppCoordinator {
             return self.register_stream(&gate, connection, instance, stream);
         }
         let peers = gate.peers.lock().clone();
-        let Some((peer, token)) = peers.identify(stream.as_raw_fd()) else {
+        #[cfg(unix)]
+        let identified = {
+            use std::os::fd::AsRawFd;
+            peers.identify(stream.as_raw_fd())
+        };
+        #[cfg(windows)]
+        let identified = {
+            use std::os::windows::io::AsRawHandle;
+            peers.identify(stream.as_raw_handle())
+        };
+        let Some((peer, token)) = identified else {
             platform::refused();
             return Err(None);
         };

@@ -818,6 +818,11 @@ impl PeerSource for AlivePeers {
         None
     }
 
+    #[cfg(windows)]
+    fn identify(&self, _: std::os::windows::io::RawHandle) -> Option<(ControlPeer, PeerToken)> {
+        None
+    }
+
     fn alive(&self, _: &PeerToken) -> bool {
         true
     }
@@ -1031,14 +1036,9 @@ fn windows_devtools_requires_both_engine_services_before_returning_a_grant() {
 
     for (issuer, revoker) in [(false, false), (true, false), (false, true), (true, true)] {
         let (app, engine) = coordinator_with_control(true);
-        app.admit_same_user_peer(
-            51,
-            false,
-            crate::ipc::socket::Pipe::from(std::os::windows::io::OwnedHandle::from(
-                tempfile::tempfile().unwrap(),
-            )),
-        )
-        .expect("a live Windows peer");
+        let (peer, _other) = PeerHandle::pair();
+        app.register_live(&app.control_gate(), 51, Grant::default(), peer)
+            .expect("a live Windows peer");
         engine.take_calls();
         if issuer {
             engine.set_service_handler(DEVTOOLS_ENDPOINT_CALL, |_, args| {
@@ -1097,8 +1097,8 @@ fn an_abandoned_revoker_probe_never_issues_a_devtools_grant() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let (app, engine) = coordinator_with_control(true);
-    let pipe = std::os::windows::io::OwnedHandle::from(tempfile::tempfile().unwrap());
-    app.admit_same_user_peer(61, false, crate::ipc::socket::Pipe::from(pipe))
+    let (peer, _other) = PeerHandle::pair();
+    app.register_live(&app.control_gate(), 61, Grant::default(), peer)
         .expect("a live Windows peer");
     engine.set_service_handler(DEVTOOLS_REVOKE_CALL, |_, _| {
         Ok(serde_json::json!({"revoked": false, "closed": 0}))
@@ -1147,7 +1147,6 @@ fn devtools_grants_end_when_the_peer_closes_or_control_turns_off() {
     for id in 41..=44 {
         let (peer, other) = PeerHandle::pair();
         peers.push(other);
-        #[cfg(unix)]
         app.register_live(
             &app.control_gate(),
             id,
@@ -1158,9 +1157,6 @@ fn devtools_grants_end_when_the_peer_closes_or_control_turns_off() {
             peer,
         )
         .expect("live peer");
-        #[cfg(windows)]
-        app.admit_same_user_peer(id, id == 43, peer.into_pipe())
-            .expect("live peer");
     }
     assert_eq!(app.claim_control_token_scope(0), Some(TokenScope::Server));
     for id in [41, 42] {

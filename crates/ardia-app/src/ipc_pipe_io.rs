@@ -154,7 +154,7 @@ impl Drop for PendingIo<'_> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Pipe(Arc<Handle>);
+pub struct Pipe(Arc<Handle>);
 
 impl From<OwnedHandle> for Pipe {
     fn from(file: OwnedHandle) -> Self {
