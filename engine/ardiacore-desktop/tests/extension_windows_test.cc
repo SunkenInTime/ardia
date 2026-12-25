@@ -435,6 +435,7 @@ void ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow() {
   EXPECT(OpenerHostsTheNewTab(4, 4));
   EXPECT(!OpenerHostsTheNewTab(4, 5));
   EXPECT(!OpenerHostsTheNewTab(kNoWindow, kNoWindow));
+}
 
 void AClosingTabKeepsItsPlaceUntilItGoes() {
   windows::Membership membership;
@@ -454,8 +455,6 @@ void AClosingTabKeepsItsPlaceUntilItGoes() {
     hosted.push_back({.tab = tab, .parent = 1, .before = tab == 11 || tab == 12 ? 13 : windows::kNoTab});
   }
   EXPECT((membership.Place(hosted) == Placed{{{1, 0}, before}}));
-}
-
 }
 
 int main() {

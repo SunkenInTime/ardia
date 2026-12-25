@@ -1587,7 +1587,7 @@ index 0000000..64fdc13
 +               return last.second.app_window == closing.first;
 +             });
 +    });
-+    if (std::ranges::any_of(closing_, [this](const auto& closing) {
++    if (std::ranges::any_of(closing_, [](const auto& closing) {
 +          return closing.second && HoldsClosing(closing.second);
 +        })) {
 +      ScheduleRefresh(kClosingSettle);
