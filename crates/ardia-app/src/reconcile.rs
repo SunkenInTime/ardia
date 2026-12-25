@@ -5934,13 +5934,20 @@ mod tests {
             );
             assert_eq!(front(), h.app.engine_tab(&peek), "{backend:?}");
 
-            h.slots(Vec::new());
             h.app
                 .dispatch_action(Action::ClosePeek {
                     window: h.window.clone(),
                 })
                 .unwrap();
             h.pump_all();
+            assert!(
+                h.app
+                    .store()
+                    .snapshot()
+                    .shown_peek(h.window.as_str())
+                    .is_none(),
+                "{backend:?}"
+            );
             assert_eq!(front(), h.app.engine_tab(&h.tab), "{backend:?}");
         }
     }
