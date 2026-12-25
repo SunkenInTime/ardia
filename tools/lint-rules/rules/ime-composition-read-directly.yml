@@ -1,0 +1,19 @@
+id: ime-composition-read-directly
+language: rust
+severity: error
+message: "this reads the IME's composition directly, where an error code is a negative length: cast to usize it asks for more memory than exists and ends the app"
+note: "Call read_ime_composition or parse_ime_composition_string in gpui_windows/src/events.rs. They treat a negative length as no data and keep only the bytes Windows wrote."
+files:
+  - third_party/gpui/gpui_windows/src/**
+  - crates/**
+rule:
+  all:
+    - kind: identifier
+    - regex: '^ImmGetCompositionString[AW]$'
+    - not:
+        inside:
+          stopBy: end
+          kind: function_item
+          has:
+            field: name
+            regex: '^(read_ime_composition|retrieve_composition_cursor_position)$'

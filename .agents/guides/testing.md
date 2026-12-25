@@ -401,7 +401,7 @@ reports linked test executables. The final archive list still comes from the sel
 libraries. Both packing and doctests must finish before pruning the target or writing the manifest. Linux readers
 unmount the disposable overlay during upload and check the unmount result before sticky disk post actions.
 The test step lists the chunks and runs them, then the harnesses one at a time (they share the desktop), then the
-`gpui_windows` checks (window icon, foreign window shade, window frame, taskbar icon, file dialogs, shadow knockout,
+`gpui_windows` checks (window icon, foreign window shade, window frame, taskbar icon, file dialogs, shadow knockout, input method text,
 `GPUI_WINDOWS_CHECKS` in `gpui-tests.py`, each with its exact passing count) from the built lib test binary
 whenever `gpui_windows` is tested. `verify-windows` then checks that every listed test passed exactly once. A chunk that takes five
 seconds or more prints its test names.

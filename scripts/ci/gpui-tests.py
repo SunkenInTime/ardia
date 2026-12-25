@@ -363,6 +363,7 @@ GPUI_WINDOWS_CHECKS = (
     ("taskbar icon", "taskbar_icon::", ("--test-threads=1",), 7),
     ("file dialogs", "dialog::tests::", ("--include-ignored", "--test-threads=1"), 13),
     ("shadow knockout", "fast::layers::tests::a_knocked_out_shadow", (), 1),
+    ("input method text", "ime_composition", ("a_committed_ime_result",), 4),
 )
 
 
