@@ -233,13 +233,10 @@
       "title": "Spaces / Profiles",
       "core": "ardia-sync-merge, ardia-mobile-store",
       "macos": "shared",
-      "windows": "tracked:#13142",
-      "linux": "tracked:#13142",
+      "windows": "shared",
+      "linux": "shared",
       "iphone": "shared",
-      "android": "shared",
-      "needs": [
-        "op:profile.unloadIdleProfile"
-      ]
+      "android": "shared"
     },
     "tab-groups-and-tidy": {
       "title": "Tab groups and Tidy Tabs",
@@ -879,14 +876,11 @@
     },
     "openLinksInApps": {
       "macos": "implemented",
-      "windows": "tracked:#13143",
-      "linux": "tracked:#13143",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "implemented",
       "android": "implemented",
-      "mobileKey": "browsing.appLinks",
-      "needs": [
-        "stub:ardia-app.coordinator.platform#AppCoordinator::SUPPORTS_APP_SHIMS"
-      ]
+      "mobileKey": "browsing.appLinks"
     },
     "openLinksInLittleArdia": {
       "macos": "implemented",
@@ -1382,14 +1376,10 @@
     },
     "unloadProfilesAfter": {
       "macos": "implemented",
-      "windows": "tracked:#13142",
-      "linux": "tracked:#13142",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-session-and-resource-policy",
-      "android": "desktop-only:desktop-session-and-resource-policy",
-      "needs": [
-        "op:profile.sleepIdleProfile",
-        "op:profile.unloadIdleProfile"
-      ]
+      "android": "desktop-only:desktop-session-and-resource-policy"
     },
     "unreadHiddenSites": {
       "macos": "implemented",
@@ -1518,13 +1508,10 @@
     },
     "capture": {
       "macos": "implemented",
-      "windows": "tracked:#12460",
-      "linux": "tracked:#12460",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-workflow-command",
-      "android": "desktop-only:desktop-workflow-command",
-      "needs": [
-        "stub:ardia-app.capture#AppCopies::takes_frames"
-      ]
+      "android": "desktop-only:desktop-workflow-command"
     },
     "captureFullPage": {
       "macos": "implemented",
@@ -1535,13 +1522,10 @@
     },
     "captureVisiblePage": {
       "macos": "implemented",
-      "windows": "tracked:#12460",
-      "linux": "tracked:#12460",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-workflow-command",
-      "android": "desktop-only:desktop-workflow-command",
-      "needs": [
-        "stub:ardia-app.capture#AppCopies::takes_frames"
-      ]
+      "android": "desktop-only:desktop-workflow-command"
     },
     "caretBrowsing": {
       "macos": "implemented",

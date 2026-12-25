@@ -2,6 +2,7 @@
 #define ARDIA_DESKTOP_AC_DESKTOP_IDLE_PROFILES_H_
 
 #include <string>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/values.h"
@@ -20,6 +21,7 @@ struct DesktopIdleProfileHooks {
   base::RepeatingCallback<bool(const BrowserWindowInterface*)> hidden_page;
   base::RepeatingCallback<bool(Profile*)> shows_extension_view;
   base::RepeatingCallback<void(Profile*)> close_pages;
+  base::RepeatingCallback<std::vector<int>(content::WebContents*)> kept_awake;
 };
 
 base::DictValue SleepIdleProfileAnswer(Profile* profile,

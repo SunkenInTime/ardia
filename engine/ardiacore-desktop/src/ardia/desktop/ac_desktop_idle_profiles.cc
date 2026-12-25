@@ -1,6 +1,5 @@
 #include "ardia/desktop/ac_desktop_idle_profiles.h"
 
-#include <algorithm>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -9,9 +8,11 @@
 
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
+#include "ardia/desktop/ac_desktop_sleep_core.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
 #include "chrome/browser/ardia/ac_profile_deletion.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
@@ -31,7 +32,9 @@
 #include "components/performance_manager/public/graph/graph.h"
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/public/performance_manager.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
+#include "url/gurl.h"
 
 namespace ardia::desktop {
 
@@ -93,18 +96,45 @@ std::optional<std::string> PagesOf(Profile* profile,
   return std::nullopt;
 }
 
-bool CanSleep(content::WebContents* contents) {
+bool ShowsNothing(content::WebContents* contents) {
+  const GURL& url = contents->GetLastCommittedURL();
+  return !contents->WasDiscarded() && !contents->IsLoading() &&
+         !contents->HasOpener() && (url.is_empty() || url.IsAboutBlank()) &&
+         contents->GetController().GetEntryCount() <= 1 &&
+         !contents->GetController().GetPendingEntry();
+}
+
+std::string PageHeldBy(const std::vector<int>& codes) {
+  std::string held = "page";
+  for (int code : codes) {
+    held += " " + base::NumberToString(code);
+  }
+  return held;
+}
+
+std::optional<std::string> KeptFromSleepBy(
+    content::WebContents* contents,
+    const DesktopIdleProfileHooks& hooks) {
   using performance_manager::PerformanceManager;
   DesktopTabObserver* observer = DesktopTabObserver::FromWebContents(contents);
   if (!observer || observer->closing_after_unload() ||
       DesktopLeaveQuestion::Asking(contents)) {
-    return false;
+    return "closing";
   }
   if (contents->WasDiscarded()) {
-    return true;
+    return std::nullopt;
   }
-  if (contents->NeedToFireBeforeUnload() || !PerformanceManager::IsAvailable()) {
-    return false;
+  if (contents->NeedToFireBeforeUnload()) {
+    return PageHeldBy({kDesktopKeptByBeforeUnload});
+  }
+  if (hooks.kept_awake) {
+    const std::vector<int> codes = hooks.kept_awake.Run(contents);
+    if (!codes.empty()) {
+      return PageHeldBy(codes);
+    }
+  }
+  if (!PerformanceManager::IsAvailable()) {
+    return PageHeldBy({kDesktopSleepUnavailable});
   }
   base::WeakPtr<performance_manager::PageNode> page =
       PerformanceManager::GetPrimaryPageNodeForWebContents(contents);
@@ -112,7 +142,7 @@ bool CanSleep(content::WebContents* contents) {
       page ? policies::DiscardEligibilityPolicy::GetFromGraph(page->GetGraph())
            : nullptr;
   if (!eligibility) {
-    return false;
+    return PageHeldBy({kDesktopSleepUnavailable});
   }
   std::vector<policies::CannotDiscardReason> kept_by;
   if (eligibility->CanDiscardWithCustomRecentVisibilityWindow(
@@ -120,12 +150,17 @@ bool CanSleep(content::WebContents* contents) {
           policies::DiscardEligibilityPolicy::DiscardReason::PROACTIVE,
           base::TimeDelta(),
           &kept_by) == policies::CanDiscardResult::kEligible) {
-    return true;
+    return std::nullopt;
   }
-  return !kept_by.empty() &&
-         std::ranges::all_of(kept_by, [](policies::CannotDiscardReason kept) {
-           return kept == policies::CannotDiscardReason::kActiveTab;
-         });
+  std::vector<int> codes;
+  for (policies::CannotDiscardReason kept : kept_by) {
+    if (kept != policies::CannotDiscardReason::kActiveTab) {
+      codes.push_back(static_cast<int>(kept));
+    }
+  }
+  return !kept_by.empty() && codes.empty()
+             ? std::nullopt
+             : std::optional<std::string>(PageHeldBy(codes));
 }
 
 std::optional<std::string> SleepIdleDesktopProfile(
@@ -146,15 +181,21 @@ std::optional<std::string> SleepIdleDesktopProfile(
     if (!hosted.contains(page)) {
       return "tab";
     }
+    if (ShowsNothing(page)) {
+      continue;
+    }
     if (!CanKeepTabHistory(page)) {
       return "history";
     }
-    if (!CanSleep(page)) {
-      return "page";
+    if (std::optional<std::string> kept = KeptFromSleepBy(page, hooks)) {
+      return kept;
     }
   }
   bool settling = false;
   for (content::WebContents* page : pages) {
+    if (ShowsNothing(page)) {
+      continue;
+    }
     settling |= !page->WasDiscarded();
     if (std::string_view(DiscardDesktopTab(page)) == "refused") {
       return "page";
@@ -208,7 +249,9 @@ base::DictValue UnloadIdleProfileAnswer(Profile* profile,
 }
 
 bool UnloadDesktopTabKeepingHistory(content::WebContents* contents) {
-  if (!contents->WasDiscarded() || browser_shutdown::IsTryingToQuit()) {
+  const bool blank = ShowsNothing(contents);
+  if ((!contents->WasDiscarded() && !blank) ||
+      browser_shutdown::IsTryingToQuit()) {
     return false;
   }
   Browser* browser = DesktopHostCore::BrowserOf(contents);
@@ -219,7 +262,8 @@ bool UnloadDesktopTabKeepingHistory(content::WebContents* contents) {
   }
   TabStripModel* model = browser->GetTabStripModel();
   const int index = model->GetIndexOfWebContents(contents);
-  if (index == TabStripModel::kNoTab || !KeepTabHistoryWhenClosed(contents)) {
+  if (index == TabStripModel::kNoTab ||
+      (!blank && !KeepTabHistoryWhenClosed(contents))) {
     return false;
   }
   observer->set_closed_by_host();

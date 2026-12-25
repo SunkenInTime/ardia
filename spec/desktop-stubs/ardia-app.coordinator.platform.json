@@ -3,7 +3,7 @@
   "stubs": {
     "AppCoordinator::CAN_WAKE_HIDDEN_PAGE": "desktop-only:hidden-page-shelf-is-macos-only",
     "AppCoordinator::PRELOAD_MENU_EXTENSIONS": "desktop-only:macos-native-menus",
-    "AppCoordinator::SUPPORTS_APP_SHIMS": "tracked:#13143",
+    "AppCoordinator::SUPPORTS_APP_SHIMS": "desktop-only:the-engine-names-the-installed-app",
     "AppCoordinator::SUPPORTS_PIP_GLASS": "desktop-only:liquid-glass-is-an-apple-material",
     "AppCoordinator::USES_PAGE_SCRIPT_TINT": "desktop-only:page-tint-comes-from-the-engine",
     "AppCoordinator::cancel_scroll_for_engine_tab": "desktop-only:appkit-event-path",

@@ -3093,6 +3093,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
               });
         },
         base::Unretained(this));
+    hooks.kept_awake = base::BindRepeating(&LinuxTabKeptAwakeCodesNow);
     hooks.shows_extension_view = base::BindRepeating(
         [](const LinuxAppHost* host, Profile* profile) {
           return std::ranges::any_of(

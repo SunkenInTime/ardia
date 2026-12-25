@@ -1461,9 +1461,6 @@
         "wireOp": "discard",
         "payloadKeys": [
           "unload"
-        ],
-        "cppIgnoredKeys": [
-          "unload"
         ]
       },
       "macos": {
@@ -1473,8 +1470,8 @@
       },
       "platforms": {
         "macos": "supported",
-        "linux": "tracked",
-        "windows": "tracked"
+        "linux": "supported",
+        "windows": "supported"
       }
     },
     "wakeIfSleeping": {
