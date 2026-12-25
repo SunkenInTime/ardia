@@ -71,7 +71,7 @@ impl Frames {
     fn keep(&self, picture: Kept, per_point: f64) -> CaptureFrame {
         let frame = self.last.fetch_add(1, Ordering::Relaxed) + 1;
         let mut bgra = picture.rgba.clone();
-        for pixel in bgra.chunks_exact_mut(BYTES) {
+        for pixel in bgra.as_chunks_mut::<BYTES>().0 {
             pixel.swap(0, 2);
         }
         let taken = CaptureFrame {
