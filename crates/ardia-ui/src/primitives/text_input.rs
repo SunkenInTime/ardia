@@ -3640,6 +3640,7 @@ struct InputShape {
     text: SharedString,
     placeholder: bool,
     font: gpui::Font,
+    font_id: gpui::FontId,
     font_size: Pixels,
     color: Hsla,
     scale: f32,
@@ -3677,6 +3678,7 @@ impl InputLine {
         };
         let mut font = window.text_style().font();
         font.weight = style.weight;
+        let font_id = window.text_system().resolve_font(&font);
         let font_size = px(style.font_size);
         let scale = window.scale_factor();
         let wrap_width = input
@@ -3693,6 +3695,7 @@ impl InputLine {
             && shape.placeholder == placeholder
             && shape.text == self.displayed
             && shape.font == font
+            && shape.font_id == font_id
             && shape.font_size == font_size
             && shape.color == color
             && shape.scale == scale
@@ -3724,6 +3727,7 @@ impl InputLine {
                 && let Some(prev) = &input.viewport.shape
                 && prev.placeholder == placeholder
                 && prev.font == font
+                && prev.font_id == font_id
                 && prev.font_size == font_size
                 && prev.color == color
                 && prev.scale == scale
@@ -3821,6 +3825,7 @@ impl InputLine {
             text,
             placeholder,
             font,
+            font_id,
             font_size,
             color,
             scale,
@@ -4154,7 +4159,8 @@ impl Element for InputLine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
+    use crate::primitives::steady_weight::tests::WeightedWidths;
+    use gpui::{TestAppContext, TestDispatcher, VisualTestContext};
 
     const CHAR: f32 = 7.8;
     const FIELD_WIDTH: f32 = 82.;
@@ -4257,6 +4263,35 @@ mod tests {
             cx.run_until_parked();
             assert!(!Rc::ptr_eq(&edited, &shape(cx)));
         }
+    }
+
+    #[test]
+    fn text_is_shaped_again_when_its_font_resolves_to_another_face() {
+        let fonts = WeightedWidths::new();
+        let mut cx =
+            TestAppContext::build_with_text_system(TestDispatcher::new(0), None, fonts.clone());
+        for (multiline, text) in [(false, ""), (false, "one"), (true, "one\ntwo")] {
+            let (input, cx) = field(&mut cx, multiline);
+            type_text(&input, cx, text);
+            let shape = |cx: &mut VisualTestContext| {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+                input.read_with(cx, |input, _| input.viewport.shape.clone().unwrap())
+            };
+            let before = shape(cx);
+            assert!(Rc::ptr_eq(&before, &shape(cx)));
+            fonts.move_every_face();
+            cx.update(|_, cx| cx.text_system().add_fonts(Vec::new()).unwrap());
+            let after = shape(cx);
+            assert!(before.font == after.font && before.font_id != after.font_id);
+            if let (Some(before), Some(after)) = (&before.wrapped, &after.wrapped) {
+                assert_eq!(after.paragraphs.len(), 2);
+                for (before, after) in before.paragraphs.iter().zip(&after.paragraphs) {
+                    assert!(!Rc::ptr_eq(&before.line, &after.line));
+                }
+            }
+        }
+        cx.quit();
     }
 
     type Answers =

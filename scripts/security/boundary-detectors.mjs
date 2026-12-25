@@ -163,8 +163,6 @@ const memo = (kind, path, text, compute) => {
   return remembered.get(key);
 };
 
-export const evaluateCalls = (path, text) => (text.includes("evaluate") ? memo("evaluate", path, text, () => calls(parse(path, text), "evaluate").length) : 0);
-
 export const listenerCalls = (path, text) => memo("listener", path, text, () => calls(parse(path, text), "addEventListener"));
 
 export const messageCalls = (path, text) =>

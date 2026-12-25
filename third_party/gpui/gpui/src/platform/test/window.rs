@@ -845,6 +845,10 @@ impl PlatformWindow for TestWindow {
         self.0.lock().composites_opacity_groups
     }
 
+    fn blurs_painted_frame(&self) -> bool {
+        !self.composites_opacity_groups()
+    }
+
     fn knocks_out_shadows(&self) -> bool {
         true
     }

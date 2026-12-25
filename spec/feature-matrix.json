@@ -44,7 +44,7 @@
       "title": "Auto-archive inactive tabs",
       "core": "ardia-browsing-core",
       "macos": "shared",
-      "windows": "tracked:#16038",
+      "windows": "shared",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared"
@@ -219,6 +219,15 @@
       "linux": "tracked:#11987",
       "iphone": "shared",
       "android": "shared"
+    },
+    "sidebar-library": {
+      "title": "Library page past the first Space",
+      "core": "platform-native",
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
+      "iphone": "desktop-only:desktop-sidebar-and-desktop-tabs",
+      "android": "desktop-only:desktop-sidebar-and-desktop-tabs"
     },
     "spaces": {
       "title": "Spaces / Profiles",
@@ -417,7 +426,7 @@
     },
     "cleanUpInactiveTabsAfterMinutes": {
       "macos": "shared",
-      "windows": "tracked:#16038",
+      "windows": "shared",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared",
@@ -608,7 +617,7 @@
       "macos": "implemented",
       "windows": "tracked:#8163",
       "linux": "tracked:#8164",
-      "iphone": "tracked:#11177",
+      "iphone": "implemented",
       "android": "implemented",
       "mobileKey": "settings.barMatchesPage"
     },
@@ -652,7 +661,7 @@
       "macos": "implemented",
       "windows": "not-applicable:liquid-glass-is-an-apple-material",
       "linux": "not-applicable:liquid-glass-is-an-apple-material",
-      "iphone": "tracked:#11177",
+      "iphone": "implemented",
       "android": "desktop-only:liquid-glass-apple-only",
       "mobileKey": "settings.barTint"
     },
@@ -660,7 +669,7 @@
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
-      "iphone": "tracked:#13266",
+      "iphone": "implemented",
       "android": "implemented",
       "mobileKey": "settings.collapseBottomBar"
     },
@@ -675,7 +684,7 @@
       "macos": "implemented",
       "windows": "not-applicable:liquid-glass-is-an-apple-material",
       "linux": "not-applicable:liquid-glass-is-an-apple-material",
-      "iphone": "tracked:#11177",
+      "iphone": "desktop-only:iphone-bars-are-always-liquid-glass",
       "android": "implemented",
       "mobileKey": "settings.interfaceStyle"
     },
@@ -1566,7 +1575,7 @@
     },
     "cleanUpTabs": {
       "macos": "shared",
-      "windows": "tracked:#16038",
+      "windows": "shared",
       "linux": "shared",
       "iphone": "shared",
       "android": "shared",
@@ -2487,6 +2496,13 @@
       "linux": "implemented",
       "iphone": "implemented",
       "android": "implemented"
+    },
+    "toggleSidePanel": {
+      "macos": "implemented",
+      "windows": "implemented",
+      "linux": "implemented",
+      "iphone": "desktop-only:desktop-extensions-and-plugins",
+      "android": "desktop-only:desktop-extensions-and-plugins"
     },
     "toggleSidebar": {
       "macos": "implemented",

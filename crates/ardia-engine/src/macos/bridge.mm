@@ -7,6 +7,7 @@
 #import "ArdiaCore.h"
 #import "answers.h"
 #import "code_range.h"
+#import "link_event.h"
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
@@ -2967,6 +2968,10 @@ NSDictionary<NSString *, TabOp> *TabOps() {
         ardia_pip::NoteHostShown(tab, shown);
       }),
       @"noteInShownSlot" : TAB_VOID([tab noteInShownSlot]),
+      @"setPopupMaxHeight" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
+        if ([tab respondsToSelector:@selector(setPopupMaxHeight:)]) [tab setPopupMaxHeight:Int(a, @"height")];
+        return nil;
+      },
       @"setTemporary" : TAB_VOID(tab.temporary = Flag(a, @"temporary")),
       @"setTemporarySource" : TAB_VOID([tab setTemporarySource:Absent(a, @"source") ? nil : NeedTab(a, @"source")]),
       @"discard" : TAB_BOOL([tab discard]),
@@ -3884,6 +3889,20 @@ void InstallModals() {
 
 }
 
+namespace {
+
+void BecomeBackgroundApp() {
+  if (NSApp) {
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    return;
+  }
+  ProcessSerialNumber own = {0, kCurrentProcess};
+  const OSStatus status = TransformProcessType(&own, kProcessTransformToBackgroundApplication);
+  if (status != noErr) NSLog(@"[ardia-engine] background: macOS still lists this app as a normal one (%d)", (int)status);
+}
+
+}
+
 extern "C" ArdiaBridgeStatus ardia_bridge_install_background_guard(void) {
   return Guarded([&]() -> ArdiaBridgeStatus {
     bool expected = false;
@@ -3891,7 +3910,7 @@ extern "C" ArdiaBridgeStatus ardia_bridge_install_background_guard(void) {
     guard::InstallWindowLevels();
     guard::InstallActivation();
     guard::InstallModals();
-    if (NSApp) [NSApp setActivationPolicy:NSApplicationActivationPolicyProhibited];
+    BecomeBackgroundApp();
     return ARDIA_BRIDGE_OK;
   });
 }
@@ -4715,6 +4734,7 @@ NSArray<NSString *> *DocumentURLs(NSAppleEventDescriptor *event) {
 
 - (void)open:(NSArray<NSString *> *)urls from:(NSAppleEventDescriptor *)event {
   NSMutableDictionary *opened = [@{@"event" : @"openUrls", @"urls" : urls} mutableCopy];
+  if (ardia_links::OpenedInBackground(event, NSApp.active)) opened[@"focus"] = @NO;
   pid_t pid = 0;
   NSData *token = [event attributeDescriptorForKeyword:keySenderAuditTokenAttr].data;
   if (token.length == sizeof(audit_token_t)) {

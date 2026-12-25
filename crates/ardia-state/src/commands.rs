@@ -2,6 +2,9 @@ use crate::macros::string_enum;
 
 mod availability;
 pub use availability::*;
+mod variants;
+pub use variants::SORT_TABS;
+use variants::{APPEARANCE, AUTOFILL, BOOKMARKS_BAR, PINS, TAB_LAYOUTS};
 
 string_enum!(Command {
     NewTab = "newTab",
@@ -36,6 +39,7 @@ string_enum!(Command {
     SetTabLayout = "setTabLayout",
     ToggleSidebarSide = "toggleSidebarSide",
     ToggleSidebar = "toggleSidebar",
+    ToggleSidePanel = "toggleSidePanel",
     ToggleCompactToolbar = "toggleCompactToolbar",
     TogglePinnedFold = "togglePinnedFold",
     OpenSplitPane = "openSplitPane",
@@ -349,27 +353,6 @@ impl CommandSpec {
     }
 }
 
-pub const SORT_TABS: &[Variant] = &[
-    variant("site", "Sort Tabs by Site"),
-    variant("title", "Sort Tabs by Title"),
-];
-
-const APPEARANCE: &[Variant] = &[
-    variant("auto", "Automatic")
-        .bar("Use System Appearance")
-        .symbol("circle.lefthalf.filled"),
-    variant("light", "Light")
-        .bar("Light Appearance")
-        .symbol("sun.max"),
-    variant("dark", "Dark")
-        .bar("Dark Appearance")
-        .symbol("moon"),
-];
-const TAB_LAYOUTS: &[Variant] = &[
-    variant("sidebarLeft", "Sidebar on Left").symbol("sidebar.left"),
-    variant("sidebarRight", "Sidebar on Right").symbol("sidebar.right"),
-    variant("top", "Top Tab Bar").symbol("menubar.rectangle"),
-];
 const SELECT_TAB: &[Variant] = &[
     variant("1", "Select Tab 1").keys(&["⌘1"]),
     variant("2", "Select Tab 2").keys(&["⌘2"]),
@@ -380,23 +363,9 @@ const SELECT_TAB: &[Variant] = &[
     variant("7", "Select Tab 7").keys(&["⌘7"]),
     variant("8", "Select Tab 8").keys(&["⌘8"]),
 ];
-const PINS: &[Variant] = &[
-    variant("tile", "Move Pinned Tab to Top Apps"),
-    variant("row", "Move to Top Apps"),
-];
-const BOOKMARKS_BAR: &[Variant] = &[
-    variant("always", "Always"),
-    variant("newTab", "On New Tab Only"),
-    variant("never", "Never"),
-];
 const SWITCHER: &[Variant] = &[
     variant("forward", "Tab Switcher (forward)").keys(&["⌃⇥"]),
     variant("backward", "Tab Switcher (backward)").keys(&["⌃⇧⇥"]),
-];
-const AUTOFILL: &[Variant] = &[
-    variant("contact", "Contact…"),
-    variant("passwords", "Passwords…"),
-    variant("creditCard", "Credit Card…"),
 ];
 
 pub const COMMANDS: &[CommandSpec] = &[
@@ -504,6 +473,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     spec(Command::ToggleSidebar, "Auto-Hide Tabs")
         .symbol("sidebar.left")
         .keys(&["⌘S", "⇧⌘L", "⇧⌘F"])
+        .window_off(),
+    spec(Command::ToggleSidePanel, "Toggle Side Panel")
+        .symbol("sidebar.right")
         .window_off(),
     spec(Command::ToggleCompactToolbar, "Compact Toolbar")
         .symbol("rectangle.compress.vertical")

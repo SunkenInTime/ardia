@@ -50,9 +50,19 @@ pub(crate) struct Schedule {
     pub(crate) running: bool,
     look_due: Option<Instant>,
     changed: Changed,
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(crate) watched: crate::folder_news::Watched,
 }
 
 impl Schedule {
+    pub(crate) fn now(&self) -> Instant {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(held) = self.watched.clock {
+            return held;
+        }
+        Instant::now()
+    }
+
     pub(crate) fn next_step(&mut self, now: Instant) -> NextStep {
         if self.due.is_some_and(|due| due <= now) {
             return NextStep::Cycle;
@@ -72,6 +82,10 @@ impl Schedule {
         self.due = None;
         self.next_wake = NextWake::None;
         self.running = true;
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            self.watched.cycles += 1;
+        }
         (
             std::mem::take(&mut self.force_passwords),
             self.take_changed(),

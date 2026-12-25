@@ -1275,7 +1275,7 @@ impl Element for Img {
                 let new_bounds = self
                     .style
                     .object_fit
-                    .get_bounds(bounds, data.size(layout_state.frame_index));
+                    .fit(bounds, data.render_size(layout_state.frame_index));
                 window
                     .paint_image(
                         bounds,
@@ -1324,7 +1324,7 @@ impl Element for Img {
                     }
                     let new_bounds = image_style
                         .object_fit
-                        .get_bounds(bounds, data.size(layout_state.frame_index));
+                        .fit(bounds, data.render_size(layout_state.frame_index));
                     let corner_radii = style.corner_radii.to_pixels(window.current_rem_size());
                     window
                         .paint_image(
@@ -2046,6 +2046,53 @@ mod tests {
                 size: size(px(50.).scale(scale_factor), px(100.).scale(scale_factor)),
             }
         );
+    }
+
+    #[gpui::test]
+    fn svg_image_object_fit_uses_the_display_size(cx: &mut TestAppContext) {
+        let image = cx.update(|cx| {
+            cx.svg_renderer()
+                .render_single_frame(
+                    br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"/>"#,
+                    1.,
+                )
+                .unwrap()
+        });
+        let window = cx.add_empty_window();
+        let cases: [(&str, fn() -> ObjectFit, Bounds<Pixels>); 2] = [
+            (
+                "none",
+                || ObjectFit::None,
+                Bounds::new(point(px(0.), px(0.)), size(px(24.), px(24.))),
+            ),
+            (
+                "scale down",
+                || ObjectFit::ScaleDown,
+                Bounds::new(point(px(3.), px(3.)), size(px(24.), px(24.))),
+            ),
+        ];
+        for (name, object_fit, expected) in cases {
+            let paint = |window: &mut crate::VisualTestContext| {
+                window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
+                    img(ImageSource::Render(image.clone()))
+                        .size(px(30.))
+                        .object_fit(object_fit())
+                        .into_any_element()
+                })
+            };
+            paint(window);
+            window.run_until_parked();
+            paint(window);
+            window.update(|window, _| {
+                let sprites = &window.rendered_frame.scene.polychrome_sprites;
+                let sprite = sprites.last().expect("the image should paint a sprite");
+                assert_eq!(
+                    sprite.bounds,
+                    expected.scale(window.scale_factor()),
+                    "{name}"
+                );
+            });
+        }
     }
 
     #[gpui::test]

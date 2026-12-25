@@ -1,10 +1,10 @@
 {
   "source": "crates/ardia-app/src/boot/platform.rs",
   "stubs": {
-    "configure_prewarm": "tracked:#5077",
-    "enter_pty_if_requested": "tracked:#5077",
-    "install_background_guard": "tracked:#5077",
-    "start_gpu_access": "tracked:#5077",
+    "configure_prewarm": "desktop-only:sparkle-is-the-macos-updater",
+    "enter_pty_if_requested": "desktop-only:plugin-terminals-use-a-pty-adapter",
+    "install_background_guard": "desktop-only:appkit-event-path",
+    "start_gpu_access": "tracked:#13550",
     "watch_appkit": "desktop-only:appkit-event-path"
   }
 }

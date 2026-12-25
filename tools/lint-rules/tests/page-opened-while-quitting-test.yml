@@ -1,0 +1,8 @@
+id: page-opened-while-quitting
+valid:
+  - 'fn materialize(&self) { if self.is_shutting_down() { return None; } match engine.open_tab(window, page) { Ok(tab) => tab, Err(_) => return None } }'
+  - 'async fn run(app: Arc<AppCoordinator>) { let held = app.reserve_hidden(profile, purpose, frame, deadline, valid).await?; let tab = engine.open_tab(held.window, page); }'
+  - '#[cfg(test)] mod tests { fn page() { engine.open_tab(window, page); } }'
+invalid:
+  - 'fn finish_restore(&self) { let tab = engine.restore_tab(window, Some(text), profile, false, None); }'
+  - 'fn blocker_page(&self) { let opened = engine.open_tab(window, OpenTab { url, profile, foreground: true, container: None }); }'

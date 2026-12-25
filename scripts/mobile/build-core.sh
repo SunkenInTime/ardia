@@ -119,7 +119,7 @@ cd "$root"
 for target in "${targets[@]}"; do
   cargo build --locked --profile "$profile" --target "$target" -p ardia-mobile
 done
-cargo build --locked -p ardia-uniffi-bindgen
+cargo build --locked --config 'profile.dev.package."*".opt-level=0' -p ardia-uniffi-bindgen
 bindgen="$target_dir/debug/uniffi-bindgen-swift"
 
 tmp_root="${TMPDIR:-/tmp}"

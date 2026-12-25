@@ -17,6 +17,7 @@ mod extension_groups;
 mod extension_tab_activation;
 mod fixed_bugs_app_props;
 mod hardening;
+mod harness_names;
 mod history_downloads;
 mod host_data;
 mod last_tab_policy;

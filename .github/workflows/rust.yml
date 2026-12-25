@@ -353,7 +353,7 @@ jobs:
           path: ~/.cargo/bin/cargo-nextest${{ runner.os == 'Windows' && '.exe' || '' }}
           key: nextest-v1-${{ runner.os }}-${{ runner.arch }}-0.9.114
       - if: steps.nextest-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
           tool: cargo-nextest@0.9.114
       - if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest-cache.outputs.cache-hit != 'true' }}
@@ -596,7 +596,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}
-          key: bindgen-cli-${{ env.BINDGEN_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+          key: bindgen-cli-prebuilt-${{ env.BINDGEN_CLI_VERSION }}-${{ runner.os }}-${{ runner.arch }}
       - id: boringssl-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -661,12 +661,21 @@ jobs:
           fi
           rustc --version && cargo --version
           wait "$apt_pid"
+      - id: install-bindgen
+        if: steps.bindgen.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        with:
+          tool: bindgen-cli@${{ env.BINDGEN_CLI_VERSION }}
       - name: Pinned bindgen CLI
         run: |
           bindgen_root="$HOME/.cache/ardia-bindgen-cli-$BINDGEN_CLI_VERSION"
           if [ "$("$bindgen_root/bin/bindgen" --version 2>/dev/null)" != "bindgen $BINDGEN_CLI_VERSION" ]; then
-            (cd "$RUNNER_TEMP" && cargo install --locked --force bindgen-cli --version "=$BINDGEN_CLI_VERSION" --root "$bindgen_root")
+            installed=$(command -v bindgen)
+            mkdir -p "$bindgen_root/bin"
+            cp "$installed" "$bindgen_root/bin/bindgen"
+            chmod +x "$bindgen_root/bin/bindgen"
           fi
+          [ "$("$bindgen_root/bin/bindgen" --version 2>/dev/null)" = "bindgen $BINDGEN_CLI_VERSION" ]
           echo "$bindgen_root/bin" >> "$GITHUB_PATH"
       - name: The crypto known answers and the update vectors through the BoringSSL backend
         run: tests/boringssl/check.sh
@@ -922,7 +931,7 @@ jobs:
           path: ~/.cargo/bin/cargo-nextest${{ runner.os == 'Windows' && '.exe' || '' }}
           key: nextest-v1-${{ runner.os }}-${{ runner.arch }}-0.9.114
       - if: steps.nextest-cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
           tool: cargo-nextest@0.9.114
       - if: ${{ success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.nextest-cache.outputs.cache-hit != 'true' }}

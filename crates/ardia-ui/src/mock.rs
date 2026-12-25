@@ -417,6 +417,7 @@ struct Recorded {
     extension_new_tab_page: Option<String>,
     extension_new_tab_tabs: HashMap<TabId, String>,
     popups: HashMap<WindowId, PopupRecord>,
+    last_popup_limit: Option<u32>,
     last_extension_anchor: Option<crate::window::layout::Rect>,
     side_panels: HashMap<WindowId, SidePanelRecord>,
     casts: HashMap<TabId, CastPanel>,
@@ -2124,6 +2125,9 @@ impl UiHost for MockUiHost {
                     self.signal.emit(HostTopics::EXTENSIONS);
                 }
             }
+            ExtensionCommand::LimitPopupHeight { height, .. } => {
+                self.recorded.lock().last_popup_limit = Some(height);
+            }
             ExtensionCommand::FocusExtensionView(on, view) => {
                 self.record(HostCall::FocusExtensionView(on, view))
             }
@@ -2131,15 +2135,7 @@ impl UiHost for MockUiHost {
                 window,
                 extension_id,
             } => {
-                self.record(HostCall::RemoveExtension {
-                    window,
-                    extension: extension_id.clone(),
-                });
-                self.recorded
-                    .lock()
-                    .extensions
-                    .retain(|item| item.id != extension_id);
-                self.signal.emit(HostTopics::EXTENSIONS);
+                self.remove_extension(window, extension_id);
             }
             ExtensionCommand::InstallCrx { window, path } => {
                 self.record(HostCall::InstallCrx { window, path });
@@ -2710,9 +2706,9 @@ impl UiHost for MockUiHost {
         items: Vec<NativeMenuItem>,
         _bounds: gpui::Bounds<gpui::Pixels>,
     ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
-        #[cfg(all(feature = "preview", target_os = "macos"))]
+        #[cfg(feature = "preview")]
         if self.recorded.lock().menus.preview_popups {
-            return Some(menus::show_popup(items, _bounds));
+            return menus::show_popup(items, _bounds);
         }
         self.show_menu(items)
     }

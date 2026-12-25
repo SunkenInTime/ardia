@@ -1,5 +1,6 @@
 use super::{MockBrowserEngine, MockState};
-use crate::types::EngineTabId;
+use crate::error::{EngineError, EngineResult};
+use crate::types::{EngineProfileId, EngineTabId};
 
 const RECENTLY_VISIBLE: i32 = 7;
 
@@ -15,9 +16,18 @@ impl MockBrowserEngine {
     pub fn set_sleeps_unused_natively(&self, natively: bool) {
         self.state.lock().lacks_sleep_if_unused = !natively;
     }
+
+    pub fn set_idle_unload_error(&self, error: Option<EngineError>) {
+        self.state.lock().idle_unload_error = error;
+    }
 }
 
 impl MockState {
+    pub(super) fn check_idle_unload(&self, profile: EngineProfileId) -> EngineResult<()> {
+        self.profile(profile)?;
+        self.idle_unload_error.clone().map_or(Ok(()), Err)
+    }
+
     pub(super) fn soft_keeps_when_asked(&self, tab: EngineTabId, seconds: f64) -> Vec<i32> {
         let mut codes = self.soft_keeps.get(&tab).cloned().unwrap_or_default();
         let hidden = self.hidden_seconds.get(&tab);

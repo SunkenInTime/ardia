@@ -54,7 +54,7 @@ public nonisolated final class PreviewCoreServices: CoreServices {
       guard !state.isClosed else { return .failure(.closed) }
       var snapshot = state.snapshot
       switch action {
-      case .open(let url, let isPrivate, _):
+      case .open(let url, let isPrivate, _, _):
         snapshot.tabs.append(CoreTab(id: newID, url: url, title: "", isPrivate: isPrivate, lastActiveMs: nowMs))
         snapshot.selectedId = newID
       case .select(let id):

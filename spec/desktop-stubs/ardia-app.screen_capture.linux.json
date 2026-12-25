@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/screen_capture/linux.rs",
+  "stubs": {
+    "X11Sources::screens": "desktop-only:listing-returns-the-screens"
+  }
+}

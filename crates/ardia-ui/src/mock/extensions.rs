@@ -15,6 +15,19 @@ impl MockUiHost {
         self.recorded.lock().last_extension_anchor.take()
     }
 
+    pub(super) fn remove_extension(&self, window: WindowId, extension: String) {
+        self.recorded
+            .lock()
+            .extensions
+            .retain(|item| item.id != extension);
+        self.record(HostCall::RemoveExtension { window, extension });
+        self.signal.emit(HostTopics::EXTENSIONS);
+    }
+
+    pub fn popup_height_limit(&self) -> Option<u32> {
+        self.recorded.lock().last_popup_limit
+    }
+
     pub fn set_extension_install(&self, window: WindowId, install: ExtensionInstallView) {
         self.recorded.lock().installs.insert(window, install);
         self.signal.emit(HostTopics::EXTENSIONS);

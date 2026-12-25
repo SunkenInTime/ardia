@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <limits>
 #include <map>
@@ -26,9 +27,79 @@ inline std::set<std::string>& ContainerFoldersOnDisk() {
   return folders;
 }
 
+struct ContainerNote {
+  bool noted = false;
+  bool used_again = false;
+  bool note_stays = false;
+  bool mark_fails = false;
+  bool folder_is_link = false;
+  uint64_t deletion = 0;
+  int uses = 0;
+};
+
+inline std::map<std::string, ContainerNote>& ContainerNotes() {
+  static std::map<std::string, ContainerNote> notes;
+  return notes;
+}
+
+inline bool HasValidNote(const std::string& domain) {
+  const ContainerNote& note = ContainerNotes()[domain];
+  return note.noted && !note.used_again;
+}
+
 inline bool& NetworkServiceDropsReplies() {
   static bool drops = false;
   return drops;
+}
+
+inline bool& ClearsWait() {
+  static bool wait = false;
+  return wait;
+}
+
+inline std::vector<std::function<void()>>& WaitingClears() {
+  static std::vector<std::function<void()>> waiting;
+  return waiting;
+}
+
+inline void FinishWaitingClears() {
+  ClearsWait() = false;
+  for (const std::function<void()>& finish : std::exchange(WaitingClears(), {})) {
+    finish();
+  }
+}
+
+inline std::function<void()>& AfterNextListing() {
+  static std::function<void()> next;
+  return next;
+}
+
+struct NetworkOutage {
+  int answered_before = 0;
+  bool comes_back = false;
+};
+
+inline std::optional<NetworkOutage>& NextNetworkOutage() {
+  static std::optional<NetworkOutage> outage;
+  return outage;
+}
+
+inline bool NetworkServiceAnswers() {
+  if (NetworkServiceDropsReplies()) {
+    return false;
+  }
+  std::optional<NetworkOutage>& outage = NextNetworkOutage();
+  if (!outage) {
+    return true;
+  }
+  if (outage->answered_before > 0) {
+    --outage->answered_before;
+    return true;
+  }
+  if (outage->comes_back) {
+    outage.reset();
+  }
+  return false;
 }
 
 }
@@ -211,6 +282,7 @@ class Time {
   }
   Time() = default;
   bool operator>(const Time& other) const { return ms_ > other.ms_; }
+  bool operator==(const Time& other) const { return ms_ == other.ms_; }
 
  private:
   explicit Time(int64_t ms) : ms_(ms) {}
@@ -286,13 +358,15 @@ template <typename T>
 class WeakPtr {
  public:
   WeakPtr() = default;
-  explicit WeakPtr(T* held) : held_(held) {}
-  T* get() const { return held_; }
-  T* operator->() const { return held_; }
-  explicit operator bool() const { return held_ != nullptr; }
+  WeakPtr(T* held, std::shared_ptr<bool> alive)
+      : held_(held), alive_(std::move(alive)) {}
+  T* get() const { return alive_ && *alive_ ? held_ : nullptr; }
+  T* operator->() const { return get(); }
+  explicit operator bool() const { return get() != nullptr; }
 
  private:
   T* held_ = nullptr;
+  std::shared_ptr<bool> alive_;
 };
 
 enum class TaskPriority { USER_VISIBLE };
@@ -307,7 +381,11 @@ struct ThreadPool {
                                          TaskTraits,
                                          Task task,
                                          Reply reply) {
-    reply(task());
+    auto result = task();
+    if (const auto next = std::exchange(fake::AfterNextListing(), nullptr)) {
+      next();
+    }
+    reply(std::move(result));
   }
 };
 
@@ -347,13 +425,87 @@ using ClearDataFilterPtr = std::unique_ptr<ClearDataFilter>;
 
 class NetworkContext {
  public:
+  void FillWithData() {
+    held = {"networking history", "HTTP sign-ins",   "preflight answers",
+            "reports",            "report clients",  "error logging",
+            "trust tokens",       "shared dictionaries"};
+    has_open_connections = true;
+  }
   void ClearHttpCache(base::Time,
                       base::Time,
                       ClearDataFilterPtr,
                       base::OnceClosure done) {
-    if (fake::NetworkServiceDropsReplies()) {
+    AnswerAfter([] {}, std::move(done));
+  }
+  void CloseAllConnections(base::OnceClosure done) {
+    AnswerAfter(
+        [this] {
+          if (has_open_connections) {
+            held.insert("networking history");
+          }
+          has_open_connections = false;
+        },
+        std::move(done));
+  }
+  void ClearHttpAuthCache(base::Time begin,
+                          base::Time end,
+                          ClearDataFilterPtr filter,
+                          base::OnceClosure done) {
+    Clear("HTTP sign-ins", IsAllTime(begin, end) && !filter, std::move(done));
+  }
+  void ClearCorsPreflightCache(ClearDataFilterPtr filter,
+                               base::OnceClosure done) {
+    Clear("preflight answers", !filter, std::move(done));
+  }
+  void ClearReportingCacheReports(ClearDataFilterPtr filter,
+                                  base::OnceClosure done) {
+    Clear("reports", !filter, std::move(done));
+  }
+  void ClearReportingCacheClients(ClearDataFilterPtr filter,
+                                  base::OnceClosure done) {
+    Clear("report clients", !filter, std::move(done));
+  }
+  void ClearNetworkErrorLogging(ClearDataFilterPtr filter,
+                                base::OnceClosure done) {
+    Clear("error logging", !filter, std::move(done));
+  }
+  void ClearTrustTokenData(ClearDataFilterPtr filter, base::OnceClosure done) {
+    Clear("trust tokens", !filter, std::move(done));
+  }
+  void ClearSharedDictionaryCache(base::Time begin,
+                                  base::Time end,
+                                  ClearDataFilterPtr filter,
+                                  base::OnceClosure done) {
+    Clear("shared dictionaries", IsAllTime(begin, end) && !filter,
+          std::move(done));
+  }
+  void ClearNetworkingHistoryBetween(base::Time begin,
+                                     base::Time end,
+                                     base::OnceClosure done) {
+    Clear("networking history", IsAllTime(begin, end), std::move(done));
+  }
+
+  std::set<std::string> held;
+  bool has_open_connections = false;
+
+ private:
+  static bool IsAllTime(base::Time begin, base::Time end) {
+    return begin == base::Time() && end == base::Time::Max();
+  }
+  void Clear(const std::string& kind, bool everything, base::OnceClosure done) {
+    AnswerAfter(
+        [this, kind, everything] {
+          if (everything) {
+            held.erase(kind);
+          }
+        },
+        std::move(done));
+  }
+  void AnswerAfter(const std::function<void()>& work, base::OnceClosure done) {
+    if (!fake::NetworkServiceAnswers()) {
       return;
     }
+    work();
     std::move(done).Run();
   }
 };
@@ -390,12 +542,67 @@ inline base::OnceClosure WrapCallbackWithDropHandler(
 
 namespace content {
 
+class BrowserContext;
+class StoragePartition;
+
+struct ArdiaContainerDeletion {
+  enum class Scope { kFolder, kData, kLoadedData };
+  Scope scope = Scope::kLoadedData;
+  uint64_t id = 0;
+};
+
+inline bool ArdiaUseContainer(BrowserContext*, const std::string& domain) {
+  fake::ContainerNote& note = fake::ContainerNotes()[domain];
+  ++note.uses;
+  note.deletion = 0;
+  if (note.noted && !note.note_stays) {
+    note.noted = false;
+  }
+  if (note.noted && !note.mark_fails) {
+    note.used_again = true;
+  }
+  return !fake::HasValidNote(domain);
+}
+
+inline ArdiaContainerDeletion ArdiaStartContainerDeletion(
+    BrowserContext*,
+    const std::string& domain) {
+  static uint64_t last_deletion = 0;
+  fake::ContainerNote& note = fake::ContainerNotes()[domain];
+  note.deletion = 0;
+  if (note.folder_is_link) {
+    return {ArdiaContainerDeletion::Scope::kLoadedData};
+  }
+  if (note.noted && note.note_stays) {
+    return {ArdiaContainerDeletion::Scope::kData};
+  }
+  note.noted = false;
+  note.deletion = ++last_deletion;
+  return {ArdiaContainerDeletion::Scope::kFolder, note.deletion};
+}
+
+inline void ArdiaNoteContainerDeletion(BrowserContext*,
+                                       const std::string& domain,
+                                       uint64_t deletion,
+                                       base::OnceClosure done) {
+  fake::ContainerNote& note = fake::ContainerNotes()[domain];
+  if (note.deletion == deletion) {
+    note = {.noted = true, .note_stays = note.note_stays, .uses = note.uses};
+  }
+  std::move(done).Run();
+}
+
+inline bool ArdiaIsContainerNoted(const base::FilePath& folder) {
+  return fake::HasValidNote(folder.BaseName().MaybeAsASCII());
+}
+
 class StoragePartitionConfig;
 
 class BrowserContext {
  public:
   virtual ~BrowserContext() = default;
-  virtual void LoadStoragePartition(const StoragePartitionConfig& config) = 0;
+  virtual StoragePartition* LoadStoragePartition(
+      const StoragePartitionConfig& config) = 0;
 };
 
 class StoragePartitionConfig {
@@ -495,11 +702,12 @@ class StoragePartition {
     REMOVE_DATA_MASK_MEDIA_LICENSES = 1u << 7,
     REMOVE_DATA_MASK_INTEREST_GROUPS = 1u << 8,
     REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS = 1u << 9,
+    REMOVE_DATA_MASK_SHADER_CACHE = 1u << 10,
   };
   explicit StoragePartition(StoragePartitionConfig config)
       : config_(std::move(config)) {}
   const StoragePartitionConfig& GetConfig() const { return config_; }
-  void ClearData(uint32_t,
+  void ClearData(uint32_t mask,
                  BrowsingDataFilterBuilder*,
                  StorageKeyPolicyMatcher,
                  network::mojom::CookieDeletionFilterPtr,
@@ -507,8 +715,16 @@ class StoragePartition {
                  base::Time,
                  base::Time,
                  base::OnceClosure done) {
+    cleared |= mask;
+    if (fake::ClearsWait()) {
+      fake::WaitingClears().push_back(
+          [done]() mutable { std::move(done).Run(); });
+      return;
+    }
     std::move(done).Run();
   }
+  uint32_t cleared = 0;
+  bool unsaved = false;
   network::mojom::NetworkContext* GetNetworkContext() { return &network_; }
   void ClearCodeCaches(base::Time,
                        base::Time,
@@ -568,8 +784,13 @@ class WebContents {
                       ? params.site_instance->shared_from_this()
                       : nullptr;
     if (made->site_) {
-      params.browser_context->LoadStoragePartition(
-          made->site_->GetStoragePartitionConfig());
+      const StoragePartition* partition =
+          params.browser_context->LoadStoragePartition(
+              made->site_->GetStoragePartitionConfig());
+      if (!partition || !(partition->GetConfig() ==
+                          made->site_->GetStoragePartitionConfig())) {
+        std::abort();
+      }
     }
     return made;
   }
@@ -588,9 +809,9 @@ class WebContents {
 class Profile : public content::BrowserContext {
  public:
   bool IsOffTheRecord() const { return off_the_record; }
-  void LoadStoragePartition(
+  content::StoragePartition* LoadStoragePartition(
       const content::StoragePartitionConfig& config) override {
-    GetStoragePartition(config, true);
+    return GetStoragePartition(config, true);
   }
   content::StoragePartition* GetStoragePartition(
       const content::StoragePartitionConfig& config,
@@ -605,7 +826,9 @@ class Profile : public content::BrowserContext {
     auto made = std::make_unique<content::StoragePartition>(config);
     content::StoragePartition* raw = made.get();
     partitions_[config.partition_domain()] = std::move(made);
-    if (!config.is_default()) {
+    raw->unsaved = !config.is_default() &&
+                   !content::ArdiaUseContainer(this, config.partition_domain());
+    if (!config.is_default() && !raw->unsaved) {
       fake::ContainerFoldersOnDisk().insert(config.partition_domain());
     }
     return raw;
@@ -623,7 +846,13 @@ class Profile : public content::BrowserContext {
     }
   }
   base::FilePath GetPath() const { return base::FilePath("/profile"); }
-  base::WeakPtr<Profile> GetWeakPtr() { return base::WeakPtr<Profile>(this); }
+  base::WeakPtr<Profile> GetWeakPtr() {
+    return base::WeakPtr<Profile>(this, alive_);
+  }
+  void Close() {
+    *alive_ = false;
+    partitions_.clear();
+  }
   void AsyncObliterateStoragePartition(const std::string& domain,
                                        base::OnceClosure,
                                        base::OnceClosure done) {
@@ -653,6 +882,7 @@ class Profile : public content::BrowserContext {
  private:
   std::map<std::string, std::unique_ptr<content::StoragePartition>> partitions_;
   std::vector<base::OnceClosure> queued_folder_deletes_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 
 namespace ardia {

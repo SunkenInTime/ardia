@@ -363,6 +363,54 @@ class GhRetryUnitTest(unittest.TestCase):
         self.assertIn("exceeds remaining job budget=28s", err3.decode())
         self.assertIn("API rate limit exceeded for installation", err3.decode())
 
+    def run_limited_once(self, cmd, mode, message, resources, max_budget=300):
+        runner, calls = self.fake_run([
+            (1, b"", message),
+            (0, json.dumps({"resources": resources}).encode(), b""),
+            (0, b"ok\n", b""),
+        ])
+        clock = [1000.0]
+        sleeps = []
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        out, err = bytearray(), bytearray()
+        rc = self.mod.run_command(cmd, mode=mode, runner=runner, sleep=fake_sleep, now=lambda: clock[0],
+                                  stdout=out, stderr=err, max_budget=max_budget)
+        self.assertEqual(rc, 0, err.decode())
+        self.assertEqual(bytes(out), b"ok\n")
+        self.assertEqual(calls, [cmd, ["gh", "api", "rate_limit"], cmd])
+        return sleeps, err.decode()
+
+    def test_graphql_rate_limit_waits_for_the_graphql_reset_while_core_has_quota(self):
+        resources = {"core": {"remaining": 4200, "reset": 1030}, "graphql": {"remaining": 0, "reset": 1280}}
+        for cmd, mode, message in (
+            (["gh", "issue", "list"], "read", b"GraphQL: API rate limit exceeded for installation ID 1.\n"),
+            (["gh", "issue", "create"], "write", b"GraphQL: API rate limit already exceeded for installation ID 1.\n"),
+            (["gh", "pr", "list"], "read", b"HTTP 403: API rate limit exceeded (https://api.github.com/graphql)\n"),
+            (["gh", "pr", "create"], "write", b"pull request create failed: GraphQL: API rate limit exceeded for installation ID 1.\n"),
+        ):
+            with self.subTest(cmd=cmd):
+                sleeps, err = self.run_limited_once(cmd, mode, message, resources)
+                self.assertEqual(sleeps, [281.0])
+                self.assertIn("X-RateLimit-Reset", err)
+
+    def test_each_api_ignores_the_other_apis_exhausted_quota(self):
+        rest = b"gh: API rate limit exceeded for installation (HTTP 403)\n"
+        graphql = b"GraphQL: You have exceeded a secondary rate limit.\n"
+        spent, left = {"remaining": 0, "reset": 1280}, {"remaining": 4200, "reset": 1030}
+        for message, resources, expected in (
+            (rest, {"core": {"remaining": 0, "reset": 1120}, "graphql": spent}, [121.0]),
+            (rest, {"core": left, "graphql": spent}, [15.0]),
+            (graphql, {"core": spent, "graphql": left}, [15.0]),
+            (graphql, {"core": spent}, [15.0]),
+        ):
+            with self.subTest(message=message, resources=resources):
+                sleeps, _ = self.run_limited_once(["gh", "api", "x"], "read", message, resources)
+                self.assertEqual(sleeps, expected)
+
 
 class EngineShellRetryIntegrationTest(unittest.TestCase):
     def setUp(self):

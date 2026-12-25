@@ -58,15 +58,12 @@ pub fn metrics_over(themed: Option<LookMetrics>) -> Option<LookMetrics> {
     if given.iter().all(Option::is_none) {
         return themed;
     }
-    let base = themed.unwrap_or(LookMetrics {
-        row_height: crate::theme_look::ROW_HEIGHT,
-        row_gap: crate::theme_look::ROW_GAP,
-        pinned_height: crate::theme_look::PINNED_HEIGHT,
-    });
+    let base = themed.unwrap_or(LookMetrics::STOCK);
     Some(LookMetrics {
         row_height: given[0].unwrap_or(base.row_height),
         row_gap: given[1].unwrap_or(base.row_gap),
         pinned_height: given[2].unwrap_or(base.pinned_height),
+        ..base
     })
 }
 

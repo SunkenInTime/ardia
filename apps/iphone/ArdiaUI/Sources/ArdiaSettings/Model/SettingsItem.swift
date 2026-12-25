@@ -12,7 +12,6 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
   case glassClarity
   case matchBarToPage
   case barTint
-  case tintNewTabMenu
   case tabView
   case archiveInactiveTabs
   case archivedTabs
@@ -48,7 +47,6 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
     case .glassClarity: (.appearance, String(localized: "Glass Clarity"), "drop.halffull", "teal", "frosted clear transparency liquid")
     case .matchBarToPage: (.appearance, String(localized: "Match Bar to Page"), "paintbrush.fill", "indigo", "toolbar color website")
     case .barTint: (.appearance, String(localized: "Bar Tint"), "drop.fill", "teal", "toolbar color")
-    case .tintNewTabMenu: (.appearance, String(localized: "Tint New Tab Menu"), "plus.circle.fill", "purple", "color start page")
     case .tabView: (.tabs, String(localized: "Tab View"), "square.stack.fill", "orange", "grid stack layout")
     case .archiveInactiveTabs: (.tabs, String(localized: "Archive Inactive Tabs"), "clock.arrow.circlepath", "orange", "close tabs after automatically old unused")
     case .archivedTabs: (.tabs, String(localized: "Archived Tabs"), "archivebox.fill", "orange", "closed restore")
@@ -81,7 +79,6 @@ nonisolated public enum SettingsItem: String, CaseIterable, Hashable, Sendable {
     return switch self {
     case .pinchToSummarize: services.offers.pinchToSummarize
     case .matchMyMac: services.sync.isEnabled
-    case .glassClarity: services.choice(.interfaceStyle, as: InterfaceStyle.self) == .glass
     case .fillPasswords: services.passwords.supported
     case .offerToSavePasswords: services.passwords.supported && services.passwords.enabled
     case .popOutVideo: services.bool(.miniPlayer)

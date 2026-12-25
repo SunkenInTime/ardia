@@ -367,6 +367,30 @@ fn an_empty_split_pane_shows_global_hook_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_empty_split_pane_knows_whether_its_window_is_private(cx: &mut TestAppContext) {
+    for kind in [WindowKind::Main, WindowKind::Incognito] {
+        let browser = Browser::open_kind(cx, kind, |_| {});
+        browser.act(
+            cx,
+            Action::OpenSplitPane {
+                window: browser.window.clone(),
+                side: ardia_state::splits::SplitSide::Right,
+                url: None,
+            },
+        );
+        browser.redraw(cx);
+        let empty = browser.active();
+        let private = browser.view(cx, |view| {
+            view.split_empty
+                .panes
+                .get(&empty)
+                .map(|pane| pane.panel.incognito)
+        });
+        assert_eq!(private, Some(kind == WindowKind::Incognito));
+    }
+}
+
+#[gpui::test]
 fn an_empty_split_pane_keeps_a_keyword_and_space_as_typed_text(cx: &mut TestAppContext) {
     let browser = Browser::open_with(cx, |host| {
         host.set_hook_providers(vec![hook("Notes", Some("nt"), false)])

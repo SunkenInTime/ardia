@@ -393,3 +393,10 @@ pub struct GpuSpecs {
     /// Further information about the driver, as reported by Vulkan.
     pub driver_info: String,
 }
+
+#[allow(missing_docs)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct GpuFrameFailures {
+    pub count: u64,
+    pub last: Option<String>,
+}

@@ -17,6 +17,7 @@ use ardia_sync_protocol::history::{
     same_visits_ms as same_visits,
 };
 pub use ardia_sync_protocol::tabs::is_web_page_url;
+use ardia_sync_protocol::tabs::is_web_url;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryValue {
@@ -121,7 +122,7 @@ fn extract_entries(
     let mut values = IndexMap::with_capacity(history.len());
     let mut older = HashSet::new();
     for entry in history.entries() {
-        if !is_web_page_url(&entry.url) {
+        if !is_web_url(&entry.url) {
             continue;
         }
         let key = format!("{HISTORY}{}", entry.url);
@@ -198,9 +199,7 @@ impl Adapter for HistoryAdapter {
             }
         }
         Some(Extraction::of(values).ignoring(move |key| {
-            older.contains(key)
-                || ignored.contains(key)
-                || !is_web_page_url(record_id(HISTORY, key))
+            older.contains(key) || ignored.contains(key) || !is_web_url(record_id(HISTORY, key))
         }))
     }
 
@@ -290,7 +289,7 @@ pub fn plan_apply(
     };
     for key in changed {
         let url = record_id(HISTORY, key);
-        if !is_web_page_url(url) {
+        if !is_web_url(url) {
             continue;
         }
         let value = history_value(visible.get(key));
@@ -579,6 +578,7 @@ mod tests {
         let h = History::from_entries(vec![
             entry("https://a.com/", "A", &[now - 10, now - 5]),
             entry("ardia://settings", "S", &[now]),
+            entry("file:///Users/ann/Taxes.pdf", "T", &[now]),
             entry("https://old.com/", "O", &[now - HISTORY_KEPT_MS - 5]),
         ]);
         let (values, older, _) = extract_values(&h, now, &|_| None);
@@ -643,6 +643,39 @@ mod tests {
                 .visit_times,
             vec![now - 100, now - 50]
         );
+    }
+
+    #[test]
+    fn a_local_file_visit_never_leaves_arrives_or_deletes() {
+        let now = ardia_state::store::now_ms();
+        let transport = MemoryTransport::default();
+        let (ours, theirs) = ("file:///Users/ann/Taxes.pdf", "file:///Users/bo/Notes.txt");
+        let visit = json!({ "t": "", "n": 1, "vt": [now - 50] });
+        let key = |url: &str| format!("{HISTORY}{url}");
+        transport.inject("p:x", "CCCC", vec![(&key(theirs), visit)]);
+        transport.inject("p:x", "CCCC", vec![(&key(ours), Value::Null)]);
+        let history = vec![
+            entry(ours, "", &[now - 50]),
+            entry("https://a.com/", "A", &[now - 40]),
+        ];
+        let (a, _) = fake::context(state_with(history), "AAAA");
+        let mut sa = joined();
+        cycle(&transport, &a, &mut sa, "AAAA");
+        cycle(&transport, &a, &mut sa, "AAAA");
+        let state = a.host.state();
+        let kept = state.history_of(&ProfileId::default_profile()).unwrap();
+        assert!(kept.get(ours).is_some(), "a deletion elsewhere leaves it");
+        assert!(
+            kept.get(theirs).is_none(),
+            "another device's path isn't added"
+        );
+        let sent: Vec<String> = transport
+            .all_ops()
+            .into_iter()
+            .filter(|(k, v)| !v.is_null() && !k.contains("/bo/"))
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(sent, [key("https://a.com/")]);
     }
 
     #[test]

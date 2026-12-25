@@ -46,7 +46,7 @@ extension WebSession {
       return false
     }
     self.peek = nil
-    guard model.openPage(validated, isPrivate: tab.isPrivate) else {
+    guard model.openPage(validated, isPrivate: tab.isPrivate, openerId: peek.sourceID) else {
       self.peek = peek
       return false
     }

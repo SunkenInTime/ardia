@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,7 +30,11 @@ impl SyncEngine {
     ) {
         let consent = ardia_telemetry::counts::consent_in_scope();
         let edit = move |engine: &SyncEngine| {
-            let landed = edit(engine, ack);
+            let landed =
+                catch_unwind(AssertUnwindSafe(|| edit(engine, ack))).unwrap_or_else(|_| {
+                    log::error!("[sync] saving a sync setting crashed, so it may not be applied");
+                    false
+                });
             if !landed {
                 ardia_telemetry::counts::add_for(consent.as_ref(), SETTING_EDITS_REFUSED, 1);
             }
@@ -129,7 +134,9 @@ impl SyncEngine {
                 edits.queue.pop_front();
                 edits.saved += 1;
             }
-            self.publish(None);
+            if catch_unwind(AssertUnwindSafe(|| self.publish(None))).is_err() {
+                log::error!("[sync] showing the sync settings crashed; the next change shows them");
+            }
         }
     }
 

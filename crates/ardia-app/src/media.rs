@@ -444,11 +444,7 @@ impl AppCoordinator {
                 applied.asleep = false;
             }
         }
-        if let Some(listed) = self.store.snapshot().tab(tab.as_str())
-            && (listed.page.is_asleep() || listed.live.discarded)
-        {
-            self.mark_page_awake(listed);
-        }
+        self.mark_woken_page(tab);
         true
     }
 

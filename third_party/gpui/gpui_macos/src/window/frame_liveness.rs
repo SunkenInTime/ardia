@@ -30,6 +30,13 @@ enum Recovery {
     Off,
     RestartLink,
     RestartLinkAndReleaseChrome,
+    DrawDirectly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NewLinks {
+    Deliver,
+    StaySilent,
 }
 
 struct Window {
@@ -44,15 +51,16 @@ struct Window {
     dirty_inputs: u8,
     recovered_this_stall: bool,
     recovery: Recovery,
+    new_links: NewLinks,
 }
 
 impl Window {
-    fn new(recovery: Recovery) -> Self {
+    fn new(recovery: Recovery, new_links: NewLinks) -> Self {
         Self {
             demand: FrameDemand::default(),
             attached: true,
             paused: true,
-            link_alive: true,
+            link_alive: new_links == NewLinks::Deliver,
             chrome_bound: false,
             visible: true,
             parked: false,
@@ -60,11 +68,12 @@ impl Window {
             dirty_inputs: 0,
             recovered_this_stall: false,
             recovery,
+            new_links,
         }
     }
 
-    fn replay(recovery: Recovery, path: &[Event]) -> Self {
-        let mut window = Self::new(recovery);
+    fn replay(recovery: Recovery, new_links: NewLinks, path: &[Event]) -> Self {
+        let mut window = Self::new(recovery, new_links);
         for event in path {
             window.step(*event);
         }
@@ -79,7 +88,7 @@ impl Window {
 
     fn restart_link(&mut self) {
         self.attached = self.visible;
-        self.link_alive = true;
+        self.link_alive = self.new_links == NewLinks::Deliver;
         if self.attached && self.demand.pending() {
             self.paused = false;
         }
@@ -152,8 +161,11 @@ impl Window {
                     && !self.parked
                 {
                     self.recovered_this_stall = true;
-                    if self.recovery == Recovery::RestartLinkAndReleaseChrome {
+                    if self.recovery != Recovery::RestartLink {
                         self.chrome_bound = false;
+                    }
+                    if self.recovery == Recovery::DrawDirectly {
+                        self.dirty = false;
                     }
                     self.demand.request();
                     self.restart_link();
@@ -175,7 +187,7 @@ impl Window {
     }
 }
 
-fn counterexamples(recovery: Recovery, depth: usize) -> Vec<Vec<Event>> {
+fn counterexamples(recovery: Recovery, new_links: NewLinks, depth: usize) -> Vec<Vec<Event>> {
     let mut found = Vec::new();
     for mut code in 0..EVENTS.len().pow(depth as u32) {
         let path: Vec<Event> = (0..depth)
@@ -185,7 +197,7 @@ fn counterexamples(recovery: Recovery, depth: usize) -> Vec<Vec<Event>> {
                 event
             })
             .collect();
-        let window = Window::replay(recovery, &path);
+        let window = Window::replay(recovery, new_links, &path);
         if window.dirty
             && window.visible
             && !window.parked
@@ -200,7 +212,7 @@ fn counterexamples(recovery: Recovery, depth: usize) -> Vec<Vec<Event>> {
 
 #[test]
 fn without_recovery_a_link_that_stops_for_unpresented_drawables_strands_a_dirty_window() {
-    let stuck = counterexamples(Recovery::Off, 6);
+    let stuck = counterexamples(Recovery::Off, NewLinks::Deliver, 6);
     assert!(!stuck.is_empty());
     assert!(
         stuck
@@ -212,7 +224,7 @@ fn without_recovery_a_link_that_stops_for_unpresented_drawables_strands_a_dirty_
 
 #[test]
 fn restarting_the_link_alone_is_undone_by_chrome_mode_dropping_its_drawables() {
-    let stuck = counterexamples(Recovery::RestartLink, 6);
+    let stuck = counterexamples(Recovery::RestartLink, NewLinks::Deliver, 6);
     assert!(
         stuck
             .iter()
@@ -223,13 +235,27 @@ fn restarting_the_link_alone_is_undone_by_chrome_mode_dropping_its_drawables() {
 
 #[test]
 fn restarting_the_link_and_releasing_chrome_surfaces_always_draws_again() {
-    let stuck = counterexamples(Recovery::RestartLinkAndReleaseChrome, 6);
+    let stuck = counterexamples(Recovery::RestartLinkAndReleaseChrome, NewLinks::Deliver, 6);
     assert!(stuck.is_empty(), "counterexamples: {stuck:?}");
 }
 
 #[test]
+fn only_a_direct_draw_that_succeeds_recovers_a_window_whose_new_links_stay_silent() {
+    let restarted = counterexamples(
+        Recovery::RestartLinkAndReleaseChrome,
+        NewLinks::StaySilent,
+        5,
+    );
+    assert!(!restarted.is_empty());
+    for new_links in [NewLinks::Deliver, NewLinks::StaySilent] {
+        let stuck = counterexamples(Recovery::DrawDirectly, new_links, 5);
+        assert!(stuck.is_empty(), "counterexamples: {stuck:?}");
+    }
+}
+
+#[test]
 fn a_link_update_nested_in_the_follow_up_frame_leaves_demand_armed() {
-    let mut window = Window::new(Recovery::Off);
+    let mut window = Window::new(Recovery::Off, NewLinks::Deliver);
     window.step(Event::Invalidate);
     window.step(Event::NestedLinkUpdate);
     assert!(window.dirty);

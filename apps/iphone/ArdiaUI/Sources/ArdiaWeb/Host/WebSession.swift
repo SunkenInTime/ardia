@@ -67,6 +67,13 @@ public final class WebSession {
       if mediaPreferences != oldValue { nowPlaying?.update() }
     }
   }
+  @ObservationIgnored public var swipeNavigation: SwipeNavigationMode = .screenEdges {
+    didSet {
+      guard swipeNavigation != oldValue else { return }
+      for tab in tabs.values { tab.applySwipeNavigation(swipeNavigation) }
+      peek?.tab.applySwipeNavigation(swipeNavigation)
+    }
+  }
   @ObservationIgnored private var departingVideos: [() -> Void] = []
   @ObservationIgnored private var pictureInPictureReturn = PictureInPictureReturn()
   @ObservationIgnored private var appObservers: [any NSObjectProtocol] = []
@@ -339,6 +346,10 @@ public final class WebSession {
     liveTab?.setInsets(top: top, bottom: bottom)
   }
 
+  public func expandBars() {
+    for tab in tabs.values { tab.expandBar() }
+  }
+
   func configuration(isPrivate: Bool) -> WKWebViewConfiguration {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = isPrivate ? privateDataStore() : .default()
@@ -437,10 +448,11 @@ public final class WebSession {
     guard let model, NavigationPolicy.isWebPage(url) else { return }
     do {
       let validated = try model.core.validateExternalUrl(url.absoluteString, source: .page)
+      let openerId = peek.flatMap { $0.tab === tab ? $0.sourceID : nil } ?? tab.id
       if background {
-        model.openPageInBackground(validated, isPrivate: tab.isPrivate)
+        model.openPageInBackground(validated, isPrivate: tab.isPrivate, openerId: openerId)
       } else {
-        model.openPage(validated, isPrivate: tab.isPrivate)
+        model.openPage(validated, isPrivate: tab.isPrivate, openerId: openerId)
       }
     } catch {
       model.toasts.show(.noAppCanOpen())
@@ -476,6 +488,7 @@ struct PendingSave {
   let origin: LoginOrigin
   let username: String
   let password: String
+  let profile: String
   let heldAt: TimeInterval
 }
 
@@ -506,10 +519,10 @@ extension WebSession {
     }
   }
 
-  func holdPendingSave(_ offer: SaveOffer, password: String) {
+  func holdPendingSave(_ offer: SaveOffer, password: String, profile: String) {
     let now = ProcessInfo.processInfo.systemUptime
     pendingSaves = pendingSaves.filter { now - $0.value.heldAt < LoginArming.keptFor }
-    pendingSaves[offer.id] = PendingSave(origin: offer.origin, username: offer.username, password: password, heldAt: now)
+    pendingSaves[offer.id] = PendingSave(origin: offer.origin, username: offer.username, password: password, profile: profile, heldAt: now)
   }
 
   func commitPendingSave(_ offer: SaveOffer) {
@@ -518,7 +531,7 @@ extension WebSession {
     else { return }
     let vault = loginVault
     Task { [weak self] in
-      switch await vault.save(origin: pending.origin, username: pending.username, password: pending.password) {
+      switch await vault.save(origin: pending.origin, username: pending.username, password: pending.password, profile: pending.profile) {
       case .saved: self?.haptics?.play(.success)
       case .cancelled: break
       case .failed: self?.model?.toasts.show(Toast(key: "password-save-failed", title: "Ardia couldn’t save this password.", tone: .warning, outcome: .error))

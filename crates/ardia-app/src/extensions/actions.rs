@@ -21,6 +21,11 @@ impl AppCoordinator {
         let Some(window) = self.window_of(tab) else {
             return;
         };
+        let state = self.store.snapshot();
+        let tab = match state.shown_peek(window.as_str()) {
+            Some(peek) if state.tab_is_active_or_peek(window.as_str(), tab) => &peek.tab_id,
+            _ => tab,
+        };
         let same = self
             .bridge
             .lock()
@@ -121,7 +126,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn flip_side_panel(&self, window: &WindowId, extension_id: &str) {
-        let page = self.panel_page(window);
+        let page = self.shown_tab(window);
         if let Some(tab) = &page
             && self
                 .extension_action_tab(tab, || PendingExtension::SidePanel(extension_id.to_owned()))

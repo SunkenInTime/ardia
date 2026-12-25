@@ -155,6 +155,7 @@ const DIGEST_CACHE_LIMIT: usize = 256;
 static DIGEST_CACHE: PerScope<HashMap<FileVersion, String>> = PerScope::new();
 
 pub(super) fn executable_digest(file: &mut std::fs::File, limit: u64) -> Option<String> {
+    let asked_at = ardia_fs::settled_times::AskedAt::now();
     let before = file.metadata().ok()?;
     if !before.file_type().is_file() || before.nlink() == 0 || before.len() > limit {
         return None;
@@ -182,12 +183,14 @@ pub(super) fn executable_digest(file: &mut std::fs::File, limit: u64) -> Option<
     let after = file.metadata().ok()?;
     let digest = (read == before.len() && after.nlink() > 0 && FileVersion::of(&after) == version)
         .then(|| format!("{:x}", hasher.finalize()))?;
-    DIGEST_CACHE.with(|cache| {
-        if cache.len() >= DIGEST_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(version, digest.clone());
-    });
+    if asked_at.sees_every_later_change_to(&before) {
+        DIGEST_CACHE.with(|cache| {
+            if cache.len() >= DIGEST_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(version, digest.clone());
+        });
+    }
     Some(digest)
 }
 

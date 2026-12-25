@@ -39,16 +39,17 @@ const runs = ({ event, build, version = "", fork = false, scope = {}, of = jobs 
   return ran.sort();
 };
 
-const BUILDS = ["gpui-arm64", "gpui-arm64-build", "gpui-x64", "gpui-x64-build", "gpui-x64-smoke", "identity"];
+const RELEASE = ["gpui-arm64", "gpui-arm64-build", "gpui-arm64-installer", "gpui-x64", "gpui-x64-build", "gpui-x64-installer", "gpui-x64-smoke", "identity", "source"];
+const BUILDS = [...RELEASE.filter((id) => id !== "source" && !id.endsWith("-installer")), "gpui-arm64-update", "gpui-x64-update"].sort();
 
 test("a pull request, a push to main and a release call run every Windows job, with or without the build choice", () => {
   assert.deepEqual(runs({ event: "pull_request" }), BUILDS);
   assert.deepEqual(runs({ event: "pull_request", fork: true }), ["gate", ...BUILDS].sort());
   assert.deepEqual(runs({ event: "push" }), BUILDS);
-  assert.deepEqual(runs({ event: "workflow_call", version: "1.2.3" }), [...BUILDS, "source"].sort());
+  assert.deepEqual(runs({ event: "workflow_call", version: "1.2.3" }), RELEASE);
   assert.deepEqual(runs({ event: "workflow_dispatch", build: "everything" }), BUILDS);
   assert.deepEqual(runs({ event: "workflow_dispatch", build: "" }), BUILDS);
-  assert.deepEqual(runs({ event: "workflow_dispatch", build: "everything", version: "1.2.3" }), [...BUILDS, "source"].sort());
+  assert.deepEqual(runs({ event: "workflow_dispatch", build: "everything", version: "1.2.3" }), RELEASE);
 });
 
 test("each app choice runs only its own build", () => {
@@ -70,6 +71,15 @@ const PLATFORMS = [
   { of: jobs, built: { "gpui-x64-build": "package_build", "gpui-x64": "package_build", "gpui-arm64-build": "arm64_build", "gpui-arm64": "arm64_build" } },
   { of: linux, built: { "gpui-x64": "package_build" } },
 ];
+
+test("the update jobs run only with their installer checks", () => {
+  for (const event of ["pull_request", "push"]) {
+    assert.ok(!runs({ event, scope: { arm64_build: "false" } }).includes("gpui-arm64-update"));
+    for (const scope of [{ full: "false" }, { package_build: "false", arm64_build: "false" }]) {
+      assert.deepEqual(runs({ event, scope }).filter((id) => id.endsWith("-update")), []);
+    }
+  }
+});
 
 test("a change without platform files shows its builds as skipped, and only a clear no skips them", () => {
   for (const { of, built } of PLATFORMS) {

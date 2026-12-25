@@ -1246,6 +1246,27 @@ fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     h.app.run_command("newTab", None).unwrap();
     h.pump();
     assert_eq!((tabs(&first), tabs(&second)), (bf + 1, bs));
+    let grouped = h.open(&first, "https://grouped.example/");
+    let folder = h
+        .app
+        .dispatch_action(Action::GroupTabs {
+            tabs: vec![grouped.clone()],
+            name: "Folder".into(),
+            pinned: false,
+        })
+        .unwrap()
+        .group
+        .unwrap();
+    h.patch_settings(SettingsPatch::new().set("newTabPosition", json!("nextToCurrent")));
+    h.app.run_command("newTab", None).unwrap();
+    h.pump();
+    let fresh = h.active(&first);
+    assert_ne!(fresh, grouped);
+    assert_eq!(tabs(&first), bf + 3);
+    assert_eq!(
+        h.state().group_of(fresh.as_str()).map(|g| g.id.clone()),
+        Some(folder)
+    );
     h.app.follow_platform_focus(None);
     assert_eq!(h.state().focus_order.first(), Some(&first));
 

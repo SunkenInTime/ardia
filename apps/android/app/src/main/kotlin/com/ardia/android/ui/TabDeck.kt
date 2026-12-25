@@ -392,7 +392,7 @@ fun TabDeck(
             )
         }
     }
-    naming?.let { GroupNameDialog(browser, it) { naming = null } }
+    naming?.let { GroupNameDialog(browser, it, incognito) { naming = null } }
 }
 
 @Composable

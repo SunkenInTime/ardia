@@ -224,8 +224,8 @@ base::Value HandleDuplicateTab(const base::DictValue& args,
       Profile::FromBrowserContext(source->GetBrowserContext()) != profile) {
     return NoTabReply();
   }
-  if (!ardia::IsInRequestedPartition(profile, StringArg(args, "container"),
-                                     source)) {
+  if (!ardia::ClaimPageForContainer(profile, StringArg(args, "container"),
+                                    source)) {
     return NoTabReply();
   }
   if (hooks.note_profile_name) {

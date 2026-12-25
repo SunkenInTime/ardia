@@ -13,3 +13,8 @@ hexclave_deploy() {
   fi
   "${cli[@]}" deploy --cloud-project-id "$HEXCLAVE_PROJECT_ID" "$@"
 }
+
+build_app_tar() {
+  rm -f "$1/app.tar"
+  docker buildx build --platform linux/amd64 --target app --output "type=tar,dest=$1/app.tar" --file "$1/Dockerfile" "$2"
+}

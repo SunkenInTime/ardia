@@ -1,14 +1,14 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 
 export const STUBS_DIR = "spec/desktop-stubs";
-const FALLBACK_FILES = new Set(["platform.rs", "stub.rs", "inactive.rs", "unsupported.rs"]);
+export const UMBRELLA_FILE = "scripts/umbrella-issues.json";
+const MODULES_PER_ISSUE = 6;
+const DESKTOP = ["macos", "linux", "windows"];
+const FALLBACK = ["linux", "windows"];
 const MOD_RS_FILES = new Set(["mod.rs", "lib.rs", "main.rs"]);
-const TRACKED = /^tracked:#[1-9][0-9]*$/;
+const TRACKED = /^tracked:#([1-9][0-9]*)$/;
 const DESKTOP_ONLY = /^desktop-only:[a-z0-9][a-z0-9-]*$/;
-const SKIPPED_CFG = /^cfg\s*\(\s*(?:test|kani|target_os\s*=\s*"macos"|all\s*\(\s*test\b[^]*)\s*\)$/;
-const MACOS_PATH_ATTR = /^cfg_attr\s*\(\s*target_os\s*=\s*"macos"\s*,\s*path\s*=/;
-const ANY_PATH_ATTR = /^(?:cfg_attr\s*\([^]*,\s*)?path\s*=\s*"([^"]+)"\s*\)?$/;
 const NOOP_EXPRESSION = new RegExp(
   "^(?:" +
     [
@@ -28,6 +28,48 @@ const NOOP_EXPRESSION = new RegExp(
     ].join("|") +
     ")$",
 );
+
+function cfgParts(text) {
+  const parts = [];
+  let depth = 0;
+  let from = 0;
+  for (let at = 0; at <= text.length; at += 1) {
+    if (text[at] === "(") depth += 1;
+    else if (text[at] === ")") depth -= 1;
+    else if (at === text.length || (text[at] === "," && depth === 0)) {
+      if (text.slice(from, at).trim()) parts.push(text.slice(from, at).trim());
+      from = at + 1;
+    }
+  }
+  return parts;
+}
+
+export function cfgHolds(condition, os) {
+  const call = condition.match(/^(all|any|not)\s*\(([^]*)\)$/);
+  if (call) {
+    const values = cfgParts(call[2]).map((part) => cfgHolds(part, os));
+    if (call[1] === "not") return values[0] === null ? null : !values[0];
+    const settles = call[1] === "any";
+    if (values.includes(settles)) return settles;
+    return values.includes(null) ? null : !settles;
+  }
+  if (condition === "test" || condition === "kani") return false;
+  if (condition === "unix") return os !== "windows";
+  if (condition === "windows") return os === "windows";
+  const [, key, value] = condition.match(/^(target_os|target_family|target_vendor)\s*=\s*"([^"]*)"$/) ?? [];
+  if (key === "target_os") return value === os;
+  if (key === "target_family") return value === (os === "windows" ? "windows" : "unix");
+  if (key === "target_vendor") return (value === "apple") === (os === "macos");
+  return null;
+}
+
+function builtOn(attrs, os) {
+  return attrs.every((attr) => {
+    const condition = attr.match(/^cfg\s*\(([^]*)\)$/);
+    return !condition || cfgHolds(condition[1].trim(), os) !== false;
+  });
+}
+
 function withoutTurbofish(expression) {
   let out = "";
   let at = 0;
@@ -110,7 +152,7 @@ function implName(header) {
   return type.replace(/<[^]*$/, "").replace(/^&(?:'\w+\s+)?(?:mut\s+)?/, "").split("::").pop().trim();
 }
 
-export function parseItems(masked, original = masked, start = 0, end = masked.length, scope = [], out = { stubs: [], mods: [] }) {
+export function parseItems(masked, original = masked, start = 0, end = masked.length, scope = [], out = { stubs: [], mods: [], includes: [] }, within = DESKTOP) {
   let at = start;
   let attrs = [];
   while (at < end) {
@@ -124,14 +166,18 @@ export function parseItems(masked, original = masked, start = 0, end = masked.le
       const open = masked.indexOf("[", at);
       const close = matching(masked, open);
       if (close < 0) break;
-      if (masked[at + 1] !== "!") attrs.push(original.slice(open + 1, close).replace(/\s+/g, " ").trim());
+      const attr = original.slice(open + 1, close).replace(/\s+/g, " ").trim();
+      if (masked[at + 1] === "!") within = within.filter((os) => builtOn([attr], os));
+      else attrs.push(attr);
       at = close + 1;
       continue;
     }
     const stop = headerEnd(masked, at);
     if (stop < 0 || stop >= end) break;
     const header = masked.slice(at, stop).replace(/\s+/g, " ").trim();
-    const skipped = attrs.some((attr) => SKIPPED_CFG.test(attr));
+    const builds = within.filter((os) => builtOn(attrs, os));
+    const skipped = !FALLBACK.some((os) => builds.includes(os));
+    const stub = (name) => out.stubs.push({ symbol: [...scope, name].join("::"), line: lineOf(masked, at), builds });
     const itemAttrs = attrs;
     attrs = [];
     if (/^(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?!fn\b|unsafe\b|async\b|extern\b)/.test(header)) {
@@ -144,7 +190,7 @@ export function parseItems(masked, original = masked, start = 0, end = masked.le
       const full = masked.slice(at, semi).replace(/\s+/g, " ").trim();
       const constant = full.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^=]+?)\s*=\s*(.*)$/);
       if (!skipped && constant && ((constant[2] === "bool" && constant[3] === "false") || (/^Option\b/.test(constant[2]) && constant[3] === "None"))) {
-        out.stubs.push({ symbol: [...scope, constant[1]].join("::"), line: lineOf(masked, at) });
+        stub(constant[1]);
       }
       at = semi + 1;
       continue;
@@ -152,52 +198,44 @@ export function parseItems(masked, original = masked, start = 0, end = masked.le
     const isBlock = masked[stop] === "{";
     const close = isBlock ? matching(masked, stop) : stop;
     if (close < 0) break;
+    const include = original.slice(at, stop).match(/^include!\s*\(\s*"([^"]+)"\s*\)$/);
+    if (include && builds.length) out.includes.push({ path: include[1], builds });
     const mod = header.match(/^(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)$/);
     const fn = header.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:(?:const|async|unsafe|default|extern(?:\s+"x*")?)\s+)*fn\s+([A-Za-z_][A-Za-z0-9_]*)\b/);
     if (mod) {
-      if (!skipped) {
-        out.mods.push({ name: mod[1], attrs: itemAttrs, inline: isBlock, scope: [...scope], start: stop + 1, end: close });
-        if (isBlock) parseItems(masked, original, stop + 1, close, [...scope, mod[1]], { stubs: out.stubs, mods: [] });
-      }
+      const inside = { stubs: out.stubs, mods: [], includes: [] };
+      if (isBlock && builds.length) parseItems(masked, original, stop + 1, close, [...scope, mod[1]], inside, builds);
+      if (builds.length) out.mods.push({ name: mod[1], attrs: itemAttrs, builds, inline: isBlock ? inside : null });
     } else if (fn && isBlock) {
       if (!skipped) {
         let body = masked.slice(stop + 1, close).replace(/\s+/g, " ").trim();
         while (DISCARDED_INPUTS.test(body)) body = body.replace(DISCARDED_INPUTS, "");
         if (noopExpression(body)) {
-          out.stubs.push({ symbol: [...scope, fn[1]].join("::"), line: lineOf(masked, at) });
+          stub(fn[1]);
         }
       }
     } else if (isBlock && !skipped && /^(?:unsafe\s+)?impl\b/.test(header)) {
-      parseItems(masked, original, stop + 1, close, [...scope, implName(header)], { stubs: out.stubs, mods: [] });
+      parseItems(masked, original, stop + 1, close, [...scope, implName(header)], { stubs: out.stubs, mods: [], includes: [] }, builds);
     } else if (isBlock && !skipped && /^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?trait\s+([A-Za-z_][A-Za-z0-9_]*)/.test(header)) {
       const name = header.match(/trait\s+([A-Za-z_][A-Za-z0-9_]*)/)[1];
-      parseItems(masked, original, stop + 1, close, [...scope, name], { stubs: out.stubs, mods: [] });
+      parseItems(masked, original, stop + 1, close, [...scope, name], { stubs: out.stubs, mods: [], includes: [] }, builds);
     }
     at = close + 1;
   }
   return out;
 }
 
-function pathAttrs(attrs) {
+function pathsOn(attrs, os) {
   const paths = [];
   for (const attr of attrs) {
-    if (MACOS_PATH_ATTR.test(attr)) continue;
-    const match = attr.match(ANY_PATH_ATTR);
-    if (match) paths.push(match[1]);
+    const plain = attr.match(/^path\s*=\s*"([^"]+)"$/);
+    if (plain) return { paths: [...paths, plain[1]], settled: true };
+    const chosen = attr.match(/^cfg_attr\s*\(([^]*),\s*path\s*=\s*"([^"]+)"\s*,?\s*\)$/);
+    const holds = chosen ? cfgHolds(chosen[1].trim(), os) : false;
+    if (holds !== false) paths.push(chosen[2]);
+    if (holds) return { paths, settled: true };
   }
-  return paths;
-}
-
-function childFiles(file, mod, modRs, inlineDirs) {
-  const dir = dirname(file);
-  const base = inlineDirs.length ? inlineDirs[inlineDirs.length - 1] : modRs ? dir : join(dir, basename(file, ".rs"));
-  const explicit = pathAttrs(mod.attrs);
-  if (explicit.length === 0) return defaultFiles(base, mod.name);
-  const root = inlineDirs.length ? inlineDirs[inlineDirs.length - 1] : dir;
-  const files = explicit.map((path) => resolve(root, path));
-  const unconditional = mod.attrs.some((attr) => /^path\s*=/.test(attr));
-  if (!unconditional) files.push(...defaultFiles(base, mod.name).filter((file) => existsSync(file)));
-  return [...new Set(files)];
+  return { paths, settled: false };
 }
 
 function defaultFiles(base, name) {
@@ -208,61 +246,52 @@ function defaultFiles(base, name) {
   return [flat];
 }
 
-function walk(file, modRs, visit, seen, unresolved, repoRoot) {
-  if (seen.has(file)) return;
+const parsedFiles = new Map();
+
+function parseFile(file) {
+  const original = readFileSync(file, "utf8");
+  const known = parsedFiles.get(file);
+  if (known?.original === original) return known.parsed;
+  const parsed = parseItems(maskRust(original), original);
+  parsedFiles.set(file, { original, parsed });
+  return parsed;
+}
+
+function walk(file, modRs, os, built, missing) {
+  if (built.has(file)) return;
   if (!existsSync(file)) {
-    unresolved.push(relative(repoRoot, file));
+    missing.add(file);
     return;
   }
-  seen.add(file);
-  const original = readFileSync(file, "utf8");
-  const masked = maskRust(original);
-  const parsed = parseItems(masked, original);
-  visit(file, parsed);
-  const queue = parsed.mods.map((mod) => ({ mod, inlineDirs: [] }));
-  while (queue.length) {
-    const { mod, inlineDirs } = queue.shift();
-    if (mod.inline) {
-      const explicit = pathAttrs(mod.attrs);
-      const parent = inlineDirs.length ? inlineDirs[inlineDirs.length - 1] : modRs ? dirname(file) : join(dirname(file), basename(file, ".rs"));
-      const dir = explicit.length ? resolve(inlineDirs.length ? parent : dirname(file), explicit[0]) : join(parent, mod.name);
-      const inner = parseItems(masked, original, mod.start, mod.end).mods;
-      for (const child of inner) queue.push({ mod: child, inlineDirs: [...inlineDirs, dir] });
-      continue;
+  const parsed = parseFile(file);
+  built.set(file, parsed);
+  const follow = ({ mods, includes }, besides, children) => {
+    for (const { path, builds } of includes) {
+      if (builds.includes(os)) walk(resolve(dirname(file), path), true, os, built, missing);
     }
-    const explicit = pathAttrs(mod.attrs).length > 0;
-    for (const child of childFiles(file, mod, modRs, inlineDirs)) {
-      walk(child, explicit || MOD_RS_FILES.has(basename(child)), visit, seen, unresolved, repoRoot);
-    }
-  }
-}
-
-function rustFiles(dir, out = []) {
-  for (const entry of readdirSync(dir)) {
-    if (entry === "target" || entry === "third_party" || entry === "tests" || entry.startsWith(".")) continue;
-    const path = join(dir, entry);
-    const stat = statSync(path);
-    if (stat.isDirectory()) rustFiles(path, out);
-    else if (entry.endsWith(".rs")) out.push(path);
-  }
-  return out;
-}
-
-export function fallbackRoots(repoRoot) {
-  const roots = [];
-  for (const file of rustFiles(resolve(repoRoot, "crates"))) {
-    const original = readFileSync(file, "utf8");
-    if (!original.includes("cfg_attr")) continue;
-    const { mods } = parseItems(maskRust(original), original);
-    const modRs = MOD_RS_FILES.has(basename(file));
     for (const mod of mods) {
-      if (mod.inline || mod.scope.length) continue;
-      if (!mod.attrs.some((attr) => MACOS_PATH_ATTR.test(attr))) continue;
-      const base = modRs ? dirname(file) : join(dirname(file), basename(file, ".rs"));
-      roots.push(defaultFiles(base, mod.name)[0]);
+      if (!mod.builds.includes(os)) continue;
+      const { paths, settled } = pathsOn(mod.attrs, os);
+      if (mod.inline) {
+        const dir = paths.length ? resolve(besides, paths[0]) : join(children, mod.name);
+        follow(mod.inline, dir, dir);
+        continue;
+      }
+      for (const path of paths) walk(resolve(besides, path), true, os, built, missing);
+      if (settled) continue;
+      for (const child of defaultFiles(children, mod.name)) {
+        if (paths.length && !existsSync(child)) continue;
+        walk(child, MOD_RS_FILES.has(basename(child)), os, built, missing);
+      }
     }
-  }
-  return roots.sort();
+  };
+  follow(parsed, dirname(file), modRs ? dirname(file) : join(dirname(file), basename(file, ".rs")));
+}
+
+function crateRoots(repoRoot) {
+  const crates = resolve(repoRoot, "crates");
+  return readdirSync(crates).flatMap((crate) =>
+    ["lib.rs", "main.rs"].map((root) => join(crates, crate, "src", root)).filter((root) => existsSync(root)));
 }
 
 export function moduleKey(repoRoot, file) {
@@ -276,22 +305,27 @@ export function moduleKey(repoRoot, file) {
 
 export function scanDesktopStubs(repoRoot) {
   const modules = new Map();
-  const unresolved = [];
-  const seen = new Set();
-  for (const root of fallbackRoots(repoRoot)) {
-    walk(root, MOD_RS_FILES.has(basename(root)), (file, parsed) => {
-      const isFallback = file === root || FALLBACK_FILES.has(basename(file)) || /[\\/]platform[\\/]mod\.rs$/.test(file);
-      if (!isFallback || parsed.stubs.length === 0) return;
-      const key = moduleKey(repoRoot, file);
-      const source = relative(repoRoot, file).replace(/\\/g, "/");
-      if (modules.has(key) && modules.get(key).source !== source) {
-        unresolved.push(`${source} and ${modules.get(key).source} share module key ${key}`);
-        return;
-      }
-      const stubs = new Map();
-      for (const stub of parsed.stubs) if (!stubs.has(stub.symbol)) stubs.set(stub.symbol, stub.line);
-      modules.set(key, { source, stubs });
-    }, seen, unresolved, repoRoot);
+  const missing = new Set();
+  const built = Object.fromEntries(DESKTOP.map((os) => [os, new Map()]));
+  for (const root of crateRoots(repoRoot)) {
+    for (const os of DESKTOP) walk(root, true, os, built[os], missing);
+  }
+  const unresolved = [...missing].map((file) => relative(repoRoot, file));
+  for (const [file, parsed] of [...built.linux, ...[...built.windows].filter(([file]) => !built.linux.has(file))].sort()) {
+    const stubs = new Map();
+    const stubbedOn = new Map();
+    for (const { symbol, line, builds } of parsed.stubs) {
+      const onMac = built.macos.has(file) && builds.includes("macos");
+      const elsewhere = FALLBACK.filter((os) => built[os].has(file) && builds.includes(os));
+      if (onMac || elsewhere.length === 0) continue;
+      if (!stubs.has(symbol)) stubs.set(symbol, line);
+      stubbedOn.set(symbol, new Set([...(stubbedOn.get(symbol) ?? []), ...elsewhere]));
+    }
+    if (stubs.size === 0) continue;
+    const key = moduleKey(repoRoot, file);
+    const source = relative(repoRoot, file).replace(/\\/g, "/");
+    if (modules.has(key)) unresolved.push(`${source} and ${modules.get(key).source} share module key ${key}`);
+    else modules.set(key, { source, stubs, stubbedOn });
   }
   return { modules, unresolved };
 }
@@ -307,8 +341,35 @@ export function readBaselines(repoRoot) {
   return baselines;
 }
 
-export function validateDesktopStubs({ modules, baselines, unresolved = [] }) {
+export function readUmbrellas(repoRoot) {
+  const file = resolve(repoRoot, UMBRELLA_FILE);
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+}
+
+export function umbrellaErrors(baselines, umbrellas) {
+  const errors = [];
+  const modulesOf = new Map();
+  for (const [key, { stubs }] of baselines) {
+    for (const [symbol, status] of Object.entries(stubs ?? {})) {
+      const number = typeof status === "string" && status.match(TRACKED)?.[1];
+      if (!number) continue;
+      if (Object.hasOwn(umbrellas, number)) {
+        errors.push(`${STUBS_DIR}/${key}.json ${symbol} points at #${number}, which covers ${umbrellas[number]} and says nothing about this stub; name the issue about what is missing, or desktop-only:<reason>`);
+      }
+      modulesOf.set(number, (modulesOf.get(number) ?? new Set()).add(key));
+    }
+  }
+  for (const [number, keys] of modulesOf) {
+    if (keys.size > MODULES_PER_ISSUE && !Object.hasOwn(umbrellas, number)) {
+      errors.push(`#${number} tracks stubs in ${keys.size} modules (${[...keys].join(", ")}), so it no longer says what each one lacks; at most ${MODULES_PER_ISSUE} may share an issue, file one per missing thing`);
+    }
+  }
+  return errors;
+}
+
+export function validateDesktopStubs({ modules, baselines, unresolved = [], umbrellas = {} }) {
   const errors = unresolved.map((path) => `desktop-stubs: module file ${path} could not be resolved; teach scripts/desktop-stubs.mjs its layout`);
+  errors.push(...umbrellaErrors(baselines, umbrellas));
   for (const [key, found] of modules) {
     const file = `${STUBS_DIR}/${key}.json`;
     const baseline = baselines.get(key);
@@ -353,5 +414,5 @@ export function checkDesktopStubs(repoRoot) {
   const baselines = readBaselines(repoRoot);
   let stubs = 0;
   for (const found of modules.values()) stubs += found.stubs.size;
-  return { errors: validateDesktopStubs({ modules, baselines, unresolved }), modules: modules.size, stubs };
+  return { errors: validateDesktopStubs({ modules, baselines, unresolved, umbrellas: readUmbrellas(repoRoot) }), modules: modules.size, stubs };
 }

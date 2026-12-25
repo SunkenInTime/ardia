@@ -23,6 +23,7 @@
 #include "base/task/thread_pool.h"
 #include "chrome/browser/ardia/ac_storage_clears.h"
 #include "chrome/browser/profiles/profile.h"
+#include "content/public/browser/ardia_container_note.h"
 #include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/navigation_controller.h"
@@ -143,6 +144,65 @@ void ClearPartition(content::StoragePartition* partition,
   }
 }
 
+void ClearNetworkData(content::StoragePartition* partition,
+                      base::OnceCallback<void(bool)> done) {
+  constexpr size_t kCalls = 9;
+  base::RepeatingCallback<void(bool)> barrier = base::BarrierCallback<bool>(
+      kCalls, base::BindOnce(&ReportAllSucceeded, std::move(done)));
+  const auto answer = [&barrier] {
+    return mojo::WrapCallbackWithDropHandler(base::BindOnce(barrier, true),
+                                             base::BindOnce(barrier, false));
+  };
+  network::mojom::NetworkContext* network = partition->GetNetworkContext();
+  network->CloseAllConnections(answer());
+  network->ClearHttpAuthCache(base::Time(), base::Time::Max(), nullptr,
+                              answer());
+  network->ClearCorsPreflightCache(nullptr, answer());
+  network->ClearReportingCacheReports(nullptr, answer());
+  network->ClearReportingCacheClients(nullptr, answer());
+  network->ClearNetworkErrorLogging(nullptr, answer());
+  network->ClearTrustTokenData(nullptr, answer());
+  network->ClearSharedDictionaryCache(base::Time(), base::Time::Max(), nullptr,
+                                      answer());
+  network->ClearNetworkingHistoryBetween(base::Time(), base::Time::Max(),
+                                         answer());
+}
+
+using OutcomesCallback = base::OnceCallback<void(std::vector<bool>)>;
+
+void AddOutcome(OutcomesCallback done, std::vector<bool> outcomes, bool added) {
+  outcomes.push_back(added);
+  std::move(done).Run(std::move(outcomes));
+}
+
+void ClearNetworkDataOfLoaded(base::WeakPtr<Profile> profile,
+                              content::StoragePartitionConfig config,
+                              OutcomesCallback done,
+                              std::vector<bool> outcomes) {
+  content::StoragePartition* loaded =
+      profile ? profile->GetStoragePartition(config, false) : nullptr;
+  if (!loaded) {
+    AddOutcome(std::move(done), std::move(outcomes), false);
+    return;
+  }
+  ClearNetworkData(loaded, base::BindOnce(&AddOutcome, std::move(done),
+                                          std::move(outcomes)));
+}
+
+void NoteDeletionOfLoaded(base::WeakPtr<Profile> profile,
+                          std::string domain,
+                          uint64_t deletion,
+                          OutcomesCallback done,
+                          std::vector<bool> outcomes) {
+  if (!profile || std::ranges::find(outcomes, false) != outcomes.end()) {
+    std::move(done).Run(std::move(outcomes));
+    return;
+  }
+  content::ArdiaNoteContainerDeletion(
+      profile.get(), domain, deletion,
+      base::BindOnce(std::move(done), std::move(outcomes)));
+}
+
 using ObliteratingPartition = std::pair<base::FilePath, std::string>;
 
 std::multiset<ObliteratingPartition>& ObliteratingPartitions() {
@@ -162,17 +222,33 @@ void FinishObliterating(ObliteratingPartition obliterated,
   ReportAllSucceeded(std::move(done), std::move(outcomes));
 }
 
-std::vector<std::string> ContainerDomainsOnDisk(base::FilePath root) {
-  std::vector<std::string> domains;
+struct ContainersOnDisk {
+  std::set<std::string> kept;
+  std::set<std::string> deleted;
+};
+
+ContainersOnDisk FindContainersOnDisk(base::FilePath root) {
+  ContainersOnDisk found;
   base::FileEnumerator listed(root, false, base::FileEnumerator::DIRECTORIES);
   for (base::FilePath path = listed.Next(); !path.empty();
        path = listed.Next()) {
     const std::string name = path.BaseName().MaybeAsASCII();
     if (IsContainerPartitionDomain(name)) {
-      domains.push_back(name);
+      (content::ArdiaIsContainerNoted(path) ? found.deleted : found.kept)
+          .insert(name);
     }
   }
-  return domains;
+  return found;
+}
+
+void DropNoteUnlessCleared(base::WeakPtr<Profile> profile,
+                           std::string domain,
+                           base::RepeatingCallback<void(bool)> done,
+                           bool cleared) {
+  if (!cleared && profile) {
+    content::ArdiaUseContainer(profile.get(), domain);
+  }
+  done.Run(cleared);
 }
 
 void ClearContainerDomains(base::WeakPtr<Profile> profile,
@@ -181,12 +257,12 @@ void ClearContainerDomains(base::WeakPtr<Profile> profile,
                            base::Time begin,
                            std::string site_domain,
                            base::OnceCallback<void(bool)> done,
-                           std::vector<std::string> on_disk) {
+                           ContainersOnDisk on_disk) {
   if (!profile) {
     std::move(done).Run(false);
     return;
   }
-  std::set<std::string> domains(on_disk.begin(), on_disk.end());
+  std::set<std::string> domains = std::move(on_disk.kept);
   profile->ForEachLoadedStoragePartition(
       [&domains](content::StoragePartition* partition) {
         const std::string& domain = partition->GetConfig().partition_domain();
@@ -204,14 +280,21 @@ void ClearContainerDomains(base::WeakPtr<Profile> profile,
   base::RepeatingCallback<void(bool)> barrier = base::BarrierCallback<bool>(
       domains.size(), base::BindOnce(&ReportAllSucceeded, std::move(done)));
   for (const std::string& domain : domains) {
+    const bool deleted = on_disk.deleted.contains(domain);
     content::StoragePartition* partition =
-        profile->GetStoragePartition(DomainConfig(profile.get(), domain));
+        deleted || content::ArdiaUseContainer(profile.get(), domain)
+            ? profile->GetStoragePartition(DomainConfig(profile.get(), domain),
+                                           !deleted)
+            : nullptr;
     if (!partition) {
       barrier.Run(false);
       continue;
     }
-    ClearPartition(partition, mask, clear_cache, begin, base::Time::Max(),
-                   site_domain, barrier);
+    ClearPartition(
+        partition, mask, clear_cache, begin, base::Time::Max(), site_domain,
+        deleted ? base::BindOnce(&DropNoteUnlessCleared, profile, domain,
+                                 barrier)
+                : base::OnceCallback<void(bool)>(barrier));
   }
 }
 
@@ -260,7 +343,8 @@ scoped_refptr<content::SiteInstance> ContainerSiteInstance(
     const GURL& url) {
   const std::optional<content::StoragePartitionConfig> config =
       ContainerPartitionConfig(profile, container);
-  if (!config) {
+  if (!config ||
+      !content::ArdiaUseContainer(profile, config->partition_domain())) {
     return nullptr;
   }
   return content::SiteInstance::CreateForFixedStoragePartition(
@@ -289,9 +373,9 @@ std::unique_ptr<content::WebContents> NewContainerContents(
   return contents;
 }
 
-bool IsInRequestedPartition(Profile* profile,
-                            std::string_view container,
-                            content::WebContents* contents) {
+bool ClaimPageForContainer(Profile* profile,
+                           std::string_view container,
+                           content::WebContents* contents) {
   if (!contents || !profile || contents->GetBrowserContext() != profile) {
     return false;
   }
@@ -305,7 +389,9 @@ bool IsInRequestedPartition(Profile* profile,
   }
   content::StoragePartition* actual =
       profile->GetStoragePartition(contents->GetSiteInstance(), false);
-  return actual && actual->GetConfig() == *expected;
+  return actual && actual->GetConfig() == *expected &&
+         (container.empty() ||
+          content::ArdiaUseContainer(profile, expected->partition_domain()));
 }
 
 std::optional<ContainerClearRequest> ContainerClearRequestFrom(
@@ -361,7 +447,10 @@ void ClearContainer(Profile* profile,
     std::move(done).Run(false);
     return;
   }
-  content::StoragePartition* partition = profile->GetStoragePartition(*config);
+  content::StoragePartition* partition =
+      content::ArdiaUseContainer(profile, config->partition_domain())
+          ? profile->GetStoragePartition(*config)
+          : nullptr;
   if (!partition) {
     std::move(done).Run(false);
     return;
@@ -387,7 +476,7 @@ void ClearContainerPartitionsWithOutcome(
       profile->GetPath().AppendASCII("Storage").AppendASCII("ext");
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
-      base::BindOnce(&ContainerDomainsOnDisk, root),
+      base::BindOnce(&FindContainersOnDisk, root),
       base::BindOnce(&ClearContainerDomains, profile->GetWeakPtr(), mask,
                      clear_cache, begin, domain, std::move(done)));
 }
@@ -414,20 +503,46 @@ void DeleteContainerPartition(Profile* profile,
   ObliteratingPartition obliterating(profile->GetPath(),
                                      config->partition_domain());
   ObliteratingPartitions().insert(obliterating);
-  base::RepeatingCallback<void(bool)> finished = base::BarrierCallback<bool>(
-      2, base::BindOnce(&FinishObliterating, std::move(obliterating),
-                        std::move(done)));
-  content::StoragePartition* loaded =
-      profile->GetStoragePartition(*config, false);
+  using Scope = content::ArdiaContainerDeletion::Scope;
+  const content::ArdiaContainerDeletion deletion =
+      content::ArdiaStartContainerDeletion(profile, config->partition_domain());
+  const bool usable =
+      deletion.scope != Scope::kData ||
+      content::ArdiaUseContainer(profile, config->partition_domain());
+  content::StoragePartition* loaded = profile->GetStoragePartition(
+      *config, deletion.scope == Scope::kData && usable);
+  OutcomesCallback finish = base::BindOnce(
+      &FinishObliterating, std::move(obliterating), std::move(done));
+  if (loaded && deletion.scope == Scope::kFolder) {
+    finish = base::BindOnce(&NoteDeletionOfLoaded, profile->GetWeakPtr(),
+                            config->partition_domain(), deletion.id,
+                            std::move(finish));
+  }
+  if (loaded) {
+    finish = base::BindOnce(&ClearNetworkDataOfLoaded, profile->GetWeakPtr(),
+                            *config, std::move(finish));
+  }
+  base::RepeatingCallback<void(bool)> finished =
+      base::BarrierCallback<bool>(3, std::move(finish));
+  finished.Run(usable);
   if (loaded) {
     ClearPartition(loaded, 0, true, base::Time(), base::Time::Max(),
                    std::string(), finished);
   } else {
     finished.Run(true);
   }
-  profile->AsyncObliterateStoragePartition(
-      config->partition_domain(), base::DoNothing(),
-      base::BindOnce(finished, true));
+  if (deletion.scope == Scope::kFolder) {
+    profile->AsyncObliterateStoragePartition(config->partition_domain(),
+                                             base::DoNothing(),
+                                             base::BindOnce(finished, true));
+  } else if (loaded) {
+    ClearPartition(loaded,
+                   ~content::StoragePartition::REMOVE_DATA_MASK_SHADER_CACHE,
+                   false, base::Time(), base::Time::Max(), std::string(),
+                   finished);
+  } else {
+    finished.Run(false);
+  }
 }
 
 }

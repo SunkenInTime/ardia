@@ -242,6 +242,9 @@ impl BrowserWindowView {
                 let before = window.focused(cx);
                 let mut panel = CommandPanel::new(cx);
                 panel.keyword_scopes = false;
+                panel.incognito = state
+                    .window(self.window_id.as_str())
+                    .is_some_and(|w| w.kind == ardia_state::windows::WindowKind::Incognito);
                 panel.prepare(
                     &state,
                     PanelRequest {

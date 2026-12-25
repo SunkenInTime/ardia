@@ -676,7 +676,7 @@ impl BrowserState {
             && !found.live.can_go_forward
             && !found.live.peek
             && self.split_of(tab).is_none()
-            && self.group_of(tab).is_none()
+            && self.still_where_it_opened(tab)
     }
 
     pub fn fresh_tab_returns_to(&self, tab: &str, previous: &str) -> bool {

@@ -1376,17 +1376,17 @@ class SyncHydrateBaseTest(Scratch):
         inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step"}
 
         def fake_series(_env, *args):
-            if args[0] == "materialize":
-                write(pathlib.Path(args[3]) / "chrome/created.cc", "generated")
-            elif args[0] == "check":
-                raise SystemExit("check failed")
+            self.assertEqual(args[0], "materialize")
+            write(pathlib.Path(args[3]) / "chrome/created.cc", "generated")
 
         with patch.object(sync_tree.series_inventory, "inventory", return_value=inventory), \
-                patch.object(sync_tree, "run_series", side_effect=fake_series), \
+                patch.object(sync_tree, "run_series", side_effect=fake_series) as run_series_mock, \
+                patch.object(sync_tree, "verify_synced", side_effect=SystemExit("check failed")), \
                 patch.object(sys, "argv", ["sync_tree.py", "--src", str(src), "--base", str(self.base),
                                            "--platform", "mac", "--cpu", "arm64"]):
             with self.assertRaises(SystemExit):
                 sync_tree.main()
+        self.assertEqual(run_series_mock.call_count, 1)
 
         recorded = json.loads(ledger.read_text())
         self.assertEqual(recorded, {"paths": ["chrome/created.cc", "chrome/existing.cc"], "layer_paths": []})
@@ -1406,17 +1406,17 @@ class SyncHydrateBaseTest(Scratch):
         inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step"}
 
         def fake_series(_env, *args):
-            if args[0] == "materialize":
-                write(pathlib.Path(args[3]) / "chrome/created.cc", "generated")
-            elif args[0] == "check":
-                raise SystemExit("check failed")
+            self.assertEqual(args[0], "materialize")
+            write(pathlib.Path(args[3]) / "chrome/created.cc", "generated")
 
         with patch.object(sync_tree.series_inventory, "inventory", return_value=inventory), \
-                patch.object(sync_tree, "run_series", side_effect=fake_series), \
+                patch.object(sync_tree, "run_series", side_effect=fake_series) as run_series_mock, \
+                patch.object(sync_tree, "verify_synced", side_effect=SystemExit("check failed")), \
                 patch.object(sys, "argv", ["sync_tree.py", "--src", str(src), "--base", str(self.base),
                                            "--platform", "mac", "--cpu", "arm64"]):
             with self.assertRaises(SystemExit):
                 sync_tree.main()
+        self.assertEqual(run_series_mock.call_count, 1)
 
         recorded = json.loads(ledger.read_text())
         self.assertEqual(recorded, {"complete": False, "paths": ["chrome/created.cc"], "layer_paths": []})
@@ -1429,6 +1429,60 @@ class SyncHydrateBaseTest(Scratch):
                 with self.assertRaises(RuntimeError):
                     sync_tree.main()
         self.assertFalse((self.base / "chrome/seed_created.cc").exists())
+
+    def test_sync_verifies_against_materialized_want_without_running_series_check(self):
+        from unittest.mock import patch
+        src = self.tmp / "cb/chromium_git/chromium/src"
+        src.mkdir(parents=True)
+        write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
+        inventory = {"patches": [], "files": ["chrome/a.cc"], "dirs": ["ardia"], "created": ["chrome/a.cc"], "last": "step"}
+
+        def fake_series(_env, *args):
+            self.assertEqual(args[0], "materialize")
+            want = pathlib.Path(args[3])
+            write(want / "chrome/a.cc", "patched")
+            write(want / "ardia/layer.cc", "layer")
+
+        with patch.object(sync_tree.series_inventory, "inventory", return_value=inventory), \
+                patch.object(sync_tree, "run_series", side_effect=fake_series) as run_series_mock, \
+                patch.object(sys, "argv", ["sync_tree.py", "--src", str(src), "--base", str(self.base),
+                                           "--platform", "mac", "--cpu", "arm64"]):
+            sync_tree.main()
+        self.assertEqual(run_series_mock.call_count, 1)
+        self.assertEqual((src / "chrome/a.cc").read_text(), "patched")
+        self.assertEqual((src / "ardia/layer.cc").read_text(), "layer")
+
+        want = self.tmp / "verify-want"
+        write(want / "chrome/a.cc", "patched")
+        write(want / "ardia/layer.cc", "layer")
+        sync_tree.verify_synced(src, want, inventory)
+        st = (src / "chrome/a.cc").stat()
+        write(src / "chrome/a.cc", "PATCHED")
+        os.utime(src / "chrome/a.cc", ns=(st.st_atime_ns, st.st_mtime_ns))
+        with self.assertRaises(SystemExit):
+            sync_tree.verify_synced(src, want, inventory)
+        write(src / "chrome/a.cc", "patched")
+        write(src / "ardia/stale.cc", "extra")
+        with self.assertRaises(SystemExit):
+            sync_tree.verify_synced(src, want, inventory)
+
+    def test_sync_rejects_duplicate_last_step_name(self):
+        from unittest.mock import patch
+        src = self.tmp / "cb/chromium_git/chromium/src"
+        src.mkdir(parents=True)
+        write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
+        for bad in (
+            {"patches": ["dup.patch", "dup.patch"], "files": [], "dirs": [], "created": [], "last": "dup.patch"},
+            {"patches": ["a.patch"], "steps": ["a.patch", "engine/ardiacore", "engine/ardiacore"], "files": [], "dirs": [], "created": [], "last": "engine/ardiacore"},
+            {"patches": [], "steps": [], "files": [], "dirs": [], "created": [], "last": ""},
+        ):
+            with patch.object(sync_tree.series_inventory, "inventory", return_value=bad), \
+                    patch.object(sync_tree, "run_series") as run_series_mock, \
+                    patch.object(sys, "argv", ["sync_tree.py", "--src", str(src), "--base", str(self.base),
+                                               "--platform", "mac", "--cpu", "arm64"]):
+                with self.assertRaises(SystemExit):
+                    sync_tree.main()
+            self.assertEqual(run_series_mock.call_count, 0)
 
 
 class MtimeRescueTest(Scratch):
@@ -1687,7 +1741,7 @@ esac
         self.assertIn("!cancelled()", verdict)
         self.assertIn("needs.main-tree.result != 'cancelled'", verdict)
         pr_mac = workflow.split("\n  pr-mac:\n", 1)[1].split("\n\n  ", 1)[0]
-        self.assertIn("runs-on: blacksmith-6vcpu-macos-27", pr_mac)
+        self.assertIn("runs-on: blacksmith-12vcpu-macos-27", pr_mac)
         checks = workflow.split("\n  checks:\n", 1)[1].split("\n\n  ", 1)[0]
         self.assertIn("git config --global checkout.workers 0", checks)
         self.assertNotIn("filter: blob:none", checks)
@@ -1723,7 +1777,7 @@ esac
         self.assertNotIn("AC_LOCK_ROOT=$root/.locks", publish_sh)
         workflow = (CI.parents[2] / ".github/workflows/engine-ci.yml").read_text()
         main_mac = workflow.split("\n  main-mac:\n", 1)[1].split("\n\n  ", 1)[0]
-        self.assertIn("runs-on: blacksmith-6vcpu-macos-27", main_mac)
+        self.assertIn("runs-on: blacksmith-12vcpu-macos-27", main_mac)
         publish_step = main_mac.split("      - id: publish\n", 1)[1].split("      - id: pack\n", 1)[0]
         pack_step = main_mac.split("      - id: pack\n", 1)[1].split("      - id: upload-overlay\n", 1)[0]
         pub_script = "\n".join(line[10:] for line in publish_step.split("        run: |\n", 1)[1].splitlines())
@@ -2408,6 +2462,150 @@ class AuditSamplingTest(unittest.TestCase):
         self.assertEqual(engine["monthly_usd"], expected_total)
         self.assertEqual(engine["cancelled_monthly_usd"], expected_cancelled)
         self.assertEqual([j["job"] for j in payload["jobs"]], ["main-tree (linux-x64)", "main-tree (win-x64)"])
+
+    def test_audit_gh_api_retries_transient_failures_and_tracks_all_paid_workflows(self):
+        import importlib.util
+        import subprocess
+        from unittest import mock
+
+        audit_path = CI.parents[2] / ".agents/skills/optimize-ci/scripts/audit.py"
+        spec = importlib.util.spec_from_file_location("ci_audit_retry_test", audit_path)
+        audit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(audit)
+
+        for expected in (
+            "rust.yml",
+            "kani.yml",
+            "verus.yml",
+            "linux-engine-fixtures.yml",
+            "agent-check.yml",
+            "perf-gate.yml",
+            "engine-pgo.yml",
+            "engine-series-base.yml",
+        ):
+            self.assertIn(expected, audit.PAID_WORKFLOWS)
+
+        calls = {"n": 0}
+
+        def flaky_check_output(cmd, text=True):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise subprocess.CalledProcessError(1, cmd)
+            return '{"ok": true}'
+
+        with mock.patch.object(audit.subprocess, "check_output", side_effect=flaky_check_output), \
+                mock.patch.object(audit.time, "sleep") as sleep_mock:
+            self.assertEqual(audit.gh_api("repos/o/r"), {"ok": True})
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(sleep_mock.call_count, 2)
+
+
+class StoreAndSealSpeedupTest(Scratch):
+    def test_store_pr_engines_exits_before_installing_age_or_creating_release_when_no_artifacts(self):
+        bin_dir = self.tmp / "bin"
+        calls = self.tmp / "calls.log"
+        write(bin_dir / "gh", f"""#!/bin/bash
+printf 'gh %s\\n' "$*" >>"{calls}"
+if [ "$1" = api ]; then
+  exit 0
+fi
+exit 99
+""", 0o755)
+        write(bin_dir / "sudo", f"""#!/bin/bash
+printf 'sudo %s\\n' "$*" >>"{calls}"
+exit 99
+""", 0o755)
+        work = self.tmp / "work"
+        env = {
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "GITHUB_REPOSITORY": "ardia-browser/ardia",
+            "GH_TOKEN": "tok",
+            "ENGINES_TOKEN": "etok",
+            "AGE_IDENTITY": "AGE-SECRET-KEY-1TEST",
+        }
+        res = subprocess.run(
+            [str(CI / "store-pr-engines.sh"), "--run", "123", "--attempt", "123-1", "--pr", "77",
+             "--head", "a" * 40, "--engines", "ardia-browser/engines", "--work", str(work)],
+            env=env, capture_output=True, text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("no engine artifacts in run 123", res.stdout)
+        self.assertEqual((work / "stored.json").read_text().strip(), "[]")
+        recorded = calls.read_text().splitlines()
+        self.assertEqual(len(recorded), 1, recorded)
+        self.assertIn("actions/runs/123/artifacts", recorded[0])
+        self.assertFalse(any("sudo" in line or "release" in line for line in recorded), recorded)
+
+    def test_store_pr_engines_fails_when_github_api_errors_at_start_or_mid_pagination(self):
+        for mode, body, expect_calls in (
+            ("start", 'echo "gh: HTTP 500" >&2; exit 1', 4),
+            ("mid-empty", 'printf "" ; echo "gh: page 2 failed" >&2; exit 1', 1),
+            ("mid-partial", 'printf "10 engine-linux-x64 1234\\n"; echo "gh: page 2 failed" >&2; exit 1', 1),
+        ):
+            case_dir = self.tmp / f"case-{mode}"
+            bin_dir = case_dir / "bin"
+            calls = case_dir / "calls.log"
+            budgets = case_dir / "budgets.log"
+            write(bin_dir / "gh", f"""#!/bin/bash
+printf 'gh %s\\n' "$*" >>"{calls}"
+printf '%s\\n' "$GH_RETRY_BUDGET_FILE" >>"{budgets}"
+if [ "$1" = api ]; then
+  {body}
+fi
+exit 99
+""", 0o755)
+            write(bin_dir / "sudo", f"""#!/bin/bash
+printf 'sudo %s\\n' "$*" >>"{calls}"
+exit 99
+""", 0o755)
+            work = case_dir / "work"
+            env = {
+                "PATH": f"{bin_dir}:/usr/bin:/bin",
+                "GITHUB_REPOSITORY": "ardia-browser/ardia",
+                "GH_TOKEN": "tok",
+                "ENGINES_TOKEN": "etok",
+                "AGE_IDENTITY": "AGE-SECRET-KEY-1TEST",
+                "GH_RETRY_NO_SLEEP": "1",
+            }
+            res = subprocess.run(
+                [str(CI / "store-pr-engines.sh"), "--run", "456", "--attempt", "456-1", "--pr", "77",
+                 "--head", "a" * 40, "--engines", "ardia-browser/engines", "--work", str(work)],
+                env=env, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0, (mode, res.stdout, res.stderr))
+            self.assertNotIn("no engine artifacts in run 456", res.stdout, mode)
+            recorded = calls.read_text().splitlines()
+            self.assertEqual(len(recorded), expect_calls, (mode, recorded))
+            shared_budget = set(budgets.read_text().splitlines())
+            self.assertEqual(len(shared_budget), 1, (mode, shared_budget))
+            budget_file = shared_budget.pop()
+            self.assertTrue(budget_file, mode)
+            self.assertFalse(pathlib.Path(budget_file).exists(), mode)
+            self.assertFalse(any("sudo" in line or "release" in line for line in recorded), (mode, recorded))
+
+    def test_seal_artifact_disables_homebrew_auto_update_on_darwin(self):
+        source = (CI / "seal-artifact.sh").read_text()
+        self.assertIn("Darwin) HOMEBREW_NO_AUTO_UPDATE=1 brew install -q age ;;", source)
+
+    def test_publish_engine_skips_origin_fetch_and_unshallow_on_dry_run(self):
+        source = (CI.parents[2] / "scripts/publish-engine.sh").read_text()
+        block = source[source.index('if [ "$dry" = 0 ]; then'):source.index('existing="$(')]
+        self.assertIn('git -C "$root" fetch -q origin main', block)
+        self.assertIn('git -C "$root" fetch -q --unshallow origin main', block)
+        self.assertNotIn('git -C "$root" fetch -q --unshallow', source[source.index('existing="$('):])
+        calls = self.tmp / "git-calls.log"
+        script = (
+            'dry="$DRY"\nroot=/tmp\ncommit=abc\ntag=engine-abc\n'
+            'problem() { echo "problem:$*"; }\n'
+            f'git() {{ printf "%s\\n" "$*" >>"{calls}"; if [ "$3" = rev-parse ]; then echo true; return 0; fi; if [ "$3" = merge-base ]; then return 1; fi; return 0; }}\n'
+            + block
+        )
+        for dry, expect_calls in (("1", 0), ("0", 5)):
+            calls.write_text("")
+            res = subprocess.run(["bash", "-ec", script], env={"PATH": "/usr/bin:/bin", "DRY": dry}, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            recorded = [line for line in calls.read_text().splitlines() if line]
+            self.assertEqual(len(recorded), expect_calls, (dry, recorded))
 
 
 if __name__ == "__main__":

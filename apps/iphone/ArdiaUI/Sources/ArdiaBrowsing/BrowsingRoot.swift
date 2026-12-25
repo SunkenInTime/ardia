@@ -11,6 +11,8 @@ public struct BrowsingRoot: View {
   @Environment(\.colorScheme) private var appScheme
   @Environment(\.scenePhase) private var scenePhase
   @Environment(\.mediaPreferences) private var mediaPreferences
+  @Environment(\.barPreferences) private var barPreferences
+  @Environment(\.collapseBottomBar) private var collapseBottomBar
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.dynamicTypeSize) private var dynamicTypeSize
   @Environment(\.deckTransition) private var deckTransition
@@ -86,7 +88,7 @@ public struct BrowsingRoot: View {
     let tab = session.tab(for: core)
     let page = tab.state
     let presentation = BarFoldInput(
-      collapseEnabled: true,
+      collapseEnabled: collapseBottomBar,
       scrollDirection: page.scrollDirection,
       pillTapped: pillTapped,
       findOpen: page.isFindPresented,
@@ -118,7 +120,7 @@ public struct BrowsingRoot: View {
         pillShift: BarGeometry.pillShift(besideShowing: miniPlayerState(presentation: presentation) == .beside),
         tabCount: line.count,
         recentTabs: tabs.recentTabs(excluding: core.id, scope: model.spaceScope),
-        tint: SpaceInk.glassTint(for: model.spaceLook, incognito: page.isPrivate),
+        tint: barPreferences.glassTint(for: model.spaceLook, incognito: shown.state.isPrivate),
         lineColor: SpaceInk.loadingLine(for: model.spaceLook, dark: barScheme(shown.state) == .dark, incognito: page.isPrivate),
         hiddenAnchor: model.shell.search?.anchor,
         downloads: session.downloads,
@@ -168,6 +170,10 @@ public struct BrowsingRoot: View {
     .modifier(PageHandoff(page: page, tabID: core.id))
     .onChange(of: page.scrollDirection) { _, direction in
       if direction == .down { pillTapped = false }
+    }
+    .onChange(of: collapseBottomBar) { _, _ in
+      pillTapped = false
+      session.expandBars()
     }
     .onChange(of: core.id, initial: true) { previous, current in
       session.attach(model)
@@ -262,12 +268,7 @@ public struct BrowsingRoot: View {
   }
 
   private func barScheme(_ page: PageState) -> ColorScheme {
-    if page.isPrivate { return .dark }
-    switch page.barTone {
-    case .dark: return .dark
-    case .light: return .light
-    case nil: return appScheme
-    }
+    BarScheme.scheme(isPrivate: page.isPrivate, tone: page.barTone, matchesPage: barPreferences.matchesPage, app: appScheme)
   }
 
   private func shownTab(line: [CoreTab], index: Int) -> WebTab? {

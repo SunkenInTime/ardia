@@ -9,6 +9,7 @@ mod recover_tests;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -402,13 +403,19 @@ impl HotReloader {
 
     fn drain(&self) {
         while let Some(job) = self.next_job() {
-            match job {
-                Job::Baseline { id, dir, epoch } => self.baseline(&id, &dir, epoch),
-                Job::Rewatch => self.rewatch(),
-                Job::Rescan(id) => {
-                    if let Some((epoch, plan)) = self.rescan_with_epoch(&id) {
-                        self.dispatch(&id, epoch, &plan);
-                    }
+            if catch_unwind(AssertUnwindSafe(|| self.run(job))).is_err() {
+                log::error!(target: "ardia_app::plugins::v3", "a hot reload crashed; the next one goes on");
+            }
+        }
+    }
+
+    fn run(&self, job: Job) {
+        match job {
+            Job::Baseline { id, dir, epoch } => self.baseline(&id, &dir, epoch),
+            Job::Rewatch => self.rewatch(),
+            Job::Rescan(id) => {
+                if let Some((epoch, plan)) = self.rescan_with_epoch(&id) {
+                    self.dispatch(&id, epoch, &plan);
                 }
             }
         }

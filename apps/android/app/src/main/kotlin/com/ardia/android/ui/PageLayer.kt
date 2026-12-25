@@ -12,12 +12,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
@@ -41,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -83,7 +86,9 @@ import com.ardia.mobile.barPresentation
 import com.ardia.mobile.displayUrl
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -245,6 +250,7 @@ internal fun BrowsingSurface(browser: Browser, page: Page?, miniPlayer: MiniPlay
 
 internal fun PageState.trayBackground(): Int? = bottomBarColor ?: backgroundColor ?: themeColor
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BrowsingScaffold(
     browser: Browser,
@@ -263,9 +269,21 @@ private fun BrowsingScaffold(
     val density = LocalDensity.current
     val ime = WindowInsets.ime
     val navigation = WindowInsets.navigationBars
-    val navigationBottom by remember(density, ime, navigation) {
-        derivedStateOf { if (ime.getBottom(density) > 0) 0 else navigation.getBottom(density) }
+    val imeTarget = WindowInsets.imeAnimationTarget
+    val search by browser.search.collectAsState()
+    val searching = search != null
+    var searchKeyboard by remember { mutableStateOf(SearchKeyboard()) }
+    LaunchedEffect(searching) {
+        searchKeyboard = searchKeyboard.searchIs(searching)
+        if (!searching) {
+            withTimeoutOrNull(SearchKeyboard.LEAVE_MILLIS) { snapshotFlow { imeTarget.getBottom(density) }.first { it == 0 } }
+            searchKeyboard = searchKeyboard.left()
+        }
     }
+    val pageHasKeyboard by remember(density, imeTarget) {
+        derivedStateOf { search == null && searchKeyboard.pageMakesRoomFor(imeTarget.getBottom(density)) }
+    }
+    val navigationBottom = if (pageHasKeyboard) 0 else navigation.getBottom(density)
     val expandedHeight = Bar.height + Bar.inset * 2 + miniPlayerRoom(miniPlayer, Surface.Browsing, false)
     val clearance = expandedHeight.value + navigationBottom / density.density
     LaunchedEffect(page, clearance) { page?.setFooterClearance(clearance) }
@@ -282,7 +300,7 @@ private fun BrowsingScaffold(
         modifier = Modifier
             .fillMaxSize()
             .then(if (docked) Modifier.background(background) else Modifier)
-            .windowInsetsPadding(ime)
+            .then(if (pageHasKeyboard) Modifier.windowInsetsPadding(ime) else Modifier)
             .onSizeChanged { pager.width = it.width.toFloat() },
         content = {
             Box(Modifier.fillMaxSize()) { content() }
@@ -572,19 +590,21 @@ fun FindBar(page: Page, onClose: () -> Unit) {
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (text.isEmpty()) Text("Find on Page", style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant)
-                BasicTextField(
-                    value = text,
-                    onValueChange = {
-                        text = it
-                        page.find(it)
-                    },
-                    singleLine = true,
-                    textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface),
-                    cursorBrush = SolidColor(scheme.secondary),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { page.findNext() }),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                )
+                NoPersonalizedLearning(page.isPrivate) {
+                    BasicTextField(
+                        value = text,
+                        onValueChange = {
+                            text = it
+                            page.find(it)
+                        },
+                        singleLine = true,
+                        textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface),
+                        cursorBrush = SolidColor(scheme.secondary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { page.findNext() }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    )
+                }
             }
             val found = result
             if (found != null && text.isNotEmpty()) {

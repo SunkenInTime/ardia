@@ -6,6 +6,7 @@ import vm from "node:vm";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const NATIVE_SOURCE = "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift";
+const ANDROID_SOURCE = "packages/phone/android/src/main/assets/ardia-browser/night-shade.js";
 const STYLE_ID = "ardia-night-shade";
 const WHITE = "rgb(255, 255, 255)";
 const DARK = "rgb(17, 17, 17)";
@@ -249,8 +250,8 @@ describe("the native iPhone app's Night Shade script", () => {
       page.domContentLoaded();
       return page;
     };
-    assert.deepEqual(open("rgb(255, 241, 229)").reports().at(-1).surface, [57, 47, 39]);
-    assert.deepEqual(open("rgb(255, 255, 0)").reports().at(-1).surface, [66, 66, 10], "each filter step clamps");
+    assert.deepEqual(open("rgb(255, 241, 229)").reports().at(-1).surface, [61, 49, 41]);
+    assert.deepEqual(open("rgb(255, 255, 0)").reports().at(-1).surface, [72, 72, 41], "each filter step clamps");
     assert.deepEqual(open("rgba(255, 241, 229, 0.5)").reports().at(-1).surface, open("rgb(255, 248, 242)").reports().at(-1).surface);
     const page = open("rgb(255, 241, 229)");
     page.resize(900);
@@ -262,7 +263,7 @@ describe("the native iPhone app's Night Shade script", () => {
     const before = page.reports().length;
     page.returnFromPageCache();
     assert.equal(page.reports().length, before + 1);
-    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false, surface: [57, 47, 39] });
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false, surface: [61, 49, 41] });
   });
 
   test("lifts the shade from a page that turns out to have its own dark look", async () => {
@@ -348,4 +349,72 @@ describe("the native iPhone app's Night Shade script", () => {
     page.run(`window.__ardiaNightShade("always")`);
     assert.equal(page.isShaded(), true);
   });
+});
+
+const shadeCss = (source) => vm.runInNewContext(/const CSS = ([\s\S]*?);\n/.exec(source)[1]);
+const PHONE_CSS = {
+  iPhone: shadeCss(pageScript(NATIVE_SOURCE)),
+  Android: shadeCss(readFileSync(`${ROOT}${ANDROID_SOURCE}`, "utf8")),
+};
+
+const STEPS = {
+  invert: (amount) => (value) => amount + value * (1 - 2 * amount),
+  "hue-rotate": () => (value) => value,
+  contrast: (amount) => (value) => (value - 0.5) * amount + 0.5,
+  brightness: (amount) => (value) => value * amount,
+};
+
+function throughFilter(steps, grey) {
+  const shown = steps.reduce((value, [, name, amount]) => Math.min(1, Math.max(0, STEPS[name](Number(amount))(value))), grey);
+  return Math.round(shown * 255);
+}
+
+function isPicture(css, style) {
+  const selector = css.split("}")[1].split("{")[0].split(",").find((part) => part.startsWith(":not(html)"));
+  const parts = [...selector.matchAll(/(:not\()?\[style\*="([^"]+)"\]\)?/g)];
+  assert.equal(`:not(html)${parts.map(([part]) => part).join("")}`, selector, "older Android WebViews drop the whole rule over a list in :not()");
+  return parts.every(([, not, text]) => style.includes(text) !== Boolean(not));
+}
+
+for (const [phone, css] of Object.entries(PHONE_CSS)) {
+  describe(`Night Shade's colours on ${phone}`, () => {
+    test("an inline background is a picture unless it is none", () => {
+      for (const value of ["url(a.jpg)", "var(--photo)", "image-set(url(a.jpg) 1x)"]) assert.equal(isPicture(css, `background-image:${value}`), true, value);
+      for (const style of ["background-image:none", "background-image: none"]) assert.equal(isPicture(css, style), false, style);
+    });
+
+    test("brightness is the last step of the page filter, because WebKit otherwise turns some pages black", () => {
+      const steps = [...css.split("!important")[0].matchAll(/([a-z-]+)\(([\d.]+)/g)];
+      assert.equal(steps.at(-1)[1], "brightness");
+      assert.equal(throughFilter(steps, 1), 0x29, "a white page matches the native surfaces");
+      assert.equal(throughFilter(steps, 0), 0xff, "black text turns white");
+    });
+  });
+}
+
+function shadedPixel(css, rgb) {
+  const steps = [...css.split("!important")[0].matchAll(/([a-z-]+)\(([\d.]+)/g)];
+  const luma = [0.213, 0.715, 0.072];
+  const halfTurn = (color) => color.map((_, row) => color.reduce((sum, value, column) => sum + value * (2 * luma[column] - (row === column ? 1 : 0)), 0));
+  const shown = steps.reduce((color, [, name, amount]) => {
+    const next = name === "hue-rotate" ? halfTurn(color) : color.map(STEPS[name](Number(amount)));
+    return next.map((value) => Math.min(1, Math.max(0, value)));
+  }, rgb.map((value) => value / 255));
+  return shown.map((value) => Math.round(value * 255));
+}
+
+test("the color iPhone puts around a page is the one its filter gives the page", () => {
+  for (const rgb of [[255, 255, 255], [255, 241, 229], [255, 255, 0], [230, 240, 255], [200, 220, 200]]) {
+    const page = nativePage({ start: { host: "light.example", mode: "always", knownDark: false }, inlineBackground: `rgb(${rgb.join(", ")})` });
+    page.startHead();
+    page.startBody();
+    page.domContentLoaded();
+    const reported = page.reports().at(-1).surface;
+    const drawn = shadedPixel(PHONE_CSS.iPhone, rgb);
+    assert.ok(drawn.every((value, index) => Math.abs(value - reported[index]) <= 1), `rgb(${rgb}) is drawn as ${drawn} and reported as ${reported}`);
+  }
+});
+
+test("both phones shade pages with the same CSS", () => {
+  assert.equal(PHONE_CSS.iPhone, PHONE_CSS.Android);
 });

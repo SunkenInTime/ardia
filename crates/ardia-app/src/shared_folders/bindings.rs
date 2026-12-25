@@ -4,7 +4,7 @@ mod rounds;
 
 use super::*;
 pub use rounds::local_signature;
-use rounds::{run, watcher_for};
+use rounds::{keep_watching, run, watcher_for};
 
 type Ref = (String, String);
 
@@ -28,6 +28,13 @@ impl Drop for MutationPass<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum Worker {
+    #[default]
+    Gone,
+    Running,
+}
+
 #[derive(Default)]
 pub(crate) struct Plan {
     pub(crate) due: HashMap<Ref, Instant>,
@@ -35,7 +42,8 @@ pub(crate) struct Plan {
     next_poll: Option<Instant>,
     rewatch: bool,
     stop: bool,
-    running: bool,
+    syncing: Worker,
+    watching: Worker,
 }
 
 pub struct SharedFolders {
@@ -55,6 +63,8 @@ pub struct SharedFolders {
     saving: Mutex<()>,
     #[cfg(test)]
     pub(crate) after_save_snapshot: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    #[cfg(test)]
+    pub(crate) at_the_watcher: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     wake: Condvar,
     ubiquity: Arc<dyn crate::sync_engine::vault::Ubiquity>,
     confirmed_removals: Mutex<HashSet<GroupId>>,
@@ -111,6 +121,8 @@ impl SharedFolders {
             saving: Mutex::new(()),
             #[cfg(test)]
             after_save_snapshot: Mutex::new(None),
+            #[cfg(test)]
+            at_the_watcher: Mutex::new(None),
             wake: Condvar::new(),
             ubiquity: crate::sync_engine::vault::ubiquity(),
             confirmed_removals: Mutex::new(HashSet::new()),
@@ -156,26 +168,38 @@ impl SharedFolders {
         let me = Arc::downgrade(self);
         {
             let mut plan = self.plan.lock();
-            plan.running = true;
+            plan.syncing = Worker::Running;
+            plan.watching = Worker::Running;
             plan.rewatch = true;
+        }
+        let watched = Arc::downgrade(self);
+        let watching = crate::counted::thread_under(
+            "ardia-shared-folders-watch",
+            crate::counted::token(),
+            move || keep_watching(watched),
+        );
+        if let Err(problem) = watching {
+            log::warn!("[shared-folders] changes are only seen by the regular check: {problem}");
+            self.plan.lock().watching = Worker::Gone;
         }
         let spawned = std::thread::Builder::new()
             .name("ardia-shared-folders".into())
             .spawn(move || run(me));
         if spawned.is_err() {
-            self.plan.lock().running = false;
+            self.plan.lock().syncing = Worker::Gone;
         }
         self.sync_all(Duration::ZERO);
     }
 
     pub fn stop(&self) {
-        let worker_stops_the_watcher = {
+        self.mutations.lock().closed = true;
+        let its_thread_stops_the_watcher = {
             let mut plan = self.plan.lock();
             plan.stop = true;
-            plan.running
+            plan.watching == Worker::Running
         };
         self.wake.notify_all();
-        if !worker_stops_the_watcher {
+        if !its_thread_stops_the_watcher {
             self.watcher.stop();
         }
     }
@@ -217,7 +241,6 @@ impl SharedFolders {
         self.stop();
         let settled = {
             let mut mutations = self.mutations.lock();
-            mutations.closed = true;
             while mutations.in_flight > 0 {
                 if self
                     .mutations_settled
@@ -230,12 +253,12 @@ impl SharedFolders {
             mutations.in_flight == 0
         };
         let mut plan = self.plan.lock();
-        while plan.running {
+        while plan.syncing == Worker::Running {
             if self.wake.wait_until(&mut plan, deadline).timed_out() {
                 break;
             }
         }
-        let stopped = !plan.running;
+        let stopped = plan.syncing == Worker::Gone;
         drop(plan);
         ardia_state::settled::Settled::of(settled && stopped, !self.save_failed())
     }
@@ -305,7 +328,15 @@ impl SharedFolders {
         self.wake.notify_all();
     }
 
-    pub(crate) fn watch_current_folders(&self) {
+    fn at_the_watcher<T>(&self, work: impl FnOnce() -> T) -> T {
+        #[cfg(test)]
+        let held = self.at_the_watcher.lock().take();
+        #[cfg(test)]
+        held.into_iter().for_each(|held| held());
+        work()
+    }
+
+    pub(crate) fn watch_current_folders(&self) -> Vec<String> {
         let mut paths: Vec<String> = self
             .folders
             .lock()
@@ -314,7 +345,8 @@ impl SharedFolders {
             .collect();
         paths.sort();
         paths.dedup();
-        self.watcher.watch(paths);
+        self.watcher.watch(paths.clone());
+        paths
     }
 
     fn folders_at(&self, paths: &[String]) -> Vec<Ref> {

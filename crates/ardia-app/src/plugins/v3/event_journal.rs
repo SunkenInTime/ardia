@@ -1,10 +1,7 @@
-use crate::plugins::v3::host::storage::set_private_dir;
-use crate::plugins::v3::host::storage::set_private_file;
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::io::{BufReader, Write as _};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -13,6 +10,12 @@ use ardia_state::{BrowserState, ProfileId};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use disk::{Disk, DiskOp};
+
+mod disk;
+#[cfg(test)]
+mod no_thread_tests;
 
 pub const JOURNAL_FILE: &str = "event-journal.jsonl";
 pub const MAX_JOURNAL_EVENTS: usize = 10_000;
@@ -89,67 +92,6 @@ struct DiffState {
     profiles: BTreeSet<String>,
 }
 
-#[derive(Default)]
-struct DiskWriter {
-    path: Option<PathBuf>,
-    file: Option<std::fs::File>,
-}
-
-impl DiskWriter {
-    fn reset(&mut self) {
-        self.file = None;
-        self.path = None;
-    }
-
-    fn append(&mut self, path: &Path, lines: &[String]) {
-        if self.path.as_deref() != Some(path) || self.file.is_none() {
-            self.reset();
-            if let Some(parent) = path.parent() {
-                if std::fs::create_dir_all(parent).is_err() {
-                    return;
-                }
-                set_private_dir(parent);
-            }
-            let Ok(file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            else {
-                return;
-            };
-            set_private_file(path);
-            self.path = Some(path.to_path_buf());
-            self.file = Some(file);
-        }
-        let Some(file) = self.file.as_mut() else {
-            return;
-        };
-        for line in lines {
-            if writeln!(file, "{line}").is_err() {
-                self.reset();
-                return;
-            }
-        }
-    }
-}
-
-enum DiskOp {
-    Append {
-        path: PathBuf,
-        lines: Vec<String>,
-    },
-    Rewrite {
-        path: PathBuf,
-        lines: std::vec::IntoIter<String>,
-        for_purge: bool,
-    },
-    WipeProfile {
-        data_dir: PathBuf,
-        profile: String,
-    },
-    Flush(mpsc::Sender<()>),
-}
-
 struct Inner {
     path: Option<PathBuf>,
     disk_bytes: u64,
@@ -157,13 +99,13 @@ struct Inner {
     earliest_seq: u64,
     events: VecDeque<JournalEvent>,
     diff: DiffState,
+    disk_tx: Option<mpsc::Sender<DiskOp>>,
+    trying_again: bool,
 }
 
 pub struct EventJournal {
-    inner: Mutex<Inner>,
-    disk_tx: Mutex<Option<mpsc::Sender<DiskOp>>>,
-    rewrite_dirty: Arc<AtomicBool>,
-    pending_wipes: Arc<Mutex<Vec<(PathBuf, String)>>>,
+    inner: Arc<Mutex<Inner>>,
+    disk: Disk,
 }
 
 fn non_private_window(state: &BrowserState, window: &ardia_state::WindowId) -> bool {
@@ -208,67 +150,38 @@ impl EventJournal {
         }
         let earliest_seq = events.front().map_or(next_seq, |e| e.seq);
         Self {
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 path,
                 disk_bytes,
                 next_seq,
                 earliest_seq,
                 events,
                 diff: DiffState::default(),
-            }),
-            disk_tx: Mutex::new(None),
-            rewrite_dirty: Arc::new(AtomicBool::new(false)),
-            pending_wipes: Arc::new(Mutex::new(Vec::new())),
+                disk_tx: None,
+                trying_again: false,
+            })),
+            disk: Disk::default(),
         }
     }
 
     pub fn in_memory() -> Self {
         Self {
-            inner: Mutex::new(Inner {
+            inner: Arc::new(Mutex::new(Inner {
                 path: None,
                 disk_bytes: 0,
                 next_seq: 1,
                 earliest_seq: 1,
                 events: VecDeque::new(),
                 diff: DiffState::default(),
-            }),
-            disk_tx: Mutex::new(None),
-            rewrite_dirty: Arc::new(AtomicBool::new(false)),
-            pending_wipes: Arc::new(Mutex::new(Vec::new())),
-        }
-    }
-
-    fn send_disk(&self, op: DiskOp) {
-        let mut slot = self.disk_tx.lock();
-        if slot.is_none() {
-            let (tx, rx) = mpsc::channel::<DiskOp>();
-            let dirty = Arc::clone(&self.rewrite_dirty);
-            let pending_wipes = Arc::clone(&self.pending_wipes);
-            if crate::counted::thread_under(
-                "ardia-plugin-journal",
-                crate::counted::token(),
-                move || {
-                    let mut writer = DiskWriter::default();
-                    while let Ok(op) = rx.recv() {
-                        run_disk_op(op, &dirty, &pending_wipes, &mut writer);
-                    }
-                },
-            )
-            .is_ok()
-            {
-                *slot = Some(tx);
-            }
-        }
-        if let Some(tx) = slot.as_ref() {
-            let _ = tx.send(op);
-        } else {
-            let mut writer = DiskWriter::default();
-            run_disk_op(op, &self.rewrite_dirty, &self.pending_wipes, &mut writer);
+                disk_tx: None,
+                trying_again: false,
+            })),
+            disk: Disk::default(),
         }
     }
 
     pub fn enqueue_wipe_profile(&self, data_dir: PathBuf, profile: String) {
-        self.send_disk(DiskOp::WipeProfile { data_dir, profile });
+        self.wipe(&mut self.inner.lock(), data_dir, profile);
         self.flush_until(Instant::now() + PURGE_FLUSH_TIMEOUT);
     }
 
@@ -278,7 +191,7 @@ impl EventJournal {
     }
 
     pub fn flush_until(&self, deadline: Instant) {
-        let tx = self.disk_tx.lock().clone();
+        let tx = self.inner.lock().disk_tx.clone();
         if let Some(tx) = tx {
             let (done_tx, done_rx) = mpsc::channel();
             if tx.send(DiskOp::Flush(done_tx)).is_ok() {
@@ -298,17 +211,10 @@ impl EventJournal {
     }
 
     pub fn record(&self, kind: &str, payload: Value) -> u64 {
-        let dirty = self.rewrite_dirty.load(Ordering::Acquire);
-        let (seq, disk_op) = {
-            let mut inner = self.inner.lock();
-            let entry = push_event(&mut inner, kind, payload);
-            let op = prepare_persist_batch(&mut inner, std::slice::from_ref(&entry), dirty);
-            (entry.seq, op)
-        };
-        if let Some(op) = disk_op {
-            self.send_disk(op);
-        }
-        seq
+        let mut inner = self.inner.lock();
+        let entry = push_event(&mut inner, kind, payload);
+        self.persist(&mut inner, std::slice::from_ref(&entry), false);
+        entry.seq
     }
 
     pub fn observe(&self, state: &Arc<BrowserState>) -> Vec<String> {
@@ -320,8 +226,7 @@ impl EventJournal {
         state: &Arc<BrowserState>,
         history_deleted_profiles: &[ProfileId],
     ) -> Vec<String> {
-        let dirty = self.rewrite_dirty.load(Ordering::Acquire);
-        let (deleted_profiles, disk_op, flush_purge) = {
+        let (deleted_profiles, flush_purge) = {
             let mut inner = self.inner.lock();
             let Some(previous) = inner.diff.last.replace(Arc::clone(state)) else {
                 prime_diff(&mut inner.diff, state);
@@ -582,28 +487,17 @@ impl EventJournal {
             if purge_requested {
                 let _ = purge_navigations(&mut inner, &purged_profile_ids, &purged_engine_profiles);
             }
-            let disk_op = if !produced.is_empty() {
-                let mut appended = Vec::with_capacity(produced.len());
-                for (kind, payload) in produced {
-                    appended.push(push_event(&mut inner, kind, payload));
-                }
-                if purge_requested || dirty {
-                    prepare_rewrite_journal(&mut inner, purge_requested)
-                } else {
-                    prepare_persist_batch(&mut inner, &appended, false)
-                }
-            } else if purge_requested {
-                prepare_rewrite_journal(&mut inner, true)
-            } else {
-                None
-            };
-            (deleted_profiles, disk_op, purge_requested)
-        };
-        if let Some(op) = disk_op {
-            self.send_disk(op);
-            if flush_purge {
-                self.flush_until(Instant::now() + PURGE_FLUSH_TIMEOUT);
+            let appended: Vec<JournalEvent> = produced
+                .into_iter()
+                .map(|(kind, payload)| push_event(&mut inner, kind, payload))
+                .collect();
+            if purge_requested || !appended.is_empty() {
+                self.persist(&mut inner, &appended, purge_requested);
             }
+            (deleted_profiles, purge_requested)
+        };
+        if flush_purge {
+            self.flush_until(Instant::now() + PURGE_FLUSH_TIMEOUT);
         }
         deleted_profiles
     }
@@ -754,15 +648,8 @@ fn prepare_rewrite_journal(inner: &mut Inner, for_purge: bool) -> Option<DiskOp>
     })
 }
 
-fn prepare_persist_batch(
-    inner: &mut Inner,
-    batch: &[JournalEvent],
-    force_rewrite: bool,
-) -> Option<DiskOp> {
+fn prepare_persist_batch(inner: &mut Inner, batch: &[JournalEvent]) -> Option<DiskOp> {
     let path = inner.path.clone()?;
-    if force_rewrite {
-        return prepare_rewrite_journal(inner, true);
-    }
     let (lines, batch_bytes) = serialize_lines(batch.iter());
     if inner.disk_bytes.saturating_add(batch_bytes) > MAX_JOURNAL_FILE_BYTES {
         return prepare_rewrite_journal(inner, false);
@@ -771,92 +658,10 @@ fn prepare_persist_batch(
     Some(DiskOp::Append { path, lines })
 }
 
-fn retry_pending_wipes(pending_wipes: &Mutex<Vec<(PathBuf, String)>>) {
-    let queued = {
-        let mut guard = pending_wipes.lock();
-        if guard.is_empty() {
-            return;
-        }
-        std::mem::take(&mut *guard)
-    };
-    let mut remaining = Vec::new();
-    for (data_dir, profile) in queued {
-        let (_, complete) = super::host::storage::wipe_profile_storage(&data_dir, &profile);
-        if !complete {
-            remaining.push((data_dir, profile));
-        }
-    }
-    if !remaining.is_empty() {
-        let mut guard = pending_wipes.lock();
-        for item in remaining {
-            if !guard.contains(&item) {
-                guard.push(item);
-            }
-        }
-    }
-}
-
-fn run_disk_op(
-    op: DiskOp,
-    rewrite_dirty: &AtomicBool,
-    pending_wipes: &Mutex<Vec<(PathBuf, String)>>,
-    writer: &mut DiskWriter,
-) {
-    retry_pending_wipes(pending_wipes);
-    match op {
-        DiskOp::Append { path, lines } => {
-            writer.append(&path, &lines);
-        }
-        DiskOp::Rewrite {
-            path,
-            lines,
-            for_purge,
-        } => {
-            writer.reset();
-            let mut succeeded = false;
-            if let Some(parent) = path.parent()
-                && std::fs::create_dir_all(parent).is_ok()
-            {
-                set_private_dir(parent);
-                let mut text = String::new();
-                for line in lines {
-                    text.push_str(&line);
-                    text.push('\n');
-                }
-                succeeded = ardia_fs::durable::replace(
-                    &path,
-                    text.as_bytes(),
-                    ardia_fs::durable::Options::PLAIN.private(),
-                )
-                .is_ok();
-            }
-            if succeeded {
-                rewrite_dirty.store(false, Ordering::Release);
-            } else {
-                rewrite_dirty.store(true, Ordering::Release);
-                if for_purge {
-                    let _ = std::fs::remove_file(&path);
-                }
-            }
-        }
-        DiskOp::WipeProfile { data_dir, profile } => {
-            let (_, complete) = super::host::storage::wipe_profile_storage(&data_dir, &profile);
-            if !complete {
-                let item = (data_dir, profile);
-                let mut guard = pending_wipes.lock();
-                if !guard.contains(&item) {
-                    guard.push(item);
-                }
-            }
-        }
-        DiskOp::Flush(done) => {
-            let _ = done.send(());
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
     use super::*;
     use crate::plugins::v3::test_support::{open_tab, open_window, profile_store};
 
@@ -1272,8 +1077,8 @@ mod tests {
         let journal = EventJournal::open(dir.path(), true);
         journal.enqueue_wipe_profile(dir.path().to_path_buf(), "work".into());
         assert_eq!(
-            journal.pending_wipes.lock().as_slice(),
-            &[(dir.path().to_path_buf(), "work".to_owned())]
+            journal.disk.wipes_owed(),
+            [(dir.path().to_path_buf(), "work".to_owned())]
         );
 
         std::fs::remove_file(&storage_root).unwrap();
@@ -1286,7 +1091,7 @@ mod tests {
 
         journal.flush();
         assert!(!profile_dir.exists());
-        assert!(journal.pending_wipes.lock().is_empty());
+        assert!(journal.disk.wipes_owed().is_empty());
     }
 
     #[test]

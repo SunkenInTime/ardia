@@ -537,13 +537,26 @@ pub fn surface_rim(dark: bool, radius: f32, rim: [f32; 2]) -> Vec<gpui::AnyEleme
     }
 }
 
-pub fn widget_glass(fill: RgbaColor, dark: bool, radius: f32, available: bool) -> Div {
+pub fn widget_glass(
+    id: ElementId,
+    fill: RgbaColor,
+    p: &crate::look::Palette,
+    radius: f32,
+    available: bool,
+) -> Div {
     if !available {
-        return surface_glass(fill, dark, radius);
+        return div()
+            .absolute()
+            .inset_0()
+            .rounded(px(radius))
+            .overflow_hidden()
+            .bg(gpui::Hsla::from(rgba(fill)))
+            .border_1()
+            .border_color(p.popover_border);
     }
     div().absolute().inset_0().rounded(px(radius)).child(
         liquid_glass()
-            .id("widget-glass")
+            .id(id)
             .absolute()
             .inset_0()
             .corner_radius(px(radius))

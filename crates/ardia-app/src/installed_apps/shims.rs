@@ -1,3 +1,4 @@
+use ardia_fs::settled_times::AskedAt;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
@@ -139,16 +140,21 @@ fn commit(folder: &ShimsFolder, reading: Reading, began: Instant) -> bool {
     })
 }
 
-fn modified_at(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
+fn modified_at(path: &Path, asked_at: AskedAt) -> (Option<SystemTime>, bool) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (None, false);
+    };
+    (
+        meta.modified().ok(),
+        asked_at.sees_every_later_change_to(&meta),
+    )
 }
 
 impl Reading {
     fn of(folder: &ShimsFolder, seen: Option<Stamps>) -> Self {
         let known = seen.unwrap_or_default();
-        let shims = modified_at(&folder.dir);
+        let asked_at = AskedAt::now();
+        let (shims, shims_settled) = modified_at(&folder.dir, asked_at);
         let (apps, shims) = if seen.is_some() && shims.is_some() && shims == known.shims {
             (None, shims)
         } else {
@@ -158,7 +164,7 @@ impl Reading {
             }
         };
         let path = folder.chromium_dir.join("Local State");
-        let local_state = modified_at(&path);
+        let (local_state, state_settled) = modified_at(&path, asked_at);
         let (profiles, local_state) =
             if seen.is_some() && local_state.is_some() && local_state == known.local_state {
                 (None, local_state)
@@ -175,7 +181,10 @@ impl Reading {
         Self {
             apps,
             profiles,
-            seen: Stamps { shims, local_state },
+            seen: Stamps {
+                shims: shims.filter(|_| shims_settled),
+                local_state: local_state.filter(|_| state_settled),
+            },
         }
     }
 }
@@ -866,6 +875,27 @@ mod tests {
             Some("Late")
         );
         clear_injected_shims();
+    }
+
+    #[test]
+    fn a_folder_is_scanned_again_until_its_times_settle() {
+        use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+        let scratch = tempfile::tempdir().unwrap();
+        write_shim(
+            scratch.path(),
+            "New",
+            "https://new.test/",
+            &web_app_dir("Default", "_crx_1"),
+        );
+        let f = folder(scratch.path(), "Default");
+        let scanned_twice = || {
+            let first = Reading::of(&f, None);
+            Reading::of(&f, Some(first.seen)).apps.is_some()
+        };
+        for (after, again) in [(Duration::ZERO, true), (FILE_TIME_STEP, false)] {
+            let scanned = after_the_last_change(scratch.path(), after, scanned_twice);
+            assert_eq!(scanned, again, "asked {after:?} after the last change");
+        }
     }
 
     #[cfg(unix)]

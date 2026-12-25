@@ -217,12 +217,7 @@ pub(super) fn shoot_the_import_window_for_a_browser_without_data() {
                 ardia_ui::open_import_window(shared, cx)
             })
             .expect("import opens");
-        let mut shot = Shot {
-            cx,
-            host,
-            window: WindowId::new("import"),
-            handle,
-        };
+        let mut shot = Shot::of(cx, host, WindowId::new("import"), handle);
         shot.settle();
         shot.save(
             if dark {

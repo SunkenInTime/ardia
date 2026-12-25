@@ -106,7 +106,7 @@ test("the Agent check run restores the same paths the GPUI macOS job saves", () 
 
 test("the Agent check run builds tests with the Cargo profile the GPUI job cached, so restored artifacts stay fresh", () => {
   const agentEnv = agentCheck.match(/\n {4}env:\n((?: {6}.*\n)+)/)[1];
-  for (const [runner, jobName] of Object.entries({ ...GPUI_JOB, windows: "windows-build", "windows-arm": "windows-build" })) {
+  for (const [runner, jobName] of Object.entries({ ...GPUI_JOB, windows: "windows-build", "windows-latest": "windows-build", "windows-arm": "windows-build" })) {
     const cached = profileEnv(job(gpui, jobName), "unused", "TEST");
     assert.ok(Object.keys(cached).length, `gpui.yml's ${jobName} job sets its test profile`);
     assert.deepEqual(profileEnv(agentEnv, runner, "TEST"), cached, `${runner} matches gpui.yml's ${jobName} job`);

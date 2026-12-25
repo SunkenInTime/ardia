@@ -3,7 +3,6 @@
   "size": {
     "packages/phone/android/src/main/java/com/ardia/blocking/FilterLists.kt": 1,
     "packages/phone/android/src/main/java/com/ardia/browser/WebViewPage.kt": 1,
-    "packages/phone/android/src/main/java/com/ardia/phone/LookViews.kt": 1,
     "packages/phone/android/src/main/java/com/ardia/phone/PageGestures.kt": 1,
     "packages/phone/android/src/main/java/com/ardia/phone/PageView.kt": 1,
     "packages/phone/android/src/main/java/com/ardia/phone/PhonePages.kt": 1,

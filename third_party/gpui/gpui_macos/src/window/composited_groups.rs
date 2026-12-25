@@ -681,6 +681,38 @@ impl CompositedHost {
         }
     }
 
+    #[cfg(feature = "test-support")]
+    pub(super) fn wait_for_fetches(
+        &self,
+        groups: &[CompositedGroup],
+        main: &CAMetalLayer,
+        deadline: Instant,
+    ) -> bool {
+        self.prefetch(groups, main);
+        let NSSize { width, height } = main.drawableSize();
+        let window = gpui::size(DevicePixels(width as i32), DevicePixels(height as i32));
+        let incoming = self.incoming.take();
+        let landed = incoming
+            .iter()
+            .chain(&self.layers)
+            .filter(|surface| {
+                surface.in_use.has_free_drawable(COMPOSITED_DRAWABLES)
+                    && surface.layer.pixelFormat() == main.pixelFormat()
+                    && groups.iter().any(|group| {
+                        group.key == surface.key
+                            && group.glass.is_some() == surface.glass.is_some()
+                            && PixelRect::covering(group.bounds, window).is_some_and(|pixels| {
+                                surface.layer.drawableSize() == pixels.backing_size()
+                            })
+                    })
+            })
+            .all(|surface| {
+                surface.acquisition.wait_for_fetch(&surface.layer, deadline) == Some(true)
+            });
+        self.incoming.set(incoming);
+        landed
+    }
+
     pub(super) fn cancel_prefetch(&self) {
         self.incoming.take();
         for layer in &self.layers {

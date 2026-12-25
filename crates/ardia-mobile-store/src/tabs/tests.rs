@@ -395,6 +395,35 @@ fn spaces_filter_the_deck_and_reselect() {
 }
 
 #[test]
+fn opening_or_picking_a_tab_of_another_space_views_that_space() {
+    let mut data = TabsData {
+        spaces: TabSpaces {
+            current: Some("work".into()),
+            default_id: Some("home".into()),
+            known: vec!["home".into(), "work".into()],
+        },
+        ..TabsData::default()
+    };
+    let mut delta = Delta::default();
+    let mut open_in = |data: &mut TabsData, space: &str, selecting: bool, now: i64| {
+        let request = OpenRequest {
+            space_id: Some(space.into()),
+            selecting,
+            ..OpenRequest::new("https://a.example/", TabOrigin::Typed)
+        };
+        data.open_tab(&request, now, next_id(), &mut delta)
+    };
+    let home = open_in(&mut data, "home", true, 1);
+    assert_eq!(data.spaces.current.as_deref(), Some("home"));
+    let work = open_in(&mut data, "work", false, 2);
+    assert_eq!(data.spaces.current.as_deref(), Some("home"));
+    select(&mut data, &work.id, 3);
+    assert_eq!(data.spaces.current.as_deref(), Some("work"));
+    select(&mut data, &home.id, 4);
+    assert_eq!(data.spaces.current.as_deref(), Some("home"));
+}
+
+#[test]
 fn received_tabs_open_once_in_send_order() {
     let mut data = TabsData::default();
     let incoming = vec![

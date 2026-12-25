@@ -20,6 +20,48 @@ pub(crate) fn set_thread_role(role: crate::scheduling::ThreadRole) -> std::io::R
     }
 }
 
+pub(crate) fn start_lowered(
+    thread: std::thread::Builder,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    thread.spawn(crate::scheduling::background(work))
+}
+
+pub(crate) struct Raised(std::ptr::NonNull<std::ffi::c_void>);
+
+unsafe extern "C" {
+    fn pthread_override_qos_class_start_np(
+        thread: libc::pthread_t,
+        qos: libc::qos_class_t,
+        relative_priority: libc::c_int,
+    ) -> *mut std::ffi::c_void;
+    fn pthread_override_qos_class_end_np(raised: *mut std::ffi::c_void) -> libc::c_int;
+}
+
+pub(crate) fn raise(thread: &std::thread::JoinHandle<()>) -> std::io::Result<Raised> {
+    use std::os::unix::thread::JoinHandleExt;
+    let raised = unsafe {
+        pthread_override_qos_class_start_np(
+            thread.as_pthread_t(),
+            libc::qos_class_t::QOS_CLASS_USER_INITIATED,
+            0,
+        )
+    };
+    std::ptr::NonNull::new(raised)
+        .map(Raised)
+        .ok_or_else(std::io::Error::last_os_error)
+}
+
+impl Drop for Raised {
+    fn drop(&mut self) {
+        unsafe { pthread_override_qos_class_end_np(self.0.as_ptr()) };
+    }
+}
+
+pub(crate) fn lower(_: &std::thread::JoinHandle<()>) -> std::io::Result<()> {
+    Ok(())
+}
+
 pub(crate) fn drained<T>(work: impl FnOnce() -> T) -> T {
     objc2::rc::autoreleasepool(|_| work())
 }
@@ -88,6 +130,21 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    #[test]
+    fn the_system_accepts_that_a_thread_is_waited_for_and_takes_it_back() {
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let _ = ended.recv();
+        });
+        let raised = std::mem::ManuallyDrop::new(super::raise(&thread).unwrap());
+        assert_eq!(
+            unsafe { super::pthread_override_qos_class_end_np(raised.0.as_ptr()) },
+            0
+        );
+        end.send(()).unwrap();
+        thread.join().unwrap();
     }
 
     #[test]

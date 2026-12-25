@@ -356,6 +356,20 @@ test("staging fails on a missing or empty list and a Debug build only warns", (t
   }
 });
 
+test("ARDIA_SKIP_CONTENT_RULES=1 skips optional Debug staging cleanly while Release still enforces rules", (t) => {
+  const dest = join(mkdtempSync(join(tmpdir(), "ardia-skip-")), "ContentRules");
+  t.after(() => rmSync(dirname(dest), { recursive: true, force: true }));
+  const broken = seededVendor(t, { without: ["easylist"] });
+  const env = { ...process.env, UBOL_VENDOR_DIR: broken, ARDIA_SKIP_CONTENT_RULES: "1" };
+  const skipped = spawnSync(STAGE, ["--optional", dest], { encoding: "utf8", env });
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stdout, /ARDIA_SKIP_CONTENT_RULES=1/);
+  assert.equal(existsSync(dest), false);
+  const release = spawnSync(STAGE, [dest], { encoding: "utf8", env });
+  assert.notEqual(release.status, 0);
+  assert.match(release.stderr, /^error: /m);
+});
+
 test("a copy that fails midway leaves no half-written list in the bundle", (t) => {
   const bin = mkdtempSync(join(tmpdir(), "ardia-bin-"));
   t.after(() => rmSync(bin, { recursive: true, force: true }));

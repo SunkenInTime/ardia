@@ -219,11 +219,17 @@ pub fn wire_profile_name(folder: &str) -> &str {
 }
 
 pub fn original_of_private_profile(name: &str) -> Option<&str> {
-    let (session, original) = name.split_once('@')?;
-    let issued = session
-        .strip_prefix("private-")
-        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()));
-    (matches!(session, "" | "private") || issued).then_some(original)
+    match name.split_once('@') {
+        Some(("" | "private", original)) => Some(original),
+        _ => private_original(name),
+    }
+}
+
+pub fn private_original(name: &str) -> Option<&str> {
+    name.strip_prefix("private-")?
+        .split_once('@')
+        .filter(|(number, _)| !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit()))
+        .map(|(_, original)| original)
 }
 
 fn service_profile(profile_dir: &str) -> &str {

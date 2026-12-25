@@ -87,7 +87,7 @@ import com.ardia.mobile.Tab
 import kotlinx.coroutines.delay
 
 @Composable
-fun AppRoot(app: ArdiaRustApp, chooseFiles: (PageRequest) -> Unit) {
+fun AppRoot(app: ArdiaRustApp, chooseFiles: (PageRequest) -> Unit, onDrawn: () -> Unit) {
     val launch by app.launch.collectAsState()
     var starting by remember { mutableStateOf(true) }
     if (starting) {
@@ -109,7 +109,7 @@ fun AppRoot(app: ArdiaRustApp, chooseFiles: (PageRequest) -> Unit) {
     when (val state = launch) {
         Launch.Opening -> ArdiaRustTheme(ThemeChoice(null, null, "system")) { Opening() }
         is Launch.Failed -> ArdiaRustTheme(ThemeChoice(null, null, "system")) { OpenFailed(state.reason, app::open) }
-        is Launch.Ready -> BrowserRoot(state.browser, chooseFiles)
+        is Launch.Ready -> BrowserRoot(state.browser, chooseFiles, onDrawn)
     }
 }
 
@@ -149,7 +149,7 @@ private fun syncedLook(browser: Browser): SyncedLook? {
 }
 
 @Composable
-private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
+private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit, onDrawn: () -> Unit) {
     val choice = themeChoice(browser)
     val synced = syncedLook(browser)
     val surface by browser.surface.collectAsState()
@@ -172,6 +172,7 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
     val library by browser.library.collectAsState()
     val archive by browser.archiveOpen.collectAsState()
     val settingsOpen by browser.settingsOpen.collectAsState()
+    val screenOpen = settingsOpen || library != null || archive
     val pageMenu by browser.pageMenuOpen.collectAsState()
     val linkMenu by browser.linkMenu.collectAsState()
     val peek by browser.peek.collectAsState()
@@ -242,13 +243,14 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
     LaunchedEffect(browser) {
         withFrameNanos {}
         NativeTelemetry.reportFirstFrame()
+        onDrawn()
     }
     LaunchedEffect(browser) { browser.notices.collect { snackbar.showSnackbar(it) } }
     LaunchedEffect(browser) { browser.downloads.finished.collect { snackbar.showSnackbar("Downloaded $it") } }
     ArdiaRustTheme(choice, synced, incognito = privateContext, pageTone = pageTone.takeIf { surface == Surface.Browsing }) {
         val scheme = MaterialTheme.colorScheme
         val dark = LocalAppDark.current
-        val covered = settingsOpen || library != null || archive || !onboarded
+        val covered = screenOpen || !onboarded
         val browsing = surface == Surface.Browsing
         val readingCovers = research != null || (browsing && page != null && (reader?.pageId == page?.id || summary?.pageId == page?.id))
         val pageCovers = browsing && (pageMenu || fullscreen != null || request != null || peek != null)
@@ -368,16 +370,18 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
             val tab = selected
             if (pageMenu && tab != null && surface == Surface.Browsing) PageMenuSheet(browser, tab, page)
             linkMenu?.let { LinkMenuSheet(browser, it) }
-            if (request != null && surface == Surface.Browsing) PageRequestDialog(request, chooseFiles)
+            if (request != null && surface == Surface.Browsing) PageRequestDialog(request, chooseFiles, isPrivate = page?.isPrivate == true)
             if (request == null && surface == Surface.Browsing && !covered) page?.let { UntrustedCertificatePrompt(it, dismissedCertificates) }
-            if (peekRequest != null && surface == Surface.Browsing) PageRequestDialog(peekRequest, chooseFiles)
+            if (peekRequest != null && surface == Surface.Browsing) PageRequestDialog(peekRequest, chooseFiles, isPrivate = peek?.page?.isPrivate == true)
             if (peekRequest == null && surface == Surface.Browsing && !covered) peek?.page?.let { UntrustedCertificatePrompt(it, dismissedCertificates) }
             DownloadConfirmHost(browser)
             ReadingOverlays(browser.reading, page, browsing = surface == Surface.Browsing)
-            SnackbarHost(
-                snackbar,
-                modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = Bar.height + Bar.inset * 2 + miniPlayerRoom(miniPlayer, surface, barCollapsed)),
-            ) { Snackbar(it) }
+            if (!screenOpen) {
+                SnackbarHost(
+                    snackbar,
+                    modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = Bar.height + Bar.inset * 2 + miniPlayerRoom(miniPlayer, surface, barCollapsed)),
+                ) { Snackbar(it) }
+            }
         }
     }
     ArdiaRustTheme(choice, synced) {
@@ -389,6 +393,12 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit) {
                 (library ?: lastSection.value)?.let { LibraryScreen(browser, it) }
             }
             BrowserOverlay(visible = settingsOpen) { SettingsScreen(browser) }
+            if (screenOpen) {
+                SnackbarHost(
+                    snackbar,
+                    modifier = Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars),
+                ) { Snackbar(it) }
+            }
             NativeOnboarding(browser, visible = !onboarded)
         }
     }

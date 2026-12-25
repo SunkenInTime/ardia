@@ -96,12 +96,14 @@ test("real pull requests: macOS and UI crate changes run a few modules, engine, 
   assert.deepEqual(
     scope(["engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py"], files, globs),
     [
+      "engine/ardiacore-desktop/tests/test_desktop_layer.py",
       "engine/ardiacore-desktop/tests/test_prompts.py",
       "engine/ardiacore-linux/tests/test_contract.py",
       "engine/ardiacore-linux/tests/test_extensions.py",
       "engine/chromium/src/chrome/browser/ardia/tests/test_passkey_defaults.py",
       "engine/patches/build/tests/test_bookmark_sync_key.py",
       "engine/patches/build/tests/test_tab_console_flood.py",
+      "engine/patches/build/tests/test_web_app_clean_up_keeps_containers.py",
     ],
   );
   assert.deepEqual(scope(["engine/ardiacore-desktop/tests/test_desktop_layer.py"], files, globs), ["engine/ardiacore-desktop/tests/test_desktop_layer.py"]);

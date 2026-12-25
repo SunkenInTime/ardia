@@ -412,6 +412,9 @@ impl LiveHub {
                         "google-sign-in-reply",
                         crate::counted::token(),
                         move || {
+                            let _claim = crate::if_it_crashes::IfItCrashes(|| {
+                                done.fetch_sub(1, Ordering::AcqRel);
+                            });
                             if let Some(callback) = answer_google_request(stream, &state) {
                                 let _ = replied.send(callback);
                             }

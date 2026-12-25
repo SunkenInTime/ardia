@@ -3642,7 +3642,7 @@ pub enum GridPlace {
 impl GridPlace {
     pub fn floor(self) -> f32 {
         match self {
-            GridPlace::Fixed => crate::sidebar::TILES_TO_LIST,
+            GridPlace::Fixed => sidebar::pinned_to_list(),
             GridPlace::Scrolling => 0.0,
         }
     }
@@ -4728,7 +4728,7 @@ fn pin_zone_moved(
 }
 
 pub fn pin_slot_pitch() -> f32 {
-    sidebar::pinned_tile_height() + sidebar::PINNED_TILE_GAP
+    sidebar::pinned_tile_height() + sidebar::pinned_tile_gap()
 }
 
 fn pin_slot_shown(c: &Chrome) -> bool {
@@ -5954,8 +5954,7 @@ pub(super) mod tests {
         assert!(short < tall, "the wider grid needs fewer rows");
         let pointer = at(fit.width * 0.25, 40.0 + tall - fit.height / 2.0);
         assert!(
-            f32::from(pointer.y)
-                > 40.0 + short + crate::sidebar::TILES_TO_LIST + PIN_ZONE_HYSTERESIS
+            f32::from(pointer.y) > 40.0 + short + sidebar::PINNED_TO_LIST + PIN_ZONE_HYSTERESIS
         );
 
         let scroll = gpui::ScrollHandle::new();

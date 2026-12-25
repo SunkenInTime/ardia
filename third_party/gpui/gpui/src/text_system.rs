@@ -336,13 +336,17 @@ impl TextSystem {
     /// Cached font resolution and line layouts are invalidated after installation.
     /// Layouts already in progress may complete against the previous font set.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        crate::fast::text::fonts_changed();
-        self.platform_text_system.add_fonts(fonts)?;
+        let added = self.platform_text_system.add_fonts(fonts);
+        self.fonts_changed();
+        added
+    }
+
+    pub(crate) fn fonts_changed(&self) {
         self.font_ids_by_font.write().clear();
+        crate::fast::text::fonts_changed();
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
         GLOBAL_LAYOUT_GENERATION.fetch_add(1, Ordering::Release);
-        Ok(())
     }
 
     /// Takes the receiver for missing-glyph reports.

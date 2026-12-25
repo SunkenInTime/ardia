@@ -17,9 +17,10 @@ No workflow uses a GitHub App token of its own. When the budget runs out, every 
 | `vouch` | synchronize, ready_for_review, converted_to_draft by the team or a bot (their edits start no runner) | 0 | 0 |
 | `vouch` | the same by anyone else | 1 page of open pull requests, plus writes that change something | 1, plus up to 3 while `mergeable` is unknown |
 | `stale` | anything on a pull request not labelled `stale` | 0 | 0 |
-| `Land gate` (`.github/land/gate.cjs`) | the event that started its run (a PR event, schedule, or dispatch) | 0, or 1 when its verdict changes | 2: the PRs on the head, then the PR with its checks and closing issues (more past 100 checks or with several PRs on the head, plus 1 for a stacked PR's `Closes` references, plus 1 per extra 100 changed files while no UI file has turned up and the description shows no proof) |
+| `Land gate` (`.github/land/gate.cjs`) | the event that started its run (a PR event, schedule, or dispatch) | 0, or 1 when its verdict changes | 2: the PRs on the head, then the PR with its checks and closing issues (more past 100 checks or with several PRs on the head, plus 1 for a stacked PR's `Closes` references, plus 1 per extra 100 changed files while no UI file has turned up and the description shows no proof), and the same again after it writes a green, to confirm nothing changed meanwhile |
 | `Land gate` pass | at most once a minute while a PR labelled `land` waits, across the whole repository | 1 per changed verdict | 1 per 20 PRs labelled `land`, 1 per 20 PRs updated since the last pass (from 20 minutes before its event on a run's first pass, 3 days on a scheduled or manual run), plus 1 or more per PR with over 100 checks. Measured on 2026-12-22: 2 points and 8 s for a minute pass, 7 for a 15-minute look back, 18 for 30 minutes, 119 and 212 s for 3 days |
-| PR shepherd (`.github/land/shepherd.cjs`) | every 5 minutes | 4 for the board, plus writes that change something, up to 10 flake log reads, and 1–2 calls to wake `land.yml` only when a PR's verdict drifted or waits with no active `Land` run | 1 per 20 PRs updated in the last 3 days, plus 1 for landed bases and 1 per distinct set of `Closes` references among stacked PRs |
+| PR shepherd (`.github/land/shepherd.cjs`) | every 5 minutes | 4 for the board, 1 for the Actions cache usage, 1 to dispatch `caches.yml` (at most every 30 minutes below 8.5 GB), plus writes that change something, up to 10 flake log reads, and 1–2 calls to wake `land.yml` only when a PR's verdict drifted or waits with no active `Land` sweep | 1 per 20 PRs updated in the last 3 days, plus 1 for landed bases and 1 per distinct set of `Closes` references among stacked PRs |
+| Caches (`scripts/ci/prune-caches.mjs`) | every 15 minutes, or a shepherd dispatch | 1 per 100 caches, 1 per deleted cache, and 1 per pull request (up to 20, then 1 per 100 open ones) whose caches no prefix rule already deletes | 0 |
 | Land nudge (`.github/land/nudge.cjs`) | `pull_request_target` | 0 while the board is under 5 minutes old (it reads `generatedAt` from an anonymous `git fetch` of `pr-board`); when it's older, at most 1 list of recent shepherd runs and 1 shepherd dispatch per nudge, with no retries | 0 |
 
 The schedules are best-effort: GitHub drops scheduled runs on this repository, and in one 48-hour stretch the
@@ -28,9 +29,10 @@ only. Its cost is bounded by the rate of pull request events, and its `land-nudg
 burst to one running nudge and one pending; a dispatch happens only when no shepherd run started in the last 5 minutes.
 With no pull request events the board can still age.
 
-Every Land event shares the `land-gate` concurrency group, so at most one gate job runs and one waits, however many
-checks finish. Before that each event took its own runner: on 2026-12-22, 55 of them queued 2 to 12 minutes each for
-8 seconds of work.
+Land starts no run when a check finishes; when each one did, 55 runs queued 2 to 12 minutes each for 8 seconds of work
+on 2026-12-22. A pull request event runs `evaluate` in that PR's own concurrency group, so a burst on one PR keeps only
+the newest run and PRs never wait for each other (#16252). Schedules and dispatches share `land-gate-sweep`: at most one
+sweep runs and one waits.
 
 ## Keeping it low
 - Read what the event already holds (`github.event.pull_request`: labels, author, association) before calling the API.

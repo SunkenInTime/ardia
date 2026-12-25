@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-mobile-store/src/legacy/files.rs",
+  "stubs": {
+    "identity": "desktop-only:the-content-stamp-stands-in"
+  }
+}

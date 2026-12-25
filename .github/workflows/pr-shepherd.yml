@@ -63,7 +63,8 @@ jobs:
             await shepherd.run({ github, context, core, dryRun: process.env.DRY_RUN === "true" });
       - name: Revoke the App token
         if: ${{ always() && steps.app.outputs.token != '' }}
+        continue-on-error: true
         env:
           LAND_APP_TOKEN: ${{ steps.app.outputs.token }}
         run: |
-          curl -fsS -X DELETE -H "Authorization: Bearer $LAND_APP_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/installation/token
+          curl -fsS --retry 3 --retry-all-errors --max-time 30 -X DELETE -H "Authorization: Bearer $LAND_APP_TOKEN" -H "Accept: application/vnd.github+json" https://api.github.com/installation/token

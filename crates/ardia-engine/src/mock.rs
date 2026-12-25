@@ -158,6 +158,7 @@ struct MockState {
     lacks_sleep_if_unused: bool,
     redirects: HashMap<String, String>,
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
+    idle_unload_error: Option<EngineError>,
     defer_tab_opens: bool,
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
     defer_component_loads: bool,
@@ -343,6 +344,7 @@ impl MockState {
             tab: id,
             loading: true,
         });
+        let moved = tab.info.url != entry.url;
         tab.info.url = entry.url.clone();
         tab.info.committed_url = entry.url.clone();
         let origin = origin_of(&entry.url);
@@ -350,10 +352,12 @@ impl MockState {
         tab.info.document_origin = origin;
         tab.info.committed_document_count += 1;
         tab.info.committed_http_status = 200;
-        out.push(EngineEvent::UrlChanged {
-            tab: id,
-            url: entry.url.clone(),
-        });
+        if moved {
+            out.push(EngineEvent::UrlChanged {
+                tab: id,
+                url: entry.url.clone(),
+            });
+        }
         out.push(EngineEvent::DocumentCommitted { tab: id });
         tab.info.title = entry.title.clone();
         out.push(EngineEvent::TitleChanged {
@@ -1488,7 +1492,7 @@ impl BrowserEngine for MockBrowserEngine {
 
     fn unload_idle_profile(&self, profile: EngineProfileId) -> EngineResult<String> {
         let mut state = self.state.lock();
-        state.profile(profile)?;
+        state.check_idle_unload(profile)?;
         let busy = state
             .tabs
             .values()

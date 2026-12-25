@@ -306,3 +306,32 @@ fn a_save_that_breaks_the_plugin_keeps_it_watched_so_saving_the_fix_brings_it_ba
     );
     manager.shutdown();
 }
+
+#[test]
+fn a_hot_reload_that_crashed_lets_the_next_one_run() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let scans = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&scans);
+    let hot = HotReloader::build(
+        &manager,
+        true,
+        Arc::new(move |dir: &Path| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::panic::resume_unwind(Box::new("told to crash"));
+            }
+            Fingerprint::scan(dir)
+        }),
+    );
+    hot.track(vec![tracked(&manager, PLUGIN)]);
+    assert!(hot.idle(WAIT), "later reloads wait for good");
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+    hot.track(Vec::new());
+    hot.track(vec![tracked(&manager, PLUGIN)]);
+    assert!(hot.idle(WAIT));
+    assert!(scans.load(Ordering::SeqCst) > 1, "the next one never ran");
+}

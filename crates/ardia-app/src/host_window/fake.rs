@@ -180,6 +180,16 @@ impl HostWindowBridge for FakeHostWindowBridge {
             .map(|entry| entry.geometry.clone())
     }
 
+    fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
+        self.geometry(coordinator, window)
+            .is_some_and(|geometry| geometry.is_visible_on_screen())
+    }
+
+    fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
+        self.geometry(coordinator, window)
+            .map(|geometry| geometry.is_key())
+    }
+
     fn set_frame(
         &self,
         _coordinator: &AppCoordinator,

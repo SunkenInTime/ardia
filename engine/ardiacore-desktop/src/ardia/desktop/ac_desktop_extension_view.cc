@@ -189,8 +189,21 @@ void DesktopExtensionView::ShowInactive() {
 }
 
 void DesktopExtensionView::SetMaximumWidth(int width) {
-  const gfx::Size maximum(std::clamp(width, kPopupMinWidth, kPopupMaxWidth),
-                          kPopupMaxHeight);
+  SetMaximumSize(gfx::Size(std::clamp(width, kPopupMinWidth, kPopupMaxWidth),
+                           maximum_size_.height()));
+}
+
+bool DesktopExtensionView::SetMaximumHeight(int height) {
+  if (height <= 0 || kind_ != DesktopExtensionViewKind::kPopup) {
+    return false;
+  }
+  SetMaximumSize(
+      gfx::Size(maximum_size_.width(),
+                std::clamp(height, kPopupMinHeight, kPopupMaxHeight)));
+  return true;
+}
+
+void DesktopExtensionView::SetMaximumSize(const gfx::Size& maximum) {
   if (maximum == maximum_size_) {
     return;
   }

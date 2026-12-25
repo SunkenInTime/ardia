@@ -1462,7 +1462,7 @@ fn concurrent_theme_changes_take_one_revision_each_and_keep_the_palette_in_step(
     );
     let palette = palette.expect("a palette was pushed");
     assert_eq!(
-        super::manager::theme_info(&palette, theme.dark, theme.revision),
+        super::manager::theme_info(&palette, theme.dark, theme.glass, theme.revision),
         theme,
         "the pushed palette and the theme drifted apart"
     );

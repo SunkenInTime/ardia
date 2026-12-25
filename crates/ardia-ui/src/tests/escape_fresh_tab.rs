@@ -88,6 +88,48 @@ fn escape_right_after_new_tab_returns_to_the_previous_tab(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn escape_right_after_new_tab_in_a_folder_returns_to_the_previous_tab(cx: &mut TestAppContext) {
+    for layout in LAYOUTS {
+        for moved in [false, true] {
+            let browser = open_in(cx, layout);
+            browser.patch(
+                cx,
+                SettingsPatch::new().set("newTabPosition", "nextToCurrent"),
+            );
+            let previous = browser.new_tab(cx, "https://a.example/");
+            let below = browser.new_tab(cx, "https://b.example/");
+            browser.group_tabs(cx, vec![previous.clone(), below], "Reading", false);
+            browser.activate_tab(cx, &previous);
+            let opened = press_new_tab(&browser, cx);
+            let folder = browser
+                .state()
+                .group_of(opened.as_str())
+                .map(|g| g.id.clone())
+                .expect("the new tab opens in the folder");
+            if moved {
+                let tabs = vec![opened.clone()];
+                browser.act(cx, Action::RemoveFromGroups { tabs: tabs.clone() });
+                browser.act(
+                    cx,
+                    Action::DropIntoGroup {
+                        group: folder,
+                        tabs,
+                    },
+                );
+            }
+            browser.keys(cx, "escape");
+            assert_eq!(
+                exists(&browser, &opened),
+                moved,
+                "{layout:?}, moved: {moved}"
+            );
+            let front = if moved { &opened } else { &previous };
+            assert_eq!(&browser.active(), front, "{layout:?}, moved: {moved}");
+        }
+    }
+}
+
+#[gpui::test]
 fn escape_after_typing_clears_the_query_before_cancelling(cx: &mut TestAppContext) {
     for layout in LAYOUTS {
         let browser = open_in(cx, layout);

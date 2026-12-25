@@ -86,6 +86,9 @@ impl HeadlessAppContext {
             Some(renderer_factory),
         );
 
+        if let Some(installed) = platform_text_system.clone().install_late_fonts() {
+            futures::executor::block_on(installed);
+        }
         let text_system = Arc::new(TextSystem::new(platform_text_system));
         let http_client = http_client::FakeHttpClient::with_404_response();
         let app = App::new_app(platform, asset_source, http_client);

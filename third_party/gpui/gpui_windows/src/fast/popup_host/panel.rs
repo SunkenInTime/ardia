@@ -591,6 +591,9 @@ pub(super) fn exited(inner: &WindowsWindowInner, window: HWND, mut at: POINT) {
 /// Hands `input` to the GPUI window's input, as its own window procedure
 /// does.
 pub(super) fn dispatch(inner: &WindowsWindowInner, input: PlatformInput) -> Option<LRESULT> {
+    if inner.state.fast_teardown.dropped() {
+        return None;
+    }
     let Some(mut callback) = inner.state.callbacks.input.take() else {
         log::debug!("popup input dropped, the window's input is busy: {input:?}");
         return None;
@@ -602,12 +605,5 @@ pub(super) fn dispatch(inner: &WindowsWindowInner, input: PlatformInput) -> Opti
 
 /// Tells the GPUI window whether the pointer is over it, popups included.
 pub(super) fn set_hovered(inner: &Rc<WindowsWindowInner>, hovered: bool) {
-    if let Some(mut callback) = inner.state.callbacks.hovered_status_change.take() {
-        callback(hovered);
-        inner
-            .state
-            .callbacks
-            .hovered_status_change
-            .set(Some(callback));
-    }
+    inner.report_hovered(hovered);
 }

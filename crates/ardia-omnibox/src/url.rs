@@ -683,6 +683,11 @@ pub fn app_url_origin(url: &str) -> Option<String> {
     Some(format!("{view_source}{APP_SCHEME}://{host}"))
 }
 
+pub fn site_origin(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.origin().ascii_serialization())
+}
+
 pub fn host_of(url: &str) -> String {
     let Some(scheme) = scheme_of(url.trim()) else {
         return String::new();

@@ -47,96 +47,79 @@ jobs:
           --drop-prefix xcode-cas-release-
           --drop-prefix xcode-cas-ios-
           --drop-prefix xcode-cas-phone-release-
-          --newest-only xcode-cas-iphone-native-release-
+          --drop-prefix xcode-cas-iphone-native-release-
           --drop-prefix xcode-cas-mac-
-          --newest-only xcode-cas-mobile-core-
+          --drop-prefix xcode-cas-mobile-core-
           --drop-prefix react-native-artifacts-v1-
-          --newest-only core-rs-xcframework-v1-
+          --drop-prefix core-rs-xcframework-v1-
           --drop-prefix windows-app-x64-
           --drop-prefix windows-app-arm64-
           --newest-only core-rs-Windows-
-          --newest-only core-rs-Linux-
+          --drop-prefix core-rs-Linux-
           --newest-only core-rs-macOS-
           --newest-only core-rs-v2-Windows-
-          --newest-only core-rs-v2-Linux-
+          --drop-prefix core-rs-v2-Linux-
           --newest-only core-rs-v2-macOS-
-          --prefer-main core-rs-v3-
+          --prefer-main core-rs-v3-Windows-
           --newest-only core-rs-v3-Windows-
-          --newest-only core-rs-v3-Linux-
+          --drop-prefix core-rs-v3-Linux-
           --newest-only core-rs-v3-macOS-
           --drop-prefix core-rs-exports-v1-
-          --newest-only core-rs-exports-v2-Linux-
-          --newest-only core-rs-exports-workspace-v2-Linux-
-          --newest-only core-rs-exports-v3-Linux-
-          --newest-only core-rs-exports-workspace-v3-Linux-
-          --newest-only core-rs-rustup-v1-Linux-
+          --drop-prefix core-rs-exports-v2-Linux-
+          --drop-prefix core-rs-exports-workspace-v2-Linux-
+          --drop-prefix core-rs-exports-v3-Linux-
+          --drop-prefix core-rs-exports-workspace-v3-Linux-
+          --drop-prefix core-rs-rustup-v1-Linux-
           --newest-only core-rs-rustup-v1-Windows-
-          --main-only core-rs-rustup-v1-macOS-
-          --newest-only core-rs-rustup-v1-macOS-
-          --main-only update-helper-debs-v1-
-          --newest-only update-helper-debs-v1-
-          --main-only update-verify-Linux-
-          --newest-only update-verify-Linux-
-          --newest-only apt-v1-ubuntu-24.04-x86_64-rust-mold-
-          --newest-only cargo-xwin-v1-
+          --drop-prefix core-rs-rustup-v1-macOS-
+          --drop-prefix update-helper-debs-v1-
+          --drop-prefix update-verify-Linux-
+          --drop-prefix apt-v1-ubuntu-24.04-x86_64-rust-mold-
+          --drop-prefix cargo-xwin-v1-
           --drop-prefix gpui-windows-v3-
           --drop-prefix gpui-windows-v4-
+          --drop-prefix gpui-windows-v5-
           --drop-prefix gpui-lint-windows-v1-
           --drop-prefix gpui-win-app-v3-x64-
           --drop-prefix gpui-win-app-v3-arm64-
           --drop-prefix gpui-win-app-v4-
-          --main-only windows-cargo-crates-v1-
-          --newest-only windows-cargo-crates-v1-
-          --newest-only gpui-win-verifier-v2-x64-
-          --newest-only gpui-win-verifier-v2-arm64-
-          --newest-only gpui-win-verify-v1-x64-
-          --newest-only gpui-win-verify-v1-arm64-
+          --drop-prefix windows-cargo-crates-v1-
+          --drop-prefix gpui-win-verifier-v2-x64-
+          --drop-prefix gpui-win-verifier-v2-arm64-
+          --drop-prefix gpui-win-verify-v1-x64-
+          --drop-prefix gpui-win-verify-v1-arm64-
           --newest-only inno-setup-
           --drop-prefix mobile-core-linux-v1-
           --drop-prefix mobile-core-android-v1-
           --drop-prefix mobile-core-gradle-v1-
           --drop-prefix mobile-core-gradle-v2-
-          --newest-only mobile-core-linux-v2-
-          --newest-only mobile-core-android-v2-
-          --newest-only mobile-core-gradle-v3-
-          --prefer-main mobile-core-linux-v2-
-          --prefer-main mobile-core-android-v2-
-          --prefer-main mobile-core-gradle-v3-
-          --prefer-main mobile-core-android-prebuilt-
+          --drop-prefix mobile-core-linux-v2-
+          --drop-prefix mobile-core-android-v2-
+          --drop-prefix mobile-core-gradle-v3-
+          --drop-prefix mobile-core-android-prebuilt-
           --drop-prefix mobile-core-macos-v1-
-          --newest-only mobile-core-macos-v2-
-          --newest-only ios-release-macos-v1-
-          --newest-only mobile-core-xcframework-ios-mobile-v1-
-          --newest-only mobile-core-xcframework-sim-mobile-ci-v1-
-          --newest-only mobile-core-android-prebuilt-arm64-mobile-v1-
-          --newest-only mobile-core-android-prebuilt-arm64-mobile-ci-v1-
-          --newest-only mobile-core-spm-
-          --newest-only mobile-core-spm-checkouts-v1-
-          --newest-only mobile-core-ardia-ui-v1-
+          --drop-prefix mobile-core-macos-v2-
+          --drop-prefix ios-release-macos-v1-
+          --drop-prefix mobile-core-xcframework-ios-mobile-v1-
+          --drop-prefix mobile-core-xcframework-sim-mobile-ci-v1-
+          --drop-prefix mobile-core-spm-
+          --drop-prefix mobile-core-ardia-ui-v1-
           --drop-prefix homebrew-ffmpeg-v1-
           --drop-prefix homebrew-ffmpeg-v2-macos-arm64-
-          --newest-only homebrew-ffmpeg-v3-macos-arm64-
-          --prefer-main boringssl-build-v1-
-          --prefer-main bindgen-cli-
-          --prefer-main apt-v2-ubuntu-24.04-x86_64-rust-boringssl-
-          --newest-only bindgen-cli-
-          --newest-only apt-v2-ubuntu-24.04-x86_64-rust-boringssl-
-          --main-only boringssl-build-v1-
-          --newest-only boringssl-build-v1-
+          --drop-prefix homebrew-ffmpeg-v3-macos-arm64-
+          --drop-prefix boringssl-build-v1-
+          --drop-prefix bindgen-cli-
+          --drop-prefix apt-v2-ubuntu-24.04-x86_64-rust-boringssl-
           --drop-prefix gpui-lint-linux-v1-
           --drop-prefix gpui-linux-v3-
           --drop-prefix gpui-macos-v2-
-          --main-only gpui-macos-v3-
-          --newest-only gpui-macos-v3-
-          --main-only gpui-macos-clippy-v2-
-          --prefer-main gpui-macos-clippy-v2-
-          --newest-only gpui-macos-clippy-v2-
-          --main-only gpui-bundle-macos-v2-
-          --newest-only gpui-bundle-macos-v2-
+          --drop-prefix gpui-macos-v3-
+          --drop-prefix gpui-macos-clippy-v3-
+          --drop-prefix gpui-bundle-macos-v2-
           --drop-prefix gpui-release-target-arm64-v3-
           --drop-prefix gpui-release-target-x86_64-v2-
-          --newest-only gpui-release-target-arm64-v4-
-          --newest-only gpui-release-target-x86_64-v3-
+          --drop-prefix gpui-release-target-arm64-v4-
+          --drop-prefix gpui-release-target-x86_64-v3-
           --drop-prefix gpui-ubo-v1-
           --prefer-main gpui-ubo-v2-
           --newest-only gpui-ubo-v2-
@@ -146,30 +129,24 @@ jobs:
           --newest-only sparkle-sdk-v1-
           --drop-prefix gpui-linux-app-v2-
           --drop-prefix rust-toolchain-v1-
-          --prefer-main rust-toolchain-v2-
-          --newest-only rust-toolchain-v2-Linux-X64-host-
-          --newest-only rust-toolchain-v2-Linux-X64-aarch64-linux-android-
-          --newest-only rust-toolchain-v2-Linux-X64-x86_64-pc-windows-msvc-
+          --drop-prefix rust-toolchain-v2-Linux-X64-host-
+          --drop-prefix rust-toolchain-v2-Linux-X64-aarch64-linux-android-
+          --drop-prefix rust-toolchain-v2-Linux-X64-x86_64-pc-windows-msvc-
+          --prefer-main rust-toolchain-v2-Linux-X64-verus-
           --newest-only rust-toolchain-v2-Linux-X64-verus-
-          --newest-only rust-toolchain-v2-macOS-ARM64-host-
-          --newest-only rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-
-          --newest-only rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-sim-
-          --newest-only rust-toolchain-v2-macOS-ARM64-x86_64-apple-darwin-
+          --drop-prefix rust-toolchain-v2-macOS-ARM64-host-
+          --drop-prefix rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-
+          --drop-prefix rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-sim-
+          --drop-prefix rust-toolchain-v2-macOS-ARM64-x86_64-apple-darwin-
+          --prefer-main rust-toolchain-v2-Windows-X64-host-
           --newest-only rust-toolchain-v2-Windows-X64-host-
-          --prefer-main nextest-v1-
-          --newest-only nextest-v1-Linux-X64-
-          --newest-only nextest-v1-macOS-ARM64-
+          --drop-prefix nextest-v1-Linux-X64-
+          --drop-prefix nextest-v1-macOS-ARM64-
+          --prefer-main nextest-v1-Windows-X64-
           --newest-only nextest-v1-Windows-X64-
-          --prefer-main kani-tool-v1-
-          --newest-only kani-tool-v1-
-          --prefer-main kani-cargo-v1-
-          --newest-only kani-cargo-v1-
-          --main-only kani-target-v1-
-          --prefer-main kani-target-v1-
-          --newest-only kani-target-v1-Linux-X64-state-
-          --newest-only kani-target-v1-Linux-X64-sync-merge-
-          --newest-only kani-target-v1-Linux-X64-sync-adapters-
-          --newest-only kani-target-v1-Linux-X64-webkit-
+          --drop-prefix kani-tool-v1-
+          --drop-prefix kani-cargo-v1-
+          --drop-prefix kani-target-v1-
           --drop-prefix pdd-kit-verus-v1-
           --prefer-main pdd-kit-verus-v2-Linux-X64-
           --newest-only pdd-kit-verus-v2-Linux-X64-
@@ -195,18 +172,15 @@ jobs:
           --newest-only engine-win-x64-v1-
           --main-only engine-win-arm64-v1-
           --newest-only engine-win-arm64-v1-
-          --newest-only 'engine-overlay-*-linux-x64-'
-          --newest-only 'engine-overlay-*-linux-arm64-'
-          --newest-only 'engine-overlay-*-win-x64-'
+          --drop-prefix engine-overlay-
           --newest-only frame-symbols-
           --newest-only series-base-
-          --newest-only gpui-ubuntu-2404-dev-packages-X64-
+          --drop-prefix gpui-ubuntu-2404-dev-packages-X64-
           --prefer-main apt-v1-ubuntu-24.04-
-          --newest-only apt-v1-ubuntu-24.04-x86_64-gpui-runtime-
-          --newest-only apt-v1-ubuntu-24.04-x86_64-checks-
-          --prefer-main linux-fixtures-core-rs-v1-
-          --newest-only linux-fixtures-core-rs-v1-
-          --newest-only apt-v1-ubuntu-24.04-x86_64-linux-gpui-
+          --drop-prefix apt-v1-ubuntu-24.04-x86_64-gpui-runtime-
+          --drop-prefix apt-v1-ubuntu-24.04-x86_64-checks-
+          --drop-prefix linux-fixtures-core-rs-v1-
+          --drop-prefix apt-v1-ubuntu-24.04-x86_64-linux-gpui-
           --newest-only apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-ostree-
           --newest-only apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-flatpak-
           --main-only apt-v2-ubuntu-24.04-
@@ -221,20 +195,19 @@ jobs:
           --newest-only apt-v2-ubuntu-24.04-aarch64-linux-release-rpm-
           --drop-prefix apt-v2-ubuntu-24.04-aarch64-linux-release-appimage-
           --newest-only apt-v2-ubuntu-24.04-aarch64-linux-release-flatpak-
-          --prefer-main apt-v3-ubuntu-24.04-
-          --newest-only apt-v3-ubuntu-24.04-x86_64-linux-verify-
-          --newest-only apt-v3-ubuntu-24.04-aarch64-linux-verify-
-          --newest-only apt-v1-ubuntu-24.04-x86_64-linux-install-deb-
+          --drop-prefix apt-v3-ubuntu-24.04-x86_64-linux-verify-
+          --drop-prefix apt-v3-ubuntu-24.04-aarch64-linux-verify-
+          --drop-prefix apt-v1-ubuntu-24.04-x86_64-linux-install-deb-
           --newest-only apt-v1-ubuntu-24.04-x86_64-linux-install-rpm-
-          --newest-only apt-v1-ubuntu-24.04-x86_64-linux-install-flatpak-
+          --drop-prefix apt-v1-ubuntu-24.04-x86_64-linux-install-flatpak-
           --main-only linux-distro-v1-
           --prefer-main linux-distro-v1-
-          --newest-only linux-distro-v1-deb-
+          --drop-prefix linux-distro-v1-deb-
           --newest-only linux-distro-v1-rpm-fedora-
           --newest-only linux-distro-v1-rpm-alma-
           --newest-only linux-distro-v1-rpm-opensuse-
-          --newest-only linux-distro-v1-flatpak-ubuntu-
-          --newest-only linux-distro-v1-flatpak-fedora-
+          --drop-prefix linux-distro-v1-flatpak-ubuntu-
+          --drop-prefix linux-distro-v1-flatpak-fedora-
           --drop-prefix swiftpm-xcode-
           --drop-prefix swiftpm-macos26-ardiakit-
           --drop-prefix swiftpm-macos26-phone-
@@ -242,7 +215,7 @@ jobs:
           --drop-prefix pods-
           --drop-prefix gradle-phone-
           --drop-prefix robolectric-android-all-
-          --newest-only phonon-android-
+          --drop-prefix phonon-android-
           --drop-prefix root-node-modules-
           --newest-only checks-turbo-
           --prefer-main checks-root-nm-

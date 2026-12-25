@@ -402,22 +402,17 @@ impl Tx<'_> {
         let Some(kept) = self.s.tabs.get(kept).cloned() else {
             return;
         };
-        let copies: Vec<TabId> = self
-            .s
-            .tabs
-            .values()
-            .filter(|o| {
-                o.id != kept.id
-                    && !unloading.contains(&o.id)
-                    && o.profile_id == kept.profile_id
-                    && o.pin_key() == kept.pin_key()
-                    && !o.page.has_page()
-                    && o.url != kept.url
-            })
-            .map(|o| o.id.clone())
-            .collect();
-        for id in copies {
-            let _ = self.edit_tab(&id, Topics::TABS, false, |e| {
+        let copies = self.s.tabs.values().filter(|o| {
+            o.id != kept.id
+                && !unloading.contains(&o.id)
+                && o.profile_id == kept.profile_id
+                && o.pin_key() == kept.pin_key()
+                && !o.page.has_page()
+                && o.url != kept.url
+        });
+        let copies: Vec<Arc<Tab>> = copies.cloned().collect();
+        for copy in copies {
+            let _ = self.edit_tab(&copy.id, Topics::TABS, false, |e| {
                 e.url = kept.url.clone();
                 e.title = kept.title.clone();
                 e.favicon = kept.favicon.clone();
@@ -429,6 +424,9 @@ impl Tx<'_> {
                     e.page.wake = None;
                 }
             });
+            if crate::pin_share::holder_of_page(Some(&copy)).is_none() {
+                self.record_replaced_page(copy);
+            }
         }
     }
 
@@ -1145,7 +1143,7 @@ impl Tx<'_> {
         closing.extend(unloading.iter().cloned());
         let gone: HashSet<TabId> = unloading.iter().cloned().collect();
         let windows: Vec<Arc<BrowserWindow>> = self.s.windows.values().cloned().collect();
-        let mut unloaded = Vec::new();
+        let (left, mut unloaded) = (self.pages_behind_another(&unloading), Vec::new());
         if unloading.len() > 1 {
             let mut histories: HashMap<ProfileId, Arc<History>> = HashMap::new();
             for id in &unloading {
@@ -1187,7 +1185,7 @@ impl Tx<'_> {
                 self.copy_kept_page(id, &batch);
             }
         }
-        self.list_closed_pins(unloaded, &had_page);
+        self.list_closed_pins(unloaded, &had_page, left);
         let mut planned: Vec<(WindowId, ProfileId, bool, Option<TabId>)> = Vec::new();
         for w in &windows {
             for (profile, active) in w.active_tab_ids.iter().filter(|(_, a)| gone.contains(*a)) {

@@ -2,7 +2,7 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|windows|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|windows|windows-latest|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
 #                     -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
@@ -21,16 +21,23 @@
 # that cache it builds tests with the GPUI jobs' test profile: no debug info, so backtraces carry no line numbers.
 #   --local          never go to CI or another Mac: wait for a slot here up to --wait (default 500 with --local), even
 #                    on battery or a short disk.
-#   --ci             go straight to CI.
+#   --ci             go straight to CI. Without --runner it picks Ubuntu, unless the command, or a script it runs, needs a
+#                    Mac: Xcode, Swift, Metal, clang, Homebrew, codesign, lldb, an .app or .dmg, the iPhone app, a macos
+#                    path or test, the ardia-webkit or ardia-hotpatch crate, a gpui-checks.sh bundle, a cargo build whose
+#                    --artifact comes back here, or an encoded script it can't read. It prints the runner and why. Ubuntu
+#                    never compiles cfg(target_os = "macos") code: use --runner macos to check that.
+#   --runner macos   run it on Blacksmith's macOS 27, or in a free slot here without --ci.
 #   --runner ubuntu  run it on Blacksmith's Ubuntu 24.04 instead; this always goes to CI and can't take --local.
 #   --runner ubuntu-24.04  run it on GitHub's Ubuntu 24.04 instead (for tests that require GitHub's runner); always on CI.
 #   --runner macos-26|macos-15  run it on GitHub's Mac with that macOS, to try something on an older one; always on CI,
 #                    without the Cargo cache, which was built on macOS 27. GitHub runs five Macs at a time for the whole
 #                    org, so these can queue.
-#   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
-#                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
+#   --runner windows|windows-latest|windows-arm  run it under Git Bash with the MSVC Rust toolchain on Blacksmith's Windows
+#                    Server 2025 (x64), GitHub's windows-latest (x64) or windows-11-arm (Arm64); these always go to CI.
+#                    Use windows-latest for what needs the desktop, such as film-flow. Windows clippy and tests, then
+#                    attached-window captures:
 #                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
-#                    scripts/agent/run --runner windows --artifact target/captures -- bash -c \
+#                    scripts/agent/run --runner windows-latest --artifact target/captures -- bash -c \
 #                      'GPUI_ATTACHED_CAPTURE_DIR="$(cygpath -w "$PWD/target/captures")" scripts/gpui-checks.sh attached'
 #   --host HOST      run it on that Mac over SSH (mini2, mini), with no GitHub calls or Actions minutes: the snapshot is
 #                    pushed straight to refs/agent-check/<nonce> in HOST:~/ardia (AC_RUN_REMOTE_REPO), checked out in a
@@ -55,6 +62,8 @@
 # only when the cache can't answer does it ask GitHub, once, and then goes back to the cache after a pause that grows
 # from 60 s (AC_RUN_FIRST_POLL) to 5 minutes:
 # every agent shares one GitHub API budget of 5,000 calls an hour.
+# A CI run ends with its last 120 lines, after a failed run's earlier failure lines (scripts/agent/ci-log-digest.mjs);
+# the whole output stays in $TMPDIR/ardia-agent-run-logs for a week.
 # `--touched` is resolved here into the crate list, so CI tests the crates this branch changed. Exits with the
 # command's status; 75 when neither a slot, another Mac nor CI could take it, 65 when private work kept it from CI.
 set -uo pipefail
@@ -72,7 +81,7 @@ say() { printf 'run: %s\n' "$*" >&2; }
 here="$(cd "$(dirname "$0")" && pwd -P)"
 . "$here/../lib/current-copy.sh"
 refuse_old_copy "$0"
-check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos timeout=5400 host="" downloads=""
+check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads=""
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
     -h | --help) help ;;
@@ -89,7 +98,7 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
         --wait) wait=$2 ;;
         --as) as=$2 ;;
         --artifact) artifact=$2 ;;
-        --runner) runner=$2 ;;
+        --runner) runner=$2 runner_given=1 ;;
         --timeout) timeout=$2 ;;
         --download)
           [[ "$2" =~ ^[0-9]{1,20}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { say "--download takes RUN_ID/NAME, like 50951110938/linux-ci-bins-x64"; usage; }
@@ -115,11 +124,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  macos-26 | macos-15 | ubuntu | ubuntu-24.04 | windows | windows-arm)
+  macos-26 | macos-15 | ubuntu | ubuntu-24.04 | windows | windows-latest | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows, windows-latest or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"
@@ -266,6 +275,66 @@ if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
 fi
 command_line=$(printf '%q ' "$@")
 command_line=${command_line% }
+
+gpui_checks_bundles() {
+  local rest="$1" part word skip steps
+  while [[ "$rest" == *gpui-checks.sh* ]]; do
+    rest=${rest#*gpui-checks.sh}
+    part=${rest%%[;&|$'\n']*}
+    skip=0 steps=0
+    for word in $part; do
+      if ((skip == 1)); then skip=0; continue; fi
+      case "$word" in
+        --crates) skip=1 ;;
+        -*) ;;
+        bundle) steps=0; break ;;
+        fmt | lint | check | clippy | test | attached | dialogs | apphost) steps=1 ;;
+      esac
+    done
+    if ((steps == 0)); then return 0; fi
+  done
+  return 1
+}
+
+why_a_mac() {
+  set -f
+  shopt -s nocasematch
+  local text="$* $artifact" rest part word
+  local tools='(^|[^a-z0-9_])(xcodebuild|xcrun|xcframework|simctl|swiftc?|codesign|hdiutil|osascript|sw_vers|caffeinate|brew|clang|lldb|verify-ui|film-flow)([^a-z0-9_]|$)'
+  local places='(apps/iphone|gpui_apple|gpui_macos|macos_harnesses|build-gpui-macos|apple-darwin|\.app/Contents|\.dmg|AppKit|WebKit\.framework|/System/Library)'
+  local names='(ardia-webkit|ardia-hotpatch|macos|darwin|iphone|(^|[^a-z0-9])mac([^a-z0-9]|$)|\.app([^a-z0-9_]|$)|(^|[^a-z0-9_-])open[[:space:]]|(^|[^a-z0-9_])metal([^a-z0-9_]|$))'
+  local builds='cargo[[:space:]]+(build|rustc)([[:space:]]|$)'
+  local explicit_target='(^|[[:space:]])--target([[:space:]=]|$)'
+  if [[ "$text" =~ $tools ]]; then echo "the command names ${BASH_REMATCH[2]}"; return; fi
+  if [[ "$text" =~ $places || "$text" =~ $names ]]; then echo "the command names" ${BASH_REMATCH[1]}; return; fi
+  if [[ "$text" =~ H4sI[a-z0-9+/]{40} || "$text" =~ (^|[^a-z0-9_])base64([^a-z0-9_]|$) ]]; then echo "the command carries an encoded script this can't read"; return; fi
+  if [[ -n "$artifact" && "$text" =~ $builds && ! "$text" =~ $explicit_target ]]; then echo "--artifact brings back a program built for this Mac"; return; fi
+  if gpui_checks_bundles "$text"; then echo "gpui-checks.sh builds the app bundle"; return; fi
+  local queue=(${text//[\"\'\;\(\)\&\|]/ }) seen=" " i=0
+  while ((i < ${#queue[@]} && i < 400)); do
+    word=${queue[$i]#./}
+    i=$((i + 1))
+    case "$word" in *gpui-checks.sh | scripts/ci/*.py | scripts/ci/*.mjs | scripts/ci/*.cjs | scripts/ci/core-smoke.sh | scripts/ci/free-disk.sh | scripts/lint-* | scripts/parity-* | *.test.*) continue ;; esac
+    [[ "$seen" != *" $word "* && -f "$word" && $(wc -c <"$word") -lt 262144 ]] && LC_ALL=C grep -Iq . "$word" || continue
+    seen="$seen$word "
+    part=$(<"$word")
+    if [[ "$part" =~ $tools ]]; then echo "$word uses ${BASH_REMATCH[2]}"; return; fi
+    if [[ "$part" =~ $places ]]; then echo "$word uses ${BASH_REMATCH[1]}"; return; fi
+    if gpui_checks_bundles "$part"; then echo "$word runs gpui-checks.sh bundle"; return; fi
+    for rest in $(LC_ALL=C grep -oE '[A-Za-z0-9_./-]+\.sh' "$word" | sort -u); do
+      queue+=("$rest" "$(dirname "$word")/${rest##*/}")
+    done
+  done
+}
+if [[ $mode == ci && $runner_given == 0 ]]; then
+  mac_reason=$(why_a_mac "$@")
+  if [[ -n "$mac_reason" ]]; then
+    say "runner macos, because $mac_reason (--runner ubuntu overrides it)"
+  else
+    runner=ubuntu
+    say "runner ubuntu, because nothing in the command needs a Mac; it doesn't compile cfg(target_os = \"macos\") code (--runner macos does)"
+  fi
+fi
 
 index=$(mktemp "${TMPDIR:-/tmp}/agent-run-index.XXXXXX") || exit 1
 cleanup_index() { rm -f "$index"; }
@@ -780,8 +849,15 @@ while :; do
 done
 delete_branch
 
-gh run view "$run_id" --log 2>/dev/null |
-  awk -F '\t' '$1 == "Command" && $2 == "Run" { sub(/^[0-9T:.Z-]+ /, "", $3); print $3 }' | tail -n 120
+logs="${TMPDIR:-/tmp}/ardia-agent-run-logs"
+[[ ! -d "$logs" ]] || find "$logs" -name '*.log' -mtime +7 -delete 2>/dev/null
+digest_flags=()
+[[ "$conclusion" == success ]] || digest_flags=(--failed)
+if gh run view "$run_id" --log 2>/dev/null | "$here/ci-log-digest.mjs" --save "$logs/$run_id.log" ${digest_flags[@]+"${digest_flags[@]}"}; then
+  say "whole output in $logs/$run_id.log"
+else
+  say "GitHub gave no output for this run; try later: gh run view $run_id --log"
+fi
 
 if [[ -n "$artifact" ]]; then
   fetched=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-artifact.XXXXXX") || exit 1

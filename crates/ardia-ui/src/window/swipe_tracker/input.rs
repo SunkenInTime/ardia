@@ -44,13 +44,11 @@ pub fn swipe_area(
     host: Arc<dyn UiHost>,
     window: WindowId,
     panes: Vec<(TabId, Rect)>,
-    content: AnyElement,
 ) -> AnyElement {
     div()
         .id("page-swipes")
         .absolute()
         .inset_0()
-        .child(content)
         .on_scroll(move |event, _, cx| {
             let (x, y) = crate::scale::logical_point(event.position);
             let input = ScrollInput::of(event, input_seconds());

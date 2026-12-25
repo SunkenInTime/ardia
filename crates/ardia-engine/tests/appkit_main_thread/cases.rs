@@ -678,11 +678,19 @@ mod appkit {
     }
 
     fn the_child_check_passes(flag: &str, what: &str) -> Result<(), String> {
+        let this_binary = std::env::current_exe().map_err(|e| e.to_string())?;
+        the_child_check_passes_in(&this_binary, flag, what)
+    }
+
+    fn the_child_check_passes_in(
+        binary: &std::path::Path,
+        flag: &str,
+        what: &str,
+    ) -> Result<(), String> {
         use std::process::{Command, Stdio};
         use std::time::{Duration, Instant};
         const MOST_WAIT: Duration = Duration::from_secs(60);
-        let this_binary = std::env::current_exe().map_err(|e| e.to_string())?;
-        let mut child = Command::new(this_binary)
+        let mut child = Command::new(binary)
             .arg(flag)
             .env_remove("ARDIA_BACKGROUND")
             .stdin(Stdio::null())
@@ -706,6 +714,55 @@ mod appkit {
             status.success(),
             format!("the {what} check process passed ({status}); its problem is printed above"),
         )
+    }
+
+    const NORMAL_START_CHILD: &str = "--normal-start-child";
+    const HIDDEN_START_CHILD: &str = "--hidden-start-child";
+    const APP_INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.ardia.scratch.hidden-start</string>
+<key>CFBundleName</key><string>Hidden Start Check</string>
+<key>CFBundleExecutable</key><string>check</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+"#;
+
+    fn normal_start_child(mtm: MainThreadMarker) -> Result<(), String> {
+        let policy = NSApplication::sharedApplication(mtm).activationPolicy();
+        ensure(
+            policy == NSApplicationActivationPolicy::Regular,
+            format!(
+                "a bundled app starts as a normal one, or this check proves nothing: {policy:?}"
+            ),
+        )
+    }
+
+    fn hidden_start_child(mtm: MainThreadMarker) -> Result<(), String> {
+        platform::install_background_guard().map_err(|e| e.to_string())?;
+        let app = NSApplication::sharedApplication(mtm);
+        let policy = app.activationPolicy();
+        ensure(
+            policy == NSApplicationActivationPolicy::Prohibited,
+            format!("macOS could bring a hidden start to the front: {policy:?}"),
+        )
+    }
+
+    fn a_hidden_start_is_a_background_app_before_appkit_starts(
+        _: MainThreadMarker,
+    ) -> Result<(), String> {
+        let folder =
+            std::env::temp_dir().join(format!("ardia-hidden-start-{}", std::process::id()));
+        let contents = folder.join("Hidden Start Check.app/Contents");
+        let binary = contents.join("MacOS/check");
+        let made = std::fs::create_dir_all(contents.join("MacOS"))
+            .and_then(|()| std::fs::write(contents.join("Info.plist"), APP_INFO))
+            .and_then(|()| std::fs::copy(std::env::current_exe()?, &binary))
+            .map_err(|e| format!("the check's app couldn't be made: {e}"));
+        let checked = made
+            .and_then(|_| the_child_check_passes_in(&binary, NORMAL_START_CHILD, "normal start"))
+            .and_then(|()| the_child_check_passes_in(&binary, HIDDEN_START_CHILD, "hidden start"));
+        let _ = std::fs::remove_dir_all(&folder);
+        checked
     }
 
     fn a_reveal_reaches_finder_only_after_the_callers_stack_unwinds(
@@ -1983,6 +2040,8 @@ mod appkit {
         let child: Option<(&str, Check)> = match std::env::args().nth(1).as_deref() {
             Some(REVEAL_CHECK_CHILD) => Some(("reveal", reveal_in_finder_child)),
             Some(OPEN_CHECK_CHILD) => Some(("open", open_path_child)),
+            Some(NORMAL_START_CHILD) => Some(("normal start", normal_start_child)),
+            Some(HIDDEN_START_CHILD) => Some(("hidden start", hidden_start_child)),
             Some(EDIT_MENU_CHECK_CHILD) => {
                 Some(("Edit menu", edit_menu_rebuilds_keep_emoji_and_symbols_child))
             }
@@ -1997,7 +2056,11 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 24] = [
+        let checks: [(&str, Check); 25] = [
+            (
+                "a hidden start is a background app before AppKit starts",
+                a_hidden_start_is_a_background_app_before_appkit_starts,
+            ),
             (
                 "a reveal reaches Finder only after the caller's stack unwinds",
                 a_reveal_reaches_finder_only_after_the_callers_stack_unwinds,

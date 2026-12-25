@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/desktop_update_worker/non_unix.rs",
+  "stubs": {
+    "restrict_permissions": "desktop-only:a-signed-hash-checks-the-download"
+  }
+}

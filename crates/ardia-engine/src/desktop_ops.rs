@@ -2097,6 +2097,23 @@ mod tests {
         assert_eq!(last(&s.host).1["key"], popup_key);
         assert_eq!(last(&s.host).1["op"], "nativeView");
 
+        let limit = TabCommand::SetPopupMaxHeight { height: 380 };
+        answer(&s.host, "tab.op setPopupMaxHeight", json!({ "ok": true }));
+        s.engine.tab_command(popup, limit.clone()).unwrap();
+        assert_eq!(
+            last(&s.host).1,
+            json!({ "key": popup_key, "op": "setPopupMaxHeight", "height": 380 })
+        );
+        answer(
+            &s.host,
+            "tab.op setPopupMaxHeight",
+            json!({ "error": "unsupported" }),
+        );
+        assert!(matches!(
+            s.engine.tab_command(popup, limit),
+            Err(EngineError::Unsupported(_))
+        ));
+
         let sink = s.host.sink.lock().clone().unwrap();
         sink(
             "bridge",

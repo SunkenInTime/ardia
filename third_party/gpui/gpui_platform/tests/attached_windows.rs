@@ -14,7 +14,8 @@ mod windows_host {
         Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
         NativeView, NativeViewId, PaintNativeView, ParentElement as _, Platform, PlatformInput,
         PlatformWindow, Render, ScaledPixels, Scene, Styled as _, Window, WindowBounds,
-        WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div, point, px, size,
+        WindowControlArea, WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div,
+        point, px, size,
     };
     use gpui_platform::windows_pre_translate_message;
     use gpui_windows::WindowsPlatform;
@@ -158,6 +159,7 @@ mod windows_host {
         page_survives_its_window(&platform, page);
         closing_a_window_hands_its_page_and_host_popups_back(&platform);
         a_closed_window_still_reports_its_last_place(&platform);
+        a_closed_window_reports_no_pointer_before_it_is_destroyed(&platform);
         gpui_draws_over_pages(&platform);
         quit_asks_the_host(&platform, &quit_requested);
         drop(platform);
@@ -1267,6 +1269,82 @@ mod windows_host {
             window.window_bounds(),
             maximized,
             "a destroyed window keeps the place it had when it closed"
+        );
+    }
+
+    fn a_closed_window_reports_no_pointer_before_it_is_destroyed(platform: &Rc<dyn Platform>) {
+        let (window, hwnd) = open_window(platform, 5);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                -4000,
+                -4000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .expect("the window moves away from the pointer");
+        pump_for(Duration::from_millis(50));
+
+        let hovers = Rc::new(Cell::new(0));
+        let hit_tests = Rc::new(Cell::new(0));
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        window.on_hover_status_change(Box::new({
+            let hovers = hovers.clone();
+            move |_| hovers.set(hovers.get() + 1)
+        }));
+        window.on_hit_test_window_control(Box::new({
+            let hit_tests = hit_tests.clone();
+            move || {
+                hit_tests.set(hit_tests.get() + 1);
+                Some(WindowControlArea::Close)
+            }
+        }));
+        window.on_input(Box::new({
+            let inputs = inputs.clone();
+            move |input| {
+                inputs.borrow_mut().push(input);
+                DispatchEventResult::default()
+            }
+        }));
+        let arrive = || unsafe {
+            SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam([20, 20])));
+            hovers.set(0);
+            hit_tests.set(0);
+            inputs.borrow_mut().clear();
+        };
+        let leave = || unsafe {
+            SendMessageW(hwnd, WM_NCHITTEST, None, Some(LPARAM(0)));
+            SendMessageW(hwnd, WM_MOUSELEAVE, None, None);
+            (hovers.get(), hit_tests.get(), exits(&inputs))
+        };
+
+        arrive();
+        assert_eq!(
+            leave(),
+            (1, 1, 1),
+            "an open window reports the hit test and the leave"
+        );
+        arrive();
+        drop(window);
+        assert!(
+            unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "a closed window waits for its queued destruction"
+        );
+        assert_eq!(
+            leave(),
+            (0, 0, 0),
+            "a closed window reports neither to the app that dropped it"
+        );
+        pump_until(
+            || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "the closed window to be destroyed",
         );
     }
 

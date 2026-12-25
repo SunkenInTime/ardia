@@ -32,9 +32,14 @@ impl NativeWidget for TabViewportWidget {
         else {
             return styled(div(), cx.style).into_any_element();
         };
-        let radius = finite(cx.prop_f64("radius"), 0.0, 64.0, 0.0);
+        let viewport = match cx.prop_f64("radius") {
+            Some(radius) => {
+                tab_viewport(TabId::new(tab)).radius(finite(Some(radius), 0.0, 64.0, 0.0))
+            }
+            None => tab_viewport(TabId::new(tab)),
+        };
         styled(div().relative(), cx.style)
-            .child(tab_viewport(TabId::new(tab)).radius(radius))
+            .child(viewport)
             .into_any_element()
     }
 }

@@ -19,7 +19,7 @@ waits through its turn as long as the poller keeps writing. That is about 120 RE
 hour for every agent on the Mac together, plus about one call for each watched run that finishes, instead of one polling loop each.
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
-cancelled with nothing after it, and pending otherwise; Land's own jobs serve every PR at once, so only the Land gate check
+cancelled with nothing after it, and pending otherwise; Land's own jobs are replaced or serve other PRs too, so only the Land gate check
 counts, and a PR whose Land job started before the gate wrote its check is pending; a PR with more than 100 checks is never called green from a
 partial list. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
 the one checked out here (or the branch it tracks) and the PR isn't from a fork, the wait is for this checkout's HEAD, and otherwise it trusts only

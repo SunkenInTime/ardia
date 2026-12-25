@@ -6,11 +6,11 @@ use crate::persistence::documents;
 use crate::persistence::pin_guard::{PinBackupOutcome, PinBackupStats, PinGuard};
 use crate::persistence::session::{self, LoadOptions, LoadReport, SessionFiles};
 use crate::state::BrowserState;
-use parking_lot::{Condvar, Mutex, RwLock};
+use ardia_platform::scheduling::BackgroundThread;
+use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Weak};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub const SAVE_DELAY: Duration = Duration::from_millis(800);
@@ -152,7 +152,7 @@ struct Shared {
 
 pub struct BrowserStore {
     shared: Arc<Shared>,
-    persister: Option<JoinHandle<()>>,
+    persister: Option<BackgroundThread>,
     clock: Box<dyn Fn() -> Millis + Send + Sync>,
 }
 
@@ -300,11 +300,9 @@ impl BrowserStore {
         );
         let pin_guard = PinGuard::new(Arc::clone(&shared.published.latest().state));
         let worker = Arc::clone(&shared);
-        let persister = std::thread::Builder::new()
-            .name("ardia-state-save".into())
-            .spawn(ardia_platform::scheduling::background(move || {
-                persist_loop(&worker, files, pin_guard)
-            }))?;
+        let persister = BackgroundThread::spawn("ardia-state-save", move || {
+            persist_loop(&worker, files, pin_guard)
+        })?;
         Ok((
             BrowserStore {
                 shared,
@@ -784,12 +782,7 @@ impl BrowserStore {
         self.shared.wake.notify_all();
         let mut settled = true;
         while queue.saving {
-            if self
-                .shared
-                .saved
-                .wait_until(&mut queue, deadline)
-                .timed_out()
-            {
+            if self.wait_for_the_writer(&mut queue, deadline) {
                 settled = false;
                 break;
             }
@@ -818,12 +811,7 @@ impl BrowserStore {
         self.shared.begin_shutdown(&mut queue);
         self.shared.wake.notify_all();
         while !queue.stopped {
-            if self
-                .shared
-                .saved
-                .wait_until(&mut queue, deadline)
-                .timed_out()
-            {
+            if self.wait_for_the_writer(&mut queue, deadline) {
                 break;
             }
         }

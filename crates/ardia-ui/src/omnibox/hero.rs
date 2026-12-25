@@ -470,8 +470,13 @@ impl BrowserWindowView {
                 }
             }
             Disposition::NewTab => {
+                let destination = match self.panel.new_tab {
+                    Some(NewTabTarget::Group(_)) => Destination::NewTab,
+                    None if !self.panel.is_hero() => Destination::NewTab,
+                    _ => Destination::NewTabCommand,
+                };
                 self.dismiss_bar(window, cx);
-                let _ = self.open_typed(url, Destination::NewTab, window, cx);
+                let _ = self.open_typed(url, destination, window, cx);
             }
             Disposition::NewWindow => {
                 self.dismiss_bar(window, cx);
@@ -569,7 +574,7 @@ impl BrowserWindowView {
         let target = match &destination {
             Destination::Active => self.active_tab().map(|t| t.id.clone()),
             Destination::Into(tab) => self.state.tab(tab.as_str()).map(|t| t.id.clone()),
-            Destination::NewTab | Destination::Group(_) => None,
+            Destination::NewTab | Destination::NewTabCommand | Destination::Group(_) => None,
         };
         if let Some(tab) = &target {
             self.host.note_typed_navigation(tab, &url);

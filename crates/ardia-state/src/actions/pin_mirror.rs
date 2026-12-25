@@ -919,20 +919,16 @@ impl Tx<'_> {
                     {
                         self.update_pane_origin_url(&t.id, home);
                     }
-                    let target = if tile {
-                        pinned_url.clone()
+                    let wants = if tile {
+                        pinned_url.as_deref()
                     } else {
-                        src.pinned_url
-                            .as_deref()
-                            .filter(|home| !crate::tabs::is_blank_address(home))
-                            .filter(|home| {
-                                t.pinned_url.as_deref().is_some_and(|was| {
-                                    !crate::tabs::is_blank_address(was)
-                                        && !super::pin_homes::same_address(was, home)
-                                })
-                            })
-                            .map(str::to_owned)
+                        src.pinned_url.as_deref()
                     };
+                    let is_blank = tile && crate::tabs::is_blank_address(&t.url);
+                    let target = wants
+                        .filter(|home| is_blank || super::pin_homes::is_new_home(&t, home))
+                        .filter(|home| !crate::tabs::is_blank_address(home))
+                        .map(str::to_owned);
                     let mut choosing = (*t).clone();
                     choosing.reopen_at_pinned_url = src.reopen_at_pinned_url;
                     let relocate = target.as_deref().is_some_and(|target| {
@@ -968,6 +964,9 @@ impl Tx<'_> {
                             }
                         }
                     });
+                    if relocate {
+                        self.record_replaced_page(Arc::clone(&t));
+                    }
                     t.id.clone()
                 }
             };

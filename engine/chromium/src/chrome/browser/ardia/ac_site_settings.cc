@@ -16,6 +16,7 @@
 #include "base/scoped_observation.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+#include "chrome/browser/permissions/permission_decision_auto_blocker_factory.h"
 #include "components/content_settings/core/browser/content_settings_info.h"
 #include "components/content_settings/core/browser/content_settings_observer.h"
 #include "components/content_settings/core/browser/content_settings_registry.h"
@@ -24,6 +25,7 @@
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/permissions/permission_decision_auto_blocker.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -208,6 +210,16 @@ GURL SiteFor(Call& call) {
 }
 
 }
+
+void ClearEmbargo(Profile* profile,
+                  const GURL& site,
+                  ContentSettingsType type) {
+  if (permissions::PermissionDecisionAutoBlocker* blocker =
+          PermissionDecisionAutoBlockerFactory::GetForProfile(profile)) {
+    blocker->RemoveEmbargoAndResetCounts(site, type);
+  }
+}
+
 }
 
 AC_PROFILE_CALL(ac_site_settings_get, ardia::OffTheRecord::kAllow) {
@@ -261,6 +273,10 @@ AC_PROFILE_CALL(ac_site_settings_set, ardia::OffTheRecord::kAllow) {
   }
   ardia::MapFor(call.profile())
       ->SetContentSettingDefaultScope(site, site, type->type, *value);
+  if (*value == CONTENT_SETTING_DEFAULT || *value == CONTENT_SETTING_ASK ||
+      *value == CONTENT_SETTING_ALLOW) {
+    ardia::ClearEmbargo(call.profile(), site, type->type);
+  }
   call.TakeReply().Ok();
 }
 
@@ -275,6 +291,7 @@ AC_PROFILE_CALL(ac_site_settings_reset, ardia::OffTheRecord::kAllow) {
     if (ardia::Registered(type.type)) {
       map->SetContentSettingDefaultScope(site, site, type.type,
                                          CONTENT_SETTING_DEFAULT);
+      ardia::ClearEmbargo(call.profile(), site, type.type);
     }
   }
   call.TakeReply().Ok();

@@ -161,10 +161,14 @@ impl LinuxCommon {
         let (power_sender, power_receiver) = calloop::channel::channel();
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let text_system = Arc::new(crate::linux::CosmicTextSystem::with_font_system(
-            crate::linux::font_index::font_system(),
-            &crate::linux::desktop_font::desktop_ui_family(),
-        ));
+        let text_system = {
+            let ui_family = crate::linux::desktop_font::desktop_ui_family();
+            let (fonts, late_fonts) = crate::linux::font_index::font_system(&ui_family);
+            Arc::new(
+                crate::linux::CosmicTextSystem::with_font_system(fonts, &ui_family)
+                    .with_late_fonts(late_fonts),
+            )
+        };
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
         let text_system = Arc::new(gpui::NoopTextSystem::new());
 
@@ -1845,9 +1849,9 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
         (57, _) => 'n',
         (58, _) => 'm',
         (59, false) => ',',
-        (59, true) => '>',
+        (59, true) => '<',
         (60, false) => '.',
-        (60, true) => '<',
+        (60, true) => '>',
         (61, false) => '/',
         (61, true) => '?',
 
@@ -2663,6 +2667,53 @@ mod tests {
             error.to_string(),
             "libxkbcommon failed to create an XKB context"
         );
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn xkb_state(layout: &str, shift: bool) -> State {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "pc105",
+            layout,
+            "",
+            None,
+            xkb::COMPILE_NO_FLAGS,
+        )
+        .expect("test keymap should compile");
+        let mut state = State::new(&keymap);
+        if shift {
+            let shift = keymap.mod_get_index(xkb::MOD_NAME_SHIFT);
+            state.update_mask(1 << shift, 0, 0, 0, 0, 0);
+        }
+        state
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_non_latin_layout_maps_shifted_comma_and_period_to_angle_brackets() {
+        let state = xkb_state("ru", true);
+        for (key_name, key, key_char) in [("AB08", "<", "Б"), ("AB09", ">", "Ю")] {
+            let keycode = state.get_keymap().key_by_name(key_name).unwrap();
+            let keystroke = keystroke_from_xkb(&state, modifiers_from_xkb(&state), keycode);
+            assert_eq!(keystroke.key, key);
+            assert_eq!(keystroke.key_char.as_deref(), Some(key_char));
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn guess_ascii_matches_the_us_layout() {
+        for shift in [false, true] {
+            let state = xkb_state("us", shift);
+            for keycode in (0..=255).map(Keycode::new) {
+                if let Some(guess) = guess_ascii(keycode, shift) {
+                    let keystroke = keystroke_from_xkb(&state, modifiers_from_xkb(&state), keycode);
+                    assert_eq!(keystroke.key, guess.to_string(), "{keycode:?} {shift}");
+                }
+            }
+        }
     }
 
     #[test]

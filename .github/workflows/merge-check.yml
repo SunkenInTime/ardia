@@ -1,45 +1,23 @@
 name: Merge check
 
 on:
-  pull_request:
-    types: [labeled, unlabeled, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit id to merge into the current main and test. It runs that commit's code, so read it first
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: merge-check-${{ github.ref }}
+  group: merge-check-${{ inputs.sha }}
   cancel-in-progress: true
 
 jobs:
-  gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      run: ${{ steps.vouch.outputs.run }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: .github
-      - id: vouch
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
-        with:
-          retries: 3
-          script: |
-            const vouch = require(`${process.env.GITHUB_WORKSPACE}/.github/vouch/vouch.cjs`);
-            await vouch.gate({ github, context, core });
-
   merged:
     name: rule tests on today's main
-    needs: gate
-    if: ${{ !cancelled() && contains(github.event.pull_request.labels.*.name, 'land') && !contains(github.event.pull_request.labels.*.name, 'vouch:unvouched') && !contains(github.event.pull_request.labels.*.name, 'vouch:denounced') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -59,9 +37,10 @@ jobs:
             !/apps/iphone/store/screenshots/**/*.png
       - name: Merge into the current main
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ inputs.sha }}
         run: |
           set -euo pipefail
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::The sha input isn't a full commit id"; exit 1; }
           git fetch --quiet --no-tags --unshallow --filter=blob:none origin "+refs/heads/main:refs/remotes/origin/main" "$HEAD_SHA"
           git checkout --quiet --detach refs/remotes/origin/main
           git -c user.name=merge-check -c user.email=merge-check@localhost merge --no-stat --no-edit "$HEAD_SHA"
@@ -79,5 +58,5 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts --filter .
       - name: Rule tests either side changed, on the current main
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ inputs.sha }}
         run: node scripts/agent/merge-check.mjs "$HEAD_SHA" --main refs/remotes/origin/main --jobs 4

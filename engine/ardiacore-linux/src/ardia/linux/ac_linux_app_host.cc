@@ -47,6 +47,7 @@
 #include "ardia/linux/ac_linux_extensions.h"
 #include "ardia/linux/ac_linux_fd_watch.h"
 #include "ardia/linux/ac_linux_hosted_frame_view.h"
+#include "ardia/linux/ac_linux_kept_awake.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_launch_urls.h"
 #include "ardia/linux/ac_linux_main_world_evaluation.h"
@@ -2189,9 +2190,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     const std::string adopt = StringArg(args, "adopt");
-    const auto belongs_to_request = [&](content::WebContents* contents) {
-      return !names_partition ||
-             InPartition(contents, container);
+    const auto claim_for_request = [&](content::WebContents* contents) {
+      return !names_partition || ClaimPage(contents, container);
     };
     if (!adopt.empty()) {
       const std::optional<int> adopt_id = ParseOfferId(adopt);
@@ -2204,7 +2204,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
           reply.SendError("tab key already in use");
           return;
         }
-        if (!belongs_to_request(existing)) {
+        if (!claim_for_request(existing)) {
           reply.SendError("the tab belongs to another container");
           return;
         }
@@ -2222,7 +2222,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         reply.SendError("no such offered tab");
         return;
       }
-      if (!belongs_to_request(offered)) {
+      if (!claim_for_request(offered)) {
         reply.SendError("the offered tab belongs to another container");
         return;
       }
@@ -2254,7 +2254,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return;
     }
     if (content::WebContents* existing = FindTab(key)) {
-      if (!belongs_to_request(existing)) {
+      if (!claim_for_request(existing)) {
         reply.SendError("the tab belongs to another container");
         return;
       }
@@ -2275,10 +2275,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        std::move(reply)));
   }
 
-  static bool InPartition(content::WebContents* contents,
-                          const std::string& container) {
+  static bool ClaimPage(content::WebContents* contents,
+                        const std::string& container) {
     return contents &&
-           ardia::IsInRequestedPartition(
+           ardia::ClaimPageForContainer(
                Profile::FromBrowserContext(contents->GetBrowserContext()),
                container, contents);
   }
@@ -2310,7 +2310,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     profile_names_[profile] = profile_name;
     if (content::WebContents* existing = FindTab(key)) {
-      if (names_partition && !InPartition(existing, container)) {
+      if (names_partition && !ClaimPage(existing, container)) {
         reply.SendError("the tab belongs to another container");
         return;
       }
@@ -2851,6 +2851,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
           std::move(reply).Run(std::move(*url));
         },
         base::Unretained(this));
+    hooks.kept_awake = base::BindRepeating(&LinuxTabKeptAwakeCodesNow);
     hooks.notify_zoom_without_change = true;
     return hooks;
   }
@@ -3295,6 +3296,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (op == "hasLiveFrame") {
       reply.SendValue(base::Value(
           ardia::desktop::HasLiveDesktopFrame(hosted.view->contents(), args)));
+      return;
+    }
+    if (op == "setPopupMaxHeight") {
+      const int height = args.FindInt("height").value_or(0);
+      reply.SendDict(hosted.view->SetMaximumHeight(height)
+                         ? OkDict()
+                         : ardia::desktop::ErrorDict("bad arguments"));
       return;
     }
     reply.SendError("unsupported");

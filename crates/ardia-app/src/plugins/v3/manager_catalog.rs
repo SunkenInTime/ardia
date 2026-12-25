@@ -127,7 +127,7 @@ impl Manager {
         }
         let receipts = official::read_receipts(&self.config.data_dir);
         let before = (dir == self.official_root().join(id))
-            .then(|| official::tree_stamp(dir))
+            .then(|| self.begin_intact_check(id, dir))
             .flatten();
         let verified = (dir == self.official_root().join(id))
             .then(|| official::verified_copy(&self.official_catalog(), &receipts, id, dir))
@@ -137,22 +137,17 @@ impl Manager {
             self.unlink_programs(id, false);
             return Err(TAMPERED_OFFICIAL.to_owned());
         };
-        let settled = before.filter(|stamp| official::tree_stamp(dir).as_ref() == Some(stamp));
-        match (settled, receipts.get(id)) {
-            (Some(stamp), Some(receipt)) => {
-                self.record_intact(id, receipt.digest.clone(), stamp.clone(), true);
-                let launch_pin = LaunchPin {
-                    dir: dir.to_path_buf(),
-                    stamp,
-                    pinned,
-                };
-                Ok((manifest, Some(launch_pin)))
-            }
-            _ => {
-                self.invalidate_intact(id);
-                Ok((manifest, None))
-            }
-        }
+        let Some(receipt) = receipts.get(id) else {
+            self.invalidate_intact(id);
+            return Ok((manifest, None));
+        };
+        let stamp = self.finish_intact_check(id, dir, before, (receipt, true));
+        let launch_pin = stamp.map(|stamp| LaunchPin {
+            dir: dir.to_path_buf(),
+            stamp,
+            pinned,
+        });
+        Ok((manifest, launch_pin))
     }
 
     pub(super) fn reconcile_programs_at_start(&self) {
@@ -230,65 +225,6 @@ impl Manager {
     pub fn notify_changed(&self) {
         self.recheck_officials();
         self.env.changed();
-    }
-
-    pub(super) fn invalidate_intact(&self, name: &str) {
-        self.intact_cache.lock().remove(name);
-    }
-
-    pub(super) fn record_intact(
-        &self,
-        name: &str,
-        digest: String,
-        stamp: official::TreeStamp,
-        intact: bool,
-    ) {
-        self.intact_cache.lock().insert(
-            name.to_owned(),
-            super::IntactCacheEntry {
-                digest,
-                stamp,
-                intact,
-                verified_at: std::time::Instant::now(),
-            },
-        );
-    }
-
-    pub(super) fn intact_verified(&self, name: &str, receipt: &Receipt) -> bool {
-        let dir = self.official_root().join(name);
-        let before = official::tree_stamp(&dir);
-        let intact = official::intact_receipt(receipt, name, &dir);
-        match before.filter(|stamp| official::tree_stamp(&dir).as_ref() == Some(stamp)) {
-            Some(stamp) => self.record_intact(name, receipt.digest.clone(), stamp, intact),
-            None => self.invalidate_intact(name),
-        }
-        intact
-    }
-
-    pub(super) fn intact_cached(&self, name: &str, receipt: &Receipt) -> bool {
-        let dir = self.official_root().join(name);
-        if dir.file_name().is_none_or(|leaf| leaf != name) {
-            self.invalidate_intact(name);
-            return false;
-        }
-        let Some(stamp) = official::tree_stamp(&dir) else {
-            self.invalidate_intact(name);
-            return false;
-        };
-        if let Some(cached) = self.intact_cache.lock().get(name)
-            && cached.digest == receipt.digest
-            && cached.stamp == stamp
-            && cached.is_fresh()
-        {
-            return cached.intact;
-        }
-        let intact = official::intact_receipt(receipt, name, &dir);
-        if official::tree_stamp(&dir).as_ref() == Some(&stamp) {
-            self.record_intact(name, receipt.digest.clone(), stamp, intact);
-        } else {
-            self.invalidate_intact(name);
-        }
-        intact
     }
 
     pub fn official_plugins(&self) -> Vec<OfficialPlugin> {

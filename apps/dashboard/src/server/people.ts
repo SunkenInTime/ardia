@@ -53,7 +53,6 @@ export type PersonRow = {
 };
 
 export type PeopleSort = "last" | "first" | "crashes" | "reports";
-export const PEOPLE_SORTS: readonly PeopleSort[] = ["last", "first", "crashes", "reports"];
 
 const parseWhen = (value: string): number | null => {
   if (!value) return null;

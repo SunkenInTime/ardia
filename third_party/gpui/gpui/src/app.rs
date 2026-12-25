@@ -1438,6 +1438,7 @@ impl App {
 
         init_app_menus(platform.as_ref(), &app.borrow());
         SystemWindowTabController::init(&mut app.borrow_mut());
+        app.borrow().install_late_fonts();
         #[cfg(feature = "profiler")]
         crate::profiler::journal::observe_power(&app.borrow());
 
@@ -3086,6 +3087,21 @@ impl App {
     /// Accessor for the text system.
     pub fn text_system(&self) -> &Arc<TextSystem> {
         &self.text_system
+    }
+
+    fn install_late_fonts(&self) {
+        let platform_text_system = self.text_system.platform_text_system.clone();
+        if let Some(installed) = platform_text_system.install_late_fonts() {
+            self.spawn(async move |cx| {
+                if installed.await && cx.app.upgrade().is_some() {
+                    cx.update(|cx| {
+                        cx.text_system.fonts_changed();
+                        cx.refresh_windows();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     /// Invokes a callback with grapheme clusters that exhausted font fallback.

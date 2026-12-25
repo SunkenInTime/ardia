@@ -19,12 +19,7 @@ pub(super) fn little_shot(url: &str) -> Shot {
             )
         })
         .expect("Little Ardia opens");
-    let mut shot = Shot {
-        cx,
-        host,
-        window,
-        handle,
-    };
+    let mut shot = Shot::of(cx, host, window, handle);
     shot.settle();
     shot
 }

@@ -47,6 +47,7 @@ winapi-util = "0.1"
 test-hooks = []
 
 [dev-dependencies]
+ardia-platform = { workspace = true, features = ["test-hooks"] }
 ardia-mobile-store.workspace = true
 ardia-update-core = { workspace = true, features = ["rustcrypto"] }
 ardia-shell-migration.workspace = true

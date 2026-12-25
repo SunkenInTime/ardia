@@ -6,7 +6,8 @@ use ardia_state::model::{Millis, PageKind, TabPin};
 use ardia_state::persistence::session::{LoadOptions, SessionData, session_from_doc};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::state::BrowserState;
-use ardia_state::tabs::{Tab, is_new_tab_url};
+use ardia_state::tab_use;
+use ardia_state::tabs::{Tab, is_blank_address, is_new_tab_url};
 use ardia_state::windows::WindowKind;
 use std::collections::{HashMap, HashSet};
 
@@ -207,18 +208,7 @@ fn other_copies<'a>(s: &'a BrowserState, tab: &'a Tab) -> impl Iterator<Item = &
     })
 }
 
-fn closed_asleep_while_open_elsewhere(before: &BrowserState, action: &Action, tab: &Tab) -> bool {
-    matches!(action, Action::CloseTabs { tabs, .. } if tabs.contains(&tab.id))
-        && !tab.page.has_page()
-        && other_copies(before, tab).any(|t| t.page.has_page() && t.url != tab.url)
-}
-
-fn known_fault(
-    before: &BrowserState,
-    action: &Action,
-    after: &BrowserState,
-    tab: &Tab,
-) -> Option<&'static str> {
+fn known_fault(before: &BrowserState, after: &BrowserState, tab: &Tab) -> Option<&'static str> {
     let shares_tabs = before.settings.share_tabs_across_windows;
     let window_closed = !after.windows.contains_key(tab.window_id.as_str());
     let stays_open = |t: &Tab| {
@@ -234,9 +224,6 @@ fn known_fault(
         return left_out.then_some("#16043");
     }
     if window_closed {
-        if closed_asleep_while_open_elsewhere(before, action, tab) {
-            return Some("#16026");
-        }
         let pins_stay = before.tabs.values().any(|t| {
             stays_open(t)
                 && t.profile_id == tab.profile_id
@@ -244,14 +231,7 @@ fn known_fault(
         });
         return (!pins_stay).then_some("#15663");
     }
-    let another_copy_took_its_place =
-        other_copies(after, tab).any(|t| t.window_id == tab.window_id);
-    match action {
-        Action::MoveTab { .. } | Action::MoveTabs { .. } if another_copy_took_its_place => {
-            Some("#15358")
-        }
-        _ => None,
-    }
+    None
 }
 
 fn blank_copy_left_the_pins(before: &BrowserState, action: &Action, tab: &Tab) -> bool {
@@ -265,54 +245,50 @@ fn blank_copy_left_the_pins(before: &BrowserState, action: &Action, tab: &Tab) -
     };
     let moved = &before.groups[group].tab_ids;
     before.settings.share_tabs_across_windows
-        && other_copies(before, tab).any(|t| t.url.is_empty() && moved.contains(&t.id))
+        && other_copies(before, tab).any(|t| is_blank_address(&t.url) && moved.contains(&t.id))
 }
 
-fn blank_page_stayed_after_a_split(
-    before: &BrowserState,
-    after: &BrowserState,
-    was: &Tab,
-    now: &Tab,
-) -> bool {
-    let PageKind::Frozen { holder } = &now.page.kind else {
-        return false;
-    };
-    let home = was.pinned_url.as_ref();
-    let at_home = home.is_some_and(|home| same_address(home, &was.url));
-    let split_ended = [&was.id, holder]
-        .into_iter()
-        .any(|id| before.split_of(id.as_str()).is_some() && after.split_of(id.as_str()).is_none());
-    was.page.has_page() && at_home && split_ended && now.url.is_empty()
+fn replaced_by_opening(action: &Action, was: &Tab) -> bool {
+    match action {
+        Action::SplitBeside { tab, .. } => *tab == was.id,
+        Action::ActivateTab { .. }
+        | Action::CycleTab { .. }
+        | Action::SelectTabAt { .. }
+        | Action::SwitchProfile { .. } => true,
+        _ => false,
+    }
+}
+
+fn reopened_in_place(before: &BrowserState, action: &Action, was: &Tab, now: &Tab) -> bool {
+    matches!(
+        action,
+        Action::ReopenClosed { .. } | Action::RestoreClosed { .. }
+    ) && before
+        .closed
+        .tabs
+        .iter()
+        .any(|c| c.pinned_tile && c.tab_id.as_ref() == Some(&was.id) && c.tab.url == now.url)
 }
 
 fn known_replacement(
     before: &BrowserState,
     action: &Action,
-    after: &BrowserState,
     was: &Tab,
     now: &Tab,
 ) -> Option<&'static str> {
-    if !before.in_pinned_container(was.id.as_str()) {
+    if !before.in_pinned_container(was.id.as_str()) || was.page.has_page() {
         return None;
     }
-    if blank_page_stayed_after_a_split(before, after, was, now) {
-        return Some("#16190");
-    }
-    if was.page.has_page() {
-        return None;
-    }
-    if now.url.is_empty() && blank_copy_left_the_pins(before, action, was) {
+    if is_blank_address(&now.url) && blank_copy_left_the_pins(before, action, was) {
         return Some("#16043");
     }
-    if matches!(now.page.kind, PageKind::Frozen { .. }) {
-        return Some("#15372");
-    }
-    let home = now.pinned_url.as_ref().or(was.pinned_url.as_ref());
-    if !home.is_some_and(|home| same_address(home, &now.url)) {
+    if replaced_by_opening(action, was) || matches!(now.page.kind, PageKind::Frozen { .. }) {
         return None;
     }
-    let closed = closed_asleep_while_open_elsewhere(before, action, was);
-    Some(if closed { "#16026" } else { "#15373" })
+    if reopened_in_place(before, action, was, now) {
+        return Some("#15912");
+    }
+    None
 }
 
 fn asked_for(before: &BrowserState, action: &Action, was: &Tab, now: &Tab) -> bool {
@@ -347,9 +323,9 @@ fn replaced_pages(
             || closed.any(|c| {
                 let listed_id = c.tab_id.as_ref().map(TabId::as_str);
                 let listed_pin = c.pin_key.as_deref().or(listed_id);
-                (c.closed_at == now
-                    || listed_pin == Some(tab.pin_key())
-                    || listed_id == Some(tab.id.as_str()))
+                let its_tab = c.tab_id.as_ref().and_then(|id| after.tabs.get(id));
+                let opens_in_the_pin = c.pinned_tile && its_tab.is_some_and(|t| t.is_pinned());
+                (c.closed_at == now || (listed_pin == Some(tab.pin_key()) && !opens_in_the_pin))
                     && same_page(&c.tab.profile_id, &c.tab.url)
             })
             || parked.is_some_and(|park| {
@@ -358,14 +334,14 @@ fn replaced_pages(
             })
     };
     let had_a_page = |tab: &Tab| {
-        !tab.url.is_empty()
+        !is_blank_address(&tab.url)
             && !tab.live.peek
             && !is_new_tab_url(&tab.url)
             && !matches!(tab.page.kind, PageKind::Frozen { .. })
     };
     let leads_back = |was: &Tab, now: &Tab| {
         let home = was.pinned_url.as_ref();
-        !now.url.is_empty() && home.is_some_and(|home| same_address(home, &was.url))
+        !is_blank_address(&now.url) && home.is_some_and(|home| same_address(home, &was.url))
     };
     let stayed = before.tabs.values().filter_map(|was| {
         let now = after.tabs.get(was.id.as_str())?;
@@ -375,7 +351,7 @@ fn replaced_pages(
     stayed
         .filter(|(was, now)| !asked_for(before, action, was, now) && !kept(was))
         .map(|(was, now)| {
-            let known = known_replacement(before, action, after, was, now);
+            let known = known_replacement(before, action, was, now);
             (was.id.clone(), known)
         })
         .collect()
@@ -468,7 +444,7 @@ pub fn lost_pages(
             || kept.get(&family(tab)).is_some_and(|copies| {
                 copies
                     .iter()
-                    .any(|copy| copy.url == tab.url || (leads_back && !copy.url.is_empty()))
+                    .any(|copy| copy.url == tab.url || (leads_back && !is_blank_address(&copy.url)))
             })
     };
     before
@@ -481,9 +457,26 @@ pub fn lost_pages(
         })
         .filter(|tab| !page_kept(tab))
         .filter(|tab| !forgets_on_purpose(action, tab) && !shown_in_new_window_profile(tab))
-        .map(|tab| (tab.id.clone(), known_fault(before, action, after, tab)))
+        .map(|tab| (tab.id.clone(), known_fault(before, after, tab)))
         .chain(replaced_pages(before, action, after, now))
         .collect()
+}
+
+pub fn pages_taken_from_the_front(before: &BrowserState, after: &BrowserState) -> Vec<TabId> {
+    let Some(front) = before.focus_order.first() else {
+        return Vec::new();
+    };
+    let mut taken = tab_use::shown_in(before, &before.windows[front]);
+    taken.retain(|id| {
+        let now = after.tabs.get(id.as_str());
+        let now = now.filter(|now| now.window_id == *front);
+        let Some(PageKind::Frozen { holder }) = now.map(|now| &now.page.kind) else {
+            return false;
+        };
+        let went_to = after.tabs.get(holder.as_str()).map(|page| &page.window_id);
+        before.tabs[id].page.has_page() && went_to != after.focus_order.first()
+    });
+    taken
 }
 
 pub fn check_invariants(state: &BrowserState) {

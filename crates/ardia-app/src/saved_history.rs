@@ -117,6 +117,26 @@ fn retire_history_file(
 }
 
 impl AppCoordinator {
+    pub(crate) fn begin_restore(&self, tab: &TabId) -> u64 {
+        let mut bridge = self.bridge.lock();
+        bridge.next_restore += 1;
+        let generation = bridge.next_restore;
+        bridge.runtime_mut(tab).engine.pending_restore = Some(generation);
+        generation
+    }
+
+    pub(crate) fn end_restore(&self, tab: &TabId, generation: u64) -> bool {
+        let mut bridge = self.bridge.lock();
+        let Some(runtime) = bridge.tab_runtime.get_mut(tab) else {
+            return false;
+        };
+        let current = runtime.engine.pending_restore == Some(generation);
+        if current {
+            runtime.engine.pending_restore = None;
+        }
+        current
+    }
+
     pub(crate) fn finish_reopen_restore(
         &self,
         tab: &TabId,
@@ -248,6 +268,9 @@ impl AppCoordinator {
         true
     }
 }
+
+#[cfg(test)]
+mod quit_tests;
 
 #[cfg(test)]
 mod tests {

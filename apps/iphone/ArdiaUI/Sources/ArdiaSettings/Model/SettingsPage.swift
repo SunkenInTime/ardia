@@ -207,7 +207,7 @@ nonisolated public struct SettingsRootRow: Hashable, Sendable, Identifiable {
     [
       SettingsRootRow(page: .sync, keywords: "Mac Linux Windows devices folder name iCloud Drive stop syncing"),
       SettingsRootRow(page: .general, keywords: "links browsing"),
-      SettingsRootRow(page: .appearance, keywords: "color interface style glass classic"),
+      SettingsRootRow(page: .appearance, keywords: "color glass"),
       SettingsRootRow(page: .tabs),
       SettingsRootRow(page: .search, keywords: "engine"),
       SettingsRootRow(page: .privacy, keywords: "content blocking blockers"),

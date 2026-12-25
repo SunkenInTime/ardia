@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/plugins/after_update/os.rs",
+  "stubs": {
+    "imp::STOP_IS_GRACEFUL": "desktop-only:windows-job-objects-stop-at-once"
+  }
+}

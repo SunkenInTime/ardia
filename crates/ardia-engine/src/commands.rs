@@ -95,6 +95,9 @@ pub enum TabCommand {
     SetTemporarySource {
         source: Option<EngineTabId>,
     },
+    SetPopupMaxHeight {
+        height: u32,
+    },
 }
 
 impl TabCommand {
@@ -160,6 +163,7 @@ impl TabCommand {
             Self::NoteInShownSlot => "noteInShownSlot",
             Self::SetTemporary { .. } => "setTemporary",
             Self::SetTemporarySource { .. } => "setTemporarySource",
+            Self::SetPopupMaxHeight { .. } => "setPopupMaxHeight",
         }
     }
 }

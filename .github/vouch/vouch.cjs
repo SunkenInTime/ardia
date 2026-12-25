@@ -69,7 +69,6 @@ const GATED_WORKFLOWS = [
   "rust.yml",
   "gpui.yml",
   "kani.yml",
-  "merge-check.yml",
   "engine-series.yml",
   "checks.yml",
   "conventions.yml",
@@ -87,6 +86,8 @@ const COLLABORATOR_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
 const VOUCHED_LIST_PATH = ".github/VOUCHED.td";
 const TEAM_LIST_PATH = ".github/TEAM.td";
 const SWEEP_WRITE_INTERVAL_MS = 1000;
+const SWEEP_RERUN_WINDOW_MS = 48 * 60 * 60 * 1000;
+const SWEEP_RERUN_MIN_REMAINING = 2500;
 const RUN_SETTLE_INTERVAL_MS = 15000;
 const RUN_SETTLE_ATTEMPTS = 6;
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -569,12 +570,12 @@ async function skippedBuildRun(session, workflow, pr, { waitForCompletion }) {
   return null;
 }
 
-async function rerunSkippedBuilds(session, pr, { waitForCompletion = false } = {}) {
+async function rerunSkippedBuilds(session, pr, { waitForCompletion = false, workflows = GATED_WORKFLOWS } = {}) {
   const { github, repo, core } = session;
   const headSha = pr.head && pr.head.sha;
   const started = [];
   if (!headSha) return started;
-  for (const workflow of GATED_WORKFLOWS) {
+  for (const workflow of workflows) {
     const run = await skippedBuildRun(session, workflow, pr, { waitForCompletion });
     if (!run) continue;
     try {
@@ -586,6 +587,106 @@ async function rerunSkippedBuilds(session, pr, { waitForCompletion = false } = {
     }
   }
   return started;
+}
+
+const RERUN_SUITES_QUERY = `
+query VouchRerunSuites($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            checkSuites(first: 100) {
+              pageInfo { hasNextPage }
+              nodes {
+                status
+                conclusion
+                workflowRun { event file { path } }
+                checkRuns(first: 100) {
+                  pageInfo { hasNextPage }
+                  nodes { name conclusion }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}`;
+
+function workflowFileOf(filePath) {
+  if (!filePath || !filePath.startsWith(".github/workflows/")) return null;
+  const name = filePath.slice(".github/workflows/".length);
+  return name.includes("/") ? null : name;
+}
+
+function suiteHasSkippedBuild(suite, workflow) {
+  if (suite.checkRuns && suite.checkRuns.pageInfo && suite.checkRuns.pageInfo.hasNextPage) return true;
+  const runs = nodesOf(suite.checkRuns);
+  if (!runs.length) return false;
+  const gateJob = gateJobOf(workflow);
+  const buildJobs = runs.filter((job) => !NOT_BUILD_JOBS.includes(job.name));
+  return (
+    runs.some((job) => job.name === gateJob && String(job.conclusion || "").toLowerCase() === "success") &&
+    buildJobs.length > 0 &&
+    buildJobs.every((job) => String(job.conclusion || "").toLowerCase() === "skipped")
+  );
+}
+
+async function candidateWorkflowsForRerun(session, pr) {
+  const { github, repo } = session;
+  const headSha = pr.head && pr.head.sha;
+  if (!headSha) return [];
+  if (typeof github.graphql !== "function") return null;
+  let data;
+  try {
+    data = await github.graphql(RERUN_SUITES_QUERY, { ...repo, number: pr.number });
+  } catch {
+    return null;
+  }
+  const commitNode = nodesOf(data && data.repository && data.repository.pullRequest && data.repository.pullRequest.commits)[0];
+  const commit = commitNode && commitNode.commit;
+  if (!commit || commit.oid !== headSha) return null;
+  const suites = commit.checkSuites;
+  if (!suites || (suites.pageInfo && suites.pageInfo.hasNextPage)) return null;
+  const matched = new Set();
+  for (const suite of nodesOf(suites)) {
+    const run = suite && suite.workflowRun;
+    if (!run || run.event !== "pull_request") continue;
+    if (String(suite.status || "").toLowerCase() !== "completed") continue;
+    if (String(suite.conclusion || "").toLowerCase() !== "success") continue;
+    const workflow = workflowFileOf(run.file && run.file.path);
+    if (!workflow || !GATED_WORKFLOWS.includes(workflow)) continue;
+    if (suiteHasSkippedBuild(suite, workflow)) matched.add(workflow);
+  }
+  return GATED_WORKFLOWS.filter((workflow) => matched.has(workflow));
+}
+
+function rerunFloorOf(limit) {
+  return typeof limit === "number" && limit > 0 ? Math.min(SWEEP_RERUN_MIN_REMAINING, Math.floor(limit / 2)) : SWEEP_RERUN_MIN_REMAINING;
+}
+
+async function coreRateLimitStatus(session) {
+  const rateLimit = session.github.rest && session.github.rest.rateLimit;
+  if (!rateLimit || typeof rateLimit.get !== "function") return { remaining: Infinity, floor: SWEEP_RERUN_MIN_REMAINING };
+  try {
+    const { data } = await rateLimit.get();
+    const core = data && data.resources && data.resources.core;
+    const remaining = core && typeof core.remaining === "number" ? core.remaining : 0;
+    return { remaining, floor: rerunFloorOf(core && core.limit) };
+  } catch (error) {
+    session.core.warning(`Could not read REST rate limit (${error.message}); stopping sweep build re-runs`);
+    return { remaining: 0, floor: SWEEP_RERUN_MIN_REMAINING };
+  }
+}
+
+function updatedWithin(pr, nowMs, windowMs = SWEEP_RERUN_WINDOW_MS) {
+  const stamp = pr.updated_at || pr.created_at;
+  if (!stamp) return false;
+  const at = Date.parse(stamp);
+  return Number.isFinite(at) && nowMs - at <= windowMs;
 }
 
 async function openIssuesBy(session, login) {
@@ -1307,7 +1408,7 @@ async function writeSweepSummary(session, report) {
   const lines = [
     `## Vouch sweep${report.dryRun ? " (dry run, nothing written)" : ""}`,
     "",
-    "| Label | Pull requests |",
+    "| Label | Open pull requests |",
     "| --- | --- |",
     ...VOUCH_LABELS.map((label) => `| \`${label}\` | ${report.counts[label]} |`),
     "",
@@ -1323,6 +1424,11 @@ async function writeSweepSummary(session, report) {
     "",
     report.rerun.length ? `### Builds started (${report.rerun.length})` : "No waiting builds to start.",
     ...report.rerun.map((item) => `- ${item.workflow} for pull request #${item.number}`),
+    ...(report.rerunStopped
+      ? [
+          `- Stopped build re-runs early with ${report.rerunStopped.remaining} core REST requests remaining (${report.rerunStopped.skipped} pull ${report.rerunStopped.skipped === 1 ? "request" : "requests"} left unchecked).`,
+        ]
+      : []),
     "",
     ...claimSummaryLines(report),
     "",
@@ -1340,24 +1446,28 @@ async function sweep(session, { dryRun }) {
     changes: [],
     closed: [],
     rerun: [],
+    rerunStopped: null,
     rules: [],
     ruleCounts: Object.fromEntries(RULE_LABELS.map((label) => [label, 0])),
     claims: { held: 0, released: [] },
   };
   const mayHaveWaitingBuild = [];
-  const pulls = await github.paginate(github.rest.pulls.list, { ...repo, state: "all", per_page: 100 });
+  const pulls = await github.paginate(github.rest.pulls.list, { ...repo, state: "open", per_page: 100 });
   session.openPulls = Promise.resolve(pulls.filter((pr) => pr.state === "open").map(openPullEntry));
   for (const pr of pulls) {
     const login = loginOf(pr);
     const status = await statusOf(session, login, pr.author_association);
     const label = labelForStatus(status);
     report.counts[label] += 1;
-    const approved = label === TRUSTED || (label === UNVOUCHED && labelNames(pr).includes(RUN_CI));
-    if (pr.state === "open" && approved) mayHaveWaitingBuild.push(pr);
     const change = await applyLabel(session, pr, label, { dryRun });
     if (change) {
       report.changes.push(change);
       core.info(`${dryRun ? "Would change" : "Changed"} ${describeChange(change)}`);
+    }
+    const approved = label === TRUSTED || (label === UNVOUCHED && labelNames(pr).includes(RUN_CI));
+    const newlyApproved = Boolean(change && change.to === TRUSTED && !change.from.includes(TRUSTED));
+    if (pr.state === "open" && approved && (newlyApproved || updatedWithin(pr, session.now()))) {
+      mayHaveWaitingBuild.push(pr);
     }
     if (status === "denounced" && pr.state === "open") {
       core.info(`${dryRun ? "Would close" : "Closing"} pull request #${pr.number} by ${login}`);
@@ -1377,8 +1487,33 @@ async function sweep(session, { dryRun }) {
       }
     }
   }
-  if (!dryRun) {
-    for (const pr of mayHaveWaitingBuild) report.rerun.push(...(await rerunSkippedBuilds(session, pr)));
+  if (!dryRun && mayHaveWaitingBuild.length) {
+    for (let index = 0; index < mayHaveWaitingBuild.length; index += 1) {
+      const { remaining, floor } = await coreRateLimitStatus(session);
+      if (remaining < floor) {
+        const skipped = mayHaveWaitingBuild.length - index;
+        report.rerunStopped = { remaining, floor, skipped };
+        core.warning(
+          `Stopped sweep build re-runs with ${remaining} core REST requests remaining (budget floor ${floor}); ${skipped} pull ${skipped === 1 ? "request" : "requests"} left unchecked`,
+        );
+        break;
+      }
+      const pr = mayHaveWaitingBuild[index];
+      try {
+        const candidates = await candidateWorkflowsForRerun(session, pr);
+        if (candidates === null || candidates.length) {
+          report.rerun.push(...(await rerunSkippedBuilds(session, pr, { workflows: candidates || GATED_WORKFLOWS })));
+        }
+      } catch (error) {
+        const skipped = mayHaveWaitingBuild.length - index;
+        const status = await coreRateLimitStatus(session);
+        report.rerunStopped = { remaining: status.remaining, floor: status.floor, skipped, error: error.message };
+        core.warning(
+          `Stopped sweep build re-runs on pull request #${pr.number} (${error.message}); ${skipped} pull ${skipped === 1 ? "request" : "requests"} left unchecked`,
+        );
+        break;
+      }
+    }
   }
   await claimsPass(session, report, { dryRun });
   await rulesPass(session, report, { dryRun });
@@ -1512,6 +1647,8 @@ module.exports = {
   CLAIMS_START,
   CLAIM_QUIET_DAYS,
   OPEN_PR_LIMIT,
+  SWEEP_RERUN_WINDOW_MS,
+  SWEEP_RERUN_MIN_REMAINING,
   BUG_FIX_STATUS_CONTEXT,
   LAND_GATE_CHECK,
   LAND_WORKFLOW,

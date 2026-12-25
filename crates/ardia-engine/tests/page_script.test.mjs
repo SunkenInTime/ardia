@@ -3295,6 +3295,7 @@ test("a page clicked before still reaches Ardia's picker after its click's activ
   const { env, mediaDevices, asks } = displayMediaPage({ active: false, everActive: true });
   const share = mediaDevices.getDisplayMedia({ video: true });
   assert.equal(asks().length, 1, "the request goes to the engine, which checks the gesture in this or a related window");
+  assert.equal(asks()[0].clicked, false, "a lapsed click can't bring the tab forward");
   env.receive("displayMedia", JSON.stringify({ id: asks()[0].id, sourceId: null, audio: false }));
   await assert.rejects(share, (error) => error.name === "NotAllowedError");
 });
@@ -3309,6 +3310,7 @@ test("a click's live activation still asks for the screen", () => {
   const { mediaDevices, asks } = displayMediaPage({ active: true, everActive: true });
   mediaDevices.getDisplayMedia({ video: true });
   assert.equal(asks().length, 1);
+  assert.equal(asks()[0].clicked, true);
 });
 
 test("the Linux password eye keeps the document input listener off on plain text fields and tracks type flips", async () => {

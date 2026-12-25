@@ -237,6 +237,11 @@ impl Acquisition {
         self.prefetched.take();
     }
 
+    pub(super) fn forget_layer(&mut self) {
+        self.cancel_prefetch();
+        self.mailbox = Mailbox::default();
+    }
+
     pub(super) fn prefetch(&self, layer: &CAMetalLayer) {
         if let Some(ticket) = self.request(layer) {
             self.prefetched.set(Some(ticket));

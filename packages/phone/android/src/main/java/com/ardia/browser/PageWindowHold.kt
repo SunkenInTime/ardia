@@ -9,7 +9,7 @@ internal fun WebViewPage.holdWindow(held: Boolean) {
 }
 
 internal fun heldFullscreenVideo(web: WebView?, view: View, playback: FullscreenPlayback?, onExit: () -> Unit): FullscreenVideo =
-    FullscreenVideo(view, playback, onExit).also { it.held = (web as? PageMediaWebView)?.holdsWindowVisible == true }
+    FullscreenVideo(view, playback, endsWhenTyping = (web as? PageMediaWebView)?.noPersonalizedLearning == true, onExit).also { it.held = (web as? PageMediaWebView)?.holdsWindowVisible == true }
 
 internal class PageMediaFullscreenPlayback(private val media: PageMedia, private val pageTitle: () -> String) : FullscreenPlayback {
     override fun clock(): VideoClock? = media.videoClock()?.let { clock -> if (clock.title.isBlank()) clock.copy(title = pageTitle()) else clock }

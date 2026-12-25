@@ -495,7 +495,7 @@ mod tests {
             .engine
             .report_backend(ardia_engine::EngineBackend::Windows);
         clean_up_now(&*world.app, &window);
-        assert!(!kept.iter().any(listed));
+        assert!(kept.iter().all(listed), "Windows keeps them too");
     }
 
     #[test]

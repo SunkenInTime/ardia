@@ -1,0 +1,12 @@
+{
+  "source": "crates/ardia-app/src/shell/linux.rs",
+  "stubs": {
+    "Shell::SHOW_ONBOARDING_INTRO": "desktop-only:intro-meadow-is-drawn-only-on-macos",
+    "Shell::activate_app": "desktop-only:macos-app-activation",
+    "Shell::dismiss_quit_question": "tracked:#13617",
+    "Shell::install_identity": "desktop-only:linux-windows-carry-the-app-id",
+    "Shell::observe_utility": "desktop-only:macos-key-window",
+    "Shell::restore_minimized": "desktop-only:the-window-manager-restores-on-activation",
+    "Shell::utility_placement": "tracked:#13548"
+  }
+}

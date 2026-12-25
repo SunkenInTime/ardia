@@ -2,6 +2,7 @@ import ArdiaCoreKit
 import Foundation
 import Testing
 @testable import ArdiaRuntime
+@testable import ArdiaWeb
 
 @Suite("Saved passwords state")
 struct LiveLoginVaultTests {
@@ -132,5 +133,41 @@ struct LiveLoginVaultTests {
     #expect(LiveLoginVault.logins(in: view, space: "work", origin: origin).map(\.login.username) == ["w@example.com"])
     #expect(LiveLoginVault.logins(in: view, space: nil, origin: origin).map(\.login.username) == ["h@example.com"])
     #expect(LiveLoginVault.logins(in: view, space: "work", origin: "https://other.example").isEmpty)
+
+    let decide = { LiveLoginVault.decision(in: view, space: $0, origin: origin, username: "w@example.com") }
+    #expect(decide("work") == .update(profile: "work"))
+    #expect(decide("home") == .save(profile: "home"))
+    #expect(decide(nil) == .save(profile: "home"))
+    #expect(LiveLoginVault.decision(in: nil, space: "work", origin: origin, username: "w@example.com") == .none)
+  }
+
+  @Test("A password is saved to the profile its prompt was for")
+  func saveKeepsThePromptsProfile() async throws {
+    let vault = RecordingVault()
+    let web = WebSession(
+      snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    web.loginVault = vault
+    let origin = try #require(LoginOrigin(url: URL(string: "https://example.com")))
+    let offer = SaveOffer(id: UUID(), origin: origin, username: "w@example.com", isUpdate: false)
+    web.holdPendingSave(offer, password: "secret", profile: "work")
+    let saved = await withCheckedContinuation { done in
+      vault.onSave = { done.resume(returning: $0) }
+      web.commitPendingSave(offer)
+    }
+    #expect(saved == "work")
+  }
+}
+
+@MainActor private final class RecordingVault: LoginVault {
+  var onSave: (String) -> Void = { _ in }
+  let offersToSave = true
+
+  func logins(for origin: LoginOrigin) async -> [SavedLogin] { [] }
+  func decide(origin: LoginOrigin, username: String, password: String) async -> SaveDecision { .none }
+  func password(for login: SavedLogin, origin: LoginOrigin) async -> String? { nil }
+
+  func save(origin: LoginOrigin, username: String, password: String, profile: String) async -> SaveOutcome {
+    onSave(profile)
+    return .saved
   }
 }

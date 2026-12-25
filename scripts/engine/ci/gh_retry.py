@@ -38,9 +38,10 @@ MAX_ITERATIONS = RATE_LIMIT_ATTEMPTS + TRANSIENT_ATTEMPTS
 
 STATUS_LINE_RE = re.compile(r"^HTTP/\S+\s+(\d{3})\b")
 RATE_LIMIT_RE = re.compile(
-    r"api rate limit exceeded|rate limit exceeded|secondary rate limit|abuse detection|too many requests|HTTP 429\b",
+    r"rate limit (?:already )?exceeded|secondary rate limit|abuse detection|too many requests|HTTP 429\b",
     re.IGNORECASE,
 )
+GRAPHQL_RE = re.compile(r"\bGraphQL:|api\.github\.com/graphql\b", re.IGNORECASE)
 TRANSIENT_RE = re.compile(
     r"HTTP 50[0234]\b|50[0234]\s+(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)|"
     r"internal server error|bad gateway|service unavailable|gateway timeout|connection reset|connection refused|"
@@ -213,7 +214,7 @@ def is_rate_limit(status, headers, text):
     return False
 
 
-def probe_rate_limit_headers(cmd, headers, run_cmd):
+def probe_rate_limit_headers(cmd, headers, text, run_cmd):
     if headers.get("retry-after") or (headers.get("x-ratelimit-remaining") == "0" and headers.get("x-ratelimit-reset")):
         return headers
     if not cmd or pathlib.Path(cmd[0]).name != "gh":
@@ -226,9 +227,10 @@ def probe_rate_limit_headers(cmd, headers, run_cmd):
         return headers
     try:
         payload = json.loads((probe.stdout or b"").decode("utf-8", errors="replace"))
-        core = payload.get("resources", {}).get("core", {})
-        if core.get("remaining") == 0 and isinstance(core.get("reset"), (int, float)):
-            return {**headers, "x-ratelimit-remaining": "0", "x-ratelimit-reset": str(core["reset"])}
+        resource = "graphql" if GRAPHQL_RE.search(text) else "core"
+        limit = payload.get("resources", {}).get(resource, {})
+        if limit.get("remaining") == 0 and isinstance(limit.get("reset"), (int, float)):
+            return {**headers, "x-ratelimit-remaining": "0", "x-ratelimit-reset": str(limit["reset"])}
     except (ValueError, AttributeError):
         pass
     return headers
@@ -308,7 +310,7 @@ def run_command(cmd, mode="read", runner=None, sleep=None, now=None, stdout=None
         status, headers, _ = parse_http_output(raw_out)
         combined = raw_out.decode("utf-8", errors="replace") + "\n" + raw_err.decode("utf-8", errors="replace")
         if is_rate_limit(status, headers, combined):
-            headers = probe_rate_limit_headers(cmd, headers, run_cmd)
+            headers = probe_rate_limit_headers(cmd, headers, combined, run_cmd)
             ok, detail = budget.try_rate_limit(f"gh_retry: rate limited on {cmd[0]} {mode}", headers)
             if ok:
                 continue

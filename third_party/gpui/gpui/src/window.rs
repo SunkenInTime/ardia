@@ -12,11 +12,11 @@ use crate::{
     Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations,
     DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, DrawPhases,
     Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference, IsZero, KeyBinding,
-    KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    GlyphId, GpuFrameFailures, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference,
+    IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
+    LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
+    MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
     PresentationHealth, Priority, PromptButton, PromptLevel, Quad, Radians, Render,
     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
     SMOOTH_SVG_SCALE_FACTOR, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
@@ -2805,6 +2805,15 @@ const MIN_PAINT_SCALE: f32 = 1e-3;
 
 /// Where [`Window::paint_image_mask`] keeps the alpha of an image's frame in
 /// the monochrome atlas.
+fn spread_corner_radius(radius: Pixels, spread: Pixels) -> Pixels {
+    let growth = if radius < spread {
+        1. + (radius / spread - 1.).powi(3)
+    } else {
+        1.
+    };
+    (radius + spread * growth).max(Pixels::ZERO)
+}
+
 fn image_atlas_params(
     image: &RenderImage,
     frame_index: usize,
@@ -4563,6 +4572,14 @@ impl Window {
         crate::fast::dependencies::read_focus(self);
         self.focus
             .and_then(|id| FocusHandle::for_id(id, &cx.focus_handles))
+    }
+
+    #[allow(missing_docs)]
+    pub fn focused_element_left_the_frame(&self) -> bool {
+        self.focus_lost_path.last().is_some_and(|leaf| {
+            let still_drawn = self.rendered_frame.dispatch_tree.focusable_node_id(*leaf);
+            still_drawn.is_none() && self.focus.is_none_or(|focused| focused == *leaf)
+        })
     }
 
     /// While focus-lost listeners are being dispatched, returns the closest ancestor of the
@@ -7910,6 +7927,17 @@ impl Window {
         }
     }
 
+    #[allow(missing_docs)]
+    pub fn with_rounded_clip<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint();
+        crate::fast::rounded_clip::paint_isolated(bounds, corner_radii, self, f)
+    }
+
     /// Updates the global element offset relative to the current offset. This is used to implement
     /// scrolling. This method should only be called during the prepaint phase of element drawing.
     pub fn with_element_offset<R>(
@@ -8504,12 +8532,31 @@ impl Window {
         self.invalidator.debug_assert_paint();
         if (top <= Pixels::ZERO && bottom <= Pixels::ZERO)
             || radius <= Pixels::ZERO
-            || !self.platform_window.composites_opacity_groups()
             || self.next_frame.scene.is_capturing()
         {
             return paint(self);
         }
         let scale = self.scale_factor();
+        if !self.platform_window.composites_opacity_groups() {
+            let result = paint(self);
+            if self.platform_window.blurs_painted_frame() {
+                let radius = f32::from(radius) * scale;
+                let reach = px(crate::Background::frame_blur_reach(radius) / scale);
+                for (y, depth, radius) in [
+                    (bounds.top(), top, radius),
+                    (bounds.bottom() - bottom - reach, bottom, -radius),
+                ] {
+                    if depth > Pixels::ZERO {
+                        let strip = Bounds::new(
+                            point(bounds.left(), y),
+                            size(bounds.size.width, depth + reach),
+                        );
+                        self.paint_quad(crate::fill(strip, crate::frame_blur(radius)));
+                    }
+                }
+            }
+            return result;
+        }
         self.next_frame.scene.push_scroll_blur(crate::ScrollBlur {
             bounds: bounds.scale(scale),
             top: top.scale(scale),
@@ -8970,7 +9017,9 @@ impl Window {
                 corner_radii: Corners::default(),
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
-                shape_corner_radii: corner_radii.scale(scale_factor),
+                shape_corner_radii: corner_radii
+                    .map(|radius| spread_corner_radius(*radius, shadow.spread_radius))
+                    .scale(scale_factor),
                 inset: false.into(),
                 knockout,
             });
@@ -8998,15 +9047,8 @@ impl Window {
                 continue;
             }
             let hole = (bounds + shadow.offset).dilate(-shadow.spread_radius);
-            // Clamp at zero so a large spread can't produce negative radii, which would
-            // break the SDF in the shader.
-            let zero = Pixels::ZERO;
-            let hole_corner_radii = Corners {
-                top_left: (corner_radii.top_left - shadow.spread_radius).max(zero),
-                top_right: (corner_radii.top_right - shadow.spread_radius).max(zero),
-                bottom_right: (corner_radii.bottom_right - shadow.spread_radius).max(zero),
-                bottom_left: (corner_radii.bottom_left - shadow.spread_radius).max(zero),
-            };
+            let hole_corner_radii =
+                corner_radii.map(|radius| spread_corner_radius(*radius, -shadow.spread_radius));
             self.next_frame.scene.insert_primitive(Shadow {
                 order: 0,
                 blur_radius: shadow.blur_radius.scale(scale_factor),
@@ -12092,9 +12134,13 @@ impl Window {
     }
 
     /// Read information about the GPU backing this window.
-    /// Currently returns None on Mac and Windows.
     pub fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.platform_window.gpu_specs()
+    }
+
+    #[allow(missing_docs)]
+    pub fn gpu_frame_failures(&self) -> Option<GpuFrameFailures> {
+        self.platform_window.gpu_frame_failures()
     }
 
     /// Perform titlebar double-click action.
@@ -17282,6 +17328,43 @@ mod tests {
                     assert_eq!(hole.size, crate::Size::default(), "{message}");
                     assert_eq!(hole.origin.x.0.fract(), 0., "{message}");
                     assert_eq!(hole.origin.y.0.fract(), 0., "{message}");
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn test_shadow_spread_keeps_the_shape_of_corners(cx: &mut TestAppContext) {
+        test_paint_at_scales(cx, |window| {
+            let bounds = Bounds::new(point(px(30.), px(40.)), size(px(80.), px(80.)));
+            for (radius, outward, expected) in [
+                (px(12.), px(0.), px(12.)),
+                (px(12.), px(8.), px(20.)),
+                (px(12.), px(-8.), px(4.)),
+                (px(12.), px(-16.), px(0.)),
+                (px(4.), px(8.), px(11.)),
+                (px(0.), px(8.), px(0.)),
+                (px(0.), px(-8.), px(0.)),
+            ] {
+                let radii = crate::Corners::all(radius);
+                let shadow = crate::BoxShadow::new(px(0.), px(0.), crate::red());
+                window.next_frame.scene.clear();
+                window.paint_drop_shadows(bounds, radii, &[shadow.clone().spread_radius(outward)]);
+                window.paint_inset_shadows(
+                    bounds,
+                    radii,
+                    &[shadow.spread_radius(-outward).inset()],
+                );
+                let scale = window.scale_factor();
+                let shadows = &window.next_frame.scene.shadows;
+                assert_eq!(shadows.len(), 2);
+                for shadow in shadows {
+                    assert_eq!(
+                        shadow.shape_corner_radii,
+                        crate::Corners::all(expected.scale(scale)),
+                        "scale={scale}, radius={radius:?}, outward={outward:?}, inset={}",
+                        shadow.inset.as_bool()
+                    );
                 }
             }
         });

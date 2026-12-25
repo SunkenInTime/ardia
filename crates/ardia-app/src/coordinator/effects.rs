@@ -71,6 +71,7 @@ pub enum ShellEffect {
     },
     InstallMenu,
     Copy(String),
+    CopyDiagnostics(String),
     CopyImage(Vec<u8>),
     Quit,
     WindowsRanOut,

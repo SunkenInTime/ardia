@@ -70,6 +70,19 @@ class AppExtensionViewTests(unittest.TestCase):
         reply = reply[:reply.index('\n}\n')]
         self.assertLess(reply.index('if (handle == 0) {\n    return base::Value();'), reply.index('result.Set("handle"'))
 
+    def test_every_host_holds_a_popup_to_the_room_the_app_reports(self):
+        windows = (DESKTOP.parents[4] / 'scripts/windows/engine/src/ardia/win/host.cc').read_text()
+        mac = (DESKTOP.parents[4] / 'engine/ardiacore/src/ardia/core/ac_extension_view.mm').read_text()
+        for host in (body(self.host, 'void DispatchExtensionViewOp('),
+                     windows[windows.index('void Host::DispatchExtensionViewOp('):]):
+            self.assertLess(host.index('op == "setPopupMaxHeight"'), host.index('hosted.view->SetMaximumHeight(height)'))
+        for source in (self.view, mac):
+            self.assertEqual(source.count('->EnableAutoResize('), 1)
+            self.assertIn('->EnableAutoResize(kPopupMinimum, maximum_size_);', source)
+            self.assertIn('if (maximum == maximum_size_) {\n', source)
+        width = self.view[self.view.index('void DesktopExtensionView::SetMaximumWidth('):]
+        self.assertIn('maximum_size_.height()', width[:width.index('\n}\n')])
+
     def test_the_view_is_a_normal_window_wayland_hosts_like_a_page(self):
         self.assertIn('views::Widget::InitParams::TYPE_WINDOW)', self.view)
         self.assertNotIn('TYPE_WINDOW_FRAMELESS', self.view)

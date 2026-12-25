@@ -37,10 +37,11 @@ nonisolated public enum SearchInput {
 
   public static func suggestable(_ text: String, isAddress: Bool) -> String? {
     var query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    if query.hasPrefix("?") { query = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) }
+    let isSearch = query.hasPrefix("?")
+    if isSearch { query = String(query.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines) }
     guard !query.isEmpty, query.count <= longestSuggestQuery, !isBlocked(query), !namesBang(query) else { return nil }
     if isAddress, !isPublicAddress(query) { return nil }
-    return query
+    return isSearch ? "?" + query : query
   }
 
   static func namesBang(_ text: String) -> Bool {

@@ -23,6 +23,7 @@ pub mod outer_glow;
 pub mod pane_frame;
 pub mod pinch;
 pub mod pixel_snap;
+pub(crate) mod plugin_surface;
 pub mod pop_up_menu;
 pub mod presence;
 pub mod retired_images;

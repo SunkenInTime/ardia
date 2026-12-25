@@ -38,7 +38,8 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
   margin around the card follows its nearest edge outward along the card's resting axes and shrinks with that edge
   but never grows past its resting size (`GenieMesh::sample`), so a fold can't turn it inside out or smear the shadow
   across the window. The live chrome stays hidden while the mesh is on and takes over, whole, on the frame the mesh
-  settles; a close hands the chrome to the sheet on its first frame and folds at once. The entrance waits for the
+  settles, and the page's rounded corners wait for that same frame, since the stage they would clip still holds the dim
+  and the sheet; a close hands the chrome to the sheet on its first frame and folds at once. The entrance waits for the
   first snapshot that matches what the live chrome would show, redrawing at once while it waits, so a page that
   finishes loading just before the open still opens on its loaded bar. A warp keeps the sheet it started with: the image is never redrawn while the mesh is on,
   and at rest it is redrawn once the tab's title, address, icon, security, the theme or the card's place and size (the

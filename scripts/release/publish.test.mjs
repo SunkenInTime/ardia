@@ -385,6 +385,7 @@ await_marker() {
         arrive intel
         [ "$FAIL" != intel-upload ] || exit 1 ;;
     esac
+    case "$tag" in v${version}) cp "\${!#}" "$STUB_STATE/releases/$tag/" ;; esac
     ;;
   `));
   stub("curl", curl.replace("exit 22", `
@@ -420,7 +421,7 @@ for (const failure of ["", "arm64", "x86_64", "intel-upload", "upload"]) {
     assert.equal(result.status, ["arm64", "upload"].includes(failure) ? 1 : 0, result.log);
     if (failure === "upload") {
       assert.equal(result.output, "");
-      assert.doesNotMatch(result.gh, /x86_64/);
+      assert.doesNotMatch(result.gh, /release upload .*(appcast|Nightly)-x86_64/);
       return;
     }
     const intelFailed = ["x86_64", "intel-upload"].includes(failure);
@@ -433,9 +434,31 @@ for (const failure of ["", "arm64", "x86_64", "intel-upload", "upload"]) {
       assert.ok(result.log.includes(`PASS  https://ardia.dev/${name} lists ${version}`), result.log);
       assert.ok(result.log.includes(`${failure === arch ? "FAIL" : "PASS"}  ${url} lists ${version}`), result.log);
     }
+    const early = result.gh.split("\n").filter((line) => /^gh release upload v\S+ .*-x86_64(\.dmg|\.zip|-symbols\.tar\.xz|-uuids\.txt)$/.test(line));
+    assert.equal(new Set(early).size, 4, result.gh);
+    assert.equal(early.length, 4, "the x86_64 publish sends nothing the early upload already put there");
     assert.match(result.log, /released the publish lock .*\n$/);
   });
 }
+
+test("a dropped upload is sent again, and three failures stop the publish while the release is still a draft", (t) => {
+  for (const failures of [2, 3]) {
+    const { run, state } = setup(t, { arch: "arm64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, nightly: {} } });
+    const bin = join(state, "../bin");
+    writeFileSync(join(bin, "gh"), gh.replace('  "release upload" |', `  "release upload")
+    case "\${!#}" in *.zip)
+      echo try >> "$STUB_STATE/tries"
+      [ "$(wc -l < "$STUB_STATE/tries")" -gt ${failures} ] || exit 1 ;;
+    esac
+    ;;
+  `));
+    writeFileSync(join(bin, "curl"), curl.replace("exit 22", `echo "<sparkle:shortVersionString>${version}</sparkle:shortVersionString>"`));
+    const result = run([], { STUB_TAG: "1", PUBLISH_LOCK: "" });
+    const zips = result.gh.split("\n").filter((line) => line.startsWith("gh release upload") && line.endsWith(".zip"));
+    assert.deepEqual(zips.map((line) => line.includes(" --clobber ")), [false, true, true], result.gh);
+    assert.equal(result.gh.includes("--draft=false"), failures === 2, result.err);
+  }
+});
 
 test("both Linux asset lists reach the release only after each checksum passes", (t) => {
   const { dist, run } = setup(t, { arch: "arm64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, nightly: {} } });

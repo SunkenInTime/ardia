@@ -38,6 +38,7 @@ on:
       - "telemetry/schema.toml"
       - "infra/telemetry/collector/config.yaml"
       - "infra/docs/**"
+      - "infra/dashboard/**"
       - "infra/vault/**"
       - "infra/hexclave-cli/**"
       - "infra/lib.sh"
@@ -109,6 +110,9 @@ jobs:
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     outputs:
       code: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.code == 'true' }}
       repo: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.repo == 'true' }}
@@ -136,10 +140,25 @@ jobs:
             /apps/docs/scripts/*.test.mjs
             /apps/browser/src/boundaries.test.mjs
           sparse-checkout-cone-mode: false
+      - id: green
+        name: Find main's last green run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?branch=main&event=push&status=success&per_page=5" --jq '[.workflow_runs[] | select(.head_sha != env.GITHUB_SHA)][0].head_sha // ""') || sha=""
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            git cat-file -e "$sha^{commit}" 2>/dev/null || GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$sha" || sha=""
+          else
+            sha=""
+          fi
+          [ -n "$sha" ] || echo "::warning::No green Checks run found on main, so this run tests everything"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: filter
         if: github.event_name != 'pull_request' || github.event.pull_request.changed_files < 3000
         continue-on-error: true
         env:
+          BASE_SHA: ${{ steps.green.outputs.sha }}
           FILTERS: |
             {
               "code": [
@@ -207,6 +226,7 @@ jobs:
                 "telemetry/schema.toml",
                 "infra/telemetry/collector/config.yaml",
                 "infra/docs/**",
+                "infra/dashboard/**",
                 "infra/hexclave-cli/**",
                 "infra/lib.sh",
                 ".agents/**",
@@ -226,6 +246,7 @@ jobs:
               "docs": [
                 "apps/docs/**",
                 "infra/docs/**",
+                "infra/dashboard/**",
                 "infra/hexclave-cli/**",
                 ".github/workflows/checks.yml"
               ],
@@ -378,7 +399,7 @@ jobs:
             !/apps/videos/public/**/*.jpg
             !/apps/videos/public/**/*.png
             !/apps/iphone/store/screenshots/**/*.png
-            ${{ matrix.shard == 1 && '/apps/site/public/release-videos/*.mp4' || '!/apps/site/public/release-videos/*.mp4' }}
+            !/apps/site/public/release-videos/*.mp4
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
@@ -455,12 +476,11 @@ jobs:
             failed=1
           fi
           exit "$failed"
-      - name: Verify the Hexclave docs upload
+      - name: Verify the Hexclave docs and dashboard uploads
         if: ${{ !cancelled() && matrix.shard == 1 && (needs.changes.result != 'success' || needs.changes.outputs.docs == 'true') }}
         run: |
           npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
-          infra/docs/deploy.sh build
-          node infra/hexclave-cli/check-docs.mjs
+          node infra/hexclave-cli/check-uploads.mjs
       - name: Verify pinned official plugin artifacts
         if: ${{ !cancelled() && matrix.shard == 1 && (needs.changes.result != 'success' || needs.changes.outputs.pin == 'true') }}
         run: |

@@ -9,7 +9,7 @@ use ardia_ui::pages::PageKind;
 use ardia_ui::{HostCommand, PageCommand, UiHost};
 
 use super::CommandTarget;
-use crate::coordinator::AppCoordinator;
+use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::menu_bridge::{
     CommandOutcome, IDC_CARET_BROWSING_TOGGLE, IDC_TASK_MANAGER, REPORT_PROBLEM_URL,
 };
@@ -115,6 +115,29 @@ impl AppCoordinator {
                     ardia_state::model::SidebarSide::Right => "left",
                 };
                 self.choose_setting("sidebarSide", Some(side))
+            }
+            Command::ToggleSidePanel => {
+                let window = need_window()?;
+                if let Some(browser) = state
+                    .window(window.as_str())
+                    .filter(|w| w.kind != ardia_state::windows::WindowKind::LittleArdia)
+                {
+                    let private = browser.kind == ardia_state::windows::WindowKind::Incognito;
+                    let ops = ardia_ui::window::dock_rails::toggle_ops(&browser.docks, private);
+                    if !ops.is_empty() {
+                        for op in ops {
+                            act(Action::Dock {
+                                window: window.clone(),
+                                op,
+                            })?;
+                        }
+                        return ran;
+                    }
+                    if self.side_panel_view(&window).is_some() {
+                        self.close_side_panel_on_tab(&window);
+                    }
+                }
+                ran
             }
             Command::ToggleMute => {
                 let tab = need_tab()?;
@@ -295,7 +318,7 @@ impl AppCoordinator {
                 ran
             }
             Command::CopyDiagnostics => {
-                self.copy_text(self.diagnostics());
+                self.effect(ShellEffect::CopyDiagnostics(self.diagnostics()));
                 ran
             }
             Command::ReleaseNotes => self.open_release_notes(window),

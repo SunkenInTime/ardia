@@ -46,6 +46,25 @@ lib/                    pure helpers: url, color, time, keys
 Only `platform/` imports native packages or `expo-modules-core`; `components/ui/` may wrap native views. Components
 never import `platform/` or call native functions directly — they call actions in `state/`.
 
+## Platform parity
+
+`node scripts/parity-check.mjs` (Conventions CI) enforces all of this.
+
+- Every desktop setting (`crates/ardia-state/src/settings.rs`), command (`crates/ardia-state/src/commands.rs`) and domain
+  feature is exposed on mobile or registered in `spec/feature-matrix.json` as `shared`, `implemented`,
+  `desktop-only:<reason>` or `tracked:#N`.
+- The matrix has separate `macos`, `windows` and `linux` columns. Claim an OS only when the item really works there. Use
+  `tracked:#N` with an open issue for anything missing, partial or silent, and `not-applicable:<reason>` when the OS can't
+  offer it.
+- List the engine ops and adapters an item can't work without under `needs` (`op:tab.callPage`, `stub:<module>#<symbol>`),
+  so claiming an OS that refuses or stubs one fails the check.
+- Every function or constant that Linux or Windows builds, macOS doesn't, and that does nothing is listed in its own
+  `spec/desktop-stubs/<module>.json`, whatever its file is called, as `tracked:#N` (an issue about that gap, never one from
+  `scripts/umbrella-issues.json`) or `desktop-only:<reason>`. Implement a stub on Linux and Windows and delete its entry:
+  these baselines only shrink.
+- Shared logic lives in one core (`crates/ardia-browsing-core`, `crates/ardia-omnibox`, `crates/ardia-mobile`). A raw
+  `target_os` split outside an adapter file fails the `os-split-outside-adapter` ast-grep rule.
+
 ## UI and motion
 
 - **Tokens and shared roles**: desktop colours, spacing, radii, typography and shadows live in

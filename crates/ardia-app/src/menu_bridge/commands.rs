@@ -179,7 +179,7 @@ impl AppCoordinator {
                 let outcome = self
                     .dispatch_action(Action::NewTab {
                         window: window.clone(),
-                        tab: NewTab::default(),
+                        tab: NewTab::by_command(),
                     })
                     .map_err(|e| e.to_string())?;
                 if let Some(created) = outcome.tab {

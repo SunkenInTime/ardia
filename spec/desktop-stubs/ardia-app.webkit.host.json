@@ -1,10 +1,10 @@
 {
   "source": "crates/ardia-app/src/webkit/host/platform.rs",
   "stubs": {
-    "activate_on_click": "tracked:#5077",
-    "carry_host_zoom": "tracked:#5077",
-    "install_notification_responder": "tracked:#5077",
-    "post_plugin_frame": "tracked:#5077",
-    "post_plugin_scripts": "tracked:#5077"
+    "activate_on_click": "desktop-only:webkit-engine-is-macos-only",
+    "carry_host_zoom": "desktop-only:webkit-engine-is-macos-only",
+    "install_notification_responder": "desktop-only:webkit-engine-is-macos-only",
+    "post_plugin_frame": "desktop-only:webkit-engine-is-macos-only",
+    "post_plugin_scripts": "desktop-only:webkit-engine-is-macos-only"
   }
 }

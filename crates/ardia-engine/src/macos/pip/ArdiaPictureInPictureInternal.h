@@ -229,6 +229,8 @@ BOOL IsChromeDocumentPictureInPicture(NSWindow *window);
 BOOL IsPictureInPictureWindow(NSWindow *window);
 BOOL SightWaitsForFocus();
 BOOL PressHeldOverPictureInPicture();
+void NoteDocumentPress(NSEvent *event);
+BOOL DocumentJustPressed();
 BOOL JoinsFullScreenSpaces(NSWindow *window);
 void JoinFullScreenSpaces(NSWindow *window);
 void FloatOverActiveSpace(NSWindow *window);

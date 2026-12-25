@@ -1,6 +1,7 @@
 use rusqlite::{Connection, Row, Transaction, params};
 
 use ardia_omnibox::safety::{LONGEST_URL, clean_file_name, is_clean_id};
+use ardia_omnibox::url::site_origin;
 
 use crate::error::{StoreError, StoreResult};
 
@@ -62,6 +63,7 @@ pub struct DownloadCursor {
 pub enum DownloadsChange {
     Put { record: DownloadRecord },
     Removed { ids: Vec<String> },
+    Reset,
 }
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {
@@ -93,7 +95,20 @@ pub fn put(tx: &Transaction<'_>, record: &DownloadRecord) -> StoreResult<Downloa
     if record.source_url.len() > LONGEST_URL || record.source_url.chars().any(char::is_control) {
         return Err(StoreError::Invalid("download url"));
     }
+    let address_was_cleared: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM downloads WHERE id = ?1 AND source_url = '')",
+        )?
+        .query_row(params![record.id], |row| row.get(0))?;
+    let source_url = if address_was_cleared {
+        String::new()
+    } else if record.state == DownloadState::Finished {
+        site_origin(&record.source_url).unwrap_or_default()
+    } else {
+        record.source_url.clone()
+    };
     let clean = DownloadRecord {
+        source_url,
         file_name: clean_file_name(&record.file_name),
         mime_type: short_code(record.mime_type.as_deref(), LONGEST_MIME),
         expected_bytes: record.expected_bytes.filter(|b| *b >= 0),
@@ -166,4 +181,41 @@ pub fn interrupt_running(tx: &Transaction<'_>, now_ms: i64) -> StoreResult<u64> 
         params![now_ms],
     )?;
     Ok(u64::try_from(changed).unwrap_or(0))
+}
+
+pub fn clear_addresses(tx: &Transaction<'_>) -> StoreResult<u64> {
+    let changed = tx.execute(
+        "UPDATE downloads SET source_url = '' WHERE source_url <> ''",
+        [],
+    )?;
+    Ok(u64::try_from(changed).unwrap_or(0))
+}
+
+pub fn clear_addresses_in(tx: &Transaction<'_>, from_ms: i64, to_ms: i64) -> StoreResult<u64> {
+    let changed = tx.execute(
+        "UPDATE downloads SET source_url = '' \
+         WHERE source_url <> '' AND started_ms >= ?1 AND started_ms < ?2",
+        params![from_ms, to_ms],
+    )?;
+    Ok(u64::try_from(changed).unwrap_or(0))
+}
+
+pub fn shorten_finished_addresses(tx: &Transaction<'_>) -> StoreResult<()> {
+    let mut statement = tx.prepare(
+        "SELECT id, source_url FROM downloads WHERE state = 'finished' AND source_url <> ''",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut shortened: Vec<(String, String)> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let address: String = row.get(1)?;
+        let site = site_origin(&address).unwrap_or_default();
+        if site != address {
+            shortened.push((row.get(0)?, site));
+        }
+    }
+    for (id, site) in shortened {
+        tx.prepare_cached("UPDATE downloads SET source_url = ?2 WHERE id = ?1")?
+            .execute(params![id, site])?;
+    }
+    Ok(())
 }

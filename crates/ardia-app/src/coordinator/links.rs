@@ -223,7 +223,7 @@ impl AppCoordinator {
                         ardia_telemetry::counts::count("incoming_links_settings");
                         me.effect(ShellEffect::OpenSettings {
                             destination,
-                            activate: origin.activation != LinkActivation::Background,
+                            activate: origin.activation.takes_focus(),
                         });
                     })),
                 );

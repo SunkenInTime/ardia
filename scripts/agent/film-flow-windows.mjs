@@ -80,7 +80,7 @@ export function windowsDeps() {
     markAppCopyForgotten,
     prepareAppCopy(source, copyDir) {
       if (!onHostedRunner()) {
-        throw new Error("filming takes over the Windows desktop and installs Ardia, so it only runs on a GitHub-hosted runner: scripts/agent/run --ci --runner windows");
+        throw new Error("filming takes over the Windows desktop and installs Ardia, so it only runs on a GitHub-hosted runner: scripts/agent/run --ci --runner windows-latest");
       }
       const copy = join(copyDir, "Ardia");
       if (existsSync(join(source, "Ardia.exe"))) {

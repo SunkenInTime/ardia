@@ -129,6 +129,10 @@ pub(crate) fn pip_window_is_key() -> bool {
     false
 }
 
+pub(crate) fn document_pip_just_pressed() -> bool {
+    false
+}
+
 pub(crate) fn set_meadow_alpha(_: f64) {}
 
 pub(crate) fn close_meadow() {}

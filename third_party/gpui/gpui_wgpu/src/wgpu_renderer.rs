@@ -140,6 +140,7 @@ pub(crate) struct WgpuPipelines {
     pub(crate) subpixel_sprites: Option<DeferredPipeline>,
     pub(crate) poly_sprites: DeferredPipeline,
     pub(crate) native_views: DeferredPipeline,
+    pub(crate) frame_blur: DeferredPipeline,
     #[allow(dead_code)]
     surfaces: DeferredPipeline,
     pub(crate) premultiplied_alpha: bool,
@@ -157,6 +158,7 @@ impl WgpuPipelines {
             self.subpixel_sprites.as_ref(),
             Some(&self.poly_sprites),
             Some(&self.native_views),
+            Some(&self.frame_blur),
             Some(&self.path_tiles),
             Some(&self.underlines),
         ]
@@ -503,7 +505,8 @@ impl WgpuRenderer {
         }
 
         let surface_config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | (surface_caps.usages & wgpu::TextureUsages::COPY_SRC),
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width: clamped_width.max(1),
@@ -922,6 +925,19 @@ impl WgpuRendererCore {
             &shaders.main,
         );
 
+        let frame_blur = create_pipeline(
+            "frame_blur",
+            "vs_quad",
+            "fs_frame_blur",
+            &layouts.globals,
+            &layouts.instances,
+            Some(&layouts.texture),
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(color_target.clone())],
+            false,
+            &shaders.main,
+        );
+
         let opaque_quads = create_pipeline(
             "opaque_quads",
             "vs_opaque_quad",
@@ -1061,6 +1077,7 @@ impl WgpuRendererCore {
             subpixel_sprites,
             poly_sprites,
             native_views,
+            frame_blur,
             surfaces,
             premultiplied_alpha,
             shaders,
@@ -1157,6 +1174,12 @@ impl WgpuRenderer {
 
     pub fn sprite_atlas(&self) -> &Arc<WgpuAtlas> {
         &self.atlas
+    }
+
+    pub fn blurs_painted_frame(&self) -> bool {
+        self.surface_config
+            .usage
+            .contains(wgpu::TextureUsages::COPY_SRC)
     }
 
     pub fn supports_dual_source_blending(&self) -> bool {
@@ -2659,6 +2682,12 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
         scene: &Scene,
         size: Size<DevicePixels>,
     ) -> anyhow::Result<image::RgbaImage> {
+        anyhow::ensure!(
+            !scene.holds_groups(),
+            "the image would miss what the window painted as groups, which this renderer doesn't \
+             draw: call set_window_composites_opacity_groups(window, false), then paint the \
+             window again before taking the image"
+        );
         self.render(scene, size)?;
         self.read_image()
     }

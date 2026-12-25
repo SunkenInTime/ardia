@@ -1,0 +1,13 @@
+{
+  "source": "crates/ardia-app/src/plugins/legacy_install.rs",
+  "stubs": {
+    "os::has_owned_launcher": "desktop-only:the-old-install-folders-are-mac-and-linux-only",
+    "os::is_leased": "desktop-only:the-old-install-folders-are-mac-and-linux-only",
+    "os::list_entries": "desktop-only:the-old-install-folders-are-mac-and-linux-only",
+    "os::open_lock": "desktop-only:the-old-install-folders-are-mac-and-linux-only",
+    "os::open_root": "desktop-only:the-old-install-folders-are-mac-and-linux-only",
+    "os::read_pointer": "desktop-only:the-old-install-folders-are-mac-and-linux-only",
+    "os::swap_pointer": "desktop-only:the-old-install-folders-are-mac-and-linux-only",
+    "os::trash_version": "desktop-only:the-old-install-folders-are-mac-and-linux-only"
+  }
+}

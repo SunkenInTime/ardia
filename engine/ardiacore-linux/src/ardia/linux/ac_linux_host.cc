@@ -81,6 +81,7 @@
 #include "ardia/linux/ac_linux_page_media.h"
 #include "ardia/linux/ac_linux_page_prompts.h"
 #include "ardia/desktop/ac_desktop_tab_policy.h"
+#include "ardia/linux/ac_linux_kept_awake.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_idle_profile_engine.h"
 #include "ardia/linux/ac_linux_idle_profiles.h"
@@ -227,8 +228,6 @@
 #include "components/zoom/zoom_controller.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
-#include "content/public/browser/download_item_utils.h"
-#include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/navigation_entry.h"
@@ -361,23 +360,6 @@ extern void (*g_ardia_linux_tiled_edges_changed)(views::Widget* widget);
 
 namespace ardia {
 namespace {
-
-bool RunsDownload(content::WebContents* contents) {
-  content::DownloadManager* manager = contents->GetBrowserContext()->GetDownloadManager();
-  if (!manager) return false;
-  content::DownloadManager::DownloadVector items;
-  manager->GetAllDownloads(&items);
-  for (download::DownloadItem* item : items) {
-    if (item->GetState() == download::DownloadItem::IN_PROGRESS && content::DownloadItemUtils::GetOriginalWebContents(item) == contents) return true;
-  }
-  return false;
-}
-
-ardiacore::LinuxTabKeptAwake KeptAwake(content::WebContents* contents) {
-  if (!contents || contents->WasDiscarded()) return {};
-  const content::NavigationEntry* entry = contents->GetController().GetLastCommittedEntry();
-  return {.posted_document = entry && entry->GetHasPostData(), .before_unload = contents->NeedToFireBeforeUnload(), .download = RunsDownload(contents)};
-}
 
 constexpr size_t kDocumentLimit = desktop_policy::kDocumentLimit;
 constexpr size_t kAssetLimit = 32 * 1024 * 1024;
@@ -6224,7 +6206,7 @@ content::WebContents* ShellHostView::InsertClone(Profile* profile, const std::st
     TabBinding* found = host->BindingForKey(source);
     if (found && found->contents() && found->contents()->GetBrowserContext() == profile) original = found->contents();
   }
-  if (original && !ardia::IsInRequestedPartition(profile, container, original)) return nullptr;
+  if (original && !ardia::ClaimPageForContainer(profile, container, original)) return nullptr;
   BrowserWindowInterface* member = original ? EnsureMember(profile) : nullptr;
   if (!member) return nullptr;
   std::unique_ptr<content::WebContents> copy = original->Clone();
@@ -6323,7 +6305,7 @@ void ShellHostView::CreateTabIn(
   }
   TabBinding* binding = BindingForKey(key);
   if (binding && binding->contents()->GetBrowserContext() == profile &&
-      !ardia::IsInRequestedPartition(profile, container, binding->contents())) {
+      !ardia::ClaimPageForContainer(profile, container, binding->contents())) {
     return std::move(done).Run(false, base::Value("The tab belongs to another container"));
   }
   if (binding && !ardiacore::linux_contract::CanReclaim(binding->claim, String(args, "previousClaim"))) {
@@ -6358,7 +6340,7 @@ void ShellHostView::CreateTabIn(
       if (!existing || !existing->contents()) continue;
       const bool same_profile = existing->contents()->GetBrowserContext() == profile;
       if (!ardiacore::linux_contract::CanTransfer(existing->transferable, existing->temporary, same_profile)) return std::move(done).Run(false, base::Value("This tab has not been offered for transfer"));
-      if (!ardia::IsInRequestedPartition(profile, container, existing->contents())) {
+      if (!ardia::ClaimPageForContainer(profile, container, existing->contents())) {
         return std::move(done).Run(false, base::Value("The tab belongs to another container"));
       }
       const int id = TabId(existing->contents());
@@ -6420,7 +6402,7 @@ void ShellHostView::CreateTabIn(
       if (!contents) {
         return std::move(done).Run(false, base::Value("The offered tab is no longer available"));
       }
-      if (!ardia::IsInRequestedPartition(profile, container, contents)) {
+      if (!ardia::ClaimPageForContainer(profile, container, contents)) {
         return std::move(done).Run(false, base::Value("The offered tab belongs to another container"));
       }
       for (const auto& [window, host] : Hosts()) {
@@ -6432,7 +6414,7 @@ void ShellHostView::CreateTabIn(
       for (int index = 0; index < model->count(); ++index) {
         content::WebContents* candidate = model->GetWebContentsAt(index);
         if (Binding(TabId(candidate)) && Binding(TabId(candidate))->contents()) continue;
-        if (!ardia::IsInRequestedPartition(profile, container, candidate)) continue;
+        if (!ardia::ClaimPageForContainer(profile, container, candidate)) continue;
         const GURL& initial = candidate->GetVisibleURL();
         const bool blank = BlankTabUrl(initial);
         if (initial == url || (bindings_.empty() && blank)) {
@@ -6674,11 +6656,11 @@ void ShellHostView::TabCommand(
   } else if (command == "sleepIfHidden") {
     const auto seconds = ardiacore::ParseLinuxSleepSeconds(values);
     if (!seconds) return std::move(done).Run(false, base::Value("sleepIfHidden requires a hidden time in seconds"));
-    return std::move(done).Run(true, base::Value(ardiacore::SleepLinuxTabIfHidden(contents, *seconds, KeptAwake(contents))));
+    return std::move(done).Run(true, base::Value(ardiacore::SleepLinuxTabIfHidden(contents, *seconds, ardiacore::LinuxTabKeptAwakeNow(contents))));
   } else if (command == "sleepIfUnused") {
     const auto seconds = ardiacore::ParseLinuxSleepSeconds(values);
     if (!seconds) return std::move(done).Run(false, base::Value("sleepIfUnused requires an unused time in seconds"));
-    return std::move(done).Run(true, base::Value(ardiacore::SleepLinuxTabIfUnused(contents, *seconds, KeptAwake(contents))));
+    return std::move(done).Run(true, base::Value(ardiacore::SleepLinuxTabIfUnused(contents, *seconds, ardiacore::LinuxTabKeptAwakeNow(contents))));
   } else if (command == "setFrozen") {
     const auto frozen = ardiacore::ParseLinuxFrozen(values);
     if (!frozen) return std::move(done).Run(false, base::Value("setFrozen requires a boolean"));

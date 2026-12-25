@@ -1,9 +1,10 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ardia_mobile_store::history::{HistoryChange, Transition, VisitInput};
 use ardia_mobile_store::{OpenRequest, TabAction, TabOrigin, TabSpaces};
-use ardia_mobile_sync::companion::view::ViewProfile;
+use ardia_mobile_sync::companion::view::{View, ViewProfile};
 
 use super::*;
 use crate::delivery_tests::{Rig, count_ops};
@@ -33,6 +34,12 @@ async fn spaces_take_their_names_from_sync_and_count_open_tabs() {
         Some(CoreEvent::SpacesChanged)
     );
     assert!(tabs.spaces_revision() > unnamed);
+    let learned = TabSpaces {
+        current: None,
+        default_id: Some(profile.clone()),
+        known: vec![profile.clone()],
+    };
+    assert_eq!(tabs.snapshot().spaces, learned);
     tabs.set_spaces(TabSpaces {
         current: Some(profile.clone()),
         default_id: Some(profile.clone()),
@@ -127,7 +134,12 @@ async fn library_lists_page_through_the_core_and_changes_arrive_as_events() {
             .await
             .is_err()
     );
+    assert!(history.take_gone_pages().await.unwrap().is_none());
     assert_eq!(history.delete_visits(vec![visit.id]).await.unwrap(), 1);
+    let gone = history.take_gone_pages().await.unwrap().unwrap();
+    assert!(gone.covers("https://day.example/#part", None));
+    assert!(!gone.covers("https://other.example/", None));
+    assert!(history.take_gone_pages().await.unwrap().is_none());
 
     let tabs = core.tabs();
     let opened = tabs
@@ -175,7 +187,7 @@ async fn every_history_delete_says_icons_may_be_unlisted_and_a_visit_does_not() 
     let core = Core::open(config(dir.path(), None)).await.unwrap();
     let history = core.history();
     let page = "https://gone.example/";
-    for delete in 0..6 {
+    for delete in 0..7 {
         let events = core.events();
         let visit = history.record_visit(visit_to(page)).await.unwrap().unwrap();
         history
@@ -198,6 +210,10 @@ async fn every_history_delete_says_icons_may_be_unlisted_and_a_visit_does_not() 
                 history.clear().await.unwrap();
             }
             4 => core.prune().await.unwrap(),
+            5 => {
+                let other_page = format!("{page}other");
+                history.delete_site(other_page).await.unwrap();
+            }
             _ => {
                 let receipt = "a".repeat(64);
                 let removal = history.apply_legacy_removal(pages, None, false, receipt);
@@ -292,4 +308,72 @@ async fn every_synced_row_the_phones_show_lists_its_icon() {
         assert_eq!(icons, wanted);
         assert_eq!(listed.sites, Vec::<String>::new());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_nobody_receives_waits_for_the_next_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    let history = core.history();
+    let page = "https://day.example/";
+    let visit = visit_to(page);
+    for everything in [false, true] {
+        history.record_visit(visit.clone()).await.unwrap().unwrap();
+        if everything {
+            history.clear().await.unwrap();
+        } else {
+            let urls = vec![page.to_owned()];
+            history
+                .delete_urls(urls, HistoryScope::Everywhere)
+                .await
+                .unwrap();
+        }
+        let back = history.record_visit(visit.clone()).await.unwrap().unwrap();
+        let store = Arc::clone(&core.inner.store);
+        drop(crate::library::GoneAnswer::take(store).unwrap());
+        history.delete_visits(vec![back.id]).await.unwrap();
+        let gone = history.take_gone_pages().await.unwrap().unwrap();
+        assert!(gone.covers(page, None), "everything: {everything}");
+        assert!(history.take_gone_pages().await.unwrap().is_none());
+    }
+    history.clear().await.unwrap();
+    let store = Arc::clone(&core.inner.store);
+    drop(crate::library::GoneAnswer::take(store).unwrap());
+    let gone = history.take_gone_pages().await.unwrap().unwrap();
+    assert!(gone.covers("https://never.example/", None));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn learning_spaces_while_they_are_listed_never_blocks() {
+    let rig = Rig::new().await;
+    let tabs = rig.core.tabs();
+    let inner = Arc::clone(&tabs.inner);
+    let learning = std::thread::spawn(move || {
+        for turn in 0..2_000_u32 {
+            let profile = ViewProfile {
+                sync_id: format!("space-{}", turn % 2),
+                name: String::new(),
+                color: None,
+                icon: None,
+                is_default: true,
+                theme: None,
+                send_targets: Vec::new(),
+                device_tabs: Vec::new(),
+                pinned: <_>::default(),
+                bookmarks: Vec::new(),
+                history: Vec::new(),
+                logins_owner: String::new(),
+            };
+            let view = View {
+                profiles: vec![profile],
+                ..View::default()
+            };
+            inner.spaces.learn(&view, &inner.store, &inner.hub);
+        }
+    });
+    while !learning.is_finished() {
+        assert!(tabs.spaces().len() <= 3);
+    }
+    learning.join().unwrap();
+    assert_eq!(tabs.snapshot().spaces.known, ["space-1"]);
 }

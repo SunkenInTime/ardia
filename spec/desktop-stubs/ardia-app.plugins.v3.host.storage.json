@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/plugins/v3/host/storage.rs",
+  "stubs": {
+    "set_private_dir": "desktop-only:windows-has-no-unix-file-modes",
+    "set_private_file": "desktop-only:windows-has-no-unix-file-modes"
+  }
+}

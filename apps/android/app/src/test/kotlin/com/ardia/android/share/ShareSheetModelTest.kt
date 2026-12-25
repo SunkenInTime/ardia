@@ -151,10 +151,10 @@ class ShareSheetModelTest {
     @Test
     fun phoneSpaceTargetsResolveAgainstKnownSpaces() {
         val known = listOf("work" to "Work", "home" to "Home")
-        assertEquals(PhoneSpaceTarget.Shown, PhoneSpaceTarget.resolve("work", known, "work", "home"))
-        assertEquals(PhoneSpaceTarget.Shown, PhoneSpaceTarget.resolve("home", known, null, "home"))
-        assertEquals(PhoneSpaceTarget.Other("home", "Home"), PhoneSpaceTarget.resolve("home", known, "work", "work"))
-        assertEquals(PhoneSpaceTarget.Unknown, PhoneSpaceTarget.resolve("gone", known, "work", "work"))
+        assertEquals(PhoneSpaceTarget.Shown, PhoneSpaceTarget.resolve("work", known, "work"))
+        assertEquals(PhoneSpaceTarget.Other("home", "Home"), PhoneSpaceTarget.resolve("home", known, null))
+        assertEquals(PhoneSpaceTarget.Other("home", "Home"), PhoneSpaceTarget.resolve("home", known, "work"))
+        assertEquals(PhoneSpaceTarget.Unknown, PhoneSpaceTarget.resolve("gone", known, "work"))
         assertEquals("Added to Home", PhoneSpaces.addedTo("Home"))
         assertEquals("Added to Space", PhoneSpaces.addedTo(" "))
     }

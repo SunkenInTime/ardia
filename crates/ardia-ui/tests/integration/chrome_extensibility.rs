@@ -3493,4 +3493,313 @@ fn a_footer_view_cannot_paint_outside_the_footer_while_the_profile_name_still_ca
     opened.settle(cx);
 }
 
+#[gpui::test]
+fn plugin_dock_panel_clips_square_children_paints_border_above_and_follows_liquid_glass(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let second = opened.new_tab(cx, "https://example.com/embedded");
+    opened
+        .host
+        .set_native_views(second.clone(), Some(handle_of(PAGE_B)), None);
+    let source = MemorySource::new();
+    source.insert(
+        "panel.tsx",
+        r##"
+import { LiquidGlass, TabViewport } from "ardia/widgets";
+export default function Panel(props: { tabId: string }) {
+  return (
+    <div class="relative size-full bg-[#ff00ff]">
+      <LiquidGlass radius={10} />
+      <TabViewport tabId={props.tabId} class="size-full" />
+    </div>
+  );
+}
+"##,
+    );
+    let runtime = ShellRuntime::spawn(RuntimeConfig::memory(source).widgets(Arc::new(
+        ardia_ui::shell_widgets::plugin_widgets(&ardia_ui::shell_widgets::WidgetPolicy {
+            tab_viewport: true,
+            webview_origins: Vec::new(),
+        }),
+    )))
+    .expect("plugin runtime starts");
+    let view = cx.update(|cx| {
+        cx.new(|cx| {
+            ShellView::manual(
+                runtime.clone(),
+                MountSpec::new("panel.tsx").props(json!({ "tabId": second.as_str() })),
+                cx,
+            )
+        })
+    });
+    let handle = cx.update(|cx| {
+        chrome_slots::register_dock_panel(
+            DockEdge::Right,
+            DockPanel {
+                id: "clip-test".into(),
+                title: "Clip Test".into(),
+                owner: "plugin:clip-test".into(),
+                view: view.clone().into(),
+            },
+            cx,
+        )
+    });
+    let deadline = Instant::now() + SHELL_TIMEOUT;
+    loop {
+        let live = cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.flush(SHELL_TIMEOUT, cx);
+                view.snapshot().is_some() || view.failure().is_some()
+            })
+        });
+        opened.settle(cx);
+        if live {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the plugin dock view never rendered"
+        );
+    }
+    let failure = cx.read(|cx| view.read(cx).failure().map(|f| f.error.message.clone()));
+    assert_eq!(failure, None);
+    let previous_glass = ardia_ui::look::liquid_glass_available();
+    opened.visual(cx).set_composites_liquid_glass(true);
+    opened.visual(cx).set_composites_visual_effects(true);
+    cx.update_window(opened.handle.into(), |_, window, _| {
+        window.set_background_appearance(gpui::WindowBackgroundAppearance::LiquidGlass);
+    })
+    .expect("window updates");
+    ardia_ui::look::note_liquid_glass_available(true);
+    opened.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "glass"),
+            from_sync: false,
+        },
+    );
+    opened.settle(cx);
+
+    let dock_bounds = opened.drawn(cx, "dock-rail-right");
+    let (has_clip_on_glass, border_above_clip, glass_in_dock_when_on, debug_info) = cx
+        .update_window(opened.handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let dock_scaled = dock_bounds.scale(scale);
+            let scene = window.rendered_scene();
+            let clip = scene
+                .polychrome_sprites
+                .iter()
+                .find(|sprite| {
+                    sprite.tile.texture_id.index >= 0xF100_0000
+                        && sprite.bounds.origin.x >= dock_scaled.origin.x
+                        && sprite.bounds.right() <= dock_scaled.right()
+                })
+                .copied();
+            let border = scene.quads.iter().find(|quad| {
+                quad.bounds == dock_scaled
+                    && quad.border_widths.top.0 > 0.0
+                    && quad.corner_radii.bottom_left.0 > 0.0
+            });
+            let dock_glass = scene
+                .liquid_glass_regions
+                .iter()
+                .filter(|region| {
+                    region.bounds.origin.x >= dock_scaled.origin.x
+                        && region.bounds.right() <= dock_scaled.right()
+                })
+                .count();
+            let info = format!(
+                "dock={dock_scaled:?} clip={:?} border={:?} sprites={} glass={}",
+                clip.map(|s| (s.order, s.bounds, s.corner_radii)),
+                border.map(|b| (b.order, b.bounds)),
+                scene.polychrome_sprites.len(),
+                dock_glass
+            );
+            (
+                clip.is_some_and(|sprite| {
+                    sprite.corner_radii.bottom_left.0 > 0.0
+                        && sprite.corner_radii.bottom_right.0 > 0.0
+                }),
+                clip.zip(border).is_some_and(|(c, b)| b.order > c.order),
+                dock_glass,
+                info,
+            )
+        })
+        .expect("window updates");
+    assert!(
+        has_clip_on_glass,
+        "dock plugin body must emit a GPU rounded clip group with bottom corners even when Liquid Glass is on ({debug_info})"
+    );
+    assert!(
+        border_above_clip,
+        "dock host border must paint at a higher draw order than clipped plugin children ({debug_info})"
+    );
+    assert!(
+        glass_in_dock_when_on >= 1,
+        "dock surface and LiquidGlass widget render native glass when Liquid Glass is enabled ({debug_info})"
+    );
+
+    opened.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("interfaceStyle", "classic"),
+            from_sync: false,
+        },
+    );
+    opened.settle(cx);
+
+    let (has_clip_off_glass, glass_in_dock_when_off) = cx
+        .update_window(opened.handle.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let scale = window.scale_factor();
+            let dock_scaled = dock_bounds.scale(scale);
+            let scene = window.rendered_scene();
+            let has_clip = scene.polychrome_sprites.iter().any(|sprite| {
+                sprite.tile.texture_id.index >= 0xF100_0000
+                    && sprite.bounds.origin.x >= dock_scaled.origin.x
+                    && sprite.bounds.right() <= dock_scaled.right()
+                    && sprite.corner_radii.bottom_left.0 > 0.0
+            });
+            let dock_glass = scene
+                .liquid_glass_regions
+                .iter()
+                .filter(|region| {
+                    region.bounds.origin.x >= dock_scaled.origin.x
+                        && region.bounds.right() <= dock_scaled.right()
+                })
+                .count();
+            (has_clip, dock_glass)
+        })
+        .expect("window updates");
+    assert!(
+        has_clip_off_glass,
+        "dock plugin body keeps GPU rounded clip when Liquid Glass is off"
+    );
+    assert_eq!(
+        glass_in_dock_when_off, 0,
+        "dock surface and LiquidGlass widget emit zero native glass regions when Liquid Glass is off"
+    );
+
+    ardia_ui::look::note_liquid_glass_available(previous_glass);
+    cx.update(|cx| assert!(handle.dispose(cx)));
+    runtime.shutdown(Duration::from_secs(2));
+}
+
+struct DockBlank;
+
+impl Render for DockBlank {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full()
+    }
+}
+
+#[gpui::test]
+fn plugin_dock_panel_can_be_closed_reopened_and_toggled_from_ui_and_command(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let right_handle = cx.update(|cx| {
+        let panel_view = cx.new(|_| DockBlank);
+        chrome_slots::register_dock_panel(
+            DockEdge::Right,
+            DockPanel {
+                id: "assistant".into(),
+                title: "Assistant".into(),
+                owner: "plugin:assistant".into(),
+                view: panel_view.into(),
+            },
+            cx,
+        )
+    });
+    let left_handle = cx.update(|cx| {
+        let panel_view = cx.new(|_| DockBlank);
+        chrome_slots::register_dock_panel(
+            DockEdge::Left,
+            DockPanel {
+                id: "notes".into(),
+                title: "Notes".into(),
+                owner: "plugin:notes".into(),
+                view: panel_view.into(),
+            },
+            cx,
+        )
+    });
+    opened.settle(cx);
+
+    assert!(opened.bounds(cx, "dock-rail-right").is_some());
+    assert!(opened.bounds(cx, "dock-rail-left").is_some());
+
+    let close_left = opened.drawn(cx, "dock-close-left");
+    opened
+        .visual(cx)
+        .simulate_click(close_left.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-left").is_none(),
+        "clicking dock-close-left collapses the left dock rail"
+    );
+    let toggle_left = opened.drawn(cx, "toolbar-dock-panel-left");
+    opened
+        .visual(cx)
+        .simulate_click(toggle_left.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-left").is_some(),
+        "clicking toolbar-dock-panel-left reopens a collapsed secondary dock rail"
+    );
+
+    let close_right = opened.drawn(cx, "dock-close-right");
+    opened
+        .visual(cx)
+        .simulate_click(close_right.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_none(),
+        "clicking dock-close-right collapses the right dock rail"
+    );
+    let toggle_right = opened.drawn(cx, "toolbar-dock-panel-right");
+    opened
+        .visual(cx)
+        .simulate_click(toggle_right.center(), Modifiers::none());
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_some(),
+        "clicking toolbar-dock-panel-right reopens a collapsed right dock rail"
+    );
+
+    let run_toggle = |cx: &mut TestAppContext| {
+        cx.update_window(opened.handle.into(), |_, window, cx| {
+            window.dispatch_action(
+                Box::new(ardia_ui::keybindings::RunCommand {
+                    id: "toggleSidePanel".into(),
+                    shortcut_modifiers: None,
+                }),
+                cx,
+            );
+        })
+        .expect("window updates");
+        opened.settle(cx);
+    };
+    run_toggle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_none()
+            && opened.bounds(cx, "dock-rail-left").is_none(),
+        "toggleSidePanel command closes all open dock rails"
+    );
+    run_toggle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_some()
+            && opened.bounds(cx, "dock-rail-left").is_some(),
+        "toggleSidePanel command reopens all collapsed dock rails"
+    );
+    cx.update(|cx| {
+        assert!(right_handle.dispose(cx));
+        assert!(left_handle.dispose(cx));
+    });
+}
+
 mod customization;

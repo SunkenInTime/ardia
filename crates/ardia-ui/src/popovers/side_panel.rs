@@ -184,6 +184,10 @@ pub fn side_panel(
     let extension = panel.extension_id.clone();
     let resize_emit = c.emit.clone();
     let reset_emit = c.emit.clone();
+    let radius = c.layout.frame.radius;
+    let inner = crate::primitives::plugin_surface::bottom_corners(
+        crate::primitives::plugin_surface::inner_radius(radius),
+    );
     let panel_card = div()
         .id("extension-side-panel")
         .debug_selector(|| "extension-side-panel".into())
@@ -193,11 +197,16 @@ pub fn side_panel(
         .w(px(width))
         .h(px(card.h))
         .opacity(appear)
-        .rounded(px(c.layout.frame.radius))
+        .rounded(px(radius))
         .overflow_hidden()
-        .bg(p.card)
+        .when(!p.glass, |this| this.bg(p.card))
         .flex()
         .flex_col()
+        .children(crate::primitives::plugin_surface::host_surface_backing(
+            SharedString::new_static("extension-side-panel-glass"),
+            radius,
+            p,
+        ))
         .child(
             div()
                 .h(px(HEADER))
@@ -255,7 +264,15 @@ pub fn side_panel(
                 ),
         )
         .child(crate::primitives::shapes::Divider::horizontal(p))
-        .child(div().flex_1().min_h_0().children(body))
+        .child(div().flex_1().min_h_0().min_w_0().relative().child(
+            crate::primitives::plugin_surface::rounded_clip_frame(
+                inner,
+                div().size_full().children(body).into_any_element(),
+            ),
+        ))
+        .child(crate::primitives::plugin_surface::host_border_overlay(
+            radius, p,
+        ))
         .child(
             div()
                 .id("side-panel-resize")

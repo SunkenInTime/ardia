@@ -3057,6 +3057,12 @@ impl PlatformWindow for WaylandWindow {
         state.client.update_ime_position(bounds);
     }
 
+    fn blurs_painted_frame(&self) -> bool {
+        let state = self.borrow();
+        let renderer = state.renderer.as_ref();
+        renderer.is_some_and(|renderer| renderer.blurs_painted_frame())
+    }
+
     fn gpu_specs(&self) -> Option<GpuSpecs> {
         self.borrow().renderer.as_ref()?.gpu_specs()
     }

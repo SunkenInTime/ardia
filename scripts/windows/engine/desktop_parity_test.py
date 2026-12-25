@@ -23,6 +23,13 @@ LINUX_ONLY_TAB_HOOKS = {
     'native_view': 'the Windows host places page HWNDs itself; a handed-out handle made the app embed it too (#6646)',
     'notify_zoom_without_change': 'Linux re-sends zoomChanged when a zoom step lands on the same level',
 }
+WINDOWS_ONLY_TAB_HOOKS = {
+    'evaluate_requires_live_frame': 'Linux keeps the default and refuses a script when the page has no live frame',
+    'execute_javascript': 'Linux runs the shared fallback, a script in an isolated world with an ok answer',
+    'navigation_entries_display_urls': 'Linux keeps the default and lists the addresses a person would see',
+    'set_frozen': 'Linux runs the shared fallback, which freezes the page through its WebContents',
+    'stop_finding_clear_selection': 'Linux keeps the default and clears the selection when finding ends',
+}
 BANNED_IN_HOSTS = ('ui::ScopedClipboardWriter', 'ui::Clipboard::GetForCurrentThread',
                    'TemplateURLServiceFactory::GetForProfile')
 
@@ -148,6 +155,8 @@ class DesktopHostParityTests(unittest.TestCase):
         linux_tabs = assigned_hooks(body(self.linux, r'DesktopTabCallHooks TabCallHooks\(\)'))
         win_tabs = assigned_hooks(body(self.win_tabs, r'DesktopTabCallHooks BuildTabCallHooks\('))
         self.assertEqual(sorted(linux_tabs - win_tabs), sorted(LINUX_ONLY_TAB_HOOKS))
+        self.assertEqual(sorted(win_tabs - linux_tabs), sorted(WINDOWS_ONLY_TAB_HOOKS))
+        self.assertIn('kept_awake', linux_tabs & win_tabs)
         self.assertNotIn('discard', linux_tabs | win_tabs)
 
     def test_both_hosts_own_the_extension_install_prompt_for_their_lifetime(self):
@@ -184,7 +193,7 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertIn('BuildHostInfo(', body(self.win_host, r'base::DictValue Host::Info\(\)'))
         create = body(self.win_host, r'void Host::CreateTab\(')
         self.assertIn('Text(args, "container")', create)
-        self.assertIn('InPartition(existing, container)', create)
+        self.assertIn('ClaimPage(existing, container)', create)
         in_profile = body(self.win_host, r'void Host::CreateTabInProfile\(')
         self.assertIn('core_.OpenNewTab(\n      browser, key, url, container,', in_profile)
 

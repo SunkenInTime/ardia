@@ -128,9 +128,9 @@ HWND ParentOfId(uint64_t window_handle) {
   return reinterpret_cast<HWND>(static_cast<uintptr_t>(window_handle));
 }
 
-bool InPartition(content::WebContents* contents, const std::string& container) {
+bool ClaimPage(content::WebContents* contents, const std::string& container) {
   return contents &&
-         ardia::IsInRequestedPartition(
+         ardia::ClaimPageForContainer(
              Profile::FromBrowserContext(contents->GetBrowserContext()),
              container, contents);
 }
@@ -940,7 +940,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
   std::string container = Text(args, "container");
   const bool names_partition = args.Find("container") != nullptr;
   content::WebContents* existing = Find(key);
-  if (existing && names_partition && !InPartition(existing, container)) {
+  if (existing && names_partition && !ClaimPage(existing, container)) {
     std::move(reply).Run(Error("the tab belongs to another container"));
     return;
   }
@@ -950,7 +950,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
       std::move(reply).Run(Error("the offered tab is gone"));
       return;
     }
-    if (names_partition && !InPartition(existing, container)) {
+    if (names_partition && !ClaimPage(existing, container)) {
       std::move(reply).Run(Error("the offered tab belongs to another container"));
       return;
     }
@@ -1026,7 +1026,7 @@ void Host::CreateTabInProfile(std::string key,
   }
   profile_names_[profile] = profile_name;
   if (content::WebContents* existing = Find(key)) {
-    if (names_partition && !InPartition(existing, container)) {
+    if (names_partition && !ClaimPage(existing, container)) {
       std::move(reply).Run(Error("the tab belongs to another container"));
       return;
     }
@@ -1300,6 +1300,13 @@ void Host::DispatchExtensionViewOp(HostedExtensionView& hosted,
   if (op == "hasLiveFrame") {
     std::move(reply).Run(base::Value(
         ardia::desktop::HasLiveDesktopFrame(hosted.view->contents(), args)));
+    return;
+  }
+  if (op == "setPopupMaxHeight") {
+    const int height = args.FindInt("height").value_or(0);
+    std::move(reply).Run(base::Value(hosted.view->SetMaximumHeight(height)
+                                         ? Ok()
+                                         : Error("bad arguments")));
     return;
   }
   std::move(reply).Run(base::Value(Error("unsupported")));

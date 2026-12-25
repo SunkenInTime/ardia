@@ -1288,12 +1288,19 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             && commits(&theme, &|| page::load(tab, &theme));
         page::go_back(tab);
         page::stop(tab);
-        let stayed = wait(5, || settled_on(&theme));
+        let history_is_back_on = |address: &str| {
+            wait(5, || {
+                settled_on(address)
+                    && page::web_of(tab).is_some_and(|web| history_address(&web) == address)
+            })
+        };
+        let stayed = history_is_back_on(&theme);
+        if !stayed {
+            eprintln!("after a stopped Back: {}", load_state(tab));
+        }
         run.check(
             "a stopped Back leaves the history on the page still there",
-            prepared
-                && stayed
-                && page::web_of(tab).is_some_and(|web| history_address(&web) == theme),
+            prepared && stayed,
         );
         run.check(
             "Back after a stopped Back goes to the page before",
@@ -2274,6 +2281,59 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         Some(on && off && left == expected)
     }
 
+    type Group = (&'static str, fn(&mut Run, &str, &Server));
+
+    macro_rules! groups {
+        ($($name:ident($($given:ident),*)),* $(,)?) => {
+            &[$((stringify!($name), |run, base, server| {
+                let _ = (base, server);
+                groups!(@call $name(run, base, server) $($given)*)
+            })),*]
+        };
+        (@call $name:ident($run:ident, $base:ident, $server:ident) base) => { $name($run, $base) };
+        (@call $name:ident($run:ident, $base:ident, $server:ident) base server) => { $name($run, $base, $server) };
+    }
+
+    const RESTORED_GROUPS: &[Group] = groups![
+        a_stop_before_a_restored_load_starts_ends_it(base, server),
+        a_restored_loads_stop_waits_only_for_its_own_start(base, server),
+        reload_loads_a_tab_left_without_a_page(base, server),
+    ];
+
+    const LAST_GROUPS: &[Group] = groups![
+        theme_removals_resample_the_page(base),
+        an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
+        a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(base, server),
+        webkit_switch_frame_follows_native_visibility(base),
+        worker_opener_follows_native_visibility(base),
+    ];
+
+    fn run_only(wanted: &str, run: &mut Run, base: &str, server: &Server) -> Result<(), String> {
+        let groups: Vec<Group> = [RESTORED_GROUPS, LAST_GROUPS].concat();
+        let chosen = crate::common::named(&groups, wanted)?;
+        let first = TabId::new("native-only-first");
+        let opened = page::open(spec(&first, format!("{base}/strict"), &Seen::default())).is_some();
+        let rules_ready = wait(20, || {
+            content_rules::state()["ready"].as_bool() == Some(true)
+                && content_rules::loads_waiting() == 0
+        });
+        page::close(&first);
+        if !opened || !rules_ready {
+            return Err("the content rules never got ready".into());
+        }
+        for (name, group) in chosen {
+            eprintln!("group {name}");
+            group(run, base, server);
+        }
+        Ok(())
+    }
+
+    fn report(run: &Run, scratch: &std::path::Path) -> i32 {
+        let _ = std::fs::remove_dir_all(scratch);
+        eprintln!("{} passed, {} failed", run.passed, run.failures.len());
+        i32::from(!run.failures.is_empty())
+    }
+
     pub fn run() -> i32 {
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -2309,6 +2369,14 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             passed: 0,
         };
         let base = format!("http://127.0.0.1:{}", server.port);
+        if let Some(wanted) = crate::common::only() {
+            if let Err(problem) = run_only(&wanted, &mut run, &base, &server) {
+                eprintln!("{problem}");
+                let _ = std::fs::remove_dir_all(&scratch);
+                return 2;
+            }
+            return report(&run, &scratch);
+        }
         let rules_waiting = content_rules::state()["ready"].as_bool() != Some(true);
         let early_seen: Seen = Arc::new(Mutex::new(Vec::new()));
         let early_tab = TabId::new("native-early-close");
@@ -2932,9 +3000,9 @@ true"#,
                 .is_some_and(|(current, retired)| current != retired),
         );
         page::close(&tab);
-        a_stop_before_a_restored_load_starts_ends_it(&mut run, &base, &server);
-        a_restored_loads_stop_waits_only_for_its_own_start(&mut run, &base, &server);
-        reload_loads_a_tab_left_without_a_page(&mut run, &base, &server);
+        for (_, group) in RESTORED_GROUPS {
+            group(&mut run, &base, &server);
+        }
 
         let source = TabId::new("native-copy-source");
         let source_seen: Seen = Arc::new(Mutex::new(Vec::new()));
@@ -3494,13 +3562,9 @@ true"#,
             );
         }
 
-        theme_removals_resample_the_page(&mut run, &base);
-        an_early_stop_ends_only_the_load_it_was_pressed_for(&mut run, &base, &server);
-        a_peek_page_waits_for_its_first_paint_on_ardias_backdrop(&mut run, &base, &server);
-        webkit_switch_frame_follows_native_visibility(&mut run, &base);
-        worker_opener_follows_native_visibility(&mut run, &base);
-        let _ = std::fs::remove_dir_all(&scratch);
-        eprintln!("{} passed, {} failed", run.passed, run.failures.len());
-        if run.failures.is_empty() { 0 } else { 1 }
+        for (_, group) in LAST_GROUPS {
+            group(&mut run, &base, &server);
+        }
+        report(&run, &scratch)
     }
 }

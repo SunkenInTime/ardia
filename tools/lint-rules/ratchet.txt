@@ -1,20 +1,142 @@
 clone-to-compare crates/ardia-state/src/actions/tab_ops.rs 1 only_progress_changed clones a Tab per progress tick; compare fields in place under #12505
 clone-to-compare crates/ardia-ui/src/window/active_switch.rs 2 active_tab_only and same_apart_from_active clone state to skip a field; compare fields in place under #12505
 hand-rolled-file-url crates/ardia-omnibox/src/url.rs 1 the omnibox's typed /path input keeps a typed # or ? as the URL's fragment or query, so only its spaces are encoded
-os-split-outside-adapter crates/ardia-theme/src/theme_look.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/preview.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/lib.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/little_search.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/mock.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/mock/menus.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/pages/components/forms.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/primitives/controls/forms.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/primitives/controls/navigation.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/primitives/web_image.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/settings/panes.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/sidebar/update_button.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/window/browser_window/store_draw.rs 1 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
-os-split-outside-adapter crates/ardia-ui/src/window/page_overlays.rs 2 existing per-OS split predates the adapter rule; move it behind a platform adapter under #5077
+os-split-outside-adapter crates/ardia-app/src/auto_clean_up.rs 2 history: Linux and Windows wake every minute because their timers may stop in sleep; one shared wait would do
+os-split-outside-adapter crates/ardia-app/src/boot.rs 1 native: the engine names profile folders differently on Windows
+os-split-outside-adapter crates/ardia-app/src/capture/save.rs 7 history: local time through libc and FILETIME; jiff already gives it on every OS
+os-split-outside-adapter crates/ardia-app/src/child_cpu/counters.rs 1 native: reads Windows memory counters
+os-split-outside-adapter crates/ardia-app/src/cli/mod.rs 2 native: the engine's profile folder and the macOS bundle id
+os-split-outside-adapter crates/ardia-app/src/config_settings.rs 1 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-app/src/config_theme/schemas.rs 1 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-app/src/control_approvals.rs 14 native: reads device, inode, owner and mode through Unix file metadata
+os-split-outside-adapter crates/ardia-app/src/control_doorbell/transport/mod.rs 4 native: a Unix socket's peer credentials
+os-split-outside-adapter crates/ardia-app/src/control_methods.rs 3 native: Unix open flags and file metadata
+os-split-outside-adapter crates/ardia-app/src/coordinator/pump.rs 1 history: only the Windows updater waits for a visible window; delete the gate once another OS does
+os-split-outside-adapter crates/ardia-app/src/coordinator/quit.rs 1 history: only Windows drops a held update from another channel
+os-split-outside-adapter crates/ardia-app/src/coordinator/ui_host.rs 1 native: takes the keyboard back from the page's window on Windows
+os-split-outside-adapter crates/ardia-app/src/extension_package.rs 4 history: opens a folder by handle; ardia_fs::beneath wraps that call
+os-split-outside-adapter crates/ardia-app/src/extensions/staging/mod.rs 6 history: any(unix, windows) is always true here; delete the gates
+os-split-outside-adapter crates/ardia-app/src/file_arms/mod.rs 1 history: file transfers are offered only on macOS though the Unix code runs on Linux
+os-split-outside-adapter crates/ardia-app/src/folder_watch/backend.rs 6 native: Windows watches a folder's parents by itself
+os-split-outside-adapter crates/ardia-app/src/folder_watch/paths.rs 5 native: Windows path separators and letter case
+os-split-outside-adapter crates/ardia-app/src/global_hotkey/mod.rs 1 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-app/src/global_hotkey/search.rs 1 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-app/src/handoff.rs 1 history: window focus alone decides on Linux and Windows; GPUI knows app activity everywhere
+os-split-outside-adapter crates/ardia-app/src/host_window/mod.rs 1 native: reads a window's geometry from Windows
+os-split-outside-adapter crates/ardia-app/src/idle_profiles/deletion.rs 1 history: passes the current OS to a shared rule that only asks whether it has containers
+os-split-outside-adapter crates/ardia-app/src/idle_profiles/folders.rs 2 history: compares two folders by file id; ardia_fs::beneath reads it
+os-split-outside-adapter crates/ardia-app/src/import/discovery.rs 1 native: other browsers keep their data in other folders per OS
+os-split-outside-adapter crates/ardia-app/src/import/paths.rs 2 native: the home folder and app data variables per OS
+os-split-outside-adapter crates/ardia-app/src/import_clash.rs 1 history: button order per OS; belongs with the shared dialog
+os-split-outside-adapter crates/ardia-app/src/instance/mod.rs 3 native: Linux passes a desktop activation token, macOS a launch window
+os-split-outside-adapter crates/ardia-app/src/ipc.rs 1 native: claims the first Windows pipe instance
+os-split-outside-adapter crates/ardia-app/src/ipc_wire.rs 2 native: only a Unix socket can close one direction
+os-split-outside-adapter crates/ardia-app/src/media/pip.rs 1 history: captions in Picture in Picture are macOS only until #13147
+os-split-outside-adapter crates/ardia-app/src/middle_click_autoscroll.rs 1 native: Chromium already scrolls this way on Windows and Linux
+os-split-outside-adapter crates/ardia-app/src/os_secrets/mod.rs 2 native: DPAPI
+os-split-outside-adapter crates/ardia-app/src/password_app_pairing.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-app/src/path_picker.rs 1 native: the Windows save dialog picks its own first folder
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/bridge.rs 7 native: wakes a blocked accept through a Unix pipe
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/bridge_shim.rs 1 history: a Unix file mode; ardia_fs::fs_modes wraps the call
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/crx.rs 3 native: a path's raw bytes per OS, as Chromium hashes them
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/host/fs.rs 2 native: prints through lp or the Windows shell
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/host/fs/scan.rs 1 history: joins bursts of folder events except on macOS; joining them everywhere is safe
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/host/net/document.rs 1 history: a Unix file mode; ardia_fs::fs_modes wraps the call
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/host/net/websocket/mod.rs 1 native: Windows can't wait on the socket and the queue together
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/host/storage.rs 5 history: Unix file modes, which ardia_fs::fs_modes wraps, and the letter case of profile names
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/manager_intact.rs 1 native: file stamps differ per file system
+os-split-outside-adapter crates/ardia-app/src/plugins/v3/pillars.rs 1 native: the WebKit engine is macOS only
+os-split-outside-adapter crates/ardia-app/src/policy.rs 1 native: the Escape key's code per OS
+os-split-outside-adapter crates/ardia-app/src/popup_host/fake.rs 1 history: the test host repeats the OS question of the real one
+os-split-outside-adapter crates/ardia-app/src/popup_host/mod.rs 2 native: tells the popup policy which OS it runs on
+os-split-outside-adapter crates/ardia-app/src/private_folder.rs 4 native: Unix folder modes, owner and open flags
+os-split-outside-adapter crates/ardia-app/src/program_control.rs 1 history: any(unix, windows) is always true here; delete the gate
+os-split-outside-adapter crates/ardia-app/src/race_lab/mod.rs 1 history: a test helper kept from Windows
+os-split-outside-adapter crates/ardia-app/src/relaunch/mod.rs 1 history: which launch arguments a relaunch keeps
+os-split-outside-adapter crates/ardia-app/src/relaunch/no_update.rs 2 native: the Windows installer restarts Ardia itself
+os-split-outside-adapter crates/ardia-app/src/screen_capture/patience.rs 4 native: only on Windows does a capture wait for another program's window to draw
+os-split-outside-adapter crates/ardia-app/src/sync_engine/recovery_kit.rs 2 history: a Unix folder mode, which ardia_fs::fs_modes wraps, and one wording
+os-split-outside-adapter crates/ardia-app/src/sync_engine/recovery_kit/files.rs 4 native: kill(2) and OpenProcess
+os-split-outside-adapter crates/ardia-app/src/sync_engine/recovery_kit/page.rs 3 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-app/src/system_probe/linux_login.rs 2 native: the Unix execute bit
+os-split-outside-adapter crates/ardia-app/src/telemetry/mod.rs 2 history: adds native messaging counts from a Unix-only module
+os-split-outside-adapter crates/ardia-app/src/telemetry_events/crashes.rs 5 native: crash report formats differ per OS
+os-split-outside-adapter crates/ardia-app/src/telemetry_snapshot.rs 1 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-app/src/updater/staged_copies.rs 2 native: access(2)
+os-split-outside-adapter crates/ardia-app/src/webkit/notifications.rs 1 history: a Unix file mode; ardia_fs::fs_modes wraps the call
+os-split-outside-adapter crates/ardia-app/src/windows_updates.rs 13 native: Windows file handles, paths and process flags; the Unix half serves its tests
+os-split-outside-adapter crates/ardia-app/src/windows_updates/at_quit.rs 6 native: starts the Windows installer while Ardia or Windows ends; the other half serves its tests
+os-split-outside-adapter crates/ardia-engine-ipc/src/engine.rs 1 native: a shared texture is passed differently per OS
+os-split-outside-adapter crates/ardia-engine-ipc/src/process.rs 8 native: starts and stops the engine with a socket pair or a Windows job
+os-split-outside-adapter crates/ardia-engine/src/engine_api.rs 2 native: the app library's file name per OS
+os-split-outside-adapter crates/ardia-engine/src/loader/mod.rs 1 native: Unix folder mode bits
+os-split-outside-adapter crates/ardia-fs/src/settled_times.rs 4 native: a file's change time comes from Unix metadata or a FILETIME
+os-split-outside-adapter crates/ardia-fs/src/sparse_files.rs 2 native: Windows must mark a file sparse first
+os-split-outside-adapter crates/ardia-import-readers/src/chromium_secrets.rs 4 native: DPAPI
+os-split-outside-adapter crates/ardia-import-readers/src/sqlite.rs 4 native: a Unix folder mode and a Windows security descriptor
+os-split-outside-adapter crates/ardia-mobile-store/src/legacy/files.rs 2 native: a file's inode exists only on Unix
+os-split-outside-adapter crates/ardia-mobile-store/src/outbox.rs 4 native: open flags and reparse points
+os-split-outside-adapter crates/ardia-shell/src/materialize.rs 1 native: file addresses carry a drive letter on Windows
+os-split-outside-adapter crates/ardia-state/src/commands/availability.rs 2 history: the table of commands each OS can't run; new per-OS commands go here
+os-split-outside-adapter crates/ardia-state/src/import.rs 1 history: Unix open flags; ardia_fs::fs_modes wraps them
+os-split-outside-adapter crates/ardia-state/src/shortcuts.rs 6 history: the shared table of keys and key names per OS; new per-OS keys go here
+os-split-outside-adapter crates/ardia-state/src/shortcuts/shipped_keys.rs 1 history: a shortcut's wording per OS; Shortcut::format could add Fn itself
+os-split-outside-adapter crates/ardia-state/src/shortcuts/text_fields.rs 1 native: Option types characters on macOS
+os-split-outside-adapter crates/ardia-state/src/sync_api.rs 2 history: Google Drive and the old iCloud folder are macOS only by choice
+os-split-outside-adapter crates/ardia-sync/src/cloud_folders.rs 4 native: finds cloud folders in the Windows registry and known folders
+os-split-outside-adapter crates/ardia-sync/src/keys.rs 2 history: a Unix file mode; ardia_fs::fs_modes wraps the call
+os-split-outside-adapter crates/ardia-sync/src/policy.rs 1 history: sync defaults per OS in one table
+os-split-outside-adapter crates/ardia-sync/src/store/migrate.rs 2 history: removes files under an open folder; ardia_fs::beneath wraps that call
+os-split-outside-adapter crates/ardia-sync/src/vault/mod.rs 1 history: a record id check from ardia_sync_core
+os-split-outside-adapter crates/ardia-sync/src/vault_cloud.rs 1 native: Windows needs a folder without a cloud provider
+os-split-outside-adapter crates/ardia-theme/src/theme_look.rs 2 native: the installed monospace font per OS
+os-split-outside-adapter crates/ardia-ui/preview.rs 1 native: the preview tool's macOS menus and background guard
+os-split-outside-adapter crates/ardia-ui/src/content/peek_overlay.rs 1 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-ui/src/content/toolbar/new_tab.rs 1 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-ui/src/content/toolbar_menus.rs 1 history: copying a screenshot is offered only on macOS
+os-split-outside-adapter crates/ardia-ui/src/host_data.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/import/mod.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/import/quiet.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/import/steps.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/keybindings.rs 23 history: Command or Control as the main key, asked in 23 places; one primary key value would do
+os-split-outside-adapter crates/ardia-ui/src/keybindings/plugins.rs 2 history: Command or Control as the main key; keybindings.rs has it
+os-split-outside-adapter crates/ardia-ui/src/little_ardia/mod.rs 1 history: which commands Little Ardia takes per OS
+os-split-outside-adapter crates/ardia-ui/src/mock/menus.rs 1 native: the preview tool's macOS menus
+os-split-outside-adapter crates/ardia-ui/src/mock/profiles.rs 1 history: the test host repeats the OS question of the real one
+os-split-outside-adapter crates/ardia-ui/src/omnibox/enter_keys.rs 3 history: Command or Control as the main key; keybindings.rs has it
+os-split-outside-adapter crates/ardia-ui/src/omnibox/hero.rs 1 history: Command or Control as the main key; keybindings.rs has it
+os-split-outside-adapter crates/ardia-ui/src/onboarding/preview.rs 1 history: which onboarding picture is shown; a capability in ardia_state::platform fits
+os-split-outside-adapter crates/ardia-ui/src/onboarding/source.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/onboarding/tour.rs 2 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/pages/bookmarks.rs 1 history: Command or Control as the main key; keybindings::primary_held has it
+os-split-outside-adapter crates/ardia-ui/src/pages/components/forms.rs 1 native: shows the macOS glass switch
+os-split-outside-adapter crates/ardia-ui/src/pages/history.rs 1 history: Command or Control as the main key; keybindings::primary_held has it
+os-split-outside-adapter crates/ardia-ui/src/popovers/extension_menus.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/popovers/pin_prompts.rs 1 native: where the OS puts the window buttons
+os-split-outside-adapter crates/ardia-ui/src/primitives/text_input.rs 2 history: text editing keys per OS; belongs with the key table in ardia_state::shortcuts
+os-split-outside-adapter crates/ardia-ui/src/settings/data.rs 5 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/settings/delete_profile.rs 1 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/settings/destination.rs 1 history: caption settings are found only on macOS until #13147
+os-split-outside-adapter crates/ardia-ui/src/settings/extras.rs 6 native: Unix file owner, mode and open flags
+os-split-outside-adapter crates/ardia-ui/src/settings/mod.rs 6 history: passes the current OS to a shared shortcut function; one entry point without it is enough
+os-split-outside-adapter crates/ardia-ui/src/settings/panes.rs 9 history: the shortcut list gets its menu order only from the macOS menu bar; the rest passes the current OS along
+os-split-outside-adapter crates/ardia-ui/src/settings/platform_rows.rs 4 history: which rows show per OS; capabilities in ardia_state::platform fit
+os-split-outside-adapter crates/ardia-ui/src/settings/rows.rs 1 history: the MacOnly condition; a capability in ardia_state::platform fits
+os-split-outside-adapter crates/ardia-ui/src/settings/subpages.rs 3 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/settings/sync_sheets.rs 18 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/settings/sync_sheets/menus.rs 2 history: which copy and share rows show; a capability in ardia_state::platform fits
+os-split-outside-adapter crates/ardia-ui/src/sidebar/app_menu.rs 1 native: macOS has a menu bar instead of this button
+os-split-outside-adapter crates/ardia-ui/src/sidebar/mod.rs 1 history: which toolbar buttons show; a capability in ardia_state::platform fits
+os-split-outside-adapter crates/ardia-ui/src/sidebar/pager.rs 1 native: wheels report other steps per OS
+os-split-outside-adapter crates/ardia-ui/src/sidebar/pinned_grid/click.rs 1 history: Command or Control as the main key; keybindings::primary_held has it
+os-split-outside-adapter crates/ardia-ui/src/sidebar/update_button.rs 1 history: only macOS prepares a downloaded update early
+os-split-outside-adapter crates/ardia-ui/src/window/browser_window/store_draw.rs 1 history: only macOS restyles the update button on focus
+os-split-outside-adapter crates/ardia-ui/src/window/caption_buttons.rs 1 native: where the OS puts the window buttons
+os-split-outside-adapter crates/ardia-ui/src/window/capture/overlay.rs 2 history: wording per OS; ask ardia_state::platform_copy for the finished text
+os-split-outside-adapter crates/ardia-ui/src/window/command_home.rs 2 history: which part of the app runs a command per OS
+os-split-outside-adapter crates/ardia-ui/src/window/extension_new_tab_keys.rs 3 history: Command or Control as the main key; keybindings.rs has it
+os-split-outside-adapter crates/ardia-ui/src/window/mod.rs 3 native: window kind and background per OS and compositor
+os-split-outside-adapter crates/ardia-ui/src/window/page_overlays.rs 1 history: a Unix open flag; ardia_fs::fs_modes wraps it
 unix-only-test-module crates/ardia-app/src/download_mover.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
 unix-only-test-module crates/ardia-app/src/plugins/folders.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476
 unix-only-test-module crates/ardia-app/src/plugins/legacy_install.rs 1 existing Unix-only test module predates the rule; split its Unix-only tests out under #12476

@@ -381,32 +381,34 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                     searchScope?.let { SearchScopePill(it, onExit = ::leaveScope) }
                     Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (address.typed.isEmpty()) Text(SearchScopeRules.placeholder(searchScope), style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant, maxLines = 1)
-                        AddressField(
-                            address,
-                            onEdit = { next ->
-                                if (next.text != address.field.text && searchScope == null) {
-                                    val keyword = SearchScopeRules.keywordBeforeSpace(address.typed, address.typedIn(next))
-                                    val keywordScope = keyword?.let { runCatching { browser.store.omnibox.keywordSearchScope(it) }.getOrNull() }
-                                    if (keywordScope != null) {
-                                        enterScope(keywordScope, next)
-                                        return@AddressField
+                        NoPersonalizedLearning(incognito) {
+                            AddressField(
+                                address,
+                                onEdit = { next ->
+                                    if (next.text != address.field.text && searchScope == null) {
+                                        val keyword = SearchScopeRules.keywordBeforeSpace(address.typed, address.typedIn(next))
+                                        val keywordScope = keyword?.let { runCatching { browser.store.omnibox.keywordSearchScope(it) }.getOrNull() }
+                                        if (keywordScope != null) {
+                                            enterScope(keywordScope, next)
+                                            return@AddressField
+                                        }
                                     }
-                                }
-                                address.edit(next)
-                                if (!address.scoped) searchScope = null
-                            },
-                            onGo = { submit(address.entered) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focus)
-                                .onPreviewKeyEvent { event ->
-                                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                    when {
-                                        event.key == Key.Tab && searchScope == null && offered != null -> { offered?.let { enterScope(it) }; true }
-                                        else -> false
-                                    }
+                                    address.edit(next)
+                                    if (!address.scoped) searchScope = null
                                 },
-                        )
+                                onGo = { submit(address.entered) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focus)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when {
+                                            event.key == Key.Tab && searchScope == null && offered != null -> { offered?.let { enterScope(it) }; true }
+                                            else -> false
+                                        }
+                                    },
+                            )
+                        }
                     }
                     if (address.typed.isNotEmpty() || searchScope != null) {
                         BarIconButton(ArdiaSymbols.xmarkCircleFill, "Clear Text", {

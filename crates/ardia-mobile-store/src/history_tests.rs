@@ -55,6 +55,26 @@ fn expected(conn: &Connection, limit: usize) -> Vec<HistoryRow> {
     rows
 }
 
+#[test]
+fn a_site_is_named_as_the_history_row_names_it() {
+    for (url, site) in [
+        ("https://www./", "www"),
+        ("https://www/", "www"),
+        ("https://www.www./", "www"),
+        ("https://www.example./", "example"),
+        ("https://www.www.example/", "example"),
+        ("https://www.www.www.example/", "www.example"),
+        (r"https://a.example\@b.example/", "a.example"),
+        ("https://./", ""),
+        ("https://a.example ", "a.example "),
+        ("https://a.example", "a.example"),
+        ("https://[::1]:8080/", "[::1]"),
+        ("about:blank#://a.example/", ""),
+    ] {
+        assert_eq!(site_of(url), site, "{url}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 

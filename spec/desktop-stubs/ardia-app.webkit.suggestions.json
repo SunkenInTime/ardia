@@ -1,0 +1,9 @@
+{
+  "source": "crates/ardia-app/src/webkit/suggestions.rs",
+  "stubs": {
+    "close": "desktop-only:webkit-engine-is-macos-only",
+    "frame_secure": "desktop-only:webkit-engine-is-macos-only",
+    "key": "desktop-only:webkit-engine-is-macos-only",
+    "show": "desktop-only:webkit-engine-is-macos-only"
+  }
+}

@@ -272,7 +272,7 @@ pub struct X11WindowState {
     client: X11ClientStatePtr,
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
-    x_root_window: xproto::Window,
+    pub(crate) x_root_window: xproto::Window,
     x_screen_index: usize,
     visual_id: u32,
     pub(crate) counter_id: sync::Counter,
@@ -2458,6 +2458,12 @@ impl PlatformWindow for X11Window {
         let client = state.client.clone();
         drop(state);
         client.update_ime_position(bounds);
+    }
+
+    fn blurs_painted_frame(&self) -> bool {
+        let state = self.0.state.borrow();
+        let renderer = state.renderer.as_ref();
+        renderer.is_some_and(|renderer| renderer.blurs_painted_frame())
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {

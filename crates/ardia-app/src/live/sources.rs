@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use ardia_state::live::documents::{
-    CONFLUENCE_CQL, DRIVE_QUERY, map_bitbucket, map_confluence, map_drive, map_notion,
+    CONFLUENCE_CQL, DRIVE_QUERY, map_bitbucket, map_confluence, map_drive_reply, map_notion,
     notion_search_body,
 };
 use ardia_state::live::github::{
@@ -1642,7 +1642,7 @@ pub fn fetch_drive(net: &Net, state: &LiveState, now: i64) -> Result<Vec<LiveIte
         &[("Authorization", bearer(&token))],
         None,
     )?;
-    Ok(map_drive(&json))
+    map_drive_reply(&json)
 }
 
 pub fn account(
@@ -1772,7 +1772,10 @@ mod tests {
             client_secret: "s".into(),
         });
         secrets.set("mock:gdrive", &stored);
-        let transport = StubTransport::new(Box::new(|_, url, _| {
+        let seen_urls = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen_in_stub = seen_urls.clone();
+        let transport = StubTransport::new(Box::new(move |_, url, _| {
+            seen_in_stub.lock().push(url.to_owned());
             if url.ends_with("/google/token") {
                 reply(200, json!({"access_token": "new", "expires_in": 60}))
             } else {
@@ -1787,10 +1790,53 @@ mod tests {
         state.config.google_client_id = "cid".into();
         let items = fetch_drive(&net, &state, 1000).expect("drive");
         assert_eq!(items[0].subtitle, "PDF");
+        let files_url = seen_urls
+            .lock()
+            .iter()
+            .find(|u| u.contains("/google/drive/v3/files?"))
+            .cloned()
+            .expect("drive files request");
+        let parsed = Url::parse(&files_url).expect("valid url");
+        let params: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(
+            params.get("orderBy").map(String::as_str),
+            Some("recency desc")
+        );
+        assert_eq!(params.get("corpora").map(String::as_str), Some("allDrives"));
+        assert_eq!(
+            params.get("includeItemsFromAllDrives").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            params.get("supportsAllDrives").map(String::as_str),
+            Some("true")
+        );
+        assert!(
+            params
+                .get("fields")
+                .is_some_and(|f| f.contains("incompleteSearch") && f.contains("viewedByMeTime"))
+        );
         let saved =
             google_tokens_of(&secrets.get("mock:gdrive").unwrap_or_default()).expect("saved");
         assert_eq!(saved.access_token, "new");
         assert_eq!(saved.expires_at, 61_000);
+        let mut recency_items = ardia_state::live::documents::map_drive(&json!({
+            "files": [
+                {"id": "older-mod-recent-view", "name": "Viewed", "mimeType": "application/pdf", "webViewLink": "https://d/1", "modifiedTime": "2026-01-01T00:00:00Z", "viewedByMeTime": "2026-06-01T00:00:00Z"},
+                {"id": "newer-mod", "name": "Modified", "mimeType": "application/pdf", "webViewLink": "https://d/2", "modifiedTime": "2026-02-01T00:00:00Z"}
+            ]
+        }));
+        assert!(recency_items[0].updated_at < recency_items[1].updated_at);
+        ardia_state::live::order_items(&mut recency_items);
+        assert_eq!(recency_items[0].id, "gdrive:older-mod-recent-view");
+        let partial = StubTransport::new(Box::new(|_, url, _| {
+            assert!(url.contains("/google/drive/v3/files?"));
+            reply(200, json!({"incompleteSearch": true, "files": []}))
+        }));
+        let partial_net = net_with(&partial, &endpoints, &secrets);
+        let err = fetch_drive(&partial_net, &state, 0).expect_err("incompleteSearch must error");
+        assert_eq!(err.kind, LiveErrorKind::Other);
+        assert!(err.message.contains("incomplete search"));
     }
 
     #[test]

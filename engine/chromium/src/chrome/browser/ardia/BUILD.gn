@@ -225,6 +225,10 @@ if (is_linux) {
   }
 }
 
+source_set("quiet_time") {
+  public = [ "ac_quiet_time.h" ]
+}
+
 source_set("ardia") {
   sources = ardia_sources
 

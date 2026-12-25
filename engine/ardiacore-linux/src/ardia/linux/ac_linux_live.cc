@@ -32,9 +32,14 @@ constexpr std::pair<const char*, const char*> kDriveQuery[] = {
     {"q",
      "trashed = false and mimeType != 'application/vnd.google-apps.folder' and (viewedByMeTime > "
      "'1970-01-01T00:00:00Z' or 'me' in owners)"},
-    {"orderBy", "modifiedTime desc"},
+    {"orderBy", "recency desc"},
+    {"corpora", "allDrives"},
+    {"includeItemsFromAllDrives", "true"},
+    {"supportsAllDrives", "true"},
     {"pageSize", "30"},
-    {"fields", "files(id,name,mimeType,webViewLink,iconLink,modifiedTime,lastModifyingUser(displayName))"},
+    {"fields",
+     "incompleteSearch,files(id,name,mimeType,webViewLink,iconLink,modifiedTime,viewedByMeTime,"
+     "modifiedByMeTime,sharedWithMeTime,lastModifyingUser(displayName))"},
 };
 
 struct Operation {

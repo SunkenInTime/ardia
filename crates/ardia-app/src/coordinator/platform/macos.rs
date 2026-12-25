@@ -203,6 +203,13 @@ pub(crate) fn pip_window_is_key() -> bool {
     unsafe { ardia_pip_window_is_key() }
 }
 
+pub(crate) fn document_pip_just_pressed() -> bool {
+    unsafe extern "C" {
+        fn ardia_pip_document_just_pressed() -> bool;
+    }
+    unsafe { ardia_pip_document_just_pressed() }
+}
+
 pub(crate) fn set_meadow_alpha(alpha: f64) {
     if let Some(shown) = crate::meadow::shown().lock().as_ref() {
         shown.0.set_alpha(alpha);

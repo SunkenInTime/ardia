@@ -420,6 +420,15 @@ pub fn cancel_all() {
     cancel_where(|_| true);
 }
 
+pub fn cancel_unapproved(hooks: &[HookSpec], approvals: &Approvals) {
+    cancel_where(|asked| {
+        hooks
+            .iter()
+            .filter(|hook| hook.name == asked.hook && hook.revision == asked.revision)
+            .any(|hook| !hook_active(approvals, hook))
+    });
+}
+
 pub fn drop_responder(connection: u64) {
     let ids: Vec<String> = with_desk(|desk| {
         desk.responders.remove(&connection);

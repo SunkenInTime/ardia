@@ -465,6 +465,7 @@ impl AppCoordinator {
 pub struct Owner {
     pub owner: ProfileOwner,
     pub certain: bool,
+    pub matched: bool,
 }
 
 pub(crate) struct ContainerData {

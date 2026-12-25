@@ -13,7 +13,6 @@ import android.os.SystemClock
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.WebView
-import android.webkit.WebViewDatabase
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -21,9 +20,7 @@ import androidx.webkit.WebViewStartUpConfig
 import androidx.webkit.WebViewStartUpResult
 import androidx.webkit.WebStorageCompat
 import java.util.concurrent.Executors
-import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
 class DevelopmentWebViewEngine(
@@ -405,8 +402,12 @@ class DevelopmentWebViewEngine(
         }.onFailure { executor.shutdown() }
     }
 
-    override suspend fun clearWebsiteData(kinds: Set<WebsiteDataKind>) = withContext(Dispatchers.Main) {
+    override val confirmsWebsiteDataDeletion: Boolean
+        get() = SiteStorage.confirmsDeletion
+
+    override suspend fun clearWebsiteData(kinds: Set<WebsiteDataKind>, stillWanted: () -> Boolean): Boolean = withContext(Dispatchers.Main) {
         prepareProfiles()
+        if (!stillWanted()) return@withContext false
         if (WebsiteDataKind.Cache in kinds) {
             val live = roster.liveIds.mapNotNull { roster.page(it) }.firstOrNull { !it.isPrivate }?.webViewOrNull
             val webView = live ?: WebView(appContext)
@@ -414,16 +415,10 @@ class DevelopmentWebViewEngine(
             if (live == null) webView.destroy()
         }
         if (WebsiteDataKind.CookiesAndSiteData in kinds) {
-            suspendCancellableCoroutine { continuation ->
-                CookieManager.getInstance().removeAllCookies { continuation.resume(Unit) }
-            }
-            CookieManager.getInstance().flush()
-            SiteStorage.delete(withCache = WebsiteDataKind.Cache in kinds)
-            GeolocationPermissions.getInstance().clearAll()
-            @Suppress("DEPRECATION")
-            WebViewDatabase.getInstance(appContext).clearHttpAuthUsernamePassword()
+            if (!SiteStorage.forget(appContext, withCache = WebsiteDataKind.Cache in kinds, stillWanted)) return@withContext false
             grantedPermissions.clear()
         }
+        true
     }
 
     fun prepareNewWebView() { prepareProfiles(); spare.prepare() }

@@ -2126,7 +2126,7 @@
     {
       "id": "rust-sync-adapter:ardia-sync/src/adapters/history.rs#HistoryAdapter",
       "source": "sync",
-      "guard": "Port of sync-adapter:historyAdapter.ts#historyAdapter: entries for web page URLs only (is_web_page_url), recorded and never opened on receipt",
+      "guard": "Port of sync-adapter:historyAdapter.ts#historyAdapter: http and https entries only (is_web_url), recorded and never opened on receipt; file: entries are neither published nor applied",
       "checks": [
         "crates/ardia-sync/src/adapters/history.rs#impl Adapter for HistoryAdapter"
       ]

@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-fs/src/durable/windows.rs",
+  "stubs": {
+    "sync_folder": "tracked:#13612"
+  }
+}

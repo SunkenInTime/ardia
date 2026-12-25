@@ -410,7 +410,11 @@ pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
             return ControlFlow::Continue(());
         }
         if let Some((window, look)) = plugin_look(&state, appearance) {
-            manager.set_theme(ardia_ui::shell_widgets::shell_palette(&look.p), look.dark);
+            manager.set_theme_with_glass(
+                ardia_ui::shell_widgets::shell_palette(&look.p),
+                look.dark,
+                look.p.glass,
+            );
             pushed = Some(Pushed {
                 manager: Arc::downgrade(&manager),
                 window,

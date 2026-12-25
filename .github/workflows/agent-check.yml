@@ -22,10 +22,10 @@ on:
         type: string
         default: ""
       runner:
-        description: ubuntu (Blacksmith Ubuntu 24.04), ubuntu-24.04 (GitHub Ubuntu 24.04, for tests that require GitHub's runner), macos (Blacksmith macOS 27), macos-26 and macos-15 (GitHub's Macs, five at a time for the whole org, so they can queue), windows (GitHub windows-latest, x64) or windows-arm (GitHub windows-11-arm, Arm64)
+        description: ubuntu (Blacksmith Ubuntu 24.04), ubuntu-24.04 (GitHub Ubuntu 24.04, for tests that require GitHub's runner), macos (Blacksmith macOS 27), macos-26 and macos-15 (GitHub's Macs, five at a time for the whole org, so they can queue), windows (Blacksmith Windows Server 2025, x64), windows-latest (GitHub's, x64, for commands that take over the desktop) or windows-arm (GitHub windows-11-arm, Arm64)
         required: false
         type: choice
-        options: [macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows, windows-arm]
+        options: [macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows, windows-latest, windows-arm]
         default: macos
       downloads:
         description: Artifacts of this repository's other runs, as RUN_ID/NAME separated by single spaces, put in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts
@@ -39,7 +39,7 @@ permissions:
 jobs:
   run:
     name: Command
-    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || inputs.runner == 'windows' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-6vcpu-macos-27' }}
+    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || inputs.runner == 'windows' && 'blacksmith-8vcpu-windows-2025' || inputs.runner == 'windows-latest' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-6vcpu-macos-27' }}
     timeout-minutes: 120
     permissions:
       actions: read
@@ -56,7 +56,7 @@ jobs:
       AGENT_COMMAND: ${{ inputs.command }}
       AGENT_ARTIFACT: ${{ inputs.artifact }}
       AGENT_DOWNLOAD_LIST: ${{ inputs.downloads }}
-      AGENT_RUST_HOST: ${{ inputs.runner == 'windows' && 'x86_64-pc-windows-msvc' || inputs.runner == 'windows-arm' && 'aarch64-pc-windows-msvc' || '' }}
+      AGENT_RUST_HOST: ${{ inputs.runner == 'windows' && 'x86_64-pc-windows-msvc' || inputs.runner == 'windows-latest' && 'x86_64-pc-windows-msvc' || inputs.runner == 'windows-arm' && 'aarch64-pc-windows-msvc' || '' }}
     defaults:
       run:
         shell: bash
@@ -226,10 +226,15 @@ jobs:
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
           "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" "${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
+      - id: node
+        name: Does the command need Node
+        run: .agent-check-tools/scripts/ci/agent-check-node.sh | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: steps.node.outputs.needed != 'false'
         with:
           node-version: 24
       - name: ast-grep for the lint step
+        if: steps.node.outputs.needed != 'false'
         run: |
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
           echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"

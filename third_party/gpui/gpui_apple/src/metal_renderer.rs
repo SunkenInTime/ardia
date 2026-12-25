@@ -4,12 +4,14 @@ use crate::drawable::Drawable;
 use crate::metal_atlas::{AtlasReclaimer, MetalAtlas};
 use fast_frame::EncoderState;
 
+mod frame_failures;
 mod frame_tap;
 mod pipeline_archive;
 #[allow(unexpected_cfgs)]
 mod transaction_wait;
 mod uber;
 
+pub use frame_failures::gpu_frame_failures;
 use transaction_wait::HandoffState;
 pub use transaction_wait::{DrawableLease, DrawablesInUse, is_standard_refresh_interval};
 
@@ -32,7 +34,8 @@ use image::{Rgba32FImage, RgbaImage};
 use objc2::{Message, rc::Retained, runtime::ProtocolObject};
 use objc2_core_foundation::{CFRetained, CFString, CGSize};
 use objc2_core_graphics::{
-    CGColorSpace, kCGColorSpaceDisplayP3, kCGColorSpaceExtendedDisplayP3, kCGColorSpaceExtendedSRGB,
+    CGColorSpace, kCGColorSpaceDisplayP3, kCGColorSpaceExtendedDisplayP3,
+    kCGColorSpaceExtendedSRGB, kCGColorSpaceSRGB,
 };
 use objc2_core_video::{
     CVMetalTexture, CVMetalTextureCache, CVMetalTextureGetTexture, CVPixelBufferGetHeightOfPlane,
@@ -131,7 +134,7 @@ pub fn drawable_pixel_format(deep_color: bool) -> MTLPixelFormat {
 fn layer_color_space_name(use_display_p3: bool, deep_color: bool) -> Option<&'static CFString> {
     unsafe {
         match (use_display_p3, deep_color) {
-            (false, false) => None,
+            (false, false) => Some(kCGColorSpaceSRGB),
             (true, false) => Some(kCGColorSpaceDisplayP3),
             (false, true) => Some(kCGColorSpaceExtendedSRGB),
             (true, true) => Some(kCGColorSpaceExtendedDisplayP3),
@@ -1053,6 +1056,7 @@ pub struct MetalRenderer {
     #[cfg(any(test, feature = "test-support"))]
     last_command_buffer: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     frame_tap: Option<frame_tap::FrameTap>,
+    failed_frame_observer: RcBlock<frame_failures::CompletedFrame>,
 }
 
 impl Drop for MetalRenderer {
@@ -1426,11 +1430,36 @@ impl MetalRenderer {
             #[cfg(any(test, feature = "test-support"))]
             last_command_buffer: None,
             frame_tap,
+            failed_frame_observer: frame_failures::observer(),
         })
     }
 
     pub fn layer(&self) -> Option<&CAMetalLayer> {
         self.layer.as_deref()
+    }
+
+    #[allow(missing_docs)]
+    #[cfg(target_os = "macos")]
+    pub fn renew_layer(&mut self) -> bool {
+        let Some(old) = self.layer.take() else {
+            return false;
+        };
+        let layer = CAMetalLayer::new();
+        let deep_color = self.drawable_format == drawable_pixel_format(true);
+        let transparent = !old.isOpaque();
+        Self::configure_layer(
+            &layer,
+            &self.device,
+            transparent,
+            self.use_display_p3,
+            deep_color,
+        );
+        layer.setDrawableSize(old.drawableSize());
+        layer.setContentsScale(old.contentsScale());
+        layer.setContentsGravity(&old.contentsGravity());
+        layer.setPresentsWithTransaction(old.presentsWithTransaction());
+        self.layer = Some(layer);
+        true
     }
 
     pub fn layer_ptr(&self) -> *mut CAMetalLayer {
@@ -1659,6 +1688,11 @@ impl MetalRenderer {
     }
 
     #[allow(missing_docs)]
+    pub fn device_name(&self) -> String {
+        self.device.name().to_string()
+    }
+
+    #[allow(missing_docs)]
     pub fn draw(
         &mut self,
         scene: &Scene,
@@ -1729,7 +1763,7 @@ impl MetalRenderer {
         ) {
             Ok(command_buffer) => command_buffer,
             Err(error) => {
-                log::error!("failed to render: {error:#}");
+                frame_failures::report(&self.device, &format!("{error:#}"));
                 return None;
             }
         };
@@ -1738,6 +1772,9 @@ impl MetalRenderer {
         let layer_opaque = self.opaque && !shows_native_views;
         if let Some(tap) = self.frame_tap.as_mut() {
             tap.capture(&self.device, &command_buffer, &texture);
+        }
+        unsafe {
+            command_buffer.addCompletedHandler(RcBlock::as_ptr(&self.failed_frame_observer));
         }
 
         let rendered = mem::take(&mut self.composited_rendered);
@@ -5419,16 +5456,14 @@ mod tests {
 
     #[test]
     fn a_window_layer_without_deep_color_stays_eight_bit() -> Result<()> {
-        let today = CAMetalLayer::new();
-        today.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         for (use_display_p3, name) in [
-            (false, color_space_name(&today)),
-            (true, Some(unsafe { kCGColorSpaceDisplayP3 }.to_string())),
+            (false, unsafe { kCGColorSpaceSRGB }),
+            (true, unsafe { kCGColorSpaceDisplayP3 }),
         ] {
             let renderer = new_renderer(Default::default(), false, use_display_p3, false)?;
             let layer = renderer.layer().context("a window layer")?;
             assert_eq!(layer.pixelFormat(), MTLPixelFormat::BGRA8Unorm);
-            assert_eq!(color_space_name(layer), name);
+            assert_eq!(color_space_name(layer), Some(name.to_string()));
             assert!(!layer.wantsExtendedDynamicRangeContent());
         }
         Ok(())
@@ -5905,6 +5940,38 @@ mod tests {
     }
 
     #[test]
+    fn every_window_frame_is_watched_for_a_gpu_failure_however_it_is_presented() -> Result<()> {
+        let watched = Arc::new(AtomicU64::new(0));
+        let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+        assert!(!renderer.device_name().is_empty());
+        renderer.failed_frame_observer = RcBlock::new({
+            let watched = watched.clone();
+            move |_: ptr::NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+                watched.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        renderer.update_drawable_size(size(DevicePixels(16), DevicePixels(16)));
+        renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
+        for (frame, (transaction, chrome)) in [(false, false), (true, false), (true, true)]
+            .into_iter()
+            .enumerate()
+        {
+            renderer.set_presents_with_transaction(transaction);
+            renderer.set_chrome_transaction(chrome);
+            assert!(finished(renderer.draw(&Scene::default()))?);
+            if let Some(present) = renderer.take_deferred_present() {
+                present.present();
+            }
+            assert_eq!(
+                watched.load(Ordering::SeqCst),
+                frame as u64 + 1,
+                "transaction {transaction}, chrome {chrome}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_frame_that_fails_to_draw_leaves_the_layer_opacity_alone() -> Result<()> {
         let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
         renderer.update_drawable_size(size(DevicePixels(16), DevicePixels(16)));
@@ -5935,7 +6002,10 @@ mod tests {
             image_buffer: bgra_surface(16, 16),
         });
         failing.finish();
+        let failures = gpu_frame_failures().count;
         assert!(renderer.draw(&failing).is_none());
+        let seen = gpu_frame_failures();
+        assert!(seen.count > failures && seen.last.is_some());
         assert!(
             !is_opaque(&renderer),
             "the glass frame is still on screen, so the layer stays translucent"

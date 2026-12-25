@@ -1154,7 +1154,7 @@ inline scoped_refptr<content::SiteInstance> ContainerSiteInstance(Profile*, cons
   g_last_container_requested = container;
   return g_container_site_available ? scoped_refptr<content::SiteInstance>(std::make_shared<content::SiteInstance>(container)) : nullptr;
 }
-inline bool IsInRequestedPartition(Profile*, const std::string& container, content::WebContents*) {
+inline bool ClaimPageForContainer(Profile*, const std::string& container, content::WebContents*) {
   g_last_container_requested = container;
   return g_in_requested_partition;
 }
@@ -2258,7 +2258,7 @@ inline std::optional<int> OptionalIntArg(const base::DictValue& args, std::strin
 #include "base/values.h"
 namespace content { class WebContents; }
 namespace ardia::desktop {
-inline base::ListValue SleepDesktopTabIfHidden(content::WebContents*, double, std::vector<int>, bool) { return {}; }
+inline base::ListValue SleepDesktopTabIfHidden(content::WebContents*, double, std::vector<int>) { return {}; }
 inline base::ListValue SleepDesktopTabIfUnused(content::WebContents*, double, std::vector<int>) { return {}; }
 }
 #endif

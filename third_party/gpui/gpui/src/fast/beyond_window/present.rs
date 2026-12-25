@@ -457,6 +457,7 @@ mod tests {
         let shape = Shape {
             bounds: bounds(100., 100., 200., 200.),
             radii: Corners::default(),
+            force_with_effects: false,
         };
         let mut source = Scene::default();
         source.push_layer(layer);

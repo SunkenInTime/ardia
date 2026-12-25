@@ -120,6 +120,9 @@ impl AppCoordinator {
     }
 
     pub(crate) fn boot_session(&self) {
+        if !ardia_fs::durable::start_saving() {
+            log::warn!("the thread that saves files couldn't start yet");
+        }
         self.sync_control_server();
         self.load_last_tab_policy();
         self.report_cli_active_tab();

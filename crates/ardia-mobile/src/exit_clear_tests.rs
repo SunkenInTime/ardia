@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use ardia_mobile_store::downloads::{DownloadRecord, DownloadState};
 use ardia_mobile_store::history::{Transition, VisitInput};
 use ardia_mobile_store::{OpenRequest, SettingKey, SettingValue, TabAction, TabOrigin, now_ms};
 
@@ -63,6 +64,29 @@ async fn keep_things(core: &Core) {
         .unwrap();
 }
 
+async fn download(core: &Core, state: DownloadState) {
+    core.downloads()
+        .put(DownloadRecord {
+            id: "d1".to_owned(),
+            source_url: "https://files.example/private/a.zip?token=1".to_owned(),
+            file_name: "a.zip".to_owned(),
+            mime_type: None,
+            expected_bytes: None,
+            received_bytes: 0,
+            state,
+            failure: None,
+            started_ms: now_ms(),
+            finished_ms: None,
+        })
+        .await
+        .unwrap();
+}
+
+async fn download_addresses(core: &Core) -> Vec<String> {
+    let records = core.downloads().list(10).await.unwrap();
+    records.into_iter().map(|r| r.source_url).collect()
+}
+
 async fn visits(core: &Core) -> usize {
     core.history()
         .page(None, String::new(), 10, None)
@@ -79,6 +103,7 @@ async fn a_finished_exit_forgets_tabs_archive_groups_and_history_for_good() {
     core.clear_on_exit().became_active().unwrap();
     browse(&core).await;
     keep_things(&core).await;
+    download(&core, DownloadState::Failed).await;
     assert_eq!(core.tabs().snapshot().archived_count, 1);
     let clearing = core.clear_on_exit();
     let attempt = clearing.begin_leaving().unwrap();
@@ -94,6 +119,7 @@ async fn a_finished_exit_forgets_tabs_archive_groups_and_history_for_good() {
     assert!(!snapshot.can_reopen);
     assert_eq!(again.tab_groups().list(), []);
     assert_eq!(visits(&again).await, 0);
+    assert_eq!(download_addresses(&again).await, [""]);
     let reading = again.reading_list().list(false, 10).await.unwrap();
     assert_eq!(reading.len(), 1);
     assert_eq!(reading[0].url, KEPT);
@@ -107,12 +133,14 @@ async fn a_session_that_was_killed_is_cleared_by_the_next_launch() {
     let core = opened(dir.path()).await;
     turn(&core, true);
     browse(&core).await;
+    download(&core, DownloadState::Running).await;
     core.close().await.unwrap();
 
     let again = opened(dir.path()).await;
     let clearing = again.clear_on_exit();
     let attempt = clearing.begin_launch().unwrap();
     assert!(clearing.forget_session(attempt).await.unwrap());
+    assert_eq!(download_addresses(&again).await, [""]);
     assert!(!clearing.finish(attempt, false).unwrap());
     again.close().await.unwrap();
 

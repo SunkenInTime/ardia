@@ -404,9 +404,9 @@
       Profile::FromBrowserContext(contents->GetBrowserContext()) != chrome_profile) {
     return nil;
   }
-  if (!ardia::IsInRequestedPartition(chrome_profile,
-                                    base::SysNSStringToUTF8(container),
-                                    contents)) {
+  if (!ardia::ClaimPageForContainer(chrome_profile,
+                                   base::SysNSStringToUTF8(container),
+                                   contents)) {
     return nil;
   }
   Browser* browser = _host->BrowserFor(chrome_profile);

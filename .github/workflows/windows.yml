@@ -126,6 +126,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -156,10 +157,24 @@ jobs:
           build=$(git rev-list --count HEAD)
           { echo "version=$version"; echo "build=$build"; } >> "$GITHUB_OUTPUT"
           echo "Ardia $version, Windows GPUI build $build ($(git rev-parse --short HEAD))" >> "$GITHUB_STEP_SUMMARY"
+      - id: green
+        name: Find main's last green run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/windows.yml/runs?branch=main&event=push&status=success&per_page=5" --jq '[.workflow_runs[] | select(.head_sha != env.GITHUB_SHA)][0].head_sha // ""') || sha=""
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            git cat-file -e "$sha^{commit}" 2>/dev/null || GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$sha" || sha=""
+          else
+            sha=""
+          fi
+          [ -n "$sha" ] || echo "::warning::No green Windows run found on main, so this run builds and tests everything"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: depth
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          BEFORE: ${{ github.event.before }}
+          BASE_SHA: ${{ steps.green.outputs.sha }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         with:
           retries: 3
@@ -196,22 +211,7 @@ jobs:
                 }
               }
             } else if (context.eventName === "push") {
-              const rawBefore = (process.env.BEFORE || "").trim();
-              let base = rawBefore && !/^0+$/.test(rawBefore) ? rawBefore : "";
-              if (base) {
-                try {
-                  execFileSync("git", ["cat-file", "-e", `${base}^{commit}`], { stdio: "ignore" });
-                } catch {
-                  base = "";
-                }
-              }
-              if (!base && !context.payload.forced) {
-                try {
-                  base = execFileSync("git", ["rev-parse", "--verify", "HEAD~1"], { encoding: "utf8" }).trim();
-                } catch {
-                  base = "";
-                }
-              }
+              const base = process.env.BASE_SHA ?? context.payload.before;
               if (base) {
                 try {
                   ({ full, build } = JSON.parse(execFileSync("python3", ["-I", "scripts/ci/gpui-plan.py", "--package", "windows", "--base", base], { encoding: "utf8" })));
@@ -298,7 +298,7 @@ jobs:
     name: Windows GPUI (x64 build)
     needs: [gate, identity]
     if: ${{ !cancelled() && inputs.build != 'arm64-app' && needs.identity.result == 'success' && (needs.identity.outputs.package_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
-    runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'blacksmith-8vcpu-windows-2025' || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'blacksmith-16vcpu-windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -311,7 +311,7 @@ jobs:
       BUILD: ${{ needs.identity.outputs.build }}
       APP_PROFILE: ${{ inputs.version != '' && 'release' || 'ci-package' }}
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: ${{ inputs.version != '' && '0' || '1' }}
     steps:
       - name: Refuse to pass without a build
         if: env.PACKAGE_BUILD != 'true'
@@ -516,8 +516,8 @@ jobs:
         if: env.PACKAGE_BUILD == 'true'
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}-pax
-          fallback_cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}
+          cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}-pax${{ inputs.version == '' && '-inc' || '' }}
+          fallback_cache_prefix: gpui-win-app-v4-${{ env.SLUG }}-${{ env.APP_PROFILE }}-pax
           cache_toolchain: "false"
           toolchain: ${{ steps.windows-rust.outputs.channel }}
           toolchain_started: "true"
@@ -636,13 +636,16 @@ jobs:
             echo "Rebuilding cached Windows host missing its symbols"
             pwsh -NoProfile -WorkingDirectory "$profile" -Command 'Get-ChildItem -Path ".\*", ".\deps\*" -Include "ardia_app_host*.dll", "ardia_app_host*.pdb" -File | Remove-Item -Force -ErrorAction Stop'
           fi
+          if [[ -d target/windows-incremental ]]; then
+            rm -rf "$profile/incremental" && mkdir -p "$profile" && mv target/windows-incremental "$profile/incremental"
+          fi
           profile_env=$(printf '%s' "$APP_PROFILE" | tr 'a-z-' 'A-Z_')
           export "CARGO_PROFILE_${profile_env}_STRIP=none"
           cargo build --locked --profile "$APP_PROFILE" -p ardia-app-host --target "$TARGET" --message-format=json-render-diagnostics >"$work/app.jsonl" 2>"$work/app.log" &
           builds=("app:$!")
           verifier="$RUNNER_TEMP/win-verify/ardia-update-verify.exe"
           if [[ "$VERIFIER_READY" != true ]]; then
-            pwsh -NoProfile -File scripts/windows/update-verify.ps1 -Cpu "$SLUG" -Out "$RUNNER_TEMP/win-verify" >"$work/verify.log" 2>&1 &
+            CARGO_INCREMENTAL=0 pwsh -NoProfile -File scripts/windows/update-verify.ps1 -Cpu "$SLUG" -Out "$RUNNER_TEMP/win-verify" >"$work/verify.log" 2>&1 &
             builds+=("verify:$!")
           fi
           failed=0
@@ -680,6 +683,7 @@ jobs:
         run: |
           set -euo pipefail
           python -I scripts/ci/gpui-tests.py prune-package "$RUNNER_TEMP/win-build/app.jsonl" "$TARGET" "$APP_PROFILE"
+          python -I scripts/ci/gpui-tests.py stage-windows-incremental "$TARGET/$APP_PROFILE"
           du -sh "target/$APP_PROFILE" "target/$TARGET/$APP_PROFILE" || true
       - uses: ./.github/actions/rust-cache-save
         if: env.PACKAGE_BUILD == 'true'
@@ -1061,10 +1065,12 @@ jobs:
           }
           if ($installerErr) { throw $installerErr }
           if ($depProc.ExitCode -ne 0) { exit $depProc.ExitCode }
-      - name: Install and uninstall the GPUI build
+      - name: Name the release files and check an unversioned installer
         id: installer-check
         if: ${{ !cancelled() && steps.installer.outcome == 'success' && env.FULL == 'true' }}
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           $relOut = Join-Path $env:RUNNER_TEMP "release-files.out.log"
           $relErr = Join-Path $env:RUNNER_TEMP "release-files.err.log"
@@ -1076,7 +1082,7 @@ jobs:
           $relProc = Start-Process -FilePath "pwsh" -ArgumentList @("-NoProfile", "-File", $relScript) -NoNewWindow -PassThru -RedirectStandardOutput $relOut -RedirectStandardError $relErr
           $checkErr = $null
           try {
-            scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-gpui/Ardia-Setup-$env:SLUG.exe"
+            if (-not $env:RELEASE_VERSION) { scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-gpui/Ardia-Setup-$env:SLUG.exe" -Shard 1, 3 }
           } catch {
             $checkErr = $_
           } finally {
@@ -1153,34 +1159,43 @@ jobs:
       BUILD: ${{ needs.identity.outputs.build }}
     steps:
       - *start-defender
-      - name: Configure Git and start the Node 24 probe
+      - &x64-tools
+        name: Configure Git and start the Node 24 probe
         shell: bash
         run: *windows-tools
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &x64-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         with: *windows-package-checkout
-      - uses: ./.github/actions/tune-runner
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - &tune-windows
+        uses: ./.github/actions/tune-runner
+      - &x64-bins
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: windows-x64-bins
           path: ${{ runner.temp }}/win-bins
-      - name: Extract Windows x64 binaries
+      - &extract-x64-bins
+        name: Extract Windows x64 binaries
         shell: bash
         run: *extract-windows-x64
-      - id: ubo
+      - &windows-ubo
+        id: ubo
         uses: ./.github/actions/ubo
         with:
           out_dir: ${{ runner.temp }}/gpui-ubo
-      - id: engine-cache
+      - &windows-engine-cache
+        id: engine-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/engine
           key: engine-win-${{ env.SLUG }}-v1-${{ hashFiles('scripts/windows/engine/prebuilt.json') }}
-      - name: Select Node 24
+      - &x64-node
+        name: Select Node 24
         id: tools
         shell: bash
         run: *select-node
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - &x64-setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: steps.tools.outputs.node24 != 'true'
         with:
           node-version: 24
@@ -1207,7 +1222,8 @@ jobs:
             }
           }
           "engine_ok=$($engineOk.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-      - name: Assemble the shippable GPUI Windows app
+      - &assemble-x64
+        name: Assemble the shippable GPUI Windows app
         id: assemble
         if: ${{ !cancelled() && steps.prep.outputs.engine_ok == 'true' }}
         shell: pwsh
@@ -1246,7 +1262,7 @@ jobs:
     name: Windows GPUI (arm64 build)
     needs: [gate, identity]
     if: ${{ !cancelled() && inputs.build != 'x64-app' && needs.identity.result == 'success' && (needs.identity.outputs.arm64_build != 'false' || inputs.version != '') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
-    runs-on: ${{ needs.identity.outputs.arm64_build == 'true' && 'blacksmith-8vcpu-windows-2025' || 'ubuntu-24.04' }}
+    runs-on: ${{ needs.identity.outputs.arm64_build == 'true' && 'blacksmith-16vcpu-windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1432,18 +1448,21 @@ jobs:
           exit 1
       - *start-defender
       - *windows-git
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - &arm64-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         if: env.PACKAGE_BUILD == 'true'
         with: *windows-package-checkout
       - uses: ./.github/actions/tune-runner
         if: env.PACKAGE_BUILD == 'true'
-      - if: env.PACKAGE_BUILD == 'true'
+      - &arm64-bins
+        if: env.PACKAGE_BUILD == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: windows-arm64-bins
           path: ${{ runner.temp }}/win-bins
-      - name: Extract Windows arm64 binaries
+      - &extract-arm64-bins
+        name: Extract Windows arm64 binaries
         if: env.PACKAGE_BUILD == 'true'
         shell: bash
         run: *extract-windows-x64
@@ -1458,25 +1477,28 @@ jobs:
         with:
           path: ${{ runner.temp }}/engine
           key: engine-win-${{ env.SLUG }}-v1-${{ hashFiles('scripts/windows/engine/prebuilt.json') }}
-      - id: inno-cache
+      - &windows-inno-cache
+        id: inno-cache
         if: env.PACKAGE_BUILD == 'true' && env.FULL == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-inno-6.7.4
           key: inno-setup-6.7.4-v1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - &arm64-setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: env.PACKAGE_BUILD == 'true'
         with:
           node-version: 24
           package-manager-cache: false
       - *join-defender
-      - name: Fetch Windows engine and prepare Inno Setup
+      - &prepare-installer
+        name: Fetch Windows engine and prepare Inno Setup
         id: prep
         if: env.PACKAGE_BUILD == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          FETCH_ENGINE: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
+          FETCH_ENGINE: ${{ env.FETCH_ENGINE != 'false' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'true' || 'false' }}
         run: |
           $engineDir = Join-Path $env:RUNNER_TEMP "engine"
           $innoDir = Join-Path $env:USERPROFILE ".cache\ardia-inno-6.7.4"
@@ -1531,7 +1553,8 @@ jobs:
             "ARDIA_INNO_DIR=$innoDir" >> $env:GITHUB_ENV
           }
           "engine_ok=$($engineOk.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-      - name: Assemble the shippable GPUI Windows app
+      - &assemble-arm64
+        name: Assemble the shippable GPUI Windows app
         id: assemble
         if: ${{ !cancelled() && steps.prep.outputs.engine_ok == 'true' }}
         shell: pwsh
@@ -1566,10 +1589,12 @@ jobs:
           }
           if ($installerErr) { throw $installerErr }
           if ($depProc.ExitCode -ne 0) { exit $depProc.ExitCode }
-      - name: Install and uninstall the GPUI build
+      - name: Name the release files and check an unversioned installer
         id: installer-check
         if: ${{ !cancelled() && steps.installer.outcome == 'success' && env.FULL == 'true' }}
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           $relOut = Join-Path $env:RUNNER_TEMP "release-files.out.log"
           $relErr = Join-Path $env:RUNNER_TEMP "release-files.err.log"
@@ -1581,7 +1606,7 @@ jobs:
           $relProc = Start-Process -FilePath "pwsh" -ArgumentList @("-NoProfile", "-File", $relScript) -NoNewWindow -PassThru -RedirectStandardOutput $relOut -RedirectStandardError $relErr
           $checkErr = $null
           try {
-            scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-gpui/Ardia-Setup-$env:SLUG.exe"
+            if (-not $env:RELEASE_VERSION) { scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-gpui/Ardia-Setup-$env:SLUG.exe" -Shard 1, 3 }
           } catch {
             $checkErr = $_
           } finally {
@@ -1619,3 +1644,155 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  gpui-x64-update:
+    name: Windows GPUI update (x64)
+    needs: [gate, identity, gpui-x64-build]
+    if: ${{ !cancelled() && inputs.version == '' && inputs.build != 'x64-app' && needs.identity.result == 'success' && needs.gpui-x64-build.result == 'success' && needs.identity.outputs.package_build == 'true' && needs.identity.outputs.full == 'true' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SLUG: x64
+      FULL: ${{ needs.identity.outputs.full }}
+      PACKAGE_BUILD: ${{ needs.identity.outputs.package_build }}
+      VERSION: ${{ needs.identity.outputs.version }}
+      BUILD: ${{ needs.identity.outputs.build }}
+    steps:
+      - *start-defender
+      - *x64-tools
+      - *x64-checkout
+      - *tune-windows
+      - *x64-bins
+      - *extract-x64-bins
+      - *windows-ubo
+      - *windows-engine-cache
+      - *windows-inno-cache
+      - *x64-node
+      - *x64-setup-node
+      - *join-defender
+      - *prepare-installer
+      - *assemble-x64
+      - &make-update-installer
+        name: Make the GPUI installer
+        id: installer
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
+        shell: pwsh
+        run: scripts/windows/make-installer.ps1 -Source "${{ runner.temp }}/ArdiaGPUI" -Out "${{ runner.temp }}/installer-gpui" -Cpu $env:SLUG -Version $env:VERSION -FastCompression
+      - &check-updates
+        name: Update the GPUI build while its files are open
+        if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
+        shell: pwsh
+        run: scripts/windows/installer-check.ps1 -Setup "${{ runner.temp }}/installer-gpui/Ardia-Setup-$env:SLUG.exe" -Shard 2, 4
+
+  gpui-arm64-update:
+    name: Windows GPUI update (arm64)
+    needs: [gate, identity, gpui-arm64-build]
+    if: ${{ !cancelled() && inputs.version == '' && inputs.build != 'arm64-app' && needs.identity.result == 'success' && needs.gpui-arm64-build.result == 'success' && needs.identity.outputs.arm64_build == 'true' && needs.identity.outputs.full == 'true' && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      SLUG: arm64
+      FULL: ${{ needs.identity.outputs.full }}
+      PACKAGE_BUILD: ${{ needs.identity.outputs.arm64_build }}
+      VERSION: ${{ needs.identity.outputs.version }}
+      BUILD: ${{ needs.identity.outputs.build }}
+    steps:
+      - *start-defender
+      - *windows-git
+      - *arm64-checkout
+      - *tune-windows
+      - *arm64-bins
+      - *extract-arm64-bins
+      - *windows-ubo
+      - *windows-engine-cache
+      - *windows-inno-cache
+      - *arm64-setup-node
+      - *join-defender
+      - *prepare-installer
+      - *assemble-arm64
+      - *make-update-installer
+      - *check-updates
+
+  gpui-x64-installer:
+    name: Windows GPUI installer (x64, part ${{ matrix.shard }})
+    needs: [identity, gpui-x64]
+    if: ${{ !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.gpui-x64.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1", "2", "3,4"]
+    env:
+      SLUG: x64
+      FULL: "true"
+      PACKAGE_BUILD: "true"
+      FETCH_ENGINE: "false"
+      VERSION: ${{ needs.identity.outputs.version }}
+    steps:
+      - *start-defender
+      - *x64-tools
+      - *x64-checkout
+      - *tune-windows
+      - &shipped-installer
+        name: Download the installer this release ships
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-release-${{ env.SLUG }}
+          path: ${{ runner.temp }}/release
+      - *windows-inno-cache
+      - *x64-node
+      - *x64-setup-node
+      - *join-defender
+      - *prepare-installer
+      - &check-shipped-installer
+        name: Install, update and uninstall the shipped installer
+        shell: pwsh
+        env:
+          CHECK_SHARD: ${{ matrix.shard }}
+        run: |
+          $name = "Ardia-$env:VERSION-windows-$env:SLUG-setup.exe"
+          $shipped = Join-Path $env:RUNNER_TEMP "release/$name"
+          $setup = Join-Path $env:RUNNER_TEMP "release/Ardia-Setup-$env:SLUG.exe"
+          $recorded = ([System.IO.File]::ReadAllText("$shipped.sha256")).TrimEnd("`n")
+          $hash = (Get-FileHash -LiteralPath $shipped -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($recorded -cne "$hash  $name") { throw "$name has SHA-256 $hash, but its .sha256 says '$recorded'" }
+          Move-Item -LiteralPath $shipped -Destination $setup
+          Write-Host "Checking $name, SHA-256 $hash"
+          scripts/windows/installer-check.ps1 -Setup $setup -Shard ($env:CHECK_SHARD -split ",")
+
+  gpui-arm64-installer:
+    name: Windows GPUI installer (arm64, part ${{ matrix.shard }})
+    needs: [identity, gpui-arm64]
+    if: ${{ !cancelled() && inputs.version != '' && needs.identity.result == 'success' && needs.gpui-arm64.result == 'success' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1", "2", "3,4"]
+    env:
+      SLUG: arm64
+      FULL: "true"
+      PACKAGE_BUILD: "true"
+      FETCH_ENGINE: "false"
+      VERSION: ${{ needs.identity.outputs.version }}
+    steps:
+      - *start-defender
+      - *windows-git
+      - *arm64-checkout
+      - *tune-windows
+      - *shipped-installer
+      - *windows-inno-cache
+      - *arm64-setup-node
+      - *join-defender
+      - *prepare-installer
+      - *check-shipped-installer

@@ -2,6 +2,7 @@ use super::kinds::{Category, Kind};
 use super::registry::{Began, Registry, SLOTS, Surface, Token};
 
 const STEPS: usize = 4;
+const _: () = assert!(SLOTS > STEPS);
 
 fn any_token(minted: &[Option<Token>; STEPS]) -> Option<Token> {
     let index: usize = kani::any();
@@ -10,7 +11,7 @@ fn any_token(minted: &[Option<Token>; STEPS]) -> Option<Token> {
 }
 
 #[kani::proof]
-#[kani::unwind(18)]
+#[kani::unwind(7)]
 fn every_expectation_ends_at_most_once_without_leaks() {
     let mut registry = Registry::new();
     let mut minted: [Option<Token>; STEPS] = [None; STEPS];

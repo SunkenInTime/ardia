@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GB, matchesPrefix, openCachedPulls, parse, plan, pullNumberOf, sweep } from "./prune-caches.mjs";
+import { cachesNeedingPullState, GB, matchesPrefix, openCachedPulls, parse, plan, pullNumberOf, sweep } from "./prune-caches.mjs";
 import { requirePackage } from "../lib/packages.cjs";
 
 const YAML = requirePackage("yaml");
@@ -57,20 +57,55 @@ test("PR lookups skip branches, deduplicate merge refs and paginate only above 2
   }), [1, 21]);
 });
 
-test("each Rust target and nextest runner retains its own newest version on main", () => {
-  const prefixes = [
-    "rust-toolchain-v2-Linux-X64-host-", "rust-toolchain-v2-Linux-X64-aarch64-linux-android-",
-    "rust-toolchain-v2-Linux-X64-x86_64-pc-windows-msvc-", "rust-toolchain-v2-Windows-X64-host-",
-    "rust-toolchain-v2-macOS-ARM64-host-", "rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-",
-    "rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-sim-", "rust-toolchain-v2-macOS-ARM64-x86_64-apple-darwin-",
-    "nextest-v1-Linux-X64-", "nextest-v1-macOS-ARM64-", "nextest-v1-Windows-X64-",
+test("PR state is read only for caches no prefix rule already deletes, and the plan stays the same", () => {
+  const rules = { newestOnly: [], mainOnly: ["node-cache-"], dropPrefixes: ["pods-"] };
+  const caches = [
+    cache(1, "node-cache-a", "refs/pull/1/merge", "2026-12-01"),
+    cache(2, "pods-a", "refs/pull/2/merge", "2026-12-02"),
+    cache(3, "turbo-a", "refs/pull/3/merge", "2026-12-03"),
+    cache(4, "turbo-b", "refs/pull/4/merge", "2026-12-04"),
+    cache(5, "node-cache-b", MAIN, "2026-12-05"),
   ];
-  const caches = prefixes.flatMap((prefix, i) => [
+  const calls = [];
+  const openPulls = openCachedPulls("o/r", cachesNeedingPullState(caches, rules), (args) => {
+    calls.push(args[1]);
+    return args[1].endsWith("/4") ? "open" : "closed";
+  });
+  assert.deepEqual(calls, ["repos/o/r/pulls/3", "repos/o/r/pulls/4"]);
+  const doomed = plan({ ...rules, caches, openPulls });
+  assert.deepEqual(doomed.map((item) => item.id), [1, 2, 3]);
+  assert.deepEqual(doomed.map((item) => item.id), plan({ ...rules, caches, openPulls: [1, 2, 4] }).map((item) => item.id));
+  assert.match(doomed[0].why, /only refs\/heads\/main keeps node-cache- caches/);
+  assert.match(doomed[2].why, /#3 is closed/);
+});
+
+test("each kept Rust target and nextest runner retains its own newest version on main while Blacksmith-only toolchains and nextest are dropped", () => {
+  const keptPrefixes = [
+    "rust-toolchain-v2-Linux-X64-verus-",
+    "rust-toolchain-v2-Windows-X64-host-",
+    "nextest-v1-Windows-X64-",
+  ];
+  const droppedPrefixes = [
+    "rust-toolchain-v2-Linux-X64-host-",
+    "rust-toolchain-v2-Linux-X64-aarch64-linux-android-",
+    "rust-toolchain-v2-Linux-X64-x86_64-pc-windows-msvc-",
+    "rust-toolchain-v2-macOS-ARM64-host-",
+    "rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-",
+    "rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-sim-",
+    "rust-toolchain-v2-macOS-ARM64-x86_64-apple-darwin-",
+    "nextest-v1-Linux-X64-",
+    "nextest-v1-macOS-ARM64-",
+  ];
+  const keptCaches = keptPrefixes.flatMap((prefix, i) => [
     cache(i, prefix + "1.99.0-aaa", MAIN, "2026-12-10"),
     cache(i + 100, prefix + "1.100.0-bbb", MAIN, "2026-12-11"),
   ]);
-  const doomed = plan({ ...cachesOptions(), caches, openPulls: [] });
-  assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), prefixes.map((_, i) => i));
+  const droppedCaches = droppedPrefixes.map((prefix, i) => cache(i + 200, prefix + "1.100.0-bbb", MAIN, "2026-12-11"));
+  const doomed = plan({ ...cachesOptions(), caches: [...keptCaches, ...droppedCaches], openPulls: [] });
+  assert.deepEqual(
+    doomed.map((item) => item.id).sort((a, b) => a - b),
+    [...keptPrefixes.map((_, i) => i), ...droppedPrefixes.map((_, i) => i + 200)],
+  );
 });
 
 test("the caches of closed pull requests go; those of open ones and of branches stay", () => {
@@ -125,17 +160,15 @@ test("each branch keeps its own newest cache, since main cannot restore a branch
   assert.deepEqual(doomed.map((item) => item.id), [1]);
 });
 
-test("the Caches workflow keeps main's newest GitHub-hosted Windows verify caches and drops Blacksmith-hosted Windows prefixes", () => {
-  const args = readFileSync(fileURLToPath(new URL("../../.github/workflows/caches.yml", import.meta.url)), "utf8")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("--"))
-    .flatMap((line) => line.split(" | ")[0].split(/\s+/));
-  const options = parse(args, {});
+test("the Caches workflow keeps main's newest GitHub-hosted Windows caches and drops Blacksmith-hosted Windows build prefixes", () => {
+  const options = cachesOptions();
   const lock = "e85089d94ed403d59d03aef6a553777d4adaee6d6176a533d25326d2f5e36f68";
   const keptKeys = [
-    "gpui-win-verify-v1-x64-6b1ba116",
-    "gpui-win-verify-v1-arm64-6b1ba116",
+    "inno-setup-6.7.4-v1",
+    "engine-win-x64-v1-6b1ba116",
+    "engine-win-arm64-v1-6b1ba116",
+    "gpui-ubo-win-v2-6b1ba116",
+    "core-rs-v3-Windows-6b1ba116",
   ];
   const droppedKeys = [
     `gpui-win-app-v3-x64-rust-1.100.0-main-${lock}-20261207`,
@@ -145,9 +178,14 @@ test("the Caches workflow keeps main's newest GitHub-hosted Windows verify cache
     `gpui-windows-v3-rust-1.100.0-main-${lock}-20261207`,
     `gpui-windows-v4-rust-1.100.0-main-${lock}-20261221`,
     `gpui-lint-windows-v1-rust-1.100.0-main-${lock}-20261207`,
+    `windows-cargo-crates-v1-${lock}`,
+    "gpui-win-verifier-v2-x64-x86_64-pc-windows-msvc-6b1ba116",
+    "gpui-win-verifier-v2-arm64-aarch64-pc-windows-msvc-6b1ba116",
+    "gpui-win-verify-v1-x64-6b1ba116",
+    "gpui-win-verify-v1-arm64-6b1ba116",
   ];
   const kept = keptKeys.map((key, index) => cache(index + 1, key, MAIN, `2026-12-07T0${index}:00:00Z`));
-  const dropped = droppedKeys.map((key, index) => cache(index + 10, key, MAIN, `2026-12-07T0${index}:00:00Z`));
+  const dropped = droppedKeys.map((key, index) => cache(index + 20, key, MAIN, `2026-12-07T0${index % 9}:00:00Z`));
   const doomed = plan({ caches: [...kept, ...dropped], openPulls: [], newestOnly: options.newestOnly, mainOnly: options.mainOnly, dropPrefixes: options.dropPrefixes });
   assert.deepEqual(doomed.map((item) => item.key).sort(), [...droppedKeys].sort());
   const older = kept.map((item) => ({ ...item, id: item.id + 100, createdAt: item.createdAt.replace("2026-12-07", "2026-12-06") }));
@@ -252,18 +290,21 @@ test("budget eviction takes other branches' caches before main's, which every br
   assert.deepEqual(plan({ caches, openPulls: [12], newestOnly: [], maxTotalBytes: 4 * GB }).map((item) => item.id), [2, 1]);
 });
 
-test("main BoringSSL inputs outlast ordinary keys but still count against the cache budget", () => {
+test("main preferred GitHub-hosted and Verus caches outlast ordinary keys while Blacksmith-only BoringSSL prefixes are dropped", () => {
   const options = cachesOptions();
   const caches = [
-    cache(1, "bindgen-cli-0.73.2-Linux-X64", MAIN, "2026-12-01"),
-    cache(2, "boringssl-build-v1-Linux-X64-abc", MAIN, "2026-12-02"),
-    cache(3, "apt-v2-ubuntu-24.04-x86_64-rust-boringssl-2026-51", MAIN, "2026-12-03"),
+    cache(1, "core-rs-v3-Windows-abc", MAIN, "2026-12-01"),
+    cache(2, "verus-cargo-v1-Linux-X64-abc", MAIN, "2026-12-02"),
+    cache(3, "checks-root-nm-Linux-node24-abc", MAIN, "2026-12-03"),
     cache(4, "ordinary", MAIN, "2026-12-04"),
-    cache(5, "bindgen-cli-pr", "refs/pull/7/merge", "2026-12-05"),
+    cache(5, "checks-root-nm-pr", "refs/pull/7/merge", "2026-12-05"),
+    cache(6, "bindgen-cli-0.73.2-Linux-X64", MAIN, "2026-12-06"),
+    cache(7, "boringssl-build-v1-Linux-X64-abc", MAIN, "2026-12-06"),
+    cache(8, "apt-v2-ubuntu-24.04-x86_64-rust-boringssl-2026-51", MAIN, "2026-12-06"),
   ];
-  const evicted = (maxTotalBytes) => plan({ ...options, caches, openPulls: [7], maxTotalBytes }).map((item) => item.id);
-  assert.deepEqual(evicted(300), [5, 4]);
-  assert.deepEqual(evicted(100), [5, 4, 1, 2]);
+  const evicted = (maxTotalBytes) => plan({ ...options, caches, openPulls: [7], maxTotalBytes }).map((item) => item.id).sort((a, b) => a - b);
+  assert.deepEqual(evicted(300), [4, 5, 6, 7, 8]);
+  assert.deepEqual(evicted(100), [1, 2, 4, 5, 6, 7, 8]);
 });
 
 test("--max-total-gb takes a positive number of GB", () => {
@@ -307,10 +348,12 @@ test("the Caches workflow prunes far enough under GitHub's free 10 GB that the l
   const total = (list) => list.reduce((sum, item) => sum + item.size, 0);
   assert.ok(total(live) > FREE_CACHE_GB * GB, "the 2026-12-11 snapshot was over the free tier and read-only");
   live.push(
-    { ...cache(100, "mobile-core-gradle-v3-1e3a437e", MAIN, "2026-12-19"), size: 2604900000, lastAccessedAt: "2026-12-19T00:00:00Z" },
-    { ...cache(101, "mobile-core-android-v2-rust-1.100.0-main", MAIN, "2026-12-19"), size: 476800000, lastAccessedAt: "2026-12-19T00:00:00Z" },
-    { ...cache(102, "linux-tools-v2-main-full-e150bb524608", MAIN, "2026-12-21"), size: 1048228553, lastAccessedAt: "2026-12-21T00:00:00Z" },
-    { ...cache(103, "turbo-pr-8555", "refs/pull/8555/merge", "2026-12-21"), size: 120000000, lastAccessedAt: "2026-12-21T00:00:00Z" },
+    { ...cache(100, "linux-tools-v2-main-full-e150bb524608", MAIN, "2026-12-21"), size: 2200000000, lastAccessedAt: "2026-12-21T00:00:00Z" },
+    { ...cache(101, "linux-tools-v2-arm64-main-full-e150bb524608", MAIN, "2026-12-21"), size: 1800000000, lastAccessedAt: "2026-12-21T00:01:00Z" },
+    { ...cache(102, "engine-linux-x64-v3-abc", MAIN, "2026-12-21"), size: 1600000000, lastAccessedAt: "2026-12-21T00:02:00Z" },
+    { ...cache(103, "engine-win-x64-v1-abc", MAIN, "2026-12-21"), size: 1600000000, lastAccessedAt: "2026-12-21T00:03:00Z" },
+    { ...cache(104, "verus-cargo-v1-Linux-X64-abc", MAIN, "2026-12-21"), size: 1200000000, lastAccessedAt: "2026-12-21T00:04:00Z" },
+    { ...cache(105, "turbo-pr-8555", "refs/pull/8555/merge", "2026-12-21"), size: 120000000, lastAccessedAt: "2026-12-21T00:05:00Z" },
   );
   const largest = live.reduce((big, item) => (item.size > big.size ? item : big));
   const doomed = plan({ caches: live, openPulls: [8555], ...options });
@@ -327,10 +370,10 @@ test("the Caches workflow prunes far enough under GitHub's free 10 GB that the l
   assert.ok(ordinary.every((item) => !newestEvictedMain || item.lastAccessedAt >= newestEvictedMain), "ordinary main caches still follow LRU order");
 });
 
-test("the 7.5 GB ceiling leaves space for a repeat of a large mobile Gradle save", () => {
+test("the 7.5 GB ceiling leaves space for a repeat of a large GitHub-hosted cache save", () => {
   const options = cachesOptions();
   assert.equal(options.maxTotalBytes, 7.5 * GB);
-  const keys = ["mobile-core-gradle-v3-", "mobile-core-android-v2-", "mobile-core-android-prebuilt-", "ordinary"];
+  const keys = ["verus-cargo-v1-Linux-X64-", "linux-distro-v1-rpm-fedora-", "apt-v2-ubuntu-24.04-x86_64-linux-release-tar-", "ordinary"];
   const caches = keys.map((key, i) => ({ ...cache(i, key, MAIN, String(i)), size: [2.605, 2.3, 2.3, 0.2][i] * GB }));
   assert.deepEqual(plan({ ...options, caches, openPulls: [] }).map((item) => item.id), [3]);
   caches.forEach((item) => { item.size = 1.875 * GB; });
@@ -352,9 +395,9 @@ test("the Caches workflow prunes on a schedule at least every 15 minutes without
   assert.ok(Math.max(...gaps) <= 15, `the longest gap between prunes is ${Math.max(...gaps)} minutes`);
 });
 
-test("each Linux install suite keeps only its own latest main package cache", () => {
+test("each Linux RPM suite the release restores keeps only its own latest main package cache", () => {
   const { newestOnly, mainOnly } = cachesOptions();
-  const suites = ["deb", "rpm-fedora", "rpm-alma", "rpm-opensuse", "flatpak-ubuntu", "flatpak-fedora"];
+  const suites = ["rpm-fedora", "rpm-alma", "rpm-opensuse"];
   const caches = suites.flatMap((suite, i) => {
     const key = `linux-distro-v1-${suite}-2026-`;
     return [
@@ -367,15 +410,81 @@ test("each Linux install suite keeps only its own latest main package cache", ()
   assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), suites.flatMap((_, i) => [3 * i, 3 * i + 2]));
 });
 
-test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps only the newest release and GitHub-hosted caches", () => {
+test("the Caches workflow drops Blacksmith-only prefixes and keeps only the newest GitHub-hosted and Verus caches", () => {
   const options = cachesOptions();
   const droppedPrefixes = [
+    "apt-v3-ubuntu-24.04-x86_64-linux-verify-",
+    "apt-v3-ubuntu-24.04-aarch64-linux-verify-",
+    "apt-v1-ubuntu-24.04-x86_64-linux-install-deb-",
+    "apt-v1-ubuntu-24.04-x86_64-linux-install-flatpak-",
+    "linux-distro-v1-deb-",
+    "linux-distro-v1-flatpak-ubuntu-",
+    "linux-distro-v1-flatpak-fedora-",
     "mobile-core-linux-v1-",
     "mobile-core-android-v1-",
     "mobile-core-gradle-v1-",
     "mobile-core-gradle-v2-",
+    "mobile-core-linux-v2-",
+    "mobile-core-android-v2-",
+    "mobile-core-gradle-v3-",
+    "mobile-core-android-prebuilt-",
+    "mobile-core-macos-v2-",
+    "ios-release-macos-v1-",
+    "mobile-core-xcframework-ios-mobile-v1-",
+    "mobile-core-xcframework-sim-mobile-ci-v1-",
+    "mobile-core-spm-",
+    "mobile-core-ardia-ui-v1-",
+    "xcode-cas-iphone-native-release-",
+    "xcode-cas-mobile-core-",
+    "phonon-android-",
+    "core-rs-xcframework-v1-",
+    "kani-tool-v1-",
+    "kani-cargo-v1-",
+    "kani-target-v1-",
+    "gpui-macos-clippy-v3-",
+    "gpui-macos-v3-",
+    "gpui-bundle-macos-v2-",
+    "gpui-release-target-arm64-v4-",
+    "gpui-release-target-x86_64-v3-",
+    "homebrew-ffmpeg-v3-macos-arm64-",
+    "cargo-xwin-v1-",
+    "gpui-ubuntu-2404-dev-packages-X64-",
+    "apt-v1-ubuntu-24.04-x86_64-gpui-runtime-",
+    "apt-v1-ubuntu-24.04-x86_64-linux-gpui-",
+    "apt-v1-ubuntu-24.04-x86_64-checks-",
+    "windows-cargo-crates-v1-",
+    "gpui-win-verifier-v2-x64-",
+    "gpui-win-verifier-v2-arm64-",
+    "gpui-win-verify-v1-x64-",
+    "gpui-win-verify-v1-arm64-",
+    "boringssl-build-v1-",
+    "bindgen-cli-",
+    "apt-v2-ubuntu-24.04-x86_64-rust-boringssl-",
+    "apt-v1-ubuntu-24.04-x86_64-rust-mold-",
+    "core-rs-Linux-",
+    "core-rs-v2-Linux-",
+    "core-rs-v3-Linux-",
     "core-rs-exports-v1-",
+    "core-rs-exports-v2-Linux-",
+    "core-rs-exports-workspace-v2-Linux-",
+    "core-rs-exports-v3-Linux-",
+    "core-rs-exports-workspace-v3-Linux-",
+    "core-rs-rustup-v1-Linux-",
+    "core-rs-rustup-v1-macOS-",
+    "update-helper-debs-v1-",
+    "update-verify-Linux-",
+    "linux-fixtures-core-rs-v1-",
+    "engine-overlay-",
     "rust-toolchain-v1-",
+    "rust-toolchain-v2-Linux-X64-host-",
+    "rust-toolchain-v2-Linux-X64-aarch64-linux-android-",
+    "rust-toolchain-v2-Linux-X64-x86_64-pc-windows-msvc-",
+    "rust-toolchain-v2-macOS-ARM64-host-",
+    "rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-",
+    "rust-toolchain-v2-macOS-ARM64-aarch64-apple-ios-sim-",
+    "rust-toolchain-v2-macOS-ARM64-x86_64-apple-darwin-",
+    "nextest-v1-Linux-X64-",
+    "nextest-v1-macOS-ARM64-",
     "pdd-kit-verus-v1-",
     "gradle-phone-",
     "robolectric-android-all-",
@@ -388,17 +497,23 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "apt-v2-ubuntu-24.04-aarch64-linux-release-appimage-",
   ];
   const newestOnlyPrefixes = [
-    "gpui-release-target-arm64-v4-",
-    "gpui-release-target-x86_64-v3-",
-    "xcode-cas-iphone-native-release-",
-    "core-rs-xcframework-v1-",
-    "core-rs-Linux-",
+    "core-rs-Windows-",
     "core-rs-macOS-",
-    "core-rs-exports-v2-Linux-",
+    "core-rs-v2-Windows-",
+    "core-rs-v2-macOS-",
+    "core-rs-v3-Windows-",
+    "core-rs-v3-macOS-",
+    "core-rs-rustup-v1-Windows-",
+    "rust-toolchain-v2-Windows-X64-host-",
+    "rust-toolchain-v2-Linux-X64-verus-",
+    "nextest-v1-Windows-X64-",
+    "pdd-kit-verus-v2-Linux-X64-",
+    "verus-cargo-v1-Linux-X64-",
+    "verus-target-v1-Linux-X64-",
+    "inno-setup-",
     "checks-turbo-", "checks-root-nm-", "checks-vault-nm-", "deploy-hexclave-nm-",
     "gpui-ubo-v2-", "gpui-ubo-win-v2-", "engine-linux-arm64-v3-", "engine-win-x64-v1-", "engine-win-arm64-v1-", "series-base-",
-    "gpui-smoke-zips-v1-", "sparkle-sdk-v1-", "ios-release-macos-v1-", "mobile-core-macos-v2-",
-    "mobile-core-gradle-v3-", "mobile-core-spm-checkouts-v1-", "mobile-core-ardia-ui-v1-",
+    "gpui-smoke-zips-v1-", "sparkle-sdk-v1-",
     "apt-v2-ubuntu-24.04-x86_64-linux-release-tar-", "apt-v2-ubuntu-24.04-x86_64-linux-release-deb-",
     "apt-v2-ubuntu-24.04-x86_64-linux-release-rpm-",
     "apt-v2-ubuntu-24.04-x86_64-linux-release-flatpak-",
@@ -406,8 +521,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
     "apt-v2-ubuntu-24.04-aarch64-linux-release-rpm-",
     "apt-v2-ubuntu-24.04-aarch64-linux-release-flatpak-",
     "apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-ostree-", "apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-flatpak-",
-    "windows-cargo-crates-v1-", "update-helper-debs-v1-", "update-verify-Linux-",
-    "core-rs-rustup-v1-macOS-", "frame-symbols-", "node-cache-", "pdd-kit-verus-v2-Linux-X64-",
+    "frame-symbols-", "node-cache-",
   ];
   for (const drop of options.dropPrefixes) {
     for (const keep of options.newestOnly) {
@@ -427,8 +541,7 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
   const mainOnlyPrefixes = [
     "linux-tools-v2-main-full-", "linux-tools-v2-arm64-main-full-",
     "engine-linux-x64-v3-", "engine-linux-arm64-v3-", "engine-win-x64-v1-", "engine-win-arm64-v1-",
-    "linux-appimage-v1-", "apt-v2-ubuntu-24.04-", "windows-cargo-crates-v1-",
-    "update-helper-debs-v1-", "update-verify-Linux-", "core-rs-rustup-v1-macOS-", "node-cache-",
+    "linux-appimage-v1-", "apt-v2-ubuntu-24.04-", "node-cache-",
   ];
   for (const prefix of mainOnlyPrefixes) {
     assert.ok(options.mainOnly.includes(prefix), `${prefix} is under --main-only`);
@@ -440,9 +553,8 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
   const legacy = cache(1, "gradle-phone-test-dead", MAIN, "2026-12-19");
   assert.deepEqual(plan({ ...options, caches: [legacy], openPulls: [] }).map((item) => item.id), [1]);
   const isolatedPairs = [
-    ["core-rs-v2-Linux-aaa", "core-rs-exports-v2-Linux-bbb"],
+    ["core-rs-v3-Windows-aaa", "core-rs-v3-macOS-bbb"],
     ["linux-appimage-v1-x64-aaa", "linux-appimage-v1-arm64-bbb"],
-    ["mobile-core-spm-27A-aaa", "mobile-core-spm-checkouts-v1-27A-bbb"],
     ["apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-ostree-3468", "apt-v1-ubuntu-24.04-x86_64-linux-scripts-debs-flatpak-3468"],
   ];
   for (const [first, second] of isolatedPairs) {
@@ -452,20 +564,19 @@ test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps o
   }
 });
 
-test("engine-overlay keeps separate newest-only slots per platform on the same PR while pruning older attempts of each platform", () => {
+test("engine-overlay caches are dropped on every branch and wildcard newest-only slots stay isolated per platform", () => {
   const options = cachesOptions();
   const prRef = "refs/pull/42/merge";
   const platforms = ["linux-x64", "linux-arm64", "win-x64"];
-  for (const platform of platforms) {
-    assert.ok(options.newestOnly.includes(`engine-overlay-*-${platform}-`), `${platform} has its own engine-overlay slot`);
-  }
-  assert.ok(!options.newestOnly.includes("engine-overlay-"), "a single catch-all engine-overlay- prefix would evict sibling platforms");
+  assert.ok(options.dropPrefixes.includes("engine-overlay-"));
   const caches = platforms.flatMap((platform, i) => [
     cache(2 * i + 1, `engine-overlay-pr-42-${platform}-146.0-abc-100-1`, prRef, "2026-12-20T01:00:00Z"),
     cache(2 * i + 2, `engine-overlay-pr-42-${platform}-146.0-abc-101-1`, prRef, "2026-12-20T02:00:00Z"),
   ]);
-  const doomed = plan({ caches, openPulls: [42], newestOnly: options.newestOnly, mainOnly: options.mainOnly, dropPrefixes: options.dropPrefixes });
-  assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), [1, 3, 5]);
+  const dropped = plan({ caches, openPulls: [42], newestOnly: options.newestOnly, mainOnly: options.mainOnly, dropPrefixes: options.dropPrefixes });
+  assert.deepEqual(dropped.map((item) => item.id).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6]);
+  const wildcardSlot = plan({ caches, openPulls: [42], newestOnly: platforms.map((platform) => `engine-overlay-*-${platform}-`) });
+  assert.deepEqual(wildcardSlot.map((item) => item.id).sort((a, b) => a - b), [1, 3, 5]);
 });
 
 function expressionRunnerLabels(value) {
@@ -685,32 +796,221 @@ test("linux-update-verify uses main-only actions/cache for post-build save and a
   assert.deepEqual(mainCache.with, nonMainRestore.with);
 });
 
-test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, macOS Clippy, mobile-core Linux, core-rs, fixtures, and Node caches outlast non-preferred release caches under budget eviction", () => {
+function stepRunnerLabels(job, step) {
+  let labels = jobRunnerLabels(job);
+  const cond = String((step && step.if) || "");
+  if (!cond) return labels;
+  if (cond.includes("env.PACKAGE_BUILD == 'true'") && String(job["runs-on"] || "").includes("package_build == 'true'")) {
+    labels = labels.filter((label) => label.startsWith("blacksmith-"));
+  }
+  if (cond.includes("inputs.runner == 'ubuntu'")) {
+    labels = labels.filter((label) => /ubuntu/i.test(label));
+  }
+  if (cond.includes("runner.os != 'Windows'")) {
+    labels = labels.filter((label) => !/windows/i.test(label));
+  }
+  if (cond.includes("inputs.runner != 'macos-26'")) {
+    labels = labels.filter((label) => label !== "macos-26");
+  }
+  if (cond.includes("inputs.runner != 'macos-15'")) {
+    labels = labels.filter((label) => label !== "macos-15");
+  }
+  return labels;
+}
+
+function collectWorkflowCacheKeys(workflows, actions, workflowMatrixValues = {}) {
+  const githubKeys = new Set();
+  const blacksmithKeys = new Set();
+  const record = (label, key) => {
+    if (!key) return;
+    if (label.startsWith("blacksmith-")) blacksmithKeys.add(key);
+    else githubKeys.add(key);
+  };
+  const recordTemplates = (label, templates, ctx) => {
+    for (const template of templates) {
+      for (const key of expandKeyTemplate(template, ctx)) record(label, key);
+    }
+  };
+  for (const [name, doc] of Object.entries(workflows)) {
+    for (const [jobId, job] of Object.entries((doc && doc.jobs) || {})) {
+      const steps = Array.isArray(job.steps) ? job.steps : [];
+      const mergedEnv = { ...(doc.env && typeof doc.env === "object" ? doc.env : {}), ...(job.env && typeof job.env === "object" ? job.env : {}) };
+      const matrixValues = workflowMatrixValues[name];
+      for (const step of steps) {
+        const uses = typeof (step && step.uses) === "string" ? step.uses.trim() : "";
+        const labels = stepRunnerLabels(job, step);
+        if (!labels.length) continue;
+        const stepEnv = { ...mergedEnv, ...(step.env && typeof step.env === "object" ? step.env : {}) };
+        if (/^actions\/setup-node@/i.test(uses) && step.with && step.with.cache) {
+          for (const label of labels) record(label, "node-cache-X");
+          continue;
+        }
+        if (uses === "./.github/actions/rust-env") {
+          const withInputs = step.with || {};
+          for (const label of labels) {
+            const ctx = { ...runnerContextOf(label), env: stepEnv, job, matrixValues };
+            if (withInputs.cache_prefix) recordTemplates(label, [`${withInputs.cache_prefix}-X`], ctx);
+            if (withInputs.fallback_cache_prefix) recordTemplates(label, [`${withInputs.fallback_cache_prefix}-X`], ctx);
+            if (String(withInputs.cache_toolchain ?? "true") !== "false") {
+              const target = withInputs.target ? String(withInputs.target) : "host";
+              recordTemplates(label, [`rust-toolchain-v2-\${{ runner.os }}-\${{ runner.arch }}-${target}-X`], ctx);
+            }
+            if (String(withInputs.nextest || "") === "true") {
+              recordTemplates(label, ["nextest-v1-${{ runner.os }}-${{ runner.arch }}-X"], ctx);
+            }
+            if (ctx.os === "Linux" && String(withInputs.linux_packages || "") === "true") {
+              recordTemplates(label, ["gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-X"], ctx);
+            }
+          }
+          continue;
+        }
+        if (uses === "./.github/actions/linux-setup") {
+          for (const label of labels) {
+            record(label, `apt-v1-ubuntu-24.04-x86_64-${jobId}-X`);
+            record(label, "node-cache-X");
+          }
+          continue;
+        }
+        if (uses === "./.github/actions/linux-update-verify") {
+          for (const label of labels) {
+            const ctx = { ...runnerContextOf(label), env: stepEnv, job, matrixValues };
+            recordTemplates(label, ["update-verify-${{ runner.os }}-X"], ctx);
+          }
+          continue;
+        }
+        if (uses === "./.github/actions/phonon-android") {
+          for (const label of labels) record(label, "phonon-android-v1-X");
+          continue;
+        }
+        if (uses === "./.github/actions/ubo" || uses === "./.github/actions/ubo-seed") {
+          for (const label of labels) {
+            const ctx = runnerContextOf(label);
+            record(label, ctx.os === "Windows" ? "gpui-ubo-win-v2-X" : "gpui-ubo-v2-X");
+          }
+          continue;
+        }
+        if (uses === "./.github/actions/core-rs-xcframework") {
+          for (const label of labels) record(label, "core-rs-xcframework-v1-X");
+          continue;
+        }
+        if (!/^actions\/cache(?:\/(?:restore|save))?@/i.test(uses)) continue;
+        const templates = resolveSaveTemplates(step, steps, jobId);
+        const restoreRaw = step.with && step.with["restore-keys"] ? String(step.with["restore-keys"]) : "";
+        const restoreTemplates = restoreRaw.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => `${line}X`);
+        for (const label of labels) {
+          const ctx = { ...runnerContextOf(label), env: stepEnv, job, matrixValues };
+          recordTemplates(label, [...templates, ...restoreTemplates], ctx);
+        }
+      }
+    }
+  }
+  return { githubKeys: [...githubKeys], blacksmithKeys: [...blacksmithKeys] };
+}
+
+function blacksmithOnlyRetainedPrefixes(options, { githubKeys, blacksmithKeys }, allowedPrefixes = []) {
+  const allowed = new Set(allowedPrefixes);
+  const problems = [];
+  for (const [flag, prefixes] of [
+    ["--newest-only", options.newestOnly],
+    ["--prefer-main", options.preferMain],
+    ["--main-only", options.mainOnly],
+  ]) {
+    for (const prefix of prefixes) {
+      if (allowed.has(prefix)) continue;
+      const onBlacksmith = blacksmithKeys.some((key) => matchesPrefix(key, prefix));
+      const onGithub = githubKeys.some((key) => matchesPrefix(key, prefix));
+      if (onBlacksmith && !onGithub) {
+        problems.push(`${flag} ${prefix} belongs exclusively to Blacksmith-only workflows`);
+      }
+    }
+  }
+  return [...new Set(problems)];
+}
+
+const KEPT_FOR_GITHUB_RETURN = [
+  "pdd-kit-verus-v2-Linux-X64-",
+  "verus-cargo-v1-Linux-X64-",
+  "verus-target-v1-Linux-X64-",
+  "rust-toolchain-v2-Linux-X64-verus-",
+];
+
+test("no prefix belonging exclusively to Blacksmith-only workflows stays in newestOnly, preferMain, or mainOnly", () => {
+  const options = cachesOptions();
+  const workflowDir = join(REPO, ".github/workflows");
+  const workflows = Object.fromEntries(
+    readdirSync(workflowDir)
+      .filter((name) => name.endsWith(".yml"))
+      .sort()
+      .map((name) => [name, YAML.parse(readFileSync(join(workflowDir, name), "utf8"))]),
+  );
+  const actionsDir = join(REPO, ".github/actions");
+  const actions = {};
+  for (const dir of readdirSync(actionsDir).sort()) {
+    const file = join(actionsDir, dir, "action.yml");
+    if (existsSync(file)) actions[dir] = YAML.parse(readFileSync(file, "utf8"));
+  }
+  const kaniRegistry = JSON.parse(readFileSync(join(REPO, "scripts/ci/kani-suites.json"), "utf8"));
+  const kaniTargetCaches = [...new Set(kaniRegistry.suites.map((suite) => suite.targetCache).filter(Boolean))];
+  const keys = collectWorkflowCacheKeys(workflows, actions, { "kani.yml": { "matrix.job.target_cache": kaniTargetCaches } });
+  assert.deepEqual(blacksmithOnlyRetainedPrefixes(options, keys, KEPT_FOR_GITHUB_RETURN), []);
+  const synthetic = {
+    "bs.yml": {
+      jobs: {
+        build: {
+          "runs-on": "blacksmith-4vcpu-ubuntu-2404",
+          steps: [{ uses: "actions/cache/save@abc", with: { key: "bs-only-v1-${{ hashFiles('x') }}" } }],
+        },
+      },
+    },
+  };
+  const syntheticKeys = collectWorkflowCacheKeys(synthetic, {});
+  const flagged = blacksmithOnlyRetainedPrefixes(
+    { newestOnly: ["bs-only-v1-"], preferMain: ["bs-only-v1-"], mainOnly: ["bs-only-v1-"] },
+    syntheticKeys,
+  );
+  assert.equal(flagged.length, 3);
+  for (const flag of ["--newest-only", "--prefer-main", "--main-only"]) {
+    assert.ok(flagged.some((msg) => msg.startsWith(`${flag} bs-only-v1-`)));
+  }
+});
+
+test("main Linux apt, distro, AppImage, uBO, Windows toolchain, nextest, Verus, core-rs, and Node caches outlast non-preferred release caches under budget eviction", () => {
   const options = cachesOptions();
   const protectedKeys = [
-    "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
-    "apt-v1-ubuntu-24.04-x86_64-linux-install-deb-2026-52",
+    "apt-v1-ubuntu-24.04-x86_64-linux-install-rpm-2026-52-offline",
+    "apt-v2-ubuntu-24.04-x86_64-linux-release-deb-3468",
     "apt-v2-ubuntu-24.04-x86_64-linux-release-tar-3468",
-    "linux-distro-v1-deb-2026-52",
+    "linux-distro-v1-rpm-fedora-2026-52",
     "linux-appimage-v1-x64-a600",
     "gpui-ubo-v2-9ffb",
     "gpui-ubo-win-v2-9ffb",
-    "rust-toolchain-v2-macOS-ARM64-host-1.100.0-1c81",
-    "nextest-v1-Linux-X64-0.9.114",
-    "gpui-macos-clippy-v2-rust-1.100.0-main-00fe-17F113-latest",
-    "mobile-core-linux-v2-rust-1.100.0-main-40bd-20261223",
+    "rust-toolchain-v2-Windows-X64-host-1.100.0-1c81",
+    "rust-toolchain-v2-Linux-X64-verus-1.100.0",
+    "nextest-v1-Windows-X64-0.9.114",
+    "pdd-kit-verus-v2-Linux-X64-0.0.15",
+    "verus-cargo-v1-Linux-X64-abc",
+    "verus-target-v1-Linux-X64-abc",
     "checks-root-nm-Linux-abc",
     "node-cache-Linux-x64-pnpm-abc",
-    "core-rs-v3-Linux-abc",
-    "linux-fixtures-core-rs-v1-abc",
+    "core-rs-v3-Windows-abc",
   ];
-  for (const prefix of ["mobile-core-linux-v2-", "checks-root-nm-", "node-cache-", "core-rs-v3-", "linux-fixtures-core-rs-v1-"]) {
+  for (const prefix of [
+    "checks-root-nm-",
+    "node-cache-",
+    "core-rs-v3-Windows-",
+    "rust-toolchain-v2-Windows-X64-host-",
+    "rust-toolchain-v2-Linux-X64-verus-",
+    "nextest-v1-Windows-X64-",
+    "pdd-kit-verus-v2-Linux-X64-",
+    "verus-cargo-v1-Linux-X64-",
+    "verus-target-v1-Linux-X64-",
+  ]) {
     assert.ok(options.preferMain.includes(prefix), `${prefix} is protected by --prefer-main`);
   }
   const caches = [
     ...protectedKeys.map((key, index) => ({
       ...cache(index + 1, key, MAIN, "2026-12-20T00:00:00Z"),
-      size: 0.5 * GB,
+      size: 0.45 * GB,
       lastAccessedAt: "2026-12-20T00:00:00Z",
     })),
     { ...cache(100, "linux-tools-v2-main-full-abc", MAIN, "2026-12-22T14:00:00Z"), size: 1.0 * GB, lastAccessedAt: "2026-12-22T14:00:00Z" },
@@ -720,25 +1020,19 @@ test("main Linux apt, distro, AppImage, uBO, toolchain, nextest, macOS Clippy, m
   assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), [100, 101]);
 });
 
-test("raising caches.yml to 7.5 GB keeps everyday main CI caches alongside existing preferred caches", () => {
+test("raising caches.yml to 7.5 GB keeps everyday main GitHub-hosted and Verus caches alongside existing preferred caches", () => {
   const options = cachesOptions();
   const baseline = [
-    { ...cache(1, "mobile-core-gradle-v3-abc", MAIN, "2026-12-22T00:00:00Z"), size: 1.114 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
-    { ...cache(2, "mobile-core-android-v2-abc", MAIN, "2026-12-22T00:00:00Z"), size: 0.819 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
-    { ...cache(3, "gpui-macos-clippy-v2-abc", MAIN, "2026-12-22T00:00:00Z"), size: 0.437 * GB, lastAccessedAt: "2026-12-23T02:00:00Z" },
     ...[
-      "kani-tool-v1-Linux-X64-0.68.0",
       "pdd-kit-verus-v2-Linux-X64-0.0.15",
       "verus-cargo-v1-Linux-X64-abc",
-      "rust-toolchain-v2-Linux-X64-host-1.100.0",
-      "rust-toolchain-v2-Linux-X64-aarch64-linux-android-1.100.0",
+      "verus-target-v1-Linux-X64-abc",
       "rust-toolchain-v2-Linux-X64-verus-1.100.0",
-      "rust-toolchain-v2-macOS-ARM64-host-1.100.0",
-      "boringssl-build-v1-Linux-X64-abc",
-      "kani-cargo-v1-Linux-X64-abc",
-      "linux-distro-v1-deb-2026-52",
+      "rust-toolchain-v2-Windows-X64-host-1.100.0",
+      "nextest-v1-Windows-X64-0.9.114",
+      "linux-distro-v1-rpm-alma-2026-52",
       "linux-distro-v1-rpm-fedora-2026-52",
-      "apt-v3-ubuntu-24.04-x86_64-linux-verify-debs-3468",
+      "apt-v1-ubuntu-24.04-x86_64-linux-install-rpm-2026-52-offline",
     ].map((key, index) => ({
       ...cache(20 + index, key, MAIN, "2026-12-22T00:00:00Z"),
       size: 0.342 * GB,
@@ -746,11 +1040,9 @@ test("raising caches.yml to 7.5 GB keeps everyday main CI caches alongside exist
     })),
   ];
   const everyday = [
-    { ...cache(10, "mobile-core-linux-v2-rust-1.100.0-main-abc-20261223", MAIN, "2026-12-23T02:50:00Z"), size: 0.499 * GB, lastAccessedAt: "2026-12-23T02:50:00Z" },
     { ...cache(11, "checks-root-nm-Linux-abc", MAIN, "2026-12-23T02:50:01Z"), size: 0.080 * GB, lastAccessedAt: "2026-12-23T02:50:01Z" },
     { ...cache(12, "node-cache-Linux-x64-pnpm-abc", MAIN, "2026-12-23T02:50:02Z"), size: 0.079 * GB, lastAccessedAt: "2026-12-23T02:50:02Z" },
-    { ...cache(13, "core-rs-v3-Linux-abc", MAIN, "2026-12-23T02:50:03Z"), size: 0.250 * GB, lastAccessedAt: "2026-12-23T02:50:03Z" },
-    { ...cache(14, "linux-fixtures-core-rs-v1-abc", MAIN, "2026-12-23T02:50:04Z"), size: 0.050 * GB, lastAccessedAt: "2026-12-23T02:50:04Z" },
+    { ...cache(13, "core-rs-v3-Windows-abc", MAIN, "2026-12-23T02:50:03Z"), size: 0.250 * GB, lastAccessedAt: "2026-12-23T02:50:03Z" },
   ];
   const doomed = plan({ ...options, caches: [...baseline, ...everyday], openPulls: [] });
   assert.deepEqual(doomed, []);

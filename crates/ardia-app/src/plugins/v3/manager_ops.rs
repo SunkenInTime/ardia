@@ -198,7 +198,7 @@ impl Manager {
         let deadline = Instant::now() + SHUTDOWN_BUDGET;
         self.stop_hot_reload();
         let _ = self.journal_watch.lock().take();
-        self.journal.flush_until(deadline);
+        self.journal.finish_by(deadline);
         self.clear_launches_by(deadline);
         let watcher = self.folder_watch.lock().take();
         let (stopped, waiting) = std::sync::mpsc::channel();
@@ -306,12 +306,17 @@ impl Manager {
     }
 
     pub fn set_theme(&self, palette: ThemePalette, dark: bool) -> bool {
+        let glass = self.theme.read().glass;
+        self.set_theme_with_glass(palette, dark, glass)
+    }
+
+    pub fn set_theme_with_glass(&self, palette: ThemePalette, dark: bool, glass: bool) -> bool {
         let mut pushed = self.palette.write();
         self.pillar_shared.themes.set_dark(dark);
         let info = {
             let mut theme = self.theme.write();
-            let info = theme_info(&palette, dark, theme.revision + 1);
-            if theme.dark == info.dark && theme.tokens == info.tokens {
+            let info = theme_info(&palette, dark, glass, theme.revision + 1);
+            if theme.dark == info.dark && theme.glass == info.glass && theme.tokens == info.tokens {
                 return false;
             }
             *theme = info.clone();
@@ -597,7 +602,11 @@ fn hex(color: gpui::Hsla) -> String {
     )
 }
 
-pub fn theme_info(palette: &ThemePalette, dark: bool, revision: u64) -> ThemeInfo {
+pub(super) fn default_theme() -> ThemeInfo {
+    theme_info(&ThemePalette::default(), true, false, 0)
+}
+
+pub fn theme_info(palette: &ThemePalette, dark: bool, glass: bool, revision: u64) -> ThemeInfo {
     let mut tokens: Vec<(String, String)> = palette
         .names()
         .filter_map(|name| palette.get(name).map(|color| (name.to_owned(), hex(color))))
@@ -605,6 +614,7 @@ pub fn theme_info(palette: &ThemePalette, dark: bool, revision: u64) -> ThemeInf
     tokens.sort();
     ThemeInfo {
         dark,
+        glass,
         tokens,
         revision,
     }

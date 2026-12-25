@@ -174,12 +174,18 @@ import Testing
     (BarFoldInput(scrollDirection: .up), .expanded),
     (BarFoldInput(scrollDirection: .down, pillTapped: true), .expanded),
     (BarFoldInput(collapseEnabled: false, scrollDirection: .down), .expanded),
+    (BarFoldInput(collapseEnabled: false, scrollDirection: .down, findOpen: true), .hidden),
+    (BarFoldInput(collapseEnabled: false, scrollDirection: .down, fullscreen: true), .hidden),
     (BarFoldInput(scrollDirection: .down, failed: true), .expanded),
     (BarFoldInput(scrollDirection: .down, findOpen: true), .hidden),
     (BarFoldInput(fullscreen: true), .hidden),
   ])
   func `scrolling folds the bar unless something needs it, and find or fullscreen hide it`(input: BarFoldInput, expected: BarPresentation) {
     #expect(input.presentation == expected)
+  }
+
+  @Test func `collapseBottomBar environment defaults to enabled`() {
+    #expect(EnvironmentValues().collapseBottomBar == true)
   }
 }
 

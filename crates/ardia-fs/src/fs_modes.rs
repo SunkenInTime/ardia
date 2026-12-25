@@ -34,6 +34,7 @@ pub struct EntryStamp {
     pub writable: bool,
     pub executable: Option<bool>,
     pub stamp: [u64; 9],
+    pub changed_at: Option<std::time::SystemTime>,
 }
 
 impl EntryStamp {

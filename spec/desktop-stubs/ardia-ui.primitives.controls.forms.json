@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-ui/src/primitives/controls/forms/platform.rs",
+  "stubs": {
+    "native_switch": "desktop-only:liquid-glass-is-an-apple-material"
+  }
+}

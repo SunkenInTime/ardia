@@ -16,15 +16,21 @@ fn holds_address(tab: &Tab) -> bool {
     is_page(&tab.url)
 }
 
-fn is_entry_of(entry: &crate::closed::ClosedTab, tab: &Tab) -> bool {
-    entry.tab_id.as_ref() == Some(&tab.id) && entry.tab.url == tab.url
-}
-
 fn is_entry_of_pin(entry: &crate::closed::ClosedTab, tab: &Tab) -> bool {
     let id = entry.tab_id.as_ref().map(TabId::as_str);
     entry.pin_key.as_deref().or(id) == Some(tab.pin_key())
         && entry.tab.profile_id == tab.profile_id
         && entry.tab.url == tab.url
+}
+
+fn reopens_in_its_pin(s: &BrowserState, entry: &crate::closed::ClosedTab) -> bool {
+    let pin = entry.tab_id.as_ref().and_then(|id| s.tabs.get(id));
+    entry.pinned_tile && pin.is_some_and(|t| t.is_pinned())
+}
+
+fn is_listed(s: &BrowserState, tab: &Tab, now: Millis) -> bool {
+    let mut entries = s.closed.tabs.iter().filter(|c| is_entry_of_pin(c, tab));
+    entries.any(|c| c.closed_at == now || !reopens_in_its_pin(s, c))
 }
 
 fn was_opened(tab: &Tab) -> bool {
@@ -34,6 +40,11 @@ fn was_opened(tab: &Tab) -> bool {
 fn is_at_home(tab: &Tab) -> bool {
     let home = tab.pinned_url.as_deref();
     home.is_some_and(|home| same_address(home, &tab.url))
+}
+
+fn gives_up_page(was: &Tab, now: Option<&Arc<Tab>>) -> bool {
+    let is_blank_now = now.is_some_and(|t| !holds_address(t));
+    holds_address(was) && (!is_at_home(was) || is_blank_now)
 }
 
 fn replaced_by_pictures(
@@ -51,8 +62,7 @@ fn replaced_by_pictures(
         .iter()
         .filter(|id| was_open(id) && is_picture(id))
         .filter_map(|id| authored.tabs.get(id))
-        .filter(|t| holds_address(t) && !is_at_home(t))
-        .filter(|t| !authored.closed.tabs.iter().any(|c| is_entry_of_pin(c, t)))
+        .filter(|t| gives_up_page(t, settled.tabs.get(&t.id)))
         .cloned()
         .collect()
 }
@@ -186,6 +196,16 @@ impl Tx<'_> {
         self.record_pages(&lost, true);
     }
 
+    pub(in crate::actions) fn record_replaced_page(&mut self, was: Arc<Tab>) {
+        let mut left = vec![was];
+        self.keep_given_up_pages(&mut left);
+        self.record_left_pages(left);
+    }
+
+    pub(in crate::actions) fn keep_given_up_pages(&self, left: &mut Vec<Arc<Tab>>) {
+        left.retain(|was| gives_up_page(was, self.s.tabs.get(&was.id)));
+    }
+
     pub(in crate::actions) fn record_left_pages(&mut self, mut left: Vec<Arc<Tab>>) {
         if left.is_empty() {
             return;
@@ -197,7 +217,7 @@ impl Tx<'_> {
         let lost: Vec<Arc<Tab>> = left
             .iter()
             .filter(|t| known.insert((&t.profile_id, t.url.as_str())))
-            .filter(|t| !self.s.closed.tabs.iter().any(|c| is_entry_of(c, t)))
+            .filter(|t| !is_listed(self.s, t, self.now))
             .cloned()
             .collect();
         self.record_pages(&lost, false);
@@ -223,6 +243,10 @@ impl Tx<'_> {
             entry.tab.pin = None;
             entry.tab.pinned_url = None;
             entry.tab.pinned_favicon = None;
+            if !joins_batch {
+                entry.group = None;
+                entry.parents.clear();
+            }
             entries.push(entry);
         }
         let closed = self.closed_mut();

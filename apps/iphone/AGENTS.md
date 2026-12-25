@@ -117,8 +117,10 @@ Storage
 - Clear Data on Exit (`ClearOnLeaving`) runs when the scene enters the background, never on `inactive` (Control Center,
   the app switcher). It removes open, archived and Incognito tabs in every space, their groups, saved page state and
   pictures, history, all website data, cached icons, Night Shade's list of dark sites, and the tabs in widgets, Spotlight
-  and Siri. It keeps bookmarks, the Reading List, downloads, passwords, per-site choices and settings. The rules and the
-  `privacy.clearDataOnExitPending` mark live in the Rust core (`ardia-browsing-core/src/exit_clear.rs`, `ClearOnExit`):
+  and Siri. It keeps bookmarks, the Reading List, downloads, passwords, per-site choices and settings. Clearing history,
+  here or by hand, blanks the addresses of the downloads it covers, and a blanked address stays blank when that
+  download ends (#15935). The rules and the `privacy.clearDataOnExitPending` mark live in the Rust core
+  (`ardia-browsing-core/src/exit_clear.rs`, `ClearOnExit`):
   the mark is set while Ardia is in use and goes only when every part succeeded with no return in between. A launch that
   finds it clears in `CoreRuntime.open` before the core is installed, so no tab can show, for at most 15 seconds.
   Coming back stops a clear that is still running, so it never deletes what the new visit opens, and the next exit
@@ -205,6 +207,15 @@ Sync
 UI
 - WKWebView, one per tab, hosted through UIKit in `ArdiaWeb/Host`. Unloaded tabs keep their interaction state and a
   snapshot.
+- `WKWebView.stopLoading()` before `didStartProvisionalNavigation` is lost, and the load then never ends. `WebTab`
+  shows the load as stopped at once, and `LoadStart` holds that Stop and sends it when the load starts. It keeps every
+  load `WebTab` asked for until that load or a newer one starts, because a Back or Forward within the page never starts
+  and WebKit doesn't say so in advance. A newer load replaces a held Stop: a new address at once, Back, Forward and the
+  page's own loads once WebKit asks the policy about them. WebKit asks in order, and a page's load has no `WKNavigation`
+  before it starts, so an ask that fits no waiting request is the page's. `LoadStartTests` tries every order of events.
+  Don't end the wait on `isLoading` or the address: both can change while the load still waits. Pass every load `WebTab`
+  starts through `requested(_:)`, except the one `repairHistory` asks for and refuses. The site can still get the
+  request (#15686).
 - After a Stop during a redirect to another site, WebKit can drop the load without a callback and keep `isLoading` and
   `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
   dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.
@@ -257,6 +268,8 @@ UI
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
+- Bar Tint starts as Whole Bar on iPhone although the shared core's default is None, because the iPhone bar has always
+  been tinted. `SettingsBridge.phoneDefaults` hands an unchosen value over as unset so the iPhone default applies (#11178).
 - A link to an archived tab reads it on a worker, then shows it, or brings it back behind if the person has moved on
   (#14666). Any touch or text edit since the link counts, even one that only scrolls: `PersonWatch` sees them on the
   window. `AppModel` counts its own calls too, for VoiceOver, keys and Siri, unless the caller passes `by: .app`.
@@ -288,6 +301,7 @@ UI
   scene-phase change races iOS (cancelled and paused, or a stuck mode with no window; #4845, #9637). Don't retry
   that. With Keep Playing off, leaving spares full-screen videos and pauses whatever hasn't floated 1.5 s later
   (`MediaDeparture`).
+- `brightness` must stay the last step of Night Shade's page filter: WebKit otherwise turns some pages black (#15135).
 - Hide Distracting Items (#8667) runs `ElementZapScript` in its own content world. The page reports the tapped
   element's selector chain up to the child of `body`; Swift owns the Wider/Narrower ladder, the undo stack and
   persistence (`HiddenElementStore`, backed by the core's `hidden_elements` table). Selectors are ASCII, at most 512

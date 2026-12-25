@@ -1,8 +1,8 @@
 id: os-split-outside-adapter
 language: rust
 severity: error
-message: "a raw target_os split in shared code forks business logic per OS: Linux and Windows drift from macOS and silently lose the feature"
-note: "Keep one shared implementation and put the OS difference in a thin adapter: a platform/{macos,linux,windows}.rs file selected by #[cfg_attr(target_os = ..., path = ...)] on a mod, or ardia_platform::OsKind at runtime. A missing Linux or Windows adapter is a stub listed in spec/desktop-stubs/<module>.json (scripts/parity-check.mjs). Existing sites are ratcheted in tools/lint-rules/ratchet.txt and only shrink."
+message: "an OS switch in shared code forks business logic per OS: Linux and Windows drift from macOS and silently lose the feature"
+note: "Keep one shared implementation. If the OS needs its own system call or file format, put that in a platform/{macos,linux,windows}.rs file chosen by #[cfg_attr(target_os = ..., path = ...)] on a mod. For wording and what to offer, ask a named capability in ardia-platform, ardia_state::platform or platform_copy. See 'Adding a feature once' in .agents/guides/architecture.md. Existing switches are held in tools/lint-rules/ratchet.txt, each marked native or history, and only shrink."
 files:
   - crates/**/*.rs
 ignores:
@@ -24,19 +24,62 @@ ignores:
   - crates/**/stub.rs
   - crates/**/inactive.rs
   - crates/**/unsupported.rs
+  - crates/**/posix.rs
+  - crates/**/non_unix.rs
+  - crates/ardia-platform/src/**
+  - crates/ardia-state/src/platform_copy.rs
   - third_party/**
+utils:
+  names-an-os:
+    regex: '\b(target_os|target_family|target_vendor)\b|[(,\s](unix|windows)\s*[,)]'
+  asks-which-os:
+    kind: call_expression
+    regex: '\b(OsKind|Platform)::current\(\)$'
+  os-constant:
+    kind: identifier
+    regex: '^PLATFORM$'
+    not:
+      inside:
+        stopBy: end
+        any:
+          - kind: use_declaration
+          - kind: attribute_item
 rule:
   all:
     - any:
         - kind: attribute_item
-          regex: '^#\[\s*cfg\s*\([\s\S]*\btarget_os\b'
+          matches: names-an-os
+          regex: '^#\[\s*cfg(_attr)?\s*\('
           not:
-            precedes:
-              kind: mod_item
-              stopBy:
-                not:
+            any:
+              - regex: '^#\[\s*cfg\(\s*all\(\s*test\b'
+              - precedes:
+                  any:
+                    - kind: mod_item
+                    - kind: use_declaration
+                    - kind: attribute_item
+                      regex: '^#\[test\]$'
+                  stopBy:
+                    not:
+                      kind: attribute_item
+              - follows:
                   kind: attribute_item
+                  regex: '^#\[test\]$'
+                  stopBy:
+                    not:
+                      kind: attribute_item
         - kind: macro_invocation
-          regex: '^cfg!\s*\([\s\S]*\btarget_os\b'
+          matches: names-an-os
+          regex: '^cfg!\s*\('
+        - matches: asks-which-os
+        - kind: call_expression
+          regex: '\.is_(mac|macos|windows|linux)\(\)$'
+          not:
+            has:
+              stopBy: end
+              any:
+                - matches: asks-which-os
+                - matches: os-constant
+        - matches: os-constant
     - not:
         matches: in-test-code

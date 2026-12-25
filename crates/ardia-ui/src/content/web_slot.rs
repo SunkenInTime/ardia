@@ -942,13 +942,15 @@ pub(crate) fn web_slot(
     if let Some(internal) = crate::pages::InternalPage::of(&tab.url)
         .and_then(|internal| crate::pages::internal_page(c, tab, &internal))
     {
-        return div()
-            .size_full()
-            .rounded_t(px(corners.top))
-            .rounded_b(px(corners.bottom))
-            .overflow_hidden()
-            .child(internal)
-            .into_any_element();
+        return crate::primitives::plugin_surface::rounded_clip_frame(
+            gpui::Corners {
+                top_left: corners.top,
+                top_right: corners.top,
+                bottom_left: corners.bottom,
+                bottom_right: corners.bottom,
+            },
+            internal,
+        );
     }
     let Some(page) = page else {
         let page = placeholder(c, tab, corners);

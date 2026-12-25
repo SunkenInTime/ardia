@@ -97,6 +97,18 @@ after a call is over, because WebView doesn't report when a page stops capturing
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
 
+## Download addresses
+
+Clearing history or Clear Data on Exit blanks the addresses of the downloads it covers, and a finished download keeps only
+its site. A blanked address stays blank when that download ends, so Retry on it only says to download the file again from its
+page (#15935).
+
+## Deleting a site from History
+
+"Delete All Visits to This Site" deletes every page whose host is the one the row shows, in all Spaces: `www.`, http or
+https and the port make no difference, and other subdomains stay (`urls_of_site` in `crates/ardia-mobile-store`).
+`deleteUrls` takes exact addresses and is only for removals that come from sync (#16480).
+
 ## System entry points
 
 The share sheet, Quick Settings tiles, the Search and Mac Tabs widgets and `ardia://` links match the Expo app.

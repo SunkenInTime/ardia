@@ -21,6 +21,8 @@ use x11rb::{
     xcb_ffi::XCBConnection,
 };
 
+use crate::fast::x11_borrowed_keys::{self as borrowed_keys, Cause, Holder, Step};
+
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
 type FocusedCallback = Box<dyn FnMut(NativeViewId)>;
 
@@ -317,6 +319,8 @@ fn host_input(steps: &[NativeViewInputStep], container: [i32; 4], scale: f32) ->
         .collect()
 }
 
+const KEYS_FOLLOW_POINTER: xproto::Window = 1;
+
 const PAGE_CLICK_BUTTONS: [xproto::ButtonIndex; 2] =
     [xproto::ButtonIndex::M1, xproto::ButtonIndex::M2];
 
@@ -476,6 +480,7 @@ pub(crate) struct X11NativeViews {
     view_with_keys: Cell<Option<NativeViewId>>,
     view_may_return: Cell<bool>,
     leaves_keys_to_pointer: Cell<bool>,
+    borrows_keys: Cell<bool>,
     hit_test: Cell<Option<HitTestCallback>>,
     focused_callback: Cell<Option<FocusedCallback>>,
     host_visual: Cell<Option<Option<HostVisual>>>,
@@ -532,6 +537,7 @@ impl X11NativeViews {
             view_with_keys: Cell::new(None),
             view_may_return: Cell::new(false),
             leaves_keys_to_pointer: Cell::new(false),
+            borrows_keys: Cell::new(false),
             hit_test: Cell::new(None),
             focused_callback: Cell::new(None),
             host_visual: Cell::new(None),
@@ -1323,6 +1329,7 @@ impl X11NativeViews {
             return;
         };
         if focus.focus == self.window
+            || self.step(Cause::KeysWanted) == Step::Take
             || self.is_key_window(focus.focus)
             || (focus.focus != press.child && self.id_for_view(focus.focus).is_some())
         {
@@ -1376,6 +1383,7 @@ impl X11NativeViews {
     pub(crate) fn window_lost_focus(&self) {
         self.moved_to.set(None);
         self.view_may_return.set(true);
+        self.step(Cause::FocusLost);
     }
 
     fn shows(&self, id: NativeViewId) -> bool {
@@ -1432,7 +1440,88 @@ impl X11NativeViews {
         self.leaves_keys_to_pointer.set(leaves);
     }
 
+    fn window_manager_runs(&self) -> bool {
+        self.xcb
+            .get_window_attributes(self.root())
+            .ok()
+            .and_then(|cookie| cookie.reply().log_err())
+            .is_none_or(|root| {
+                root.all_event_masks
+                    .contains(xproto::EventMask::SUBSTRUCTURE_REDIRECT)
+            })
+    }
+
+    fn pointer_is_over_window(&self) -> bool {
+        self.xcb
+            .query_pointer(self.root())
+            .ok()
+            .and_then(|cookie| cookie.reply().log_err())
+            .is_some_and(|pointer| {
+                crate::fast::composition::x11::pointer_window_id(pointer.child) == self.window
+            })
+    }
+
+    fn nobody_holds_keys(&self) -> bool {
+        self.xcb
+            .get_input_focus()
+            .ok()
+            .and_then(|cookie| cookie.reply().log_err())
+            .is_some_and(|focus| focus.focus == KEYS_FOLLOW_POINTER)
+    }
+
+    fn holder(&self) -> Holder {
+        let held = self.input_focus_ancestors();
+        match held.first() {
+            Some(&KEYS_FOLLOW_POINTER) => Holder::Nobody,
+            Some(_) if held.contains(&self.window) => Holder::Ardia,
+            _ => Holder::Other,
+        }
+    }
+
+    fn step(&self, cause: Cause) -> Step {
+        let holder = self.holder();
+        let (borrowed, step) = borrowed_keys::step(
+            self.borrows_keys.get(),
+            cause,
+            holder,
+            || self.pointer_is_over_window(),
+            || self.window_manager_runs(),
+        );
+        if step != Step::Leave && self.holder() != holder {
+            self.borrows_keys.set(false);
+            return Step::Leave;
+        }
+        self.borrows_keys.set(borrowed);
+        if step == Step::GiveBack {
+            self.move_focus(KEYS_FOLLOW_POINTER, x11rb::CURRENT_TIME);
+        }
+        step
+    }
+
+    pub(crate) fn pointer_crossed(&self) {
+        if !self.has_views() || !(self.borrows_keys.get() || self.nobody_holds_keys()) {
+            return;
+        }
+        let focused = self.focused.get();
+        let wants_keys = focused.map_or(!self.leaves_keys_to_pointer.get(), |id| self.shows(id));
+        if self.step(Cause::PointerCrossed { wants_keys }) == Step::Take {
+            self.take_keys(focused);
+        }
+    }
+
+    fn take_keys(&self, focused: Option<NativeViewId>) {
+        match focused {
+            Some(id) => {
+                self.focus_view(id, x11rb::CURRENT_TIME);
+            }
+            None => self.focus_key_window(x11rb::CURRENT_TIME),
+        }
+    }
+
     fn leave_keys_on_window(&self) {
+        if self.step(Cause::FieldClosed) == Step::GiveBack {
+            return;
+        }
         let focus = self.input_focus_ancestors();
         if focus.first() != Some(&self.window) && focus.contains(&self.window) {
             self.move_focus(self.window, x11rb::CURRENT_TIME);
@@ -1479,9 +1568,13 @@ impl X11NativeViews {
     }
 
     pub(crate) fn keys_are_elsewhere(&self) -> bool {
-        let held = self.input_focus_ancestors();
-        let nobody = [x11rb::NONE, u32::from(xproto::InputFocus::POINTER_ROOT)];
-        held.first().is_some_and(|focus| !nobody.contains(focus)) && !held.contains(&self.window)
+        match self.input_focus_ancestors()[..] {
+            [] | [x11rb::NONE, ..] => false,
+            [KEYS_FOLLOW_POINTER, ..] => {
+                !self.pointer_is_over_window() && !self.window_manager_runs()
+            }
+            ref held => !held.contains(&self.window),
+        }
     }
 
     fn input_focus_is_in_a_view(&self) -> bool {
@@ -1497,7 +1590,8 @@ impl X11NativeViews {
         match id {
             Some(id) => {
                 self.view_may_return.set(true);
-                if !self.keys_are_elsewhere() {
+                let takes = self.shows(id) && self.step(Cause::KeysWanted) == Step::Take;
+                if takes || !self.keys_are_elsewhere() {
                     self.focus_view(id, x11rb::CURRENT_TIME);
                 }
             }
@@ -1509,6 +1603,9 @@ impl X11NativeViews {
                     self.focus_key_window(x11rb::CURRENT_TIME);
                 } else {
                     self.move_keys_off_window(x11rb::CURRENT_TIME);
+                    if self.has_views() && self.step(Cause::KeysWanted) == Step::Take {
+                        self.take_keys(None);
+                    }
                 }
             }
         }

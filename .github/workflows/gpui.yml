@@ -57,10 +57,10 @@ on:
       - "scripts/ci/metal-fallback/xcrun"
       - "scripts/ci/metal-toolchain.sh"
       - "scripts/ci/rustup.sh"
-      - "scripts/ci/free-disk.sh"
       - "scripts/ci/gpui-rustdoc.rs"
       - "scripts/ci/gpui-tests.py"
       - "scripts/ci/gpui-tests.test.py"
+      - "scripts/ci/known-issues.json"
       - "scripts/ci/xcode-cache-build.sh"
       - "engine/chromium/src/chrome/browser/ardia/**"
       - "engine/ardiacore/src/ardia/core/**"
@@ -130,6 +130,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -148,7 +149,6 @@ jobs:
       windows_test_crates_csv: ${{ steps.scope.outputs.windows_test_crates_csv }}
       windows_portable_crates_csv: ${{ steps.scope.outputs.windows_portable_crates_csv }}
       windows_unify_crates_csv: ${{ steps.scope.outputs.windows_unify_crates_csv }}
-      windows_shards: ${{ steps.scope.outputs.windows_shards }}
       macos_crates_csv: ${{ steps.scope.outputs.macos_crates_csv }}
       macos_lint_crates_csv: ${{ steps.scope.outputs.macos_lint_crates_csv }}
       macos_unify_crates_csv: ${{ steps.scope.outputs.macos_unify_crates_csv }}
@@ -198,10 +198,13 @@ jobs:
             draft=$DRAFT
             labels=$LABELS
             if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
-              draft=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .draft)
-              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]')
+              pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '"\(.draft) \([.labels[].name])"')
+              draft=${pull%% *}
+              labels=${pull#* }
             fi
-            if [ "$draft" = true ]; then
+            if [ "$draft" != true ]; then
+              land=true
+            else
               case "$labels" in *'"full-ci"'* | *'"land"'*) ;; *) macos=false ;; esac
             fi
             case "$labels" in *'"full-ci"'*) full_ci=true ;; esac
@@ -215,18 +218,27 @@ jobs:
           if [ "$macos" = false ]; then
             echo "::notice::GPUI macOS, the bundle, and Windows tests skip a draft pull request. Marking it ready for review runs them; on a draft, add full-ci and re-run."
           fi
+      - id: green
+        name: Find main's last green run
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?branch=main&event=push&status=success&per_page=5" --jq '[.workflow_runs[] | select(.head_sha != env.GITHUB_SHA)][0].head_sha // ""') || sha=""
+          [ -n "$sha" ] || echo "::warning::No green GPUI run found on main, so this run tests everything"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: scope
         name: Select crates
         env:
           FULL_CI: ${{ steps.draft.outputs.full_ci }}
           LAND: ${{ steps.draft.outputs.land }}
-          BEFORE: ${{ github.event.before }}
+          BASE: ${{ steps.green.outputs.sha }}
         run: |
           run_planner_tests=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git rev-parse --verify HEAD^2 >/dev/null
             changed=$(git diff --name-only HEAD^1 HEAD)
-            if ! grep -Eq '^(crates/|scripts/ci/(gpui-|metal-)|third_party/gpui/gpui_apple/build\.rs$|\.github/workflows/gpui\.yml$)' <<< "$changed"; then
+            if ! grep -Eq '^(crates/|scripts/ci/(gpui-|metal-|known-issues)|third_party/gpui/gpui_apple/build\.rs$|\.github/workflows/gpui\.yml$)' <<< "$changed"; then
               run_planner_tests=false
             fi
           fi
@@ -236,10 +248,10 @@ jobs:
             [ "$LAND" = true ] && extra+=(--land)
             python3 -I scripts/ci/gpui-plan.py --base HEAD^1 ${extra[@]+"${extra[@]}"}
           elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$FULL_CI" != true &&
-                  "$BEFORE" =~ ^[0-9a-f]{40}$ && ! "$BEFORE" =~ ^0+$ ]] &&
-               (git cat-file -e "$BEFORE^{commit}" 2>/dev/null ||
-                GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$BEFORE"); then
-            python3 -I scripts/ci/gpui-plan.py --base "$BEFORE" --land --push
+                  "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
+               (git cat-file -e "$BASE^{commit}" 2>/dev/null ||
+                GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$BASE"); then
+            python3 -I scripts/ci/gpui-plan.py --base "$BASE" --land --push
           else
             python3 -I scripts/ci/gpui-plan.py --full
           fi
@@ -316,7 +328,6 @@ jobs:
             /rust-toolchain.toml
             /.github/actions/rust-env/
             /.github/actions/tune-runner/
-            /scripts/ci/free-disk.sh
             /scripts/ci/gpui-cache-times.py
             /scripts/ci/gpui-linux-dev-packages.sh
             /scripts/ci/gpui-linux-sticky.sh
@@ -352,7 +363,7 @@ jobs:
               if gitdir=$(git rev-parse --git-dir); then
                 rm -f "$gitdir/index.lock" "$gitdir/info/sparse-checkout.lock"
               fi
-              "${limit[@]}" git "${args[@]}" <<< "${GPUI_SOURCES:-$WINDOWS_SOURCES}" || rc=$?
+              "${limit[@]}" git "${args[@]}" <<< "${GPUI_SOURCES:-${SHARD_SOURCES:-$WINDOWS_SOURCES}}" || rc=$?
               [[ $rc == 0 ]] && break
               echo "Sparse checkout attempt $attempt failed ($rc)"
               [[ $attempt == 3 ]] || sleep "$attempt"
@@ -377,8 +388,6 @@ jobs:
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
-      - name: Free disk
-        run: scripts/ci/free-disk.sh
       - name: Mount lint sticky disk (read-only)
         id: sticky_reader
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
@@ -446,7 +455,7 @@ jobs:
           set -euo pipefail
           logs=$(mktemp -d "$RUNNER_TEMP/gpui-lint.XXXXXX")
           (
-            scripts/gpui-checks.sh fmt
+            nice -n 19 scripts/gpui-checks.sh fmt
           ) >"$logs/fmt.log" 2>&1 &
           fmt_pid=$!
           (
@@ -455,7 +464,7 @@ jobs:
               mkdir -p "$ast_grep_dir"
               npm install --no-save --no-package-lock --prefix "$ast_grep_dir" @ast-grep/cli@0.51.3
             fi
-            PATH="$ast_grep_dir/node_modules/.bin:$PATH" scripts/gpui-checks.sh lint
+            PATH="$ast_grep_dir/node_modules/.bin:$PATH" nice -n 19 scripts/gpui-checks.sh lint
           ) >"$logs/lint.log" 2>&1 &
           lint_pid=$!
           clippy_rc=0
@@ -515,7 +524,7 @@ jobs:
     name: GPUI Linux (x64) build
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_linux_portable == 'true' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
@@ -561,8 +570,6 @@ jobs:
       - uses: ./.github/actions/tune-runner
         with:
           eatmydata: "true"
-      - name: Free disk
-        run: scripts/ci/free-disk.sh
       - name: Mount Linux build sticky disk (read-only)
         id: sticky_reader
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
@@ -682,6 +689,16 @@ jobs:
             /scripts/ci/tune-runner.sh
             /scripts/ci/gpui-plan.py
             /scripts/ci/gpui-tests.py
+            /scripts/ci/known-issues.json
+            /scripts/linux/apt-install.sh
+      - name: Check out Linux shard sources during test download
+        env:
+          SHARD_SOURCES: |
+            /.github/actions/tune-runner/action.yml
+            /scripts/ci/tune-runner.sh
+            /scripts/ci/gpui-plan.py
+            /scripts/ci/gpui-tests.py
+            /scripts/ci/known-issues.json
             /scripts/linux/apt-install.sh
             /scripts/linux/install.sh
             /scripts/linux/package.py
@@ -707,6 +724,7 @@ jobs:
             /packages/ardiacore/ios/page_script.js
             /packages/import/fixtures/
             /packages/sync/tests/fixtures/
+        run: *expand-sources
       - id: apt-meta
         env:
           LINUX_OS: ${{ needs.plan.outputs.run_linux_os }}
@@ -771,6 +789,14 @@ jobs:
         with:
           name: gpui-linux-tests
           path: ${{ runner.temp }}/gpui-linux-tests
+      - name: Finish Linux shard checkout
+        run: |
+          set -euo pipefail
+          status="$RUNNER_TEMP/sources.status"
+          until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
+          cat "$RUNNER_TEMP/sources.log"
+          [[ -f "$status" ]] || { echo "::error::Linux source checkout timed out"; exit 1; }
+          [[ $(<"$status") == 0 ]] || { echo "::error::Linux source checkout failed"; exit 1; }
       - name: Map the build workspace path for compiled-in test paths
         run: |
           build_root=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["root"])' "$RUNNER_TEMP/gpui-linux-tests/manifest.json")
@@ -886,7 +912,7 @@ jobs:
     name: GPUI macOS (native)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos == 'true' }}
-    runs-on: blacksmith-6vcpu-macos-27
+    runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
@@ -1157,7 +1183,7 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
-      CARGO_PROFILE_DEV_INCREMENTAL: "false"
+      CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       GPUI_CRATES: >-
@@ -1168,13 +1194,12 @@ jobs:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - *macos-checkout
-      - uses: ./.github/actions/tune-runner
       - *start-macos-sources
+      - uses: ./.github/actions/tune-runner
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-macos-clippy-v2
-          cache_window_hours: "2"
+          cache_prefix: gpui-macos-clippy-v3
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           components: clippy
           metal: "if-needed"
@@ -1188,7 +1213,6 @@ jobs:
       - name: macOS Clippy
         env:
           GPUI_CRATES: ${{ github.event_name == 'pull_request' && needs.plan.outputs.full != 'true' && steps.env.outputs.matched_key != '' && env.WARM_LINT_CRATES || env.GPUI_CRATES }}
-          GPUI_MACOS_CLIPPY_INCREMENTAL: "1"
         run: |
           if [[ -d target/clippy-incremental ]]; then
             rm -rf target/debug/incremental && mkdir -p target/debug && mv target/clippy-incremental target/debug/incremental
@@ -1446,7 +1470,7 @@ jobs:
         if: steps.cache-prep.outputs.xwin_warm != 'true' && steps.xwin-cache.outputs.cache-hit == 'true'
         run: cp -a "$RUNNER_TEMP/cargo-xwin/." "$XWIN_CACHE_DIR/"
       - if: steps.cache-prep.outputs.cargo_xwin_warm != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
         with:
           tool: cargo-xwin@0.23.1
       - name: Persist cargo-xwin binary in sticky disk
@@ -1524,14 +1548,14 @@ jobs:
         run: scripts/ci/gpui-linux-sticky.sh discard "${CARGO_TARGET_DIR%/target}"
 
   windows-build:
-    name: GPUI Windows (x64) build
+    name: GPUI Windows (x64)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_windows_tests == 'true' }}
-    runs-on: blacksmith-8vcpu-windows-2025
+    runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 60
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       CARGO_PROFILE_DEV_CODEGEN_UNITS: "128"
@@ -1546,8 +1570,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - &start-defender
-        name: Start Windows Defender exclusions
+      - name: Start Windows Defender exclusions
         if: runner.environment == 'github-hosted'
         shell: bash
         run: |
@@ -1585,8 +1608,8 @@ jobs:
           BASH
           date +%s > defender.started
           nohup bash defender-worker.sh >/dev/null 2>&1 </dev/null &
-      - &windows-git
-        name: Fast Git checkout
+      - *job-clock
+      - name: Fast Git checkout
         run: |
           {
             echo "GIT_CONFIG_COUNT=6"
@@ -1617,6 +1640,7 @@ jobs:
             /scripts/ci/gpui-plan.py
             /scripts/ci/gpui-rustdoc.rs
             /scripts/ci/gpui-tests.py
+            /scripts/ci/known-issues.json
             /scripts/ci/rustup.sh
             /scripts/ci/tune-runner.sh
       - name: Start minimal Rust before source checkout and cache action downloads
@@ -1647,20 +1671,27 @@ jobs:
             /packages/core/src/tlds.ts
             /packages/core/src/bangList.json
             /apps/browser/official-plugins.json
-            /extras/plugins/opencode-sidechat/plugin.json
-            /extras/plugins/zen-tiling-shell/plugin.json
+            /extras/plugins/kitchen-sink/
+            /extras/plugins/opencode-sidechat/
+            /extras/plugins/zen-tiling-shell/
+            /packages/ardiacore/ios/page_script.js
+            /packages/import/fixtures/
+            /packages/sync/tests/fixtures/
+            /scripts/security/hostile-inputs.mjs
             /engine/chromium/src/chrome/browser/ardia/**/*.cc
             /engine/chromium/src/chrome/browser/ardia/**/*.mm
             /engine/ardiacore/src/ardia/core/**/*.cc
             /engine/ardiacore/src/ardia/core/**/*.mm
             /engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js
             /scripts/linux/ardia-launch
+            /scripts/linux/install.sh
+            /scripts/linux/package.py
+            /scripts/linux/linux_formats.py
             /scripts/linux/rpm/*.repo
             /scripts/release/windows-feeds.sh
             /scripts/windows/sign-update.mjs
         run: *expand-sources
-      - &join-defender
-        name: Wait for Windows Defender exclusions
+      - name: Wait for Windows Defender exclusions
         if: runner.environment == 'github-hosted'
         shell: bash
         run: |
@@ -1720,8 +1751,9 @@ jobs:
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-windows-v4
+          cache_prefix: gpui-windows-v5
           cache_toolchain: "false"
+          fallback_cache_prefix: gpui-windows-v4
           toolchain: ${{ steps.windows-rust.outputs.channel }}
           toolchain_started: "true"
           skip_defender: "true"
@@ -1741,26 +1773,44 @@ jobs:
           [[ -f "$status" ]] || { echo "::error::Windows source checkout timed out"; exit 1; }
           [[ $(<"$status") == 0 ]] || { echo "::error::Windows source checkout failed"; exit 1; }
           python -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
-      - name: Build the tests once, pack them and run the doctests
+      - name: Build the tests and run the doctests
         env:
           GPUI_WINDOWS_SELECTORS: ${{ steps.selectors.outputs.path }}
-          UNIFY_CRATES: ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}
+          UNIFY_CRATES: ${{ (needs.plan.outputs.full == 'true' || steps.env.outputs.main_lock_hit == 'true' || steps.env.outputs.fallback_lock_hit == 'true' || (github.event_name == 'push' && needs.plan.outputs.windows_tests == 'focused')) && needs.plan.outputs.windows_unify_crates_csv || '' }}
           FULL_WINDOWS: ${{ needs.plan.outputs.full }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
         run: |
-          extra=()
+          if [[ -d target/windows-incremental ]]; then
+            rm -rf target/debug/incremental && mkdir -p target/debug && mv target/windows-incremental target/debug/incremental
+          fi
+          extra=(--in-place)
           [ -n "$UNIFY_CRATES" ] && extra+=(--unify-crates "$UNIFY_CRATES")
           [ -n "$PRUNE_STALE" ] && extra+=("$PRUNE_STALE")
           [ "$FULL_WINDOWS" = true ] && extra+=(--full-windows)
-          python -I scripts/ci/gpui-tests.py windows-build "$RUNNER_TEMP/gpui-windows-tests" --crates "$GPUI_CRATES" --harnesses "$HARNESSES" --portable-crates "$PORTABLE_CRATES" ${extra[@]+"${extra[@]}"}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+          python -I scripts/ci/gpui-tests.py windows-build "$RUNNER_TEMP/gpui-windows-tests" --crates "$GPUI_CRATES" --harnesses "$HARNESSES" --portable-crates "$PORTABLE_CRATES" "${extra[@]}"
+      - name: Tests and harnesses
+        timeout-minutes: 26
+        env:
+          GPUI_TESTS_DEADLINE: 1500
+          GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures
+          REPORT: ${{ runner.temp }}/windows.json
+          WINDOWS_CHECKS: ${{ contains(format(',{0},', needs.plan.outputs.windows_test_crates_csv), ',gpui_windows,') }}
+        run: |
+          args=(windows "$REPORT" --crates "$GPUI_CRATES" --harnesses "$HARNESSES" --archive "$RUNNER_TEMP/gpui-windows-tests" --portable-crates "$PORTABLE_CRATES")
+          [ "$WINDOWS_CHECKS" = true ] && args+=(--gpui-windows-checks)
+          python -I scripts/ci/gpui-tests.py "${args[@]}"
+          python -I scripts/ci/gpui-tests.py verify-windows "$REPORT"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: gpui-windows-tests
-          path: ${{ runner.temp }}/gpui-windows-tests
-          if-no-files-found: error
+          name: gpui-attached-windows-captures
+          path: ${{ runner.temp }}/gpui-attached-captures
+          if-no-files-found: ignore
           overwrite: true
-          compression-level: 0
-          retention-days: 7
+          retention-days: 14
+      - name: Keep the incremental state of the slowest crates
+        if: steps.env.outputs.save == 'true'
+        run: python -I scripts/ci/gpui-tests.py stage-windows-incremental debug
       - name: Enable long-distance compression for the Windows Cargo cache
         if: steps.env.outputs.save == 'true'
         run: |
@@ -1774,155 +1824,9 @@ jobs:
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
 
-  windows:
-    name: GPUI Windows (x64) shard ${{ matrix.shard }}
-    needs: [plan, windows-build]
-    if: ${{ !cancelled() && needs.windows-build.result == 'success' }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.plan.outputs.windows_shards) }}
-    env:
-      GPUI_CRATES: ${{ needs.plan.outputs.windows_test_crates_csv }}
-      HARNESSES: ${{ needs.plan.outputs.windows_tests }}
-      PORTABLE_CRATES: ${{ needs.plan.outputs.windows_portable_crates_csv }}
-      WINDOWS_CHECKS: ${{ (matrix.shard == 2 || strategy.job-total == 1) && contains(format(',{0},', needs.plan.outputs.windows_test_crates_csv), ',gpui_windows,') }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - *start-defender
-      - *job-clock
-      - *windows-git
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        timeout-minutes: 6
-        with:
-          persist-credentials: false
-          fetch-depth: 1
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /scripts/ci/gpui-plan.py
-            /scripts/ci/gpui-tests.py
-      - name: Check out Windows sources during test download
-        env:
-          WINDOWS_SOURCES: |
-            /scripts/ci/gpui-plan.py
-            /scripts/ci/gpui-tests.py
-            /crates/*/Cargo.toml
-            /crates/*/src/
-            /crates/*/tests/
-            /crates/ardia-app/assets/
-            /crates/ardia-webkit/assets/
-            /crates/ardia-telemetry/*.json
-            /third_party/gpui/gpui/
-            /third_party/gpui/gpui_platform/
-            /third_party/gpui/gpui_windows/
-            /extras/plugins/kitchen-sink/
-            /extras/plugins/opencode-sidechat/
-            /extras/plugins/zen-tiling-shell/
-            /packages/ardiacore/ios/page_script.js
-            /packages/import/fixtures/
-            /packages/sync/tests/fixtures/
-            /scripts/security/hostile-inputs.mjs
-            /scripts/linux/install.sh
-            /scripts/linux/package.py
-            /scripts/linux/linux_formats.py
-        run: *expand-sources
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: gpui-windows-tests
-          path: ${{ runner.temp }}/gpui-windows-tests
-      - *join-defender
-      - name: Finish Windows shard checkout
-        run: |
-          set -euo pipefail
-          status="$RUNNER_TEMP/sources.status"
-          until [[ -f "$status" || $SECONDS -ge 300 ]]; do sleep 0.25; done
-          cat "$RUNNER_TEMP/sources.log"
-          [[ -f "$status" ]] || { echo "::error::Windows source checkout timed out"; exit 1; }
-          [[ $(<"$status") == 0 ]] || { echo "::error::Windows source checkout failed"; exit 1; }
-      - name: Map the build workspace path for compiled-in test paths
-        shell: powershell
-        run: |
-          $manifest = Get-Content (Join-Path $env:RUNNER_TEMP "gpui-windows-tests/manifest.json") -Raw | ConvertFrom-Json
-          $buildRoot = [System.IO.Path]::GetFullPath($manifest.root).TrimEnd('\')
-          $here = [System.IO.Path]::GetFullPath($env:GITHUB_WORKSPACE).TrimEnd('\')
-          if ($buildRoot -ine $here) {
-            $parent = Split-Path -Parent $buildRoot
-            New-Item -ItemType Directory -Force -Path $parent | Out-Null
-            if (Test-Path -LiteralPath $buildRoot) { Remove-Item -LiteralPath $buildRoot -Force -Recurse }
-            New-Item -ItemType Junction -Path $buildRoot -Target $here | Out-Null
-            try { Add-MpPreference -ExclusionPath @($buildRoot) -ErrorAction Stop } catch {}
-          }
-      - name: Tests and harnesses
-        timeout-minutes: 18
-        env:
-          GPUI_TESTS_DEADLINE: 900
-          GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-          REPORT: ${{ runner.temp }}/windows-${{ matrix.shard }}.json
-        run: |
-          if ! command -v zstd >/dev/null 2>&1; then
-            choco install -y zstandard --no-progress >/dev/null
-            export PATH="/c/ProgramData/chocolatey/bin:$PATH"
-          fi
-          args=(windows "$REPORT" --crates "$GPUI_CRATES" --harnesses "$HARNESSES" --shard "$SHARD" --archive "$RUNNER_TEMP/gpui-windows-tests" --portable-crates "$PORTABLE_CRATES")
-          [ "$WINDOWS_CHECKS" = true ] && args+=(--gpui-windows-checks)
-          python -I scripts/ci/gpui-tests.py "${args[@]}"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: gpui-windows-report-${{ matrix.shard }}
-          path: ${{ runner.temp }}/windows-${{ matrix.shard }}.json
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
-      - if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: gpui-attached-windows-captures
-          path: ${{ runner.temp }}/gpui-attached-captures
-          if-no-files-found: ignore
-          retention-days: 14
-
-  windows-shards:
-    name: GPUI Windows shards
-    needs: [plan, windows-build, windows]
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows_tests != 'none' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Every shard succeeded
-        env:
-          BUILD_RESULT: ${{ needs.windows-build.result }}
-          WINDOWS_RESULT: ${{ needs.windows.result }}
-          WINDOWS_TESTS: ${{ needs.plan.outputs.windows_tests }}
-        run: |
-          [ "$WINDOWS_TESTS" != none ] || { echo "::error::GPUI Windows shards ran unexpectedly with WINDOWS_TESTS=$WINDOWS_TESTS"; exit 1; }
-          [ "$BUILD_RESULT" = success ] || { echo "::error::GPUI Windows (x64) build ended $BUILD_RESULT"; exit 1; }
-          [ "$WINDOWS_RESULT" = success ] || { echo "::error::GPUI Windows shards ended $WINDOWS_RESULT"; exit 1; }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        timeout-minutes: 6
-        if: needs.plan.outputs.windows_tests != 'none'
-        with:
-          persist-credentials: false
-          filter: blob:none
-          sparse-checkout: scripts/ci
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.plan.outputs.windows_tests != 'none'
-        with:
-          pattern: gpui-windows-report-*
-          path: ${{ runner.temp }}/gpui-windows-reports
-          merge-multiple: true
-      - name: Every listed test passed on exactly one shard
-        if: needs.plan.outputs.windows_tests != 'none'
-        run: python3 -I scripts/ci/gpui-tests.py verify-windows "$RUNNER_TEMP"/gpui-windows-reports/windows-*.json
-
   coverage:
     name: GPUI crates
-    needs: [plan, planner-tests, lint, linux, linux-shards, macos, macos-lint, bundle, windows-lint, windows-shards]
+    needs: [plan, planner-tests, lint, linux, linux-shards, macos, macos-lint, bundle, windows-lint, windows-build]
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1937,7 +1841,7 @@ jobs:
           LINUX_SHARDS_RESULT: ${{ needs.linux-shards.result }}
           BUNDLE_RESULT: ${{ needs.bundle.result }}
           WINDOWS_LINT_RESULT: ${{ needs.windows-lint.result }}
-          WINDOWS_SHARDS_RESULT: ${{ needs.windows-shards.result }}
+          WINDOWS_RESULT: ${{ needs.windows-build.result }}
           NEED_PLANNER_TESTS: ${{ needs.plan.outputs.run_planner_tests }}
           NEED_LINT: ${{ needs.plan.outputs.run_lint }}
           NEED_LINUX: ${{ needs.plan.outputs.run_linux_portable }}
@@ -1969,7 +1873,7 @@ jobs:
           check_job "GPUI lint (macOS)" "$NEED_MACOS_LINT" "$MACOS_LINT_RESULT"
           check_job "GPUI macOS bundle" "$NEED_BUNDLE" "$BUNDLE_RESULT"
           check_job "GPUI lint (Windows)" "$NEED_WINDOWS_LINT" "$WINDOWS_LINT_RESULT"
-          check_job "GPUI Windows shards" "$NEED_WINDOWS" "$WINDOWS_SHARDS_RESULT"
+          check_job "GPUI Windows (x64)" "$NEED_WINDOWS" "$WINDOWS_RESULT"
           exit "$failed"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6

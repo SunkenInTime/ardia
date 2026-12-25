@@ -13,7 +13,7 @@ use crate::plugins::official::{
     self as legacy, CANCELLED, Download, Limits, Pinned, discard, snapshot, tree_pinned,
     unpack_pinned,
 };
-pub use crate::plugins::official::{TreeStamp, tree_stamp};
+pub use crate::plugins::official::{TreeStamp, settled_tree_stamp, tree_stamp};
 
 #[path = "official_interrupted.rs"]
 pub mod interrupted;

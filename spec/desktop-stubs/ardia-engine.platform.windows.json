@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-engine/src/platform/windows.rs",
+  "stubs": {
+    "XDG_ACTIVATION": "desktop-only:wayland-only"
+  }
+}

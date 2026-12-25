@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-app/src/system_probe/browser.rs",
+  "stubs": {
+    "SETTINGS_CAN_CHANGE_SYSTEM": "tracked:#13611",
+    "app_version": "desktop-only:macos-app-bundle",
+    "is_default_browser": "tracked:#13611"
+  }
+}

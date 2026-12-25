@@ -791,6 +791,7 @@ mod tests {
                 kind: "Document".into(),
                 edited_by: Some("Mira".into()),
                 place: None,
+                recency_at: None,
             }),
         };
         assert_eq!(doc_meta(&item), "Document · Document");

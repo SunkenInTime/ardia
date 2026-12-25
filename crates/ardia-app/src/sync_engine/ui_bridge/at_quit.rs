@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
 use ardia_state::settled::Settled;
+use ardia_sync::quit::Stop;
 
 use super::{
-    AppCoordinator, SaveChoices, restore_choices, save_choices_then, shutdown_saving_choices_by,
+    AppCoordinator, SaveChoices, restore_choices, save_choices_then, stop_saving_choices_by,
     take_choices,
 };
 
@@ -44,11 +45,21 @@ pub fn shutdown_by(coordinator: &AppCoordinator, deadline: Instant) -> Settled {
         .and(save_returned_choices_by(coordinator, deadline))
 }
 
+pub fn stop_with_another_to_follow_by(coordinator: &AppCoordinator, deadline: Instant) -> Settled {
+    stop_by(coordinator, deadline, Stop::AnotherFollows)
+        .and(save_returned_choices_by(coordinator, deadline))
+}
+
 pub fn stop_before_returned_choices_by(coordinator: &AppCoordinator, deadline: Instant) -> Settled {
-    shutdown_saving_choices_by(
+    stop_by(coordinator, deadline, Stop::Last)
+}
+
+fn stop_by(coordinator: &AppCoordinator, deadline: Instant, stop: Stop) -> Settled {
+    stop_saving_choices_by(
         coordinator,
         leaving_time_to_save_choices(deadline),
         deadline,
+        stop,
     )
 }
 
@@ -157,6 +168,34 @@ mod tests {
         assert_eq!(save_returned_choices_by(&app, deadline), Settled::DONE);
         assert!(saved(data.path()), "the second try didn't save the choice");
         assert!(app.bridge.lock().sync_init.choices.is_empty());
+    }
+
+    #[test]
+    fn a_quit_that_stops_sync_twice_reports_no_failed_save() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let data = tempfile::tempdir().unwrap();
+        let app = AppCoordinator::new(
+            Arc::new(crate::test_fixtures::fresh_store(IdGen::with_launch(
+                "stops-twice",
+            ))),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig {
+                data_dir: Some(data.path().to_owned()),
+                scratch: true,
+                ..Default::default()
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(60);
+        super::super::engine(&app);
+        while super::super::running(&app).is_none() {
+            assert!(Instant::now() < deadline, "sync never starts");
+            app.pump();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(app.begin_shutdown_with_a_drain_to_follow());
+        let stopped = stop_before_returned_choices_by(&app, deadline);
+        assert_eq!(stopped, Settled::DONE);
+        assert_eq!(save_returned_choices_by(&app, deadline), Settled::DONE);
     }
 
     #[test]

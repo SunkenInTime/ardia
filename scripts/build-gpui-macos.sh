@@ -572,6 +572,13 @@ wait_or_prepare() {
   fi
 }
 
+seed_before_resource_jobs() (
+  [[ -z "${CI:-}" && -f "$repo/scripts/lib/warm-seed.sh" ]] || return 0
+  cd "$repo"
+  . scripts/lib/warm-seed.sh
+  ARDIA_WARM_PROFILE="${ARDIA_WARM_PROFILE:-$1}" ardia_warm_seed "$target_dir"
+)
+
 cargo_pid=""
 if [[ $skip_build -eq 0 ]]; then
   say "building ardia-app ($profile${rust_target:+, $rust_target})"
@@ -607,6 +614,10 @@ if [[ $skip_build -eq 0 ]]; then
   deployment_target="${MACOSX_DEPLOYMENT_TARGET:-$(app_version_setting ARDIA_MIN_MACOS)}"
   [[ -n "$deployment_target" ]] || fail "version.env has no ARDIA_MIN_MACOS for the binaries to link for"
   if [[ $dry -eq 0 ]]; then
+    case "${rust_target:-native} $profile" in
+      "native debug") seed_before_resource_jobs test ;;
+      "native release") seed_before_resource_jobs release ;;
+    esac
     "${ubol_command[@]}" &
     ubol_pid=$!
     "${hsts_command[@]}" &

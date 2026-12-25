@@ -56,6 +56,57 @@ Engine files live in `engine/ardiacore/src/ardia/core` (desktop calls through `c
 - **Keyboard shortcuts**: macOS menu and defaults live in `crates/ardia-state/src/commands.rs`, `crates/ardia-ui/src/keybindings.rs`, and `crates/ardia-app/src/app_commands.rs`.
 - **High-contention shared files**: re-read right before editing and keep edits small and additive in `crates/ardia-app/src/app_commands.rs`, `crates/ardia-app/src/control_protocol.rs`, `crates/ardia-state/src/settings.rs`, `crates/ardia-theme/src/tokens.rs`, `ArdiaCore.h`, `ardiacore_*.mm`, `ac_browser*.mm`.
 
+## Adding a feature once
+
+A feature is written once and works on macOS, Linux and Windows. Only a system call or a file format of the OS may differ.
+
+**Where the code goes**
+1. Rules, state, timing and wording go in shared code: `ardia-state`, `ardia-ui`, or a module of `ardia-app` with no OS in it.
+2. Something the OS must do or tell us goes in an adapter: one small file per OS with the same functions. It reads or calls, and decides nothing.
+3. What an OS offers is a named capability in `crates/ardia-platform` or `crates/ardia-state/src/platform.rs`. Wording per OS is in `platform_copy.rs`, keys are in `shortcuts.rs`. Shared code asks these and never asks which OS it runs on.
+
+**First check that you need an adapter.** Importing the search engine from another browser (#13515) had a macOS file and an empty file for the others. It only read an SQLite file, which works everywhere. The fix is one shared function and no adapter.
+
+**When you do need one**, busy tab warnings (#13514) show the shape. When a tab counts as busy is shared, in `busy_tabs.rs`. Each OS only answers "how much processor time did each page process use?", in `child_cpu/{macos,linux,windows}.rs`: from `libproc` on macOS, `/proc` on Linux and `GetProcessTimes` on Windows.
+
+In `ardia-app`, `src/platform/{macos,linux,windows}.rs` each name their own file:
+
+```rust
+#[path = "../child_cpu/linux.rs"]
+pub(crate) mod child_cpu;
+```
+
+In other crates, choose the file on the module, and name all three:
+
+```rust
+#[cfg_attr(target_os = "macos", path = "reading/macos.rs")]
+#[cfg_attr(target_os = "linux", path = "reading/linux.rs")]
+#[cfg_attr(windows, path = "reading/windows.rs")]
+mod reading;
+```
+
+A function missing from one file is then a compile error, which is the point. So:
+- No shared empty file for "the other systems".
+- No default methods or constants in a trait written once per OS.
+
+**When an OS can't do it**
+- Set its column in `spec/feature-matrix.json` to `tracked:#N`, or `not-applicable:<reason>` if it never can. Name what is missing under `needs`.
+- Don't offer it there, or refuse with a message the person sees. Never return quietly. Commands have a table for this, `crates/ardia-state/src/commands/availability.rs`: Share isn't offered on Linux (#13739).
+- If an empty function is really harmless, list it in `spec/desktop-stubs/` with the reason.
+
+**Tests** for the shared rules pass readings in and run on every OS. Each adapter has one small test that makes the real call.
+
+**What fails if you forget**
+
+| You wrote | Check | Fix |
+| --- | --- | --- |
+| `cfg(unix)`, `cfg!(windows)`, `OsKind::current()`, `.is_mac()` or `PLATFORM` in shared code | `os-split-outside-adapter` in `scripts/lint-patterns.sh` | adapter file or named capability |
+| a default in a trait written once per OS | `adapter-trait-default` in the same script | write it for every OS |
+| an empty function for Linux or Windows | "Un-baselined non-macOS stub" from `scripts/parity-check.mjs` | implement it, or list it with a reason |
+| a matrix row that claims a stub works | "Silent no-op" from the same script | set `tracked:#N` |
+
+Old cases are held in `tools/lint-rules/ratchet.txt` (`native`: needs the OS, `history`: could be shared today) and `tools/lint-rules/adapter-traits.json`. Both only shrink.
+
 ## Product Design Decisions
 
 - **AI only through the plugin**: the base browser has no AI feature and runs no AI code. AI ships as a first-party Plugins v3 plugin (#2462, #2463), off until enabled, and anything it needs becomes a public extension point. Phone exceptions (Browse for Me and Pinch to Summarize) are documented in the phone docs.

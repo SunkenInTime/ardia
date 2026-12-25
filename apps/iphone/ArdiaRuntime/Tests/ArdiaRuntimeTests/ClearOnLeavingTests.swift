@@ -9,7 +9,7 @@ import Testing
 import UIKit
 import WebKit
 
-@Suite("Clear Data on Exit", .timeLimit(.minutes(1)))
+@Suite("Clear Data on Exit", .serialized, .timeLimit(.minutes(1)))
 struct ClearOnLeavingTests {
   final class Rest {
     var runs = 0
@@ -195,6 +195,19 @@ struct ClearOnLeavingTests {
     try Data("icon".utf8).write(to: folder.appending(path: "visited"))
     _ = await LiveServices.forgetStoredBrowsing()
     #expect(!FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
+  }
+
+  @Test("Coming back while site icons are being removed keeps the website data")
+  func returnAfterIcons() async throws {
+    let folder = try #require(FaviconFiles.standardFolder())
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let cookies = WKWebsiteDataStore.default().httpCookieStore
+    let cookie = try #require(HTTPCookie(properties: [.domain: "kept.example", .path: "/", .name: "kept", .value: "1"]))
+    await cookies.setCookie(cookie)
+    let gone = await LiveServices.forgetStoredBrowsing { FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)) }
+    #expect(!gone)
+    #expect(await cookies.allCookies().contains { $0.name == "kept" })
+    await cookies.deleteCookie(cookie)
   }
 
   @Test("Night Shade forgets which sites were visited and keeps the choices made for them")

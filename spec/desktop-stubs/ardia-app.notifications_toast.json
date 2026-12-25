@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/notifications_toast.rs",
+  "stubs": {
+    "DesktopNotifications::app_active": "desktop-only:window-activity-is-tracked-by-the-calendar",
+    "ToastFactory_Impl::LockServer": "desktop-only:windows-interface-requires-the-method"
+  }
+}

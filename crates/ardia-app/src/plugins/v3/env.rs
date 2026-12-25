@@ -45,6 +45,10 @@ pub enum DevtoolsOp {
 pub trait V3Env: Send + Sync {
     fn state(&self) -> Option<Arc<BrowserState>>;
 
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.state()
+    }
+
     fn watch(&self, changed: Watcher) -> Option<Guard>;
 
     fn watch_updates(&self, changed: UpdateWatcher) -> Option<Guard> {
@@ -278,6 +282,10 @@ fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
 impl V3Env for CoordinatorV3Env {
     fn state(&self) -> Option<Arc<BrowserState>> {
         self.with(|c| c.store().snapshot())
+    }
+
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.with(|c| c.shown_state())
     }
 
     fn watch(&self, changed: Watcher) -> Option<Guard> {

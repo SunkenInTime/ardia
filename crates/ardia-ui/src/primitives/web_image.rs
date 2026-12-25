@@ -21,10 +21,7 @@ fn through_crate(bytes: &[u8], max_side: u32, format: ImageFormat) -> Option<Rgb
     if !fits_source(width, height) {
         return over_budget();
     }
-    #[cfg(not(target_os = "macos"))]
-    if format == ImageFormat::WebP {
-        platform::check_webp_frames(bytes, width, height)?;
-    }
+    platform::check_frames(bytes, format, width, height)?;
     decode_bounded(bytes, max_side, format, width, height)
 }
 
@@ -63,7 +60,7 @@ fn fits_source(width: u32, height: u32) -> bool {
 mod platform {
     use std::ffi::c_void;
 
-    use image::RgbaImage;
+    use image::{ImageFormat, RgbaImage};
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 
     type Ref = *const c_void;
@@ -167,6 +164,10 @@ mod platform {
         let read =
             unsafe { CFNumberGetValue(number, NUMBER_SINT64, (&raw mut value).cast::<c_void>()) };
         (read != 0).then(|| u32::try_from(value).ok()).flatten()
+    }
+
+    pub(super) fn check_frames(_: &[u8], _: ImageFormat, _: u32, _: u32) -> Option<()> {
+        Some(())
     }
 
     pub fn thumbnail(bytes: &[u8], max_side: u32) -> Option<RgbaImage> {
@@ -317,6 +318,18 @@ mod platform {
         let side = |a, b| u32::from(u16::from_le_bytes([a, b]) & 0x3fff);
         let header = data.get(..10)?;
         (side(header[6], header[7]) == width && side(header[8], header[9]) == height).then_some(())
+    }
+
+    pub(super) fn check_frames(
+        bytes: &[u8],
+        format: ImageFormat,
+        width: u32,
+        height: u32,
+    ) -> Option<()> {
+        if format == ImageFormat::WebP {
+            check_webp_frames(bytes, width, height)?;
+        }
+        Some(())
     }
 
     pub(super) fn check_webp_frames(bytes: &[u8], width: u32, height: u32) -> Option<()> {

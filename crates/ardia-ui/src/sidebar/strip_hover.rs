@@ -475,6 +475,7 @@ pub fn overlay(c: &Chrome, strip_bottom: f32) -> Option<AnyElement> {
         crate::sidebar::strip_layout::FAVICON,
         c.state.settings.show_full_url_in_tab_hover_menu,
         &super::peek_backdrop::hover_card_look(c.look).p,
+        c.state,
     )
     .body();
     let panel_frame = crate::sidebar::peek_backdrop::measured_panel(

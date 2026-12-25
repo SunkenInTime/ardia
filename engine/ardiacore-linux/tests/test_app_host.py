@@ -638,6 +638,23 @@ int main() {
                             '-x', 'c++', '-', '-o', str(binary)], input=probe, text=True, check=True, timeout=30)
             subprocess.run([str(binary)], check=True, timeout=10)
 
+    def test_a_hosted_location_bar_builds_only_the_keyword_provider(self):
+        patch = (REPO / 'engine/patches/chromium-hosted-omnibox-keyword-provider-only.patch').read_text()
+        self.assertIn('chromium chromium-hosted-omnibox-keyword-provider-only.patch linux,win',
+                      (REPO / 'engine/patches/series').read_text().splitlines())
+        self.assertIn('chromium-hosted-omnibox-keyword-provider-only.patch',
+                      (REPO / 'scripts/windows/engine/accepted-patches.txt').read_text().splitlines())
+        added = ''.join(line[1:] for line in patch.splitlines(keepends=True)
+                        if line.startswith('+') and not line.startswith('+++'))
+        self.assertIn('is_popup_mode_ && browser_ &&\n'
+                      '              browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL\n'
+                      '          ? std::optional<int>(\n'
+                      '                static_cast<int>(AutocompleteProvider::Type::kKeyword))\n'
+                      '          : std::nullopt);', added)
+        self.assertIn('.provider_types = provider_types.value_or(\n'
+                      '          AutocompleteClassifier::DefaultOmniboxProviders())', added)
+        self.assertIn('std::optional<int> provider_types = std::nullopt);', added)
+
     def test_a_hosted_page_draws_no_contents_separator_above_its_page(self):
         patch = (REPO / 'engine/patches/chromium-linux-hosted-browser-windows.patch').read_text()
         self.assertNotIn(
@@ -670,6 +687,82 @@ int main() {
             'only app-hosted normal windows watch their multi-contents view',
         )
         self.assertNotIn('DeprecatedLayoutImmediately', added, 'no second layout per pass')
+
+    def test_a_hosted_window_builds_its_content_setting_icons_on_demand(self):
+        name = 'chromium-hosted-location-bar-children-on-demand.patch'
+        patch = (REPO / 'engine/patches' / name).read_text()
+        self.assertIn(f'chromium {name} linux,win', (REPO / 'engine/patches/series').read_text().splitlines())
+        self.assertIn(name, (REPO / 'scripts/windows/engine/accepted-patches.txt').read_text().splitlines())
+        self.assertEqual(
+            re.findall(r'(?m)^\+\+\+ b/(\S+)', patch),
+            [
+                'chrome/browser/ui/views/location_bar/location_bar_view.h',
+                'chrome/browser/ui/views/location_bar/location_bar_view.cc',
+                'chrome/browser/ui/views/location_bar/content_setting_image_view.h',
+                'chrome/browser/ui/views/location_bar/content_setting_image_view.cc',
+                'chrome/browser/ui/views/location_bar/BUILD.gn',
+            ],
+        )
+        self.assertIn('+      "//chrome/browser/ui/window_feature_controller",', patch)
+        self.assertFalse(
+            [line for line in patch.splitlines() if line[:1] in '+-' and 'page_action_container' in line],
+            'page actions bind to the tab controller and stay built in Init',
+        )
+        after = '\n'.join(
+            line[1:] for line in patch.splitlines() if line[:1] in ('+', ' ') and not line.startswith('+++')
+        )
+        self.assertNotIn('g_ardia_', after, 'Linux and Windows share one rule')
+        self.assertIn(
+            '  if (!browser_ ||\n'
+            '      browser_->GetType() != BrowserWindowInterface::TYPE_NORMAL ||\n'
+            '      WindowFeatureController::From(browser_.get())\n'
+            '          ->CanSupportWindowFeature(\n'
+            '              WindowFeatureController::WindowFeature::kFeatureLocationBar)) {\n'
+            '    BuildContentSettingViews();\n'
+            '  }',
+            after,
+            'only a normal window that can never show its location bar waits',
+        )
+        self.assertIn(
+            '      CONTEXT_OMNIBOX_PRIMARY, views::style::STYLE_PRIMARY);\n'
+            '  size_t index = ',
+            after,
+            'the icons keep the label font Init gave them',
+        )
+        unbuilt = after[after.index('  if (!unbuilt_content_setting_models_.empty()) {'):]
+        unbuilt = unbuilt[: unbuilt.index('    return visibility_changed;\n  }')]
+        self.assertEqual(
+            re.findall(r'->Update\(|->UpdateFromModel\(\)', unbuilt),
+            ['->Update(', '->Update(', '->UpdateFromModel()'],
+            'each model updates once a pass: the icon reads the model the pass already updated',
+        )
+        self.assertIn(
+            '      if (!ContentSettingImageModel::IsLeftHandSideIndicatorEnabled(\n'
+            '              model->image_type())) {\n'
+            '        model->Update(contents);\n'
+            '        any_visible |= model->is_visible();\n',
+            unbuilt,
+            'a model outside the permission dashboard updates with the page being shown',
+        )
+        self.assertIn('    if (any_visible) {\n      BuildContentSettingViews();\n', unbuilt, 'only a visible model builds the icons')
+        self.assertNotIn('v->Update()', unbuilt)
+        self.assertIn(
+            '  content_setting_image_model_->Update(force_hide ? nullptr : web_contents);\n'
+            '  UpdateFromModel();\n'
+            '}\n'
+            '\n'
+            'void ContentSettingImageView::UpdateFromModel() {\n'
+            '  content::WebContents* web_contents =\n'
+            '      delegate_->GetContentSettingWebContents();\n',
+            after,
+        )
+        self.assertIn('GetPermissionDashboardController()->Update(model.get())', unbuilt)
+        self.assertIn('GetIndexOf(selected_keyword_view_.get()).value() + 1', after)
+        self.assertLess(
+            patch.index('unbuilt_content_setting_models_;'),
+            patch.index('permission_dashboard_controller_;'),
+            'the models outlive the dashboard controller that points at one',
+        )
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()

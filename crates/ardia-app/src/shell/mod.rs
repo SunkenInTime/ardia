@@ -157,7 +157,6 @@ fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
     cx.on_window_closed(move |cx, closed| {
         crate::window_watch::closed(closed);
         crate::mouse_shortcuts::forget_settings_window(closed);
-        Shell::window_closed(&coordinator, closed);
         coordinator.front_window_closed(closed);
         if let Some(window) = coordinator.state_window_for_gpui(closed) {
             coordinator.unregister_gpui_window(window);
@@ -469,10 +468,9 @@ pub fn install(
     let executor = cx.foreground_executor().clone();
     coordinator.attach_spawner(move |task| executor.spawn(task).detach());
     crate::dev_hot_tokens::install(cx, coordinator.config().data_dir.as_deref());
-    Shell::install_controls(cx, mode);
+    Shell::install_controls(cx, mode, &coordinator);
     ardia_ui::bind_global_keybindings(cx);
     crate::text_services::install(cx, coordinator.clone());
-    Shell::install_scripting(cx, &coordinator);
     crate::profiling::observe_keys(cx);
     crate::pip_activation::install(&coordinator);
     crate::system_contrast::install(cx, &coordinator);
@@ -500,7 +498,10 @@ pub fn install(
             let coordinator = coordinator.clone();
             async move {
                 crate::updater::stop_retries();
-                coordinator.begin_shutdown();
+                match mode {
+                    ShellMode::Hosted => coordinator.begin_shutdown_with_a_drain_to_follow(),
+                    ShellMode::Standalone => coordinator.begin_shutdown(),
+                };
                 crate::webkit::page::close_main_pump();
                 if !coordinator.flush() {
                     log::warn!("the session didn't finish saving before quitting");

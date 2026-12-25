@@ -2,7 +2,7 @@ use crate::engines::{MAX_SUGGEST_QUERY, SearchEngine};
 use crate::providers::{
     ProviderConfig, QUERY_SLOT, fill_provider_template, remote_request_allowed,
 };
-use crate::url::{search_url_for, split_authority, web_tail};
+use crate::url::{has_known_scheme, search_url_for, split_authority, trim_typed, web_tail};
 
 const MAX_SUGGEST_URL: usize = 2048;
 
@@ -21,6 +21,14 @@ impl SuggestRequest {
     pub fn into_url(self) -> String {
         self.0
     }
+}
+
+pub fn text_to_suggest_for(typed: &str) -> Option<&str> {
+    let typed = trim_typed(typed);
+    typed
+        .strip_prefix('?')
+        .map(trim_typed)
+        .or_else(|| (!has_known_scheme(typed)).then_some(typed))
 }
 
 fn host_is_fixed(template: &str, query_slot: &str) -> bool {
@@ -61,11 +69,43 @@ impl ProviderConfig {
 
 #[cfg(test)]
 mod tests {
+    use super::text_to_suggest_for;
     use crate::engines::{
         CustomSearchEngine, ExtensionSearchEngine, SearchEngine, all_engines, built_in_engines,
     };
     use crate::providers::provider_configs;
     use serde_json::json;
+
+    #[test]
+    fn an_address_with_a_scheme_is_kept_back_unless_it_is_searched_for() {
+        for typed in [
+            "https://router.lan/admin",
+            "  HTTPS://router.lan",
+            "\u{feff}https://router.lan",
+            "https://user\u{ff20}router.lan",
+            "https://not an address",
+            "https:",
+            "mailto:me@example.com",
+            "javascript:alert(1)",
+            "app://open",
+        ] {
+            assert_eq!(text_to_suggest_for(typed), None, "{typed}");
+        }
+        for (typed, asked) in [
+            ("sky", "sky"),
+            (" why is the sky blue ", "why is the sky blue"),
+            ("example.com", "example.com"),
+            ("note: buy milk", "note: buy milk"),
+            ("what is https://", "what is https://"),
+            ("?sky", "sky"),
+            ("?https://example.com", "https://example.com"),
+            (" ? https://example.com ", "https://example.com"),
+            ("?", ""),
+            ("", ""),
+        ] {
+            assert_eq!(text_to_suggest_for(typed), Some(asked), "{typed}");
+        }
+    }
 
     const HOSTILE_QUERIES: [&str; 9] = [
         "typed",

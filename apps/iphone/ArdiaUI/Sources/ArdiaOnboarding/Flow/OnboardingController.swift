@@ -31,6 +31,12 @@ public final class OnboardingController {
     move(to: OnboardingFlow.restored(stored, offer: settings.offer), forward: true)
   }
 
+  public func offerChanged() {
+    let offer = settings.offer
+    guard !offer.offers(step) else { return }
+    move(to: OnboardingFlow.next(after: step, offer: offer) ?? .allSet, forward: true)
+  }
+
   public func advance() {
     guard let next = OnboardingFlow.next(after: step, offer: settings.offer) else {
       finish()

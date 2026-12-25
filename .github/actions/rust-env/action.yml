@@ -136,9 +136,6 @@ runs:
           main_scope+="-$MAIN_SCOPE_SUFFIX"
         fi
         {
-          if [ -n "${FALLBACK_PREFIX:-}" ]; then
-            echo "fallback_base=$FALLBACK_PREFIX$suffix"
-          fi
           if [[ ${RUNNER_OS:-} == Windows ]]; then
             if [[ ${WINDOWS_CACHE_ZSTD:-} == true || ( -z ${WINDOWS_CACHE_ZSTD:-} && $PREFIX == gpui-win-app-* ) ]]; then
               echo "previous_base=$PREFIX$suffix-tar-v1"
@@ -149,6 +146,9 @@ runs:
             fi
           elif [ -n "${XCODE:-}" ]; then
             echo "previous_base=$PREFIX-$XCODE$suffix"
+          fi
+          if [ -n "${FALLBACK_PREFIX:-}" ]; then
+            echo "fallback_base=$FALLBACK_PREFIX$suffix"
           fi
           echo "xcode_prefix=$xcode_prefix"
           echo "suffix=$suffix"

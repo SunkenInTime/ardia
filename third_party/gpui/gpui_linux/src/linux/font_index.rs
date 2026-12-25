@@ -3,8 +3,11 @@ use cosmic_text::{
     fontdb::{Database, FaceInfo, ID, Language, Source, Stretch, Style, Weight},
 };
 use fontconfig_parser::FontConfig;
-use gpui_wgpu::font_weights::{
-    font_with_only_a_weight_axis, only_weights_are_compared, weight_range,
+use futures::channel::oneshot;
+use gpui_wgpu::{
+    LateFonts,
+    font_weights::{font_with_only_a_weight_axis, only_weights_are_compared, weight_range},
+    starter_font_files,
 };
 use memmap2::Mmap;
 use serde::{Deserialize, Serialize};
@@ -18,11 +21,13 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    thread,
+    thread::{self, JoinHandle},
+    time::Duration,
 };
 
 const FORMAT: &str = "ardia-font-index 2 fontdb 0.23.0";
 const LARGEST_INDEX: u64 = 64 << 20;
+const LONGEST_WAIT_FOR_EVERY_FONT: Duration = Duration::from_millis(150);
 const STRETCHES: [Stretch; 9] = [
     Stretch::UltraCondensed,
     Stretch::ExtraCondensed,
@@ -111,24 +116,153 @@ struct Scan {
     changed: bool,
 }
 
-pub(crate) fn font_system() -> FontSystem {
-    let shared = !cfg!(any(test, debug_assertions));
-    let index = index_path(|name| env::var_os(name), shared);
-    let mut scan = Scan::new(index.as_deref());
-    for folder in configure(&mut scan.database) {
-        scan.folder(&folder);
+#[derive(Clone)]
+struct InstalledFonts {
+    database: Database,
+    folders: Vec<PathBuf>,
+    locale: String,
+    index: Option<PathBuf>,
+}
+
+pub(crate) fn font_system(ui_family: &str) -> (FontSystem, Option<LateFonts>) {
+    InstalledFonts::configured().launch(
+        || starter_font_files(ui_family),
+        LONGEST_WAIT_FOR_EVERY_FONT,
+        || {},
+    )
+}
+
+impl InstalledFonts {
+    fn configured() -> Self {
+        let shared = !cfg!(any(test, debug_assertions));
+        let mut database = Database::new();
+        Self {
+            folders: configure(&mut database),
+            database,
+            locale: sys_locale::get_locale().unwrap_or_else(|| "en-US".into()),
+            index: index_path(|name| env::var_os(name), shared),
+        }
     }
-    let (database, entries) = scan.finish();
-    if let (Some(index), Some(entries)) = (index, entries) {
-        let save = move || {
-            if let Err(error) = write(&index, &entries) {
-                log::warn!("the font index wasn't saved: {}", error.kind());
-            }
+
+    fn launch(
+        self,
+        starter_files: impl FnOnce() -> Vec<PathBuf>,
+        longest_wait: Duration,
+        before_scan: impl FnOnce() + Send + 'static,
+    ) -> (FontSystem, Option<LateFonts>) {
+        let scan = Scan {
+            database: self.database.clone(),
+            ..Scan::new(self.index.as_deref())
         };
-        let _ = thread::Builder::new().name("font-index".into()).spawn(save);
+        if scan.entries.is_empty()
+            && let Some(launched) =
+                self.scan_in_background(starter_files, longest_wait, before_scan)
+        {
+            return launched;
+        }
+        let (fonts, entries) = self.read_all(scan);
+        if let (Some(index), Some(entries)) = (self.index, entries) {
+            let _ = on_worker(move || save(&index, &entries));
+        }
+        (fonts, None)
     }
-    let locale = sys_locale::get_locale().unwrap_or_else(|| "en-US".into());
-    FontSystem::new_with_locale_and_db(locale, database)
+
+    fn scan_in_background(
+        &self,
+        starter_files: impl FnOnce() -> Vec<PathBuf>,
+        longest_wait: Duration,
+        before_scan: impl FnOnce() + Send + 'static,
+    ) -> Option<(FontSystem, Option<LateFonts>)> {
+        let (sender, mut receiver) = oneshot::channel();
+        let installed = self.clone();
+        on_worker(move || {
+            before_scan();
+            let scan = Scan {
+                database: installed.database.clone(),
+                ..Scan::default()
+            };
+            let (fonts, entries) = installed.read_all(scan);
+            let _ = sender.send(fonts);
+            if let (Some(index), Some(entries)) = (installed.index, entries) {
+                save(&index, &entries);
+            }
+        })
+        .ok()?;
+        let in_time = smol::block_on(smol::future::or(
+            async { (&mut receiver).await.ok() },
+            async {
+                smol::Timer::after(longest_wait).await;
+                None
+            },
+        ));
+        if let Some(fonts) = in_time {
+            return Some((fonts, None));
+        }
+        let Some(starters) = self.starters(starter_files()) else {
+            return Some((smol::block_on(receiver).ok()?, None));
+        };
+        if let Ok(Some(fonts)) = receiver.try_recv() {
+            return Some((fonts, None));
+        }
+        let late = async move {
+            let fonts = receiver.await.ok();
+            if fonts.is_none() {
+                log::warn!("the installed fonts weren't read, so text keeps its starter fonts");
+            }
+            fonts
+        };
+        Some((starters, Some(Box::pin(late))))
+    }
+
+    fn read_all(&self, mut scan: Scan) -> (FontSystem, Option<Entries>) {
+        for folder in &self.folders {
+            scan.folder(folder);
+        }
+        let (database, entries) = scan.finish();
+        let fonts = FontSystem::new_with_locale_and_db(self.locale.clone(), database);
+        (fonts, entries)
+    }
+
+    fn starters(&self, files: Vec<PathBuf>) -> Option<FontSystem> {
+        let mut scan = Scan {
+            database: self.database.clone(),
+            ..Scan::default()
+        };
+        let mut chosen = HashSet::new();
+        let files = files.into_iter().filter(|file| {
+            is_font_file(file)
+                && self.folders.iter().any(|folder| file.starts_with(folder))
+                && chosen.insert(file.clone())
+        });
+        for file in files {
+            let _ = scan.file(&file);
+        }
+        let (database, _) = scan.finish();
+        let faces: Vec<ID> = database.faces().map(|face| face.id).collect();
+        let mut fonts = FontSystem::new_with_locale_and_db(self.locale.clone(), database);
+        let draws_latin = |id| {
+            let font = fonts.get_font(id, Weight::NORMAL);
+            font.is_some_and(|font| font.as_swash().charmap().map('m') != 0)
+        };
+        faces.into_iter().any(draws_latin).then_some(fonts)
+    }
+}
+
+fn on_worker(work: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
+    thread::Builder::new().name("font-index".into()).spawn(work)
+}
+
+fn save(index: &Path, entries: &Entries) {
+    if let Err(error) = write(index, entries) {
+        log::warn!("the font index wasn't saved: {}", error.kind());
+    }
+}
+
+fn is_font_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("ttf" | "ttc" | "TTF" | "TTC" | "otf" | "otc" | "OTF" | "OTC")
+    )
 }
 
 fn index_path(env: impl Fn(&str) -> Option<OsString>, shared: bool) -> Option<PathBuf> {
@@ -216,8 +350,7 @@ impl Scan {
             if kind.is_dir() {
                 self.folder(&path);
             } else if kind.is_file()
-                && let Some("ttf" | "ttc" | "TTF" | "TTC" | "otf" | "otc" | "OTF" | "OTC") =
-                    path.extension().and_then(|extension| extension.to_str())
+                && is_font_file(&path)
                 && let Err(error) = self.file(&path)
             {
                 log::warn!("a font file can't be read: {}", error.kind());
@@ -377,9 +510,12 @@ mod tests {
     use super::*;
     use crate::linux::CosmicTextSystem;
     use cosmic_text::{Attrs, fontdb::Family};
-    use gpui::{FontRun, FontWeight, PlatformTextSystem as _, px};
+    use gpui::{
+        FontId, FontRun, FontStyle, FontWeight, PlatformTextSystem as _, RenderGlyphParams, point,
+        px,
+    };
     use gpui_wgpu::font_weights::match_faces;
-    use std::os::unix::fs::symlink;
+    use std::{os::unix::fs::symlink, sync::mpsc};
 
     const FONTS: [(&str, &[u8]); 7] = [
         ("Arabic", include_bytes!("../../tests/fonts/Arabic.ttf")),
@@ -614,7 +750,9 @@ mod tests {
         }
         let expected = FontSystem::new();
         for _ in 0..2 {
-            let actual = font_system();
+            let (actual, late) =
+                InstalledFonts::configured().launch(Vec::new, Duration::ZERO, || {});
+            assert!(late.is_none());
             assert_eq!(actual.locale(), expected.locale());
             assert_eq!(describe(actual.db()), describe(expected.db()));
             for family in [
@@ -818,9 +956,126 @@ mod tests {
     #[test]
     fn launch_never_builds_the_full_scan() {
         let launch = include_str!("platform.rs");
-        assert!(launch.contains("font_index::font_system()"));
+        assert!(launch.contains("font_index::font_system("));
         for scan in ["CosmicTextSystem::new(", "FontSystem::new("] {
             assert!(!launch.contains(scan), "{scan} parses every installed font");
+        }
+        let root = fixture();
+        let (text, _scan) = launch_with_a_held_scan(root.path());
+        assert_eq!(opened(root.path()), ["Primary"]);
+        assert_eq!(text.all_font_names(), ["Ardia Test Primary"]);
+    }
+
+    fn launch_with_a_held_scan(root: &Path) -> (Arc<CosmicTextSystem>, mpsc::Sender<()>) {
+        let installed = InstalledFonts {
+            database: Database::new(),
+            folders: vec![root.join("fonts")],
+            locale: "en-US".into(),
+            index: None,
+        };
+        let (release, held) = mpsc::channel();
+        let (fonts, late) = installed.launch(
+            || vec![root.join("fonts/Primary.ttf")],
+            Duration::ZERO,
+            move || held.recv().unwrap(),
+        );
+        assert!(late.is_some());
+        let text = CosmicTextSystem::with_font_system(fonts, "Ardia Test Primary");
+        (Arc::new(text.with_late_fonts(late)), release)
+    }
+
+    fn test_fonts() -> Vec<gpui::Font> {
+        let mut fonts = Vec::new();
+        for family in ["Primary", "Mono", "Static"] {
+            for weight in [FontWeight::NORMAL, FontWeight::SEMIBOLD, FontWeight::BOLD] {
+                for style in [FontStyle::Normal, FontStyle::Italic] {
+                    let mut font = gpui::font(format!("Ardia Test {family}"));
+                    font.weight = weight;
+                    font.style = style;
+                    fonts.push(font);
+                }
+            }
+        }
+        fonts
+    }
+
+    fn drawn(text: &CosmicTextSystem, sample: &str, font_id: FontId) -> String {
+        let len = sample.len();
+        let line = text.layout_line(sample, px(32.), &[FontRun { len, font_id }]);
+        let runs = line.runs.iter().map(|run| {
+            let params = RenderGlyphParams {
+                font_id: run.font_id,
+                glyph_id: run.glyphs[0].id,
+                font_size: px(32.),
+                subpixel_variant: point(0, 0),
+                scale_factor: 1.,
+                is_emoji: false,
+                subpixel_rendering: false,
+                dilation: 0,
+            };
+            let bounds = text.glyph_raster_bounds(&params);
+            let pixels = bounds.and_then(|bounds| text.rasterize_glyph(&params, bounds));
+            let pixels = pixels.ok();
+            let face = text.font_weight_and_style(run.font_id).unwrap();
+            format!("{face:?} {:?} {pixels:?}", run.glyphs)
+        });
+        let runs: Vec<String> = runs.collect();
+        format!(
+            "{:?} {:?} {:?} {runs:?}",
+            line.width, line.ascent, line.descent
+        )
+    }
+
+    #[test]
+    fn late_fonts_match_a_full_scan_and_keep_the_fonts_in_use() {
+        let root = fixture();
+        fs::remove_file(root.path().join("fonts/Several.ttc")).unwrap();
+        let (text, scan) = launch_with_a_held_scan(root.path());
+        let fonts = test_fonts();
+        let in_use: Vec<(FontId, String)> = fonts
+            .iter()
+            .map(|font| text.font_id(font).unwrap())
+            .map(|font_id| (font_id, drawn(&text, "ImI", font_id)))
+            .collect();
+        scan.send(()).unwrap();
+        assert!(smol::block_on(text.clone().install_late_fonts().unwrap()));
+        assert!(text.clone().install_late_fonts().is_none());
+        for (font_id, before) in &in_use {
+            assert!(drawn(&text, "ImI", *font_id) == *before, "{font_id:?}");
+        }
+        let full = FontSystem::new_with_locale_and_db("en-US".into(), full_scan(root.path()));
+        let full = CosmicTextSystem::with_font_system(full, "Ardia Test Primary");
+        assert_eq!(text.all_font_names(), full.all_font_names());
+        for font in &fonts {
+            let font_id = text.font_id(font).unwrap();
+            assert!(in_use.iter().all(|(old, _)| *old != font_id));
+            for sample in ["ImI", "I中m", "Iก"] {
+                let expected = drawn(&full, sample, full.font_id(font).unwrap());
+                assert!(
+                    drawn(&text, sample, font_id) == expected,
+                    "{sample} {font:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn text_keeps_its_starter_fonts_when_the_scan_dies_or_misses_them() {
+        for scan_dies in [true, false] {
+            let root = fixture();
+            let (text, scan) = launch_with_a_held_scan(root.path());
+            let font_id = text.font_id(&gpui::font("Ardia Test Mono")).unwrap();
+            let before = drawn(&text, "ImI", font_id);
+            if scan_dies {
+                drop(scan);
+            } else {
+                fs::remove_dir_all(root.path().join("fonts")).unwrap();
+                scan.send(()).unwrap();
+            }
+            let installed = smol::block_on(text.clone().install_late_fonts().unwrap());
+            assert_eq!(installed, !scan_dies);
+            assert!(drawn(&text, "ImI", font_id) == before);
+            assert!(text.font_id(&gpui::font("Ardia Test Primary")).is_ok());
         }
     }
 

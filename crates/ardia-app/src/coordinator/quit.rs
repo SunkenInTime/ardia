@@ -27,6 +27,14 @@ impl AppCoordinator {
         self.begin_shutdown_within(crate::sync_engine::QUIT_WAIT)
     }
 
+    pub fn begin_shutdown_with_a_drain_to_follow(&self) -> bool {
+        self.hold_for_quit();
+        let deadline = std::time::Instant::now() + crate::sync_engine::QUIT_WAIT;
+        let stopped = crate::sync_engine::ui_bridge::stop_with_another_to_follow_by(self, deadline);
+        self.stop_extras();
+        stopped.succeeded
+    }
+
     pub fn begin_shutdown_within(&self, sync_wait: std::time::Duration) -> bool {
         self.hold_for_quit();
         self.finish_shutdown_by(std::time::Instant::now() + sync_wait)

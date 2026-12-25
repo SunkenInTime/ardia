@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/file_arms/paths.rs",
+  "stubs": {
+    "unsupported::private_folder": "tracked:#13556",
+    "unsupported::resolved": "tracked:#13556"
+  }
+}

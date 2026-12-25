@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/app_icon_choice/linux.rs",
+  "stubs": {
+    "show_on_taskbar": "desktop-only:linux-sets-the-window-icon-instead"
+  }
+}

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import { cfgHolds, declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesses.mjs";
-import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, suiteHarnesses, trackedFiles } from "./kani.mjs";
+import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, slowProofs, suiteHarnesses, trackedFiles } from "./kani.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -172,6 +172,14 @@ test("a run fails for a failed, a missing and an unexpected proof", () => {
   assert.deepEqual(judge(["a::two"], [{ name: "a::two", ok: true, seconds: 1 }]), []);
 });
 
+test("a proof slow enough to hold up its suite alone is named", () => {
+  const took = (name, seconds) => ({ name, ok: true, seconds });
+  assert.deepEqual(slowProofs([took("a::quick", 98.2), took("a::limit", 180), took("a::unfinished", null)]), []);
+  const [slow, ...others] = slowProofs([took("a::quick", 98.2), took("a::slow", 301.8)]);
+  assert.match(slow, /^a::slow took 302 s, over 180 s/);
+  assert.deepEqual(others, []);
+});
+
 test("a change runs the suites that compile it and no others", () => {
   const affected = (...paths) => affectedSuites(paths).map((suite) => suite.name);
   assert.deepEqual(affected(["docs", "nothing-reads-this.txt"].join("/")), []);
@@ -226,8 +234,40 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const workflow = YAML.parse(text);
   assert.equal(workflow.env.KANI_VERSION, readRegistry().kani);
   assert.ok(workflow.on.schedule.length, "every suite runs on a schedule");
-  const checkout = workflow.jobs.plan.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
-  assert.equal(checkout.with["sparse-checkout"], undefined, "the coverage check has to see every tracked source");
+  const planCheckouts = workflow.jobs.plan.steps.filter((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(planCheckouts.length, 2, "plan uses sparse checkout on pull_request and full checkout on schedule/dispatch");
+  const prCheckout = planCheckouts.find((step) => step.if === "github.event_name == 'pull_request'");
+  const fullCheckout = planCheckouts.find((step) => step.if === "github.event_name != 'pull_request'");
+  assert.ok(prCheckout && fullCheckout);
+  assert.equal(prCheckout.with["fetch-depth"], 2);
+  assert.equal(prCheckout.with.filter, "blob:none");
+  assert.equal(prCheckout.with["sparse-checkout-cone-mode"], false);
+  assert.equal(fullCheckout.with.filter, "blob:none");
+  assert.equal(fullCheckout.with["sparse-checkout"], undefined, "scheduled and dispatched runs check out every tracked source for coverage");
+  const planSparse = prCheckout.with["sparse-checkout"].trim().split("\n").map((line) => line.trim());
+  assert.deepEqual(planSparse, [
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/crates/",
+    "/packages/core-rs/",
+    "/third_party/gpui/",
+    "/scripts/ci/kani*",
+    "/scripts/lib/cargo-path.sh",
+    "/.github/workflows/kani.yml",
+  ]);
+  const inPlanSparse = (path) =>
+    planSparse.some((entry) => {
+      const clean = entry.replace(/^\//, "");
+      if (clean.endsWith("/")) return path.startsWith(clean);
+      if (clean.endsWith("*")) return path.startsWith(clean.slice(0, -1));
+      return path === clean;
+    });
+  for (const suite of readRegistry().suites) {
+    const { harnesses, inputs } = suiteHarnesses(suite);
+    for (const path of [...inputs, ...harnesses.map((found) => found.file)]) {
+      assert.ok(inPlanSparse(path), `plan sparse-checkout must include ${path} for suite ${suite.name}`);
+    }
+  }
   const folders = workflow.on.pull_request.paths.filter((path) => path.endsWith("/**")).map((path) => path.slice(0, -2));
   const outside = declaredHarnesses(REPO, trackedFiles()).filter(({ file }) => !folders.some((folder) => file.startsWith(folder)));
   assert.deepEqual(outside, []);
@@ -280,7 +320,9 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   const cachesWorkflow = readFileSync(join(REPO, ".github/workflows/caches.yml"), "utf8");
   for (const suite of suites.filter((entry) => entry.targetCache)) {
     assert.equal(targetArg(suite), `target/kani/${suite.targetCache}`, `${suite.name} targetDir matches targetCache`);
-    assert.ok(cachesWorkflow.includes(`--newest-only kani-target-v1-Linux-X64-${suite.targetCache}-`), `caches.yml retains ${suite.targetCache}`);
+  }
+  for (const prefix of ["kani-tool-v1-", "kani-cargo-v1-", "kani-target-v1-"]) {
+    assert.ok(cachesWorkflow.includes(`--drop-prefix ${prefix}`), `caches.yml drops ${prefix}`);
   }
 });
 

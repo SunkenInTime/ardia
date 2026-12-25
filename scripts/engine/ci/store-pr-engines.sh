@@ -40,19 +40,29 @@ gh_retry_read() { python3 -I "$here/gh_retry.py" read -- "$@"; }
 gh_retry_write() { python3 -I "$here/gh_retry.py" write -- "$@"; }
 engines_gh_read() { GH_TOKEN=$ENGINES_TOKEN gh_retry_read gh "$@"; }
 engines_gh_write() { GH_TOKEN=$ENGINES_TOKEN gh_retry_write gh "$@"; }
-command -v age >/dev/null || sudo apt-get install -y -qq age >/dev/null
-identity=$(mktemp)
-budget_file=""
+identity="" budget_file=""
+trap 'rm -f ${identity:+"$identity"} ${budget_file:+"$budget_file"}' EXIT
 if [ -z "${GH_RETRY_BUDGET_FILE:-}" ]; then
   budget_file=$(mktemp)
   printf '%s\n' "${GH_RETRY_BUDGET_SECONDS:-600}" >"$budget_file"
   export GH_RETRY_BUDGET_FILE=$budget_file
 fi
-trap 'rm -f "$identity" ${budget_file:+"$budget_file"}' EXIT
-printf '%s\n' "$AGE_IDENTITY" >"$identity"
 rm -rf "$work" && mkdir -p "$work"
 echo '[]' >"$work/stored.json"
 tag="pr-$pr"
+
+gh_retry_read gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
+  --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' |
+  sort -k1,1nr >"$work/artifacts.txt"
+
+if [ ! -s "$work/artifacts.txt" ]; then
+  echo "no engine artifacts in run $run"
+  exit 0
+fi
+
+command -v age >/dev/null || sudo apt-get install -y -qq age >/dev/null
+identity=$(mktemp)
+printf '%s\n' "$AGE_IDENTITY" >"$identity"
 
 engines_gh_read release view "$tag" -R "$engines" >/dev/null 2>&1 ||
   engines_gh_write release create "$tag" -R "$engines" --prerelease --latest=false --title "Pull request #$pr" \
@@ -61,10 +71,6 @@ engines_gh_read release view "$tag" -R "$engines" >/dev/null 2>&1 ||
 existing_assets() {
   engines_gh_read release view "$tag" -R "$engines" --json assets --jq '.assets[] | "\(.name)\t\(.size)"'
 }
-
-gh_retry_read gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
-  --jq '.artifacts[] | select(.expired == false) | select(.name | test("^engine-(linux-x64|win-x64|mac-arm64)$")) | "\(.id) \(.name) \(.size_in_bytes)"' |
-  sort -k1,1nr >"$work/artifacts.txt"
 
 declare -A done_platform=()
 stored_ids=()

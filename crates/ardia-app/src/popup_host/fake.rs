@@ -1,15 +1,15 @@
 use std::collections::HashSet;
 
-use ardia_platform::OsKind;
 use ardia_platform::popup::PopupPolicy;
-use ardia_state::WindowId;
+use ardia_platform::{HostWindowHandle, OsKind};
 use ardia_state::shortcuts::Modifiers;
+use ardia_state::{TabId, WindowId};
 use ardia_ui::NativeMenuItem;
 use ardia_ui::native_popover::PopoverEvent;
 use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use parking_lot::Mutex;
 
-use super::{MenuAnswer, MenuBounds, PopupHostBridge};
+use super::{MenuAnswer, MenuBounds, PageHold, PopoverPresenter, PopupHostBridge};
 use crate::AppCoordinator;
 use crate::host_window::fake::DesktopProfile;
 
@@ -39,9 +39,9 @@ impl PopupPolicy for FakePopupHostBridge {
     }
 }
 
-impl PopupHostBridge for FakePopupHostBridge {
-    fn popup_menu(&self, items: &[NativeMenuItem], _: MenuBounds, answer: MenuAnswer) {
-        answer(items.first().map(|item| item.id.clone()));
+impl PopoverPresenter for FakePopupHostBridge {
+    fn prepare_popovers(&self) -> bool {
+        self.native_popovers()
     }
 
     fn show_popover(&self, json: &str) -> Option<UnboundedReceiver<PopoverEvent>> {
@@ -62,17 +62,34 @@ impl PopupHostBridge for FakePopupHostBridge {
             let _ = sender.unbounded_send(PopoverEvent::Closed);
         }
     }
+}
 
-    fn hold_page(&self, _: &AppCoordinator, window: &WindowId) {
-        self.held.lock().insert(window.clone());
+impl PopupHostBridge for FakePopupHostBridge {
+    fn observe_menus(&self) {}
+
+    fn popup_menu(&self, items: &[NativeMenuItem], _: MenuBounds, answer: MenuAnswer) {
+        answer(items.first().map(|item| item.id.clone()));
     }
 
-    fn release_page(&self, window: &WindowId) {
-        self.held.lock().remove(window);
+    fn page_surface(
+        &self,
+        _: &gpui::Window,
+        _: gpui::AnyWindowHandle,
+        _: &gpui::App,
+    ) -> Option<HostWindowHandle> {
+        None
     }
 
-    fn forget_window(&self, _: &AppCoordinator, window: &WindowId) {
-        self.release_page(window);
+    fn hold_page(&self, _: &AppCoordinator, window: &WindowId, hold: PageHold) {
+        let mut held = self.held.lock();
+        match hold {
+            PageHold::Hold => held.insert(window.clone()),
+            PageHold::Release | PageHold::Forget => held.remove(window),
+        };
+    }
+
+    fn pointer_from_bottom(&self, _: &AppCoordinator, _: &TabId) -> Option<f64> {
+        None
     }
 
     fn switcher_keys_held(&self, _: Modifiers) -> bool {

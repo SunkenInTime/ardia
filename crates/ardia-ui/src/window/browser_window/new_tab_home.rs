@@ -2,12 +2,22 @@ use ardia_state::new_tab_extensions::NewTabChoice;
 use ardia_state::{Action, GroupId, NewTab, TabId, Topics};
 use gpui::{Context, Window};
 
-use super::BrowserWindowView;
+use super::{BrowserWindowView, Destination};
+
+impl Destination {
+    pub(super) fn new_tab(&self) -> NewTab {
+        match self {
+            Destination::NewTabCommand => NewTab::by_command(),
+            _ => NewTab::default(),
+        }
+    }
+}
 
 impl BrowserWindowView {
     pub(crate) fn open_new_tab_home(
         &self,
         home: &NewTabChoice,
+        tab: NewTab,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<TabId> {
@@ -23,7 +33,7 @@ impl BrowserWindowView {
             window: self.window_id.clone(),
             tab: NewTab {
                 url: home.url.clone(),
-                ..NewTab::default()
+                ..tab
             },
         });
         let tab = active().filter(|id| Some(id) != before.as_ref())?;
@@ -41,7 +51,7 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) {
         let home = self.host.new_tab_home(&self.window_id);
-        if let Some(tab) = self.open_new_tab_home(&home, window, cx) {
+        if let Some(tab) = self.open_new_tab_home(&home, NewTab::default(), window, cx) {
             self.host.dispatch(Action::AddToGroup {
                 group,
                 tabs: vec![tab.clone()],

@@ -206,6 +206,26 @@ if [ "$channel" = stable ] && [ "$arch" = arm64 ]; then
   fi
 fi
 
+check_intel_redirects() {
+  local intel_feed intel_dmg feed_redirect redirects pair from to answer
+  intel_feed="$(mac_feed_name x86_64)"
+  intel_dmg="$(mac_nightly_dmg_name x86_64)"
+  feed_redirect="$LATEST_DOWNLOAD_URL/$intel_feed"
+  redirects=("https://ardia.dev/$intel_feed $feed_redirect")
+  [ "$channel" = nightly ] && redirects+=("https://ardia.dev/nightly-intel $REPO_URL/releases/download/nightly/$intel_dmg")
+  for pair in "${redirects[@]}"; do
+    read -r from to <<<"$pair"
+    answer="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code} %{redirect_url}' "$from" 2>/dev/null || true)"
+    answer="${answer% }"
+    case "$answer" in
+      "301 $to" | "302 $to" | "307 $to" | "308 $to") echo "PASS  $from redirects to $to" ;;
+      *)
+        [ "$dry" = 1 ] && echo "note: $from answers '${answer:-nothing}', not a redirect to $to: deploy the site (infra/site/nginx.conf) before the real publish" \
+          || die "$from answers '${answer:-nothing}', not a redirect to $to: deploy the site (infra/site/nginx.conf) first, so nothing is uploaded that Intel copies can't reach"
+        ;;
+    esac
+  done
+}
 merged="$feed"
 [ "$dry" = 1 ] && merged="$work/$feed_name"
 feed_tag="$stable_tag"
@@ -261,21 +281,7 @@ if [ "$arch" != arm64 ]; then
     [ "$dry" = 1 ] && echo "note: the latest release is $stable_tag, not v$version: a real $arch publish of $version waits for v$version to be latest" \
       || die "the latest release is $stable_tag, not v$version: $feed_name is served from the latest release, so a $arch $version published now would never reach Intel copies; ship the $arch build of $stable_tag instead (nothing was uploaded)"
   fi
-  feed_redirect="$LATEST_DOWNLOAD_URL/$feed_name"
-  redirects=("https://ardia.dev/$feed_name $feed_redirect")
-  [ "$channel" = nightly ] && redirects+=("https://ardia.dev/nightly-intel $REPO_URL/releases/download/nightly/$nightly_dmg_name")
-  for pair in "${redirects[@]}"; do
-    read -r from to <<<"$pair"
-    answer="$(curl -sS -o /dev/null --max-time 15 -w '%{http_code} %{redirect_url}' "$from" 2>/dev/null || true)"
-    answer="${answer% }"
-    case "$answer" in
-      "301 $to" | "302 $to" | "307 $to" | "308 $to") echo "PASS  $from redirects to $to" ;;
-      *)
-        [ "$dry" = 1 ] && echo "note: $from answers '${answer:-nothing}', not a redirect to $to: deploy the site (infra/site/nginx.conf) before the real publish" \
-          || die "$from answers '${answer:-nothing}', not a redirect to $to: deploy the site (infra/site/nginx.conf) first, so nothing is uploaded that Intel copies can't reach"
-        ;;
-    esac
-  done
+  check_intel_redirects
 elif [ "$channel" = stable ]; then
   latest_version="${stable_tag#v}"
   [ "$version" != "$latest_version" ] && [ "$(printf '%s\n%s\n' "$latest_version" "$version" | sort -V | tail -1)" = "$version" ] \
@@ -294,10 +300,19 @@ fi
 sha256_of() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{ print $1 }'; else shasum -a 256 "$1" | awk '{ print $1 }'; fi
 }
-upload_parallel() {
-  local tag="$1" clobber="$2" pids=() failed=0 file rc flag=() ordered=() max_jobs=10 use_wait_np=0 done_pid next_pids=() p
-  shift 2
+upload_asset() {
+  local tag="$1" clobber="$2" file="$3" attempt flag=()
   [ "$clobber" = 1 ] && flag=(--clobber)
+  for attempt in 1 2 3; do
+    if gh release upload "$tag" -R "$REPO" ${flag[@]+"${flag[@]}"} "$file"; then return 0; fi
+    [ "$attempt" = 3 ] || { echo "note: uploading ${file##*/} to $tag failed (attempt $attempt of 3), trying again" >&2; sleep $((attempt * 5)); }
+    flag=(--clobber)
+  done
+  return 1
+}
+upload_parallel() {
+  local tag="$1" clobber="$2" pids=() failed=0 file rc ordered=() max_jobs=10 use_wait_np=0 done_pid next_pids=() p
+  shift 2
   if [ "${BASH_VERSINFO[0]:-0}" -gt 5 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 5 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 1 ]; }; then
     use_wait_np=1
   fi
@@ -313,7 +328,7 @@ upload_parallel() {
     ordered=("$@")
   fi
   for file in "${ordered[@]}"; do
-    gh release upload "$tag" -R "$REPO" ${flag[@]+"${flag[@]}"} "$file" &
+    upload_asset "$tag" "$clobber" "$file" &
     pids+=("$!")
     if [ "${#pids[@]}" -ge "$max_jobs" ]; then
       if [ "$use_wait_np" = 1 ]; then
@@ -342,19 +357,24 @@ upload_parallel() {
   [ "$failed" = 0 ]
 }
 upload_missing() {
-  local tag="$1" listed file name missing=()
+  local tag="$1" listed names digest file name missing=()
   shift
-  if ! listed="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null)"; then
+  if ! listed="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[] | "\(.name)\t\(.digest // "")"' 2>/dev/null)"; then
     [ "$dry" = 1 ] || die "couldn't list $tag's assets"
     listed=""
   fi
+  names="$(cut -f1 <<<"$listed")"
   for file in "$@"; do
     name="${file##*/}"
-    if grep -qxF "$name" <<<"$listed"; then
-      rm -rf "$work/existing" && mkdir -p "$work/existing"
-      gh release download "$tag" -R "$REPO" -p "$name" -D "$work/existing" >/dev/null 2>&1 || die "couldn't download $tag's $name to compare it with $file"
-      [ "$(sha256_of "$work/existing/$name")" = "$(sha256_of "$file")" ] \
-        || die "$tag already has a different $name (SHA-256 $(sha256_of "$work/existing/$name"), this build's is $(sha256_of "$file")): remove it by hand if it is a broken upload"
+    if grep -qxF "$name" <<<"$names"; then
+      digest="$(awk -F'\t' -v name="$name" '$1 == name { sub(/^sha256:/, "", $2); print $2; exit }' <<<"$listed")"
+      if ! [[ "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+        rm -rf "$work/existing" && mkdir -p "$work/existing"
+        gh release download "$tag" -R "$REPO" -p "$name" -D "$work/existing" >/dev/null 2>&1 || die "couldn't download $tag's $name to compare it with $file"
+        digest="$(sha256_of "$work/existing/$name")"
+      fi
+      [ "$digest" = "$(sha256_of "$file")" ] \
+        || die "$tag already has a different $name (SHA-256 $digest, this build's is $(sha256_of "$file")): remove it by hand if it is a broken upload"
       echo "PASS  $tag already has this $name (same SHA-256), so it isn't uploaded again"
     else
       missing+=("$file")
@@ -369,6 +389,17 @@ upload_missing() {
     fi
   fi
 }
+upload_intel_early() {
+  local intel_stem file files=()
+  intel_stem="$(mac_asset_stem "$version" x86_64)"
+  for file in "$intel_stem.dmg" "$intel_stem.zip" "$(app_symbols_name "$version" x86_64)" "$(app_uuids_name "$version" x86_64)"; do
+    [ -s "$PUBLISH_INTEL_DIST/$file" ] || return 1
+    files+=("$PUBLISH_INTEL_DIST/$file")
+  done
+  (check_intel_redirects) || return 1
+  upload_parallel "v$version" 0 "${files[@]}"
+}
+intel_upload_pid=""
 if [ "$arch" != arm64 ]; then
   versioned=()
   for file in "${assets[@]}"; do [ "$file" = "$feed" ] || versioned+=("$file"); done
@@ -382,6 +413,10 @@ else
     echo "+ gh release create v$version -R $REPO ${release_flags[*]} --verify-tag --title Ardia $version --notes-file $dist/release-notes.md ${assets[*]}"
     gh release create "v$version" -R "$REPO" --draft "${release_flags[@]}" --verify-tag --title "Ardia $version" \
       --notes-file "$dist/release-notes.md"
+    if [ -n "${PUBLISH_INTEL_DIST:-}" ]; then
+      upload_intel_early &
+      intel_upload_pid=$!
+    fi
     upload_parallel "v$version" 0 "${assets[@]}"
     gh release edit "v$version" -R "$REPO" --draft=false "${release_flags[@]}"
   fi
@@ -473,6 +508,9 @@ tap() {
 [ "$dry" = 1 ] && { tap "$version" --dry-run || true; echo "dry run: nothing published"; exit 0; }
 status=0
 [ "$windows_feeds_live" = 1 ] || status=1
+if [ -n "$intel_upload_pid" ]; then
+  wait "$intel_upload_pid" || echo "note: the early upload of the x86_64 files didn't finish, so the x86_64 publish uploads what is missing"
+fi
 tap "$version" || { echo "FAIL  the Homebrew tap's cask is $version"; status=1; }
 intel_pid=""
 if [ "$status" = 0 ] && [ "$arch" = arm64 ] && [ -n "${PUBLISH_INTEL_DIST:-}" ]; then

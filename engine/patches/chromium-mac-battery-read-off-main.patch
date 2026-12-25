@@ -1,0 +1,98 @@
+On a Mac, Chromium asks the system for the battery state on the main thread at every power notice, once for the power
+status and once for the battery sampler. IOServiceGetMatchingService and IORegistryEntryCreateCFProperties wait for the
+answer with no limit, up to 14 seconds in freeze reports.
+
+The first read stays where it is, because startup needs an answer. Every later one runs on a worker, as Chromium's own
+Windows provider does. There is one read at a time: notices during a read lead to one more read after it, so an old
+answer never replaces a newer one. An answer that never comes leaves the last known state in place. The worker task is
+skipped or left behind at shutdown, and nothing is called back once the provider is gone.
+
+--- a/base/power_monitor/battery_level_provider_mac.mm
++++ b/base/power_monitor/battery_level_provider_mac.mm
+@@ -7,10 +7,17 @@
+ #import <Foundation/Foundation.h>
+ #include <IOKit/IOKitLib.h>
+ 
++#include <utility>
++#include <vector>
++
+ #import "base/apple/bridging.h"
+ #import "base/apple/foundation_util.h"
+ #include "base/apple/scoped_cftyperef.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
+ #include "base/mac/scoped_ioobject.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/thread_pool.h"
+ 
+ namespace base {
+ 
+@@ -22,11 +29,53 @@
+   void GetBatteryState(
+       base::OnceCallback<void(const std::optional<BatteryState>&)> callback)
+       override {
+-    std::move(callback).Run(GetBatteryStateImpl());
++    if (!std::exchange(has_first_state_, true)) {
++      std::move(callback).Run(GetBatteryStateImpl());
++      return;
++    }
++    asked_since_read_began_.push_back(std::move(callback));
++    if (waiting_for_read_.empty()) {
++      ReadOnWorker();
++    }
+   }
+ 
+  private:
+-  std::optional<BatteryState> GetBatteryStateImpl();
++  using StateCallback =
++      base::OnceCallback<void(const std::optional<BatteryState>&)>;
++
++  static std::optional<BatteryState> GetBatteryStateImpl();
++
++  void ReadOnWorker() {
++    waiting_for_read_ = std::exchange(asked_since_read_began_, {});
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++        base::BindOnce(&BatteryLevelProviderMac::GetBatteryStateImpl),
++        base::BindOnce(&BatteryLevelProviderMac::OnRead,
++                       weak_ptr_factory_.GetWeakPtr()));
++  }
++
++  void OnRead(const std::optional<BatteryState>& battery_state) {
++    std::vector<StateCallback> answered =
++        std::exchange(waiting_for_read_, {});
++    if (!asked_since_read_began_.empty()) {
++      ReadOnWorker();
++    }
++    base::WeakPtr<BatteryLevelProviderMac> alive =
++        weak_ptr_factory_.GetWeakPtr();
++    for (StateCallback& callback : answered) {
++      if (!alive) {
++        return;
++      }
++      std::move(callback).Run(battery_state);
++    }
++  }
++
++  bool has_first_state_ = false;
++  std::vector<StateCallback> waiting_for_read_;
++  std::vector<StateCallback> asked_since_read_began_;
++  base::WeakPtrFactory<BatteryLevelProviderMac> weak_ptr_factory_{this};
+ };
+ 
+ std::unique_ptr<BatteryLevelProvider> BatteryLevelProvider::Create() {
+--- a/base/power_monitor/power_monitor_device_source_mac.mm
++++ b/base/power_monitor/power_monitor_device_source_mac.mm
+@@ -26,8 +26,8 @@
+ 
+ void PowerMonitorDeviceSource::GetBatteryState() {
+   DCHECK(battery_level_provider_);
+-  // base::Unretained is safe because the callback is immediately invoked
+-  // inside `BatteryLevelProvider::GetBatteryState()`.
++  // base::Unretained is safe because `this` owns `battery_level_provider_`,
++  // which never invokes the callback after it is destroyed.
+   battery_level_provider_->GetBatteryState(
+       base::BindOnce(&PowerMonitorDeviceSource::OnBatteryStateReceived,
+                      base::Unretained(this)));

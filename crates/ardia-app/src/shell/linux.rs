@@ -1,15 +1,17 @@
-use crate::shell::Shell;
-#[cfg(not(windows))]
-use crate::shell::ShellBackend;
-use crate::shell::ShellMode;
-#[cfg(not(windows))]
-use ardia_state::{WindowId, windows::WindowKind};
-#[cfg(not(windows))]
-use gpui::AnyWindowHandle;
-use gpui::App;
 use std::sync::Arc;
+
+use ardia_state::{WindowId, windows::WindowKind};
+use ardia_ui::UtilityWindowKind;
+use gpui::{AnyWindowHandle, App, Window};
+
+use crate::coordinator::AppCoordinator;
+use crate::shell::{DownloadsQuestion, Shell, ShellBackend, ShellMode};
+
 impl ShellBackend for Shell {
-    fn install_controls(cx: &mut App, _: ShellMode) {
+    const QUIT_WORDS: (&str, &str) = ("Quit", "quit");
+    const SHOW_ONBOARDING_INTRO: bool = false;
+
+    fn install_controls(cx: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {
         ardia_ui::alert::install_prompt_builder(cx);
     }
 
@@ -24,12 +26,32 @@ impl ShellBackend for Shell {
     }
 
     fn utility_placement(
-        kind: ardia_ui::UtilityWindowKind,
+        kind: UtilityWindowKind,
         data_dir: Option<&std::path::Path>,
         cx: &App,
     ) -> Option<ardia_ui::UtilityPlacement> {
         crate::window_frames::saved_utility_placement(kind, data_dir, false, cx)
     }
+
+    fn show_downloads(
+        question: &DownloadsQuestion,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> futures::channel::oneshot::Receiver<usize> {
+        ardia_ui::host::confirmation_prompt(
+            false,
+            &question.detail,
+            &question.leave,
+            &question.keep,
+        )
+        .show(window, cx, &question.title)
+    }
+
+    fn install_identity(_: &mut App) {}
+    fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
+    fn restore_minimized(_: &mut Window) {}
+    fn activate_app(_: &mut App) {}
+    fn dismiss_quit_question(_: u64) {}
 }
 
 pub use crate::linux_update_kind::UpdateNotice;

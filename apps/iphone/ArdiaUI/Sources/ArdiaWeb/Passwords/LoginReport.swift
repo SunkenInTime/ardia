@@ -110,8 +110,8 @@ nonisolated public struct SaveOffer: Hashable, Sendable {
 
 nonisolated public enum SaveDecision: Hashable, Sendable {
   case none
-  case save
-  case update
+  case save(profile: String)
+  case update(profile: String)
 }
 
 nonisolated public enum SaveOutcome: Hashable, Sendable {
@@ -124,7 +124,7 @@ nonisolated public enum SaveOutcome: Hashable, Sendable {
   var offersToSave: Bool { get }
   func logins(for origin: LoginOrigin) async -> [SavedLogin]
   func decide(origin: LoginOrigin, username: String, password: String) async -> SaveDecision
-  func save(origin: LoginOrigin, username: String, password: String) async -> SaveOutcome
+  func save(origin: LoginOrigin, username: String, password: String, profile: String) async -> SaveOutcome
   func password(for login: SavedLogin, origin: LoginOrigin) async -> String?
 }
 
@@ -133,7 +133,7 @@ nonisolated public enum SaveOutcome: Hashable, Sendable {
   public var offersToSave: Bool { false }
   public func logins(for origin: LoginOrigin) async -> [SavedLogin] { [] }
   public func decide(origin: LoginOrigin, username: String, password: String) async -> SaveDecision { .none }
-  public func save(origin: LoginOrigin, username: String, password: String) async -> SaveOutcome { .failed }
+  public func save(origin: LoginOrigin, username: String, password: String, profile: String) async -> SaveOutcome { .failed }
   public func password(for login: SavedLogin, origin: LoginOrigin) async -> String? { nil }
 }
 

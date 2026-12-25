@@ -56,6 +56,11 @@ const REVIEWED: &[(&str, &str)] = &[
         "token-captured",
     ),
     ("dev_hot_tokens/macos.rs start block", "no-telemetry"),
+    ("drag_sessions/macos.rs guard_source block", "per-event"),
+    (
+        "drag_sessions/macos.rs guarded_drag_image block",
+        "per-event",
+    ),
     (
         "download_hooks.rs recover_download_moves thread",
         "token-captured",
@@ -376,7 +381,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("page_window_drag/macos.rs queued", "data"),
     ("plugins/v3/event_journal.rs disk_tx", "data"),
     ("plugins/v3/event_journal.rs events", "data"),
-    ("plugins/v3/event_journal.rs pending_wipes", "data"),
+    ("plugins/v3/event_journal/disk.rs pending_wipes", "data"),
     ("plugins/v3/host/cdp.rs closed_unseen", "data"),
     ("plugins/v3/inspector/audit.rs entries", "data"),
     ("plugins/v3/inspector/ledger.rs tail", "data"),

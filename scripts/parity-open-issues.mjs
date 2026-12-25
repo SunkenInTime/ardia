@@ -94,6 +94,21 @@ export async function issueStates(numbers, options) {
   return states;
 }
 
+export async function checkOpenIssues({ refs = trackedIssueRefs(), repository, token, pullRequest = null, tablesChanged = true, request = fetch }) {
+  const options = { repository, token, request };
+  if (tablesChanged) {
+    const [states, closing] = await Promise.all([
+      issueStates([...refs.keys()], options),
+      pullRequest ? issuesClosedBy(pullRequest, options) : [],
+    ]);
+    return errorsAfterMerge(refs, states, closing, { tablesChanged: true });
+  }
+  const closing = pullRequest ? await issuesClosedBy(pullRequest, options) : [];
+  const overlapping = [...new Set(closing.filter((number) => refs.has(number)))];
+  const states = overlapping.length > 0 ? await issueStates(overlapping, options) : new Map();
+  return errorsAfterMerge(refs, states, closing, { tablesChanged: false });
+}
+
 if (
   process.argv[1] &&
   existsSync(process.argv[1]) &&
@@ -107,11 +122,8 @@ if (
   const refs = trackedIssueRefs();
   const repository = process.env.GITHUB_REPOSITORY ?? "ardia-browser/ardia";
   const pullRequest = Number(process.env.PR_NUMBER) || null;
-  const [states, closing] = await Promise.all([
-    issueStates([...refs.keys()], { repository, token }),
-    pullRequest ? issuesClosedBy(pullRequest, { repository, token }) : [],
-  ]);
-  const errors = errorsAfterMerge(refs, states, closing, { tablesChanged: process.env.TABLES_CHANGED !== "false" });
+  const tablesChanged = process.env.TABLES_CHANGED !== "false";
+  const errors = await checkOpenIssues({ refs, repository, token, pullRequest, tablesChanged });
   for (const error of errors) console.error(`parity-open-issues: ${error}`);
   if (errors.length > 0) process.exit(1);
   console.log(`parity-open-issues: ok (${refs.size} open issues)`);

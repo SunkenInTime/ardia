@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/telemetry_events/platform/windows.rs",
+  "stubs": {
+    "load_average": "desktop-only:windows-has-no-load-average"
+  }
+}

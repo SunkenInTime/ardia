@@ -1,0 +1,36 @@
+id: page-opened-without-blocker-check
+language: rust
+severity: error
+message: "A function that gives a page to a profile also checks for the profile's content blocker: the engine may have reopened the profile without uBlock Origin after its last page closed, and then the page loads its ads."
+note: "Call blocker_ready_for_page in the function that calls open_tab or restore_tab, before the page opens. Call bring_back_blocker in the function that calls adopt_offer, after the offer is adopted: asking about the profile first can make the engine forget it and discard the tab. This rule only sees that both calls are in one function, not their order (#15271). List a page that never shows a site with ads in allow.txt."
+files:
+  - crates/ardia-app/src/**/*.rs
+ignores:
+  - "**/tests/**"
+  - "**/tests.rs"
+  - "**/*_tests.rs"
+rule:
+  all:
+    - any:
+        - all:
+            - any:
+                - pattern: $ENGINE.open_tab($$$ARGS)
+                - pattern: $ENGINE.restore_tab($$$ARGS)
+            - not:
+                inside:
+                  stopBy: end
+                  kind: function_item
+                  has:
+                    stopBy: end
+                    pattern: $APP.blocker_ready_for_page($PROFILE)
+        - all:
+            - pattern: $ENGINE.adopt_offer($$$ARGS)
+            - not:
+                inside:
+                  stopBy: end
+                  kind: function_item
+                  has:
+                    stopBy: end
+                    pattern: $APP.bring_back_blocker($PROFILE)
+    - not:
+        matches: in-test-code

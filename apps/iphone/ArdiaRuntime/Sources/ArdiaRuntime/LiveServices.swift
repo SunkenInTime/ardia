@@ -82,8 +82,8 @@ public final class LiveServices {
       actions: LibraryActions(
         cancelDownload: { [weak web] id in web?.downloads.cancel(activityID: id) },
         retryDownload: { [weak model] url in
-          guard let model, let validated = try? model.core.validateExternalUrl(url.absoluteString, source: .typed) else { return }
-          model.openPage(validated)
+          guard let model else { return false }
+          return LiveLibrarySource.retryDownload(url, model: model)
         },
         retryPrivateDownload: { [weak web, weak model] id in
           guard let model, let downloads = web?.downloads else { return false }
@@ -375,6 +375,7 @@ public final class LiveServices {
     guard !Task.isCancelled, isCurrent() else { return false }
     services?.nightShade.forgetTones()
     let icons = await FaviconLoader.shared.forget()
+    guard !Task.isCancelled, isCurrent() else { return false }
     await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
     guard !Task.isCancelled, isCurrent() else { return false }
     let widgets = await services?.forgetWidgetTabs() ?? true

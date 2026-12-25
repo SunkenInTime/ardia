@@ -184,6 +184,13 @@ mod tests {
         slot_for(&config, &data)
     }
 
+    fn start_with_the_rules_read(app: &AppCoordinator) {
+        assert!(app.loaded_hooks().is_empty());
+        app.set_waker(|| {});
+        app.start();
+        app.pump();
+    }
+
     fn wait_for_the_reader(slot: &RuleSlot) {
         while slot.links.asked.lock().is_some() {
             std::thread::yield_now();
@@ -243,9 +250,7 @@ mod tests {
     fn links_from_another_app_still_open_once_a_stalled_disk_answers() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (_dir, app) = coordinator_waiting(NO_HOOKS, Duration::ZERO);
-        app.set_waker(|| {});
-        app.start();
-        app.pump();
+        start_with_the_rules_read(&app);
         let slot = slot_of(&app);
         let links = ["https://one.test/", "https://two.test/"];
         let stalled = slot.loaded.lock();
@@ -370,9 +375,7 @@ mod tests {
     fn links_open_after_the_reader_crashed_and_so_do_the_ones_that_came_meanwhile() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let (_dir, app) = coordinator_waiting(NO_HOOKS, Duration::ZERO);
-        app.set_waker(|| {});
-        app.start();
-        app.pump();
+        start_with_the_rules_read(&app);
         let slot = slot_of(&app);
         let ends = |ended: &dyn Fn(&Option<Vec<Ask>>) -> bool| {
             let until = Instant::now() + Duration::from_secs(20);

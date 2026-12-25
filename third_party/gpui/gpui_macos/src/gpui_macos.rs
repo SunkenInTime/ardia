@@ -28,6 +28,7 @@ pub mod metal_renderer {
 }
 
 mod platform;
+mod screen_rates;
 mod window;
 mod window_appearance;
 
@@ -88,6 +89,21 @@ pub fn refuse_display_links(window: &dyn gpui::PlatformWindow) -> anyhow::Result
 
 #[doc(hidden)]
 #[cfg(feature = "test-support")]
+pub fn keep_link_drawables(
+    window: &dyn gpui::PlatformWindow,
+    count: usize,
+) -> anyhow::Result<()> {
+    window::keep_link_drawables(window, count)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn kept_link_drawables(window: &dyn gpui::PlatformWindow) -> anyhow::Result<usize> {
+    window::kept_link_drawables(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
 pub fn switch_off_frame_fallback(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
     window::switch_off_frame_fallback(window)
 }
@@ -102,6 +118,15 @@ pub fn frame_fallback_served(window: &dyn gpui::PlatformWindow) -> anyhow::Resul
 #[cfg(feature = "test-support")]
 pub fn wait_for_drawable(window: &dyn gpui::PlatformWindow) -> anyhow::Result<()> {
     window::wait_for_drawable(window)
+}
+
+#[doc(hidden)]
+#[cfg(feature = "test-support")]
+pub fn wait_for_group_drawables(
+    window: &dyn gpui::PlatformWindow,
+    scene: &gpui::Scene,
+) -> anyhow::Result<()> {
+    window::wait_for_group_drawables(window, scene)
 }
 
 #[doc(hidden)]

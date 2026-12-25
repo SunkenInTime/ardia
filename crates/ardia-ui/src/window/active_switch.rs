@@ -107,12 +107,20 @@ fn folded_away(state: &BrowserState, tab: &TabId) -> bool {
         .any(|group| group.collapsed && group.tab_ids.contains(tab))
 }
 
+pub(crate) fn picks_on_release(c: &Chrome, tab: &TabId) -> bool {
+    c.active.is_some_and(|active| {
+        let brings_its_page = active.id == *tab && crate::window::frozen_page::is_frozen(active);
+        let split = c.state.split_of(active.id.as_str());
+        brings_its_page || split.is_some_and(|split| !split.contains(tab.as_str()))
+    })
+}
+
 pub(crate) fn row_bits<'a>(c: &Chrome, tabs: impl IntoIterator<Item = &'a TabId>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for tab in tabs {
         let active = c.is_active(tab);
-        let elsewhere = crate::sidebar::tab_row::shows_another_split(c, tab);
-        (tab, active, elsewhere).hash(&mut hasher);
+        let on_release = picks_on_release(c, tab);
+        (tab, active, on_release).hash(&mut hasher);
     }
     hasher.finish()
 }

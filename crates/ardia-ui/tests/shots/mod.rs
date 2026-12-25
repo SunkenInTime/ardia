@@ -60,6 +60,13 @@ fn headless() -> HeadlessAppContext {
     cx
 }
 
+fn paint_groups_like_a_real_window(cx: &mut HeadlessAppContext, window: AnyWindowHandle) {
+    cx.set_window_composites_opacity_groups(
+        window,
+        ardia_state::platform::Platform::current().is_mac(),
+    );
+}
+
 fn shots_dir() -> PathBuf {
     let dir =
         PathBuf::from(std::env::var("ARDIA_SHOTS").unwrap_or_else(|_| "/tmp/ardia-shots".into()));
@@ -142,6 +149,16 @@ impl Shot {
                 )
             })
             .expect("the window opens");
+        Shot::of(cx, host, window, handle)
+    }
+
+    fn of(
+        mut cx: HeadlessAppContext,
+        host: Arc<MockUiHost>,
+        window: WindowId,
+        handle: AnyWindowHandle,
+    ) -> Shot {
+        paint_groups_like_a_real_window(&mut cx, handle);
         Shot {
             cx,
             host,
@@ -177,12 +194,7 @@ impl Shot {
                 ardia_ui::open_settings_window(shared, cx)
             })
             .expect("settings open");
-        Shot {
-            cx,
-            host,
-            window: WindowId::new("settings"),
-            handle,
-        }
+        Shot::of(cx, host, WindowId::new("settings"), handle)
     }
 
     fn settle(&mut self) {

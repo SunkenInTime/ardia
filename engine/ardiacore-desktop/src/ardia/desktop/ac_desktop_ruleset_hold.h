@@ -17,7 +17,8 @@ using DesktopNavigationThrottleSource =
 void AddDesktopNavigationThrottleSource(DesktopNavigationThrottleSource source);
 void InstallDesktopNavigationHold();
 bool HoldDesktopNavigationsForRulesets(Profile* profile,
-                                       const std::string& extension_id);
+                                       const std::string& extension_id,
+                                       bool renew);
 void ReleaseDesktopNavigationHold(Profile* profile, const std::string& reason);
 void ReleaseDesktopNavigationHoldReady(Profile* profile);
 

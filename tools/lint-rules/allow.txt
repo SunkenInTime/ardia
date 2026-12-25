@@ -3,9 +3,6 @@ process-wide-view-state crates/ardia-ui/src/window/native_views.rs::RETIRED_PAGE
 process-wide-view-state crates/ardia-ui/src/window/native_views.rs::HELD_ELSEWHERE native views a window lends another; shared by design
 process-wide-view-state crates/ardia-ui/src/press_telemetry.rs::SWITCHER the app's one press-telemetry tally; no test reads it
 process-wide-view-state crates/ardia-ui/src/press_telemetry.rs::WATCHING the app's one press-telemetry tally; no test reads it
-process-wide-view-state crates/ardia-ui/src/launch_frames.rs::WATCHING the app launches once; launch frame timings
-process-wide-view-state crates/ardia-ui/src/launch_frames.rs::CONTENT_AT the app launches once; launch frame timings
-process-wide-view-state crates/ardia-ui/src/launch_frames.rs::USABLE_AT the app launches once; launch frame timings
 process-wide-view-state crates/ardia-ui/src/ntp/extras.rs::ASK_SHOWN_TABS New Tabs the sharing ask was shown in, app-wide; no test reads it
 process-wide-view-state crates/ardia-ui/src/primitives/text_editing.rs::FOCUSED_FIELD the app has one focused field, read by the Edit menu; no ardia-ui test reads it
 process-wide-view-state crates/ardia-ui/src/primitives/favicon.rs::TONES a bounded cache keyed by render image ID, seeded by icon decode workers
@@ -73,7 +70,7 @@ no-raw-spacing-const crates/ardia-ui/src/sidebar/strip_layout.rs::GROUP_TITLE_GA
 no-raw-spacing-const crates/ardia-ui/src/sidebar/strip_layout.rs::MEMBERS_INSET the sidebar strip's Dia-measured geometry
 no-raw-spacing-const crates/ardia-ui/src/sidebar/drag.rs::SPLIT_GAP the split drop target's distance, not a spacing step
 no-raw-spacing-const crates/ardia-ui/src/onboarding/tour.rs::GAP the coach card's gap from its target, kept where the old tour put it
-no-instant-now-in-ui crates/ardia-ui/src/launch_frames.rs::watch_first_window launch frame timings measure real time for telemetry, not motion
+no-instant-now-in-ui crates/ardia-ui/src/launch_frames.rs::watch_first_frame launch frame timings measure real time for telemetry, not motion
 no-instant-now-in-ui crates/ardia-ui/src/press_telemetry.rs::note_press_started press telemetry measures real time, not motion
 no-instant-now-in-ui crates/ardia-ui/src/press_telemetry.rs::note_press_released press telemetry measures real time, not motion
 no-instant-now-in-ui crates/ardia-ui/src/press_telemetry.rs::note_drag_ended press telemetry measures real time, not motion
@@ -127,3 +124,5 @@ metal-layer-presentation-outside-renderer third_party/gpui/gpui_macos/src/window
 single-tab-close-ignores-window-policy crates/ardia-ui/src/onboarding/pins.rs::pin_sites_into onboarding closes the duplicate tab it opened itself, never one a person pointed at
 set-modified-read-only crates/ardia-app/src/installed_apps/shims.rs::a_rescan_follows_a_different_shims_folder a Unix-only test ages a folder, which can't be opened for writing
 set-modified-read-only crates/ardia-hotpatch/src/cgu_graph.rs::the_newest_finished_session_is_picked a macOS-only crate ages a folder, which can't be opened for writing
+page-opened-without-blocker-check crates/ardia-app/src/content_blocker/mod.rs::blocker_page uBlock Origin's own hidden page, opened after the blocker loaded
+page-opened-without-blocker-check crates/ardia-app/src/live/session.rs::run_on_coordinator a hidden github.com page that only reads the signed-in session; it shows no ads

@@ -3,6 +3,7 @@ mod common;
 
 mod action_sequences;
 mod apply_perf;
+mod arriving_tab_in_folder;
 mod binary_plist;
 mod blank_shared_copy;
 mod cancel_fresh_tab;
@@ -38,7 +39,9 @@ mod lifecycle;
 mod load_keeps_tabs;
 mod lost_page_check;
 mod minimalism_layout;
+mod new_tab_in_folder;
 mod opener_groups;
+mod opening_pin_keeps_page;
 mod page_frame_menu_bar;
 mod page_update_scope;
 mod parked_pins;

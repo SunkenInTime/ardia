@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/cli/windows.rs",
+  "stubs": {
+    "main_bundle_id": "desktop-only:macos-app-bundle",
+    "native_share_picker": "desktop-only:the-apple-screen-picker-needs-macos-15"
+  }
+}

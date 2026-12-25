@@ -158,6 +158,11 @@ fn a_page_only_the_closing_window_had_is_listed_as_a_regular_tab() {
                 assert_eq!(entry.tab.pinned_url, None, "{case}");
                 assert!(entry.group.is_none(), "{case}");
                 assert_eq!(p.w.state.tabs[&kept].url, other, "{case}");
+                let id = entry.id.clone();
+                p.w.act(Action::RestoreClosed { id, window: None });
+                let mut tabs = p.w.state.tabs.values();
+                let back = tabs.find(|t| t.url == X).expect("the page is back");
+                assert!(!p.w.state.in_pinned_container(back.id.as_str()), "{case}");
             }
         }
     }
@@ -276,6 +281,7 @@ fn a_tab_that_had_a_page_of_its_own_once_is_listed_in_doubt() {
             for at in [0, 1, 0] {
                 click(&mut p, at);
             }
+            assert_eq!(listed(&p.w), [Z], "{kind:?} {restart}: replaced by a click");
             for _ in 0..3 {
                 rest(&mut p, restart);
             }
@@ -283,7 +289,7 @@ fn a_tab_that_had_a_page_of_its_own_once_is_listed_in_doubt() {
             let tab = p.copy(0);
             visit(&mut p.w, &tab, Y);
             p.close(1);
-            assert_eq!(listed(&p.w), [X], "{kind:?} {restart}");
+            assert_eq!(listed(&p.w), [X, Z], "{kind:?} {restart}");
         }
     }
 }

@@ -17,8 +17,10 @@ use crate::coordinator::AppCoordinator;
 use crate::plugins::folders::FoundFile;
 
 mod link_rules;
+mod stamp;
 
 pub(crate) use link_rules::{DecideRules, LINK_RULES_WAIT};
+use stamp::Stamp;
 
 const MAX_HOOKS_BYTES: u64 = 1 << 20;
 const MAX_APPROVALS_BYTES: u64 = 16 << 20;
@@ -39,10 +41,6 @@ fn ui_command_waiting(
 const OMNIBOX_PROVIDER_PREFIX: &str = "omniboxProvider:";
 const SNAPSHOT_FRESH_FOR: Duration = Duration::from_millis(500);
 
-type Stamp = Option<(SystemTime, u64)>;
-
-const UNREAD: Stamp = Some((SystemTime::UNIX_EPOCH, u64::MAX));
-
 #[derive(Clone, Default)]
 struct Loaded {
     hooks_path: PathBuf,
@@ -58,20 +56,32 @@ struct Loaded {
     decisions_outdated: bool,
 }
 
+#[derive(PartialEq)]
+struct Sources {
+    read: bool,
+    path: PathBuf,
+    stamps: [Option<(SystemTime, u64)>; 2],
+    hooks: Vec<HookSpec>,
+    approvals: Approvals,
+}
+
 impl Loaded {
     fn settle_decisions(&mut self) {
         if std::mem::take(&mut self.decisions_outdated) {
             crate::control_decide::cancel_all();
+        } else {
+            crate::control_decide::cancel_unapproved(&self.hooks, &self.approvals);
         }
     }
 
-    fn sources(&self) -> (bool, PathBuf, Stamp, Stamp) {
-        (
-            self.read,
-            self.hooks_path.clone(),
-            self.hooks_stamp,
-            self.approvals_stamp,
-        )
+    fn sources(&self) -> Sources {
+        Sources {
+            read: self.read,
+            path: self.hooks_path.clone(),
+            stamps: [self.hooks_stamp.seen, self.approvals_stamp.seen],
+            hooks: self.hooks.clone(),
+            approvals: self.approvals.clone(),
+        }
     }
 }
 
@@ -210,11 +220,6 @@ fn commit_refresh(
     true
 }
 
-fn stamp_of(path: &Path) -> Stamp {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
-}
-
 fn read_text(path: &Path, limit: u64) -> Result<String, String> {
     match crate::opened_file::open(path, crate::opened_file::Links::Follow) {
         crate::opened_file::Opened::File(file, meta) => {
@@ -261,8 +266,11 @@ fn refresh(loaded: &mut Loaded, config_dir: &Path, data_dir: &Path) {
 
 fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
     let hooks_path = found.path;
-    let hooks_stamp = stamp_of(&hooks_path);
-    if !loaded.read || hooks_stamp != loaded.hooks_stamp || hooks_path != loaded.hooks_path {
+    let hooks_stamp = Stamp::of(&hooks_path);
+    if !loaded.read
+        || !loaded.hooks_stamp.still_holds(hooks_stamp)
+        || hooks_path != loaded.hooks_path
+    {
         if found.ignored > 0 {
             log::warn!(
                 "[automation] more than one {HOOKS_FILE}; only the first one is used, see spec/config.md"
@@ -275,7 +283,7 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
         }
         loaded.hooks_stamp = hooks_stamp;
         loaded.hooks_path.clone_from(&hooks_path);
-        match hooks_stamp {
+        match hooks_stamp.seen {
             None => {
                 loaded.decisions_outdated |= loaded.read && !loaded.hooks.is_empty();
                 loaded.hooks.clear();
@@ -300,16 +308,16 @@ fn refresh_from(loaded: &mut Loaded, found: FoundFile, data_dir: &Path) {
                     }
                 }
                 Err(problem) => {
-                    loaded.hooks_stamp = UNREAD;
+                    loaded.hooks_stamp = Stamp::UNREAD;
                     loaded.problems = vec![format!("{HOOKS_FILE} can't be read ({problem})")];
                 }
             },
         }
     }
     let approvals_path = data_dir.join(APPROVALS_DOC);
-    let approvals_stamp = stamp_of(&approvals_path);
+    let approvals_stamp = Stamp::of(&approvals_path);
     if !loaded.read
-        || (approvals_stamp != loaded.approvals_stamp
+        || (!loaded.approvals_stamp.still_holds(approvals_stamp)
             && !ardia_fs::durable::is_pending(&approvals_path))
     {
         loaded.approvals_stamp = approvals_stamp;
@@ -599,9 +607,9 @@ impl AppCoordinator {
             let mut guard = slot.loaded.lock();
             let loaded = guard.get_or_insert_with(Loaded::default);
             refresh(loaded, &config, &data);
-            loaded.settle_decisions();
             let offered = self.offered_rules(loaded);
             change(&mut loaded.approvals, &offered);
+            loaded.settle_decisions();
             loaded.generation += 1;
             match serde_json::to_vec(&loaded.approvals.to_value()) {
                 Ok(bytes) => ardia_fs::durable::save_later(
@@ -613,7 +621,7 @@ impl AppCoordinator {
             }
         }
         let folders = slot.loaded.lock().as_mut().map(|loaded| {
-            loaded.approvals_stamp = stamp_of(&path);
+            loaded.approvals_stamp = Stamp::of(&path);
             loaded.generation += 1;
             download_folders(loaded)
         });
@@ -814,10 +822,57 @@ pub(crate) mod tests {
         refresh(&mut loaded, &config, dir.path());
         assert_eq!(loaded.hooks.len(), 1);
         std::fs::write(config.join(HOOKS_FILE), r#"{"hooks": [{"name": "x"}, 1]}"#).expect("write");
-        loaded.hooks_stamp = None;
+        loaded.hooks_stamp = Stamp::default();
         refresh(&mut loaded, &config, dir.path());
         assert_eq!(loaded.hooks.len(), 1);
         assert!(!loaded.problems.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rules_are_read_again_until_the_times_of_their_files_settle() {
+        use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let dir = tempfile::tempdir().expect("dir");
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).expect("config");
+        let (hooks, approvals) = (config.join(HOOKS_FILE), dir.path().join(APPROVALS_DOC));
+        let same_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let write = |name: &str| {
+            let route = serde_json::json!({"profile": "Work"});
+            let hook = serde_json::json!({"name": name, "on": "link.opening", "route": route});
+            let mut approved = Approvals::default();
+            approved.dismissed.push(name.to_owned());
+            let hook = serde_json::json!({ "hooks": [hook] });
+            for (path, text) in [(&hooks, hook), (&approvals, approved.to_value())] {
+                std::fs::write(path, text.to_string()).expect("write");
+                let file = std::fs::File::options().write(true).open(path);
+                file.and_then(|file| file.set_modified(same_time))
+                    .expect("same time");
+            }
+        };
+        let mut loaded = Loaded::default();
+        let mut look = |after: Duration| {
+            let before = loaded.sources();
+            after_the_last_change(&hooks, after, || {
+                refresh(&mut loaded, &config, dir.path());
+            });
+            let settled = loaded.hooks_stamp.settled && loaded.approvals_stamp.settled;
+            let names = (
+                loaded.hooks[0].name.clone(),
+                loaded.approvals.dismissed.clone(),
+            );
+            (names, before != loaded.sources(), settled)
+        };
+        let long = FILE_TIME_STEP * 1_000;
+        let of = |name: &str| (name.to_owned(), vec![name.to_owned()]);
+        for name in ["one", "two"] {
+            write(name);
+            assert_eq!(look(Duration::ZERO), (of(name), true, false));
+        }
+        for _ in 0..2 {
+            assert_eq!(look(long), (of("two"), false, true), "nothing is new");
+        }
     }
 
     #[test]
@@ -927,6 +982,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rule_that_loses_its_approval_closes_only_its_own_open_questions() {
+        use crate::control_decide::{answer, tests::open_decision};
+        use futures::FutureExt as _;
+        for way in [
+            "in Settings",
+            "in the file",
+            "in the file, read in the background",
+        ] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let ask = |connection: u64| json!({"name": format!("Ask {connection}"), "on": "tab.opening", "run": ["/bin/cat"]});
+            let hooks = json!({"hooks": [ask(9501), ask(9502)]});
+            let (dir, app) = coordinator_with_hooks(&hooks.to_string());
+            let rules = app.automation_rules_view().pending;
+            for rule in &rules {
+                app.approve_rule(&rule.key);
+            }
+            let path = dir.path().join(APPROVALS_DOC);
+            let saved = || ardia_fs::durable::flush_path(&path, Duration::from_secs(10));
+            assert!(saved());
+            let (removed, kept) = (open_decision(9501), open_decision(9502));
+            let rule = rules.iter().find(|rule| rule.name == "Ask 9501");
+            let key = &rule.expect("the rule asks for approval").key;
+            if way == "in Settings" {
+                app.revoke_approved_rule(key);
+                assert!(saved());
+            } else {
+                let mut approvals = read_approvals(&path);
+                approvals.remove(key);
+                std::fs::write(&path, approvals.to_value().to_string()).expect("write");
+            }
+            if way == "in the file" {
+                app.loaded_hooks();
+            } else if way != "in Settings" {
+                let (config, data) = app.rule_dirs().expect("folders");
+                assert!(refresh_detached(
+                    &slot_for(&config, &data).loaded,
+                    &config,
+                    &data
+                ));
+            }
+            let reply = |connection: u64, id: &str| {
+                answer(connection, &json!({"decide": id, "answer": {"open": true}}))
+            };
+            assert!(reply(9501, &removed.id).is_err(), "{way}");
+            assert_eq!(removed.answer.now_or_never(), Some(Ok(None)), "{way}");
+            assert!(reply(9502, &kept.id).is_ok(), "{way}");
+            for connection in [9501, 9502] {
+                crate::control_events::closed(connection);
+            }
+        }
+    }
+
+    #[test]
     fn only_a_refresh_that_counts_cancels_open_decisions() {
         use crate::control_decide::{answer, tests::open_decision};
         let _scope = crate::control_scope::ControlScope::isolated();
@@ -995,7 +1103,7 @@ pub(crate) mod tests {
             assert_eq!(loaded.problems.is_empty(), readable, "{mode:o}");
         }
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("mode");
-        loaded.hooks_stamp = UNREAD;
+        loaded.hooks_stamp = Stamp::UNREAD;
         refresh(&mut loaded, &config, dir.path());
         assert_eq!(loaded.hooks.len(), 1, "the last good hooks stay");
         std::fs::remove_file(&file).expect("remove");

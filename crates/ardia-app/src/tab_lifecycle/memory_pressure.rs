@@ -482,12 +482,12 @@ impl AppCoordinator {
             .min()
     }
 
-    pub(super) fn profiles_release_active(
+    pub(crate) fn profiles_release_active(
         bridge: &crate::coordinator::Bridge,
         state: &BrowserState,
     ) -> bool {
         let book = &bridge.lifecycle;
-        if !book.profiles.orphaned.is_empty() {
+        if !book.profiles.orphaned.is_empty() && !book.profiles.unload_unsupported {
             return true;
         }
         let mut candidates = book

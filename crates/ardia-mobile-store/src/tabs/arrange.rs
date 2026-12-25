@@ -258,6 +258,7 @@ impl TabsData {
         for (touched_id, ts) in &transition.touched {
             self.touch(touched_id, *ts, delta);
         }
+        self.spaces = lifecycle.space_filter;
         self.selected_id = transition.selected_id;
         self.find(&tab_id).cloned().unwrap_or(tab)
     }

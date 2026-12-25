@@ -68,7 +68,7 @@ struct Surface {
     height: f32,
 }
 
-const SURFACES: [Surface; 5] = [
+const SURFACES: [Surface; 6] = [
     Surface {
         name: "sidebar",
         open: tabs,
@@ -98,6 +98,12 @@ const SURFACES: [Surface; 5] = [
         open: settings,
         crop: "",
         height: 480.,
+    },
+    Surface {
+        name: "scrolled-settings",
+        open: scrolled_settings,
+        crop: "",
+        height: 620.,
     },
 ];
 
@@ -133,10 +139,6 @@ fn stand_still(shot: &mut Shot, look: Look) {
     let handle = shot.handle;
     shot.cx
         .set_window_composites_liquid_glass(handle, look.glass);
-    shot.cx.set_window_composites_opacity_groups(
-        handle,
-        ardia_state::platform::Platform::current().is_mac(),
-    );
     if look.glass {
         shot.cx
             .update_window(handle, |_, window, _| {
@@ -201,6 +203,28 @@ fn new_tab(look: Look) -> Shot {
 
 fn settings(look: Look) -> Shot {
     let mut shot = Shot::settings_unsettled(Pane::Appearance, look.settings(), |_| {});
+    stand_still(&mut shot, look);
+    shot
+}
+
+fn scrolled_settings(look: Look) -> Shot {
+    let mut shot = settings(look);
+    let position = bounds_of(&mut shot, "settings-content").center();
+    shot.cx
+        .update_window(shot.handle, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(gpui::ScrollEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(Point {
+                        x: gpui::px(0.),
+                        y: gpui::px(-60.),
+                    }),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .expect("the window is open");
     stand_still(&mut shot, look);
     shot
 }

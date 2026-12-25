@@ -302,7 +302,9 @@ fn send_link(
     let mut request = json!({ "id": id, "method": "open_url", "params": { "url": url } });
     match activation {
         LinkActivation::Token(token) => request["activationToken"] = Value::String(token),
-        LinkActivation::Background => request["focus"] = Value::Bool(false),
+        LinkActivation::Background | LinkActivation::Behind => {
+            request["focus"] = Value::Bool(false);
+        }
         LinkActivation::Normal => {}
     }
     let frame = format!("{request}\n");

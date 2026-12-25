@@ -1,4 +1,6 @@
-use crate::common::{T0, World, check_invariants, lost_for_good, reloaded};
+use crate::common::{
+    T0, World, check_invariants, lost_for_good, pages_taken_from_the_front, reloaded,
+};
 use ardia_state::actions::{Action, GroupPatch, NewTab, PageUpdate, ProfileLane};
 use ardia_state::arrangement::Arrangement;
 use ardia_state::docks::{DockEdge, DockOp};
@@ -568,7 +570,11 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
                 url: url.then(|| SITES[usize::from(*w) % SITES.len()].to_owned()),
                 opener: opener.as_ref().and_then(tab),
                 background: *background,
-                ..NewTab::default()
+                ..if *url {
+                    NewTab::default()
+                } else {
+                    NewTab::by_command()
+                }
             },
         },
         Op::Activate(t) => Action::ActivateTab { tab: tab(t)? },
@@ -1067,6 +1073,13 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                 let (was, action) = &asked;
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
+                let taken = pages_taken_from_the_front(was, &w.state);
+                prop_assert!(
+                    taken.is_empty(),
+                    "{} took {:?} from the front",
+                    shown,
+                    taken
+                );
                 if let Action::ClearUnpinned { window } = action
                     && was.cleared.get(window) != w.state.cleared.get(window)
                     && let Some(cleared) = w.state.cleared.get(window)
@@ -1651,6 +1664,27 @@ fn moving_a_split_group_to_another_profile_keeps_its_panes_unpinned() {
         .split_of(panes[0].as_str())
         .expect("the moved split");
     assert_eq!(&split.tab_ids(), panes);
+}
+
+#[test]
+fn splitting_beside_a_sleeping_pin_open_elsewhere_keeps_the_page_it_was_on() {
+    use Op::*;
+    replay(&[
+        NewTab(48, true, None, false),
+        PinTabs(vec![158, 47], 1),
+        NewTab(0, false, None, true),
+        Commit(178, false),
+        Clear(0),
+        NewTab(7, false, None, false),
+        DropTabsInProfile(vec![24], 0, None, Lane::List(None)),
+        NewTab(0, false, None, false),
+        TearOff(vec![186]),
+        ForgetTabs(vec![47]),
+        PinnedUrl(23, true),
+        FocusWindow(0),
+        OpenWindow(0, false),
+        SplitBeside(87, 0),
+    ]);
 }
 
 #[test]

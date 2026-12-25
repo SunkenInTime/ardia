@@ -1,0 +1,12 @@
+id: engine-managed-check-blocks
+language: cpp
+severity: error
+message: "[ardia perf] This starts /usr/bin/profiles on a Mac and waits for it. Ask policy::PlatformManagementService (#16070)"
+files:
+  - engine/**/*.cc
+  - engine/**/*.mm
+  - crates/ardia-engine/src/**/*.mm
+  - crates/ardia-engine/src/**/*.cc
+rule:
+  kind: call_expression
+  regex: '^(::)?(base::)?(IsManagedDevice|IsManagedOrEnterpriseDevice|IsDeviceRegisteredWithManagement)\s*\('

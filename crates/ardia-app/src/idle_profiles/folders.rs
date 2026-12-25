@@ -30,6 +30,10 @@ pub(super) fn dir_identity_match(a: &std::path::Path, b: &std::path::Path) -> Op
     }
 }
 
+pub(super) fn is_linked_folder(data: Option<&std::path::Path>, folder: &str) -> bool {
+    data.is_some_and(|data| data.join(folder).is_symlink())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ContainerWork {
     Clear,

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import { SCRATCH_GIT_CONFIG } from "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -393,6 +394,18 @@ test("the tag step tags a promoted commit the shallow checkout lacks", (t) => {
   const result = spawnSync("bash", ["-c", tag.run], { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, VERSION: "0.2.52", TAG_SHA: built } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(origin, "rev-parse", "v0.2.52^{commit}"), built);
+});
+
+test("the tag step pushes again when GitHub rejects the tag, and gives up after four tries", (t) => {
+  const dir = testFolder("promote-tag-retry-");
+  const tag = jobs.publish.steps.find((step) => step.name === "Tag");
+  for (const [failures, status, tries] of [[0, 0, 1], [1, 0, 2], [3, 0, 4], [4, 1, 4]]) {
+    const log = join(dir, `pushes-${failures}`);
+    const stub = `sleep() { :; }\ngit() { [ "$1" = push ] || return 0; echo push >> "$LOG"; [ "$(wc -l < "$LOG")" -gt "$FAILURES" ]; }\n`;
+    const result = spawnSync("bash", ["-c", stub + tag.run], { encoding: "utf8", env: { ...process.env, LOG: log, FAILURES: String(failures), VERSION: "0.2.52", TAG_SHA: "a".repeat(40) } });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(log, "utf8").split("\n").length - 1, tries);
+  }
 });
 
 test("non-owner actors and reruns skip preflight and every downstream release job", () => {

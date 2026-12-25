@@ -253,8 +253,10 @@ fn well_known(text: &str) -> Option<LocalSid> {
     use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
     let wide: Vec<u16> = text.encode_utf16().chain([0]).collect();
     let mut sid = null_mut();
-    (unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } != 0 && !sid.is_null())
-        .then_some(LocalSid(sid))
+    if unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut sid) } == 0 || sid.is_null() {
+        return None;
+    }
+    Some(LocalSid(sid))
 }
 
 pub fn owned_by_us_or_the_system(file: &File) -> bool {
@@ -447,6 +449,7 @@ pub fn file_stamp(file: &File) -> io::Result<EntryStamp> {
             u64::from(meta.file_attributes()),
             u64::from(crate::fs_modes::mode_of(&meta)),
         ],
+        changed_at: crate::settled_times::newest_of(&meta, basic.ChangeTime),
     })
 }
 
@@ -990,6 +993,24 @@ fn read_names(mut data: &[u8], strict: bool, names: &mut Vec<String>) -> io::Res
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+
+    #[test]
+    fn a_stamp_dates_a_change_that_an_old_modified_time_hides() {
+        const DAY: std::time::Duration = std::time::Duration::from_secs(86_400);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        std::fs::write(&path, "one").unwrap();
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let written = file.metadata().unwrap().modified().unwrap();
+        file.set_modified(written - DAY * 365).unwrap();
+        let changed_at = file_stamp(&file).unwrap().changed_at.unwrap();
+        assert!(changed_at > written - DAY, "{changed_at:?}");
+        assert!(changed_at < written + DAY, "{changed_at:?}");
+    }
 
     #[test]
     fn a_pointer_is_replaced_while_another_handle_still_reads_it() {

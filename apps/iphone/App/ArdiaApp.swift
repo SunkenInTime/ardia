@@ -130,6 +130,18 @@ struct ArdiaApp: App {
     )
   }
 
+  private var barPreferences: BarPreferences {
+    BarPreferences(matchesPage: settings.bool(.barMatchesPage), tinted: settings.choice(.barTint, as: BarTint.self) == .bar)
+  }
+
+  private var swipeNavigation: SwipeNavigationMode {
+    switch settings.choice(.swipeNavigation, as: SwipeNavigation.self) {
+    case .screenEdges: .screenEdges
+    case .anywhere: .anywhere
+    case .disabled: .disabled
+    }
+  }
+
   private var duoPageEdge: DuoMetrics.CardEdge {
     guard let settings = live?.settings else { return DuoMetrics.wideCardEdge(pageBorder: true, cornerRadius: Double(DuoMetrics.cardRadius)) }
     return DuoMetrics.wideCardEdge(pageBorder: settings.bool(.pageBorder), cornerRadius: settings.number(.pageCornerRadius))
@@ -149,6 +161,8 @@ struct ArdiaApp: App {
             .environment(\.deckTransition, deck.transition)
             .environment(\.settingsServices, settings)
             .environment(\.mediaPreferences, mediaPreferences)
+            .environment(\.barPreferences, barPreferences)
+            .environment(\.collapseBottomBar, settings.bool(.collapseBottomBar))
             .environment(\.onboardingSettings, live?.onboarding)
             .environment(\.pageMenuSource, live?.pageMenu)
             .environment(\.designSystemGallery, BuildFlags.isTestBuild ? .designSystemGallery : nil)
@@ -182,6 +196,8 @@ struct ArdiaApp: App {
       .onChange(of: scenePhase, initial: true) { _, phase in live?.scenePhaseChanged(phase) }
       .onChange(of: settings.bool(.deckGrid), initial: true) { _, grid in deck.deck.layout = grid ? .grid : .stack }
       .onChange(of: mediaPreferences, initial: true) { _, preferences in WebSession.shared.mediaPreferences = preferences }
+      .onChange(of: swipeNavigation, initial: true) { _, mode in WebSession.shared.swipeNavigation = mode }
+      .onChange(of: settings.bool(.collapseBottomBar)) { _, _ in WebSession.shared.expandBars() }
       .onChange(of: live?.settings.bool(.miniPlayerEverySpace) ?? false, initial: true) { _, everySpace in model.miniPlayerEverySpace = everySpace }
     }
     .commands { BrowserCommands(keys: BrowserKeyCommands(controller: deck)) }

@@ -12,7 +12,7 @@ use gpui::{
     ScrollEvent, SharedString, Styled, TouchPhase, Window, div, prelude::*,
 };
 
-use crate::content::load_fill::{LoadFill, LoadFrame};
+use crate::content::load_fill::{LoadFill, LoadFrame, Pace};
 use crate::host::{HostCommand, UiHost};
 use crate::icon_picker::symbols::SymbolWeight;
 use crate::msg::{Emit, Msg};
@@ -487,7 +487,7 @@ fn read_small_regular_file(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> 
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, NON_BLOCKING_OPEN);
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
     let file = options.open(path).ok()?;
     let opened = file.metadata().ok()?;
     if !opened.is_file() || opened.len() > cap {
@@ -497,11 +497,6 @@ fn read_small_regular_file(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> 
     file.take(cap + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= cap).then_some(bytes)
 }
-
-#[cfg(target_os = "macos")]
-const NON_BLOCKING_OPEN: i32 = 0x0004;
-#[cfg(all(unix, not(target_os = "macos")))]
-const NON_BLOCKING_OPEN: i32 = 0o4000;
 
 fn read_link_file(path: &std::path::Path) -> Option<String> {
     let bytes = read_small_regular_file(path, MAX_LINK_FILE_SIZE)?;
@@ -729,6 +724,9 @@ impl LoadingPresence {
         let fill = self
             .fill
             .get_or_insert_with(|| LoadFill::counting(now, "loading_pill_shows"));
+        fill.follow(Pace::Page {
+            navigation: load.navigation,
+        });
         fill.sync(
             load.loading,
             load.progress,
@@ -751,6 +749,7 @@ impl LoadingPresence {
 pub struct LoadingInput {
     pub loading: bool,
     pub progress: f32,
+    pub navigation: u64,
     pub page_width: f32,
     pub reduce_motion: bool,
 }
@@ -1717,10 +1716,7 @@ fn loading_glow(c: &Chrome, page: Rect, frame: LoadFrame) -> AnyElement {
         .h(px(height))
         .child(edge_layers(
             frame,
-            crate::content::load_color::legible_on_known(
-                crate::content::toolbar::field_load_color(c),
-                page_ground,
-            ),
+            crate::content::toolbar::field_load_colors(c).on(page_ground),
             width,
             height,
             &centred_fade(LOADING_GLOW_EDGE_SHARE),
@@ -2249,6 +2245,7 @@ mod tests {
         LoadingInput {
             loading,
             progress,
+            navigation: 0,
             page_width: 1200.0,
             reduce_motion: false,
         }
@@ -2266,7 +2263,6 @@ mod tests {
 
     #[test]
     fn the_glow_light_follows_the_pages_progress() {
-        use crate::content::load_fill::PROGRESS;
         fn on(overlays: &mut PaneOverlays, tab: &str, load: LoadingInput, at: Instant) -> bool {
             overlays.sync(
                 OverlayInput {
@@ -2278,37 +2274,44 @@ mod tests {
                 at,
             )
         }
+        let frame = Duration::from_secs(1) / 120;
+        let filled = |overlays: &PaneOverlays, at: Instant| {
+            overlays
+                .loading
+                .frame(at)
+                .expect("a lasting load shows")
+                .filled
+        };
         let start = Instant::now();
         let mut overlays = PaneOverlays::default();
         on(&mut overlays, "a", load(true, 0.2), start);
-        let shown = start + LOADING_SHOW_AFTER;
-        on(&mut overlays, "a", load(true, 0.2), shown);
-        let glow = &overlays.loading;
-        let early = glow.frame(shown + PROGRESS).expect("a lasting load shows");
-        assert!((early.filled - 0.2).abs() < 1e-3, "filled {}", early.filled);
-        let later = shown + Duration::from_millis(400);
-        on(&mut overlays, "a", load(true, 0.5), later);
-        let glow = &overlays.loading;
-        let mid = glow.frame(later + PROGRESS / 2).expect("still loading");
-        assert!(mid.filled > early.filled && mid.filled < 0.5);
-        let moved = glow.frame(later + PROGRESS).expect("still loading");
-        assert!((moved.filled - 0.5).abs() < 1e-3, "filled {}", moved.filled);
-        assert_eq!(moved.comet, 0.0);
+        let mut at = start + LOADING_SHOW_AFTER;
+        for _ in 0..60 {
+            on(&mut overlays, "a", load(true, 0.2), at);
+            at += frame;
+        }
+        let early = filled(&overlays, at);
+        assert!((0.2..0.3).contains(&early), "filled {early}");
+        for _ in 0..60 {
+            on(&mut overlays, "a", load(true, 0.6), at);
+            at += frame;
+        }
+        let moved = filled(&overlays, at);
+        assert!((0.55..0.7).contains(&moved), "filled {moved}");
+        assert_eq!(overlays.loading.frame(at).map(|f| f.comet), Some(0.0));
 
-        let switched = later + PROGRESS;
-        on(&mut overlays, "b", load(true, 0.15), switched);
+        on(&mut overlays, "b", load(true, 0.15), at);
         assert!(
-            overlays.loading.frame(switched).is_none(),
+            overlays.loading.frame(at).is_none(),
             "a's glow carried to b"
         );
-        let b_shown = switched + LOADING_SHOW_AFTER;
+        let b_shown = at + LOADING_SHOW_AFTER;
         on(&mut overlays, "b", load(true, 0.15), b_shown);
-        let b = overlays
-            .loading
-            .frame(b_shown + PROGRESS)
-            .expect("b's lasting load shows");
-        assert!((b.filled - 0.15).abs() < 1e-3, "filled {}", b.filled);
-        let loaded = b_shown + PROGRESS;
+        assert!(
+            filled(&overlays, b_shown) < early,
+            "b's fill started from a's"
+        );
+        let loaded = b_shown + frame;
         assert!(!on(&mut overlays, "c", load(false, 1.0), loaded));
         assert!(
             overlays.loading.frame(loaded).is_none(),

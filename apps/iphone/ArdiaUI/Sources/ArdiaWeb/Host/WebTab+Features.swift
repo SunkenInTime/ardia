@@ -73,7 +73,7 @@ extension WebTab {
       desktopSiteHost = enabled ? host : nil
     }
     state.isDesktopSite = enabled
-    afterHistoryRepair { $0.load(URLRequest(url: url)) }
+    afterHistoryRepair { [weak self] in self?.requested($0.load(URLRequest(url: url))) }
   }
 
   public func printPage() {
@@ -144,9 +144,16 @@ extension WebTab {
       guard vault.offersToSave, !session.neverSave.contains(origin) else { return }
       Task { [weak self] in
         let decision = await vault.decide(origin: origin, username: username, password: password)
-        guard let self, self.loginArmed.document == generation || decision != .none, decision != .none else { return }
-        let offer = SaveOffer(id: UUID(), origin: origin, username: username, isUpdate: decision == .update)
-        self.session?.holdPendingSave(offer, password: password)
+        let profile: String
+        let isUpdate: Bool
+        switch decision {
+        case .none: return
+        case .save(let owner): (profile, isUpdate) = (owner, false)
+        case .update(let owner): (profile, isUpdate) = (owner, true)
+        }
+        guard let self else { return }
+        let offer = SaveOffer(id: UUID(), origin: origin, username: username, isUpdate: isUpdate)
+        self.session?.holdPendingSave(offer, password: password, profile: profile)
         self.state.saveOffer = offer
       }
     }

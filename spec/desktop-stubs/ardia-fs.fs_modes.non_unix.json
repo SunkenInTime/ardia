@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-fs/src/fs_modes/non_unix.rs",
+  "stubs": {
+    "KEEPS_EXECUTE_BITS": "desktop-only:windows-has-no-execute-bit"
+  }
+}

@@ -213,6 +213,9 @@ impl WatchHub {
     }
 
     fn read_power_while_asked(&self) {
+        let _claim = crate::if_it_crashes::IfItCrashes(|| {
+            self.power_being_read.store(false, Ordering::SeqCst);
+        });
         loop {
             while self.power_asked.swap(false, Ordering::SeqCst) {
                 if let Some(reader) = self.power_reader.get() {
@@ -628,6 +631,40 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(readings.try_recv().is_err(), "more than one more reading");
+    }
+
+    #[test]
+    fn a_power_read_that_crashed_lets_the_next_one_answer() {
+        let first = SystemState {
+            power_unread: true,
+            ..SystemState::default()
+        };
+        let answered = SystemState {
+            power_unread: false,
+            ..first
+        };
+        let hub = leaked(first);
+        let (tell, notices) = std::sync::mpsc::channel();
+        hub.subscribe(Arc::new(move || {
+            let _ = tell.send(hub.snapshot());
+        }));
+        let crashed = AtomicBool::new(false);
+        hub.start_with(
+            || true,
+            move || {
+                if !crashed.swap(true, Ordering::SeqCst) {
+                    std::panic::resume_unwind(Box::new("told to crash"));
+                }
+                answered
+            },
+        );
+        let ended = std::time::Instant::now() + GIVE_UP;
+        while hub.power_being_read.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < ended, "the reading never ends");
+            std::thread::yield_now();
+        }
+        hub.ask_for_power();
+        assert_eq!(notices.recv_timeout(GIVE_UP), Ok(answered));
     }
 
     thread_local! {

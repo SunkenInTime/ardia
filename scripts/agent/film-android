@@ -27,6 +27,7 @@ A scenario is a text file with one step per line:
   setting KEY    turn on a setting by its SettingKey name before filming, such as CLEAR_DATA_ON_EXIT
   open URL       open a web address in Ardia, as another app would
   tap LABEL      tap the first thing whose text or accessibility label starts with LABEL
+  hold LABEL     press and hold such a thing, which opens its menu
   expect LABEL   fail unless such a thing is on screen; absent LABEL fails if one is
   type TEXT      type into the focused field; enter presses Enter
   back, home     press Back or Home
@@ -55,7 +56,7 @@ PREPARE_SOURCE = pathlib.Path(__file__).resolve().parent / "film-android-prepare
 PORT = "5556"
 BLACKSMITH_RUNNER = "blacksmith-8vcpu-ubuntu-2404"
 ALONE = {"enter", "back", "home", "recents", "stop", "launch", "shade", "unshade"}
-WITH_VALUE = {"setting", "open", "tap", "expect", "absent", "type", "wait", "shot"}
+WITH_VALUE = {"setting", "open", "tap", "hold", "expect", "absent", "type", "wait", "shot"}
 VALUES = {"setting": r"[A-Z][A-Z0-9_]*", "open": r"https?://[^\s'\"\\$`;&|<>()]+", "type": r"[A-Za-z0-9 .,:/@_-]+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+"}
 LONGEST_FILM = 170
 TEST_RUNNER = """
@@ -96,9 +97,9 @@ def parse_scenario(text):
             steps.append((verb, value))
     if not steps:
         raise ScenarioError("the scenario has no steps")
-    held = sum(float(value) for verb, value in steps if verb == "wait")
+    held = sum(float(value) if verb == "wait" else 1 for verb, value in steps if verb in ("wait", "hold"))
     if held >= LONGEST_FILM:
-        raise ScenarioError(f"the waits add up to {held:g} seconds, and a recording ends at {LONGEST_FILM}")
+        raise ScenarioError(f"the waits and holds add up to {held:g} seconds, and a recording ends at {LONGEST_FILM}")
     return settings, steps
 
 
@@ -191,6 +192,8 @@ class Device:
                 return f"no {value!r} on screen, only {seen[:30]}"
             if verb == "tap":
                 self.shell(f"input tap {spot[0]} {spot[1]}")
+            elif verb == "hold":
+                self.shell(f"input swipe {spot[0]} {spot[1]} {spot[0]} {spot[1]} 1000")
         self.settle()
         return None
 

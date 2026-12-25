@@ -176,7 +176,13 @@ async fn the_omnibox_finds_open_tabs_and_history() {
         omnibox.parse_remote(vec![b'['; 300 * 1024]).queries.len(),
         0
     );
+    for typed in ["https://router.lan/admin", "https://user\u{ff20}router.lan"] {
+        assert_eq!(omnibox.remote_request(typed.into()), None, "{typed}");
+    }
     let asked = omnibox.remote_request("sky".into()).unwrap();
+    assert_eq!(omnibox.remote_request("?sky".into()), Some(asked.clone()));
+    let searched = omnibox.remote_request("?https://example.com".into());
+    assert!(searched.is_some_and(|url| url.contains("example.com")));
     omnibox.remote_answered(asked.clone(), 200);
     assert_eq!(omnibox.remote_request("sky".into()), Some(asked.clone()));
     omnibox.remote_answered(asked, 429);

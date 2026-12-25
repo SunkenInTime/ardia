@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-app/src/system_setup/linux.rs",
+  "stubs": {
+    "confirmed_default": "desktop-only:linux-sets-the-default-without-a-prompt",
+    "desktop::DesktopSystem::add_to_dock": "desktop-only:macos-dock-tile",
+    "desktop::DesktopSystem::in_dock": "desktop-only:macos-dock-tile"
+  }
+}

@@ -999,7 +999,7 @@ fn a_sent_tab_or_a_recent_device_tab_opens_only_an_http_or_https_page() {
         ("https://example.com/shown", (true, 1)),
         ("file:///etc/hosts", (false, 0)),
     ] {
-        assert!(listed.iter().any(|t| t.url == url), "{url}: {listed:?}");
+        assert_eq!(listed.iter().any(|t| t.url == url), expected.0, "{url}");
         assert_eq!(b.open_remote(win.clone(), &a_id, url), expected);
     }
 }

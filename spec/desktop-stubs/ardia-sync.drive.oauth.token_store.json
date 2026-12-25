@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-sync/src/drive/oauth/token_store.rs",
+  "stubs": {
+    "PlatformRefreshTokenStore::delete": "desktop-only:google-drive-sync-is-a-macos-trial",
+    "PlatformRefreshTokenStore::load": "desktop-only:google-drive-sync-is-a-macos-trial",
+    "PlatformRefreshTokenStore::save": "desktop-only:google-drive-sync-is-a-macos-trial"
+  }
+}

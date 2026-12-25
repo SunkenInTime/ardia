@@ -1,19 +1,20 @@
 FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
-WORKDIR /app
 RUN npm install -g pnpm@12.21.0
-COPY app/package.json app/pnpm-lock.yaml ./
+WORKDIR /src/apps/dashboard
+COPY apps/dashboard/package.json apps/dashboard/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --ignore-workspace
-COPY app/ ./
-COPY site/ /site/
-COPY core/ /packages/core/src/
-RUN pnpm build && pnpm prune --prod --ignore-workspace
+COPY . /src/
+RUN pnpm build && pnpm bundle
+
+FROM scratch AS app
+COPY --from=build /src/apps/dashboard/package.json /
+COPY --from=build /src/apps/dashboard/bundle/ /
+COPY --from=build /src/apps/dashboard/dist/client/ /dist/client/
 
 FROM docker.io/library/node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 HOST=0.0.0.0
-COPY --from=build /app/package.json /app/server.mjs ./
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
+ADD app.tar ./
 USER node
 EXPOSE 3000
 CMD ["node", "server.mjs"]

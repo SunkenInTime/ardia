@@ -528,6 +528,30 @@ fn a_save_that_failed_inline_with_no_worker_thread_lands_on_flush() {
     assert_eq!(read(&target), b"{1}");
 }
 
+static SAVED_ON: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+
+fn notes_its_thread(path: &Path, bytes: &[u8], options: Options) -> io::Result<()> {
+    SAVED_ON.lock().unwrap().push(std::thread::current().id());
+    replace(path, bytes, options)
+}
+
+#[test]
+fn a_thread_started_early_takes_every_save_once_no_other_can_start() {
+    let dir = tempfile::tempdir().expect("dir");
+    let writer = Writer::new(notes_its_thread);
+    assert!(writer.start());
+    writer.refuse_threads();
+    for name in ["one.json", "two.json"] {
+        let target = dir.path().join(name);
+        writer.submit(target.clone(), b"{1}".to_vec().into(), Options::PLAIN);
+        assert!(writer.flush(Duration::from_secs(60)));
+        assert_eq!(read(&target), b"{1}");
+    }
+    let saved_on = SAVED_ON.lock().unwrap().clone();
+    assert_eq!(saved_on.len(), 2);
+    assert!(!saved_on.contains(&std::thread::current().id()));
+}
+
 #[test]
 fn a_queued_restore_is_skipped_once_the_file_is_valid_again() {
     let dir = tempfile::tempdir().expect("dir");

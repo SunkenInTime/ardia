@@ -60,6 +60,13 @@ impl Shown {
         let _ = self.ask.try_send(counted::Counted::new(()));
     }
 
+    pub(super) fn asker(&self) -> impl FnOnce() + Send + 'static {
+        let ask = self.ask.clone();
+        move || {
+            let _ = ask.try_send(counted::Counted::new(()));
+        }
+    }
+
     fn begin(&self) -> u64 {
         let mut latest = self.latest.lock();
         latest.started += 1;
@@ -138,12 +145,12 @@ impl Manager {
         self.shown.ask();
     }
 
-    pub(super) fn look_at_officials(&self) -> bool {
+    pub(in super::super) fn look_at_officials(&self) -> bool {
         let read = self.shown.begin();
         let receipts = official::read_receipts(&self.config.data_dir);
         let damaged = receipts
             .iter()
-            .filter(|(name, receipt)| !self.intact_cached(name, receipt))
+            .filter(|(name, receipt)| !self.intact_when_looking(name, receipt))
             .map(|(name, _)| name.clone())
             .collect();
         let store = Store::new(self.config.data_dir.join(OFFICIAL_FOLDER));

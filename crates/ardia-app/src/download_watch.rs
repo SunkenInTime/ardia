@@ -12,6 +12,7 @@ use crate::counted::Counted;
 use crate::events_pump::state_download;
 
 pub const SCRATCH_DOWNLOADS: &str = "Downloads";
+const SAME_BATCH_MS: f64 = 15_000.0;
 
 pub fn unreached_new_download(
     seen_before: bool,
@@ -52,6 +53,14 @@ pub fn scratch_download_folder(
     (unset || in_users).then_some(target)
 }
 
+fn panel_window(state: &BrowserState) -> Option<&WindowId> {
+    state.focus_order.iter().find(|window| {
+        state
+            .window(window.as_str())
+            .is_some_and(|w| w.kind != WindowKind::LittleArdia)
+    })
+}
+
 pub fn downloads_panel_opens_for(
     state: &BrowserState,
     before: Option<&Download>,
@@ -63,11 +72,7 @@ pub fn downloads_panel_opens_for(
     if before.is_some() && !held {
         return None;
     }
-    let window = state.focus_order.iter().find(|window| {
-        state
-            .window(window.as_str())
-            .is_some_and(|w| w.kind != WindowKind::LittleArdia)
-    })?;
+    let window = panel_window(state)?;
     let chrome = &state.window(window.as_str())?.chrome;
     if chrome.popover.is_some()
         || !ardia_state::downloads::download_visible_in(state, listed, window)
@@ -226,17 +231,52 @@ impl AppCoordinator {
             return;
         }
         let state = self.store().snapshot();
+        let joined = before.is_none() && self.joins_shown_batch(&state, incoming);
         let Some((window, held)) = downloads_panel_opens_for(&state, before, incoming) else {
             return;
         };
+        if joined && !held {
+            return;
+        }
         let consent = crate::counted::token();
         let opened = self.dispatch_quietly(Action::SetPopover {
-            window,
+            window: window.clone(),
             popover: Some(Popover::Downloads),
         });
+        if opened.is_some()
+            && before.is_none()
+            && let Some(started) = incoming.start_time
+            && let Some(shown) = state.window(window.as_str())
+        {
+            let batches = &mut self.bridge.lock().downloads_panel_batches;
+            batches.retain(|(window, _), _| state.window(window.as_str()).is_some());
+            let latest = batches
+                .entry((window, shown.profile_id.clone()))
+                .or_insert(started);
+            *latest = latest.max(started);
+        }
         if opened.is_some() && held {
             ardia_telemetry::counts::add_for(consent.as_ref(), "downloads_panel_held_opens", 1);
         }
+    }
+
+    fn joins_shown_batch(&self, state: &BrowserState, incoming: &Download) -> bool {
+        let Some(started) = incoming.start_time else {
+            return false;
+        };
+        let front = panel_window(state);
+        let mut joins_front = false;
+        for ((window, profile), latest) in &mut self.bridge.lock().downloads_panel_batches {
+            let lists_it = state
+                .window(window.as_str())
+                .is_some_and(|shown| shown.profile_id == *profile)
+                && ardia_state::downloads::download_visible_in(state, incoming, window);
+            if lists_it && (started - *latest).abs() <= SAME_BATCH_MS {
+                *latest = latest.max(started);
+                joins_front |= front == Some(window);
+            }
+        }
+        joins_front
     }
 
     pub(crate) fn watch_engine_downloads(&self) {
@@ -578,6 +618,104 @@ mod tests {
             popover(&app, &window),
             None,
             "an update to a listed download doesn't reopen it"
+        );
+    }
+
+    #[test]
+    fn a_batch_of_downloads_opens_the_panel_once_unless_one_needs_keep() {
+        let (app, window, profile) = panel_app();
+        let at = |ms: f64| json!({ "startTime": 1_800_000_000_000.0 + ms });
+        see(&app, row("one", &profile, at(0.0)));
+        assert_eq!(popover(&app, &window), Some(Popover::Downloads));
+        set_popover(&app, &window, None);
+        for (id, ms) in [("two", 1_000.0), ("three", 16_000.0), ("four", 15_500.0)] {
+            see(&app, row(id, &profile, at(ms)));
+            assert_eq!(popover(&app, &window), None, "{id} joins the batch");
+        }
+        let mut held = at(17_000.0);
+        held["url"] = json!("http://dl.example/held");
+        held["dangerous"] = json!(true);
+        see(&app, row("held", &profile, held));
+        assert_eq!(popover(&app, &window), Some(Popover::Downloads));
+        set_popover(&app, &window, None);
+        see(&app, row("later", &profile, at(32_001.0)));
+        assert_eq!(
+            popover(&app, &window),
+            Some(Popover::Downloads),
+            "a download after the batch opens the panel again"
+        );
+    }
+
+    #[test]
+    fn a_download_that_never_opened_the_panel_starts_no_batch() {
+        let (app, window, profile) = panel_app();
+        let at = |ms: f64| json!({ "startTime": 1_800_000_000_000.0 + ms });
+        let waiting = row("waiting", &profile, at(0.0));
+        app.dispatch_action(Action::UpsertDownload {
+            download: Box::new(waiting.clone()),
+        })
+        .expect("listed");
+        set_popover(&app, &window, Some(Popover::Zoom));
+        see(&app, row("behind", &profile, at(4_000.0)));
+        set_popover(&app, &window, None);
+        see(&app, row("next", &profile, at(5_000.0)));
+        assert_eq!(
+            popover(&app, &window),
+            Some(Popover::Downloads),
+            "neither the waiting download nor the one behind Zoom showed the panel"
+        );
+        set_popover(&app, &window, None);
+        app.open_downloads_panel_for(None, &waiting);
+        assert_eq!(
+            popover(&app, &window),
+            None,
+            "the panel already opened for this batch"
+        );
+    }
+
+    #[test]
+    fn each_window_keeps_its_own_batch_and_an_older_file_never_shortens_it() {
+        let (app, first, profile) = panel_app();
+        let at = |ms: f64| json!({ "startTime": 1_800_000_000_000.0 + ms });
+        let focus = |window: &WindowId| {
+            app.dispatch_action(Action::FocusWindow {
+                window: window.clone(),
+            })
+            .expect("focused");
+        };
+        see(&app, row("one", &profile, at(0.0)));
+        set_popover(&app, &first, None);
+        see(&app, row("two", &profile, at(10_000.0)));
+        let mut held = at(1_000.0);
+        held["url"] = json!("http://dl.example/held");
+        held["dangerous"] = json!(true);
+        see(&app, row("held", &profile, held));
+        assert_eq!(popover(&app, &first), Some(Popover::Downloads));
+        set_popover(&app, &first, None);
+        let second = app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .ok()
+            .and_then(|outcome| outcome.window)
+            .expect("a second window");
+        focus(&second);
+        see(&app, row("elsewhere", &profile, at(11_000.0)));
+        assert_eq!(
+            popover(&app, &second),
+            Some(Popover::Downloads),
+            "a window that never showed the batch opens its panel"
+        );
+        see(&app, row("away", &profile, at(22_000.0)));
+        focus(&first);
+        see(&app, row("three", &profile, at(36_000.0)));
+        assert_eq!(
+            popover(&app, &first),
+            None,
+            "files that start while another window is in front keep the batch going"
         );
     }
 

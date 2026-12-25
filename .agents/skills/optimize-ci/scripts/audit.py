@@ -15,10 +15,13 @@ import json
 import math
 import subprocess
 import sys
+import time
 
 REPO = "ardia-browser/ardia"
 REPO_CACHE_LIMIT_GB = 30.0
 CACHE_PRUNE_TARGET_GB = 7.5
+GH_API_ATTEMPTS = 3
+GH_API_BACKOFF_SECONDS = 1.0
 PAID_WORKFLOWS = (
     "gpui.yml",
     "linux.yml",
@@ -29,6 +32,14 @@ PAID_WORKFLOWS = (
     "engine-seed.yml",
     "ios-release.yml",
     "android-release.yml",
+    "rust.yml",
+    "kani.yml",
+    "verus.yml",
+    "linux-engine-fixtures.yml",
+    "agent-check.yml",
+    "perf-gate.yml",
+    "engine-pgo.yml",
+    "engine-series-base.yml",
 )
 RATES = {
     "blacksmith-12vcpu-macos-27": 0.160,
@@ -48,7 +59,15 @@ RATES = {
 
 
 def gh_api(path):
-    return json.loads(subprocess.check_output(["gh", "api", path], text=True))
+    last_error = None
+    for attempt in range(GH_API_ATTEMPTS):
+        try:
+            return json.loads(subprocess.check_output(["gh", "api", path], text=True))
+        except (subprocess.CalledProcessError, json.JSONDecodeError) as error:
+            last_error = error
+            if attempt + 1 < GH_API_ATTEMPTS:
+                time.sleep(GH_API_BACKOFF_SECONDS * (attempt + 1))
+    raise last_error
 
 
 def parse_ts(text):
@@ -69,8 +88,6 @@ def runner_label(job):
 
 
 def normalize_job_name(name):
-    if name.startswith("GPUI Windows (x64) shard "):
-        return "GPUI Windows (x64) shard (sum)"
     return name
 
 

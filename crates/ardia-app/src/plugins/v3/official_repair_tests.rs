@@ -2,6 +2,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use ardia_ui::host::{OfficialPlugin, OfficialPluginState};
 
@@ -440,6 +441,51 @@ fn relaunched_with_cli(turned_on: bool) -> (Bench, Arc<Manager>) {
     fresh.set_program_places(Ok(v3_places(bench.scratch.places.clone())));
     fresh.set_official_catalog(catalog);
     (bench, fresh)
+}
+
+#[test]
+fn a_plugin_checked_right_after_it_changed_is_checked_once_more_and_never_for_the_ui() {
+    use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+    let (_bench, fresh) = relaunched_with_cli(false);
+    fresh.discover();
+    let binary = fresh.official_root().join("cli/bin/ardia");
+    let look = |after| after_the_last_change(&binary, after, || fresh.look_at_officials());
+    for _ in 0..3 {
+        look(Duration::ZERO);
+        assert_eq!(fresh.intact_hash_passes(), 1, "the first result is used");
+    }
+    assert!(fresh.end_the_wait_for_a_second_check("cli"));
+    for _ in 0..3 {
+        assert!(fresh.official_detail("cli").is_some());
+        assert_eq!(fresh.intact_hash_passes(), 1, "the UI never checks again");
+    }
+    for _ in 0..3 {
+        look(Duration::ZERO);
+        assert_eq!(fresh.intact_hash_passes(), 2);
+        assert!(!fresh.end_the_wait_for_a_second_check("cli"));
+    }
+    fresh.invalidate_intact("cli");
+    look(FILE_TIME_STEP * 1_000);
+    assert_eq!(fresh.intact_hash_passes(), 3);
+    assert!(!fresh.end_the_wait_for_a_second_check("cli"));
+    fresh.shutdown();
+}
+
+#[test]
+fn the_second_check_of_a_plugin_runs_by_itself_on_another_thread() {
+    use ardia_fs::settled_times::clock::after_the_last_change;
+    let (_bench, fresh) = relaunched_with_cli(false);
+    fresh.discover();
+    fresh.time_second_checks();
+    let binary = fresh.official_root().join("cli/bin/ardia");
+    after_the_last_change(&binary, Duration::ZERO, || fresh.look_at_officials());
+    let until = Instant::now() + Duration::from_secs(60);
+    while fresh.intact_hash_passes_on_any_thread() < 2 {
+        assert!(Instant::now() < until, "no second check ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(fresh.intact_hash_passes(), 1, "only the first ran here");
+    fresh.shutdown();
 }
 
 #[test]

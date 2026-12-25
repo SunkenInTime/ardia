@@ -1588,22 +1588,21 @@ fn on_update(state: &Arc<BrowserState>) {
 
 fn start_idle_thread(coordinator: &AppCoordinator) {
     let weak = coordinator.weak();
-    let started = with_book(|book| std::mem::replace(&mut book.idle_thread, true));
-    if started {
+    if with_book(|book| std::mem::replace(&mut book.idle_thread, true)) {
         return;
     }
+    let ends = || with_book(|book| book.idle_thread = false);
     let scope = ControlScope::current();
     let spawned = std::thread::Builder::new()
         .name("ardia-control-idle".into())
         .spawn(move || {
             let _scope = scope.enter();
+            let _claim = crate::if_it_crashes::IfItCrashes(ends);
             loop {
                 std::thread::sleep(IDLE_SCAN);
-                let Some(coordinator) = weak.upgrade() else {
+                let Some(state) = weak.upgrade().map(|app| app.store().snapshot()) else {
                     break;
                 };
-                let state = coordinator.store().snapshot();
-                drop(coordinator);
                 let keep = with_book(|book| {
                     if book.idle.is_empty() {
                         book.idle_thread = false;
@@ -1619,7 +1618,7 @@ fn start_idle_thread(coordinator: &AppCoordinator) {
             }
         });
     if spawned.is_err() {
-        with_book(|book| book.idle_thread = false);
+        ends();
     }
 }
 

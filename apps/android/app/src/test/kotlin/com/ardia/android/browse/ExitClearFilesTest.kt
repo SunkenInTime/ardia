@@ -51,7 +51,7 @@ class ExitClearFilesTest {
         val app = File("src/main/kotlin/com/ardia/android/ArdiaRustApp.kt").readText()
         val created = app.substringAfter("override fun onCreate() {").substringBefore("\n    }\n")
         assertTrue(created.indexOf("FaviconCache.install(this)") in 0 until created.indexOf("open()"))
-        val clear = File("src/main/kotlin/com/ardia/android/browse/Browser.kt").readText().substringAfter("private suspend fun forgetEverything(): Boolean {").substringBefore("\n    }\n")
+        val clear = File("src/main/kotlin/com/ardia/android/browse/Browser.kt").readText().substringAfter("private suspend fun forgetEverything(stillWanted: () -> Boolean): Boolean {").substringBefore("\n    }\n")
         val waits = listOf("pictures.clear()", "clearBrowsingData(").map(clear::indexOf)
         val resets = listOf("surfaceState", "searchState", "libraryState", "settingsState", "archiveState").map { clear.lastIndexOf("$it.value = ") }
         assertTrue(resets.all { it >= 0 } && waits.all { it > resets.max() })

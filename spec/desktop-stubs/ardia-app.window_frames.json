@@ -1,7 +1,7 @@
 {
   "source": "crates/ardia-app/src/window_frames/platform.rs",
   "stubs": {
-    "place": "tracked:#13548",
+    "place": "desktop-only:saved-frame-does-it-in-ardia-ui",
     "place_utility": "desktop-only:appkit-window-handle",
     "rescale_utility": "tracked:#13548",
     "utility_native": "desktop-only:appkit-window-handle",
