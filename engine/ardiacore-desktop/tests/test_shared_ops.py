@@ -2263,6 +2263,25 @@ inline base::ListValue SleepDesktopTabIfUnused(content::WebContents*, double, st
 }
 #endif
 ''',
+    'ardia/desktop/ac_desktop_pip_captions.h': r'''
+#ifndef ARDIA_DESKTOP_AC_DESKTOP_PIP_CAPTIONS_H_
+#define ARDIA_DESKTOP_AC_DESKTOP_PIP_CAPTIONS_H_
+#include <optional>
+#include "base/values.h"
+#include "content/public/browser/web_contents.h"
+namespace ardia::desktop {
+struct DesktopPipCaptions {
+  static inline std::optional<bool> followed;
+  static inline int styles = 0;
+  static void Follow(content::WebContents*, bool in_picture) { followed = in_picture; }
+  static bool SetStyle(const base::DictValue& args) {
+    ++styles;
+    return args.FindInt("size").has_value();
+  }
+};
+}
+#endif
+''',
     'ardia/desktop/ac_desktop_leave_question.h': r'''
 #ifndef ARDIA_DESKTOP_AC_DESKTOP_LEAVE_QUESTION_H_
 #define ARDIA_DESKTOP_AC_DESKTOP_LEAVE_QUESTION_H_
@@ -2923,6 +2942,15 @@ void TestEngineOpsAndInstallPrompt() {
     assert(g_ardia_auto_picture_in_picture_off == false);
     assert(HostContentSettingsMapFactory::GetForProfile(&default_profile)->settings_[ContentSettingsType::AUTO_PICTURE_IN_PICTURE] == CONTENT_SETTING_ALLOW);
     assert(HostContentSettingsMapFactory::GetForProfile(&later_profile)->settings_[ContentSettingsType::AUTO_PICTURE_IN_PICTURE] == CONTENT_SETTING_ALLOW);
+  }
+  {
+    base::DictValue style;
+    auto refused = DispatchDesktopEngineOp("setPipCaptionStyle", style, hooks);
+    assert(refused && refused->GetDict().FindString("error"));
+    style.Set("size", 100);
+    auto taken = DispatchDesktopEngineOp("setPipCaptionStyle", style, hooks);
+    assert(taken && taken->GetDict().FindBool("ok") == true);
+    assert(DesktopPipCaptions::styles == 2);
   }
 
   {

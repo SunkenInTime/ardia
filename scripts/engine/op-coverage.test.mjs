@@ -21,6 +21,14 @@ const DESKTOP_HOSTS_ONLY_OPS = new Map([
     "engine.setDefaultSearchEngine",
     "syncs Chromium's own page context menu search, which the Linux and Windows hosts show; macOS builds its own menu",
   ],
+  [
+    "engine.setCommandScrollZoom",
+    "stops Chromium's own Ctrl+wheel zoom on the Linux and Windows hosts; macOS decides in its page script",
+  ],
+  ...["window.extensionRequestFailed", "window.extensionWindow", "window.extensionWindowClosing"].map((op) => [
+    op,
+    "describes Ardia's windows to the extension windows registry (chromium-extension-app-windows.patch); on macOS each app window is already one Chromium window",
+  ]),
 ]);
 const ALLOWED_DESKTOP_VERBS = new Set(["tab.op", "tab.call", "tab.close", "tab.show"]);
 const ALLOWED_MACOS_DISPATCHES = new Set(["TabOps", "tabAsync", "ffi", "alias"]);

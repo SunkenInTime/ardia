@@ -443,4 +443,20 @@ class DesktopTabObserver {
 };
 }
 
+namespace ardia::desktop {
+inline constexpr char kPipCaptionsMessage[] = "pipCaptions";
+struct DesktopPipCaptions {
+  struct Received {
+    std::string frame;
+    std::string json;
+  };
+  static inline std::vector<Received> received;
+  static void Receive(content::WebContents*,
+                      const std::string& frame,
+                      const std::string& json) {
+    received.push_back({frame, json});
+  }
+};
+}
+
 #endif

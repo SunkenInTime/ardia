@@ -194,6 +194,24 @@ void UserActivation() {
   CHECK(!tab.channel().CallPage("config", "{}"));
 }
 
+void CaptionsStayInTheBrowser() {
+  Tab tab("tab-1");
+  auto& received = ardia::desktop::DesktopPipCaptions::received;
+  received.clear();
+  for (RenderFrameHost* frame : {&tab.contents.main, &tab.sub, &tab.cross}) {
+    Send(*frame, "hello");
+    const size_t heard = tab.heard().size();
+    Send(*frame, "pipCaptions");
+    CHECK(tab.heard().size() == heard);
+  }
+  CHECK(received.size() == 3);
+  CHECK(received[0].frame != received[1].frame && received[1].frame != received[2].frame);
+  tab.channel().CallEveryFrame("media", "{}");
+  for (RenderFrameHost* frame : {&tab.contents.main, &tab.sub, &tab.cross}) {
+    CHECK(Calls(*frame) == 1);
+  }
+}
+
 void NavigatingMidMessage() {
   Tab tab("tab-1");
   for (RenderFrameHost* frame : {&tab.contents.main, &tab.sub, &tab.cross}) {
@@ -418,6 +436,7 @@ int main() {
   SizeAndRateLimits();
   OtherFramesAndProfiles();
   UserActivation();
+  CaptionsStayInTheBrowser();
   NavigatingMidMessage();
   PageScriptDelivery();
   PageScriptNotes();
