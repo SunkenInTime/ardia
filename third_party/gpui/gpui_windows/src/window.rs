@@ -90,6 +90,7 @@ pub struct WindowsWindowState {
     pub(crate) draw_coordinator: Rc<DrawCoordinator>,
     fullscreen: Cell<Option<StyleAndBounds>>,
     initial_placement: Cell<Option<WindowOpenStatus>>,
+    pub(crate) fast_unfocused_open: crate::fast::unfocused_open::UnfocusedOpen,
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub(crate) window_icon: crate::window_icon::WindowIcon,
@@ -201,6 +202,7 @@ impl WindowsWindowState {
             display: Cell::new(display),
             fullscreen: Cell::new(fullscreen),
             initial_placement: Cell::new(initial_placement),
+            fast_unfocused_open: Default::default(),
             hwnd,
             invalidate_devices,
             draw_coordinator,
@@ -609,6 +611,10 @@ impl WindowsWindow {
             let mut placement = placement;
             if !params.focus {
                 placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+                this.state
+                    .fast_unfocused_open
+                    .begin(hwnd, params.kind == WindowKind::Normal)
+                    .log_err();
             }
             unsafe { SetWindowPlacement(hwnd, &placement)? };
         } else {
@@ -1052,6 +1058,11 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.0.hwnd).as_bool() {
+                if !self.state.is_maximized()
+                    && self.state.fast_unfocused_open.maximize(self.0.hwnd)
+                {
+                    return;
+                }
                 ShowWindowAsync(self.0.hwnd, zoom_show_command(self.state.is_maximized()))
                     .ok()
                     .log_err();
