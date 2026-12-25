@@ -342,7 +342,7 @@ impl AppCoordinator {
             .engine()
             .and_then(|engine| data_folder(engine.as_ref()));
         let on_disk = data.map(|data| {
-            data.join(&container.folder)
+            data.join(crate::idle_profiles::on_disk(&container.folder))
                 .join(container_folder(container.container.as_str()))
         });
         let deleted = self.delete_container_data(container);

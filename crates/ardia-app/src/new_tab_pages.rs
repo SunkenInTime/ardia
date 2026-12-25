@@ -248,7 +248,8 @@ pub async fn read_new_tab_candidates(
         .name("new-tab-extensions".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let dir = Some(PathBuf::from(profile_dir)).filter(|dir| !dir.as_os_str().is_empty());
+            let dir = Some(crate::idle_profiles::on_disk(&profile_dir))
+                .filter(|dir| !dir.as_os_str().is_empty());
             let _ = found.send(new_tab_candidates(&reply, dir.as_deref()));
         });
     if let Err(problem) = spawned {

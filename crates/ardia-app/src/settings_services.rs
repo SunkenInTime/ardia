@@ -236,7 +236,7 @@ impl AppCoordinator {
                     Ok(listed) => {
                         let listed = crate::extension_package::localized_listing(
                             listed,
-                            std::path::Path::new(&dir),
+                            &crate::idle_profiles::on_disk(&dir),
                         );
                         let ids = enabled_extension_ids(&listed);
                         let grants = if ids.is_empty() {

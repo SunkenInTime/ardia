@@ -14,7 +14,9 @@ mod folders;
 pub(crate) use deletion::{DELETE_PROFILE_DATA, DeletedProfile};
 #[cfg(test)]
 use folders::dir_identity_match;
-pub(crate) use folders::{ContainerWork, folder_known_missing, same_folder, same_profile_folder};
+pub(crate) use folders::{
+    ContainerWork, folder_known_missing, on_disk, same_folder, same_profile_folder,
+};
 
 pub const CHECK_EVERY_MS: Millis = 60_000;
 pub const RELEASE_EVERY_MS: Millis = 60_000;

@@ -158,7 +158,7 @@ impl AppCoordinator {
         }
         let restored = self.finish_restore(tab, generation, saved);
         if restored && taken {
-            self.retire_saved_history(Path::new(folder), key, tab, false);
+            self.retire_saved_history(&crate::idle_profiles::on_disk(folder), key, tab, false);
         }
         restored
     }
@@ -211,7 +211,7 @@ impl AppCoordinator {
         let Some(folder) = self.service_profile_dir(&listed.profile_id) else {
             return false;
         };
-        let profile_dir = PathBuf::from(&folder);
+        let profile_dir = crate::idle_profiles::on_disk(&folder);
         let file = history_file(&profile_dir, key);
         let Some(size) = std::fs::metadata(&file)
             .ok()
