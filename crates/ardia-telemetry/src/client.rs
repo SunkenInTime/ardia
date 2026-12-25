@@ -1,6 +1,7 @@
 mod added;
 mod after_events;
 pub(crate) mod deferred;
+mod end_note;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -30,7 +31,6 @@ pub const INGEST_KEY_HEADER: &str = "X-Ardia-Key";
 pub const APP_INGEST_KEY: &str = "ak_app_41b5d0762fd8ade6949ac2ac";
 pub const MAX_BODY_BYTES: usize = 500_000;
 pub const QUEUE_DOC: &str = "telemetry-queue.json";
-const ENDED_DOC: &str = "telemetry-ended.json";
 pub const QUEUE_VERSION: u64 = 1;
 pub const MAX_EVENTS: usize = 1000;
 pub const MAX_LOGS: usize = 200;
@@ -1166,36 +1166,6 @@ impl Client {
             ("lastQuitAt".to_owned(), json!(now)),
         ]));
         self.shutdown_by(deadline)
-    }
-
-    fn note_end(&self, at: i64) {
-        let launched = self.saved.lock().number("lastLaunchAt");
-        let note = json!({ "launchedAt": launched, "at": at }).to_string();
-        let noted = self
-            .gate
-            .write(|| std::fs::write(self.dir.join(ENDED_DOC), note));
-        if let Some(Err(problem)) = noted {
-            log::warn!("the end of the session couldn't be noted: {problem}");
-        }
-    }
-
-    fn forget_noted_end(&self) {
-        let forgotten = self
-            .gate
-            .write(|| std::fs::remove_file(self.dir.join(ENDED_DOC)));
-        if let Some(Err(problem)) = forgotten {
-            log::warn!("the last session's end note couldn't be removed: {problem}");
-        }
-    }
-
-    fn noted_end_of(&self, launched: Option<i64>) -> Option<i64> {
-        let note = store::read_json(&self.dir.join(ENDED_DOC))?;
-        let noted = note.get("launchedAt")?.as_i64()?;
-        if launched == Some(noted) {
-            note.get("at")?.as_i64()
-        } else {
-            None
-        }
     }
 
     pub fn begin_ending(&self) {
