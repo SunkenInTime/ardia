@@ -14,6 +14,7 @@
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_window_ops.h"
 #include "ardia/win/api.h"
+#include "ardia/win/extension_action_shortcuts.h"
 #include "ardia/win/tab_state.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -40,6 +41,10 @@ class Profile;
 
 namespace content {
 class WebContents;
+}
+
+namespace views {
+class FocusManager;
 }
 
 namespace ardia_win {
@@ -85,6 +90,8 @@ class Host : public TabStripModelObserver,
                    WindowOpenDisposition disposition,
                    const blink::mojom::WindowFeatures& features);
   void OfferInserted();
+  bool RunExtensionShortcut(const views::FocusManager* focus,
+                            const ui::Accelerator& accelerator);
 
   void OnTabStripModelChanged(
       TabStripModel* tab_strip_model,
@@ -106,6 +113,7 @@ class Host : public TabStripModelObserver,
     std::string profile_name;
     std::string shown;
     gfx::Rect place;
+    std::unique_ptr<ExtensionActionShortcuts> extension_shortcuts;
   };
 
   struct HostedExtensionView {

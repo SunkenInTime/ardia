@@ -572,6 +572,11 @@ void HostNotesOfferInserted() {
   Host::Get()->OfferInserted();
 }
 
+bool HostRunsExtensionShortcut(const views::FocusManager* focus,
+                               const ui::Accelerator& accelerator) {
+  return Host::Get()->RunExtensionShortcut(focus, accelerator);
+}
+
 void CALLBACK MoveLoopStarting(HWINEVENTHOOK hook,
                                DWORD event,
                                HWND window,
@@ -600,6 +605,7 @@ void Host::Start() {
   g_ardia_win_prompt_window = &PromptWindow;
   g_ardia_win_open_as_offer = &HostOpensAsOffer;
   g_ardia_win_offer_inserted = &HostNotesOfferInserted;
+  g_ardia_win_dispatch_reserved_shortcut = &HostRunsExtensionShortcut;
   move_loop_hook_ = ::SetWinEventHook(
       EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART, CURRENT_MODULE(),
       &MoveLoopStarting, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
@@ -649,6 +655,7 @@ void Host::Stop() {
     move_loop_hook_ = nullptr;
   }
   g_ardia_linux_unhandled_key = nullptr;
+  g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
   while (!parents_.empty()) {
     UnwatchParent(*parents_.begin());
@@ -658,6 +665,30 @@ void Host::Stop() {
   attached_windows_.clear();
   attach_generation_.clear();
   automation_parents_.clear();
+}
+
+bool Host::RunExtensionShortcut(const views::FocusManager* focus,
+                                const ui::Accelerator& accelerator) {
+  for (auto& [browser, hosted] : hosted_) {
+    ui::BaseWindow* window = browser->GetWindow();
+    const views::Widget* page =
+        window ? views::Widget::GetWidgetForNativeWindow(
+                     window->GetNativeWindow())
+               : nullptr;
+    if (!page || page->GetFocusManager() != focus) {
+      continue;
+    }
+    if (hosted.shown.empty() || !hosted.parent ||
+        !::IsWindowEnabled(hosted.parent)) {
+      return false;
+    }
+    if (!hosted.extension_shortcuts) {
+      hosted.extension_shortcuts =
+          std::make_unique<ExtensionActionShortcuts>(browser);
+    }
+    return hosted.extension_shortcuts->Run(accelerator, hosted.shown);
+  }
+  return false;
 }
 
 void Host::AttachWindow(HWND window) {
@@ -1675,7 +1706,7 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   Hosted hosted;
   hosted.parent = parent;
   hosted.profile = profile;
-  hosted_[browser] = hosted;
+  hosted_[browser] = std::move(hosted);
   WatchParent(parent);
   Adopt(browser);
   return browser;
