@@ -388,14 +388,14 @@ int main(int argc, char** argv) {
     assert(command->GetSwitchValueASCII("enable-features") ==
            "V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,"
            "V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,"
-           "Canvas2dDeferredFlush" + desktop_enabled + ",UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust");
+           "Canvas2dDeferredFlush,UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust" + desktop_enabled);
     assert(command->SwitchCount("enable-features") == 1);
   } else if (scenario == "qualified-features") {
     assert(command->GetSwitchValueASCII("enable-features") ==
            "V8ConcurrentSparkplug.A:V8ConcurrentSparkplugMaxThreads/2,"
            "*V8ConcurrentMaglevHighPriorityThreads,"
            "V8ConcurrentSparkplugHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,"
-           "Canvas2dDeferredFlush" + desktop_enabled + ",UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust");
+           "Canvas2dDeferredFlush,UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust" + desktop_enabled);
     assert(command->SwitchCount("enable-features") == 1);
   } else if (scenario == "user-features") {
     assert(command->GetSwitchValueASCII("disable-features") ==
@@ -408,7 +408,7 @@ int main(int argc, char** argv) {
     assert(command->GetSwitchValueASCII("enable-features") ==
            "Example,V8ConcurrentSparkplug<Trial,V8ConcurrentSparkplugHighPriorityThreads,"
            "V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads,"
-           "Canvas2dDeferredFlush" + desktop_enabled + ",UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust" + ",BrowserInitiatedAutomaticPictureInPicture,WebContentsDiscard,"
+           "Canvas2dDeferredFlush,UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust" + desktop_enabled + ",BrowserInitiatedAutomaticPictureInPicture,WebContentsDiscard,"
            "WebUICodeCache");
     assert(command->SwitchCount("enable-features") == 1);
     ardiacore::MergeLinuxFeatures(command, "disable-features", "HardwareMediaKeyHandling");

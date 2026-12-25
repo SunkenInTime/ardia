@@ -136,6 +136,8 @@ void InstallWaylandHooks(WaylandHooks) {}
 int extension_install_prompt_uninstalls = 0;
 namespace ardia::desktop {
 void UninstallDesktopExtensionInstallPrompt() { ++extension_install_prompt_uninstalls; }
+void UninstallDesktopActionPopup() {}
+void UninstallDesktopExternalApps() {}
 }
 void ac_engine_set_event_sink(void*, void*) {}
 class BrowserWindowInterface;
