@@ -5510,7 +5510,7 @@ mod tests {
                 "profile.op" if args["op"] == "info" => {
                     let name = args["profile"].as_str().unwrap_or_default();
                     let folder = name.split_once('@').map_or(name, |(_, of)| of);
-                    let folder = if folder.is_empty() { "Default" } else { folder };
+                    let folder = chromium_profile_folder(folder);
                     json!({
                         "name": folder,
                         "path": format!("/data/{folder}"),

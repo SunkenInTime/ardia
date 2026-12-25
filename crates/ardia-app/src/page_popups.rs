@@ -152,18 +152,10 @@ mod tests {
             },
             engine_profile,
         );
-        let known = |tab: &TabId| tab != &opener;
         let on_its_way = || {
             let bridge = app.bridge.lock();
             let waiting = bridge.popup_offers.keys().chain(bridge.strays.values());
-            waiting.copied().next()
-        };
-        let listed = || {
-            let state = app.store().snapshot();
-            let newest = state.tabs.keys().filter(|tab| known(tab));
-            let mut pages: Vec<_> = newest.filter_map(|tab| app.engine_tab(tab)).collect();
-            pages.sort();
-            pages.pop()
+            waiting.chain(bridge.pending_links.keys()).copied().next()
         };
         let mut popup = None;
         for _ in 0..50 {
@@ -173,7 +165,15 @@ mod tests {
                 break;
             }
         }
-        let popup = popup.or_else(listed).expect("the pop-up was offered");
+        let in_its_window = || {
+            let state = app.store().snapshot();
+            let mut windows = state.windows.values();
+            let own = windows.find(|window| window.kind == WindowKind::LittleArdia)?;
+            app.engine_tab(own.tab_ids.first()?)
+        };
+        let popup = popup
+            .or_else(in_its_window)
+            .expect("the pop-up was offered");
         engine.load_url(popup, SIGN_IN, false).unwrap();
         settle(&app);
         let state = app.store().snapshot();
