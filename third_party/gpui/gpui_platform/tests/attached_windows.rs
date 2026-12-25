@@ -616,6 +616,16 @@ mod windows_host {
             filled,
             "it filled what Windows fills"
         );
+
+        let (minimized, minimized_hwnd) = open_window_with(platform, 9207, unfocused());
+        let is_minimized = || unsafe { IsIconic(minimized_hwnd) }.as_bool();
+        minimized.minimize();
+        pump_until(is_minimized, "the window to be minimized");
+        minimized.zoom();
+        pump_until(
+            || !is_minimized() && minimized.is_maximized(),
+            "a minimized window to come back maximized",
+        );
         unsafe { SetForegroundWindow(front_hwnd).ok().ok() };
         pump_until(
             || unsafe { GetActiveWindow() } == front_hwnd,
@@ -630,7 +640,7 @@ mod windows_host {
             "it doesn't join the windows kept on top"
         );
         assert!(is_above(front_hwnd, ordinary_hwnd));
-        drop((front, behind, floating, maximized, ordinary));
+        drop((front, behind, floating, maximized, minimized, ordinary));
         pump_for(Duration::from_millis(50));
     }
 

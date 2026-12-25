@@ -1058,7 +1058,10 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.0.hwnd).as_bool() {
-                if self.state.fast_unfocused_open.takes_first_zoom() && !self.state.is_maximized() {
+                if self.state.fast_unfocused_open.takes_first_zoom()
+                    && !self.state.is_maximized()
+                    && !IsIconic(self.0.hwnd).as_bool()
+                {
                     let hwnd = self.0.hwnd;
                     self.0
                         .executor
