@@ -432,6 +432,11 @@ function extractSharedDesktopCpp() {
 }
 
 function engineOpHooksOf(source, engineOpBody) {
+  const local = engineOpBody.match(/DispatchDesktopEngineOp\([^(),]*,[^(),]*,\s*(\w+)\s*\)/);
+  if (local) {
+    const wired = new RegExp(`\\b${local[1]}\\.([a-z0-9_]+)\\s*=(?!=)`, "g");
+    return new Set([...engineOpBody.matchAll(wired)].map((m) => m[1]));
+  }
   const call = engineOpBody.match(/DispatchDesktopEngineOp\([\s\S]*?,[\s\S]*?,\s*(?:ardia::desktop::)?(\w+)\(\)\s*\)/);
   if (!call || call[1] === "DesktopEngineOpHooks") return new Set();
   const builder = new RegExp(`DesktopEngineOpHooks\\s+(?:\\w+::)?${call[1]}\\(\\)\\s*\\{`);
