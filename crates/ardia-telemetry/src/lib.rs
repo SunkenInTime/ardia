@@ -412,7 +412,7 @@ pub fn seal_writes_by(deadline: std::time::Instant) -> bool {
 }
 
 pub fn writes_ended() -> bool {
-    client().is_none_or(|client| client.writes_ended())
+    client().is_none_or(|client| client.writes_ended()) && client::stopped_ones_ended()
 }
 
 pub fn capture_session_end(
