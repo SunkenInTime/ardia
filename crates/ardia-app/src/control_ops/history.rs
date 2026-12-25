@@ -113,13 +113,13 @@ fn merged(raw: Vec<Visited>, ended: bool, kept: Option<&Kept>) -> Vec<Visited> {
         .into_iter()
         .flat_map(|kept| kept.entries())
         .filter(|page| !known.contains(page.url.as_str()))
-        .filter(|page| ended || oldest.is_none_or(|oldest| page.last_visit as i64 >= oldest))
+        .filter(|page| ended || oldest.is_none_or(|oldest| page.last_visit >= oldest))
         .filter(|page| crate::history_sync::is_web_page_url(&page.url))
         .map(|page| Visited {
             url: page.url.clone(),
             title: page.title.clone(),
             visits: u64::from(page.visits),
-            last_visit: page.last_visit as i64,
+            last_visit: page.last_visit,
         })
         .collect();
     let mut all = raw;
