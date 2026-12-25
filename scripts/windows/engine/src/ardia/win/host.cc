@@ -968,6 +968,35 @@ void Host::ForgetProfile(Profile* profile) {
   profile_names_.erase(profile);
 }
 
+ardia::desktop::DesktopIdleProfileHooks Host::IdleProfileHooks() {
+  ardia::desktop::DesktopIdleProfileHooks hooks;
+  hooks.find_tab = base::BindRepeating(&Host::Find, base::Unretained(this));
+  hooks.hidden_page = base::BindRepeating(
+      [](const Host* host, const BrowserWindowInterface* browser) {
+        return std::ranges::any_of(host->hosted_, [browser](const auto& entry) {
+          return entry.first == browser && entry.second.shown.empty();
+        });
+      },
+      base::Unretained(this));
+  hooks.shows_extension_view = base::BindRepeating(
+      [](const Host* host, Profile* profile) {
+        return std::ranges::any_of(
+            host->extension_views_, [profile](const auto& entry) {
+              content::WebContents* contents =
+                  entry.second.view ? entry.second.view->contents() : nullptr;
+              return contents && contents->GetBrowserContext() == profile;
+            });
+      },
+      base::Unretained(this));
+  hooks.close_pages = base::BindRepeating(
+      [](Host* host, Profile* profile) {
+        host->ForgetProfile(profile);
+        host->CloseBrowsersOf(profile);
+      },
+      base::Unretained(this));
+  return hooks;
+}
+
 void Host::TabDestroyed(TabState* state) {
   core_.TabDestroyed(state);
 }

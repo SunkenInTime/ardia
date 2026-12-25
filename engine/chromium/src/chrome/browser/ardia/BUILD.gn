@@ -158,6 +158,7 @@ ardia_sources = [
   "ac_tab_restore_internal.h",
   "ac_tabs.cc",
   "ac_tracing.cc",
+  "ac_web_apps.cc",
   "ac_zoom.cc",
   "pip/ac_pip_controls.cc",
   "pip/ac_pip_controls.h",
@@ -197,7 +198,6 @@ if (!is_win) {
     "ac_local_storage.cc",
     "ac_passwords_page.cc",
     "ac_sync_owner.cc",
-    "ac_web_apps.cc",
   ]
 }
 

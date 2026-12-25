@@ -3081,6 +3081,37 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
   }
 
+  ardia::desktop::DesktopIdleProfileHooks IdleProfileHooks() {
+    ardia::desktop::DesktopIdleProfileHooks hooks;
+    hooks.find_tab =
+        base::BindRepeating(&LinuxAppHost::FindTab, base::Unretained(this));
+    hooks.hidden_page = base::BindRepeating(
+        [](const LinuxAppHost* host, const BrowserWindowInterface* browser) {
+          return std::ranges::any_of(
+              host->hosted_, [browser](const auto& entry) {
+                return entry.first == browser && entry.second.shown.empty();
+              });
+        },
+        base::Unretained(this));
+    hooks.shows_extension_view = base::BindRepeating(
+        [](const LinuxAppHost* host, Profile* profile) {
+          return std::ranges::any_of(
+              host->extension_views_, [profile](const auto& entry) {
+                content::WebContents* contents =
+                    entry.second.view ? entry.second.view->contents() : nullptr;
+                return contents && contents->GetBrowserContext() == profile;
+              });
+        },
+        base::Unretained(this));
+    hooks.close_pages = base::BindRepeating(
+        [](LinuxAppHost* host, Profile* profile) {
+          host->ForgetProfile(profile);
+          host->CloseBrowsersOfProfile(profile);
+        },
+        base::Unretained(this));
+    return hooks;
+  }
+
   void DispatchProfileOp(const base::DictValue& args, AppReply reply) {
     auto shared_reply = std::make_shared<AppReply>(std::move(reply));
     ardia::desktop::DesktopProfileOpOptions options;
@@ -3120,6 +3151,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
                          new AppReply(std::move(*shared_reply)));
         },
         weak_factory_.GetWeakPtr(), shared_reply);
+    options.idle_profiles = IdleProfileHooks();
     ardia::desktop::DispatchDesktopProfileOp(
         args,
         base::BindOnce(

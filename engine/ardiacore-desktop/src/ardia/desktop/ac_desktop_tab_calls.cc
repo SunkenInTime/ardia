@@ -12,6 +12,7 @@
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_idle_profiles.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
 #include "ardia/desktop/ac_desktop_page_channel.h"
@@ -505,9 +506,13 @@ bool DispatchDesktopTabCall(content::WebContents* contents,
   }
   if (method == "discard") {
     base::DictValue result;
-    result.Set("outcome", args.FindBool("unload").value_or(false)
-                              ? "unsupported"
-                              : DiscardDesktopTab(contents));
+    const char* outcome = "refused";
+    if (args.FindBool("unload").value_or(false)) {
+      outcome = UnloadDesktopTabKeepingHistory(contents) ? "discarded" : outcome;
+    } else {
+      outcome = DiscardDesktopTab(contents);
+    }
+    result.Set("outcome", outcome);
     ReplyDict(reply, std::move(result));
     return true;
   }
@@ -756,7 +761,7 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
     const std::optional<int> command = OptionalIntArg(args, "command");
     bool ran = false;
     if (command) {
-      if (*command == IDC_INSTALL_PWA) {
+      if (*command == IDC_INSTALL_PWA || *command == IDC_OPEN_IN_PWA_WINDOW) {
         if (Browser* browser = DesktopHostCore::BrowserOf(contents)) {
           TabStripModel* model = browser->GetTabStripModel();
           const int index = model->GetIndexOfWebContents(contents);

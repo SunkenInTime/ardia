@@ -1225,6 +1225,38 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
     std::move(done).Run(OkDict());
     return;
   }
+  if (op == "sleepIdleProfile" || op == "unloadIdleProfile") {
+    const std::optional<ParsedDesktopProfile> parsed =
+        ParseDesktopProfile(profile, options.profile_directory);
+    if (!parsed || parsed->off_the_record) {
+      std::move(done).Run(ErrorDict("bad arguments"));
+      return;
+    }
+    ProfileManager* manager =
+        g_browser_process ? g_browser_process->profile_manager() : nullptr;
+    Profile* target = LoadedDesktopProfile(profile, *parsed, manager);
+    base::DictValue answer;
+    if (op == "sleepIdleProfile") {
+      std::vector<std::string> tabs;
+      if (const base::ListValue* listed = args.FindList("tabs")) {
+        for (const base::Value& key : *listed) {
+          if (key.is_string()) {
+            tabs.push_back(key.GetString());
+          }
+        }
+      }
+      std::optional<std::string> held =
+          SleepIdleDesktopProfile(target, tabs, options.idle_profiles);
+      answer.Set("heldBy",
+                 held ? base::Value(std::move(*held)) : base::Value());
+    } else {
+      answer.Set("outcome",
+                 target ? UnloadIdleDesktopProfile(target, options.idle_profiles)
+                        : std::string("released"));
+    }
+    std::move(done).Run(std::move(answer));
+    return;
+  }
   if (op == "watchCastRoutes") {
     const std::optional<ParsedDesktopProfile> parsed =
         ParseDesktopProfile(profile, options.profile_directory);

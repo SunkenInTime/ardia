@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "ardia/desktop/ac_desktop_idle_profiles.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
@@ -64,6 +65,7 @@ struct DesktopProfileOpOptions {
   DesktopProfileServiceCall service_call;
   base::RepeatingCallback<void(std::string_view)> release_session;
   base::RepeatingCallback<bool()> is_shutting_down;
+  DesktopIdleProfileHooks idle_profiles;
 };
 
 bool SafeProfileDirectoryComponent(std::string_view name);

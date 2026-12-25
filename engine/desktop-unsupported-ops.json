@@ -71,16 +71,6 @@
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling state query"
     },
-    "profile.sleepIdleProfile": {
-      "status": "tracked",
-      "issue": 13142,
-      "reason": "Idle profile sleep op is not wired in DispatchDesktopProfileOp"
-    },
-    "profile.unloadIdleProfile": {
-      "status": "tracked",
-      "issue": 13142,
-      "reason": "Idle profile unload op is not wired in DispatchDesktopProfileOp"
-    },
     "service.ac_tab_diagnostics": {
       "status": "tracked",
       "issue": 13519,
@@ -149,11 +139,6 @@
     "tab.uncoverPage": {
       "status": "macOS-only",
       "reason": "macOS NSView ACPageCover transition overlay removal"
-    },
-    "tab.unloadKeepingHistory": {
-      "status": "tracked",
-      "issue": 12586,
-      "reason": "The shared desktop discard answers unsupported for unload: it does not yet close a discarded tab while keeping its history the way macOS unloadKeepingHistory does, so the app keeps the tab instead of unbinding a live WebContents"
     },
     "window.setActedFullScreen": {
       "status": "macOS-only",
@@ -243,16 +228,6 @@
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling state query"
     },
-    "profile.sleepIdleProfile": {
-      "status": "tracked",
-      "issue": 13142,
-      "reason": "Idle profile sleep op is not wired in DispatchDesktopProfileOp"
-    },
-    "profile.unloadIdleProfile": {
-      "status": "tracked",
-      "issue": 13142,
-      "reason": "Idle profile unload op is not wired in DispatchDesktopProfileOp"
-    },
     "service.ac_local_storage_read": {
       "status": "macOS-only",
       "reason": "Copies local storage to and from WebKit pages, which only the Mac app has"
@@ -294,11 +269,6 @@
       "status": "tracked",
       "issue": 13519,
       "reason": "The service lives in the Mac's own layer (engine/ardiacore), so tabs.input falls back to DevTools"
-    },
-    "service.ac_web_apps_launch": {
-      "status": "tracked",
-      "issue": 13143,
-      "reason": "Left out of the Windows build, and the app doesn't open links in installed apps on Windows yet"
     },
     "tab.coverPage": {
       "status": "macOS-only",
@@ -358,11 +328,6 @@
     "tab.uncoverPage": {
       "status": "macOS-only",
       "reason": "macOS NSView ACPageCover transition overlay removal"
-    },
-    "tab.unloadKeepingHistory": {
-      "status": "tracked",
-      "issue": 12586,
-      "reason": "The shared desktop discard answers unsupported for unload: it does not yet close a discarded tab while keeping its history the way macOS unloadKeepingHistory does, so the app keeps the tab instead of unbinding a live WebContents"
     },
     "window.setActedFullScreen": {
       "status": "macOS-only",

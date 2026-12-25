@@ -15,6 +15,7 @@
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_windows.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
+#include "ardia/desktop/ac_desktop_idle_profiles.h"
 #include "ardia/desktop/ac_desktop_window_ops.h"
 #include "ardia/win/api.h"
 #include "ardia/win/extension_action_shortcuts.h"
@@ -76,6 +77,7 @@ class Host : public TabStripModelObserver,
   bool InAutomationWindow(content::WebContents* contents) const;
   void CloseBrowsersOf(Profile* profile);
   void ForgetProfile(Profile* profile);
+  ardia::desktop::DesktopIdleProfileHooks IdleProfileHooks();
   bool Shows(const std::string& key) const;
   bool OpensLivePage(const content::WebContents* contents) const;
   HWND VisibleParent() const;

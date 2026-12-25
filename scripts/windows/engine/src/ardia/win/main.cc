@@ -67,6 +67,7 @@
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
@@ -669,6 +670,11 @@ class MainParts : public ChromeBrowserMainExtraParts {
 
   void PostBrowserStart() override {
     NoteTestGate();
+    if (ardiacore::TestFlag("webAppsStayOutOfWindows")) {
+      static const base::NoDestructor<
+          web_app::OsIntegrationManager::ScopedSuppressForTesting>
+          suppressed;
+    }
     NoteLaunchGuard();
     ClaimGuardUntilOwned(kClaimAttempts);
     Host::Get()->Start();

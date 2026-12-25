@@ -849,12 +849,43 @@ base::ScopedClosureRunner DesktopHostCore::SettleActiveOnceShown() {
       base::Unretained(this)));
 }
 
+void DesktopHostCore::LetGoOnceInAppWindow(
+    base::WeakPtr<content::WebContents> contents,
+    base::WeakPtr<BrowserWindowInterface> left,
+    HideIfShown hide_if_shown) {
+  Browser* now = contents ? BrowserOf(contents.get()) : nullptr;
+  DesktopTabObserver* observer =
+      contents ? DesktopTabObserver::FromWebContents(contents.get()) : nullptr;
+  if (!now || now->GetType() != BrowserWindowInterface::TYPE_APP || !observer ||
+      observer->key().empty()) {
+    return;
+  }
+  const std::string key = observer->key();
+  auto tab = tabs_.find(key);
+  if (tab != tabs_.end() && tab->second == contents.get()) {
+    tabs_.erase(tab);
+  }
+  if (left && hide_if_shown) {
+    hide_if_shown.Run(static_cast<Browser*>(left.get()), key);
+  }
+  ardiacore::NoteTabShownByHost(contents.get(), true);
+  observer->ReleaseKey(true);
+}
+
 void DesktopHostCore::HandleTabRemoved(
     Browser* browser,
     const TabStripModelChange::Remove& remove,
     base::RepeatingCallback<void(Browser*, const std::string&)> hide_if_shown) {
   for (const auto& removed : remove.contents) {
     if (removed.remove_reason != TabRemovedReason::kDeleted) {
+      if (!moving_tab_) {
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&DesktopHostCore::LetGoOnceInAppWindow,
+                           weak_factory_.GetWeakPtr(),
+                           removed.contents->GetWeakPtr(),
+                           browser->GetWeakPtr(), hide_if_shown));
+      }
       continue;
     }
     offers_.erase(DesktopTabObserver::TabIdOf(removed.contents));

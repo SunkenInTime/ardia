@@ -208,7 +208,13 @@ class DesktopHostCore {
   }
 
  private:
+  using HideIfShown =
+      base::RepeatingCallback<void(Browser*, const std::string&)>;
+
   void SettleActive(content::WebContents* contents);
+  void LetGoOnceInAppWindow(base::WeakPtr<content::WebContents> contents,
+                            base::WeakPtr<BrowserWindowInterface> left,
+                            HideIfShown hide_if_shown);
 
   std::map<std::string, raw_ptr<content::WebContents>> tabs_;
   std::map<int, DesktopOffer> offers_;
