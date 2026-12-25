@@ -263,8 +263,7 @@ fn save_usage_counts(
         .name("ardia-drain-telemetry-end".into())
         .spawn(move || {
             let _counting = carried.enter();
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            let ending = telemetry.and_then(|ended| ended.recv_timeout(left).ok().flatten());
+            let ending = telemetry.and_then(|ended| ended.recv().ok().flatten());
             if let Some((end, snapshot_saved)) = ending {
                 let finished_saved = end.finish_by(counter, deadline);
                 if !(snapshot_saved && finished_saved) {
