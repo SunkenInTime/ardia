@@ -21,6 +21,7 @@ inline constexpr uint32_t kReputationDenied = 4582;
 
 inline constexpr wchar_t kInstallAgain[] =
     L"Installing Ardia again from ardia.dev usually fixes this.";
+inline constexpr wchar_t kNoAdvice[] = L"";
 inline constexpr wchar_t kBlockedHelp[] =
     L"Installing Ardia again won't help. See "
     L"https://ardia.dev/docs/windows-blocked for what you can do.";
@@ -69,10 +70,14 @@ inline std::wstring LibraryAdvice(uint32_t error) {
 inline std::wstring DialogText(const std::wstring& reason,
                                const std::wstring& advice,
                                const std::wstring& log) {
-  std::wstring text =
-      L"Ardia couldn't start.\n\n" + reason + L"\n\n" + advice;
+  std::wstring text = L"Ardia couldn't start.\n\n" + reason;
+  std::wstring help = advice;
   if (!log.empty()) {
-    text += L" The details are in " + log + L".";
+    help += (help.empty() ? L"The details are in " : L" The details are in ") +
+            log + L".";
+  }
+  if (!help.empty()) {
+    text += L"\n\n" + help;
   }
   return text;
 }

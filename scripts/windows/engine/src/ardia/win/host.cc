@@ -1008,6 +1008,10 @@ void Host::CreateTabInProfile(std::string key,
                               std::optional<uint64_t> attach_generation,
                               Reply reply,
                               Profile* profile) {
+  if (browser_shutdown::HasShutdownStarted()) {
+    std::move(reply).Run(Error("Ardia is quitting"));
+    return;
+  }
   if (!profile) {
     std::move(reply).Run(Error("the profile did not load"));
     return;

@@ -629,7 +629,7 @@ bool StartApp() {
   const int32_t result = start(app_abi == 1u ? EngineApiV1() : EngineApi());
   if (result != ARDIA_APP_START_OK) {
     FinishApiStart(false);
-    FailStart(AppRefusal(app.module, result));
+    FailStart(AppRefusal(app.module, result), start_failure::kNoAdvice);
     return false;
   }
   FinishApiStart(true);
@@ -1070,6 +1070,7 @@ void QuitWasCancelled() {
     return;
   }
   QuitPending() = false;
+  ClearExiting();
   QuitStillGoingWatch().Stop();
   QuitStall().Stop();
   QuitWatch().reset();
