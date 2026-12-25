@@ -1,0 +1,28 @@
+id: ime-composition-read-directly
+valid:
+  - |
+    fn attributes(ctx: HIMC) -> Option<Vec<u8>> {
+        read_ime_composition(ctx, GCS_COMPATTR)
+    }
+  - |
+    fn read_ime_composition(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) -> Option<Vec<u8>> {
+        read_sized(|buffer| unsafe { ImmGetCompositionStringW(ctx, comp_type, None, 0) })
+    }
+  - |
+    fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
+        unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) as usize }
+    }
+  - |
+    fn context(hwnd: HWND) -> HIMC {
+        unsafe { ImmGetContext(hwnd) }
+    }
+invalid:
+  - |
+    fn attributes(ctx: HIMC) -> Vec<u8> {
+        let size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) } as usize;
+        vec![0u8; size]
+    }
+  - |
+    fn composed(ctx: HIMC) -> i32 {
+        unsafe { Ime::ImmGetCompositionStringA(ctx, GCS_COMPSTR, None, 0) }
+    }

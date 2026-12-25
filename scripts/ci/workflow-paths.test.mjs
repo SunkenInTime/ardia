@@ -935,6 +935,7 @@ test("gpui.yml builds and runs the Windows tests on one Blacksmith desktop with 
       ["taskbar_icon::", '("--test-threads=1",)', 7],
       ["dialog::tests::", '("--include-ignored", "--test-threads=1")', 13],
       ["fast::layers::tests::a_knocked_out_shadow", "()", 1],
+      ["ime_composition", '("a_committed_ime_result",)', 4],
     ],
     "every gpui_windows check keeps its selector, options and exact passing count",
   );
