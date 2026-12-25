@@ -2263,6 +2263,21 @@ inline base::ListValue SleepDesktopTabIfUnused(content::WebContents*, double, st
 }
 #endif
 ''',
+    'ardia/desktop/ac_desktop_app_links.h': r'''
+#ifndef ARDIA_DESKTOP_AC_DESKTOP_APP_LINKS_H_
+#define ARDIA_DESKTOP_AC_DESKTOP_APP_LINKS_H_
+#include <string>
+#include <utility>
+#include "base/values.h"
+namespace ardia::desktop {
+inline std::string answered_app_link;
+inline void ResolveDesktopExternalApp(const std::string& id, bool open, bool remember) {
+  answered_app_link = id + (open ? " open" : " closed") + (remember ? " always" : "");
+}
+inline base::ListValue DesktopExternalLaunchesForTest() { return {}; }
+}
+#endif
+''',
     'ardia/desktop/ac_desktop_pip_captions.h': r'''
 #ifndef ARDIA_DESKTOP_AC_DESKTOP_PIP_CAPTIONS_H_
 #define ARDIA_DESKTOP_AC_DESKTOP_PIP_CAPTIONS_H_
@@ -2952,6 +2967,15 @@ void TestEngineOpsAndInstallPrompt() {
     auto taken = DispatchDesktopEngineOp("setPipCaptionStyle", style, hooks);
     assert(taken && taken->GetDict().FindBool("ok") == true);
     assert(ardia::desktop::DesktopPipCaptions::styles == 2);
+  }
+  {
+    base::DictValue answer;
+    answer.Set("requestId", "x7");
+    answer.Set("open", true);
+    answer.Set("remember", true);
+    auto taken = DispatchDesktopEngineOp("resolveExternalApp", answer, hooks);
+    assert(taken && taken->GetDict().FindBool("ok") == true);
+    assert(ardia::desktop::answered_app_link == "x7 open always");
   }
 
   {
@@ -4496,6 +4520,9 @@ void TestDesktopTabObserverMediaSession() {
   assert(obs->media_session_active() && !obs->media_session_has_video());
   assert(sent.size() == 12);
 
+  obs->WasDiscarded();
+  assert(obs->media_session_active() && sent.size() == 12);
+  wc->discarded_ = true;
   obs->WasDiscarded();
   assert(!obs->media_session_active());
   assert(sent.size() == 14);

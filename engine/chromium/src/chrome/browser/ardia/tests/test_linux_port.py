@@ -17,7 +17,7 @@ SPEC.loader.exec_module(DISPATCH)
 def sources(platform):
     gn = (ROOT / "BUILD.gn").read_text()
     common = re.search(r"ardia_sources = \[(.*?)\n\]", gn, re.S).group(1)
-    taken = {f"is_{platform}", "!is_win"}
+    taken = {f"is_{platform}", *(f"!is_{other}" for other in ("mac", "linux", "win") if other != platform)}
     blocks = re.findall(r"^if \((!?is_\w+)\) \{\n  ardia_sources \+= \[(.*?)\n  \]\n", gn, re.S | re.M)
     specific = "".join(listed for condition, listed in blocks if condition in taken)
     return [ROOT / name for name in re.findall(r'"([^\"]+)"', common + specific)]

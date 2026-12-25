@@ -1878,6 +1878,8 @@ std::unique_ptr<ScopedKeepAlive>& KeepAlive() {
   return keep_alive;
 }
 void Emit(std::string_view, base::DictValue payload) { emitted.push_back(payload.event); }
+bool marked_exiting = true;
+void ClearExiting() { marked_exiting = false; }
 
 namespace ardia::desktop {
 struct CommittedQuitWatch {
@@ -1943,6 +1945,7 @@ int main() {
   Tick(1);
   assert(!QuitStillGoingWatch().running && !QuitWatch() && !QuitStall().counting());
   assert(!emitted.empty() && emitted.back() == "quitCancelled" && KeepAlive());
+  assert(!marked_exiting);
   assert(exits_ignoring_unload == 3);
 
   for (bool asked : reads_asked) assert(!asked);
