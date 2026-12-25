@@ -515,7 +515,12 @@ mod tests {
             KeyBinding::new("ctrl-б", NoAction {}, None),
             KeyBinding::new("ctrl-б", Unbind(ActionBeta {}.name().into()), None),
         ] {
-            keymap.add_bindings([disabled]);
+            let mut keymap = Keymap::new(vec![
+                KeyBinding::new("ctrl-,", ActionAlpha {}, None),
+                KeyBinding::new("ctrl-б", ActionBeta {}, None),
+                disabled,
+            ]);
+            keymap.set_keyboard_mapper(Rc::new(RussianKeys));
             assert_eq!(first(&keymap), None, "a disabled key runs nothing else");
         }
 

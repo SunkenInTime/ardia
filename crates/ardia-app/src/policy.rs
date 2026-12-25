@@ -421,16 +421,7 @@ impl AppCoordinator {
         ) {
             return false;
         }
-        let bound_to = |keys: &[String], reach| {
-            ardia_ui::keybindings::page_command_for_keys_on(
-                platform,
-                &state,
-                keys,
-                little_ardia,
-                reach,
-            )
-        };
-        let Some(command) = keys.command(reach, bound_to) else {
+        let Some(command) = keys.command(platform, &state, little_ardia, reach) else {
             return false;
         };
         if platform == Platform::Windows {

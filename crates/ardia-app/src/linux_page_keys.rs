@@ -195,15 +195,16 @@ pub fn keystrokes(event: &KeyEvent) -> Vec<String> {
 
 fn latin_keystrokes(event: &KeyEvent, platform: Platform) -> Vec<String> {
     let modifiers = event.modifiers;
-    let alt_gr_may_type =
-        platform == Platform::Windows && modifiers.contains(Modifiers::CONTROL | Modifiers::OPTION);
+    let alt_gr_typed = platform == Platform::Windows
+        && modifiers.contains(Modifiers::CONTROL | Modifiers::OPTION)
+        && event.characters.chars().any(|c| !c.is_control());
     let symbols_stand_for_letters = (0x41..=0x5A).contains(&event.key_code)
         && !(platform == Platform::Linux && ardia_ui::keybindings::layout_letters::are_latin());
     let not_latin = typed_key(event).is_some_and(|key| {
         key.chars()
             .any(|c| gpui::types_another_script(c) || (symbols_stand_for_letters && is_symbol(c)))
     });
-    if alt_gr_may_type || !not_latin || keystrokes(event).is_empty() {
+    if alt_gr_typed || !not_latin || keystrokes(event).is_empty() {
         return Vec::new();
     }
     let shift = modifiers.contains(Modifiers::SHIFT);
@@ -237,15 +238,22 @@ impl PageKeys {
 
     pub fn command(
         &self,
+        platform: Platform,
+        state: &ardia_state::BrowserState,
+        little_ardia: bool,
         reach: PageKeyReach,
-        bound_to: impl Fn(&[String], PageKeyReach) -> Option<String>,
     ) -> Option<String> {
-        let latin = bound_to(&self.latin, reach);
-        if latin.as_deref() == Some(ardia_ui::keybindings::SAFE_MODE_COMMAND) {
+        use ardia_ui::keybindings::{SAFE_MODE_COMMAND, layout_letters, page_command_for_keys_on};
+
+        let command =
+            |keys: &[String]| page_command_for_keys_on(platform, state, keys, little_ardia, reach);
+        let latin = command(&self.latin);
+        if latin.as_deref() == Some(SAFE_MODE_COMMAND) {
             return latin;
         }
-        bound_to(&self.typed, reach)
-            .or_else(|| latin.filter(|_| bound_to(&self.typed, PageKeyReach::Unhandled).is_none()))
+        command(&self.typed).or_else(|| {
+            latin.filter(|_| !layout_letters::is_bound(platform, state, &self.typed, little_ardia))
+        })
     }
 }
 
@@ -378,9 +386,7 @@ mod tests {
         event: &KeyEvent,
         reach: PageKeyReach,
     ) -> Option<String> {
-        PageKeys::pressed(event, platform)?.command(reach, |keys, reach| {
-            ardia_ui::keybindings::page_command_for_keys_on(platform, state, keys, false, reach)
-        })
+        PageKeys::pressed(event, platform)?.command(platform, state, false, reach)
     }
 
     #[test]
@@ -425,6 +431,23 @@ mod tests {
                     let command = runs(platform, &state, &event, PageKeyReach::Unhandled);
                     assert_eq!(command.as_deref(), Some(id), "{typed} on {platform:?}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_bound_to_a_command_the_page_runs_itself_opens_nothing_else() {
+        let mut state = ardia_state::BrowserState::default();
+        std::sync::Arc::make_mut(&mut state.settings)
+            .shortcuts
+            .insert(
+                "std:copy:".to_owned(),
+                vec!["д".to_owned(), "command".to_owned()],
+            );
+        let bound = press(0x4C, "д", Modifiers::CONTROL);
+        for platform in [Platform::Linux, Platform::Windows] {
+            for reach in [PageKeyReach::Reserved, PageKeyReach::Unhandled] {
+                assert_eq!(runs(platform, &state, &bound, reach), None, "{platform:?}");
             }
         }
     }
@@ -484,9 +507,14 @@ mod tests {
             );
         }
         assert!(latin_keystrokes(&press(0x54, "е", Modifiers::NONE), Platform::Windows).is_empty());
-        let alt_gr = press(0x4C, "д", ctrl | Modifiers::OPTION);
+        let mut alt_gr = press(0x4C, "д", ctrl | Modifiers::OPTION);
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert_eq!(latin_keystrokes(&alt_gr, platform), ["ctrl-alt-l"]);
+        }
+        alt_gr.characters = "\u{c}".to_owned();
+        assert_eq!(latin_keystrokes(&alt_gr, Platform::Windows), ["ctrl-alt-l"]);
+        alt_gr.characters = "₽".to_owned();
         assert!(latin_keystrokes(&alt_gr, Platform::Windows).is_empty());
-        assert_eq!(latin_keystrokes(&alt_gr, Platform::Linux), ["ctrl-alt-l"]);
     }
 
     #[test]
