@@ -91,7 +91,8 @@ use super::{
 
 use crate::fast::click_count::ClickCount;
 use crate::linux::{
-    LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES, capslock_from_xkb,
+    LinuxCommon, LinuxKeyboardLayout, LinuxKeyboardMapper, PIPE_READ_TIMEOUT, SCROLL_LINES,
+    capslock_from_xkb,
     compose::Compose,
     cursor_style_to_icon_names, keystroke_from_xkb, keystroke_underlying_dead_key,
     modifiers_from_xkb, new_xkb_context, open_uri_internal, read_fd_with_timeout,
@@ -2394,6 +2395,10 @@ impl WaylandConnection {
 impl WaylandConnection {
     pub(crate) fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
         Box::new(self.0.borrow().keyboard_layout.clone())
+    }
+
+    pub(crate) fn keyboard_mapper(&self) -> LinuxKeyboardMapper {
+        self.0.borrow().keyboard_layout.mapper()
     }
 
     pub(crate) fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {

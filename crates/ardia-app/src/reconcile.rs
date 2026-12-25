@@ -5800,11 +5800,6 @@ mod tests {
             (press(0x7B, "", Modifiers::NONE), "toggleDevTools"),
             (press(0x57, "w", ctrl), "closeTab"),
             (press(0x54, "T", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
-            (press(0x54, "е", ctrl), "newTab"),
-            (press(0x4C, "م", ctrl), "focusCommandBar"),
-            (press(0xBC, "ת", ctrl), "openSettings"),
-            (press(0x57, "'", ctrl), "closeTab"),
-            (press(0x54, "Τ", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
             (press(0x09, "\t", ctrl), "tabSwitcher:forward"),
         ] {
             assert!(
@@ -5822,6 +5817,30 @@ mod tests {
             };
             assert_eq!((window, command.as_str()), (&h.window, id));
         }
+        ardia_ui::keybindings::layout_letters::set_latin(false);
+        for (event, id) in [
+            (press(0x54, "е", ctrl), "newTab"),
+            (press(0x4C, "م", ctrl), "focusCommandBar"),
+            (press(0xBC, "ת", ctrl), "openSettings"),
+            (press(0x57, "'", ctrl), "closeTab"),
+            (press(0x54, "Τ", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
+        ] {
+            assert!(h.app.take_linux_page_shortcut(engine_window, &event));
+            let effects = h.app.take_effects();
+            assert!(
+                matches!(
+                    effects.as_slice(),
+                    [ShellEffect::RunPageShortcut { command, .. }] if command == id
+                ),
+                "{id} runs from another script: {effects:?}"
+            );
+        }
+        ardia_ui::keybindings::layout_letters::set_latin(true);
+        assert!(
+            !h.app
+                .take_linux_page_shortcut(engine_window, &press(0x57, "'", ctrl)),
+            "Dvorak types ' on a letter key too, and that is no Ctrl+W"
+        );
         let safe_mode_key = press(0x52, "R", ctrl | Modifiers::OPTION | Modifiers::SHIFT);
         assert!(
             !h.app.bridge.lock().chrome_recoverable.contains(&h.window),
@@ -5837,6 +5856,17 @@ mod tests {
             safe_effects.as_slice(),
             [ShellEffect::RunPageShortcut { window, command, .. }]
                 if window == &h.window && command == ardia_ui::keybindings::SAFE_MODE_COMMAND
+        ));
+        let russian_safe_mode = press(0x52, "К", ctrl | Modifiers::OPTION | Modifiers::SHIFT);
+        assert!(
+            h.app
+                .take_linux_page_shortcut(engine_window, &russian_safe_mode),
+            "the Safe Mode chord works from another script too"
+        );
+        assert!(matches!(
+            h.app.take_effects().as_slice(),
+            [ShellEffect::RunPageShortcut { command, .. }]
+                if command == ardia_ui::keybindings::SAFE_MODE_COMMAND
         ));
         for event in [
             press(0x31, "&", ctrl),
@@ -6582,8 +6612,6 @@ mod tests {
         h.app.take_effects();
         for (event, id) in [
             (press(0x4A, "j", ctrl), "downloads"),
-            (press(0x4A, "о", ctrl), "downloads"),
-            (press(0x48, "ا", ctrl), "showHistory"),
             (press(0x0D, "\r", ctrl), "returnToPinnedUrl"),
             (press(0x75, "", Modifiers::NONE), "focusCommandBar"),
             (press(0x53, "s", ctrl), "toggleSidebar"),
@@ -6604,6 +6632,27 @@ mod tests {
             };
             assert_eq!((window, command.as_str()), (&h.window, id));
         }
+        ardia_ui::keybindings::layout_letters::set_latin(false);
+        for (event, id) in [
+            (press(0x4A, "о", ctrl), "downloads"),
+            (press(0x48, "ا", ctrl), "showHistory"),
+        ] {
+            assert!(
+                !h.app.take_linux_page_shortcut(engine_window, &event),
+                "the page sees {id} first on every layout"
+            );
+            assert!(ardia_engine::HostPolicy::handle_key(
+                &policy,
+                engine_window,
+                &event
+            ));
+            let effects = h.app.take_effects();
+            assert!(matches!(
+                effects.as_slice(),
+                [ShellEffect::RunPageShortcut { command, .. }] if command == id
+            ));
+        }
+        ardia_ui::keybindings::layout_letters::set_latin(true);
         assert!(
             !h.app
                 .take_linux_page_shortcut(engine_window, &press(0x4A, "j", ctrl)),

@@ -39,6 +39,10 @@ impl PlatformKeyboardLayout for WindowsKeyboardLayout {
     fn shifted_symbols(&self) -> Vec<(char, char)> {
         self.shifted.clone()
     }
+
+    fn types_latin_letters(&self) -> bool {
+        types_latin_letters()
+    }
 }
 
 impl PlatformKeyboardMapper for WindowsKeyboardMapper {
@@ -106,7 +110,7 @@ impl PlatformKeyboardMapper for WindowsKeyboardMapper {
         };
         let another_script =
             get_key_from_vkey(vkey).is_some_and(|plain| plain.chars().any(types_another_script));
-        if !another_script {
+        if !another_script || types_latin_letters() {
             return Vec::new();
         }
         let shift = shift || held.shift;
@@ -121,6 +125,19 @@ impl PlatformKeyboardMapper for WindowsKeyboardMapper {
         let symbol = shift.then(|| reading(false, us_key(vkey, true))).flatten();
         plain.into_iter().chain(symbol).collect()
     }
+}
+
+fn letter_typed_by(vkey: u8) -> Option<String> {
+    let scan_code = unsafe { MapVirtualKeyW(u32::from(vkey), MAPVK_VK_TO_VSC) };
+    generate_key_char(VIRTUAL_KEY(u16::from(vkey)), scan_code, false, false, false)
+}
+
+fn types_latin_letters() -> bool {
+    let own_letter = |vkey: &u8| {
+        letter_typed_by(*vkey)
+            .is_some_and(|typed| typed.eq_ignore_ascii_case(&char::from(*vkey).to_string()))
+    };
+    (b'A'..=b'Z').filter(own_letter).count() >= 13
 }
 
 fn key_that_types(typed: &str) -> Option<(VIRTUAL_KEY, bool)> {
@@ -542,23 +559,14 @@ mod tests {
                 println!("layout {id} doesn't load here");
                 continue;
             };
-            let typed_by = |vkey: u8| {
-                let scan = unsafe { MapVirtualKeyW(u32::from(vkey), MAPVK_VK_TO_VSC) };
-                generate_key_char(VIRTUAL_KEY(u16::from(vkey)), scan, false, false, false)
-            };
-            let types_its_letter = |vkey: u8| {
-                typed_by(vkey)
-                    .is_some_and(|typed| typed.eq_ignore_ascii_case(&char::from(vkey).to_string()))
-            };
-            let latin_letters = (b'A'..=b'Z').filter(|vkey| types_its_letter(*vkey)).count();
-            if latin_letters < 13 || id.eq_ignore_ascii_case(CHEROKEE_PHONETIC) {
+            if !types_latin_letters() {
                 others += 1;
                 continue;
             }
             latin_layouts += 1;
-            for typed in (b'A'..=b'Z').filter_map(typed_by) {
+            for typed in (b'A'..=b'Z').filter_map(letter_typed_by) {
                 let reads_twice = |c: char| types_another_script(c) || c.is_ascii_punctuation();
-                if typed.chars().any(reads_twice) {
+                if !id.eq_ignore_ascii_case(CHEROKEE_PHONETIC) && typed.chars().any(reads_twice) {
                     changed.push(format!("{id}: a letter key types {typed}"));
                 }
             }

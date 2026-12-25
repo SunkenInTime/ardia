@@ -12,6 +12,11 @@ pub trait PlatformKeyboardLayout {
     fn shifted_symbols(&self) -> Vec<(char, char)> {
         Vec::new()
     }
+
+    #[allow(missing_docs)]
+    fn types_latin_letters(&self) -> bool {
+        true
+    }
 }
 
 /// A trait for platform-specific keyboard mappings
@@ -38,7 +43,8 @@ pub fn types_another_script(c: char) -> bool {
         && !c.is_control()
         && !matches!(
             c,
-            '\u{1d00}'..='\u{1dbf}'
+            '\u{384}'..='\u{385}'
+                | '\u{1d00}'..='\u{1dbf}'
                 | '\u{1e00}'..='\u{1eff}'
                 | '\u{2000}'..='\u{2bff}'
                 | '\u{2c60}'..='\u{2c7f}'

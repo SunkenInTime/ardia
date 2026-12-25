@@ -2,14 +2,14 @@ use std::{path::PathBuf, rc::Rc};
 
 use gpui::{
     AnyWindowHandle, ClipboardItem, CursorStyle, GraphicalEnvironment, PlatformDisplay,
-    PlatformKeyboardLayout, PlatformWindow, WindowParams, WindowingModes,
+    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformWindow, WindowParams, WindowingModes,
 };
 
 #[cfg(feature = "wayland")]
 use super::WaylandConnection;
 #[cfg(feature = "x11")]
 use super::X11Connection;
-use super::{HeadlessConnection, LinuxKeyboardLayout};
+use super::{HeadlessConnection, LinuxKeyboardLayout, LinuxKeyboardMapper};
 
 /// Returns the display server `environment` selects among the windowed modes in `modes`:
 /// Wayland, then X11.
@@ -119,6 +119,14 @@ impl DisplayConnection {
             self,
             connection => connection.keyboard_layout(),
             headless => Box::new(LinuxKeyboardLayout::new("unknown".into()))
+        )
+    }
+
+    pub(crate) fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
+        dispatch!(
+            self,
+            connection => Rc::new(connection.keyboard_mapper()),
+            headless => Rc::new(LinuxKeyboardMapper::default())
         )
     }
 

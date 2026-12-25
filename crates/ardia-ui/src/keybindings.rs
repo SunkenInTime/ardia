@@ -1,3 +1,4 @@
+pub mod layout_letters;
 pub mod plugins;
 
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -414,13 +415,13 @@ pub fn follow_platform_shift_layer(cx: &mut App) {
     if Platform::current().is_mac() {
         return;
     }
-    let layer = platform_shift_layer(cx);
-    set_shift_layer(layer, cx);
-    cx.on_keyboard_layout_change(|cx| {
+    let follow = |cx: &mut App| {
+        layout_letters::follow(cx);
         let layer = platform_shift_layer(cx);
         set_shift_layer(layer, cx);
-    })
-    .detach();
+    };
+    follow(cx);
+    cx.on_keyboard_layout_change(follow).detach();
 }
 
 fn shifted_press_owners(

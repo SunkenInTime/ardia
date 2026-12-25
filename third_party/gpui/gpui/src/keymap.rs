@@ -89,6 +89,12 @@ impl Keymap {
             .collect()
     }
 
+    fn input_is_bound(&self, input: &[impl AsKeystroke], contexts: &[KeyContext]) -> bool {
+        self.bindings.iter().any(|binding| {
+            binding.key_match(input).is_some() && self.binding_enabled(binding, contexts).is_some()
+        })
+    }
+
     /// Get the current version of the keymap.
     pub fn version(&self) -> KeymapVersion {
         self.version
@@ -215,7 +221,11 @@ impl Keymap {
     ) -> (SmallVec<[KeyBinding; 1]>, bool) {
         let (mut bindings, mut pending) = self.indexed_bindings(input, context_stack);
         if bindings.is_empty() && !pending {
-            for latin in self.latin_inputs(input) {
+            let latin_inputs = self.latin_inputs(input);
+            if !latin_inputs.is_empty() && self.input_is_bound(input, context_stack) {
+                return (SmallVec::new(), false);
+            }
+            for latin in latin_inputs {
                 (bindings, pending) = self.indexed_bindings(&latin, context_stack);
                 if !bindings.is_empty() || pending {
                     break;
@@ -500,6 +510,14 @@ mod tests {
         assert_eq!(first(&keymap), Some(ActionAlpha {}.name()));
         keymap.add_bindings([KeyBinding::new("ctrl-б", ActionBeta {}, None)]);
         assert_eq!(first(&keymap), Some(ActionBeta {}.name()));
+
+        for disabled in [
+            KeyBinding::new("ctrl-б", NoAction {}, None),
+            KeyBinding::new("ctrl-б", Unbind(ActionBeta {}.name().into()), None),
+        ] {
+            keymap.add_bindings([disabled]);
+            assert_eq!(first(&keymap), None, "a disabled key runs nothing else");
+        }
 
         let shifted = [Keystroke::parse("ctrl-Ъ").unwrap()];
         for keys in ["ctrl-shift-]", "ctrl-}"] {
