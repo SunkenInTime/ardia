@@ -1,0 +1,147 @@
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[4]
+WINDOWS = REPO / 'scripts/windows/engine'
+APP = WINDOWS / 'src/ardia/win'
+NAME = 'chromium-win-ends-at-once.patch'
+COMPILER = shutil.which('clang++') or shutil.which('g++')
+
+WINDOWS_H = r'''
+#pragma once
+#include <cstdint>
+#include <map>
+#include <vector>
+using BOOL = int;
+using DWORD = std::uint32_t;
+using LONG = std::int32_t;
+using HANDLE = void*;
+constexpr BOOL FALSE = 0;
+constexpr DWORD THREAD_SET_LIMITED_INFORMATION = 0x0400;
+constexpr int THREAD_PRIORITY_NORMAL = 0;
+inline const HANDLE INVALID_HANDLE_VALUE = reinterpret_cast<HANDLE>(-1);
+struct Thread {
+  DWORD id;
+  DWORD process;
+  LONG base;
+  bool refuses = false;
+};
+inline std::vector<Thread> threads;
+inline std::map<DWORD, int> raised;
+inline int open_handles = 0;
+inline bool no_snapshot = false;
+inline std::size_t next_thread = 0;
+inline DWORD GetCurrentProcessId() { return 7; }
+inline HANDLE OpenThread(DWORD access, BOOL, DWORD id) {
+  if (access != THREAD_SET_LIMITED_INFORMATION) return nullptr;
+  for (const Thread& thread : threads) {
+    if (thread.id == id && !thread.refuses) {
+      ++open_handles;
+      return reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(id));
+    }
+  }
+  return nullptr;
+}
+inline BOOL SetThreadPriority(HANDLE thread, int priority) {
+  raised[static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(thread))] = priority;
+  return 1;
+}
+inline BOOL CloseHandle(HANDLE) {
+  --open_handles;
+  return 1;
+}
+'''
+
+TLHELP32_H = r'''
+#pragma once
+#include <windows.h>
+constexpr DWORD TH32CS_SNAPTHREAD = 4;
+struct THREADENTRY32 {
+  DWORD dwSize;
+  DWORD th32ThreadID;
+  DWORD th32OwnerProcessID;
+  LONG tpBasePri;
+};
+inline HANDLE CreateToolhelp32Snapshot(DWORD what, DWORD) {
+  if (no_snapshot || what != TH32CS_SNAPTHREAD) return INVALID_HANDLE_VALUE;
+  ++open_handles;
+  return reinterpret_cast<HANDLE>(0x1000);
+}
+inline BOOL Thread32Next(HANDLE, THREADENTRY32* entry) {
+  if (entry->dwSize != sizeof(THREADENTRY32) || next_thread >= threads.size()) return 0;
+  const Thread& thread = threads[next_thread++];
+  entry->th32ThreadID = thread.id;
+  entry->th32OwnerProcessID = thread.process;
+  entry->tpBasePri = thread.base;
+  return 1;
+}
+inline BOOL Thread32First(HANDLE snapshot, THREADENTRY32* entry) {
+  next_thread = 0;
+  return Thread32Next(snapshot, entry);
+}
+'''
+
+CHECKS = r'''
+#include <windows.h>
+#undef NDEBUG
+#include <cassert>
+#include "ardia/win/shutdown_threads.h"
+int main() {
+  const std::map<DWORD, int> none;
+  ardia_win::RaiseLowThreadsForShutdown();
+  assert(raised == none && open_handles == 0);
+  threads = {{1, 7, 8}, {2, 7, 4}, {3, 9, 4}, {4, 7, 7, true}, {5, 7, 7}, {6, 7, 15}, {8, 7, 1}};
+  ardia_win::RaiseLowThreadsForShutdown();
+  assert((raised == std::map<DWORD, int>{{2, 0}, {5, 0}, {8, 0}}) && open_handles == 0);
+  raised.clear();
+  no_snapshot = true;
+  ardia_win::RaiseLowThreadsForShutdown();
+  assert(raised == none && open_handles == 0);
+}
+'''
+
+
+def new_text(path):
+    text = (WINDOWS / 'patches' / NAME).read_text()
+    part = text[text.index(f'+++ b/{path}\n'):].split('\n--- a/', 1)[0]
+    return '\n'.join(line[1:] for line in part.splitlines()[1:] if line.startswith((' ', '+')))
+
+
+class EndsAtOnceTests(unittest.TestCase):
+    def test_the_windows_build_applies_it(self):
+        self.assertIn(f'chromium {NAME}', (WINDOWS / 'series-win').read_text().splitlines())
+        self.assertIn(NAME, (WINDOWS / 'accepted-patches.txt').read_text().splitlines())
+        self.assertIn('"shutdown_threads.cc"', (APP / 'BUILD.gn').read_text())
+        self.assertIn('g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;', (APP / 'main.cc').read_text())
+
+    def test_every_way_out_raises_the_threads_first(self):
+        call = 'g_ardia_win_raise_low_threads();'
+        sign_out = new_text('chrome/browser/lifetime/application_lifetime_desktop.cc')
+        self.assertLess(sign_out.index('SetShouldCrashOnProcessDetach(false);'), sign_out.index(call))
+        self.assertLess(sign_out.index(call), sign_out.index('On Windows 7 and later'))
+        start = new_text('chrome/browser/lifetime/browser_shutdown.cc')
+        self.assertLess(start.index('g_shutdown_started = new'), start.index(call))
+        self.assertLess(start.index(call), start.index('Start flushing cookies'))
+        main = (APP / 'main.cc').read_text()
+        quit_end = main[main.index('void AfterChromeMain('):]
+        quit_end = quit_end[:quit_end.index('\n}\n')]
+        self.assertLess(quit_end.index('RaiseLowThreadsForShutdown();'), quit_end.index('TerminateCurrentProcessImmediately('))
+
+    @unittest.skipUnless(COMPILER, 'needs a C++ compiler')
+    def test_only_the_process_s_own_low_threads_are_raised(self):
+        with tempfile.TemporaryDirectory(prefix='ardia-ends-at-once-') as folder:
+            root = Path(folder)
+            (root / 'windows.h').write_text(WINDOWS_H)
+            (root / 'tlhelp32.h').write_text(TLHELP32_H)
+            (root / 'checks.cc').write_text(CHECKS)
+            binary = root / 'checks'
+            subprocess.run([COMPILER, '-std=c++20', '-Wall', '-Werror', '-I', str(root), '-I', str(WINDOWS / 'src'),
+                            str(root / 'checks.cc'), str(APP / 'shutdown_threads.cc'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
+
+if __name__ == '__main__':
+    unittest.main()

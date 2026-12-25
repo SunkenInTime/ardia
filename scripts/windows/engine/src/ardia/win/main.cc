@@ -29,6 +29,7 @@
 #include "ardia/win/page_links.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/renderer_efficiency.h"
+#include "ardia/win/shutdown_threads.h"
 #include "ardia/win/start_failure.h"
 #include "ardia/win/test_gate.h"
 #include "ardia/win/webui/webui_mode.h"
@@ -998,6 +999,7 @@ void BeforeChromeMain() {
   g_ardia_win_frame_view = &CreateHostedFrameView;
   g_ardia_win_add_main_parts = &AddMainParts;
   g_ardia_win_relaunched = &Relaunched;
+  g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;
   g_ardia_linux_page_host_binder = &PageLinks::RegisterHostBinder;
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   InstallWinAgentHooks();
@@ -1007,6 +1009,7 @@ void AfterChromeMain(int exit_code) {
   if (!g_ardia_win_add_main_parts) {
     return;
   }
+  RaiseLowThreadsForShutdown();
   base::Process::TerminateCurrentProcessImmediately(
       exit_code != 0 ? exit_code : RequestedExitCode());
 }

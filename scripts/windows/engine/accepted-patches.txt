@@ -163,3 +163,4 @@ chromium-win-app-user-model-id.patch
 chromium-win-companion-fullscreen.patch
 chromium-win-hot-cold-split.patch
 chromium-win-cancelled-sign-out.patch
+chromium-win-ends-at-once.patch
