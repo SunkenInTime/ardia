@@ -758,6 +758,41 @@ fn with_hosted_page<R>(
         .ok()
 }
 
+fn header_spot(
+    app: &crate::coordinator::AppCoordinator,
+    event: &MSG,
+) -> Option<crate::page_window_drag::Spot> {
+    let owner = hosted_page_owner(event.hwnd)?;
+    let modified = MODIFIERS
+        .iter()
+        .any(|&key| unsafe { GetKeyState(i32::from(key)) < 0 });
+    if modified || crate::page_inert::is_inert(owner) {
+        return None;
+    }
+    let (tab, any_site, scale) = with_hosted_page(event, owner, |view, position, window, _| {
+        let tab = view.hosted_page_at(position, window)?;
+        let state = view.state();
+        let listed = state.tab(tab.as_str())?;
+        let id = view.window_id();
+        let web = listed.url.starts_with("https://") || listed.url.starts_with("http://");
+        let any_site = state.settings.drag_window_from_any_site;
+        let admitted = web
+            && !window.is_fullscreen()
+            && state.window(id.as_str())?.active_tab() == Some(&tab)
+            && (any_site || state.page_frame_inset_in(id.as_str(), false) == 0.0);
+        admitted.then(|| (tab, any_site, f64::from(window.scale_factor())))
+    })??;
+    if crate::webkit::page::has(&tab) {
+        return None;
+    }
+    Some(crate::page_window_drag::Spot {
+        owner,
+        scale,
+        tab: app.engine_tab(&tab)?,
+        any_site,
+    })
+}
+
 mod gesture_trail;
 mod gestures;
 mod snapping;
@@ -769,7 +804,7 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
         if matches!(seen.message, WM_MOUSEMOVE | WM_MOUSELEAVE) {
             page_hover(&seen);
         }
-        if gestures::consume(&seen) {
+        if gestures::consume(&seen) || crate::page_window_drag::consume(&seen, header_spot) {
             unsafe { std::ptr::write_unaligned(&raw mut (*queued).message, 0) };
         }
         snapping::note(seen.message, seen.hwnd, seen.wParam & 0xFFFF);

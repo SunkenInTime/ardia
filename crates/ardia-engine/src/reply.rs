@@ -99,6 +99,16 @@ impl Reply<Value> {
             registration: None,
         }
     }
+
+    pub(crate) fn then<T: 'static>(
+        self,
+        decode: impl FnOnce(Value) -> EngineResult<T> + Send + Sync + 'static,
+    ) -> Reply<T> {
+        Reply {
+            state: State::Decoding(Box::pin(async move { decode(self.await?) })),
+            registration: None,
+        }
+    }
 }
 
 impl<T> Drop for Reply<T> {

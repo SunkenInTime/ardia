@@ -29,7 +29,7 @@ fn probe(c: &AppCoordinator, _connection: u64, params: Value, done: Done) {
     }
     let Some(press) = crate::page_window_drag::press_now() else {
         return done(Err(refused(
-            "The window drag from the top of a page is macOS only.",
+            "Linux can't move the window from the top of a page yet.",
         )));
     };
     let state = c.store().snapshot();

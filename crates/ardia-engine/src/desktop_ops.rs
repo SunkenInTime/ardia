@@ -1944,6 +1944,33 @@ mod tests {
     }
 
     #[test]
+    fn a_page_says_whether_its_top_moves_the_window() {
+        let s = setup(true);
+        for (value, movable) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!(null), false),
+        ] {
+            answer(
+                &s.host,
+                "tab.op devToolsCall",
+                json!({ "result": { "result": { "value": value } } }),
+            );
+            assert_eq!(
+                s.engine
+                    .page_window_drag_hit(s.tab, 1.0, "(() => 1)()\n")
+                    .block(),
+                Ok(movable)
+            );
+            let (_, asked, _) = last(&s.host);
+            assert_eq!(asked["method"], "Runtime.evaluate");
+            assert_eq!(asked["params"]["includeCommandLineAPI"], true);
+            let expression = asked["params"]["expression"].as_str().unwrap();
+            assert!(expression.trim_end().ends_with("((() => 1)())"));
+        }
+    }
+
+    #[test]
     fn an_idle_profile_says_what_holds_it_and_lets_its_tabs_go() {
         let s = setup(true);
         let key = key_of(&s);

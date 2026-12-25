@@ -1,3 +1,5 @@
+#[cfg(windows)]
+pub(crate) use crate::platform::page_window_drag::{Spot, consume};
 pub(crate) use crate::platform::page_window_drag::{install, press_now};
 
 const HIT_TEST: &str = include_str!("../../assets/page-header-drag.js");

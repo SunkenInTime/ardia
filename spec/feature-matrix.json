@@ -567,7 +567,7 @@
     },
     "dragWindowFromAnySite": {
       "macos": "implemented",
-      "windows": "tracked:#13144",
+      "windows": "implemented",
       "linux": "tracked:#13144",
       "iphone": "desktop-only:desktop-windowing",
       "android": "desktop-only:desktop-windowing",

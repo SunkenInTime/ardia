@@ -110,7 +110,8 @@ pub(crate) mod offscreen;
 pub(crate) mod page_focus;
 #[path = "../page_swipe/platform.rs"]
 pub(crate) mod page_swipe;
-#[path = "../page_window_drag/platform.rs"]
+#[cfg_attr(windows, path = "../page_window_drag/windows.rs")]
+#[cfg_attr(not(windows), path = "../page_window_drag/platform.rs")]
 pub(crate) mod page_window_drag;
 #[cfg(test)]
 #[path = "../path_picker/desktop_tests.rs"]

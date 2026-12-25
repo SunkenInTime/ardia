@@ -70,6 +70,8 @@ pub const MAX_DEVTOOLS_EVENT_BYTES: usize = 16 * 1024 * 1024 + 64 * 1024;
 pub const MAX_PROMPT_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_OFFER_EVENT_BYTES: usize = 2 * 1024 * 1024 + 64 * 1024;
 
+const PAGE_DRAG_LISTENERS: &str = include_str!("page_drag_listeners.js");
+const PAGE_DRAG_DEADLINE: std::time::Duration = std::time::Duration::from_millis(500);
 const PROMPT_EVENTS: &[&str] = &[
     "permissionRequest",
     "extensionInstallPrompt",
@@ -3277,6 +3279,22 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 None => self.tab_op_command(tab, other),
             },
         }
+    }
+
+    fn page_window_drag_hit(&self, tab: EngineTabId, _press: f64, code: &str) -> Reply<bool> {
+        let expression = PAGE_DRAG_LISTENERS.replace("__HIT__", code.trim().trim_end_matches(';'));
+        self.devtools_call(
+            tab,
+            "Runtime.evaluate",
+            Some(json!({
+                "expression": expression,
+                "includeCommandLineAPI": true,
+                "returnByValue": true,
+                "silent": true,
+            })),
+            PAGE_DRAG_DEADLINE,
+        )
+        .then(|answer| Ok(answer.pointer("/result/value").and_then(Value::as_bool) == Some(true)))
     }
 
     fn tab_action(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {
