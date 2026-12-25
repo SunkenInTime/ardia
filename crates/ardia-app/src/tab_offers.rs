@@ -59,6 +59,7 @@ impl AppCoordinator {
             if !inserted {
                 bridge.extension_windows.placements.remove(&tab);
                 bridge.held_private_offers.remove(&tab);
+                bridge.popup_offers.remove(&tab);
             }
             let adopted = bridge.adopting_offers.remove(&tab);
             let new_tab_page = if inserted {
@@ -120,6 +121,9 @@ impl AppCoordinator {
                 }
                 if new_tab_page {
                     bridge.new_tab_offers.insert(tab);
+                }
+                if let Some(popup) = offer.popup {
+                    bridge.popup_offers.insert(tab, popup);
                 }
                 drop(bridge);
                 let owner = (offer.profile_id).and_then(|profile| self.profile_owner(profile));

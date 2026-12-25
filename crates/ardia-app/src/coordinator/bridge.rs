@@ -383,6 +383,7 @@ pub struct Bridge {
     pub strays: HashMap<WindowId, EngineTabId>,
     pub muted_strays: HashSet<EngineTabId>,
     pub held_private_offers: HashSet<EngineTabId>,
+    pub popup_offers: HashMap<EngineTabId, ardia_engine::PopupBounds>,
     pub gpui: HashMap<WindowId, AnyWindowHandle>,
     pub(crate) gpui_geometry: crate::platform::host_window::GeometryCache,
     pub(crate) app_windows: HashMap<WindowId, ardia_platform::HostWindowHandle>,

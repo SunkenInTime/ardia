@@ -1966,7 +1966,7 @@ impl AppCoordinator {
             self.shelter_private_tab(tab, known, &info);
             return;
         }
-        if disposition == "popup" && self.opens_popup_window(window, tab, opener) {
+        if disposition == "popup" && self.opens_popup_window(window, tab, opener, &info) {
             return;
         }
         let disposition = if opener.is_some() {
@@ -2086,14 +2086,19 @@ impl AppCoordinator {
         window: EngineWindowId,
         tab: EngineTabId,
         opener: Option<EngineTabId>,
+        info: &ardia_engine::TabInfo,
     ) -> bool {
         if self.popups_open_as_tabs() {
+            self.bridge.lock().popup_offers.remove(&tab);
             ardia_telemetry::counts::count("popups_opened_as_tabs");
             return false;
         }
         let Some(engine) = self.engine() else {
             return false;
         };
+        if self.opens_page_popup(tab, window, opener, info) {
+            return true;
+        }
         let action = ardia_engine::TabAction::OpenPopupWindow {
             home: window,
             opener,

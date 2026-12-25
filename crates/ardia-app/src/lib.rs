@@ -180,6 +180,7 @@ pub mod path_picker;
 pub mod peek_links;
 mod pin_address;
 pub mod pin_handoff;
+mod page_popups;
 pub mod pip_activation;
 pub mod pip_telemetry;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]

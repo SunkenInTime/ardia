@@ -1049,18 +1049,6 @@ fn evaluated(answer: &Value) -> EngineResult<Option<Value>> {
     }
 }
 
-fn rect_of(value: Option<&Value>) -> Option<Rect> {
-    let value = value?;
-    let number = |field: &str| value.get(field).and_then(Value::as_f64);
-    let rect = Rect::new(
-        number("x")?,
-        number("y")?,
-        number("width")?,
-        number("height")?,
-    );
-    rect.is_valid().then_some(rect)
-}
-
 impl DesktopShared {
     fn publish(&self, events: Vec<EngineEvent>) {
         for event in events {
@@ -1378,7 +1366,9 @@ impl DesktopShared {
             opener,
             window,
             wants_window: flag("window"),
-            popup: rect_of(payload.get("popup")),
+            popup: payload
+                .get("popup")
+                .map(|popup| serde_json::from_value(popup.clone()).unwrap_or_default()),
             from_click: flag("fromClick"),
             target_window,
             before,
@@ -2523,6 +2513,9 @@ fn tab_method(command: &TabCommand) -> Option<(&'static str, Value)> {
 }
 
 pub fn adopted_disposition(offer: &TabOffer) -> &'static str {
+    if offer.popup.is_some() {
+        return "popup";
+    }
     match (offer.foreground, offer.opener.is_some()) {
         (false, _) => "background_tab",
         (true, true) => "foreground_tab",
@@ -5626,7 +5619,15 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         };
         assert_eq!(offer.opener, Some(source));
-        assert_eq!(offer.popup, Some(Rect::new(5.0, 6.0, 400.0, 300.0)));
+        assert_eq!(
+            offer.popup,
+            Some(PopupBounds {
+                x: Some(5.0),
+                y: Some(6.0),
+                width: Some(400.0),
+                height: Some(300.0),
+            })
+        );
         assert_eq!(
             engine.open_prompts(),
             vec![EngineEvent::TabOffered {
@@ -5696,6 +5697,11 @@ mod tests {
         assert_eq!(adopted_disposition(&offer(false, page)), "background_tab");
         assert_eq!(adopted_disposition(&offer(false, None)), "background_tab");
         assert_eq!(adopted_disposition(&offer(true, None)), "adopted");
+        let popup = TabOffer {
+            popup: Some(PopupBounds::default()),
+            ..offer(false, page)
+        };
+        assert_eq!(adopted_disposition(&popup), "popup");
     }
 
     #[test]
