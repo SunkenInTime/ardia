@@ -20,7 +20,7 @@ pub(super) fn bar_profile(c: &Chrome) -> Option<Arc<ardia_state::profiles::Profi
         .flatten()
 }
 
-const READABLE_ADDRESS: f32 = 120.0;
+const READABLE_ADDRESS: f32 = 150.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ShownButtons {
