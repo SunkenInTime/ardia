@@ -1388,7 +1388,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       if (AskKeyQuestion("preHandleKey", hosted.parent, contents,
                          KeyEventDict(input::NativeWebKeyboardEvent(*event),
                                       "down")) ||
-          ExtensionShortcutPressed(browser, hosted, *event)) {
+          ExtensionShortcutPressed(browser, hosted, contents, *event)) {
         event->StopPropagation();
       }
       return;
@@ -1511,8 +1511,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   bool ExtensionShortcutPressed(Browser* browser,
                                 HostedBrowser& hosted,
+                                content::WebContents* shown,
                                 const ui::KeyEvent& event) {
-    if (!browser || !browser->GetProfile()) {
+    if (browser->GetTabStripModel()->GetActiveWebContents() != shown) {
       return false;
     }
     if (!hosted.extension_keybindings) {

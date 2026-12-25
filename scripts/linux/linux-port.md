@@ -2171,12 +2171,18 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
   differently from Chrome's canonical form still matches. The fetch is the same as for built-in engines: no cookies, no
   redirects, the same reply checks and per-window slots.
 - **Keyboard shortcuts.**
+  - The app's host (`ac_linux_app_host.cc`) asks the app first (`preHandleKey`), then the shown page's extensions
+    (`ExtensionShortcutPressed`), and sends `extensionActionShortcut` for an extension's action. The rest of this list
+    also describes the web interface's host.
   - Each browser window keeps a `LinuxExtensionKeybindings` registry (`ac_linux_extension_keybindings.cc`), and
     `chromium-linux-extension-keybindings.patch` stops Chromium's own registry from registering accelerators.
   - Ardia's shortcut table is checked first. A key Ardia binds never reaches an extension, even in text fields.
   - `_execute_action` (and the MV2 aliases) sends `extensions.actionShortcut`, and the shared toolbar opens the popup
     or side panel. Named commands fire `chrome.commands.onCommand`, and global commands keep Chromium's listener.
   - In private windows only incognito-allowed extensions are registered.
+  - While a shortcut is being recorded on the shortcuts page, no extension runs. The registry asks Chromium's
+    `ExtensionCommandsGlobalRegistry`, which knows this also without a global shortcut listener (Wayland without the
+    portal).
   - Chromium 156 has no `_execute_side_panel`; it is an ordinary named command.
 - **Tabs and windows extensions open.** A tab Chrome inserts by itself (`chrome.tabs.create`, an action's
   `onClicked`, a URL handed to the running instance that the shell didn't take, see Links from other apps) has no

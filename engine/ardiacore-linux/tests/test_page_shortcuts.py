@@ -93,11 +93,9 @@ class PageShortcutsTests(unittest.TestCase):
         self.assertIn('std::unique_ptr<ardia::LinuxExtensionKeybindings> extension_keybindings;', hosted_struct)
         offer = host[host.index('void OfferPageShortcut('):host.index('bool TakesOpenUrls(')]
         asked = offer.index('AskKeyQuestion("preHandleKey", hosted.parent, contents,')
-        ext = offer.index('ExtensionShortcutPressed(browser, hosted, *event)')
-        stop = offer.index('event->StopPropagation();')
-        self.assertLess(asked, ext)
-        self.assertLess(ext, stop)
+        self.assertIn('"down")) ||\n          ExtensionShortcutPressed(browser, hosted, contents, *event)) {\n        event->StopPropagation();', offer[asked:])
         pressed = host[host.index('bool ExtensionShortcutPressed('):host.index('struct HostedExtensionView {')]
+        self.assertIn('if (browser->GetTabStripModel()->GetActiveWebContents() != shown) {\n      return false;', pressed)
         self.assertIn('std::make_unique<ardia::LinuxExtensionKeybindings>(', pressed)
         self.assertIn('&LinuxAppHost::DispatchExtensionActionShortcut', pressed)
         self.assertIn('Handle(\n        ui::Accelerator(event.key_code(), event.flags()), false);', pressed)
@@ -107,6 +105,8 @@ class PageShortcutsTests(unittest.TestCase):
         self.assertIn('question.Set("tab", observer->key());', dispatch)
         self.assertIn('question.Set("payload", payload.Clone());', dispatch)
         self.assertIn('AskQuestion(question)', dispatch)
+        refused = dispatch.index('if (!answer || !answer->is_bool() || !answer->GetBool()) {\n      return false;')
+        self.assertLess(refused, dispatch.index('Emit("bridge"'))
         self.assertIn('event.Set("event", "extensionActionShortcut");', dispatch)
         self.assertIn('event.Set("key", observer->key());', dispatch)
         self.assertIn('event.Set("shortcut", std::move(payload));', dispatch)
