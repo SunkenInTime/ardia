@@ -142,8 +142,19 @@ int main() {
 
 def live(text):
     code = re.sub(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/',
-                  lambda found: found[0] if found[0].startswith('"') else '', text, flags=re.S)
-    return re.sub(r'^\s*#if 0\b.*?^\s*#endif', '', code, flags=re.S | re.M)
+                  lambda found: '""' if found[0].startswith('"') else '', text, flags=re.S)
+    kept, off = [], 0
+    for line in code.splitlines(keepends=True):
+        opens = re.match(r'\s*#\s*if', line)
+        if off:
+            off += 1 if opens else -1 if re.match(r'\s*#\s*endif\b', line) else 0
+            if off == 1 and re.match(r'\s*#\s*(else|elif)\b', line):
+                off = 0
+        elif re.match(r'\s*#\s*if\s+0\b', line):
+            off = 1
+        else:
+            kept.append(line)
+    return ''.join(kept)
 
 
 def before(function, call):
@@ -205,6 +216,12 @@ class EndsAtOnceTests(unittest.TestCase):
             (False, 'void F() {\n  // Install();\n}'),
             (False, 'void F() {\n  /* Install();\n  */ A();\n}'),
             (False, 'void F() {\n#if 0\n  Install();\n#endif\n}'),
+            (False, 'void F() {\n#if 0\n#if A\n  B();\n#endif\n  Install();\n#endif\n}'),
+            (True, 'void F() {\n#if 0\n#ifdef A\n  B();\n#endif\n#endif\n  Install();\n}'),
+            (True, 'void F() {\n#if 0\n  A();\n#else\n  Install();\n#endif\n}'),
+            (True, 'void F() {\n  A("}");\n  Install();\n}'),
+            (False, 'void F() {\n  if (a) {\n    A("}");\n    Install();\n  }\n}'),
+            (False, 'void F() {\n  A("; Install();");\n}'),
             (False, 'void F() {\n  if (a) {\n    Install();\n  }\n}'),
             (False, 'void F() {\n  NotInstall();\n}'),
         ):
@@ -212,6 +229,8 @@ class EndsAtOnceTests(unittest.TestCase):
                 self.assertEqual(always_reached(live(code), call), reached)
         early = 'void F() {\n  if (a) {\n    B();\n    return;\n  }\n  return;\n  Install();\n}'
         self.assertEqual(ways_out(early, call), (['a'], 2))
+        quoted = 'void F() {\n  A("return");\n  Install();\n}'
+        self.assertEqual(ways_out(live(quoted), call), ([], 0))
 
     def test_every_way_out_raises_the_threads_first(self):
         call = 'g_ardia_win_raise_low_threads();'
