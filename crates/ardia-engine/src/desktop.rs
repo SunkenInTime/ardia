@@ -5648,9 +5648,9 @@ mod tests {
                 window,
                 tab: adopted,
                 opener: Some(source),
-                disposition: "background_tab".into()
+                disposition: "popup".into()
             }],
-            "adopting a background offer doesn't activate it"
+            "a page's pop-up says so, whatever the engine called it"
         );
         assert!(engine.open_prompts().is_empty());
         assert!(engine.adopt_offer(window, &offer.id).is_err());
