@@ -990,7 +990,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn keyboard_mapper(&self) -> Rc<dyn PlatformKeyboardMapper> {
-        Rc::new(gpui::DummyKeyboardMapper)
+        self.connection.borrow().keyboard_mapper()
     }
 
     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
@@ -1952,9 +1952,15 @@ pub(super) fn keystroke_from_xkb(
                 } else if key_utf32 <= 0x1f
                     && !name.chars().next().is_some_and(|c| c.is_ascii_digit())
                 {
-                    ((key_utf32 as u8 + 0x40) as char)
-                        .to_ascii_lowercase()
-                        .to_string()
+                    let key = ((key_utf32 as u8 + 0x40) as char).to_ascii_lowercase();
+                    let another_script = key_sym.key_char().is_some_and(gpui::types_another_script);
+                    match key {
+                        '[' if modifiers.shift && another_script => '{',
+                        '\\' if modifiers.shift && another_script => '|',
+                        ']' if modifiers.shift && another_script => '}',
+                        _ => key,
+                    }
+                    .to_string()
                 } else {
                     name
                 }
@@ -2162,6 +2168,43 @@ async fn await_idle_sleep_prevention(
 mod tests {
     use super::*;
     use gpui::{Point, px};
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn control_keeps_shift_on_a_second_layout_of_another_script() {
+        let read = |layouts: &str, key: u32, shift: bool| {
+            let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+            let flags = xkb::KEYMAP_COMPILE_NO_FLAGS;
+            let keymap =
+                xkb::Keymap::new_from_names(&context, "", "pc105", layouts, "", None, flags)
+                    .expect("the layouts compile");
+            let bit = |name: &str| 1 << keymap.mod_get_index(name);
+            let control = bit(xkb::MOD_NAME_CTRL);
+            let shifted = if shift { bit(xkb::MOD_NAME_SHIFT) } else { 0 };
+            let mut state = State::new(&keymap);
+            state.update_mask(control | shifted, 0, 0, 0, 0, 1);
+            let modifiers = gpui::Modifiers {
+                control: true,
+                shift,
+                ..Default::default()
+            };
+            keystroke_from_xkb(&state, modifiers, Keycode::new(key)).key
+        };
+        for second in ["us,ru", "us,ara"] {
+            assert_eq!(read(second, 28, false), "t", "{second}");
+            assert_eq!(read(second, 35, false), "]", "{second}");
+        }
+        assert_eq!(read("us,ru", 34, true), "{");
+        assert_eq!(read("us,ru", 35, true), "}");
+        assert_eq!(read("us,de", 34, true), "[", "a Latin layout keeps its key");
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_shifted_comma_or_period_reads_as_its_us_symbol() {
+        assert_eq!(guess_ascii(Keycode::new(59), true), Some('<'));
+        assert_eq!(guess_ascii(Keycode::new(60), true), Some('>'));
+    }
 
     #[cfg(any(feature = "wayland", feature = "x11"))]
     #[test]

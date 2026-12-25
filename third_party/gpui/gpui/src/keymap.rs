@@ -4,10 +4,12 @@ mod context;
 pub use binding::*;
 pub use context::*;
 
-use crate::{Action, AsKeystroke, Keystroke, Unbind, is_no_action, is_unbind};
+use crate::{
+    Action, AsKeystroke, Keystroke, PlatformKeyboardMapper, Unbind, is_no_action, is_unbind,
+};
 use collections::{HashSet, TypeIdHashMap};
 use smallvec::SmallVec;
-use std::cmp::Reverse;
+use std::{cmp::Reverse, rc::Rc};
 
 /// An opaque identifier of which version of the keymap is currently active.
 /// The keymap's version is changed whenever bindings are added or removed.
@@ -22,6 +24,7 @@ pub struct Keymap {
     binding_indices_by_action_id: TypeIdHashMap<SmallVec<[usize; 3]>>,
     disabled_binding_indices: Vec<usize>,
     version: KeymapVersion,
+    keyboard_mapper: Option<Rc<dyn PlatformKeyboardMapper>>,
 }
 
 /// Index of a binding within a keymap.
@@ -54,6 +57,42 @@ impl Keymap {
         let mut this = Self::default();
         this.add_bindings(bindings);
         this
+    }
+
+    pub(crate) fn set_keyboard_mapper(&mut self, mapper: Rc<dyn PlatformKeyboardMapper>) {
+        self.keyboard_mapper = Some(mapper);
+    }
+
+    fn latin_inputs(&self, input: &[impl AsKeystroke]) -> Vec<SmallVec<[Keystroke; 2]>> {
+        let Some(mapper) = self.keyboard_mapper.as_ref() else {
+            return Vec::new();
+        };
+        let equivalents: SmallVec<[Vec<Keystroke>; 2]> = input
+            .iter()
+            .map(|typed| mapper.latin_equivalents(typed.as_keystroke()))
+            .collect();
+        let readings = equivalents.iter().map(Vec::len).max().unwrap_or(0);
+        (0..readings)
+            .map(|reading| {
+                input
+                    .iter()
+                    .zip(&equivalents)
+                    .map(|(typed, latin)| {
+                        latin
+                            .get(reading)
+                            .or(latin.last())
+                            .unwrap_or_else(|| typed.as_keystroke())
+                            .clone()
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn input_is_bound(&self, input: &[impl AsKeystroke], contexts: &[KeyContext]) -> bool {
+        self.bindings.iter().any(|binding| {
+            binding.key_match(input).is_some() && self.binding_enabled(binding, contexts).is_some()
+        })
     }
 
     /// Get the current version of the keymap.
@@ -180,7 +219,19 @@ impl Keymap {
         input: &[impl AsKeystroke],
         context_stack: &[KeyContext],
     ) -> (SmallVec<[KeyBinding; 1]>, bool) {
-        let (bindings, pending) = self.indexed_bindings(input, context_stack);
+        let (mut bindings, mut pending) = self.indexed_bindings(input, context_stack);
+        if bindings.is_empty() && !pending {
+            let latin_inputs = self.latin_inputs(input);
+            if !latin_inputs.is_empty() && self.input_is_bound(input, context_stack) {
+                return (SmallVec::new(), false);
+            }
+            for latin in latin_inputs {
+                (bindings, pending) = self.indexed_bindings(&latin, context_stack);
+                if !bindings.is_empty() || pending {
+                    break;
+                }
+            }
+        }
         (
             bindings
                 .into_iter()
@@ -421,6 +472,70 @@ mod tests {
         test_only,
         [ActionAlpha, ActionBeta, ActionGamma, ActionDelta,]
     );
+
+    struct RussianKeys;
+
+    impl PlatformKeyboardMapper for RussianKeys {
+        fn map_key_equivalent(&self, typed: Keystroke, _: bool) -> crate::KeybindingKeystroke {
+            crate::KeybindingKeystroke::from_keystroke(typed)
+        }
+
+        fn get_key_equivalents(&self) -> Option<&collections::HashMap<char, char>> {
+            None
+        }
+
+        fn latin_equivalents(&self, typed: &Keystroke) -> Vec<Keystroke> {
+            let readings: &[&str] = match typed.key.as_str() {
+                "б" => &["ctrl-,"],
+                "Ъ" => &["ctrl-shift-]", "ctrl-}"],
+                _ => &[],
+            };
+            readings
+                .iter()
+                .map(|us| Keystroke::parse(us).unwrap())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_key_nothing_is_bound_to_runs_the_binding_of_its_latin_key() {
+        let typed = [Keystroke::parse("ctrl-б").unwrap()];
+        let first = |keymap: &Keymap| {
+            let (bindings, _) = keymap.bindings_for_input(&typed, &[]);
+            bindings.first().map(|binding| binding.action().name())
+        };
+        let mut keymap = Keymap::new(vec![KeyBinding::new("ctrl-,", ActionAlpha {}, None)]);
+        assert_eq!(first(&keymap), None);
+        keymap.set_keyboard_mapper(Rc::new(RussianKeys));
+        assert_eq!(first(&keymap), Some(ActionAlpha {}.name()));
+        keymap.add_bindings([KeyBinding::new("ctrl-б", ActionBeta {}, None)]);
+        assert_eq!(first(&keymap), Some(ActionBeta {}.name()));
+
+        for disabled in [
+            KeyBinding::new("ctrl-б", NoAction {}, None),
+            KeyBinding::new("ctrl-б", Unbind(ActionBeta {}.name().into()), None),
+        ] {
+            let mut keymap = Keymap::new(vec![
+                KeyBinding::new("ctrl-,", ActionAlpha {}, None),
+                KeyBinding::new("ctrl-б", ActionBeta {}, None),
+                disabled,
+            ]);
+            keymap.set_keyboard_mapper(Rc::new(RussianKeys));
+            assert_eq!(first(&keymap), None, "a disabled key runs nothing else");
+        }
+
+        let shifted = [Keystroke::parse("ctrl-Ъ").unwrap()];
+        for keys in ["ctrl-shift-]", "ctrl-}"] {
+            let mut keymap = Keymap::new(vec![KeyBinding::new(keys, ActionGamma {}, None)]);
+            assert!(keymap.bindings_for_input(&shifted, &[]).0.is_empty());
+            keymap.set_keyboard_mapper(Rc::new(RussianKeys));
+            assert_eq!(
+                keymap.bindings_for_input(&shifted, &[]).0.len(),
+                1,
+                "{keys}"
+            );
+        }
+    }
 
     #[test]
     fn test_keymap() {

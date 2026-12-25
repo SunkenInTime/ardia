@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+use ardia_state::shortcuts::Platform;
+use ardia_ui::keybindings::PageKeyReach;
 use gpui::{Action, AnyWindowHandle, App};
 
 #[derive(Debug, Default)]
@@ -191,6 +193,70 @@ pub fn keystrokes(event: &KeyEvent) -> Vec<String> {
     out
 }
 
+fn latin_keystrokes(event: &KeyEvent, platform: Platform) -> Vec<String> {
+    let modifiers = event.modifiers;
+    let alt_gr_typed = platform == Platform::Windows
+        && modifiers.contains(Modifiers::CONTROL | Modifiers::OPTION)
+        && event.characters.chars().any(|c| !c.is_control());
+    let symbols_stand_for_letters = (0x41..=0x5A).contains(&event.key_code)
+        && !(platform == Platform::Linux && ardia_ui::keybindings::layout_letters::are_latin());
+    let not_latin = typed_key(event).is_some_and(|key| {
+        key.chars()
+            .any(|c| gpui::types_another_script(c) || (symbols_stand_for_letters && is_symbol(c)))
+    });
+    if alt_gr_typed || !not_latin || keystrokes(event).is_empty() {
+        return Vec::new();
+    }
+    let shift = modifiers.contains(Modifiers::SHIFT);
+    named_key(event.key_code)
+        .map(|key| format!("{}{key}", prefix(modifiers, shift)))
+        .into_iter()
+        .collect()
+}
+
+fn is_symbol(c: char) -> bool {
+    c.is_ascii_punctuation() || matches!(c, '÷' | '×')
+}
+
+pub struct PageKeys {
+    typed: Vec<String>,
+    latin: Vec<String>,
+}
+
+impl PageKeys {
+    pub fn pressed(event: &KeyEvent, platform: Platform) -> Option<Self> {
+        let typed = keystrokes(event);
+        (!typed.is_empty()).then(|| Self {
+            typed,
+            latin: latin_keystrokes(event, platform),
+        })
+    }
+
+    pub fn any(&self, matches: impl Fn(&[String]) -> bool) -> bool {
+        matches(&self.typed) || matches(&self.latin)
+    }
+
+    pub fn command(
+        &self,
+        platform: Platform,
+        state: &ardia_state::BrowserState,
+        little_ardia: bool,
+        reach: PageKeyReach,
+    ) -> Option<String> {
+        use ardia_ui::keybindings::{SAFE_MODE_COMMAND, layout_letters, page_command_for_keys_on};
+
+        let command =
+            |keys: &[String]| page_command_for_keys_on(platform, state, keys, little_ardia, reach);
+        let latin = command(&self.latin);
+        if latin.as_deref() == Some(SAFE_MODE_COMMAND) {
+            return latin;
+        }
+        command(&self.typed).or_else(|| {
+            latin.filter(|_| !layout_letters::is_bound(platform, state, &self.typed, little_ardia))
+        })
+    }
+}
+
 pub const CHROMIUM_FINDS_IN_LINUX_PAGES: &[&str] = &[
     "findInPage",
     "findNext",
@@ -287,6 +353,168 @@ mod tests {
         assert_eq!(keystrokes(&press(0xBC, ";", ctrl)), ["ctrl-;"]);
         assert_eq!(keystrokes(&press(0x31, "", ctrl)), ["ctrl-1"]);
         assert_eq!(keystrokes(&press(0x20, " ", ctrl)), ["ctrl-space"]);
+    }
+
+    #[test]
+    fn a_letter_of_another_script_also_reads_as_the_key_it_sits_on() {
+        let ctrl = Modifiers::CONTROL;
+        for (key_code, typed, us) in [
+            (0x46, "а", "ctrl-f"),
+            (0x4A, "ت", "ctrl-j"),
+            (0x48, "י", "ctrl-h"),
+            (0x54, "τ", "ctrl-t"),
+            (0xBC, "б", "ctrl-,"),
+            (0x57, "'", "ctrl-w"),
+            (0x51, ";", "ctrl-q"),
+        ] {
+            let event = press(key_code, typed, ctrl);
+            assert_eq!(keystrokes(&event), [format!("ctrl-{typed}")]);
+            assert_eq!(latin_keystrokes(&event, Platform::Windows), [us]);
+        }
+        assert_eq!(
+            latin_keystrokes(
+                &press(0x54, "Е", ctrl | Modifiers::SHIFT),
+                Platform::Windows
+            ),
+            ["ctrl-shift-t"]
+        );
+    }
+
+    fn runs(
+        platform: Platform,
+        state: &ardia_state::BrowserState,
+        event: &KeyEvent,
+        reach: PageKeyReach,
+    ) -> Option<String> {
+        PageKeys::pressed(event, platform)?.command(platform, state, false, reach)
+    }
+
+    #[test]
+    fn a_symbol_on_a_letter_key_is_that_letter_only_without_latin_letters() {
+        use ardia_ui::keybindings::layout_letters::set_latin;
+        let state = ardia_state::BrowserState::default();
+        let page = PageKeyReach::Reserved;
+        let ctrl = Modifiers::CONTROL;
+        for (key_code, typed, modifiers, id) in [
+            (0x57, "'", ctrl, "closeTab"),
+            (0x54, "/", ctrl, "newTab"),
+            (0x49, "÷", ctrl | Modifiers::SHIFT, "devTools"),
+        ] {
+            let event = press(key_code, typed, modifiers);
+            set_latin(true);
+            assert_eq!(runs(Platform::Linux, &state, &event, page), None, "{typed}");
+            set_latin(false);
+            let command = runs(Platform::Linux, &state, &event, page);
+            assert_eq!(command.as_deref(), Some(id), "{typed}");
+        }
+        set_latin(true);
+        let settings = press(0xBC, "б", ctrl);
+        assert_eq!(
+            runs(Platform::Linux, &state, &settings, page).as_deref(),
+            Some("openSettings"),
+            "a letter of another script needs no news of a layout switch"
+        );
+    }
+
+    #[test]
+    fn other_scripts_run_the_same_page_commands_on_linux_and_windows() {
+        let state = ardia_state::BrowserState::default();
+        for platform in [Platform::Linux, Platform::Windows] {
+            for (key_code, letters, id) in [
+                (0x54, ["е", "τ", "א", "ف"], "newTab"),
+                (0x4C, ["д", "λ", "ך", "م"], "focusCommandBar"),
+                (0x46, ["а", "φ", "כ", "ب"], "findInPage"),
+                (0x52, ["к", "ρ", "ר", "ق"], "reload"),
+            ] {
+                for typed in letters {
+                    let event = press(key_code, typed, Modifiers::CONTROL);
+                    let command = runs(platform, &state, &event, PageKeyReach::Unhandled);
+                    assert_eq!(command.as_deref(), Some(id), "{typed} on {platform:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_letter_bound_to_a_command_the_page_runs_itself_opens_nothing_else() {
+        let mut state = ardia_state::BrowserState::default();
+        std::sync::Arc::make_mut(&mut state.settings)
+            .shortcuts
+            .insert(
+                "std:copy:".to_owned(),
+                vec!["д".to_owned(), "command".to_owned()],
+            );
+        let bound = press(0x4C, "д", Modifiers::CONTROL);
+        for platform in [Platform::Linux, Platform::Windows] {
+            for reach in [PageKeyReach::Reserved, PageKeyReach::Unhandled] {
+                assert_eq!(runs(platform, &state, &bound, reach), None, "{platform:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shortcut_bound_to_the_typed_letter_wins_except_over_safe_mode() {
+        let mut state = ardia_state::BrowserState::default();
+        let shortcuts = &mut std::sync::Arc::make_mut(&mut state.settings).shortcuts;
+        for (id, stored) in [
+            ("downloads", vec!["д", "command"]),
+            ("closeTab", vec!["к", "command", "option", "shift"]),
+        ] {
+            let stored = stored.into_iter().map(str::to_owned).collect();
+            shortcuts.insert(id.to_owned(), stored);
+        }
+        let bound = press(0x4C, "д", Modifiers::CONTROL);
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert_eq!(
+                runs(platform, &state, &bound, PageKeyReach::Reserved),
+                None,
+                "the page gets the key first, and the address field never takes it"
+            );
+            let after_the_page = runs(platform, &state, &bound, PageKeyReach::Unhandled);
+            assert_eq!(after_the_page.as_deref(), Some("downloads"));
+        }
+        let every = Modifiers::CONTROL | Modifiers::OPTION | Modifiers::SHIFT;
+        let safe_mode = press(0x52, "К", every);
+        assert_eq!(
+            runs(Platform::Linux, &state, &safe_mode, PageKeyReach::Reserved).as_deref(),
+            Some(ardia_ui::keybindings::SAFE_MODE_COMMAND)
+        );
+        let through_full_screen = |event: &KeyEvent| {
+            PageKeys::pressed(event, Platform::Linux).is_some_and(|keys| {
+                keys.any(|keys| crate::policy::safe_mode_page_keys(keys, false))
+            })
+        };
+        assert!(through_full_screen(&safe_mode));
+        assert!(!through_full_screen(&bound));
+    }
+
+    #[test]
+    fn latin_layouts_and_typed_text_have_no_second_reading() {
+        let ctrl = Modifiers::CONTROL;
+        for (key_code, typed) in [
+            (0x32, "é"),
+            (0xC0, "ö"),
+            (0xBA, "ü"),
+            (0xDB, "ß"),
+            (0x51, "a"),
+            (0x49, "ı"),
+            (0xDC, "µ"),
+            (0x45, "€"),
+        ] {
+            assert!(
+                latin_keystrokes(&press(key_code, typed, ctrl), Platform::Windows).is_empty(),
+                "{typed} belongs to a Latin layout"
+            );
+        }
+        assert!(latin_keystrokes(&press(0x54, "е", Modifiers::NONE), Platform::Windows).is_empty());
+        let mut alt_gr = press(0x4C, "д", ctrl | Modifiers::OPTION);
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert_eq!(latin_keystrokes(&alt_gr, platform), ["ctrl-alt-l"]);
+        }
+        alt_gr.characters = "\u{c}".to_owned();
+        assert_eq!(latin_keystrokes(&alt_gr, Platform::Windows), ["ctrl-alt-l"]);
+        alt_gr.characters = "₽".to_owned();
+        assert!(latin_keystrokes(&alt_gr, Platform::Windows).is_empty());
     }
 
     #[test]

@@ -49,7 +49,9 @@ use super::{
 };
 
 use crate::fast::click_count::ClickCount;
-use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
+use crate::linux::{
+    LinuxCommon, LinuxKeyboardLayout, LinuxKeyboardMapper, X11Window, modifiers_from_xinput_info,
+};
 use crate::linux::{
     capslock_from_xkb,
     compose::Compose,
@@ -2065,6 +2067,10 @@ impl X11Client {
     pub(crate) fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
         let state = self.0.borrow();
         Box::new(state.keyboard_layout.clone())
+    }
+
+    pub(crate) fn keyboard_mapper(&self) -> LinuxKeyboardMapper {
+        self.0.borrow().keyboard_layout.mapper()
     }
 
     pub(crate) fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {

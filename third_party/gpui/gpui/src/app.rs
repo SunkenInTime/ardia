@@ -1325,6 +1325,8 @@ impl App {
         let entities = EntityMap::new();
         let keyboard_layout = platform.keyboard_layout();
         let keyboard_mapper = platform.keyboard_mapper();
+        let mut keymap = Keymap::default();
+        keymap.set_keyboard_mapper(keyboard_mapper.clone());
         let power_mode = platform.power_mode();
 
         #[cfg(any(test, gpui_leak_detection))]
@@ -1373,7 +1375,7 @@ impl App {
                 has_entity_observers: Cell::new(false),
                 has_event_listeners: Cell::new(false),
                 has_new_entity_observers: Cell::new(false),
-                keymap: Rc::new(RefCell::new(Keymap::default())),
+                keymap: Rc::new(RefCell::new(keymap)),
                 keyboard_layout,
                 keyboard_mapper,
                 global_action_listeners: Default::default(),
@@ -1448,6 +1450,9 @@ impl App {
                 update_app_when_unborrowed(&app, |cx| {
                     cx.keyboard_layout = cx.platform.keyboard_layout();
                     cx.keyboard_mapper = cx.platform.keyboard_mapper();
+                    cx.keymap
+                        .borrow_mut()
+                        .set_keyboard_mapper(cx.keyboard_mapper.clone());
                     cx.keyboard_layout_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));

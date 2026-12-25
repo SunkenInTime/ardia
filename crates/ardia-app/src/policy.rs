@@ -411,10 +411,9 @@ impl AppCoordinator {
             }
             EngineBackend::Mock => return false,
         };
-        let keys = crate::linux_page_keys::keystrokes(event);
-        if keys.is_empty() {
+        let Some(keys) = crate::linux_page_keys::PageKeys::pressed(event, platform) else {
             return false;
-        }
+        };
         let Some(window) = self.engine_windows.get(&engine_window) else {
             return false;
         };
@@ -425,17 +424,11 @@ impl AppCoordinator {
         let little_ardia = kind == WindowKind::LittleArdia;
         if !page_key_reaches_ardia(
             self.focused_page_full_screen(),
-            safe_mode_page_keys(&keys, little_ardia),
+            keys.any(|keys| safe_mode_page_keys(keys, little_ardia)),
         ) {
             return false;
         }
-        let Some(command) = ardia_ui::keybindings::page_command_for_keys_on(
-            platform,
-            &state,
-            &keys,
-            little_ardia,
-            reach,
-        ) else {
+        let Some(command) = keys.command(platform, &state, little_ardia, reach) else {
             return false;
         };
         if platform == Platform::Windows {

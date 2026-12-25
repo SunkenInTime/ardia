@@ -12,6 +12,7 @@ use windows::Win32::UI::{
 
 use gpui::{
     KeybindingKeystroke, Keystroke, Modifiers, PlatformKeyboardLayout, PlatformKeyboardMapper,
+    types_another_script,
 };
 
 pub(crate) struct WindowsKeyboardLayout {
@@ -37,6 +38,10 @@ impl PlatformKeyboardLayout for WindowsKeyboardLayout {
 
     fn shifted_symbols(&self) -> Vec<(char, char)> {
         self.shifted.clone()
+    }
+
+    fn types_latin_letters(&self) -> bool {
+        types_latin_letters()
     }
 }
 
@@ -93,6 +98,70 @@ impl PlatformKeyboardMapper for WindowsKeyboardMapper {
     fn get_key_equivalents(&self) -> Option<&HashMap<char, char>> {
         None
     }
+
+    fn latin_equivalents(&self, typed: &Keystroke) -> Vec<Keystroke> {
+        let held = typed.modifiers;
+        let alt_gr_types = held.control && held.alt && typed.key_char.is_some();
+        if alt_gr_types || !(held.control || held.alt || held.platform) {
+            return Vec::new();
+        }
+        let Some((vkey, shift)) = key_that_types(&typed.key) else {
+            return Vec::new();
+        };
+        let another_script =
+            get_key_from_vkey(vkey).is_some_and(|plain| plain.chars().any(types_another_script));
+        if !another_script || types_latin_letters() {
+            return Vec::new();
+        }
+        let shift = shift || held.shift;
+        let reading = |shift: bool, key: Option<String>| {
+            Some(Keystroke {
+                modifiers: Modifiers { shift, ..held },
+                key: key?,
+                ..typed.clone()
+            })
+        };
+        let plain = reading(shift, us_key(vkey, false));
+        let symbol = shift.then(|| reading(false, us_key(vkey, true))).flatten();
+        plain.into_iter().chain(symbol).collect()
+    }
+}
+
+fn letter_typed_by(vkey: u8) -> Option<String> {
+    let scan_code = unsafe { MapVirtualKeyW(u32::from(vkey), MAPVK_VK_TO_VSC) };
+    generate_key_char(VIRTUAL_KEY(u16::from(vkey)), scan_code, false, false, false)
+}
+
+fn types_latin_letters() -> bool {
+    let own_letter = |vkey: &u8| {
+        letter_typed_by(*vkey)
+            .is_some_and(|typed| typed.eq_ignore_ascii_case(&char::from(*vkey).to_string()))
+    };
+    (b'A'..=b'Z').filter(own_letter).count() >= 13
+}
+
+fn key_that_types(typed: &str) -> Option<(VIRTUAL_KEY, bool)> {
+    let names = |key: Option<String>| key.as_deref() == Some(typed);
+    let shifted = |vkey: VIRTUAL_KEY| {
+        let scan_code = unsafe { MapVirtualKeyW(vkey.0 as u32, MAPVK_VK_TO_VSC) };
+        get_shifted_key(vkey, scan_code)
+    };
+    let candidates = || CANDIDATE_VKEYS.iter().copied();
+    candidates()
+        .find(|vkey| names(get_key_from_vkey(*vkey)))
+        .map(|vkey| (vkey, false))
+        .or_else(|| {
+            candidates()
+                .find(|vkey| names(shifted(*vkey)))
+                .map(|vkey| (vkey, true))
+        })
+}
+
+fn us_key(vkey: VIRTUAL_KEY, shifted: bool) -> Option<String> {
+    US_KEYS
+        .chars()
+        .map(String::from)
+        .find(|key| get_vkey_from_key_with_us_layout(key) == Some((vkey.0, shifted)))
 }
 
 impl WindowsKeyboardLayout {
@@ -318,6 +387,8 @@ fn get_vkey_from_key_with_us_layout(key: &str) -> Option<(u16, bool)> {
     }
 }
 
+const US_KEYS: &str = "`~1!2@3#4$5%6^7&8*9(0)-_=+[{]}\\|;:'\",<.>/?";
+
 const CANDIDATE_VKEYS: &[VIRTUAL_KEY] = &[
     VK_OEM_3,
     VK_OEM_MINUS,
@@ -347,8 +418,174 @@ const CANDIDATE_VKEYS: &[VIRTUAL_KEY] = &[
 
 #[cfg(test)]
 mod tests {
-    use crate::WindowsKeyboardMapper;
-    use gpui::{Keystroke, Modifiers, PlatformKeyboardMapper};
+    use super::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        ACTIVATE_KEYBOARD_LAYOUT_FLAGS, ActivateKeyboardLayout, GetKeyboardLayout,
+        GetKeyboardLayoutList, HKL, KLF_NOTELLSHELL, LoadKeyboardLayoutW, UnloadKeyboardLayout,
+    };
+    use windows::core::HSTRING;
+
+    static LAYOUTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    const CHEROKEE_PHONETIC: &str = "0001045c";
+
+    struct ActiveLayout {
+        before: HKL,
+        layout: HKL,
+        was_loaded: bool,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl ActiveLayout {
+        fn new(id: &str) -> Self {
+            Self::load(id).unwrap_or_else(|| panic!("layout {id} loads"))
+        }
+
+        fn load(id: &str) -> Option<Self> {
+            let turn = LAYOUTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut loaded = [HKL::default(); 64];
+            unsafe {
+                let count = GetKeyboardLayoutList(Some(&mut loaded));
+                let before = GetKeyboardLayout(0);
+                let layout = LoadKeyboardLayoutW(&HSTRING::from(id), KLF_NOTELLSHELL).ok()?;
+                ActivateKeyboardLayout(layout, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0)).ok()?;
+                (GetKeyboardLayout(0) == layout).then(|| Self {
+                    before,
+                    layout,
+                    was_loaded: loaded[..count as usize].contains(&layout),
+                    _turn: turn,
+                })
+            }
+        }
+    }
+
+    impl Drop for ActiveLayout {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = ActivateKeyboardLayout(self.before, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0));
+                if !self.was_loaded {
+                    let _ = UnloadKeyboardLayout(self.layout);
+                }
+            }
+        }
+    }
+
+    fn latin(mapper: &WindowsKeyboardMapper, modifiers: Modifiers, key: &str) -> Vec<String> {
+        let typed = Keystroke {
+            modifiers,
+            key: key.to_string(),
+            key_char: None,
+            shift_consumed: false,
+        };
+        mapper
+            .latin_equivalents(&typed)
+            .iter()
+            .map(|latin| {
+                assert_eq!(latin.modifiers.control, modifiers.control);
+                let shift = if latin.modifiers.shift { "shift-" } else { "" };
+                format!("{shift}{}", latin.key)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_key_that_types_another_script_reads_as_its_us_key() {
+        let mapper = WindowsKeyboardMapper::new();
+        for (id, keys) in [
+            (
+                "00000419",
+                &[
+                    ("б", &[","][..]),
+                    ("х", &["["]),
+                    ("ъ", &["]"]),
+                    ("Ъ", &["shift-]", "}"]),
+                ][..],
+            ),
+            (
+                "00000401",
+                &[
+                    ("و", &[","][..]),
+                    ("ج", &["["]),
+                    ("د", &["]"]),
+                    ("<", &["shift-[", "{"]),
+                ],
+            ),
+            ("0000040d", &[("ת", &[","][..]), ("ץ", &["."])]),
+        ] {
+            let _layout = ActiveLayout::new(id);
+            for (typed, us) in keys {
+                assert_eq!(
+                    latin(&mapper, Modifiers::control(), typed),
+                    *us,
+                    "{typed} on {id}"
+                );
+                assert!(
+                    latin(&mapper, Modifiers::none(), typed).is_empty(),
+                    "typing {typed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_typed_with_alt_gr_is_no_shortcut() {
+        let _layout = ActiveLayout::new("00000419");
+        let mapper = WindowsKeyboardMapper::new();
+        let press = |key_char: Option<&str>| Keystroke {
+            modifiers: Modifiers {
+                control: true,
+                alt: true,
+                ..Modifiers::none()
+            },
+            key: "б".to_string(),
+            key_char: key_char.map(str::to_string),
+            shift_consumed: false,
+        };
+        assert!(mapper.latin_equivalents(&press(Some("₽"))).is_empty());
+        assert_eq!(mapper.latin_equivalents(&press(None))[0].key, ",");
+    }
+
+    #[test]
+    fn no_installed_layout_with_latin_letters_gets_a_second_reading() {
+        let installed = windows_registry::LOCAL_MACHINE
+            .open("System\\CurrentControlSet\\Control\\Keyboard Layouts")
+            .unwrap();
+        let ids: Vec<String> = installed.keys().unwrap().collect();
+        let (mut latin_layouts, mut others) = (0, 0);
+        let mut changed = Vec::new();
+        for id in &ids {
+            let Some(_layout) = ActiveLayout::load(id) else {
+                println!("layout {id} doesn't load here");
+                continue;
+            };
+            if !types_latin_letters() {
+                others += 1;
+                continue;
+            }
+            latin_layouts += 1;
+            for typed in (b'A'..=b'Z').filter_map(letter_typed_by) {
+                let reads_twice = |c: char| types_another_script(c) || c.is_ascii_punctuation();
+                if !id.eq_ignore_ascii_case(CHEROKEE_PHONETIC) && typed.chars().any(reads_twice) {
+                    changed.push(format!("{id}: a letter key types {typed}"));
+                }
+            }
+            let mapper = WindowsKeyboardMapper::new();
+            for key in mapper
+                .vkey_to_key
+                .values()
+                .chain(mapper.vkey_to_shifted.values())
+            {
+                if !latin(&mapper, Modifiers::control(), key).is_empty() {
+                    changed.push(format!("{id}: {key}"));
+                }
+            }
+        }
+        println!("{latin_layouts} layouts with Latin letters, {others} without");
+        assert!(changed.is_empty(), "{changed:?}");
+        assert!(latin_layouts >= 40, "{latin_layouts} of {}", ids.len());
+        assert!(others >= 20, "{others} of {}", ids.len());
+    }
 
     #[test]
     fn test_keyboard_mapper() {
