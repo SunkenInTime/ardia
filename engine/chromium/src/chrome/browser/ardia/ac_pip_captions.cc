@@ -38,8 +38,8 @@ using ardia_pip_captions::Weight;
 constexpr base::TimeDelta kSlide = base::Milliseconds(160);
 
 Style& TheStyle() {
-  static base::NoDestructor<Style> style;
-  return *style;
+  static Style style;
+  return style;
 }
 
 gfx::Font::Weight FontWeight(Weight weight) {
