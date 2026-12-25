@@ -18,6 +18,7 @@
 #include "extensions/browser/extension_host_registry.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_registry_observer.h"
+#include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "ui/display/display_observer.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/native_ui_types.h"
@@ -127,6 +128,7 @@ class DesktopExtensionView : public extensions::ExtensionView,
       base::OnceCallback<void(views::Widget::InitParams*)> configure_params);
   void SetMaximumSize(const gfx::Size& maximum);
   void EnableAutoResize(content::RenderFrameHost* frame);
+  void ReportShown(extensions::ExtensionHost* host);
   void ClosedByChrome(extensions::ExtensionHost* host);
   void CloseSoon();
   void CloseNow();
@@ -136,6 +138,7 @@ class DesktopExtensionView : public extensions::ExtensionView,
   const DesktopExtensionViewKind kind_;
   Resized resized_;
   base::OnceClosure closed_;
+  ShowPopupCallback shown_;
   base::OnceCallback<void(gfx::NativeWindow)> before_widget_close_;
   PopupSizeReport report_;
   gfx::Size maximum_size_;

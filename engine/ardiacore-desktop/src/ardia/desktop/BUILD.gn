@@ -14,6 +14,7 @@ source_set("policies") {
   sources = [
     "ac_desktop_bang_list_policy.h",
     "ac_desktop_extension_view_policy.h",
+    "ac_desktop_action_popup_policy.h",
     "ac_desktop_extension_tab_shows.h",
     "ac_desktop_extension_windows_policy.h",
     "ac_desktop_favicon_policy.h",
@@ -79,6 +80,8 @@ source_set("platform") {
 
 source_set("host") {
   sources = [
+    "ac_desktop_action_popup.cc",
+    "ac_desktop_action_popup.h",
     "ac_desktop_cast.cc",
     "ac_desktop_cast.h",
     "ac_desktop_crash.h",
@@ -86,6 +89,8 @@ source_set("host") {
     "ac_desktop_engine_api.h",
     "ac_desktop_engine_ops.cc",
     "ac_desktop_engine_ops.h",
+    "ac_desktop_app_links.cc",
+    "ac_desktop_app_links.h",
     "ac_desktop_extension_view.cc",
     "ac_desktop_extension_view.h",
     "ac_desktop_extension_windows.cc",

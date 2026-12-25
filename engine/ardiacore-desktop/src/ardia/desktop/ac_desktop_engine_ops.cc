@@ -12,6 +12,7 @@
 #include "ardia/core/ac_hooks.h"
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
+#include "ardia/desktop/ac_desktop_app_links.h"
 #include "ardia/desktop/ac_desktop_page_channel.h"
 #include "ardia/desktop/ac_desktop_pip_captions.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
@@ -441,6 +442,15 @@ std::optional<base::Value> DispatchDesktopEngineOp(
                             StringArg(args, "result"),
                             args.FindBool("remember").value_or(false));
     return base::Value(OkDict());
+  }
+  if (op == "resolveExternalApp") {
+    ResolveDesktopExternalApp(StringArg(args, "requestId"),
+                              args.FindBool("open").value_or(false),
+                              args.FindBool("remember").value_or(false));
+    return base::Value(OkDict());
+  }
+  if (op == "testExternalLaunches") {
+    return base::Value(DesktopExternalLaunchesForTest());
   }
   if (op == "setPageScript") {
     return base::Value(

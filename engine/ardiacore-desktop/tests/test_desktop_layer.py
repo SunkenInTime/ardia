@@ -13,8 +13,8 @@ SOURCE = ROOT / 'src'
 DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
-CHROMIUM_HEADERS = ('ac_desktop_cast.h', 'ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
-                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h', 'ac_desktop_extension_windows.h',
+CHROMIUM_HEADERS = ('ac_desktop_action_popup.h', 'ac_desktop_cast.h', 'ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
+                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h', 'ac_desktop_extension_windows.h', 'ac_desktop_app_links.h',
                     'ac_desktop_host_core.h', 'ac_desktop_leave_question.h', 'ac_desktop_link_to_copy.h', 'ac_desktop_page_channel.h', 'ac_desktop_prompts.h',
                     'ac_desktop_pip.h', 'ac_desktop_pip_captions.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_tab_observer.h',
@@ -3624,6 +3624,9 @@ class HeaderProgramTests(unittest.TestCase):
 
     def test_the_tabs_an_extension_asks_to_show(self):
         self.passes('extension_tab_shows_test', SOURCE)
+
+    def test_the_popup_an_extension_asks_for(self):
+        self.passes('action_popup_policy_test', SOURCE)
 
     def test_the_layout_of_picture_in_picture_captions(self):
         self.passes('pip_caption_layout_test', REPO / 'engine/chromium/src')

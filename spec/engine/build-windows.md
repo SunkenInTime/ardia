@@ -364,7 +364,7 @@ a Windows build needs.
 | `chromium-devtools-find-detach-keeps-selection.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-devtools-device-mode-first-fit.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-install-prompt-hook.patch` | applies | OS-neutral | Shared; for ArdiaCore's windows and hooks, inert until a Windows ArdiaCore uses them |
-| `chromium-action-popup-hook.patch` | applies | OS-neutral | `g_ardia_open_action_popup` stays null on Windows, so `chrome.action.openPopup()` opens Chrome's own popup |
+| `chromium-action-popup-hook.patch` | applies | OS-neutral | `g_ardia_open_action_popup` is set by the shared `ac_desktop_action_popup.cc`: the app opens the popup it opens for a click, and the call answers once its page is there |
 | `chromium-linux-settings-overrides.patch` | applies (`linux,win`) | OS-neutral | The manifest feature list gains `linux`; its `!IS_LINUX` blocks keep Windows exactly as stock |
 | `chromium-linux-native-messaging-hosts.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-extension-keybindings.patch` | applies (`linux,win`) | OS-neutral | Its keybinding changes sit behind `IS_LINUX`, so Windows compiles stock behavior: Chromium's own registry runs named commands, and `//ardia/win`'s `ExtensionActionShortcuts` runs "Activate the extension", which Chromium leaves to the toolbar a hosted window doesn't have (#16665) |

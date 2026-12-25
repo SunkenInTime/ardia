@@ -47,11 +47,6 @@
       "issue": 6739,
       "reason": "Close-with-active-downloads confirmation op is not wired in LinuxAppHost::DispatchEngineOp"
     },
-    "engine.resolveExternalApp": {
-      "status": "tracked",
-      "issue": 5077,
-      "reason": "External app launch prompt resolution op is not wired in LinuxAppHost::DispatchEngineOp"
-    },
     "engine.setPagesPickDisplayMedia": {
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit display media picker policy setter"
@@ -71,11 +66,6 @@
     "engine.testChooserEvents": {
       "status": "macOS-only",
       "reason": "Test hook that returns an empty list on macOS too"
-    },
-    "engine.testExternalLaunches": {
-      "status": "tracked",
-      "issue": 5077,
-      "reason": "Test external launch log query is not wired in LinuxAppHost::DispatchEngineOp"
     },
     "engine.videoUpscalingState": {
       "status": "macOS-only",
@@ -229,11 +219,6 @@
       "issue": 6739,
       "reason": "Close-with-active-downloads confirmation op is not wired in Windows Host::DispatchEngineOp"
     },
-    "engine.resolveExternalApp": {
-      "status": "tracked",
-      "issue": 13408,
-      "reason": "External app launch prompt resolution op is not wired in Windows Host::DispatchEngineOp"
-    },
     "engine.setPagesPickDisplayMedia": {
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit display media picker policy setter"
@@ -259,11 +244,6 @@
       "status": "macOS-only",
       "reason": "Test hook that returns an empty list on macOS too"
     },
-    "engine.testExternalLaunches": {
-      "status": "tracked",
-      "issue": 13408,
-      "reason": "Test external launch log query is not wired in Windows Host::DispatchEngineOp"
-    },
     "engine.videoUpscalingState": {
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling state query"
@@ -277,21 +257,6 @@
       "status": "tracked",
       "issue": 13142,
       "reason": "Idle profile unload op is not wired in DispatchDesktopProfileOp"
-    },
-    "service.ac_extension_grants_get": {
-      "status": "tracked",
-      "issue": 13518,
-      "reason": "Left out of the Windows build, so Settings finds the extension that keeps password saving off only in English"
-    },
-    "service.ac_external_apps_allowances": {
-      "status": "tracked",
-      "issue": 5039,
-      "reason": "Has a Mac and a Linux source and no Windows one, so the list of sites allowed to open apps stays empty"
-    },
-    "service.ac_external_apps_remove": {
-      "status": "tracked",
-      "issue": 5039,
-      "reason": "Has a Mac and a Linux source and no Windows one, so a site's permission to open an app can't be removed"
     },
     "service.ac_local_storage_read": {
       "status": "macOS-only",

@@ -24,9 +24,11 @@
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "ardia/desktop/ac_desktop_action_popup.h"
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_prompts.h"
 #include "ardia/desktop/ac_desktop_extension_tab_shows.h"
+#include "ardia/desktop/ac_desktop_app_links.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
 #include "ardia/desktop/ac_desktop_extension_windows.h"
@@ -54,6 +56,7 @@
 #include "ardia/linux/ac_linux_main_world_evaluation.h"
 #include "ardia/linux/ac_linux_page_holes.h"
 #include "ardia/linux/ac_linux_page_media.h"
+#include "ardia/linux/ac_linux_page_prompts.h"
 #include "ardia/linux/ac_linux_page_shortcuts.h"
 #include "ardia/linux/ac_linux_password_prompt.h"
 #include "ardia/linux/ac_linux_pressed_key.h"
@@ -729,6 +732,12 @@ class LinuxAppHost : public BrowserCollectionObserver,
         weak_factory_.GetWeakPtr());
     ardia::desktop::InstallDesktopExtensionInstallPrompt(emit);
     ardia::desktop::InstallDesktopPrompts(emit);
+    ardia::desktop::InstallDesktopActionPopup(emit);
+    ardia::desktop::InstallDesktopExternalApps(
+        emit, [](const std::string& scheme, const std::string& name) {
+          return ardia::desktop::DesktopProgram{
+              .name = LinuxProgramForLinks(scheme, name)};
+        });
     ardia::desktop::InstallDesktopCast(emit, {});
     if (IsRunningOnWayland()) {
       WaylandHooks hooks;
@@ -745,6 +754,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
       TheLifecycle().FinishStart(false);
       fd_watches_.StopAll();
       ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+      ardia::desktop::UninstallDesktopActionPopup();
+      ardia::desktop::UninstallDesktopExternalApps();
       ac_engine_set_event_sink(nullptr, nullptr);
       event_sink_ = nullptr;
       event_sink_context_ = nullptr;
@@ -794,6 +805,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     app_attached_pages_.clear();
     wanted_keyboard_pages_.Clear();
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+    ardia::desktop::UninstallDesktopActionPopup();
+    ardia::desktop::UninstallDesktopExternalApps();
     ac_engine_set_event_sink(nullptr, nullptr);
     event_sink_ = nullptr;
     event_sink_context_ = nullptr;
@@ -1745,6 +1758,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     quit_committed_ = true;
     TheLifecycle().FinishStop();
     ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+    ardia::desktop::UninstallDesktopActionPopup();
+    ardia::desktop::UninstallDesktopExternalApps();
     DetachAllWindows();
     StopWatchingBrowsers();
     weak_factory_.InvalidateWeakPtrs();

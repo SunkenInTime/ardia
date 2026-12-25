@@ -12,6 +12,7 @@
 
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/desktop/ac_desktop_action_popup.h"
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_clipboard.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
@@ -25,6 +26,7 @@
 #include "ardia/win/context_menu.h"
 #include "ardia/win/extension_view_policy.h"
 #include "ardia/win/frame_view.h"
+#include "ardia/win/external_apps.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/main.h"
 #include "ardia/win/page_keyboard.h"
@@ -621,6 +623,8 @@ void Host::Start() {
   ardia::desktop::InstallDesktopExtensionInstallPrompt(emit,
                                                        ProfileDisplayNames());
   ardia::desktop::InstallDesktopPrompts(emit);
+  ardia::desktop::InstallDesktopActionPopup(emit);
+  ardia::desktop::InstallDesktopExternalApps(emit, &ProgramForLinks);
   ardia::desktop::InstallDesktopCast(emit, ProfileDisplayNames());
   g_ardia_win_prompt_window = &PromptWindow;
   g_ardia_win_open_as_offer = &HostOpensAsOffer;
@@ -689,6 +693,8 @@ void Host::Stop() {
   }
   g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
+  ardia::desktop::UninstallDesktopActionPopup();
+  ardia::desktop::UninstallDesktopExternalApps();
   while (!parents_.empty()) {
     UnwatchParent(*parents_.begin());
   }

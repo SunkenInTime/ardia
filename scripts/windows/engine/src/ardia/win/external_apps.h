@@ -3,17 +3,12 @@
 
 #include <string>
 
-namespace content {
-class WebContents;
-}
+#include "ardia/desktop/ac_desktop_app_links.h"
 
 namespace ardia_win {
 
-void InstallExternalAppAsks();
-
-bool ExternalAppAlive(content::WebContents* contents, const std::string& id);
-
-void ForgetExternalApp(content::WebContents* contents, const std::string& id);
+ardia::desktop::DesktopProgram ProgramForLinks(const std::string& scheme,
+                                               const std::string& name);
 
 }
 
