@@ -2471,6 +2471,10 @@ impl BrowserEngine for MockBrowserEngine {
             .collect())
     }
 
+    fn run_extension_shortcut(&self, _: EngineTabId, _: PressedKey) -> EngineResult<bool> {
+        Ok(false)
+    }
+
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>> {
         let mut state = self.state.lock();
         state.tab(tab)?;

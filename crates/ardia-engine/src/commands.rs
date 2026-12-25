@@ -6,6 +6,17 @@ use crate::error::{EngineError, EngineResult};
 use crate::events::PromptKey;
 use crate::types::*;
 
+pub const KEPT_ALREADY_ASLEEP: i32 = -1;
+pub const KEPT_SLEPT_PAST_SOFT_KEEPS: i32 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PressedKey {
+    pub code: u32,
+    pub modifiers: Modifiers,
+    pub layout: u8,
+    pub is_repeat: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TabCommand {

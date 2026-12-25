@@ -303,6 +303,8 @@ source_set("linux") {
     "ac_linux_popup_geometry.h",
     "ac_linux_power.cc",
     "ac_linux_power.h",
+    "ac_linux_pressed_key.cc",
+    "ac_linux_pressed_key.h",
     "ac_linux_private_services.h",
     "ac_linux_profile_service.cc",
     "ac_linux_profile_service.h",
@@ -526,6 +528,8 @@ source_set("linux") {
     "//third_party/zlib",
     "//ui/base",
     "//ui/base:ozone_buildflags",
+    "//ui/events:dom_keycode_converter",
+    "//ui/events/ozone/layout",
     "//ui/base/idle",
     "//ui/base/mojom",
     "//ui/base/mojom:ui_base_types",
@@ -554,7 +558,10 @@ source_set("linux") {
     configs += [ "//build/config/linux:glib" ]
   }
   if (ozone_platform_x11) {
-    deps += [ "//ui/gfx/x" ]
+    deps += [
+      "//ui/events/keycodes:x11",
+      "//ui/gfx/x",
+    ]
   }
   if (enable_printing) {
     deps += [ "//chrome/browser/printing" ]

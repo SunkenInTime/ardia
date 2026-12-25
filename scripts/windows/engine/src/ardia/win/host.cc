@@ -83,11 +83,13 @@
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
 #include "ui/events/event.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/event_target.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/desktop_aura/desktop_native_widget_aura.h"
 #include "ui/views/widget/widget.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -687,6 +689,32 @@ bool Host::RunExtensionShortcut(const views::FocusManager* focus,
           std::make_unique<ExtensionActionShortcuts>(browser);
     }
     return hosted.extension_shortcuts->Run(accelerator, hosted.shown);
+  }
+  return false;
+}
+
+bool Host::RunExtensionShortcutFor(const base::DictValue& args, HWND parent) {
+  const std::string tab = Text(args, "tab");
+  const int modifiers = args.FindInt("modifiers").value_or(0);
+  const ui::Accelerator accelerator(
+      static_cast<ui::KeyboardCode>(args.FindInt("keyCode").value_or(0)),
+      ardia::desktop::EventFlagsOfKeyModifiers(modifiers) |
+          (args.FindBool("repeat").value_or(false) ? ui::EF_IS_REPEAT : 0));
+  for (auto& [browser, hosted] : hosted_) {
+    if (tab.empty() || hosted.parent != parent || hosted.shown != tab) {
+      continue;
+    }
+    ui::BaseWindow* window = browser->GetWindow();
+    views::Widget* page = window ? views::Widget::GetWidgetForNativeWindow(
+                                       window->GetNativeWindow())
+                                 : nullptr;
+    views::FocusManager* focus = page ? page->GetFocusManager() : nullptr;
+    if (!focus || focus->shortcut_handling_suspended()) {
+      return false;
+    }
+    return RunExtensionShortcut(focus, accelerator) ||
+           (focus->HasPriorityHandler(accelerator) &&
+            focus->ProcessAccelerator(accelerator));
   }
   return false;
 }
@@ -1329,6 +1357,10 @@ void Host::DispatchWindowOp(const base::DictValue& args,
   }
   if (op == "openExtensionView") {
     OpenExtensionView(args, window, std::move(reply));
+    return;
+  }
+  if (op == "extensionShortcut") {
+    std::move(reply).Run(base::Value(RunExtensionShortcutFor(args, window)));
     return;
   }
   if (std::optional<base::Value> result =

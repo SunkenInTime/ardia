@@ -53,6 +53,7 @@
 #include "ardia/linux/ac_linux_page_media.h"
 #include "ardia/linux/ac_linux_page_shortcuts.h"
 #include "ardia/linux/ac_linux_password_prompt.h"
+#include "ardia/linux/ac_linux_pressed_key.h"
 #include "ardia/linux/ac_linux_tab_sleep.h"
 #include "ardia/linux/ac_linux_wayland_host.h"
 #include "ardia/linux/ac_linux_x11_host.h"
@@ -179,7 +180,9 @@
 #include "ui/base/window_open_disposition.h"
 #include "ui/compositor/compositor.h"
 #include "ui/events/event.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/event_handler.h"
+#include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
@@ -1388,7 +1391,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
       if (AskKeyQuestion("preHandleKey", hosted.parent, contents,
                          KeyEventDict(input::NativeWebKeyboardEvent(*event),
                                       "down")) ||
-          ExtensionShortcutPressed(browser, hosted, contents, *event)) {
+          ExtensionShortcutPressed(
+              browser, hosted, contents,
+              ui::Accelerator(event->key_code(), event->flags()))) {
         event->StopPropagation();
       }
       return;
@@ -1512,7 +1517,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   bool ExtensionShortcutPressed(Browser* browser,
                                 HostedBrowser& hosted,
                                 content::WebContents* shown,
-                                const ui::KeyEvent& event) {
+                                const ui::Accelerator& accelerator) {
     if (browser->GetTabStripModel()->GetActiveWebContents() != shown) {
       return false;
     }
@@ -1523,8 +1528,29 @@ class LinuxAppHost : public BrowserCollectionObserver,
               base::BindRepeating(&LinuxAppHost::DispatchExtensionActionShortcut,
                                   base::Unretained(this)));
     }
-    return hosted.extension_keybindings->Handle(
-        ui::Accelerator(event.key_code(), event.flags()), false);
+    return hosted.extension_keybindings->Handle(accelerator, false);
+  }
+
+  bool RunExtensionShortcutFor(const base::DictValue& args,
+                               uint64_t window_handle) {
+    const std::string tab = StringArg(args, "tab");
+    const int flags = ardia::desktop::EventFlagsOfKeyModifiers(
+        args.FindInt("modifiers").value_or(0));
+    const ui::KeyboardCode code = ardia::LinuxPressedKeyCode(
+        static_cast<uint32_t>(args.FindInt("keyCode").value_or(0)), flags,
+        args.FindInt("layout").value_or(0));
+    if (tab.empty() || code == ui::VKEY_UNKNOWN) {
+      return false;
+    }
+    const int repeat =
+        args.FindBool("repeat").value_or(false) ? ui::EF_IS_REPEAT : 0;
+    for (auto& [browser, hosted] : hosted_) {
+      if (hosted.parent == window_handle && hosted.shown == tab) {
+        return ExtensionShortcutPressed(browser, hosted, FindTab(tab),
+                                        ui::Accelerator(code, flags | repeat));
+      }
+    }
+    return false;
   }
 
   struct HostedExtensionView {
@@ -3096,6 +3122,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (op == "openExtensionView") {
       OpenExtensionView(args, window_handle, std::move(reply));
+      return;
+    }
+    if (op == "extensionShortcut") {
+      reply.SendValue(base::Value(RunExtensionShortcutFor(args, window_handle)));
       return;
     }
     if (std::optional<base::Value> result =

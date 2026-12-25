@@ -92,6 +92,7 @@ class Host : public TabStripModelObserver,
   void OfferInserted();
   bool RunExtensionShortcut(const views::FocusManager* focus,
                             const ui::Accelerator& accelerator);
+  bool RunExtensionShortcutFor(const base::DictValue& args, HWND parent);
 
   void OnTabStripModelChanged(
       TabStripModel* tab_strip_model,

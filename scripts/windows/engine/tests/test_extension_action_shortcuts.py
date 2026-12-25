@@ -210,6 +210,10 @@ class ExtensionActionShortcutTests(unittest.TestCase):
         self.assertIn('g_ardia_win_dispatch_reserved_shortcut = &HostRunsExtensionShortcut;', host)
         self.assertIn('g_ardia_win_dispatch_reserved_shortcut = nullptr;', host)
         self.assertIn('return hosted.extension_shortcuts->Run(accelerator, hosted.shown);', host)
+        offered = host[host.index('bool Host::RunExtensionShortcutFor('):host.index('void Host::AttachWindow(')]
+        self.assertIn('hosted.parent != parent || hosted.shown != tab', offered)
+        self.assertLess(offered.index('focus->shortcut_handling_suspended()'), offered.index('RunExtensionShortcut(focus, accelerator)'))
+        self.assertIn('focus->HasPriorityHandler(accelerator) &&\n            focus->ProcessAccelerator(accelerator)', offered)
         patch = (WINDOWS / 'patches/chromium-win-hosted-no-browser-shortcuts.patch').read_text()
         self.assertLess(patch.index('g_ardia_win_dispatch_reserved_shortcut(focus_manager, accelerator)'),
                         patch.index('focus_manager->HasPriorityHandler(accelerator)'))

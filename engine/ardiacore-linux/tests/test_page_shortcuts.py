@@ -93,12 +93,15 @@ class PageShortcutsTests(unittest.TestCase):
         self.assertIn('std::unique_ptr<ardia::LinuxExtensionKeybindings> extension_keybindings;', hosted_struct)
         offer = host[host.index('void OfferPageShortcut('):host.index('bool TakesOpenUrls(')]
         asked = offer.index('AskKeyQuestion("preHandleKey", hosted.parent, contents,')
-        self.assertIn('"down")) ||\n          ExtensionShortcutPressed(browser, hosted, contents, *event)) {\n        event->StopPropagation();', offer[asked:])
+        self.assertIn('"down")) ||\n          ExtensionShortcutPressed(\n              browser, hosted, contents,\n              ui::Accelerator(event->key_code(), event->flags()))) {\n        event->StopPropagation();', offer[asked:])
         pressed = host[host.index('bool ExtensionShortcutPressed('):host.index('struct HostedExtensionView {')]
         self.assertIn('if (browser->GetTabStripModel()->GetActiveWebContents() != shown) {\n      return false;', pressed)
         self.assertIn('std::make_unique<ardia::LinuxExtensionKeybindings>(', pressed)
         self.assertIn('&LinuxAppHost::DispatchExtensionActionShortcut', pressed)
-        self.assertIn('Handle(\n        ui::Accelerator(event.key_code(), event.flags()), false);', pressed)
+        self.assertIn('hosted.extension_keybindings->Handle(accelerator, false);', pressed)
+        offered = pressed[pressed.index('bool RunExtensionShortcutFor('):]
+        self.assertIn('hosted.parent == window_handle && hosted.shown == tab', offered)
+        self.assertIn('ExtensionShortcutPressed(browser, hosted, FindTab(tab),', offered)
         dispatch = host[host.index('bool DispatchExtensionActionShortcut('):host.index('bool ExtensionShortcutPressed(')]
         self.assertIn('payload.Set("extensionId", extension_id);', dispatch)
         self.assertIn('question.Set("question", "extensionActionShortcut");', dispatch)

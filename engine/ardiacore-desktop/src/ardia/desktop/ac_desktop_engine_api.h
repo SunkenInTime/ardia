@@ -23,6 +23,8 @@ using EngineServiceCall = base::OnceCallback<void(
     const std::string&)>;
 using EngineServiceError = base::OnceCallback<void(std::string_view)>;
 
+int EventFlagsOfKeyModifiers(int modifiers);
+
 base::DictValue KeyEventDict(const input::NativeWebKeyboardEvent& event,
                              const char* kind);
 std::string SerializeJson(base::ValueView value);

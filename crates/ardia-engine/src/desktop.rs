@@ -3333,6 +3333,10 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.extension_tab_query(tab, "sidePanelUrl", json!({ "extensionId": extension_id }))
     }
 
+    fn run_extension_shortcut(&self, tab: EngineTabId, key: PressedKey) -> EngineResult<bool> {
+        self.extension_shortcut_op(tab, key)
+    }
+
     fn resolve_password_prompt(
         &self,
         tab: EngineTabId,

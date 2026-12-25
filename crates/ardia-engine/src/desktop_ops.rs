@@ -508,6 +508,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.window_op_payload(window, payload_of(&command)?)
     }
 
+    pub(super) fn window_query(
+        &self,
+        window: EngineWindowId,
+        request: Value,
+    ) -> EngineResult<Value> {
+        self.now("window.op", self.window_target(window, request))
+    }
+
     pub(super) fn window_op_payload(
         &self,
         window: EngineWindowId,
@@ -1132,6 +1140,34 @@ mod tests {
                 .is_err(),
             "an engine that predates the op says so instead of loading nothing quietly"
         );
+    }
+
+    #[test]
+    fn a_key_is_offered_to_the_extensions_of_its_tab_and_an_older_engine_runs_none() {
+        let s = setup(true);
+        let key = PressedKey {
+            code: 0x39,
+            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+            layout: 1,
+            is_repeat: false,
+        };
+        for ran in [true, false] {
+            answer(&s.host, "window.op extensionShortcut", json!(ran));
+            assert_eq!(s.engine.run_extension_shortcut(s.tab, key), Ok(ran));
+        }
+        let (verb, args, _) = last(&s.host);
+        assert_eq!(verb, "window.op");
+        assert_eq!(
+            args,
+            json!({ "op": "extensionShortcut", "tab": key_of(&s), "keyCode": 0x39,
+                "modifiers": (1 << 17) | (1 << 18), "layout": 1, "repeat": false })
+        );
+        answer(
+            &s.host,
+            "window.op extensionShortcut",
+            json!({ "error": "unsupported" }),
+        );
+        assert_eq!(s.engine.run_extension_shortcut(s.tab, key), Ok(false));
     }
 
     #[test]
