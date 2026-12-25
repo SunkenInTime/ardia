@@ -1,8 +1,11 @@
 #include "ardia/desktop/ac_desktop_idle_profiles.h"
 
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
@@ -125,8 +128,6 @@ bool CanSleep(content::WebContents* contents) {
          });
 }
 
-}
-
 std::optional<std::string> SleepIdleDesktopProfile(
     Profile* profile,
     const std::vector<std::string>& hosted_tabs,
@@ -176,6 +177,34 @@ std::string UnloadIdleDesktopProfile(Profile* profile,
         weak.get());
   }
   return !weak || weak->ShutdownStarted() ? "released" : "pending";
+}
+
+}
+
+base::DictValue SleepIdleProfileAnswer(Profile* profile,
+                                       const base::DictValue& args,
+                                       const DesktopIdleProfileHooks& hooks) {
+  std::vector<std::string> tabs;
+  if (const base::ListValue* listed = args.FindList("tabs")) {
+    for (const base::Value& key : *listed) {
+      if (key.is_string()) {
+        tabs.push_back(key.GetString());
+      }
+    }
+  }
+  std::optional<std::string> held =
+      SleepIdleDesktopProfile(profile, tabs, hooks);
+  base::DictValue answer;
+  answer.Set("heldBy", held ? base::Value(std::move(*held)) : base::Value());
+  return answer;
+}
+
+base::DictValue UnloadIdleProfileAnswer(Profile* profile,
+                                        const DesktopIdleProfileHooks& hooks) {
+  base::DictValue answer;
+  answer.Set("outcome", profile ? UnloadIdleDesktopProfile(profile, hooks)
+                                : std::string("released"));
+  return answer;
 }
 
 bool UnloadDesktopTabKeepingHistory(content::WebContents* contents) {

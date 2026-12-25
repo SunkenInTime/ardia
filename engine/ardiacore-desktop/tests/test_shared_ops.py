@@ -1132,7 +1132,7 @@ class Image {
 }
 #endif
 ''',
-    'chrome/app/chrome_command_ids.h': '#pragma once\n#define IDC_INSTALL_PWA 35022\n#define IDC_PRINT 35003\n',
+    'chrome/app/chrome_command_ids.h': '#pragma once\n#define IDC_INSTALL_PWA 35022\n#define IDC_OPEN_IN_PWA_WINDOW 34055\n#define IDC_PRINT 35003\n',
     'chrome/common/chrome_isolated_world_ids.h': '#pragma once\n#define ISOLATED_WORLD_ID_CHROME_INTERNAL 1\n',
     'chrome/browser/ardia/ac_sensitive_args.h': '#pragma once\n#include <string>\nnamespace ardia { struct Secret { std::string v; const std::string& value() const { return v; } }; }\n',
     'chrome/browser/ardia/ac_engine.h': '#ifndef AC_ENGINE_H_\n#define AC_ENGINE_H_\n#endif\n',
@@ -2260,6 +2260,15 @@ namespace content { class WebContents; }
 namespace ardia::desktop {
 inline base::ListValue SleepDesktopTabIfHidden(content::WebContents*, double, std::vector<int>) { return {}; }
 inline base::ListValue SleepDesktopTabIfUnused(content::WebContents*, double, std::vector<int>) { return {}; }
+}
+#endif
+''',
+    'ardia/desktop/ac_desktop_idle_profiles.h': r'''
+#ifndef ARDIA_DESKTOP_AC_DESKTOP_IDLE_PROFILES_H_
+#define ARDIA_DESKTOP_AC_DESKTOP_IDLE_PROFILES_H_
+#include "content/public/browser/web_contents.h"
+namespace ardia::desktop {
+inline bool UnloadDesktopTabKeepingHistory(content::WebContents* contents) { return contents->WasDiscarded(); }
 }
 #endif
 ''',
@@ -3573,7 +3582,7 @@ void TestDiscardAndUnloadShareOneOutcome() {
           const base::Value call = RunTabCall(&call_tab, "discard", args, hooks);
           const std::string outcome = *call.GetDict().FindString("outcome");
           const std::string discard = already ? "already" : (available && accepts ? "discarded" : "refused");
-          assert(outcome == (unload ? "unsupported" : discard));
+          assert(outcome == (unload ? (already ? "discarded" : "refused") : discard));
           assert(call_tab.discarded_ == (unload ? already : (already || (available && accepts))));
           if (unload) {
             base::Value untouched;

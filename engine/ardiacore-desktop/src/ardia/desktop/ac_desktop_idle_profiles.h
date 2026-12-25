@@ -1,11 +1,10 @@
 #ifndef ARDIA_DESKTOP_AC_DESKTOP_IDLE_PROFILES_H_
 #define ARDIA_DESKTOP_AC_DESKTOP_IDLE_PROFILES_H_
 
-#include <optional>
 #include <string>
-#include <vector>
 
 #include "base/functional/callback.h"
+#include "base/values.h"
 
 class BrowserWindowInterface;
 class Profile;
@@ -23,12 +22,11 @@ struct DesktopIdleProfileHooks {
   base::RepeatingCallback<void(Profile*)> close_pages;
 };
 
-std::optional<std::string> SleepIdleDesktopProfile(
-    Profile* profile,
-    const std::vector<std::string>& hosted_tabs,
-    const DesktopIdleProfileHooks& hooks);
-std::string UnloadIdleDesktopProfile(Profile* profile,
-                                     const DesktopIdleProfileHooks& hooks);
+base::DictValue SleepIdleProfileAnswer(Profile* profile,
+                                       const base::DictValue& args,
+                                       const DesktopIdleProfileHooks& hooks);
+base::DictValue UnloadIdleProfileAnswer(Profile* profile,
+                                        const DesktopIdleProfileHooks& hooks);
 bool UnloadDesktopTabKeepingHistory(content::WebContents* contents);
 
 }

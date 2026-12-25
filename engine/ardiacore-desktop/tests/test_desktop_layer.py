@@ -15,12 +15,12 @@ LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_action_popup.h', 'ac_desktop_cast.h', 'ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
                     'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h', 'ac_desktop_extension_windows.h', 'ac_desktop_app_links.h',
-                    'ac_desktop_host_core.h', 'ac_desktop_leave_question.h', 'ac_desktop_link_to_copy.h', 'ac_desktop_page_channel.h', 'ac_desktop_prompts.h',
+                    'ac_desktop_host_core.h', 'ac_desktop_idle_profiles.h', 'ac_desktop_leave_question.h', 'ac_desktop_link_to_copy.h', 'ac_desktop_page_channel.h', 'ac_desktop_prompts.h',
                     'ac_desktop_pip.h', 'ac_desktop_pip_captions.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_tab_observer.h',
                     'ac_desktop_tab_calls.h', 'ac_desktop_tab_policy.h',
                     'ac_desktop_window_ops.h')
-RETIRED_WEBUI_HOST_ONLY = {'page_channel.cc', 'page_channel.h'}
+RETIRED_WEBUI_HOST_ONLY = {'page_channel.cc', 'page_channel.h', 'idle_profiles.cc', 'idle_profiles.h'}
 FORBIDDEN_INCLUDE = re.compile(r'#include [<"](unistd\.h|fcntl\.h|sys/|windows\.h|dwmapi\.h|gtk|gio/|glib|dbus/|ui/ozone|ui/gtk|'
                                r'wayland|X11/|ardia/linux/|ardia/win/|libsecret|base/posix/|base/win/)')
 
@@ -2294,6 +2294,7 @@ struct ParsedDesktopProfile {
 struct DesktopProfileOpOptions {
   ProfileDirectoryFn profile_directory;
   base::RepeatingCallback<bool()> is_shutting_down;
+  int idle_profiles = 7;
 };
 
 struct DesktopPrivateSessions {
@@ -2370,6 +2371,22 @@ void StartDesktopIconFetch(GURL target,
   d.Set("bytes", true);
   d.Set("data", "AQID");
   std::move(done).Run(std::move(d));
+}
+
+std::vector<std::pair<std::string, Profile*>> g_idle_asks;
+base::DictValue SleepIdleProfileAnswer(Profile* profile, const base::DictValue&, int hooks) {
+  assert(hooks == 7);
+  g_idle_asks.emplace_back("sleep", profile);
+  base::DictValue answer;
+  answer.Set("heldBy", "sleeping");
+  return answer;
+}
+base::DictValue UnloadIdleProfileAnswer(Profile* profile, int hooks) {
+  assert(hooks == 7);
+  g_idle_asks.emplace_back("unload", profile);
+  base::DictValue answer;
+  answer.Set("outcome", profile ? "pending" : "released");
+  return answer;
 }
 
 std::vector<Profile*> g_cast_watches;
@@ -2538,6 +2555,23 @@ int main() {
     regular.shutdown_started = true;
     assert(*run(warm).FindString("error") == "profile not loaded");
     regular.shutdown_started = false;
+  }
+
+  {
+    base::DictValue sleep;
+    sleep.Set("op", "sleepIdleProfile");
+    sleep.Set("profile", "");
+    assert(*run(sleep).FindString("heldBy") == "sleeping");
+    base::DictValue unload;
+    unload.Set("op", "unloadIdleProfile");
+    unload.Set("profile", "");
+    assert(*run(unload).FindString("outcome") == "pending");
+    assert((g_idle_asks == std::vector<std::pair<std::string, Profile*>>{{"sleep", &regular}, {"unload", &regular}}));
+    unload.Set("profile", "Work");
+    assert(*run(unload).FindString("outcome") == "released");
+    unload.Set("profile", "../x");
+    assert(*run(unload).FindString("error") == "bad arguments");
+    assert(g_idle_asks.size() == 3);
   }
 
   {

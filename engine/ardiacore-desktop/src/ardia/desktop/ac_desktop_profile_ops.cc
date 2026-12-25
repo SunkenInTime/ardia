@@ -1235,26 +1235,11 @@ void DispatchDesktopProfileOp(const base::DictValue& args,
     ProfileManager* manager =
         g_browser_process ? g_browser_process->profile_manager() : nullptr;
     Profile* target = LoadedDesktopProfile(profile, *parsed, manager);
-    base::DictValue answer;
-    if (op == "sleepIdleProfile") {
-      std::vector<std::string> tabs;
-      if (const base::ListValue* listed = args.FindList("tabs")) {
-        for (const base::Value& key : *listed) {
-          if (key.is_string()) {
-            tabs.push_back(key.GetString());
-          }
-        }
-      }
-      std::optional<std::string> held =
-          SleepIdleDesktopProfile(target, tabs, options.idle_profiles);
-      answer.Set("heldBy",
-                 held ? base::Value(std::move(*held)) : base::Value());
-    } else {
-      answer.Set("outcome",
-                 target ? UnloadIdleDesktopProfile(target, options.idle_profiles)
-                        : std::string("released"));
-    }
-    std::move(done).Run(std::move(answer));
+    std::move(done).Run(op == "sleepIdleProfile"
+                            ? SleepIdleProfileAnswer(target, args,
+                                                     options.idle_profiles)
+                            : UnloadIdleProfileAnswer(target,
+                                                      options.idle_profiles));
     return;
   }
   if (op == "watchCastRoutes") {
