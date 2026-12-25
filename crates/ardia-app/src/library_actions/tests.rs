@@ -14,7 +14,7 @@ fn archives_are_told_apart_from_other_downloads() {
 }
 
 #[test]
-fn opening_a_downloaded_zip_reveals_it_once_and_other_files_only_open() {
+fn a_zip_opened_unseen_is_revealed_once_and_other_files_only_open() {
     let _sharing = crate::telemetry::test_client::start(true);
     let on = ardia_telemetry::consent_now();
     let _ = ardia_telemetry::counts::take(on.as_ref());
@@ -23,6 +23,7 @@ fn opening_a_downloaded_zip_reveals_it_once_and_other_files_only_open() {
     let run = |path: &str| {
         futures::executor::block_on(open_download_with(
             path,
+            true,
             |path| {
                 calls.borrow_mut().push(("open", path.to_owned()));
                 std::future::ready(present.contains(&path))
@@ -52,6 +53,19 @@ fn opening_a_downloaded_zip_reveals_it_once_and_other_files_only_open() {
 }
 
 #[test]
+fn a_zip_that_opens_in_a_visible_app_shows_no_folder_as_well() {
+    let reveals = std::cell::Cell::new(0);
+    let opened = futures::executor::block_on(open_download_with(
+        "/d/Report.zip",
+        false,
+        |_| std::future::ready(true),
+        |_| reveals.set(reveals.get() + 1),
+    ));
+    assert!(opened);
+    assert_eq!(reveals.get(), 0);
+}
+
+#[test]
 fn an_archive_is_revealed_only_after_its_open_answers_yes() {
     let _sharing = crate::telemetry::test_client::start(true);
     for answer in [true, false] {
@@ -59,6 +73,7 @@ fn an_archive_is_revealed_only_after_its_open_answers_yes() {
         let (answered, waiting) = futures::channel::oneshot::channel::<bool>();
         let mut opening = Box::pin(open_download_with(
             "/d/Report.zip",
+            true,
             |_| async move { waiting.await.unwrap_or(false) },
             |_| reveals.set(reveals.get() + 1),
         ));
