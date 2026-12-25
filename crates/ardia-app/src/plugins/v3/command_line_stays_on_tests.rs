@@ -240,12 +240,12 @@ impl Machine {
         copy_folder(&self.bench.data, &as_killed);
         self.quit();
         self.set_data_aside();
-        std::fs::rename(&as_killed, &self.bench.data).unwrap();
+        ardia_fs::placing::rename(&as_killed, &self.bench.data).unwrap();
     }
 
     fn set_data_aside(&self) {
         let aside = format!("aside-{}", uuid::Uuid::new_v4().simple());
-        std::fs::rename(&self.bench.data, self.bench.scratch.root.join(aside)).unwrap();
+        ardia_fs::placing::rename(&self.bench.data, &self.bench.scratch.root.join(aside)).unwrap();
     }
 
     fn pump(&self) {

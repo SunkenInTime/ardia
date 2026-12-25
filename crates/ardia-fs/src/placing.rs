@@ -72,7 +72,8 @@ mod tests {
         assert_eq!(done.unwrap(), 4);
 
         let mut slept = Duration::ZERO;
-        let never: io::Result<()> = once_free_with(|| Err(held()), |_| true, |pause| slept += pause);
+        let never: io::Result<()> =
+            once_free_with(|| Err(held()), |_| true, |pause| slept += pause);
         assert!(never.is_err());
         assert!(slept >= LONGEST_WAIT && slept < LONGEST_WAIT + LONGEST_PAUSE);
 

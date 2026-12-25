@@ -124,8 +124,7 @@ impl Canvas {
         let mut pixels = null_mut();
         unsafe {
             let dc = CreateCompatibleDC(null_mut());
-            let bitmap =
-                CreateDIBSection(dc, &header, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
+            let bitmap = CreateDIBSection(dc, &header, DIB_RGB_COLORS, &mut pixels, null_mut(), 0);
             if bitmap.is_null() || pixels.is_null() {
                 DeleteDC(dc);
                 return None;
@@ -167,7 +166,7 @@ struct Label {
 impl Label {
     fn new(text: &'static str, scale: f64, room: [i32; 2]) -> Option<Label> {
         let wide: Vec<u16> = ardia_ui::i18n::tr(text).encode_utf16().collect();
-        let face: Vec<u16> = "Segoe UI Variable Text\0".encode_utf16().collect();
+        let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
         unsafe {
             let font = CreateFontW(
                 -(LABEL_SIZE * scale).round() as i32,
@@ -462,5 +461,34 @@ mod tests {
             }
         }
         assert_eq!(blend(0.0, 0.0, 0.0, [9, 9, 9]), 0);
+    }
+
+    #[test]
+    fn a_drawn_gesture_shows_its_line_and_what_it_does_until_the_name_changes() {
+        let mut trail = Trail {
+            window: null_mut(),
+            canvas: Canvas::new([400, 300]).unwrap(),
+            line: vec![0; 400 * 300],
+            label: None,
+            drawn: 0,
+            scale: 1.0,
+            corner: POINT::default(),
+            color: [200, 0, 0],
+        };
+        let mut points = vec![Point::new(300.0, -40.0), Point::new(200.0, -40.0)];
+        trail.draw(&points, None);
+        assert!(trail.canvas.row(40)[250] >> 24 > 200);
+        assert_eq!(trail.canvas.row(150)[200], 0);
+        points.push(Point::new(100.0, -40.0));
+        trail.draw(&points, Some("Back"));
+        assert!(trail.canvas.row(40)[150] >> 24 > 200);
+        let badge = trail.label.as_ref().unwrap().badge;
+        let inked = (badge.top..badge.bottom)
+            .flat_map(|y| trail.canvas.row(y).to_vec())
+            .filter(|pixel| *pixel == u32::MAX)
+            .count();
+        assert!(inked > 20, "the name is written in white");
+        trail.draw(&points, None);
+        assert_eq!(trail.canvas.row(150)[200], 0, "the old name is gone");
     }
 }

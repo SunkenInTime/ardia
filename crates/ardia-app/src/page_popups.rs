@@ -123,7 +123,11 @@ mod tests {
     fn a_popup_gets_the_room_its_page_asked_for_below_the_bar() {
         let home = LogicalRect::new(100.0, 50.0, 1200.0, 800.0);
         let bar = f64::from(LITTLE_ARDIA_BAR_HEIGHT);
-        let placed = popup_frame(asked(Some(30.0), Some(40.0), Some([500.0, 600.0])), home, 9.0);
+        let placed = popup_frame(
+            asked(Some(30.0), Some(40.0), Some([500.0, 600.0])),
+            home,
+            9.0,
+        );
         assert_eq!(placed, Frame::new(30.0, 40.0, 518.0, 609.0 + bar));
         let centered = popup_frame(asked(None, None, Some([500.0, 600.0])), home, 9.0);
         assert_eq!(centered, Frame::new(441.0, 127.0, 518.0, 609.0 + bar));

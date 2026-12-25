@@ -167,6 +167,7 @@ pub mod page_keys;
 pub mod page_mirror;
 pub mod page_notifications;
 pub mod page_overlays;
+mod page_popups;
 pub mod page_script;
 pub mod page_scroll_direction;
 pub mod page_swipe;
@@ -180,7 +181,6 @@ pub mod path_picker;
 pub mod peek_links;
 mod pin_address;
 pub mod pin_handoff;
-mod page_popups;
 pub mod pip_activation;
 pub mod pip_telemetry;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]

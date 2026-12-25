@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use ardia_engine::desktop::{original_of_private_profile, wire_profile_name};
+use ardia_engine::desktop::{original_of_private_profile, private_original, wire_profile_name};
 use ardia_engine::{
     BrowserEngine, CastRoute, EngineBackend, EngineProfileId, EngineTabId, EngineWindowId,
     NativeView, NativeViewHandle, NativeWindow,
@@ -14,7 +14,7 @@ use crate::maps::ProfileOwner;
 
 fn is_private_name_of(name: &str, folder: &str) -> bool {
     let folder = crate::reconcile::chromium_profile_folder(folder);
-    original_of_private_profile(name) == Some(wire_profile_name(&folder))
+    private_original(name) == Some(wire_profile_name(&folder))
 }
 
 impl AppCoordinator {
@@ -193,6 +193,7 @@ impl AppCoordinator {
                     let folder = state.engine_profile(profile);
                     let chromium = crate::reconcile::chromium_profile_folder(&folder);
                     is_private_name_of(path, &folder)
+                        || original_of_private_profile(path) == Some(wire_profile_name(&chromium))
                         || names.iter().any(|name| {
                             *name == std::ffi::OsStr::new(&folder)
                                 || *name == std::ffi::OsStr::new(&chromium)
