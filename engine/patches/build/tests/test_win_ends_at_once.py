@@ -21,6 +21,13 @@ using LONG = std::int32_t;
 using HANDLE = void*;
 constexpr BOOL FALSE = 0;
 constexpr DWORD THREAD_SET_LIMITED_INFORMATION = 0x0400;
+constexpr DWORD THREAD_QUERY_LIMITED_INFORMATION = 0x0800;
+constexpr DWORD IDLE_PRIORITY_CLASS = 0x40;
+constexpr DWORD BELOW_NORMAL_PRIORITY_CLASS = 0x4000;
+constexpr DWORD NORMAL_PRIORITY_CLASS = 0x20;
+constexpr DWORD ABOVE_NORMAL_PRIORITY_CLASS = 0x8000;
+constexpr DWORD HIGH_PRIORITY_CLASS = 0x80;
+constexpr DWORD REALTIME_PRIORITY_CLASS = 0x100;
 constexpr int THREAD_PRIORITY_NORMAL = 0;
 inline const HANDLE INVALID_HANDLE_VALUE = reinterpret_cast<HANDLE>(-1);
 struct Thread {
@@ -28,15 +35,19 @@ struct Thread {
   DWORD process;
   LONG base;
   bool refuses = false;
+  DWORD opened_process = 0;
 };
 inline std::vector<Thread> threads;
 inline std::map<DWORD, int> raised;
 inline int open_handles = 0;
 inline bool no_snapshot = false;
 inline std::size_t next_thread = 0;
+inline DWORD priority_class = NORMAL_PRIORITY_CLASS;
 inline DWORD GetCurrentProcessId() { return 7; }
+inline HANDLE GetCurrentProcess() { return INVALID_HANDLE_VALUE; }
+inline DWORD GetPriorityClass(HANDLE) { return priority_class; }
 inline HANDLE OpenThread(DWORD access, BOOL, DWORD id) {
-  if (access != THREAD_SET_LIMITED_INFORMATION) return nullptr;
+  if (access != (THREAD_SET_LIMITED_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION)) return nullptr;
   for (const Thread& thread : threads) {
     if (thread.id == id && !thread.refuses) {
       ++open_handles;
@@ -44,6 +55,14 @@ inline HANDLE OpenThread(DWORD access, BOOL, DWORD id) {
     }
   }
   return nullptr;
+}
+inline DWORD GetProcessIdOfThread(HANDLE handle) {
+  for (const Thread& thread : threads) {
+    if (thread.id == static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(handle))) {
+      return thread.opened_process ? thread.opened_process : thread.process;
+    }
+  }
+  return 0;
 }
 inline BOOL SetThreadPriority(HANDLE thread, int priority) {
   raised[static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(thread))] = priority;
@@ -97,11 +116,32 @@ int main() {
   ardia_win::RaiseLowThreadsForShutdown();
   assert((raised == std::map<DWORD, int>{{2, 0}, {5, 0}, {8, 0}}) && open_handles == 0);
   raised.clear();
+  threads = {{1, 7, 4, false, 9}, {2, 7, 4}};
+  ardia_win::RaiseLowThreadsForShutdown();
+  assert((raised == std::map<DWORD, int>{{2, 0}}) && open_handles == 0);
+  const std::map<DWORD, LONG> normal = {{IDLE_PRIORITY_CLASS, 4},         {BELOW_NORMAL_PRIORITY_CLASS, 6},
+                                        {NORMAL_PRIORITY_CLASS, 8},       {ABOVE_NORMAL_PRIORITY_CLASS, 10},
+                                        {HIGH_PRIORITY_CLASS, 13},        {REALTIME_PRIORITY_CLASS, 24},
+                                        {0, 8}};
+  for (const auto& [priority, base] : normal) {
+    raised.clear();
+    priority_class = priority;
+    threads = {{1, 7, base - 1}, {2, 7, base}, {3, 7, base + 1}, {4, 7, 1}};
+    ardia_win::RaiseLowThreadsForShutdown();
+    assert((raised == std::map<DWORD, int>{{1, 0}, {4, 0}}) && open_handles == 0);
+  }
+  priority_class = NORMAL_PRIORITY_CLASS;
+  raised.clear();
   no_snapshot = true;
   ardia_win::RaiseLowThreadsForShutdown();
   assert(raised == none && open_handles == 0);
 }
 '''
+
+
+def body(text, start):
+    text = text[text.index(start):]
+    return text[:text.index('\n}\n')]
 
 
 def new_text(path):
@@ -115,7 +155,15 @@ class EndsAtOnceTests(unittest.TestCase):
         self.assertIn(f'chromium {NAME}', (WINDOWS / 'series-win').read_text().splitlines())
         self.assertIn(NAME, (WINDOWS / 'accepted-patches.txt').read_text().splitlines())
         self.assertIn('"shutdown_threads.cc"', (APP / 'BUILD.gn').read_text())
-        self.assertIn('g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;', (APP / 'main.cc').read_text())
+
+    def test_every_hosted_shell_registers_it(self):
+        main = (APP / 'main.cc').read_text()
+        register = 'g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;'
+        self.assertEqual(main.count(register), 1)
+        self.assertIn(register, body(main, 'void InstallWinAgentHooks() {'))
+        for shell in ('void BeforeWebUIChromeMain(base::CommandLine* command_line) {', 'void BeforeChromeMain() {'):
+            start = body(main, shell)
+            self.assertIn('InstallWinAgentHooks();', start[start.index('g_ardia_win_relaunched = &' if 'WebUI' in shell else 'g_ardia_win_add_main_parts = &'):])
 
     def test_every_way_out_raises_the_threads_first(self):
         call = 'g_ardia_win_raise_low_threads();'
@@ -126,8 +174,7 @@ class EndsAtOnceTests(unittest.TestCase):
         self.assertLess(start.index('g_shutdown_started = new'), start.index(call))
         self.assertLess(start.index(call), start.index('Start flushing cookies'))
         main = (APP / 'main.cc').read_text()
-        quit_end = main[main.index('void AfterChromeMain('):]
-        quit_end = quit_end[:quit_end.index('\n}\n')]
+        quit_end = body(main, 'void AfterChromeMain(')
         self.assertLess(quit_end.index('RaiseLowThreadsForShutdown();'), quit_end.index('TerminateCurrentProcessImmediately('))
 
     @unittest.skipUnless(COMPILER, 'needs a C++ compiler')

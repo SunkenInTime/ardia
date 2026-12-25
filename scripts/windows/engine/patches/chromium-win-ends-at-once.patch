@@ -4,7 +4,8 @@ their turn while other programs keep every processor busy. g_ardia_win_raise_low
 threads to normal (ardia/win/shutdown_threads.cc): once when a shutdown starts, so that what is still being saved isn't
 held up, and once more right before a sign-out ends the process, because threads lower themselves again. A normal quit
 ends in AfterChromeMain (ardia/win/main.cc), which raises them too. Unset, Chrome runs as stock. Removable when Chromium
-raises its own threads before SessionEnding() ends the process.
+raises its own threads both when a shutdown starts, before cookies and storage are flushed, and right before
+SessionEnding() ends the process.
 
 --- a/chrome/browser/lifetime/application_lifetime_desktop.cc
 +++ b/chrome/browser/lifetime/application_lifetime_desktop.cc

@@ -855,6 +855,7 @@ void RelaunchIntoWebUIProfile() {
 }
 
 void InstallWinAgentHooks() {
+  g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;
   ardia::InstallCliTabInterceptors();
   ardia::InstallCliVisibleTabs();
   g_ardia_will_create_subresource_url_loader_factory =
@@ -999,7 +1000,6 @@ void BeforeChromeMain() {
   g_ardia_win_frame_view = &CreateHostedFrameView;
   g_ardia_win_add_main_parts = &AddMainParts;
   g_ardia_win_relaunched = &Relaunched;
-  g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;
   g_ardia_linux_page_host_binder = &PageLinks::RegisterHostBinder;
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   InstallWinAgentHooks();
