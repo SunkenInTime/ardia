@@ -57,11 +57,14 @@ Entry File() {
 }
 
 bool Refuses(const Entry& folder, const Identity& who, std::string_view why) {
-  return UnsafeFolder(folder, who).find(why) != std::string_view::npos;
+  std::wstring outsider;
+  const std::string_view reason = UnsafeFolder(folder, who, outsider);
+  return reason.ends_with('.') && reason.find(why) != std::string_view::npos;
 }
 
 bool Accepts(const Entry& folder, const Identity& who = kStandard) {
-  return UnsafeFolder(folder, who).empty();
+  std::wstring outsider;
+  return UnsafeFolder(folder, who, outsider).empty() && outsider.empty();
 }
 
 void TestLocalDrivePaths() {
@@ -208,6 +211,43 @@ void TestFolderAccessList() {
   }
 }
 
+std::wstring Outsider(const Entry& folder) {
+  std::wstring outsider;
+  UnsafeFolder(folder, kStandard, outsider);
+  return outsider;
+}
+
+void TestRefusalNamesTheAccount() {
+  Entry owned = Folder();
+  owned.security.owner = kOtherUser;
+  assert(Outsider(owned) == kOtherUser);
+  owned.security.owner.clear();
+  assert(Outsider(owned).empty());
+  assert(Outsider(Folder({Allow(kEveryone, kReadAndExecute),
+                          Deny(kUsers, kAddFile), Allow(kOtherUser, kAddFile),
+                          Allow(kUsers, kAddFile)})) == kOtherUser);
+  assert(Outsider(Folder({Ace{kAllowObjectAce, 0, 0, std::wstring()}})).empty());
+
+  const std::wstring pc = L"S-1-5-21-1004336348-1177238915-682003330";
+  for (const std::wstring& local :
+       {kOtherUser, kUsers, kEveryone, kAuthenticatedUsers, kCreatorOwner}) {
+    assert(BelongsToThisPc(local, pc));
+  }
+  assert(!BelongsToThisPc(kOtherUser, L""));
+  assert(!BelongsToThisPc(kOtherUser, L"S-1-5-21-1004336348-1177238915-68"));
+  assert(!BelongsToThisPc(L"S-1-5-21-1-2-3-1001", pc));
+  assert(!BelongsToThisPc(L"S-1-12-1-1-2-3-4", pc));
+  assert(!BelongsToThisPc(L"", pc));
+
+  assert(AccountText(kOtherUser, L"PC", L"SandboxUsers", false) ==
+         L": PC\\SandboxUsers.");
+  assert(AccountText(kEveryone, L"", L"Everyone", false) == L": Everyone.");
+  assert(AccountText(kOtherUser, L"", L"", false) == L": " + kOtherUser + L".");
+  assert(AccountText(kOtherUser, L"", L"", true) ==
+         L": " + kOtherUser + L", which isn't an account on this PC.");
+  assert(AccountText(L"", L"", L"", false) == L".");
+}
+
 void TestFileStaysOwnerOnly() {
   assert(OwnerOnlyFile(File(), kStandard));
 
@@ -303,6 +343,7 @@ int main() {
   TestFolderShape();
   TestFolderOwner();
   TestFolderAccessList();
+  TestRefusalNamesTheAccount();
   TestFileStaysOwnerOnly();
   TestGenerations();
   std::cout << "cli_control_file_policy_test: all assertions passed\n";

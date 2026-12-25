@@ -172,7 +172,7 @@ pub enum ControlStopKind {
 
 impl ControlStopKind {
     pub fn of(reason: &str) -> ControlStopKind {
-        if reason.contains("turned off by your administrator") {
+        if reason.starts_with("Remote debugging is turned off by your administrator") {
             ControlStopKind::Policy
         } else if reason.starts_with("Couldn't listen") {
             ControlStopKind::Listen
@@ -211,20 +211,12 @@ impl ControlFailure {
         if !from_engine {
             return ControlFailure::NoAnswer;
         }
-        let lower = reason.to_ascii_lowercase();
-        if lower.contains("organization")
-            || lower.contains("policy")
-            || lower.contains("administrator")
-        {
-            ControlFailure::Policy
-        } else if lower.contains("listen") {
-            ControlFailure::Listen
-        } else if lower.contains("didn't start") {
-            ControlFailure::DidNotStart
-        } else if lower.contains("stopped") {
-            ControlFailure::Stopped
-        } else {
-            ControlFailure::Publish
+        match ControlStopKind::of(reason) {
+            ControlStopKind::Policy => ControlFailure::Policy,
+            ControlStopKind::Listen => ControlFailure::Listen,
+            ControlStopKind::Deadline => ControlFailure::DidNotStart,
+            ControlStopKind::Stopped => ControlFailure::Stopped,
+            ControlStopKind::Other => ControlFailure::Publish,
         }
     }
 
@@ -1298,6 +1290,14 @@ mod tests {
             of("Couldn't write ArdiaControl.json."),
             ControlFailure::Publish
         );
+        for folder_refusal in [
+            r"C:\Policy\Chromium has an access list that lets someone else write there: PC\Administrators.",
+            r"C:\Listen\Chromium has an access list that lets someone else write there: ORGANIZATION\stopped.",
+            r"C:\Stopped\Chromium belongs to another user: PC\Administrator.",
+            r"C:\Ardia\Chromium belongs to another user: PC\turned off by your administrator.",
+        ] {
+            assert_eq!(of(folder_refusal), ControlFailure::Publish);
+        }
         assert_eq!(
             ControlFailure::of("anything", false),
             ControlFailure::NoAnswer

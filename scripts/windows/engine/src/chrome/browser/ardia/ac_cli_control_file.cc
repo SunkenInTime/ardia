@@ -27,6 +27,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/synchronization/lock.h"
+#include "base/win/ntsecapi_shim.h"
 #include "base/win/scoped_handle.h"
 #include "chrome/browser/ardia/ac_cli_control_file_policy.h"
 #include "chrome/common/chrome_paths.h"
@@ -108,6 +109,52 @@ std::wstring SidText(PSID sid) {
   }
   const Local text(raw);
   return raw;
+}
+
+std::wstring PcSidOutsideDomain() {
+  LSA_OBJECT_ATTRIBUTES attributes{};
+  LSA_HANDLE lsa = nullptr;
+  void* info = nullptr;
+  std::wstring sid;
+  if (!LSA_SUCCESS(::LsaOpenPolicy(nullptr, &attributes,
+                                   POLICY_VIEW_LOCAL_INFORMATION, &lsa))) {
+    return sid;
+  }
+  bool outside_domain = false;
+  if (LSA_SUCCESS(::LsaQueryInformationPolicy(
+          lsa, PolicyDnsDomainInformation, &info))) {
+    outside_domain = !static_cast<POLICY_DNS_DOMAIN_INFO*>(info)->Sid;
+    ::LsaFreeMemory(info);
+  }
+  if (outside_domain &&
+      LSA_SUCCESS(::LsaQueryInformationPolicy(
+          lsa, PolicyAccountDomainInformation, &info))) {
+    sid = SidText(static_cast<POLICY_ACCOUNT_DOMAIN_INFO*>(info)->DomainSid);
+    ::LsaFreeMemory(info);
+  }
+  ::LsaClose(lsa);
+  return sid;
+}
+
+std::string AccountText(const std::wstring& sid) {
+  std::array<wchar_t, 257> name{};
+  std::array<wchar_t, 257> domain{};
+  DWORD name_size = static_cast<DWORD>(name.size());
+  DWORD domain_size = static_cast<DWORD>(domain.size());
+  SID_NAME_USE use = SidTypeUnknown;
+  PSID raw = nullptr;
+  bool missing = false;
+  if (policy::BelongsToThisPc(sid, PcSidOutsideDomain()) &&
+      ::ConvertStringSidToSidW(sid.c_str(), &raw)) {
+    const Local owned(raw);
+    if (!::LookupAccountSidW(nullptr, raw, name.data(), &name_size,
+                             domain.data(), &domain_size, &use)) {
+      missing = ::GetLastError() == ERROR_NONE_MAPPED;
+      name[0] = L'\0';
+    }
+  }
+  return base::WideToUTF8(
+      policy::AccountText(sid, domain.data(), name.data(), missing));
 }
 
 std::wstring TokenSid(HANDLE token, TOKEN_INFORMATION_CLASS what) {
@@ -401,9 +448,11 @@ std::string WriteControlFile(const base::FilePath& path,
   if (!folder) {
     return base::StrCat({"Couldn't read ", shown_dir, ": ", LastErrorText()});
   }
-  if (const std::string_view unsafe = policy::UnsafeFolder(*folder, *who);
+  std::wstring outsider;
+  if (std::string_view unsafe = policy::UnsafeFolder(*folder, *who, outsider);
       !unsafe.empty()) {
-    return base::StrCat({shown_dir, unsafe});
+    unsafe.remove_suffix(1);
+    return base::StrCat({shown_dir, unsafe, AccountText(outsider)});
   }
   PSECURITY_DESCRIPTOR raw = nullptr;
   if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(

@@ -3,6 +3,7 @@
 #ifndef CHROME_BROWSER_ARDIA_AC_CLI_CONTROL_FILE_POLICY_H_
 #define CHROME_BROWSER_ARDIA_AC_CLI_CONTROL_FILE_POLICY_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -87,7 +88,28 @@ inline bool Owns(const Identity& who, std::wstring_view sid) {
   return ValidSid(sid) && (sid == who.user || sid == who.owner);
 }
 
-inline std::string_view UnsafeFolder(const Entry& folder, const Identity& who) {
+inline bool BelongsToThisPc(std::wstring_view sid, const std::wstring& pc) {
+  return std::ranges::count(sid, L'-') == 3 || sid.starts_with(L"S-1-5-32-") ||
+         (ValidSid(pc) && sid.starts_with(pc + L"-"));
+}
+
+inline std::wstring AccountText(const std::wstring& sid,
+                                const std::wstring& domain,
+                                const std::wstring& name,
+                                bool missing) {
+  if (!ValidSid(sid)) {
+    return L".";
+  }
+  if (name.empty()) {
+    return L": " + sid +
+           (missing ? L", which isn't an account on this PC." : L".");
+  }
+  return L": " + (domain.empty() ? name : domain + L"\\" + name) + L".";
+}
+
+inline std::string_view UnsafeFolder(const Entry& folder,
+                                     const Identity& who,
+                                     std::wstring& outsider) {
   if (!(folder.attributes & kDirectoryAttribute)) {
     return " isn't a folder.";
   }
@@ -103,6 +125,7 @@ inline std::string_view UnsafeFolder(const Entry& folder, const Identity& who) {
            "the control token there.";
   }
   if (!Owns(who, folder.security.owner)) {
+    outsider = folder.security.owner;
     return " belongs to another user.";
   }
   if (!folder.security.has_dacl) {
@@ -116,6 +139,7 @@ inline std::string_view UnsafeFolder(const Entry& folder, const Identity& who) {
                          ace.sid == kAdministrators;
     if (ace.type != kAllowAce ||
         (!trusted && (ace.mask & kFolderWriteAccess))) {
+      outsider = ace.sid;
       return " has an access list that lets someone else write there.";
     }
   }
