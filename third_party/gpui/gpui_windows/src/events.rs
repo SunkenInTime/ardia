@@ -578,7 +578,12 @@ impl WindowsWindowInner {
             return Some(1);
         };
 
-        let handled = !func(input).propagate;
+        let key = gpui::NativeKey {
+            code: u32::from(wparam.loword()),
+            modifiers: current_modifiers(),
+            layout: 0,
+        };
+        let handled = gpui::with_native_key(key, || !func(input).propagate);
 
         self.state.callbacks.input.set(Some(func));
 

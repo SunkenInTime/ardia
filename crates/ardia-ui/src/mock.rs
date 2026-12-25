@@ -77,6 +77,7 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     HapticAlignment,
+    ExtensionShortcut(TabId, gpui::NativeKey, bool),
     RaiseWindow(WindowId),
     Report(crate::report::state::ReportCommand),
     Live(ardia_state::live::LiveCommand),
@@ -2038,6 +2039,10 @@ impl UiHost for MockUiHost {
         #[cfg(test)]
         self.recorded.lock().devtools_sizes.push(_size);
         self.recorded.lock().devtools_layouts.get(&tab_id).copied()
+    }
+
+    fn run_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey, held: bool) -> bool {
+        self.record_extension_shortcut(tab, key, held)
     }
 
     fn take_keyboard_from_page(&self, window: AnyWindowHandle) {

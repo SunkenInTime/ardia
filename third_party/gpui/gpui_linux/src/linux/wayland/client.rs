@@ -1423,6 +1423,11 @@ impl WaylandClientStatePtr {
         };
         let same_press = state.repeat.is_current(id, keycode, target);
         let window = state.keyboard_focused_window.clone();
+        let key = gpui::NativeKey {
+            code: keycode.raw(),
+            modifiers: state.modifiers,
+            layout: 0,
+        };
         drop(state);
         let Some(window) = window else {
             return false;
@@ -1433,7 +1438,9 @@ impl WaylandClientStatePtr {
         let used = match target {
             RepeatTarget::Page => window.offer_key_before_native_view(held.clone()),
             RepeatTarget::Window => {
-                window.handle_input(PlatformInput::KeyDown(held.clone()));
+                gpui::with_native_key(key, || {
+                    window.handle_input(PlatformInput::KeyDown(held.clone()));
+                });
                 true
             }
         };
@@ -3490,6 +3497,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             is_held: false,
                             prefer_character_input: false,
                         });
+                        let modifiers = state.modifiers;
 
                         drop(state);
                         if claims_key(
@@ -3502,7 +3510,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                         ) {
                             focused_window.claim_native_key(time, key);
                         }
-                        focused_window.handle_input(input);
+                        let key = gpui::NativeKey {
+                            code: keycode.raw(),
+                            modifiers,
+                            layout: 0,
+                        };
+                        gpui::with_native_key(key, || focused_window.handle_input(input));
                         this.start_key_repeat(repeat_id, keycode, RepeatTarget::Window, keystroke);
                     }
                     wl_keyboard::KeyState::Released if !plan.modifier => {

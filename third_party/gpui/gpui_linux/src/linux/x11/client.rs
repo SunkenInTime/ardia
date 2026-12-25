@@ -1542,11 +1542,18 @@ impl X11Client {
                     keystroke
                 };
                 drop(state);
-                window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
-                    keystroke,
-                    is_held: false,
-                    prefer_character_input: false,
-                }));
+                let key = gpui::NativeKey {
+                    code: event.detail.into(),
+                    modifiers,
+                    layout: ((u16::from(event.state) >> 13) & 3) as u8,
+                };
+                gpui::with_native_key(key, || {
+                    window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: false,
+                        prefer_character_input: false,
+                    }));
+                });
             }
             Event::KeyRelease(event) => {
                 let window = self.get_window(event.event)?;
