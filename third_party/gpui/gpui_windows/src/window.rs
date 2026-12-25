@@ -1058,9 +1058,15 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.0.hwnd).as_bool() {
-                if !self.state.is_maximized()
-                    && self.state.fast_unfocused_open.maximize(self.0.hwnd)
-                {
+                if self.state.fast_unfocused_open.takes_first_zoom() && !self.state.is_maximized() {
+                    let hwnd = self.0.hwnd;
+                    self.0
+                        .executor
+                        .spawn(async move {
+                            crate::fast::unfocused_open::maximize_without_activating(hwnd)
+                                .log_err();
+                        })
+                        .detach();
                     return;
                 }
                 ShowWindowAsync(self.0.hwnd, zoom_show_command(self.state.is_maximized()))

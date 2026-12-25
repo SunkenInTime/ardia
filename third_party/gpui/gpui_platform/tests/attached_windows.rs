@@ -588,8 +588,18 @@ mod windows_host {
 
         let (maximized, maximized_hwnd) = open_window_with(platform, 9206, unfocused());
         maximized.zoom();
+        let resized = Rc::new(Cell::new(None));
+        maximized.on_resize(Box::new({
+            let resized = resized.clone();
+            move |size, _| resized.set(Some(size))
+        }));
         pump_for(Duration::from_millis(100));
         assert!(maximized.is_maximized());
+        assert_eq!(
+            resized.get(),
+            Some(maximized.content_size()),
+            "GPUI hears the new size, though it listens only after asking for it"
+        );
         assert_eq!(
             unsafe { GetActiveWindow() },
             front_hwnd,

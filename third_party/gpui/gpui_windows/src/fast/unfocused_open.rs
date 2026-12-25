@@ -34,8 +34,8 @@ impl UnfocusedOpen {
         self.0.set(false);
     }
 
-    pub(crate) fn maximize(&self, hwnd: HWND) -> bool {
-        self.0.take() && maximize_without_activating(hwnd).is_ok()
+    pub(crate) fn takes_first_zoom(&self) -> bool {
+        self.0.take()
     }
 }
 
@@ -61,7 +61,7 @@ fn place_behind_active_window(hwnd: HWND) -> windows::core::Result<()> {
     }
 }
 
-fn maximize_without_activating(hwnd: HWND) -> windows::core::Result<()> {
+pub(crate) fn maximize_without_activating(hwnd: HWND) -> windows::core::Result<()> {
     let mut monitor = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
