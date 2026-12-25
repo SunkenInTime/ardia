@@ -3292,7 +3292,13 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         if outcome == Some("unsupported") {
             self.shared.note_unsupported_op();
         }
-        Ok(outcome == Some("discarded"))
+        let done = outcome == Some("discarded");
+        if done && unload {
+            let mut events = Vec::new();
+            self.shared.state.lock().forget_tab(tab, &mut events);
+            self.shared.publish(events);
+        }
+        Ok(done)
     }
 
     fn sleep_if_hidden(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {

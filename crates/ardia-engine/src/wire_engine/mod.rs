@@ -260,12 +260,17 @@ macro_rules! delegate_wire_engine_methods {
         }
 
         fn unload_idle_profile(&self, profile: EngineProfileId) -> EngineResult<String> {
-            use crate::wire_engine::{WireTarget::Profile, WireTransport};
-            self.wire_sync_typed(
+            use crate::wire_engine::{WireTarget::Profile, WireTransport, field, typed};
+            let desktop = <Self as WireTransport>::DESKTOP_WIRE;
+            let answer = self.wire_sync(
                 Profile(profile),
-                "unloadIdleProfile",
                 serde_json::json!({ "op": "unloadIdleProfile" }),
-            )
+            )?;
+            if desktop {
+                field(&answer, "outcome", "unloadIdleProfile", true)
+            } else {
+                typed(answer, "unloadIdleProfile", false)
+            }
         }
 
         fn chrome_window_id(&self, window: EngineWindowId, profile: EngineProfileId) -> EngineResult<i32> {

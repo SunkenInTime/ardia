@@ -969,8 +969,7 @@ pub const ROWS: &[Row] = &[
         .keys("external links other apps default browser top first left position"),
     row("tabs.openLinksInApps", Tabs, "Links", "Open links in installed apps", Toggle("openLinksInApps"))
         .says("Links to a site you installed as an app open in that app.")
-        .keys("installed app pwa web app open links target blank new tab external links site installed")
-        .when(MAC_ONLY, ""),
+        .keys("installed app pwa web app open links target blank new tab external links site installed"),
     little_ardia::OPENS_NEW_TAB_LINKS,
     little_ardia::SHORTCUT_FROM_ANY_APP,
     little_ardia::STAYS_ON_TOP,

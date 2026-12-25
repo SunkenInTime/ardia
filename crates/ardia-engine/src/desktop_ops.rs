@@ -461,10 +461,8 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         };
         let mut payload = op("sleepIdleProfile");
         payload["tabs"] = json!(keys);
-        typed(
-            "sleepIdleProfile",
-            self.now("profile.op", self.profile_target(profile, payload))?,
-        )
+        let answer = self.now("profile.op", self.profile_target(profile, payload))?;
+        field("sleepIdleProfile", &answer, "heldBy")
     }
 
     pub(super) fn fetch_icon_op(
@@ -1943,6 +1941,53 @@ mod tests {
             assert_eq!(s.engine.end_tracing(false).block(), Ok(None));
             assert_eq!(s.engine.unsupported_ops(), 0);
         }
+    }
+
+    #[test]
+    fn an_idle_profile_says_what_holds_it_and_lets_its_tabs_go() {
+        let s = setup(true);
+        let key = key_of(&s);
+        answer(
+            &s.host,
+            "profile.op sleepIdleProfile",
+            json!({ "heldBy": "sleeping" }),
+        );
+        assert_eq!(
+            s.engine.sleep_idle_profile(s.profile, &[s.tab]),
+            Ok(Some("sleeping".to_owned()))
+        );
+        assert_eq!(last(&s.host).1["tabs"], json!([key]));
+        answer(
+            &s.host,
+            "profile.op sleepIdleProfile",
+            json!({ "heldBy": null }),
+        );
+        assert_eq!(s.engine.sleep_idle_profile(s.profile, &[s.tab]), Ok(None));
+        answer(&s.host, "tab.call ", json!({ "outcome": "refused" }));
+        assert_eq!(
+            s.engine.tab_action(s.tab, TabAction::UnloadKeepingHistory),
+            Ok(false)
+        );
+        assert!(s.engine.tab_info(s.tab).is_ok());
+        answer(&s.host, "tab.call ", json!({ "outcome": "discarded" }));
+        assert_eq!(
+            s.engine.tab_action(s.tab, TabAction::UnloadKeepingHistory),
+            Ok(true)
+        );
+        assert_eq!(
+            s.engine.tab_info(s.tab).unwrap_err(),
+            EngineError::UnknownTab(s.tab)
+        );
+        answer(
+            &s.host,
+            "profile.op unloadIdleProfile",
+            json!({ "outcome": "pending" }),
+        );
+        assert_eq!(
+            s.engine.unload_idle_profile(s.profile),
+            Ok("pending".to_owned())
+        );
+        assert_eq!(s.engine.unsupported_ops(), 0);
     }
 
     #[test]

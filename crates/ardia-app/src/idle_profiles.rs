@@ -311,7 +311,9 @@ impl AppCoordinator {
             book.idle.ready(&loaded, &in_use, now, delay)
         };
         for folder in due {
-            self.unload_idle_profile(&folder, now, false);
+            if let UnloadOutcome::Busy(held_by) = self.unload_idle_profile(&folder, now, false) {
+                log::debug!("an idle profile stays loaded: {held_by}");
+            }
         }
     }
 

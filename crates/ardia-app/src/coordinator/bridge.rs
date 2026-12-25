@@ -379,6 +379,7 @@ pub struct Bridge {
     pub(crate) extension_windows: crate::extension_windows::ExtensionWindows,
     pub closing_tabs: HashSet<EngineTabId>,
     pub reparenting_tabs: HashSet<EngineTabId>,
+    pub(crate) link_apps: crate::installed_apps::LinkApps,
     pub leave_states: HashMap<EngineTabId, LeaveState>,
     pub strays: HashMap<WindowId, EngineTabId>,
     pub muted_strays: HashSet<EngineTabId>,
