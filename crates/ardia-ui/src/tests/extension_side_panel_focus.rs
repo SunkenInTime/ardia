@@ -5,7 +5,7 @@ use gpui::{Focusable as _, TestAppContext, VisualTestContext};
 
 use super::support::{
     Browser, activate, advance_frames as frames, handle_of, outlast_page_focus_wait,
-    page_holds_focus,
+    page_holds_focus, press_separate_page, separate_page_with_keyboard,
 };
 use crate::host_data::SidePanelView;
 use crate::mock::HostCall;
@@ -115,6 +115,110 @@ fn opening_a_side_panel_gives_its_page_the_keyboard_once_it_settles(cx: &mut Tes
         engine_focus_asks_for(&browser, PANEL_VIEW),
         1,
         "the engine is asked to focus the side panel's web contents once"
+    );
+}
+
+#[gpui::test]
+fn a_side_panel_takes_the_keyboard_from_a_page_in_its_own_window_until_that_page_is_pressed(
+    cx: &mut TestAppContext,
+) {
+    motion_clock::step_by_hand();
+    let browser = separate_page_with_keyboard(cx);
+
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    settle(&browser, cx);
+    assert!(
+        panel_holds_focus(&browser, cx),
+        "a held click gives the page the keyboard back before the panel opens (#15850)"
+    );
+
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 6);
+    assert!(panel_holds_focus(&browser, cx));
+    assert!(
+        !browser.host.page_has_keyboard(),
+        "Ardia's window coming forward for the panel doesn't return the keyboard to the page"
+    );
+
+    press_separate_page(&browser, cx);
+    assert!(!panel_holds_focus(&browser, cx));
+    set_panel(&browser, cx, Some(panel(OTHER_PANEL_VIEW, 2)));
+    settle(&browser, cx);
+    assert!(
+        !panel_holds_focus(&browser, cx) && browser.host.page_has_keyboard(),
+        "switching panels leaves the page the user went back to"
+    );
+}
+
+fn leave_ardia(browser: &Browser, cx: &mut TestAppContext) {
+    VisualTestContext::from_window(browser.handle.into(), cx).deactivate_window();
+    frames(browser, cx, 4);
+}
+
+fn switcher_open_over_a_focused_panel(cx: &mut TestAppContext) -> Browser {
+    motion_clock::step_by_hand();
+    let browser = separate_page_with_keyboard(cx);
+    browser.new_tab(cx, "https://second.example/");
+    set_panel(&browser, cx, Some(panel(PANEL_VIEW, 1)));
+    settle(&browser, cx);
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 6);
+    assert!(panel_holds_focus(&browser, cx));
+
+    browser.keys(cx, "ctrl-tab");
+    assert!(crate::sidebar::tab_switcher::is_open(
+        browser.window.as_str()
+    ));
+    assert!(
+        !panel_holds_focus(&browser, cx),
+        "the switcher holds the keyboard while it's open"
+    );
+    browser
+}
+
+#[gpui::test]
+fn cancelling_the_switcher_gives_a_side_panel_beside_a_separate_page_its_keyboard_back(
+    cx: &mut TestAppContext,
+) {
+    let browser = switcher_open_over_a_focused_panel(cx);
+    browser.keys(cx, "ctrl-escape");
+    frames(&browser, cx, 4);
+    assert!(!crate::sidebar::tab_switcher::is_open(
+        browser.window.as_str()
+    ));
+    assert!(
+        panel_holds_focus(&browser, cx) && !browser.host.page_has_keyboard(),
+        "the panel that had the keyboard gets it back, not the page"
+    );
+
+    browser.keys(cx, "ctrl-tab");
+    leave_ardia(&browser, cx);
+    assert!(
+        !crate::sidebar::tab_switcher::is_open(browser.window.as_str())
+            && !panel_holds_focus(&browser, cx)
+            && !browser.host.page_has_keyboard(),
+        "leaving Ardia closes the switcher and focuses nothing behind the other app"
+    );
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 4);
+    assert!(
+        panel_holds_focus(&browser, cx) && !browser.host.page_has_keyboard(),
+        "coming back gives the panel the keyboard the switcher took (#16035)"
+    );
+}
+
+#[gpui::test]
+fn a_page_pressed_after_leaving_the_switcher_keeps_the_keyboard_from_the_side_panel(
+    cx: &mut TestAppContext,
+) {
+    let browser = switcher_open_over_a_focused_panel(cx);
+    leave_ardia(&browser, cx);
+    press_separate_page(&browser, cx);
+    activate(cx, browser.handle.into());
+    frames(&browser, cx, 4);
+    assert!(
+        !panel_holds_focus(&browser, cx) && browser.host.page_has_keyboard(),
+        "the page the user pressed on the way back keeps the keyboard (#16035)"
     );
 }
 

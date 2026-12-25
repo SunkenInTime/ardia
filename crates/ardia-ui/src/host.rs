@@ -1088,6 +1088,10 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
 
     fn hover_page_suggestion(&self, _index: usize) {}
 
+    fn page_has_keyboard_in(&self, _window: AnyWindowHandle) -> bool {
+        false
+    }
+
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         let _ = tab_id;
         None

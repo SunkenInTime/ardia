@@ -1,8 +1,48 @@
+use ardia_state::{TabId, WindowId};
+use gpui::AnyWindowHandle;
+
+use super::HostCall;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum KeyboardHolder {
     #[default]
     Ardia,
     Page,
+}
+
+impl super::MockUiHost {
+    pub(super) fn note_gpui_window(&self, id: &WindowId, handle: AnyWindowHandle) {
+        self.recorded.lock().gpui_windows.insert(id.clone(), handle);
+    }
+
+    pub(super) fn separate_page_has_keyboard_in(&self, window: AnyWindowHandle) -> bool {
+        let recorded = self.recorded.lock();
+        let holder = recorded
+            .page_with_keyboard_in
+            .as_ref()
+            .and_then(|id| recorded.gpui_windows.get(id));
+        recorded.page_views_never_attach
+            && recorded.keyboard == KeyboardHolder::Page
+            && holder.is_some_and(|holder| holder.window_id() == window.window_id())
+    }
+
+    pub(super) fn give_page_keyboard(&self, tab_id: TabId) -> Option<bool> {
+        let shown_in = self
+            .store
+            .snapshot()
+            .tab(tab_id.as_str())
+            .map(|tab| tab.window_id.clone());
+        let (page, refused) = {
+            let mut recorded = self.recorded.lock();
+            recorded.page_with_keyboard_in = shown_in;
+            recorded.page_focus_asks.push(tab_id.clone());
+            recorded.keyboard = KeyboardHolder::Page;
+            let (page, _) = *recorded.views.get(&tab_id)?;
+            (page, recorded.page_focus_refused.contains(&tab_id))
+        };
+        self.record(HostCall::FocusPage { tab: tab_id });
+        (page != 0).then_some(!refused)
+    }
 }
 
 #[cfg(test)]

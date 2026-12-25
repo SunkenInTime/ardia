@@ -407,6 +407,8 @@ struct Recorded {
     page_focus_refused: std::collections::HashSet<TabId>,
     page_focus_asks: Vec<TabId>,
     keyboard: keyboard::KeyboardHolder,
+    page_with_keyboard_in: Option<WindowId>,
+    gpui_windows: HashMap<WindowId, AnyWindowHandle>,
     pages_to_refocus: Vec<(WindowId, TabId)>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
     page_overlays: HashMap<TabId, crate::window::page_overlays::PageOverlay>,
@@ -2050,16 +2052,12 @@ impl UiHost for MockUiHost {
         self.record(HostCall::TakeKeyboardFromPage(window.window_id()));
     }
 
+    fn page_has_keyboard_in(&self, window: AnyWindowHandle) -> bool {
+        self.separate_page_has_keyboard_in(window)
+    }
+
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
-        let (page, refused) = {
-            let mut recorded = self.recorded.lock();
-            recorded.page_focus_asks.push(tab_id.clone());
-            recorded.keyboard = keyboard::KeyboardHolder::Page;
-            let (page, _) = *recorded.views.get(&tab_id)?;
-            (page, recorded.page_focus_refused.contains(&tab_id))
-        };
-        self.record(HostCall::FocusPage { tab: tab_id });
-        (page != 0).then_some(!refused)
+        self.give_page_keyboard(tab_id)
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
@@ -2261,7 +2259,8 @@ impl UiHost for MockUiHost {
         self.act(Action::CloseWindow { window: window_id });
     }
 
-    fn register_gpui_window(&self, window_id: WindowId, _handle: AnyWindowHandle) {
+    fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {
+        self.note_gpui_window(&window_id, handle);
         self.record(HostCall::Register(window_id));
     }
 
@@ -2947,6 +2946,7 @@ mod test_hooks {
 
         pub(crate) fn press_page(&self, window: &WindowId) {
             self.recorded.lock().page_presses.insert(window.clone());
+            self.recorded.lock().page_with_keyboard_in = Some(window.clone());
             self.signal.emit(HostTopics::PAGE_PRESSED);
         }
 

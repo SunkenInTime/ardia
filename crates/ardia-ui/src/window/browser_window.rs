@@ -891,6 +891,9 @@ impl BrowserWindowView {
         if self.drop_menu_without_target() {
             cx.notify();
         }
+        if topics.contains(HostTopics::PAGE_PRESSED) {
+            self.leave_extension_view_for_pressed_page(window, cx);
+        }
         if topics.contains(HostTopics::PAGE_PRESSED)
             && self.host.take_page_press(&self.window_id)
             && (self.overlay_state.occludes_page || self.swipe.engaged())

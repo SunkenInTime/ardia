@@ -3,7 +3,7 @@ use gpui::{AppContext as _, Focusable as _, TestAppContext, VisualTestContext};
 
 use super::support::{
     Browser, activate, advance_frames as frames, handle_of, outlast_page_focus_wait,
-    page_holds_focus,
+    page_holds_focus, separate_page_with_keyboard,
 };
 use crate::host_data::ExtensionPopupView;
 use crate::mock::HostCall;
@@ -153,6 +153,18 @@ fn an_opened_extension_popup_takes_the_keyboard_from_the_page(cx: &mut TestAppCo
         engine_focus_asks(&browser),
         1,
         "the engine is asked to focus the popup's web contents once"
+    );
+}
+
+#[gpui::test]
+fn a_popup_takes_the_keyboard_from_a_page_in_its_own_window(cx: &mut TestAppContext) {
+    let browser = separate_page_with_keyboard(cx);
+
+    show_popup(&browser, cx, Some(popup(true)));
+
+    assert!(
+        popup_holds_focus(&browser, cx),
+        "a held click gives the page the keyboard back before the popup opens (#13341)"
     );
 }
 

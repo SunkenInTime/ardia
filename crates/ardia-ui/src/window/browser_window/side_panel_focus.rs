@@ -82,7 +82,7 @@ impl BrowserWindowView {
             .replace((view, keys.clone()))
             .is_some_and(|(_, replaced)| replaced.is_focused(window))
             || keys.is_focused(window);
-        if !window.is_window_active() {
+        if !self.keyboard_is_ours(window) {
             ardia_telemetry::counts::count("extension_side_panel_focus_left_inactive");
         } else if self.menu_or_prompt_holds_keys(cx) {
             ardia_telemetry::counts::count("extension_side_panel_focus_left_with_owner");

@@ -364,6 +364,20 @@ impl NativeViews {
         }
     }
 
+    pub(crate) fn follow_activation(&self, window: HWND) {
+        if !self.follow_keyboard() && unsafe { GetFocus() } == window {
+            self.set_focused(window, self.focused.get());
+        }
+    }
+
+    pub(crate) fn follow_keyboard(&self) -> bool {
+        let Some(id) = self.view_containing(unsafe { GetFocus() }) else {
+            return false;
+        };
+        self.notify_focused(id);
+        true
+    }
+
     pub(crate) fn hit_test(&self, position: Point<Pixels>) -> Option<NativeViewId> {
         let mut callback = self.hit_test.take()?;
         let id = callback(position);

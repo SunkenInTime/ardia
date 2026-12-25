@@ -1270,6 +1270,7 @@ mod windows_host {
             hwnd,
             "unfocusing the view gives keys back to GPUI"
         );
+        activation_follows_the_hosted_view_with_the_keyboard(window.as_ref(), hwnd, page_id, page);
 
         window.draw(&Scene::default());
         assert!(
@@ -1296,6 +1297,78 @@ mod windows_host {
             || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
             "the window to close",
         );
+    }
+
+    fn activation_follows_the_hosted_view_with_the_keyboard(
+        window: &dyn PlatformWindow,
+        hwnd: HWND,
+        view: NativeViewId,
+        page: HWND,
+    ) {
+        #[derive(Debug, PartialEq)]
+        enum Heard {
+            Focused(NativeViewId),
+            Active(bool),
+        }
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        window.on_native_view_focused(Box::new({
+            let heard = heard.clone();
+            move |id| heard.borrow_mut().push(Heard::Focused(id))
+        }));
+        window.on_active_status_change(Box::new({
+            let heard = heard.clone();
+            move |active| heard.borrow_mut().push(Heard::Active(active))
+        }));
+        let other = create_test_window(WS_POPUP | WS_VISIBLE, Some(hwnd));
+        let leave = || {
+            unsafe { SetActiveWindow(other).ok() };
+            pump_until(
+                || heard.borrow().contains(&Heard::Active(false)),
+                "the GPUI window to stop being active",
+            );
+            heard.borrow_mut().clear();
+        };
+
+        leave();
+        unsafe { SetFocus(Some(page)).ok() };
+        pump_until(
+            || heard.borrow().contains(&Heard::Active(true)),
+            "a press in the view to activate its window",
+        );
+        assert_eq!(
+            heard.borrow().first(),
+            Some(&Heard::Focused(view)),
+            "GPUI learns which view has the keyboard before it hears it is active (#15850)"
+        );
+
+        window.set_focused_native_view(Some(view));
+        leave();
+        unsafe { SetActiveWindow(hwnd).ok() };
+        pump_until(
+            || heard.borrow().contains(&Heard::Active(true)),
+            "the GPUI window to come back",
+        );
+        assert_eq!(
+            unsafe { GetFocus() },
+            page,
+            "the view that had the keyboard has it again when its window comes back"
+        );
+        window.set_focused_native_view(None);
+        pump_for(Duration::from_millis(50));
+        heard.borrow_mut().clear();
+        assert_eq!(unsafe { GetFocus() }, hwnd);
+        unsafe { SetFocus(Some(page)).ok() };
+        pump_until(
+            || !heard.borrow().is_empty(),
+            "GPUI to hear that a view took the keyboard from its active window",
+        );
+        assert_eq!(
+            *heard.borrow(),
+            [Heard::Focused(view)],
+            "a view pressed while its window is already active has GPUI's focus too (#16035)"
+        );
+        window.set_focused_native_view(None);
+        unsafe { DestroyWindow(other).ok() };
     }
 
     fn closing_a_window_hands_its_page_and_host_popups_back(platform: &Rc<dyn Platform>) {

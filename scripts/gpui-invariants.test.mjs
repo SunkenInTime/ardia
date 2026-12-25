@@ -585,10 +585,17 @@ test("every extension view the browser window hosts takes the keyboard when it o
     assert.match(body, /popup_natives\.focus_handle\(/, `${handoff} focuses the ${slot} native view, so each OS moves native focus into it`);
     assert.match(body, /window\.focus\(&keys, cx\)/, `${handoff} gives the ${slot} view GPUI focus`);
     assert.match(body, /focus_engine_extension_view\(/, `${handoff} asks the engine to focus the ${slot} WebContents`);
+    assert.match(body, /if !self\.keyboard_is_ours\(window\) \{/, `${handoff} takes the keyboard from a page in its own window too: on Windows that page makes is_window_active() false`);
+    assert.doesNotMatch(body, /is_window_active\(/, `${handoff} leaves ${slot} without keys on Windows if it only looks at is_window_active()`);
     assert.match(body, /refocus_page\(/, `${handoff} hands the keyboard back to the page when a focused ${slot} closes`);
   }
   const focusEngine = block(modules, /(fn focus_engine_extension_view[\s\S]*?\n    \})/, "focus_engine_extension_view");
   assert.match(focusEngine, /ExtensionCommand::FocusExtensionView\(/, "an extension view's WebContents is asked to focus once its native view holds the keyboard");
+  assert.match(modules, /fn keyboard_is_ours\([^{]*\{\s*window\.is_window_active\(\) \|\| self\.host\.page_has_keyboard_in\(window\.window_handle\(\)\)\s*\}/);
+  assert.match(view, /if topics\.contains\(HostTopics::PAGE_PRESSED\) \{\s*self\.leave_extension_view_for_pressed_page\(window, cx\);/, "a pressed page in its own window ends the extension view's GPUI focus, or the view takes the keyboard back later");
+  const activate = block(production(read("third_party/gpui/gpui_windows/src/events.rs")), /(fn handle_activate_msg[\s\S]*?\n    \}\n)/, "handle_activate_msg");
+  assert.match(activate, /if activated \{\s*this\.native_views\.follow_activation\(this\.hwnd\(\)\);\s*\}\s*if let Some\(mut func\) = this\.state\.callbacks\.active_status_change\.take\(\)/, "Windows tells GPUI which hosted view has the keyboard before it says the window is active, or the page takes the keyboard from a clicked extension view");
+  assert.match(production(read("third_party/gpui/gpui_windows/src/events.rs")), /WM_KILLFOCUS => self\.handle_kill_focus_msg\(\),[\s\S]*?fn handle_kill_focus_msg[^{]*\{[^{]*\.spawn\(async move \{\s*this\.native_views\.follow_keyboard\(\);/, "Windows tells GPUI when a hosted view takes the keyboard from an already active window, after SetFocus returns, or shortcuts and the tab switcher miss the clicked extension view (#16035)");
   const app = production(read("crates/ardia-app/src/extensions/popup_focus.rs"));
   assert.match(app, /TabCommand::Focus\b/, "FocusExtensionView reaches the engine as a tab focus on the extension view's WebContents");
   for (const entries of ["popups", "side_panels"]) {
