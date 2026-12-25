@@ -963,8 +963,8 @@
     },
     "pipCaptionLines": {
       "macos": "implemented",
-      "windows": "tracked:#13147",
-      "linux": "tracked:#13147",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
       "android": "desktop-only:macos-picture-in-picture-overlay",
       "needs": [
@@ -973,8 +973,8 @@
     },
     "pipCaptionOpacity": {
       "macos": "implemented",
-      "windows": "tracked:#13147",
-      "linux": "tracked:#13147",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
       "android": "desktop-only:macos-picture-in-picture-overlay",
       "needs": [
@@ -983,8 +983,8 @@
     },
     "pipCaptionPosition": {
       "macos": "implemented",
-      "windows": "tracked:#13147",
-      "linux": "tracked:#13147",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
       "android": "desktop-only:macos-picture-in-picture-overlay",
       "needs": [
@@ -993,8 +993,8 @@
     },
     "pipCaptionSize": {
       "macos": "implemented",
-      "windows": "tracked:#13147",
-      "linux": "tracked:#13147",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
       "android": "desktop-only:macos-picture-in-picture-overlay",
       "needs": [
@@ -1003,8 +1003,8 @@
     },
     "pipCaptionWeight": {
       "macos": "implemented",
-      "windows": "tracked:#13147",
-      "linux": "tracked:#13147",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
       "android": "desktop-only:macos-picture-in-picture-overlay",
       "needs": [

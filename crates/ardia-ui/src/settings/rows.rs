@@ -926,23 +926,17 @@ pub const ROWS: &[Row] = &[
         .keys("super resolution sharpen video quality")
         .when(When::MacOnly, ""),
     row("tabs.pipCaptions", Tabs, "Picture in Picture captions", "Preview", Control::Custom(C::CaptionPreview))
-        .keys("pip captions subtitles closed captions preview reset defaults")
-        .when(When::MacOnly, ""),
+        .keys("pip captions subtitles closed captions preview reset defaults"),
     row("tabs.pipCaptionSize", Tabs, "Picture in Picture captions", "Text size", Control::Custom(C::CaptionSize))
-        .keys("pip captions subtitles closed captions font size scale")
-        .when(When::MacOnly, ""),
+        .keys("pip captions subtitles closed captions font size scale"),
     row("tabs.pipCaptionOpacity", Tabs, "Picture in Picture captions", "Background opacity", Control::Custom(C::CaptionOpacity))
-        .keys("pip captions subtitles closed captions transparency background")
-        .when(When::MacOnly, ""),
+        .keys("pip captions subtitles closed captions transparency background"),
     row("tabs.pipCaptionWeight", Tabs, "Picture in Picture captions", "Text weight", Segmented("pipCaptionWeight", &[("regular", "Regular"), ("medium", "Medium"), ("bold", "Bold")]))
-        .keys("pip captions subtitles closed captions font weight bold")
-        .when(When::MacOnly, ""),
+        .keys("pip captions subtitles closed captions font weight bold"),
     row("tabs.pipCaptionPosition", Tabs, "Picture in Picture captions", "Position", Segmented("pipCaptionPosition", &[("top", "Top"), ("bottom", "Bottom")]))
-        .keys("pip captions subtitles closed captions placement top bottom")
-        .when(When::MacOnly, ""),
+        .keys("pip captions subtitles closed captions placement top bottom"),
     row("tabs.pipCaptionLines", Tabs, "Picture in Picture captions", "Maximum lines", Control::Custom(C::CaptionLines))
-        .keys("pip captions subtitles closed captions line limit")
-        .when(When::MacOnly, ""),
+        .keys("pip captions subtitles closed captions line limit"),
     command_bar::TABS_NEW_TAB_OPENS,
     command_bar::TABS_NEW_TAB_URL,
     row("tabs.newTabPosition", Tabs, "New tabs", "Add new tabs", Control::Custom(C::NewTabPosition))
@@ -2177,23 +2171,32 @@ mod tests {
     }
 
     #[test]
-    fn mac_only_tab_controls_are_available_and_searchable_together() {
+    fn picture_in_picture_captions_are_available_and_searchable_everywhere() {
+        let settings = Settings::default();
+        for system in [mac_system(), linux_system(), windows_system()] {
+            for id in [
+                "tabs.pipCaptions",
+                "tabs.pipCaptionSize",
+                "tabs.pipCaptionOpacity",
+                "tabs.pipCaptionWeight",
+                "tabs.pipCaptionPosition",
+                "tabs.pipCaptionLines",
+            ] {
+                let control = row(id);
+                assert!(control.shown_in(&settings, &system), "{id}");
+                assert!(found_by_title(control, &settings, &system), "{id}");
+            }
+        }
+    }
+
+    #[test]
+    fn video_upscaling_is_available_and_searchable_only_on_a_mac() {
         let system = System::default();
         let settings = Settings::default();
         let mac = ardia_state::platform::Platform::current().is_mac();
-        for id in [
-            "tabs.videoUpscaling",
-            "tabs.pipCaptions",
-            "tabs.pipCaptionSize",
-            "tabs.pipCaptionOpacity",
-            "tabs.pipCaptionWeight",
-            "tabs.pipCaptionPosition",
-            "tabs.pipCaptionLines",
-        ] {
-            let control = row(id);
-            assert_eq!(control.shown_in(&settings, &system), mac, "{id}");
-            assert_eq!(found_by_title(control, &settings, &system), mac, "{id}");
-        }
+        let control = row("tabs.videoUpscaling");
+        assert_eq!(control.shown_in(&settings, &system), mac);
+        assert_eq!(found_by_title(control, &settings, &system), mac);
     }
 
     #[test]

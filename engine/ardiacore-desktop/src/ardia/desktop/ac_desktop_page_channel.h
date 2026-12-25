@@ -49,6 +49,7 @@ class DesktopPageChannel
   bool CallFrame(std::string_view frame_id,
                  const std::string& kind,
                  const std::string& json);
+  void CallEveryFrame(const std::string& kind, const std::string& json);
   bool GrantUserActivation(std::string_view frame_id);
   void DeliverHeld();
 

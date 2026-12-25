@@ -75,8 +75,6 @@ impl AppCoordinator {
     }
 }
 
-const NATIVE_PIP_CAPTIONS: bool = ardia_platform::OsKind::current().is_mac();
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct CaptionStyle {
     size: u8,
@@ -92,9 +90,6 @@ impl AppCoordinator {
         settings: &ardia_state::settings::Settings,
         engine: &dyn ardia_engine::BrowserEngine,
     ) {
-        if !NATIVE_PIP_CAPTIONS {
-            return;
-        }
         let style = CaptionStyle {
             size: settings.pip_caption_size,
             opacity: settings.pip_caption_opacity,
@@ -122,9 +117,6 @@ impl AppCoordinator {
         use ardia_state::settings::SettingsPatch;
         use ardia_ui::settings::SettingsDestination;
 
-        if !NATIVE_PIP_CAPTIONS {
-            return;
-        }
         let Some(tab) = self.engine_media_tab(tab) else {
             return;
         };

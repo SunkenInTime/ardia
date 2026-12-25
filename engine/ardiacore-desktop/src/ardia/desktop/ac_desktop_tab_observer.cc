@@ -9,6 +9,7 @@
 #include "ardia/desktop/ac_desktop_crash.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
+#include "ardia/desktop/ac_desktop_pip_captions.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
@@ -835,6 +836,7 @@ void DesktopTabObserver::DidUpdateAudioMutingState(bool) {
 }
 
 void DesktopTabObserver::MediaPictureInPictureChanged(bool active) {
+  DesktopPipCaptions::Follow(web_contents(), active);
   if (key_.empty() || !delegate_.send) {
     return;
   }

@@ -2193,7 +2193,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
     any other instead of waiting for an opener to save it.
 - **Windows as extensions see them (GPUI app).** The GPUI app gives every tab its own hidden `Browser`, so without
   help `chrome.windows` and `chrome.tabs` would show one window per tab. `chromium-extension-app-windows.patch`
-  adds a registry (`ardia_app_windows`) that `ac_linux_extension_windows.cc` turns on at start.
+  adds a registry (`ardia_app_windows`) that `ac_desktop_extension_windows.cc` (shared with Windows) turns on at start.
   - Extensions see one window per Ardia window and engine profile. Its tabs are listed in sidebar order, pinned
     first, and the active tab is the one on screen.
   - The app sends each changed window's tabs, focus and state as `window.op` `extensionWindow` and calls

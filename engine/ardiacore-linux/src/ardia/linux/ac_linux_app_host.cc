@@ -26,8 +26,10 @@
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_prompts.h"
+#include "ardia/desktop/ac_desktop_extension_tab_shows.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
+#include "ardia/desktop/ac_desktop_extension_windows.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_link_to_copy.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
@@ -42,7 +44,6 @@
 #include "ardia/linux/ac_linux_close_hooks.h"
 #include "ardia/linux/ac_linux_component_extension_policy.h"
 #include "ardia/linux/ac_linux_extension_service.h"
-#include "ardia/linux/ac_linux_extension_windows.h"
 #include "ardia/linux/ac_linux_extensions.h"
 #include "ardia/linux/ac_linux_fd_watch.h"
 #include "ardia/linux/ac_linux_hosted_frame_view.h"
@@ -526,7 +527,7 @@ class PageShortcutHandler : public ui::EventHandler {
 
 class LinuxAppHost : public BrowserCollectionObserver,
                      public TabStripModelObserver,
-                     public linux_app::ExtensionWindowsDelegate {
+                     public ardia::desktop::DesktopExtensionWindowsDelegate {
  public:
   LinuxAppHost() = default;
   LinuxAppHost(const LinuxAppHost&) = delete;
@@ -584,6 +585,17 @@ class LinuxAppHost : public BrowserCollectionObserver,
                                static_cast<const Browser*>(browser)))
                          : hosted_.end();
     return found == hosted_.end() ? 0 : found->second.parent;
+  }
+
+  gfx::Rect BoundsOfWindow(uint64_t app_window) const override {
+    if (app_window == 0 || app_window > 0xFFFFFFFFu) {
+      return gfx::Rect();
+    }
+    const std::optional<WindowGeometry> geometry =
+        X11WindowGeometry(static_cast<uint32_t>(app_window));
+    return geometry ? gfx::Rect(geometry->x, geometry->y, geometry->width,
+                                geometry->height)
+                    : gfx::Rect();
   }
 
   content::WebContents* TabWithKey(const std::string& key) const override {
@@ -814,10 +826,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopWatchingBrowsers() {
-    extension_tab_wanted_.clear();
-    for (auto& [id, waiting] : std::exchange(extension_tab_shows_, {})) {
-      if (waiting.second) {
-        std::move(waiting.second).Run();
+    for (base::OnceClosure& shown : extension_tab_shows_.TakeAll()) {
+      if (shown) {
+        std::move(shown).Run();
       }
     }
     TabStripModelObserver::StopObservingAll(this);
@@ -1866,15 +1877,6 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return ardia::desktop::DesktopHostCore::BrowserOf(contents);
   }
 
-  const std::string& ExtensionTabWanted(const HostedBrowser& hosted) const {
-    auto latest = extension_tab_wanted_.find(hosted.parent);
-    auto pending = latest == extension_tab_wanted_.end()
-                       ? extension_tab_shows_.end()
-                       : extension_tab_shows_.find(latest->second);
-    return pending == extension_tab_shows_.end() ? hosted.shown
-                                                 : pending->second.first;
-  }
-
   bool ShowTabForExtension(content::WebContents* contents,
                            base::OnceClosure shown) {
     AppTabObserver* observer =
@@ -1886,14 +1888,13 @@ class LinuxAppHost : public BrowserCollectionObserver,
       return false;
     }
     const std::string key = observer->key();
-    const bool pending = ExtensionTabWanted(found->second) == key;
-    if (pending && found->second.shown == key) {
+    const std::optional<ardia::desktop::ExtensionTabAsk> ask =
+        extension_tab_shows_.Ask(key, found->second.parent,
+                                 found->second.shown, std::move(shown));
+    if (!ask) {
       return false;
     }
-    const uint64_t id = ++last_extension_tab_show_;
-    extension_tab_shows_.emplace(id, std::make_pair(key, std::move(shown)));
-    extension_tab_wanted_[found->second.parent] = id;
-    if (!pending) {
+    if (ask->announce) {
       Emit("bridge", base::DictValue()
                          .Set("event", "activation")
                          .Set("key", key)
@@ -1902,35 +1903,20 @@ class LinuxAppHost : public BrowserCollectionObserver,
     ui_task_runner_->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&LinuxAppHost::ExpireExtensionTabShow,
-                       weak_factory_.GetWeakPtr(), id),
+                       weak_factory_.GetWeakPtr(), ask->id),
         base::Seconds(1));
     return true;
   }
 
   void ExpireExtensionTabShow(uint64_t id) {
-    auto found = extension_tab_shows_.find(id);
-    if (found == extension_tab_shows_.end()) {
-      return;
-    }
-    base::OnceClosure shown = std::move(found->second.second);
-    extension_tab_shows_.erase(found);
-    if (shown) {
-      std::move(shown).Run();
+    std::optional<base::OnceClosure> shown = extension_tab_shows_.Expire(id);
+    if (shown && *shown) {
+      std::move(*shown).Run();
     }
   }
 
   void FinishExtensionTabShows(const std::string& key) {
-    std::vector<base::OnceClosure> waiting;
-    for (auto it = extension_tab_shows_.begin();
-         it != extension_tab_shows_.end();) {
-      if (it->second.first == key) {
-        waiting.push_back(std::move(it->second.second));
-        it = extension_tab_shows_.erase(it);
-      } else {
-        ++it;
-      }
-    }
-    for (base::OnceClosure& shown : waiting) {
+    for (base::OnceClosure& shown : extension_tab_shows_.Finish(key)) {
       if (shown) {
         std::move(shown).Run();
       }
@@ -2735,7 +2721,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     result.Set("launchArgs", LaunchArgsList());
     result.Set("keepAlive", keep_alive_ != nullptr);
     result.Set("capabilities",
-               base::ListValue().Append(linux_app::kExtensionWindowsCapability));
+               base::ListValue().Append(ardia::desktop::kExtensionWindowsCapability));
     result.Set("askBeforeTerminating", ask_before_terminating_);
     return result;
   }
@@ -3679,7 +3665,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   ardia::desktop::DesktopHostCore core_;
   std::map<Profile*, std::string> profile_names_;
   std::map<uint64_t, std::string> keyboard_wanted_;
-  linux_app::ExtensionWindows extension_windows_{*this};
+  ardia::desktop::DesktopExtensionWindows extension_windows_{*this};
   PageShortcutHandler page_shortcuts_;
   bool page_shortcuts_watched_ = false;
   std::optional<AppReply> page_watch_;
@@ -3690,10 +3676,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   };
   std::map<uint64_t, AppAttachment> app_attached_pages_;
   linux_app::WantedKeyboardPages wanted_keyboard_pages_;
-  std::map<uint64_t, std::pair<std::string, base::OnceClosure>>
-      extension_tab_shows_;
-  uint64_t last_extension_tab_show_ = 0;
-  std::map<uint64_t, uint64_t> extension_tab_wanted_;
+  ardia::desktop::ExtensionTabShows<base::OnceClosure> extension_tab_shows_;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browser_observation_{this};
   base::WeakPtrFactory<LinuxAppHost> weak_factory_{this};

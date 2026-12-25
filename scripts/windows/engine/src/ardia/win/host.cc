@@ -85,6 +85,7 @@
 #include "ui/base/base_window.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/window_open_disposition.h"
+#include "ui/display/win/screen_win.h"
 #include "ui/events/event.h"
 #include "ui/events/event_target.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -102,6 +103,8 @@ bool g_ardia_pip_close_pauses_video = false;
 extern bool (*g_ardia_linux_unhandled_key)(
     content::WebContents*,
     const input::NativeWebKeyboardEvent&);
+extern bool (*g_ardia_show_tab_for_extension)(content::WebContents*,
+                                              base::OnceClosure);
 
 namespace ardia_win {
 
@@ -615,6 +618,11 @@ void Host::Start() {
   g_ardia_win_prompt_window = &PromptWindow;
   g_ardia_win_open_as_offer = &HostOpensAsOffer;
   g_ardia_win_offer_inserted = &HostNotesOfferInserted;
+  g_ardia_show_tab_for_extension = [](content::WebContents* contents,
+                                      base::OnceClosure shown) {
+    return Host::Get()->ShowTabForExtension(contents, std::move(shown));
+  };
+  extension_windows_.Enable();
   move_loop_hook_ = ::SetWinEventHook(
       EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART, CURRENT_MODULE(),
       &MoveLoopStarting, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
@@ -665,6 +673,12 @@ void Host::Stop() {
     move_loop_hook_ = nullptr;
   }
   g_ardia_linux_unhandled_key = nullptr;
+  g_ardia_show_tab_for_extension = nullptr;
+  for (base::OnceClosure& shown : extension_tab_shows_.TakeAll()) {
+    if (shown) {
+      std::move(shown).Run();
+    }
+  }
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
   while (!parents_.empty()) {
     UnwatchParent(*parents_.begin());
@@ -707,6 +721,7 @@ void Host::DetachWindow(HWND window) {
     }
     hosted.parent = nullptr;
   }
+  extension_windows_.WindowDetached(ParentId(window));
   keyboard_wanted_.erase(window);
   for (const base::WeakPtr<content::WebContents>& contents :
        core_.OffersForParent(ParentId(window))) {
@@ -873,6 +888,7 @@ void Host::CloseBrowser(Browser* browser) {
   if (auto hosted = hosted_.find(browser); hosted != hosted_.end()) {
     Hide(browser, hosted->second);
     hosted_.erase(hosted);
+    extension_windows_.MembershipChanged();
   }
   core_.ForceCloseBrowser(browser);
 }
@@ -948,6 +964,7 @@ void Host::CreateTab(base::DictValue args, HWND parent, Reply reply) {
     }
     state->NoteNavigation();
     TabEvents::Attach(existing);
+    extension_windows_.KeyBound(key);
   }
   if (existing) {
     if (!PlaceTab(existing, parent)) {
@@ -1038,6 +1055,7 @@ void Host::CreateTabInProfile(std::string key,
     state->set_profile_name(profile_name);
   }
   TabEvents::Attach(contents);
+  extension_windows_.KeyBound(key);
   base::DictValue result;
   result.Set("tab", TabState::TabIdOf(contents));
   std::move(reply).Run(std::move(result));
@@ -1087,7 +1105,9 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   if (index != TabStripModel::kNoTab && index != model->active_index()) {
     model->ActivateTabAt(index);
   }
-  hosted.parent = parent;
+  if (std::exchange(hosted.parent, parent) != parent) {
+    extension_windows_.MembershipChanged();
+  }
   WatchParent(parent);
   SetOwner(window, parent);
   double scale = Text(args, "unit") == "px"
@@ -1117,6 +1137,12 @@ base::DictValue Host::ShowTab(const base::DictValue& args, HWND parent) {
   performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
   ardiacore::NoteTabInShownSlot(contents);
   ardiacore::NoteTabShownByHost(contents, true);
+  extension_windows_.TabShown(ParentId(parent), contents);
+  for (base::OnceClosure& shown : extension_tab_shows_.Finish(key)) {
+    if (shown) {
+      std::move(shown).Run();
+    }
+  }
   return Ok();
 }
 
@@ -1235,6 +1261,9 @@ base::DictValue Host::Info() {
   result.Set("chromiumVersion", std::string(version_info::GetVersionNumber()));
   result.Set("keepAlive", KeepAliveActive());
   result.Set("crashesStayInProfile", true);
+  result.Set("capabilities",
+             base::ListValue().Append(
+                 ardia::desktop::kExtensionWindowsCapability));
   return result;
 }
 
@@ -1280,6 +1309,11 @@ void Host::DispatchWindowOp(const base::DictValue& args,
                             HWND window,
                             ValueReply reply) {
   const std::string op = Text(args, "op");
+  if (std::optional<base::DictValue> handled =
+          extension_windows_.HandleWindowOp(op, args, ParentId(window))) {
+    std::move(reply).Run(base::Value(std::move(*handled)));
+    return;
+  }
   if (op == "close") {
     DetachWindow(window);
     std::move(reply).Run(base::Value(Ok()));
@@ -1363,7 +1397,8 @@ ardia::desktop::DesktopWindowOpHooks Host::WindowOpHooks() {
       });
   hooks.tab_attached = base::BindRepeating(
       [](Host* host, Browser* browser, const std::string& profile_name,
-         const std::string&) {
+         const std::string& key) {
+        host->extension_windows_.KeyBound(key);
         if (auto found = host->hosted_.find(browser);
             found != host->hosted_.end() &&
             found->second.profile_name.empty()) {
@@ -1689,6 +1724,7 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   hosted.parent = parent;
   hosted.profile = profile;
   hosted_[browser] = hosted;
+  extension_windows_.Hosted(browser);
   WatchParent(parent);
   Adopt(browser);
   return browser;
@@ -1796,6 +1832,7 @@ void Host::Hide(Browser* browser, Hosted& hosted) {
     }
   }
   if (content::WebContents* shown = Find(hosted.shown)) {
+    extension_windows_.TabHidden(shown);
     ardiacore::NoteTabShownByHost(shown, false);
     performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
     NoteTabHiddenForEfficiency(shown);
@@ -2165,6 +2202,7 @@ void Host::NoteOpened(Browser* browser,
   ardia::desktop::DesktopOpenedTab opened = core_.BuildOpenedTab(
       browser, model, contents, index, foreground, ParentId(parent),
       *offered_profile);
+  extension_windows_.DescribeOffer(opened.payload, contents);
   core_.NoteOffer(
       contents, ParentId(parent),
       ardiacore::TestInstance() ? kTestOfferDeadline : kOfferDeadline,
@@ -2337,6 +2375,7 @@ void Host::OnBrowserClosed(BrowserWindowInterface* browser) {
   std::erase_if(extension_view_browsers_,
                 [closed](const auto& entry) { return entry.second == closed; });
   hosted_.erase(closed);
+  extension_windows_.MembershipChanged();
   core_.HandleBrowserClosed(browser);
 }
 
@@ -2353,6 +2392,115 @@ void Host::OnMouseEvent(ui::MouseEvent* event) {
 void Host::OnTouchEvent(ui::TouchEvent* event) {
   if (event->type() == ui::EventType::kTouchPressed) {
     FocusFor(event);
+  }
+}
+
+bool Host::HostsBrowser(const BrowserWindowInterface* browser) const {
+  if (!browser) {
+    return false;
+  }
+  return (core_.creating_browser() &&
+          browser->GetType() == BrowserWindowInterface::TYPE_NORMAL) ||
+         Keeps(browser);
+}
+
+uint64_t Host::ParentOfBrowser(const BrowserWindowInterface* browser) const {
+  for (const auto& [hosted_browser, hosted] : hosted_) {
+    if (hosted_browser == browser) {
+      return ParentId(hosted.parent);
+    }
+  }
+  return 0;
+}
+
+gfx::Rect Host::BoundsOfWindow(uint64_t app_window) const {
+  const HWND parent = ParentOfId(app_window);
+  RECT bounds = {};
+  if (!parent ||
+      (FAILED(::DwmGetWindowAttribute(parent, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                      &bounds, sizeof(bounds))) &&
+       !::GetWindowRect(parent, &bounds))) {
+    return gfx::Rect();
+  }
+  return display::win::GetScreenWin()->ScreenToDIPRect(parent,
+                                                       gfx::Rect(bounds));
+}
+
+content::WebContents* Host::TabWithKey(const std::string& key) const {
+  return Find(key);
+}
+
+std::string Host::KeyOfTab(int tab_id) const {
+  for (const auto& [key, contents] : core_.tabs()) {
+    if (contents && TabState::TabIdOf(contents) == tab_id) {
+      return key;
+    }
+  }
+  return std::string();
+}
+
+std::optional<std::string> Host::DesktopNameOf(Profile* profile) const {
+  auto named = profile_names_.find(profile);
+  return PrivateSessions::Get()->NameForOffer(
+      profile,
+      named == profile_names_.end() ? NameOfProfile(profile) : named->second);
+}
+
+void Host::EmitToApp(std::string_view topic, base::DictValue payload) {
+  Emit(topic, std::move(payload));
+}
+
+BrowserWindowInterface* Host::OpenEmptyPage(uint64_t app_window,
+                                            Profile* profile) {
+  const HWND parent = ParentOfId(app_window);
+  if (browser_shutdown::HasShutdownStarted() || !profile || !parent ||
+      !::IsWindow(parent) || !attached_windows_.contains(parent)) {
+    return nullptr;
+  }
+  for (const auto& [browser, hosted] : hosted_) {
+    if (hosted.parent == parent && hosted.profile == profile &&
+        !browser->IsDeleteScheduled() &&
+        browser->GetTabStripModel()->empty()) {
+      return browser;
+    }
+  }
+  return NewPage(parent, profile);
+}
+
+bool Host::ShowTabForExtension(content::WebContents* contents,
+                               base::OnceClosure shown) {
+  TabState* state = contents ? TabState::FromWebContents(contents) : nullptr;
+  Browser* browser = contents ? BrowserOf(contents) : nullptr;
+  auto found = browser ? hosted_.find(browser) : hosted_.end();
+  if (!state || state->key().empty() || found == hosted_.end()) {
+    return false;
+  }
+  const std::string shown_key =
+      Shows(state->key()) ? state->key() : std::string();
+  const std::optional<ardia::desktop::ExtensionTabAsk> ask =
+      extension_tab_shows_.Ask(state->key(), ParentId(found->second.parent),
+                               shown_key, std::move(shown));
+  if (!ask) {
+    return false;
+  }
+  if (ask->announce) {
+    Emit("bridge", base::DictValue()
+                       .Set("event", "activation")
+                       .Set("key", state->key())
+                       .Set("reason", "extension"));
+  }
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&Host::ExpireExtensionTabShow,
+                     weak_factory_.GetWeakPtr(), ask->id),
+      base::Seconds(1));
+  return true;
+}
+
+void Host::ExpireExtensionTabShow(uint64_t id) {
+  std::optional<base::OnceClosure> shown = extension_tab_shows_.Expire(id);
+  if (shown && *shown) {
+    std::move(*shown).Run();
   }
 }
 

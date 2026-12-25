@@ -3572,6 +3572,25 @@ class ExtensionWindowsTests(unittest.TestCase):
             self.build_and_run(scratch, 'extension_windows_test_sanitized', sanitize)
 
 
+@unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+class HeaderProgramTests(unittest.TestCase):
+    def passes(self, name, include):
+        with tempfile.TemporaryDirectory(prefix='ardia-desktop-header-') as scratch:
+            binary = pathlib.Path(scratch, name)
+            built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-O1',
+                                    '-I', str(include), str(ROOT / 'tests' / f'{name}.cc'), '-o', str(binary)],
+                                   capture_output=True, text=True, timeout=180)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+            self.assertEqual((ran.returncode, ran.stdout), (0, 'ok\n'), ran.stderr)
+
+    def test_the_tabs_an_extension_asks_to_show(self):
+        self.passes('extension_tab_shows_test', SOURCE)
+
+    def test_the_layout_of_picture_in_picture_captions(self):
+        self.passes('pip_caption_layout_test', REPO / 'engine/chromium/src')
+
+
 def patch_function(text, signature):
     start = text.index(signature)
     end = text.index('\n+}\n', start)
@@ -3580,7 +3599,7 @@ def patch_function(text, signature):
 
 class ExtensionWindowsWiringTests(unittest.TestCase):
     patch = (REPO / 'engine/patches/chromium-extension-app-windows.patch').read_text()
-    host = (LINUX / 'ac_linux_extension_windows.cc').read_text()
+    host = (SOURCE / 'ardia/desktop/ac_desktop_extension_windows.cc').read_text()
     app_host = (LINUX / 'ac_linux_app_host.cc').read_text()
 
     def test_a_move_resolves_the_current_window_before_planning(self):

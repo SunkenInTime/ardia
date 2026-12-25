@@ -9,12 +9,16 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 
+#include "ardia/desktop/ac_desktop_extension_tab_shows.h"
 #include "ardia/desktop/ac_desktop_extension_view.h"
+#include "ardia/desktop/ac_desktop_extension_windows.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_window_ops.h"
 #include "ardia/win/api.h"
 #include "ardia/win/tab_state.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
@@ -46,7 +50,8 @@ namespace ardia_win {
 
 class Host : public TabStripModelObserver,
              public BrowserCollectionObserver,
-             public ui::EventHandler {
+             public ui::EventHandler,
+             public ardia::desktop::DesktopExtensionWindowsDelegate {
  public:
   Host(const Host&) = delete;
   Host& operator=(const Host&) = delete;
@@ -97,6 +102,19 @@ class Host : public TabStripModelObserver,
 
   void OnMouseEvent(ui::MouseEvent* event) override;
   void OnTouchEvent(ui::TouchEvent* event) override;
+
+  bool HostsBrowser(const BrowserWindowInterface* browser) const override;
+  uint64_t ParentOfBrowser(
+      const BrowserWindowInterface* browser) const override;
+  gfx::Rect BoundsOfWindow(uint64_t app_window) const override;
+  content::WebContents* TabWithKey(const std::string& key) const override;
+  std::string KeyOfTab(int tab_id) const override;
+  std::optional<std::string> DesktopNameOf(Profile* profile) const override;
+  void EmitToApp(std::string_view topic, base::DictValue payload) override;
+  BrowserWindowInterface* OpenEmptyPage(uint64_t app_window,
+                                        Profile* profile) override;
+  bool ShowTabForExtension(content::WebContents* contents,
+                           base::OnceClosure shown);
 
  private:
   friend class base::NoDestructor<Host>;
@@ -210,11 +228,14 @@ class Host : public TabStripModelObserver,
   HWND ShownParentOf(HWND window);
   void PutBack(HWND window);
   void FullscreenLeft(HWND window);
+  void ExpireExtensionTabShow(uint64_t id);
 
   std::map<Browser*, Hosted> hosted_;
   std::map<std::string, HostedExtensionView> extension_views_;
   std::map<HWND, Browser*> extension_view_browsers_;
   ardia::desktop::DesktopHostCore core_;
+  ardia::desktop::DesktopExtensionWindows extension_windows_{*this};
+  ardia::desktop::ExtensionTabShows<base::OnceClosure> extension_tab_shows_;
   std::map<Profile*, std::string> profile_names_;
   std::set<HWND> parents_;
   std::set<HWND> attached_windows_;

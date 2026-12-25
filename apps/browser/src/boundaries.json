@@ -242,9 +242,10 @@
       "id": "chromium-page-message:pipCaptions",
       "detected": false,
       "source": "frame",
-      "guard": "macOS consumes captions locally for the active video PiP session from the main or a known live media frame. JSON is capped at 8192 UTF-16 units and plain text at 1024. A displayed cue stays bound to its sender until cleared.",
+      "guard": "macOS consumes captions locally for the active video PiP session from the main or a known live media frame. JSON is capped at 8192 UTF-16 units and plain text at 1024. A displayed cue stays bound to its sender until cleared. Linux and Windows apply the same caps and session check in the browser process to the frames of the primary page, and never pass captions to the app.",
       "checks": [
         "crates/ardia-engine/src/macos/pip/ACPiPHost.mm",
+        "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_pip_captions.cc",
         "crates/ardia-engine/tests/pip_document_window.mm"
       ]
     },

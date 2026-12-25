@@ -1,0 +1,64 @@
+Captions in the Picture in Picture window on Linux and Windows: a label from //chrome/browser/ardia
+(ac_pip_captions.cc) over the video and under the controls. It resolves at link time, as NewArdiaVideoOverlayWindow does.
+
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.cc
+@@ -329,6 +329,14 @@
+                                   views::Widget::InitParams* params);
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++std::unique_ptr<views::View> NewArdiaPipCaptions(
++    content::WebContents* contents);
++void PlaceArdiaPipCaptions(views::View* captions,
++                           const gfx::Size& window,
++                           bool controls_visible);
++#endif
++
+ // static
+ std::unique_ptr<VideoOverlayWindowViews> VideoOverlayWindowViews::Create(
+     content::VideoPictureInPictureWindowController* controller) {
+@@ -624,6 +632,9 @@
+ 
+   // Update the view layers to scale to |new_size|.
+   UpdateLayerBoundsWithLetterboxing(new_size);
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  PlaceArdiaPipCaptions(ardia_captions_, new_size, AreControlsVisible());
++#endif
+ 
+   views::Widget::OnNativeWidgetSizeChanged(new_size);
+ }
+@@ -892,6 +903,10 @@
+                                                                       : 0.0);
+     GetControlsContainerView()->SetVisible(wanted_visibility);
+   }
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  PlaceArdiaPipCaptions(ardia_captions_, GetBounds().size(),
++                        AreControlsVisible());
++#endif
+ }
+ 
+ void VideoOverlayWindowViews::UpdateControlsBounds() {
+@@ -1389,6 +1404,10 @@
+   controls_bottom_scrim_view_ =
+       AddChildView(&view_holder_, std::move(controls_bottom_scrim_view));
+   title_view_ = AddChildView(&view_holder_, std::move(title_view));
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  ardia_captions_ = AddChildView(
++      &view_holder_, NewArdiaPipCaptions(controller_->GetWebContents()));
++#endif
+   controls_container_view_ =
+       AddChildView(&view_holder_, std::move(controls_container_view));
+ 
+--- a/chrome/browser/ui/views/overlay/video_overlay_window_views.h
++++ b/chrome/browser/ui/views/overlay/video_overlay_window_views.h
+@@ -507,6 +507,9 @@
+   raw_ptr<OverlayWindowLiveCaptionDialog> live_caption_dialog_ = nullptr;
+   raw_ptr<AutoPipSettingOverlayView> overlay_view_ = nullptr;
+   raw_ptr<views::View> title_view_ = nullptr;
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++  raw_ptr<views::View> ardia_captions_ = nullptr;
++#endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+   // Generates a nine patch layer painted with a highlight border for ChromeOS

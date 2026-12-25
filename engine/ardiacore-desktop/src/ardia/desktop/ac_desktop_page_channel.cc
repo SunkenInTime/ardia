@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "ardia/core/ac_content_hooks.h"
+#include "ardia/desktop/ac_desktop_pip_captions.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
@@ -176,6 +177,12 @@ bool DesktopPageChannel::CallFrame(std::string_view frame_id,
   return Call(FindFrame(frame_id), kind, json);
 }
 
+void DesktopPageChannel::CallEveryFrame(const std::string& kind,
+                                        const std::string& json) {
+  GetWebContents().GetPrimaryMainFrame()->ForEachRenderFrameHost(
+      [&](content::RenderFrameHost* frame) { Call(frame, kind, json); });
+}
+
 bool DesktopPageChannel::GrantUserActivation(std::string_view frame_id) {
   content::RenderFrameHost* frame =
       frame_id.empty() ? GetWebContents().GetPrimaryMainFrame()
@@ -200,6 +207,10 @@ void DesktopPageChannel::Post(const std::string& kind,
   if (!document->budget.Admit(
           (base::TimeTicks::Now() - base::TimeTicks()).InSecondsF(),
           kind.size() + json.size())) {
+    return;
+  }
+  if (kind == kPipCaptionsMessage) {
+    DesktopPipCaptions::Receive(&GetWebContents(), document->id, json);
     return;
   }
   if (Deliver(frame, kind, json)) {

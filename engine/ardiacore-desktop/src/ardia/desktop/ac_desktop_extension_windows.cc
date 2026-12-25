@@ -1,10 +1,9 @@
-#include "ardia/linux/ac_linux_extension_windows.h"
+#include "ardia/desktop/ac_desktop_extension_windows.h"
 
 #include <algorithm>
 #include <utility>
 
 #include "ardia/desktop/ac_desktop_extension_windows_policy.h"
-#include "ardia/linux/ac_linux_x11_host.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
@@ -12,7 +11,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "content/public/browser/web_contents.h"
 
-namespace ardiacore::linux_app {
+namespace ardia::desktop {
 
 namespace {
 
@@ -41,16 +40,16 @@ base::DictValue Ok() {
 
 }
 
-ExtensionWindows::ExtensionWindows(ExtensionWindowsDelegate& delegate)
+DesktopExtensionWindows::DesktopExtensionWindows(DesktopExtensionWindowsDelegate& delegate)
     : delegate_(delegate) {}
 
-ExtensionWindows::~ExtensionWindows() = default;
+DesktopExtensionWindows::~DesktopExtensionWindows() = default;
 
-void ExtensionWindows::Enable() {
+void DesktopExtensionWindows::Enable() {
   app_windows::Enable(this);
 }
 
-std::optional<base::DictValue> ExtensionWindows::HandleWindowOp(
+std::optional<base::DictValue> DesktopExtensionWindows::HandleWindowOp(
     const std::string& op,
     const base::DictValue& args,
     uint64_t app_window) {
@@ -80,7 +79,7 @@ std::optional<base::DictValue> ExtensionWindows::HandleWindowOp(
   return std::nullopt;
 }
 
-base::DictValue ExtensionWindows::Describe(const base::DictValue& args,
+base::DictValue DesktopExtensionWindows::Describe(const base::DictValue& args,
                                            uint64_t app_window) {
   const base::ListValue* tabs = args.FindList("tabs");
   if (app_window == 0 || !tabs) {
@@ -121,12 +120,12 @@ base::DictValue ExtensionWindows::Describe(const base::DictValue& args,
   return Ok();
 }
 
-void ExtensionWindows::Hosted(BrowserWindowInterface* browser) {
+void DesktopExtensionWindows::Hosted(BrowserWindowInterface* browser) {
   app_windows::QuietWindow(
       extensions::BrowserExtensionWindowController::From(browser), false);
 }
 
-void ExtensionWindows::TabShown(uint64_t app_window,
+void DesktopExtensionWindows::TabShown(uint64_t app_window,
                                 content::WebContents* contents) {
   if (contents) {
     app_windows::TabShown(app_window,
@@ -134,13 +133,13 @@ void ExtensionWindows::TabShown(uint64_t app_window,
   }
 }
 
-void ExtensionWindows::TabHidden(content::WebContents* contents) {
+void DesktopExtensionWindows::TabHidden(content::WebContents* contents) {
   if (contents) {
     app_windows::TabHidden(extensions::ExtensionTabUtil::GetTabId(contents));
   }
 }
 
-void ExtensionWindows::KeyBound(const std::string& key) {
+void DesktopExtensionWindows::KeyBound(const std::string& key) {
   for (const auto& [app_window, report] : reports_) {
     if (report.active == key ||
         std::find(report.keys.begin(), report.keys.end(), key) !=
@@ -151,36 +150,29 @@ void ExtensionWindows::KeyBound(const std::string& key) {
   app_windows::MembershipChanged();
 }
 
-void ExtensionWindows::WindowDetached(uint64_t app_window) {
+void DesktopExtensionWindows::WindowDetached(uint64_t app_window) {
   reports_.erase(app_window);
   app_windows::ForgetAppWindow(app_window);
 }
 
-void ExtensionWindows::MembershipChanged() {
+void DesktopExtensionWindows::MembershipChanged() {
   app_windows::MembershipChanged();
 }
 
-bool ExtensionWindows::Hosts(const BrowserWindowInterface* browser) const {
+bool DesktopExtensionWindows::Hosts(const BrowserWindowInterface* browser) const {
   return delegate_->HostsBrowser(browser);
 }
 
-uint64_t ExtensionWindows::ParentOf(
+uint64_t DesktopExtensionWindows::ParentOf(
     const BrowserWindowInterface* browser) const {
   return delegate_->ParentOfBrowser(browser);
 }
 
-gfx::Rect ExtensionWindows::BoundsOf(uint64_t app_window) const {
-  if (app_window == 0 || app_window > 0xFFFFFFFFu) {
-    return gfx::Rect();
-  }
-  const std::optional<WindowGeometry> geometry =
-      X11WindowGeometry(static_cast<uint32_t>(app_window));
-  return geometry ? gfx::Rect(geometry->x, geometry->y, geometry->width,
-                              geometry->height)
-                  : gfx::Rect();
+gfx::Rect DesktopExtensionWindows::BoundsOf(uint64_t app_window) const {
+  return delegate_->BoundsOfWindow(app_window);
 }
 
-void ExtensionWindows::DescribeOffer(base::DictValue& offer,
+void DesktopExtensionWindows::DescribeOffer(base::DictValue& offer,
                                      content::WebContents* contents) {
   std::optional<app_windows::Placement> placement =
       app_windows::TakePlacement(contents);
@@ -194,7 +186,7 @@ void ExtensionWindows::DescribeOffer(base::DictValue& offer,
   offer.Set("before", before.empty() ? base::Value() : base::Value(before));
 }
 
-std::optional<base::ListValue> ExtensionWindows::KeysOf(
+std::optional<base::ListValue> DesktopExtensionWindows::KeysOf(
     const std::vector<int>& tabs) const {
   base::ListValue keys;
   for (int tab : tabs) {
@@ -207,7 +199,7 @@ std::optional<base::ListValue> ExtensionWindows::KeysOf(
   return keys;
 }
 
-bool ExtensionWindows::SendMoveTabs(const std::string& request,
+bool DesktopExtensionWindows::SendMoveTabs(const std::string& request,
                                     const std::vector<int>& tabs,
                                     uint64_t app_window,
                                     int before_tab) {
@@ -228,7 +220,7 @@ bool ExtensionWindows::SendMoveTabs(const std::string& request,
   return true;
 }
 
-bool ExtensionWindows::SendCreateWindow(const std::string& request,
+bool DesktopExtensionWindows::SendCreateWindow(const std::string& request,
                                         const std::vector<int>& tabs,
                                         const std::vector<std::string>& urls,
                                         bool focused,
@@ -257,7 +249,7 @@ bool ExtensionWindows::SendCreateWindow(const std::string& request,
   return true;
 }
 
-bool ExtensionWindows::SendUpdateWindow(const std::string& request,
+bool DesktopExtensionWindows::SendUpdateWindow(const std::string& request,
                                         uint64_t app_window,
                                         std::optional<bool> focused,
                                         std::optional<std::string> state) {
@@ -274,7 +266,7 @@ bool ExtensionWindows::SendUpdateWindow(const std::string& request,
   return true;
 }
 
-bool ExtensionWindows::SendRemoveWindow(const std::string& request,
+bool DesktopExtensionWindows::SendRemoveWindow(const std::string& request,
                                         uint64_t app_window,
                                         Profile* profile) {
   const std::optional<std::string> profile_name =
@@ -290,12 +282,12 @@ bool ExtensionWindows::SendRemoveWindow(const std::string& request,
   return true;
 }
 
-BrowserWindowInterface* ExtensionWindows::OpenEmptyPage(uint64_t app_window,
+BrowserWindowInterface* DesktopExtensionWindows::OpenEmptyPage(uint64_t app_window,
                                                         Profile* profile) {
   return delegate_->OpenEmptyPage(app_window, profile);
 }
 
-void ExtensionWindows::Push(uint64_t app_window,
+void DesktopExtensionWindows::Push(uint64_t app_window,
                             std::vector<std::string> done) {
   auto found = reports_.find(app_window);
   if (found == reports_.end()) {

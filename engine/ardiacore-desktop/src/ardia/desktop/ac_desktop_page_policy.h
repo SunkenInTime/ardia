@@ -27,6 +27,7 @@ inline constexpr MessageRule kMessageRules[] = {
     {.kind = "exclusive"},
     {.kind = "peekGone"},
     {.kind = "fullscreenRefused"},
+    {.kind = "pipCaptions"},
     {.kind = "faviconLinks", .main_only = true},
     {.kind = "scroll", .main_only = true},
     {.kind = "scrollDirectionAsk", .main_only = true},

@@ -481,15 +481,7 @@ function extractLinuxHandledOps(routing, shared) {
   const engineOps = parseIfOps(engineOpBody, "op");
   const windowOpBody = braceBlock(host, /void DispatchWindowOp\([^)]*\)\s*\{/, "Linux DispatchWindowOp");
   const windowOps = parseIfOps(windowOpBody, "op");
-  if (windowOpBody.includes("extension_windows_.HandleWindowOp(")) {
-    const extensionWindows = stripComments(read("engine/ardiacore-linux/src/ardia/linux/ac_linux_extension_windows.cc"));
-    const handler = braceBlock(
-      extensionWindows,
-      /ExtensionWindows::HandleWindowOp\([^)]*\)\s*\{/,
-      "Linux ExtensionWindows::HandleWindowOp",
-    );
-    for (const [op, meta] of parseIfOps(handler, "op")) windowOps.set(op, meta);
-  }
+  for (const op of extensionWindowOps(windowOpBody)) windowOps.set(op, { hookReqs: [] });
   const profileBody = braceBlock(host, /void DispatchProfileOp\([^)]*\)\s*\{/, "Linux DispatchProfileOp");
   const tabOpBody = braceBlock(host, /void DispatchTabOp\([^)]*\)\s*\{/, "Linux DispatchTabOp");
   const tabCallBody = braceBlock(host, /void DispatchTabCall\([^)]*\)\s*\{/, "Linux DispatchTabCall");
@@ -584,6 +576,17 @@ function extractLinuxHandledOps(routing, shared) {
   }
   for (const op of routing.rustUnsupported) handled.delete(op);
   return { apiVersion, handled };
+}
+
+function extensionWindowOps(windowOpBody) {
+  if (!windowOpBody.includes("extension_windows_.HandleWindowOp(")) return [];
+  const extensionWindows = stripComments(read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_extension_windows.cc"));
+  const handler = braceBlock(
+    extensionWindows,
+    /DesktopExtensionWindows::HandleWindowOp\([^)]*\)\s*\{/,
+    "DesktopExtensionWindows::HandleWindowOp",
+  );
+  return [...parseIfOps(handler, "op").keys()];
 }
 
 function extractWindowsHandledOps(routing, shared) {
@@ -706,6 +709,7 @@ function extractWindowsHandledOps(routing, shared) {
         "Windows WindowOp",
       );
       for (const op of parseIfOps(body, "op").keys()) handled.add(`window.${op}`);
+      for (const op of extensionWindowOps(body)) handled.add(`window.${op}`);
       if (body.includes("DispatchDesktopWindowOp(")) {
         for (const op of shared.windowOps.keys()) handled.add(`window.${op}`);
       }

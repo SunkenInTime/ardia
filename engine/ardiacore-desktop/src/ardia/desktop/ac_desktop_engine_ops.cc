@@ -13,6 +13,7 @@
 #include "ardia/desktop/ac_desktop_cast.h"
 #include "ardia/desktop/ac_desktop_engine_api.h"
 #include "ardia/desktop/ac_desktop_page_channel.h"
+#include "ardia/desktop/ac_desktop_pip_captions.h"
 #include "ardia/desktop/ac_desktop_search_engines.h"
 #include "ardia/desktop/ac_desktop_tab_observer.h"
 #include "base/base64.h"
@@ -400,6 +401,11 @@ std::optional<base::Value> DispatchDesktopEngineOp(
     hooks.set_pip_close_pauses_video.Run(
         args.FindBool("pauses").value_or(false));
     return base::Value(OkDict());
+  }
+  if (op == "setPipCaptionStyle") {
+    return base::Value(DesktopPipCaptions::SetStyle(args)
+                           ? OkDict()
+                           : ErrorDict("not a caption style"));
   }
   if (op == "startCasting") {
     StartDesktopCasting(args.FindInt("dialogId").value_or(0),

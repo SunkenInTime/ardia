@@ -133,7 +133,7 @@ chromium chromium-background-instance-no-default-handlers.patch mac
 chromium chromium-apple-passwords-host-skipped.patch mac
 chromium chromium-extension-renderer-relaunch.patch mac
 chromium chromium-extension-tab-move-closing-window.patch
-chromium chromium-extension-app-windows.patch linux
+chromium chromium-extension-app-windows.patch linux,win
 chromium chromium-webstore-icon-optional.patch
 chromium chromium-enterprise-context-info.patch
 chromium chromium-password-store-conditional-writes.patch
@@ -185,7 +185,7 @@ chromium chromium-adaptive-dark-web-content.patch
 chromium chromium-hidden-document-pip-focus.patch
 chromium chromium-pip-document-observer-ends-with-its-window.patch
 chromium chromium-extension-tab-opener.patch
-chromium chromium-extension-tab-activation.patch linux
+chromium chromium-extension-tab-activation.patch linux,win
 chromium chromium-user-script-listener-per-profile.patch
 chromium chromium-hidden-window-navigate.patch
 chromium chromium-hosted-link-preview.patch linux
@@ -203,6 +203,7 @@ chromium chromium-console-flood-limit.patch
 chromium chromium-split-view-needs-new-active-tab.patch
 chromium chromium-page-storage-open-retry.patch
 chromium chromium-blank-page-embedded-document.patch
+chromium chromium-desktop-pip-captions.patch linux,win
 
 layer engine/chromium
 layer engine/ardiacore mac
