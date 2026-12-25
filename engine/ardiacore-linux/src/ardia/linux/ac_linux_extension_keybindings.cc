@@ -1,6 +1,7 @@
 #include "ardia/linux/ac_linux_extension_keybindings.h"
 
 #include "chrome/browser/extensions/commands/command_service.h"
+#include "chrome/browser/extensions/extension_commands_global_registry.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -36,6 +37,10 @@ shortcuts::Key LinuxExtensionKeybindings::KeyOf(const ui::Accelerator& accelerat
 }
 
 bool LinuxExtensionKeybindings::Handle(const ui::Accelerator& accelerator, bool reserved_by_ardia) {
+  if (!browser_context()) return false;
+  const extensions::ExtensionCommandsGlobalRegistry* commands =
+      extensions::ExtensionCommandsGlobalRegistry::Get(browser_context());
+  if (commands && commands->shortcut_handling_suspended()) return false;
   const shortcuts::Decision decision = book_.Decide(KeyOf(accelerator), accelerator.IsRepeat(), reserved_by_ardia);
   switch (decision.route) {
     case shortcuts::Route::kNone:

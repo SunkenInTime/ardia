@@ -367,7 +367,7 @@ a Windows build needs.
 | `chromium-action-popup-hook.patch` | applies | OS-neutral | `g_ardia_open_action_popup` stays null on Windows, so `chrome.action.openPopup()` opens Chrome's own popup |
 | `chromium-linux-settings-overrides.patch` | applies (`linux,win`) | OS-neutral | The manifest feature list gains `linux`; its `!IS_LINUX` blocks keep Windows exactly as stock |
 | `chromium-linux-native-messaging-hosts.patch` | left out (`linux`) | OS-neutral | Linux only |
-| `chromium-linux-extension-keybindings.patch` | applies (`linux,win`) | OS-neutral | Its keybinding changes sit behind `IS_LINUX`, so Windows compiles stock behavior; the WebUI host widens them when it owns extension shortcuts |
+| `chromium-linux-extension-keybindings.patch` | applies (`linux,win`) | OS-neutral | Its keybinding changes sit behind `IS_LINUX`, so Windows compiles stock behavior: Chromium's own registry runs named commands, and `//ardia/win`'s `ExtensionActionShortcuts` runs "Activate the extension", which Chromium leaves to the toolbar a hosted window doesn't have (#16665) |
 | `chromium-webstore-direct.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-extension-updates.patch` | applies | OS-neutral | Shared; nothing more |
 | `chromium-component-updater-security-only.patch` | applies | OS-neutral | Shared; nothing more |

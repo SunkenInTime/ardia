@@ -1394,6 +1394,10 @@ impl BrowserEngine for MacEngine {
         )?)
     }
 
+    fn run_extension_shortcut(&self, _: EngineTabId, _: PressedKey) -> EngineResult<bool> {
+        Ok(false)
+    }
+
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>> {
         typed(self.tab_call(
             tab,
@@ -1403,14 +1407,9 @@ impl BrowserEngine for MacEngine {
     }
 
     fn page_window_drag_document_current(&self, tab: EngineTabId, press: f64) -> bool {
-        self.tab_call(
-            tab,
-            &json!({ "op": "pageWindowDragDocumentCurrent", "press": press }),
-            false,
-        )
-        .ok()
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
+        let ask = json!({ "op": "pageWindowDragDocumentCurrent", "press": press });
+        self.tab_call(tab, &ask, false)
+            .is_ok_and(|current| current.as_bool() == Some(true))
     }
 
     fn page_window_drag_hit(&self, tab: EngineTabId, press: f64, code: &str) -> Reply<bool> {

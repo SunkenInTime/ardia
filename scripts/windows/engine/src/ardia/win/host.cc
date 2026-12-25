@@ -87,11 +87,13 @@
 #include "ui/base/window_open_disposition.h"
 #include "ui/display/win/screen_win.h"
 #include "ui/events/event.h"
+#include "ui/events/event_constants.h"
 #include "ui/events/event_target.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/widget/desktop_aura/desktop_native_widget_aura.h"
 #include "ui/views/widget/widget.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -587,6 +589,11 @@ void HostNotesOfferInserted() {
   Host::Get()->OfferInserted();
 }
 
+bool HostRunsExtensionShortcut(const views::FocusManager* focus,
+                               const ui::Accelerator& accelerator) {
+  return Host::Get()->RunExtensionShortcut(focus, accelerator);
+}
+
 void CALLBACK MoveLoopStarting(HWINEVENTHOOK hook,
                                DWORD event,
                                HWND window,
@@ -623,6 +630,7 @@ void Host::Start() {
     return Host::Get()->ShowTabForExtension(contents, std::move(shown));
   };
   extension_windows_.Enable();
+  g_ardia_win_dispatch_reserved_shortcut = &HostRunsExtensionShortcut;
   move_loop_hook_ = ::SetWinEventHook(
       EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZESTART, CURRENT_MODULE(),
       &MoveLoopStarting, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
@@ -679,6 +687,7 @@ void Host::Stop() {
       std::move(shown).Run();
     }
   }
+  g_ardia_win_dispatch_reserved_shortcut = nullptr;
   ardia::desktop::UninstallDesktopExtensionInstallPrompt();
   while (!parents_.empty()) {
     UnwatchParent(*parents_.begin());
@@ -688,6 +697,56 @@ void Host::Stop() {
   attached_windows_.clear();
   attach_generation_.clear();
   automation_parents_.clear();
+}
+
+bool Host::RunExtensionShortcut(const views::FocusManager* focus,
+                                const ui::Accelerator& accelerator) {
+  for (auto& [browser, hosted] : hosted_) {
+    ui::BaseWindow* window = browser->GetWindow();
+    const views::Widget* page =
+        window ? views::Widget::GetWidgetForNativeWindow(
+                     window->GetNativeWindow())
+               : nullptr;
+    if (!page || page->GetFocusManager() != focus) {
+      continue;
+    }
+    if (hosted.shown.empty() || !hosted.parent ||
+        !::IsWindowEnabled(hosted.parent)) {
+      return false;
+    }
+    if (!hosted.extension_shortcuts) {
+      hosted.extension_shortcuts =
+          std::make_unique<ExtensionActionShortcuts>(browser);
+    }
+    return hosted.extension_shortcuts->Run(accelerator, hosted.shown);
+  }
+  return false;
+}
+
+bool Host::RunExtensionShortcutFor(const base::DictValue& args, HWND parent) {
+  const std::string tab = Text(args, "tab");
+  const int modifiers = args.FindInt("modifiers").value_or(0);
+  const ui::Accelerator accelerator(
+      static_cast<ui::KeyboardCode>(args.FindInt("keyCode").value_or(0)),
+      ardia::desktop::EventFlagsOfKeyModifiers(modifiers) |
+          (args.FindBool("repeat").value_or(false) ? ui::EF_IS_REPEAT : 0));
+  for (auto& [browser, hosted] : hosted_) {
+    if (tab.empty() || hosted.parent != parent || hosted.shown != tab) {
+      continue;
+    }
+    ui::BaseWindow* window = browser->GetWindow();
+    views::Widget* page = window ? views::Widget::GetWidgetForNativeWindow(
+                                       window->GetNativeWindow())
+                                 : nullptr;
+    views::FocusManager* focus = page ? page->GetFocusManager() : nullptr;
+    if (!focus || focus->shortcut_handling_suspended()) {
+      return false;
+    }
+    return RunExtensionShortcut(focus, accelerator) ||
+           (focus->HasPriorityHandler(accelerator) &&
+            focus->ProcessAccelerator(accelerator));
+  }
+  return false;
 }
 
 void Host::AttachWindow(HWND window) {
@@ -1355,6 +1414,10 @@ void Host::DispatchWindowOp(const base::DictValue& args,
     OpenExtensionView(args, window, std::move(reply));
     return;
   }
+  if (op == "extensionShortcut") {
+    std::move(reply).Run(base::Value(RunExtensionShortcutFor(args, window)));
+    return;
+  }
   if (std::optional<base::Value> result =
           ardia::desktop::DispatchDesktopWindowOp(op, args, ParentId(window),
                                                   WindowOpHooks())) {
@@ -1734,7 +1797,7 @@ Browser* Host::NewPage(HWND parent, Profile* profile) {
   Hosted hosted;
   hosted.parent = parent;
   hosted.profile = profile;
-  hosted_[browser] = hosted;
+  hosted_[browser] = std::move(hosted);
   extension_windows_.Hosted(browser);
   WatchParent(parent);
   Adopt(browser);

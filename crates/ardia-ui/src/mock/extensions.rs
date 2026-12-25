@@ -11,6 +11,16 @@ pub(super) type PopupRecord = (
 );
 
 impl MockUiHost {
+    pub(super) fn record_extension_shortcut(
+        &self,
+        tab: &TabId,
+        key: gpui::NativeKey,
+        held: bool,
+    ) -> bool {
+        self.record(HostCall::ExtensionShortcut(tab.clone(), key, held));
+        true
+    }
+
     pub fn take_extension_anchor(&self) -> Option<crate::window::layout::Rect> {
         self.recorded.lock().last_extension_anchor.take()
     }

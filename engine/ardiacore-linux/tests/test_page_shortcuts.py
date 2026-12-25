@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from support import ROOT, SOURCE, LINUX, DESKTOP
+from support import DESKTOP, LINUX, REPO, ROOT, SOURCE
 
 
 class PageShortcutsTests(unittest.TestCase):
@@ -84,6 +84,39 @@ class PageShortcutsTests(unittest.TestCase):
         unhandled = host[host.index('bool HandleUnhandledKey('):host.index('bool AskKeyQuestion(')]
         guard = unhandled.index('if (event.GetModifiers() & blink::WebInputEvent::kAltGrKey) {\n      return false;')
         self.assertLess(guard, unhandled.index('AskKeyQuestion("handleKey"'))
+
+    def test_unclaimed_page_shortcuts_reach_extension_keybindings_and_bridge_action_shortcuts(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        self.assertIn('#include "ardia/linux/ac_linux_extension_keybindings.h"', host)
+        self.assertIn('#include "ui/base/accelerators/accelerator.h"', host)
+        hosted_struct = host[host.index('struct HostedBrowser {'):host.index('struct HostedExtensionView {')]
+        self.assertIn('std::unique_ptr<ardia::LinuxExtensionKeybindings> extension_keybindings;', hosted_struct)
+        offer = host[host.index('void OfferPageShortcut('):host.index('bool TakesOpenUrls(')]
+        asked = offer.index('AskKeyQuestion("preHandleKey", hosted.parent, contents,')
+        self.assertIn('"down")) ||\n          ExtensionShortcutPressed(\n              browser, hosted, contents,\n              ui::Accelerator(event->key_code(), event->flags()))) {\n        event->StopPropagation();', offer[asked:])
+        pressed = host[host.index('bool ExtensionShortcutPressed('):host.index('struct HostedExtensionView {')]
+        self.assertIn('if (browser->GetTabStripModel()->GetActiveWebContents() != shown) {\n      return false;', pressed)
+        self.assertIn('std::make_unique<ardia::LinuxExtensionKeybindings>(', pressed)
+        self.assertIn('&LinuxAppHost::DispatchExtensionActionShortcut', pressed)
+        self.assertIn('hosted.extension_keybindings->Handle(accelerator, false);', pressed)
+        offered = pressed[pressed.index('bool RunExtensionShortcutFor('):]
+        self.assertIn('hosted.parent == window_handle && hosted.shown == tab', offered)
+        self.assertIn('ExtensionShortcutPressed(browser, hosted, FindTab(tab),', offered)
+        dispatch = host[host.index('bool DispatchExtensionActionShortcut('):host.index('bool ExtensionShortcutPressed(')]
+        self.assertIn('payload.Set("extensionId", extension_id);', dispatch)
+        self.assertIn('question.Set("question", "extensionActionShortcut");', dispatch)
+        self.assertIn('question.Set("tab", observer->key());', dispatch)
+        self.assertIn('question.Set("payload", payload.Clone());', dispatch)
+        self.assertIn('AskQuestion(question)', dispatch)
+        refused = dispatch.index('if (!answer || !answer->is_bool() || !answer->GetBool()) {\n      return false;')
+        self.assertLess(refused, dispatch.index('Emit("bridge"'))
+        self.assertIn('event.Set("event", "extensionActionShortcut");', dispatch)
+        self.assertIn('event.Set("key", observer->key());', dispatch)
+        self.assertIn('event.Set("shortcut", std::move(payload));', dispatch)
+        self.assertIn('Emit("bridge", std::move(event));', dispatch)
+        bridge_event = (REPO / 'crates/ardia-engine/src/bridge_event.rs').read_text()
+        self.assertIn('"extensionActionShortcut" => EngineEvent::ExtensionActionShortcut {', bridge_event)
+        self.assertIn('shortcut: object(event, "shortcut")', bridge_event)
 
 
 if __name__ == '__main__':

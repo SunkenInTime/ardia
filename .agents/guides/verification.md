@@ -72,6 +72,7 @@ Or directly: `<app>/Contents/MacOS/ardia --background --data-dir ~/scratch/data`
 
 Use `cua-driver` (install/update via `ardia skills install --auto`) from the start for UI, focus, keyboard, mouse, and gesture bugs — never dismiss an interaction bug from code reading or synthetic tests alone.
 
+- **Real keys and clicks on a CI Mac**: use `scripts/agent/run --ci --runner macos-26`. The default `--runner macos` sits at its lock screen, so real input never reaches an app there; check first that one click and one key arrive.
 - **Pointer lock**: always gate real-input or screen-recording runs on the lock with `&&`, never `;`:
   - Preferred: `scripts/agent/locked pointer --wait 300 -- <script>` (lock lifetime equals script lifetime).
   - If using `--take`: `locked pointer --take <you> --ttl N --wait S && { ... ; locked pointer --release <you>; }`. A timed-out take exits non-zero; chaining with `;` steals the screen from another agent.
