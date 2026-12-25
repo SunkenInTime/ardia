@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-webkit/src/site_data/windows.rs",
+  "stubs": {
+    "cancel_queued_writes": "desktop-only:edge-has-no-queued-writes"
+  }
+}

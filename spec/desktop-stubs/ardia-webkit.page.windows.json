@@ -1,0 +1,16 @@
+{
+  "source": "crates/ardia-webkit/src/page/windows/mod.rs",
+  "stubs": {
+    "capture_history": "desktop-only:edge-history-is-saved-as-it-changes",
+    "flush_history": "desktop-only:edge-history-is-saved-as-it-changes",
+    "history_save_scheduled": "desktop-only:edge-history-is-saved-as-it-changes",
+    "keep_copied_history": "desktop-only:edge-history-is-saved-as-it-changes",
+    "page_frame": "desktop-only:edge-draws-in-the-window-it-is-given",
+    "popup_decisions_waiting": "desktop-only:edge-popups-are-answered-at-once",
+    "release_retiring": "desktop-only:edge-draws-in-the-window-it-is-given",
+    "retiring_tabs": "desktop-only:edge-draws-in-the-window-it-is-given",
+    "retiring_view": "desktop-only:edge-draws-in-the-window-it-is-given",
+    "show_unpainted": "desktop-only:edge-draws-in-the-window-it-is-given",
+    "view": "desktop-only:edge-draws-in-the-window-it-is-given"
+  }
+}

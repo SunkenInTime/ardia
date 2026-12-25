@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/control_peer/windows.rs",
+  "stubs": {
+    "own_executable": "tracked:#8065"
+  }
+}

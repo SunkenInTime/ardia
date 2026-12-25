@@ -5,7 +5,6 @@
     "AppCoordinator::PRELOAD_MENU_EXTENSIONS": "desktop-only:macos-native-menus",
     "AppCoordinator::SUPPORTS_APP_SHIMS": "tracked:#13143",
     "AppCoordinator::SUPPORTS_PIP_GLASS": "desktop-only:liquid-glass-is-an-apple-material",
-    "AppCoordinator::SUPPORTS_WEBKIT": "desktop-only:webkit-engine-is-macos-only",
     "AppCoordinator::USES_PAGE_SCRIPT_TINT": "desktop-only:page-tint-comes-from-the-engine",
     "AppCoordinator::cancel_scroll_for_engine_tab": "desktop-only:appkit-event-path",
     "AppCoordinator::docked_devtools_focused": "desktop-only:page-keys-check-devtools-themselves",

@@ -758,6 +758,7 @@ fn with_hosted_page<R>(
         .ok()
 }
 
+mod gesture_trail;
 mod gestures;
 mod snapping;
 

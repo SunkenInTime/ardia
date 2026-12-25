@@ -1874,6 +1874,7 @@ impl AppCoordinator {
         if disposition == crate::screen_share::ENGINE_OPENED_POPUP {
             return;
         }
+        log::debug!("{tab} arrived in {window} as {disposition}");
         self.hidden_tab_inserted(window, tab);
         let now = self.clock_now();
         self.bridge.lock().strip_follow.inserted(tab, now);

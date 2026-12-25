@@ -1,0 +1,15 @@
+{
+  "source": "crates/ardia-app/src/webkit/host/one_engine.rs",
+  "stubs": {
+    "AppCoordinator::close_web_page_menu": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::hover_shown_suggestion": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::install_webkit_site_rules": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::pick_from_web_page_menu": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::pick_shown_suggestion": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::place_webkit_pages": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::shown_page_suggestions": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::web_page_menu_entries": "desktop-only:this-system-has-one-engine",
+    "AppCoordinator::webkit_menu_asked": "desktop-only:this-system-has-one-engine",
+    "second_engine_ready": "desktop-only:this-system-has-one-engine"
+  }
+}

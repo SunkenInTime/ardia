@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/system_probe/windows.rs",
+  "stubs": {
+    "app_version": "desktop-only:the-build-file-names-the-version"
+  }
+}

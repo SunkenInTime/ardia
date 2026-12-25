@@ -1742,8 +1742,6 @@ pub fn field_left(frame: crate::window::caption_buttons::WindowFrame) -> f32 {
     nav_left(frame) + nav_pitch() + SMALL_BAR_BUTTON + SMALL_FIELD_GAP
 }
 
-const BAR_BUTTONS: usize = 2;
-
 pub fn profile_button_shown(
     state: &BrowserState,
     window: &ardia_state::windows::BrowserWindow,
@@ -1764,30 +1762,35 @@ fn little_bar(
     let has_url = tab.is_some_and(|t| !t.url.is_empty());
     let link = crate::keybindings::hint(c.state, "copyUrl");
     let open = crate::keybindings::hint(c.state, "openFile");
-    let mut buttons = Vec::with_capacity(BAR_BUTTONS + 1);
+    let extensions::BarTrailing {
+        right: field_right,
+        buttons: shown,
+        extensions,
+    } = field_trailing(c);
+    let mut buttons = Vec::with_capacity(3);
     match c.ui.keep_on_top {
+        _ if !shown.keep_on_top => {}
         KeepOnTopButton::Hidden => {}
         KeepOnTopButton::Pinned => buttons.push(keep_on_top_button(true)),
         KeepOnTopButton::Unpinned => buttons.push(keep_on_top_button(false)),
     }
-    buttons.extend([
-        SmallButton {
+    if shown.copy {
+        buttons.push(SmallButton {
             id: "little-copy".into(),
             glyph: if bar.copied { Icon::Check } else { Icon::Link },
             tooltip: crate::content::find_bar::with_shortcut("Copy Link", link),
             disabled: !has_url,
             msg: Msg::Command(SharedString::new_static("littleArdia:copyLink")),
-        },
-        SmallButton {
-            id: "little-open".into(),
-            glyph: Icon::Expand,
-            tooltip: crate::content::find_bar::with_shortcut("Open in Ardia", open),
-            disabled: false,
-            msg: Msg::Command(SharedString::new_static("littleArdia:promote")),
-        },
-    ]);
+        });
+    }
+    buttons.push(SmallButton {
+        id: "little-open".into(),
+        glyph: Icon::Expand,
+        tooltip: crate::content::find_bar::with_shortcut("Open in Ardia", open),
+        disabled: false,
+        msg: Msg::Command(SharedString::new_static("littleArdia:promote")),
+    });
     let profile = bar_profile(c);
-    let (field_right, extensions) = field_trailing(c);
     div()
         .id("little-ardia-bar")
         .debug_selector(|| "little-ardia-bar".into())

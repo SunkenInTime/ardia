@@ -5,8 +5,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MSG, SendMessageW, WM_KEYDOWN, WM_MOUSEMOVE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
-use super::{hosted_page_owner, with_hosted_page};
-use crate::mouse_gestures::{self, Point, Release, Site, Tracker, tracker};
+use super::{gesture_trail, hosted_page_owner, with_hosted_page};
+use crate::mouse_gestures::{self, Point, Release, Site, Tracker, Verdict, tracker};
 
 thread_local! {
     static PRESS: Cell<Option<(MSG, f64)>> = const { Cell::new(None) };
@@ -42,6 +42,7 @@ fn target(event: &MSG) -> Option<(Site, f64)> {
 
 fn finish_capture(press: &MSG) {
     PRESS.set(None);
+    gesture_trail::close();
     if unsafe { GetCapture() } == press.hwnd {
         unsafe { ReleaseCapture() };
     }
@@ -84,6 +85,7 @@ pub(super) fn consume(event: &MSG) -> bool {
         return false;
     }
     if message == WM_KEYDOWN && event.wParam == usize::from(super::VK_ESCAPE) {
+        gesture_trail::close();
         return tracker(Tracker::cancel);
     }
     if event.hwnd != press.hwnd {
@@ -91,7 +93,10 @@ pub(super) fn consume(event: &MSG) -> bool {
     }
     match message {
         WM_MOUSEMOVE => {
-            tracker(|t| t.drag(point(event, scale)));
+            let verdict = tracker(|t| t.drag(point(event, scale)));
+            if let Verdict::Draw { points, title } = verdict {
+                gesture_trail::draw(press.hwnd, scale, &points, title);
+            }
             true
         }
         WM_RBUTTONUP => {

@@ -6,7 +6,6 @@
     "Shell::dismiss_quit_question": "tracked:#13617",
     "Shell::install_identity": "desktop-only:linux-windows-carry-the-app-id",
     "Shell::observe_utility": "desktop-only:macos-key-window",
-    "Shell::restore_minimized": "desktop-only:the-window-manager-restores-on-activation",
-    "Shell::utility_placement": "tracked:#13548"
+    "Shell::restore_minimized": "desktop-only:the-window-manager-restores-on-activation"
   }
 }

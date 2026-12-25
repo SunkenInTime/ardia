@@ -223,11 +223,6 @@
       "status": "macOS-only",
       "reason": "macOS ScreenCaptureKit display media picker policy setter"
     },
-    "engine.setPictureInPictureClosePausesVideo": {
-      "status": "tracked",
-      "issue": 8567,
-      "reason": "Windows does not build chrome/browser/ardia/pip/ac_pip_window.cc, which owns the close-pauses-video switch, so its host passes no set_pip_close_pauses_video hook"
-    },
     "engine.setPictureInPictureGlass": {
       "status": "macOS-only",
       "reason": "macOS Liquid Glass Picture in Picture controls material toggle"

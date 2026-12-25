@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-webkit/src/page/windows/commands.rs",
+  "stubs": {
+    "focus_fullscreen_window": "desktop-only:edge-has-no-full-screen-window-of-its-own",
+    "is_held_in_fullscreen": "desktop-only:edge-has-no-full-screen-window-of-its-own",
+    "view_has_fullscreen_window": "desktop-only:edge-has-no-full-screen-window-of-its-own"
+  }
+}

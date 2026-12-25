@@ -434,7 +434,7 @@
     },
     "cliControl": {
       "macos": "implemented",
-      "windows": "tracked:#10158",
+      "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:desktop-cli-and-automation",
       "android": "desktop-only:desktop-cli-and-automation"
@@ -499,8 +499,8 @@
     },
     "commandScrollZoom": {
       "macos": "implemented",
-      "windows": "tracked:#12394",
-      "linux": "tracked:#12394",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
       "android": "desktop-only:desktop-pointer-and-keyboard-ux"
     },
@@ -513,7 +513,7 @@
     },
     "containerIndicator": {
       "macos": "implemented",
-      "windows": "tracked:#9792",
+      "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:desktop-sidebar-and-toolbar-layout",
       "android": "desktop-only:desktop-sidebar-and-toolbar-layout"
@@ -795,13 +795,10 @@
     },
     "mouseGestures": {
       "macos": "implemented",
-      "windows": "tracked:#12409",
+      "windows": "implemented",
       "linux": "tracked:#12409",
       "iphone": "desktop-only:desktop-pointer-and-keyboard-ux",
-      "android": "desktop-only:desktop-pointer-and-keyboard-ux",
-      "needs": [
-        "stub:ardia-app.mouse_gestures#install"
-      ]
+      "android": "desktop-only:desktop-pointer-and-keyboard-ux"
     },
     "mouseShortcuts": {
       "macos": "implemented",
@@ -1007,13 +1004,10 @@
     },
     "pipClosePausesVideo": {
       "macos": "implemented",
-      "windows": "tracked:#8567",
+      "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:phones-pause-a-closed-picture-in-picture",
-      "android": "desktop-only:phones-pause-a-closed-picture-in-picture",
-      "needs": [
-        "op:engine.setPictureInPictureClosePausesVideo"
-      ]
+      "android": "desktop-only:phones-pause-a-closed-picture-in-picture"
     },
     "playingNowAcrossProfiles": {
       "macos": "implemented",
@@ -1025,13 +1019,10 @@
     },
     "popupsOpenAsTabs": {
       "macos": "implemented",
-      "windows": "tracked:#7167",
-      "linux": "tracked:#7167",
+      "windows": "implemented",
+      "linux": "implemented",
       "iphone": "tracked:#11987",
-      "android": "tracked:#11987",
-      "needs": [
-        "op:tab.openPopupWindow"
-      ]
+      "android": "tracked:#11987"
     },
     "pressMotion": {
       "macos": "implemented",
@@ -1308,7 +1299,7 @@
     },
     "tabCornerRadius": {
       "macos": "implemented",
-      "windows": "tracked:#8144",
+      "windows": "implemented",
       "linux": "tracked:#8144",
       "iphone": "implemented",
       "android": "implemented",

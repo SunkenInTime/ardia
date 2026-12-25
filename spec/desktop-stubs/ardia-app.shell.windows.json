@@ -7,7 +7,6 @@
     "Shell::install_controls": "desktop-only:windows-prompts-are-native-dialogs",
     "Shell::observe_browser": "desktop-only:windows-reads-geometry-when-asked",
     "Shell::observe_utility": "desktop-only:macos-key-window",
-    "Shell::restore_minimized": "desktop-only:gpui-activation-restores-the-window",
-    "Shell::utility_placement": "tracked:#13548"
+    "Shell::restore_minimized": "desktop-only:gpui-activation-restores-the-window"
   }
 }

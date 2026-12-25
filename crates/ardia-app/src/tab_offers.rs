@@ -111,6 +111,11 @@ impl AppCoordinator {
             refuse("no window");
             return;
         };
+        log::debug!(
+            "an offered tab wants {window}: foreground {}, pop-up {:?}",
+            offer.foreground,
+            offer.popup
+        );
         self.note_offered_link_click(&offer);
         match engine.adopt_offer(engine_window, &offer.id) {
             Ok(tab) => {

@@ -9,17 +9,17 @@ use ardia_theme::layout::{
 
 use crate::coordinator::AppCoordinator;
 
-pub(crate) fn popup_frame(asked: PopupBounds, home: LogicalRect) -> Frame {
-    let side = |asked: Option<f64>, axis: usize, bar: f32| {
+pub(crate) fn popup_frame(asked: PopupBounds, home: LogicalRect, inset: f32) -> Frame {
+    let side = |asked: Option<f64>, axis: usize, around: f32| {
         let usable = asked.filter(|side| side.is_finite() && *side > 0.0);
         usable
             .map_or(f64::from(LITTLE_ARDIA_DEFAULT_SIZE[axis]), |side| {
-                side + f64::from(bar)
+                side + f64::from(around)
             })
             .max(f64::from(LITTLE_ARDIA_MIN_SIZE[axis]))
     };
-    let width = side(asked.width, 0, 0.0);
-    let height = side(asked.height, 1, LITTLE_ARDIA_BAR_HEIGHT);
+    let width = side(asked.width, 0, 2.0 * inset);
+    let height = side(asked.height, 1, LITTLE_ARDIA_BAR_HEIGHT + inset);
     let place = |asked: Option<f64>, start: f64, room: f64, own: f64| {
         asked
             .filter(|at| at.is_finite())
@@ -69,7 +69,11 @@ impl AppCoordinator {
             kind: WindowKind::LittleArdia,
             profile,
             url: None,
-            frame: Some(popup_frame(asked, around)),
+            frame: Some(popup_frame(
+                asked,
+                around,
+                state.settings.page_frame_inset(false, false),
+            )),
         });
         let Some((popup, Some(placeholder))) = opened
             .ok()
@@ -119,10 +123,10 @@ mod tests {
     fn a_popup_gets_the_room_its_page_asked_for_below_the_bar() {
         let home = LogicalRect::new(100.0, 50.0, 1200.0, 800.0);
         let bar = f64::from(LITTLE_ARDIA_BAR_HEIGHT);
-        let placed = popup_frame(asked(Some(30.0), Some(40.0), Some([500.0, 600.0])), home);
-        assert_eq!(placed, Frame::new(30.0, 40.0, 500.0, 600.0 + bar));
-        let centered = popup_frame(asked(None, None, Some([500.0, 600.0])), home);
-        assert_eq!(centered, Frame::new(450.0, 131.0, 500.0, 600.0 + bar));
+        let placed = popup_frame(asked(Some(30.0), Some(40.0), Some([500.0, 600.0])), home, 9.0);
+        assert_eq!(placed, Frame::new(30.0, 40.0, 518.0, 609.0 + bar));
+        let centered = popup_frame(asked(None, None, Some([500.0, 600.0])), home, 9.0);
+        assert_eq!(centered, Frame::new(441.0, 127.0, 518.0, 609.0 + bar));
     }
 
     #[test]
@@ -130,12 +134,12 @@ mod tests {
         let home = LogicalRect::new(0.0, 0.0, 400.0, 200.0);
         let [width, height] = LITTLE_ARDIA_MIN_SIZE.map(f64::from);
         for size in [[1.0, 1.0], [f64::NAN, -4.0]] {
-            let frame = popup_frame(asked(None, None, Some(size)), home);
+            let frame = popup_frame(asked(None, None, Some(size)), home, 9.0);
             assert!(frame.width >= width && frame.height >= height);
             assert_eq!([frame.x, frame.y], [0.0, 0.0]);
         }
         let [width, height] = LITTLE_ARDIA_DEFAULT_SIZE.map(f64::from);
-        let unsized_popup = popup_frame(asked(None, None, None), home);
+        let unsized_popup = popup_frame(asked(None, None, None), home, 9.0);
         assert_eq!([unsized_popup.width, unsized_popup.height], [width, height]);
     }
 }
