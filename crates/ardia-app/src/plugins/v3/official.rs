@@ -194,7 +194,12 @@ fn checked_manifest(bytes: &[u8], name: &str) -> Result<ManifestV3, String> {
 }
 
 fn place_first(stage: &Path, target: &Path) -> Result<(), String> {
-    if crate::library_actions::exclusive_rename_path(stage, target) {
+    let placed = ardia_fs::placing::once_free(|| {
+        crate::library_actions::exclusive_rename_path(stage, target)
+            .then_some(())
+            .ok_or_else(std::io::Error::last_os_error)
+    });
+    if placed.is_ok() {
         return Ok(());
     }
     Err(if std::fs::symlink_metadata(target).is_ok() {
@@ -208,12 +213,12 @@ fn swap_in(stage: &Path, target: &Path) -> Result<Option<PathBuf>, String> {
     let parked = parked_path(target);
     let had = std::fs::symlink_metadata(target).is_ok();
     if had {
-        step(|| std::fs::rename(target, &parked))
+        step(|| ardia_fs::placing::rename(target, &parked))
             .map_err(|error| format!("the earlier copy couldn't be moved aside ({error})"))?;
     }
-    if let Err(error) = step(|| std::fs::rename(stage, target)) {
+    if let Err(error) = step(|| ardia_fs::placing::rename(stage, target)) {
         if had {
-            let _ = step(|| std::fs::rename(&parked, target));
+            let _ = step(|| ardia_fs::placing::rename(&parked, target));
         }
         return Err(format!("the new copy couldn't be put in place ({error})"));
     }
@@ -223,7 +228,7 @@ fn swap_in(stage: &Path, target: &Path) -> Result<Option<PathBuf>, String> {
 fn swap_back(target: &Path, parked: Option<PathBuf>) {
     step(|| discard(target));
     if let Some(parked) = parked {
-        let _ = step(|| std::fs::rename(parked, target));
+        let _ = step(|| ardia_fs::placing::rename(&parked, target));
     }
 }
 

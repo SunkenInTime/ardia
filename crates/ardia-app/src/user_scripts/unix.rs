@@ -29,8 +29,9 @@ fn names_a_link(problem: &io::Error) -> bool {
     matches!(problem.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
 }
 
-pub fn stamp_of(meta: &std::fs::Metadata) -> String {
-    format!(
+pub fn stamp_of(file: &File) -> io::Result<String> {
+    let meta = file.metadata()?;
+    Ok(format!(
         "{}:{}:{:o}:{}:{}.{}:{}.{}",
         meta.dev(),
         meta.ino(),
@@ -40,7 +41,7 @@ pub fn stamp_of(meta: &std::fs::Metadata) -> String {
         meta.mtime_nsec(),
         meta.ctime(),
         meta.ctime_nsec()
-    )
+    ))
 }
 
 impl Dir {
@@ -109,9 +110,7 @@ impl Dir {
     }
 
     pub fn stamp(&self) -> io::Result<String> {
-        File::from(self.0.try_clone()?)
-            .metadata()
-            .map(|meta| stamp_of(&meta))
+        stamp_of(&File::from(self.0.try_clone()?))
     }
 
     pub fn identity(&self) -> io::Result<(u64, u64)> {

@@ -1216,7 +1216,7 @@ pub fn install_adopting(
             )?;
             let target = plugin_store.join(&name);
             if std::fs::symlink_metadata(&target).is_ok()
-                || std::fs::rename(&staged, &target).is_err()
+                || ardia_fs::placing::rename(&staged, &target).is_err()
             {
                 discard(&staged);
                 return Err("its programs couldn't be put in place".into());

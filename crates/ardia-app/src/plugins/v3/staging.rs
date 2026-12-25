@@ -123,11 +123,11 @@ pub(crate) fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
     remove_any(&backup);
     let had_target = std::fs::symlink_metadata(target).is_ok();
     if had_target {
-        std::fs::rename(target, &backup).map_err(|error| error.to_string())?;
+        ardia_fs::placing::rename(target, &backup).map_err(|error| error.to_string())?;
     }
-    if let Err(error) = std::fs::rename(staged, target) {
+    if let Err(error) = ardia_fs::placing::rename(staged, target) {
         if had_target {
-            let _ = std::fs::rename(&backup, target);
+            let _ = ardia_fs::placing::rename(&backup, target);
         }
         return Err(error.to_string());
     }

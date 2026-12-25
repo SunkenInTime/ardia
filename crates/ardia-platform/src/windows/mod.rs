@@ -12,13 +12,43 @@ pub(crate) fn set_thread_role(role: crate::scheduling::ThreadRole) -> std::io::R
     use crate::scheduling::ThreadRole;
     use windows_sys::Win32::System::Threading::{
         GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
-        THREAD_PRIORITY_BELOW_NORMAL,
+        THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
     };
+    if role == ThreadRole::SharesLocks {
+        save_power()?;
+    }
     let priority = match role {
         ThreadRole::Interactive => THREAD_PRIORITY_ABOVE_NORMAL,
         ThreadRole::Utility => THREAD_PRIORITY_BELOW_NORMAL,
+        ThreadRole::SharesLocks => THREAD_PRIORITY_NORMAL,
     };
     if unsafe { SetThreadPriority(GetCurrentThread(), priority) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn save_power() -> std::io::Result<()> {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadInformation, THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED, THREAD_POWER_THROTTLING_STATE,
+        ThreadPowerThrottling,
+    };
+    let efficient = THREAD_POWER_THROTTLING_STATE {
+        Version: THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+    };
+    let set = unsafe {
+        SetThreadInformation(
+            GetCurrentThread(),
+            ThreadPowerThrottling,
+            (&raw const efficient).cast(),
+            size_of::<THREAD_POWER_THROTTLING_STATE>() as u32,
+        )
+    };
+    if set != 0 {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
@@ -102,6 +132,24 @@ mod tests {
         }
         drop(ask);
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_thread_that_shares_locks_saves_power_but_is_never_starved() {
+        use crate::scheduling::ThreadRole;
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_NORMAL,
+        };
+        std::thread::spawn(|| {
+            assert!(ThreadRole::Utility.apply());
+            ThreadRole::SharesLocks.try_apply().unwrap();
+            assert_eq!(
+                unsafe { GetThreadPriority(GetCurrentThread()) },
+                THREAD_PRIORITY_NORMAL
+            );
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

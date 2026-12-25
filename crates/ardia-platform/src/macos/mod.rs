@@ -12,7 +12,7 @@ pub(crate) fn set_thread_role(role: crate::scheduling::ThreadRole) -> std::io::R
     use crate::scheduling::ThreadRole;
     let qos = match role {
         ThreadRole::Interactive => libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE,
-        ThreadRole::Utility => libc::qos_class_t::QOS_CLASS_UTILITY,
+        ThreadRole::Utility | ThreadRole::SharesLocks => libc::qos_class_t::QOS_CLASS_UTILITY,
     };
     match unsafe { libc::pthread_set_qos_class_self_np(qos, 0) } {
         0 => Ok(()),

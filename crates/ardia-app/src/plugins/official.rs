@@ -515,7 +515,7 @@ impl Store {
             std::io::copy(archive, &mut out)?;
             set_file_mode(&out, 0o444)
         })();
-        if let Err(e) = written.and_then(|_| std::fs::rename(&kept, &archive_path)) {
+        if let Err(e) = written.and_then(|_| ardia_fs::placing::rename(&kept, &archive_path)) {
             let _ = std::fs::remove_file(&kept);
             discard(staged);
             return Err(refused(
@@ -526,7 +526,7 @@ impl Store {
         let placed = if copy.exists() {
             Err(FetchCause::Folder)
         } else {
-            std::fs::rename(staged, &copy).map_err(|e| FetchCause::of_file(&e))
+            ardia_fs::placing::rename(staged, &copy).map_err(|e| FetchCause::of_file(&e))
         };
         if let Err(cause) = placed {
             let _ = std::fs::remove_file(&archive_path);

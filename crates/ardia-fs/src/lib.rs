@@ -13,6 +13,7 @@ pub mod durable;
 pub mod file_coordination;
 pub mod fs_modes;
 pub mod opened_file;
+pub mod placing;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 #[cfg(unix)]

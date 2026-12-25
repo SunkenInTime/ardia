@@ -13,7 +13,7 @@ pub(crate) fn set_thread_role(role: crate::scheduling::ThreadRole) -> std::io::R
     let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
     let target = match role {
         ThreadRole::Interactive if nice == 0 => -2,
-        ThreadRole::Utility if nice < 5 => 5,
+        ThreadRole::Utility | ThreadRole::SharesLocks if nice < 5 => 5,
         _ => return Ok(()),
     };
     if unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, target) } == 0 {

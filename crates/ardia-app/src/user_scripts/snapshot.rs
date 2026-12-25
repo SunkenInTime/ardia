@@ -62,7 +62,7 @@ pub(super) fn read_text(dir: &Dir, name: &str, limit: u64) -> io::Result<Option<
     let Some(file) = dir.file(name)? else {
         return Ok(None);
     };
-    let stamp = tree::stamp_of(&file.metadata()?);
+    let stamp = tree::stamp_of(&file)?;
     read_limited(file, limit).map(|text| Some((text, stamp)))
 }
 
@@ -126,11 +126,11 @@ fn check_file(ext: &Dir, relative: &str, at: &str, token: &mut String) -> Result
     let current = owned.as_ref().unwrap_or(ext);
     match current.file(last) {
         Ok(Some(file)) => {
-            let stamp = file.metadata().map_err(|_| missing())?;
+            let stamp = tree::stamp_of(&file).map_err(|_| missing())?;
             token.push('|');
             token.push_str(relative);
             token.push('=');
-            token.push_str(&tree::stamp_of(&stamp));
+            token.push_str(&stamp);
             Ok(())
         }
         Ok(None) => Err(missing()),

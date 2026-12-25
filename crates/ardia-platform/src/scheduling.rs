@@ -2,6 +2,7 @@
 pub enum ThreadRole {
     Interactive,
     Utility,
+    SharesLocks,
 }
 
 impl ThreadRole {

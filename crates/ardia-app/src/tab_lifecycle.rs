@@ -1114,7 +1114,7 @@ impl AppCoordinator {
         let spawned = std::thread::Builder::new()
             .name("ardia-tab-lifecycle-tick".into())
             .spawn(move || {
-                ardia_platform::scheduling::ThreadRole::Utility.apply();
+                ardia_platform::scheduling::ThreadRole::SharesLocks.apply();
                 let mut ticker = LifecycleTicker::new(Instant::now() + LIFECYCLE_TICK);
                 let mut on_queue = |coordinator: &Arc<AppCoordinator>| {
                     coordinator.post(|coordinator| {

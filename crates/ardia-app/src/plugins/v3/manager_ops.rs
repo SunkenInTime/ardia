@@ -164,7 +164,7 @@ impl Manager {
             let _ = std::fs::remove_dir_all(&staged);
         })?;
         let _ = std::fs::remove_dir_all(&target);
-        std::fs::rename(&staged, &target).map_err(|error| error.to_string())?;
+        ardia_fs::placing::rename(&staged, &target).map_err(|error| error.to_string())?;
         self.discover_locked();
         self.retire_leftovers(&manifest.id);
         self.env.changed();

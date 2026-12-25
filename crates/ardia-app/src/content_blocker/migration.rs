@@ -59,7 +59,7 @@ pub fn migrate_legacy_storage(chromium_data_dir: &Path) {
             let _ = std::fs::remove_dir_all(&staging);
             continue;
         }
-        if let Err(err) = std::fs::rename(&staging, &current) {
+        if let Err(err) = ardia_fs::placing::rename(&staging, &current) {
             log::warn!("[blocker] legacy storage move failed: {err}");
             let _ = std::fs::remove_dir_all(&staging);
         }
