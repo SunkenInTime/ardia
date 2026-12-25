@@ -131,6 +131,9 @@ ac_passwords_logins.cc
 ac_passwords_replace.cc
 ac_permission_prompts.cc
 ac_permission_prompts.h
+ac_pip_caption_layout.h
+ac_pip_captions.cc
+ac_pip_captions.h
 ac_process.cc
 ac_profile_deletion.cc
 ac_profile_deletion.h

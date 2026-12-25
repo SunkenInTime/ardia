@@ -98,6 +98,7 @@ chromium-ungoogled-disable-default-extensions.patch
 chromium-ungoogled-disable-missing-key-warning.patch
 chromium-ungoogled-mime-util-ymp.patch
 chromium-extension-tab-move-closing-window.patch
+chromium-extension-app-windows.patch
 chromium-webstore-icon-optional.patch
 chromium-enterprise-context-info.patch
 chromium-password-store-conditional-writes.patch
@@ -124,6 +125,7 @@ chromium-adaptive-dark-web-content.patch
 chromium-hidden-document-pip-focus.patch
 chromium-pip-document-observer-ends-with-its-window.patch
 chromium-extension-tab-opener.patch
+chromium-extension-tab-activation.patch
 chromium-user-script-listener-per-profile.patch
 chromium-hidden-window-navigate.patch
 chromium-isolated-world-trusted-events.patch
@@ -138,6 +140,7 @@ chromium-console-flood-limit.patch
 chromium-split-view-needs-new-active-tab.patch
 chromium-page-storage-open-retry.patch
 chromium-blank-page-embedded-document.patch
+chromium-desktop-pip-captions.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch
