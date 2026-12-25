@@ -7,13 +7,16 @@ use ardia_state::{Action, BrowserState, WindowId};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext, ClipboardItem, Context, Entity, FontWeight,
     IntoElement, MouseButton, ParentElement, Render, Styled, Subscription, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, prelude::*,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind, WindowOptions, div,
+    prelude::*,
 };
 
 use crate::host::UiHost;
 use crate::look::{Look, ui_font};
 use crate::omnibox::labels::{clip_row_text, suggestion_labels};
-use crate::omnibox::provider_queries::{discover_providers, query_providers, window_profile};
+use crate::omnibox::provider_queries::{
+    discover_providers, query_engine, query_providers, window_profile,
+};
 use crate::omnibox::{
     CommandPanel, Disposition, IndexReady, Outcome, PanelKey, PanelRequest, SUGGESTION_LIMIT,
     Variant,
@@ -112,6 +115,7 @@ fn options(background: bool, cx: &App) -> WindowOptions {
             traffic_light_position: None,
         }),
         window_background: WindowBackgroundAppearance::Transparent,
+        window_decorations: Some(WindowDecorations::Client),
         focus: !background,
         show: true,
         kind: WindowKind::PopUp,
@@ -142,8 +146,7 @@ pub fn open(
             Some(host.store()),
             crate::press_telemetry::dead_click::Surface::LittleSearch,
         );
-        #[cfg(target_os = "macos")]
-        window.set_native_titlebar_visibility(false);
+        crate::platform::set_native_titlebar_visibility(window, false);
         cx.new(|cx| LittleSearchView::new(host, window, cx))
     })?;
     Ok(handle.into())
@@ -291,7 +294,7 @@ impl LittleSearchView {
             return;
         }
         match event {
-            InputEvent::Changed { deleting } => {
+            InputEvent::Changed { edit } => {
                 self.state = self.host.store().snapshot();
                 let state = Arc::clone(&self.state);
                 self.panel.providers =
@@ -299,7 +302,7 @@ impl LittleSearchView {
                 self.panel.refresh(
                     &state,
                     &self.window_id,
-                    *deleting,
+                    *edit,
                     ardia_state::store::now_ms(),
                     cx,
                 );
@@ -307,9 +310,9 @@ impl LittleSearchView {
                 self.request_providers(window, cx);
                 cx.notify();
             }
-            InputEvent::Submit(_) => {
+            InputEvent::Submit(kind) => {
                 let engine = self.state.default_search_engine();
-                let outcome = self.panel.submit(Disposition::Current, &engine, cx);
+                let outcome = self.panel.submit_in_place(*kind, &engine, cx);
                 self.run_outcome(outcome, window, cx);
             }
             InputEvent::Cancel => {
@@ -415,31 +418,29 @@ impl LittleSearchView {
 
     fn request_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = Arc::clone(&self.state);
-        let Some(ask) = self.panel.begin_remote(&state, &self.window_id) else {
-            return;
-        };
-        let reply = self
-            .host
-            .search_suggestions(ask.profile.clone(), ask.url.clone());
-        cx.spawn_in(window, async move |view, cx| {
-            let body = reply.await.ok().flatten();
-            let _ = view.update_in(cx, |this, _, cx| {
+        query_engine(
+            &self.host,
+            &state,
+            &self.window_id,
+            &mut self.panel,
+            window,
+            cx,
+            |this: &mut Self, ask, body, cx| {
                 if this.dismissed {
                     return;
                 }
                 let state = Arc::clone(&this.state);
                 this.panel.take_remote(
-                    &ask,
-                    body.as_deref(),
+                    ask,
+                    body,
                     &state,
                     &this.window_id,
                     ardia_state::store::now_ms(),
                     cx,
                 );
                 cx.notify();
-            });
-        })
-        .detach();
+            },
+        );
     }
 
     fn request_providers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -547,7 +548,9 @@ impl Render for LittleSearchView {
                 }
             }))
             .on_key_down(cx.listener(|this, event, window, cx| {
-                if let Some(key) = crate::omnibox::view::panel_key(event) {
+                if let Some(key) =
+                    crate::omnibox::view::panel_key(event, crate::platform::current(cx))
+                {
                     cx.stop_propagation();
                     this.handle_key(key, window, cx);
                 }

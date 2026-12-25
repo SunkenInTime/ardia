@@ -207,4 +207,17 @@ mod tests {
         assert!(!same_icon(Some("❤"), None));
         assert!(same_icon(None, None));
     }
+
+    #[test]
+    fn the_phones_show_every_emoji_in_the_picker_as_it_is() {
+        use ardia_browsing_core::icon_face::{IconFace, icon_face};
+        let picker: Vec<&str> = emoji_sections()
+            .iter()
+            .flat_map(|section| section.emoji.iter().map(|entry| entry.emoji))
+            .collect();
+        assert!(picker.len() > 1_800);
+        for emoji in picker {
+            assert_eq!(icon_face(emoji), Some(IconFace::Emoji(emoji.to_owned())));
+        }
+    }
 }

@@ -109,6 +109,7 @@ fn sidebar_text_stage(appearance: &str, minimalism: bool) -> (Shot, AnyWindowHan
             ardia_ui::open_settings_window(shared, cx)
         })
         .expect("settings open");
+    paint_groups_like_a_real_window(&mut shot.cx, settings);
     shot.settle();
     ardia_ui::sidebar::motion_clock::advance(REVEAL_FLASH_OUTLASTED);
     shot.settle();

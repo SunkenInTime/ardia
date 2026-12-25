@@ -7,9 +7,11 @@ struct DeckGridView: View {
   let deck: DeckModel
   let geometry: DeckGeometry
   let thumbnails: TabThumbnails
+  let hiddenID: String?
   let openingID: String?
   let morph: Namespace.ID?
   let actions: DeckCardActions
+  let onBackgroundTap: () -> Void
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var position = ScrollPosition(idType: String.self)
@@ -25,7 +27,7 @@ struct DeckGridView: View {
             tab: tab,
             layout: layout,
             isSelected: tab.id == deck.snapshot.selectedId,
-            isHidden: tab.id == openingID || (tab.id == deck.draggingID && Self.tracksDragSessions),
+            isHidden: tab.id == hiddenID || tab.id == openingID || (tab.id == deck.draggingID && Self.tracksDragSessions),
             isCovered: deck.menuCoveredID == tab.id,
             thumbnails: thumbnails,
             snapshot: deck.snapshot,
@@ -49,10 +51,17 @@ struct DeckGridView: View {
       -scroll.contentOffset.y
     } action: { _, top in
       deck.gridContentTop = top
+      deck.gridScrollReady = true
     }
     .modifier(DeckGridFade(layout: layout))
     .scrollIndicators(.hidden)
     .scrollDismissesKeyboard(.immediately)
+    .contentShape(.rect)
+    .gesture(SpatialTapGesture().onEnded { tap in
+      let contentTop = deck.gridContentTop
+      let point = CGPoint(x: tap.location.x, y: tap.location.y - contentTop)
+      if layout.isBackground(point, count: deck.tabs.count, contentTop: contentTop, geometry: geometry) { onBackgroundTap() }
+    })
     .onAppear {
       if let selected = deck.snapshot.selectedId, deck.tabs.contains(where: { $0.id == selected }) {
         position.scrollTo(id: selected, anchor: .center)

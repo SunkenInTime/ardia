@@ -5,6 +5,7 @@ use std::path::Path;
 #[cfg(unix)]
 use std::path::PathBuf;
 
+use ardia_fs::settled_times::AskedAt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -122,8 +123,17 @@ fn cached_entries(_path: &Path, _meta: &std::fs::Metadata) -> Option<Vec<StoredA
 }
 
 #[cfg(unix)]
-fn remember_entries(path: &Path, meta: &std::fs::Metadata, entries: &[StoredApproval]) {
+fn remember_entries(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    entries: &[StoredApproval],
+    asked_at: AskedAt,
+) {
     let stamp = FileStamp::of(meta);
+    if !asked_at.sees_every_later_change_to(meta) {
+        evict_cache(path);
+        return;
+    }
     APPROVALS_CACHE.with(|cache| {
         if cache.len() >= APPROVALS_CACHE_LIMIT {
             cache.clear();
@@ -139,7 +149,13 @@ fn remember_entries(path: &Path, meta: &std::fs::Metadata, entries: &[StoredAppr
 }
 
 #[cfg(not(unix))]
-fn remember_entries(_path: &Path, _meta: &std::fs::Metadata, _entries: &[StoredApproval]) {}
+fn remember_entries(
+    _path: &Path,
+    _meta: &std::fs::Metadata,
+    _entries: &[StoredApproval],
+    _asked_at: AskedAt,
+) {
+}
 
 fn filter_live(entries: Vec<StoredApproval>, now_seconds: f64) -> Loaded {
     let live: Vec<StoredApproval> = entries
@@ -155,6 +171,7 @@ fn filter_live(entries: Vec<StoredApproval>, now_seconds: f64) -> Loaded {
 
 pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
     let path = dir.join(FILE_NAME);
+    let asked_at = AskedAt::now();
     let (file, meta) = match crate::opened_file::open(&path, crate::opened_file::Links::Refuse) {
         crate::opened_file::Opened::File(file, meta) => (file, meta),
         crate::opened_file::Opened::Missing => {
@@ -197,7 +214,7 @@ pub fn load(dir: &Path, now_seconds: f64) -> Loaded {
         .and_then(|bytes| serde_json::from_slice::<Vec<StoredApproval>>(&bytes).ok());
     match parsed {
         Some(entries) => {
-            remember_entries(&path, &meta, &entries);
+            remember_entries(&path, &meta, &entries, asked_at);
             filter_live(entries, now_seconds)
         }
         None => {
@@ -389,6 +406,26 @@ mod tests {
                 .expect("file")
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_only_remembered_once_a_later_change_would_show_in_its_times() {
+        use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+        let dir = tempfile::tempdir().expect("dir");
+        write(
+            dir.path(),
+            r#"[{"key":"a","name":"n","signedBy":"x","added":1}]"#,
+        );
+        let path = dir.path().join(FILE_NAME);
+        let remembered = || {
+            assert_eq!(load(dir.path(), 50.0).entries.len(), 1);
+            let meta = std::fs::metadata(&path).expect("meta");
+            cached_entries(&path, &meta).is_some()
+        };
+        for (after, kept) in [(std::time::Duration::ZERO, false), (FILE_TIME_STEP, true)] {
+            assert_eq!(after_the_last_change(&path, after, remembered), kept);
         }
     }
 }

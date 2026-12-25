@@ -707,3 +707,21 @@ fn a_prewarmed_value_needs_no_probe_on_first_use_and_forget_probes_again() {
     assert_eq!(WARM_CACHE.get(warm_probe, || {}), 3);
     assert_eq!(WARM_PROBES.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn a_probe_that_crashed_drops_its_waiters_and_lets_the_next_one_answer() {
+    static CRASHED: ProbeCache<u8> = ProbeCache::new(Duration::from_secs(60));
+    let soon = Duration::from_secs(60);
+    let (tell, told) = std::sync::mpsc::channel::<()>();
+    let probe = || std::panic::resume_unwind(Box::new("told to crash"));
+    assert_eq!(CRASHED.peek(probe, move || tell.send(()).unwrap()), None);
+    assert_eq!(
+        told.recv_timeout(soon),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+        "asking again right away would crash again and again"
+    );
+    let (tell, told) = std::sync::mpsc::channel();
+    assert_eq!(CRASHED.peek(|| 7, move || tell.send(()).unwrap()), None);
+    assert_eq!(told.recv_timeout(soon), Ok(()));
+    assert_eq!(CRASHED.peek(|| 8, || {}), Some(7));
+}

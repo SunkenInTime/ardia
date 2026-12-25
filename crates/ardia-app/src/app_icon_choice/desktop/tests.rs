@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::{load, note, saved_by, taskbar};
 use crate::app_icon_choice::{current, set, shown};
@@ -74,6 +75,95 @@ fn a_save_held_at_its_rename_keeps_saved_by_waiting_until_it_lands() {
         saved_in(data.path()),
         serde_json::json!({ "icon": "ocean" })
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    Saved,
+    Refused,
+    Crashed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pick {
+    ends: Ends,
+    next_comes_meanwhile: bool,
+}
+
+const PICKS: [&str; 3] = ["ocean", "midnight", "noir"];
+
+fn pick_in_turn(
+    picks: &Arc<[Pick]>,
+    at: usize,
+    writes: &Arc<super::Writes>,
+    ended: &Arc<AtomicUsize>,
+) {
+    let pick = picks[at];
+    let (later, kept, counted) = (Arc::clone(picks), Arc::clone(writes), Arc::clone(ended));
+    *super::held(&writes.after_write) = Some(Box::new(move || {
+        counted.store(at + 1, Ordering::Relaxed);
+        if pick.next_comes_meanwhile {
+            pick_in_turn(&later, at + 1, &kept, &counted);
+        }
+        if pick.ends == Ends::Crashed {
+            std::panic::resume_unwind(Box::new("told to crash"));
+        }
+        pick.ends == Ends::Saved
+    }));
+    assert!(super::save(PICKS[at]));
+}
+
+fn every_order_of_picks() -> Vec<Vec<Pick>> {
+    let longer = |before: &[Vec<Pick>], arrivals: &[bool]| {
+        let mut orders = Vec::new();
+        for order in before {
+            for ends in [Ends::Saved, Ends::Refused, Ends::Crashed] {
+                for &next_comes_meanwhile in arrivals {
+                    let pick = Pick {
+                        ends,
+                        next_comes_meanwhile,
+                    };
+                    orders.push([order.as_slice(), &[pick]].concat());
+                }
+            }
+        }
+        orders
+    };
+    let mut before = vec![Vec::new()];
+    let mut all = Vec::new();
+    for _ in PICKS {
+        all.extend(longer(&before, &[false]));
+        before = longer(&before, &[true, false]);
+    }
+    all
+}
+
+#[test]
+fn every_order_of_three_picks_that_save_fail_or_crash_ends_and_never_holds_up_a_quit() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let data = tempfile::tempdir().unwrap();
+    launch_in(data.path());
+    let writes = super::STORE.with(|store| Arc::clone(&store.writes));
+    let orders = every_order_of_picks();
+    assert_eq!(orders.len(), 3 + 6 * 3 + 6 * 6 * 3);
+    for picks in orders {
+        let picks: Arc<[Pick]> = picks.into();
+        let ended = Arc::new(AtomicUsize::new(0));
+        let mut at = 0;
+        while at < picks.len() {
+            pick_in_turn(&picks, at, &writes, &ended);
+            let quit = saved_by(std::time::Instant::now() + std::time::Duration::from_secs(10));
+            assert!(quit.finished, "a quit waits: {picks:?}");
+            let last = ended.load(Ordering::Relaxed);
+            assert!(last > at, "a pick wasn't saved: {picks:?}");
+            assert_eq!(quit.succeeded, picks[last - 1].ends == Ends::Saved);
+            assert_eq!(
+                saved_in(data.path()),
+                serde_json::json!({ "icon": PICKS[last - 1] })
+            );
+            at = last;
+        }
+    }
 }
 
 #[test]

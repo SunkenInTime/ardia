@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use crate::content::load_color::LoadColors;
 use crate::primitives::gradient_fill::gradient_fill;
 use crate::primitives::tokens::{duration, ease};
 use crate::scale::px;
@@ -9,12 +10,19 @@ use gpui::{
     prelude::FluentBuilder,
 };
 
+mod follow;
 mod pulse;
+mod sheen;
+mod stops;
 
+use follow::Reach;
+pub use follow::{FINISH_RATE, FOLLOW_RATE, Follow, Pace, TRICKLE_CEILING};
 pub use pulse::{
     PULSE_CALM, PULSE_LOW, PULSE_PERIOD, PULSE_QUIET, PULSE_STEP, Pulse, pulse_brightness,
     pulse_since,
 };
+pub use sheen::{BLEND_START, SHEEN_STRENGTH, banded, sheen_phase, washes};
+pub use stops::{Stop, product, stop_at};
 
 pub const FLOOR: f32 = 0.1;
 pub const TAIL: f32 = 120.0;
@@ -41,8 +49,6 @@ pub const PROGRESS: Duration = duration::SLOW;
 pub const FINISH: Duration = duration::SLOWER;
 pub const HOLD: Duration = duration::MEDIUM;
 pub const HIDE: Duration = duration::SLOW;
-
-pub type Stop = (f32, f32);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Front {
@@ -168,25 +174,12 @@ pub fn front_fade(plate: &Plate, width: f32, travel: f32, side: &[Stop]) -> Vec<
     if width <= 0.0 || plate_w <= 0.0 {
         return vec![(0.0, 0.0), (1.0, 0.0)];
     }
-    let mut at: Vec<f32> = plate
+    let front: Vec<Stop> = plate
         .fade
         .iter()
-        .map(|(x, _)| (travel + x * plate_w) / width)
-        .chain(side.iter().map(|(x, _)| *x))
-        .chain([0.0, 1.0])
-        .filter(|x| x.is_finite())
-        .map(|x| x.clamp(0.0, 1.0))
+        .map(|(x, alpha)| ((travel + x * plate_w) / width, *alpha))
         .collect();
-    at.sort_by(f32::total_cmp);
-    at.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
-    at.into_iter()
-        .map(|x| {
-            (
-                x,
-                stop_at(&plate.fade, (x * width - travel) / plate_w) * stop_at(side, x),
-            )
-        })
-        .collect()
+    product(&front, side)
 }
 
 pub fn plates(width: f32, height: f32) -> Plates {
@@ -215,26 +208,6 @@ pub fn plates(width: f32, height: f32) -> Plates {
             extra: front.cap,
         },
     }
-}
-
-pub fn stop_at(stops: &[Stop], at: f32) -> f32 {
-    let Some(first) = stops.first() else {
-        return 0.0;
-    };
-    if at <= first.0 {
-        return first.1;
-    }
-    for pair in stops.windows(2) {
-        let ((a, va), (b, vb)) = (pair[0], pair[1]);
-        if at <= b {
-            return if b - a <= f32::EPSILON {
-                vb
-            } else {
-                va + (vb - va) * (at - a) / (b - a)
-            };
-        }
-    }
-    stops.last().map_or(0.0, |last| last.1)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -312,21 +285,24 @@ pub enum Phase {
 pub struct LoadFill {
     pub phase: Phase,
     loading_since: Option<Instant>,
-    filled: Glide,
+    filled: Follow,
     opacity: Glide,
     comet: Glide,
     anchor: f32,
-    progress: Option<f32>,
+    reported: Option<f32>,
+    reach: Reach,
     waiting: Pulse,
+    sheen_since: Option<Instant>,
     width: f32,
     shows: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LoadFrame {
     pub filled: f32,
     pub opacity: f32,
     pub comet: f32,
+    pub sheen: Option<f32>,
 }
 
 impl LoadFill {
@@ -338,12 +314,14 @@ impl LoadFill {
         LoadFill {
             phase: Phase::Idle,
             loading_since: None,
-            filled: Glide::rest(0.0, now),
+            filled: Follow::rest(0.0, now),
             opacity: Glide::rest(0.0, now),
             comet: Glide::rest(0.0, now),
             anchor: 0.0,
-            progress: None,
+            reported: None,
+            reach: Reach::new(now),
             waiting: Pulse::rest(now),
+            sheen_since: None,
             width: 0.0,
             shows,
         }
@@ -360,43 +338,57 @@ impl LoadFill {
         self.opacity.go(1.0, SHOW, Duration::ZERO, false, now);
         self.anchor = progress;
         self.waiting.wait_from((!still).then_some(now), now);
-        self.progress = None;
-        self.refit(progress, now, still);
+        self.reported = Some(progress);
+        self.reach.start(progress, now);
+        self.refit(now, still);
     }
 
-    fn refit(&mut self, progress: f32, now: Instant, still: bool) {
+    fn advance(&mut self, progress: f32, now: Instant, still: bool) {
+        if self.reported != Some(progress) {
+            self.reported = Some(progress);
+            if progress - self.anchor >= PULSE_STEP {
+                self.anchor = progress;
+                self.waiting.wait_from((!still).then_some(now), now);
+            }
+        }
+        self.reach.step(progress, now, still);
+        self.refit(now, still);
+    }
+
+    fn refit(&mut self, now: Instant, still: bool) {
         if self.width <= 0.0 {
             return;
         }
-        let to = filled_at(progress, self.width);
-        if self.progress == Some(progress) && (self.filled.to - to).abs() < 1e-4 {
-            return;
-        }
-        self.progress = Some(progress);
+        let to = filled_at(self.reach.at(), self.width);
         if still {
             self.filled.set(to, now);
-        } else {
-            self.filled.go(to, PROGRESS, Duration::ZERO, false, now);
+        } else if (self.filled.target() - to).abs() >= 1e-5 {
+            self.filled.aim(to, FOLLOW_RATE, now);
         }
     }
 
     fn finish(&mut self, now: Instant, still: bool) {
         self.phase = Phase::Finishing;
         self.waiting.wait_from(None, now);
-        self.progress = None;
+        self.reported = None;
         if still {
             self.filled.set(1.0, now);
             self.comet.set(1.0, now);
             self.opacity.go(0.0, HIDE, HOLD, true, now);
         } else {
-            self.filled.go(1.0, FINISH, Duration::ZERO, false, now);
+            self.filled.aim(1.0, FINISH_RATE, now);
             self.comet.go(1.0, FINISH, Duration::ZERO, false, now);
             self.opacity.go(0.0, HIDE, FINISH + HOLD, true, now);
         }
     }
 
+    pub fn follow(&mut self, pace: Pace) {
+        if self.reach.follow(pace) {
+            self.anchor = 0.0;
+        }
+    }
+
     pub fn sync(&mut self, loading: bool, progress: f32, width: f32, now: Instant, still: bool) {
-        let resized = (self.width - width).abs() > 0.25;
         self.width = width;
         if loading {
             let since = *self.loading_since.get_or_insert(now);
@@ -404,16 +396,7 @@ impl LoadFill {
             if lasting && self.phase != Phase::Loading {
                 self.show(progress, now, still);
             } else if self.phase == Phase::Loading {
-                if self.progress != Some(progress) {
-                    if progress < self.anchor || progress - self.anchor >= PULSE_STEP {
-                        self.anchor = progress;
-                        self.waiting.wait_from((!still).then_some(now), now);
-                    }
-                    self.refit(progress, now, still);
-                } else if resized {
-                    self.progress = None;
-                    self.refit(progress, now, still);
-                }
+                self.advance(progress, now, still);
                 if still {
                     self.waiting = Pulse::rest(now);
                 }
@@ -427,6 +410,11 @@ impl LoadFill {
         if self.phase == Phase::Finishing && now >= self.opacity.ends() {
             self.phase = Phase::Idle;
         }
+        self.sheen_since = if still || self.phase == Phase::Idle {
+            None
+        } else {
+            self.sheen_since.or(Some(now))
+        };
     }
 
     pub fn pulse(&self, now: Instant) -> f32 {
@@ -439,6 +427,7 @@ impl LoadFill {
             filled: self.filled.value(now),
             opacity: self.opacity.value(now) * brightness,
             comet: self.comet.value(now),
+            sheen: self.sheen_since.and_then(|since| sheen_phase(since, now)),
         }
     }
 
@@ -570,13 +559,20 @@ fn layer_alphas(frame: LoadFrame) -> (f32, f32) {
     (opacity * (1.0 - comet), opacity * comet)
 }
 
-pub fn layers(frame: LoadFrame, color: Hsla, width: f32, height: f32, radius: f32) -> gpui::Div {
+pub fn layers(
+    frame: LoadFrame,
+    colors: LoadColors,
+    width: f32,
+    height: f32,
+    radius: f32,
+) -> gpui::Div {
     let corner = rim_radius(width, height, radius);
     let shapes = plates(width, height);
     let travel = -width * (1.0 - frame.filled);
     let (steady_alpha, comet_alpha) = layer_alphas(frame);
-    let steady_color = color.opacity(steady_alpha);
-    let comet_color = color.opacity(comet_alpha);
+    let steady_color = colors.primary.opacity(steady_alpha);
+    let comet_color = colors.primary.opacity(comet_alpha);
+    let rows = lined(&banded(&GLOW), height);
     div()
         .absolute()
         .inset_0()
@@ -630,11 +626,12 @@ pub fn layers(frame: LoadFrame, color: Hsla, width: f32, height: f32, radius: f3
                 travel,
             ))
         })
+        .child(washes(frame, colors, &rows, &[(0.0, 1.0)], width, corner))
 }
 
 pub fn edge_layers(
     frame: LoadFrame,
-    color: Hsla,
+    colors: LoadColors,
     width: f32,
     height: f32,
     side: &[Stop],
@@ -643,9 +640,11 @@ pub fn edge_layers(
     let travel = -width * (1.0 - frame.filled);
     let (steady_alpha, comet_alpha) = layer_alphas(frame);
     let glow = edge_glow(height);
+    let (line, falloff) = glow.split_at(2);
+    let rows = [line, &banded(falloff)].concat();
     let layer = |stops: &[Stop], plate: &Plate, alpha: f32| {
         div().absolute().inset_0().child(
-            gradient_fill(color.opacity(alpha), stops)
+            gradient_fill(colors.primary.opacity(alpha), stops)
                 .fade(&front_fade(plate, width, travel, side)),
         )
     };
@@ -659,6 +658,7 @@ pub fn edge_layers(
         .when(comet_alpha > 0.0, |this| {
             this.child(layer(&glow, &shapes.comet, comet_alpha))
         })
+        .child(washes(frame, colors, &rows, side, width, 0.0))
 }
 
 #[derive(Clone, PartialEq)]
@@ -666,9 +666,10 @@ pub struct FieldLoadFill {
     pub id: ElementId,
     pub loading: bool,
     pub progress: f32,
+    pub pace: Pace,
     pub width: f32,
     pub height: f32,
-    pub color: Hsla,
+    pub colors: LoadColors,
     pub radius: f32,
 }
 
@@ -686,6 +687,7 @@ fn draw_field_fill(field: &FieldLoadFill, window: &mut Window, cx: &mut App) -> 
     let still = cx.reduce_motion();
     let state = window.use_keyed_state(field.id.clone(), cx, |_, _| LoadFill::new(now));
     let (frame, shown, animating) = state.update(cx, |fill, _| {
+        fill.follow(field.pace);
         fill.sync(field.loading, field.progress, field.width, now, still);
         (fill.frame(now), fill.shown(now), fill.animating(now))
     });
@@ -697,7 +699,7 @@ fn draw_field_fill(field: &FieldLoadFill, window: &mut Window, cx: &mut App) -> 
         .when(shown && frame.opacity > 0.0, |this| {
             this.child(layers(
                 frame,
-                field.color,
+                field.colors,
                 field.width,
                 field.height,
                 field.radius,
@@ -748,6 +750,34 @@ mod tests {
         assert_eq!(plates.cap.glow.last(), Some(&(1.0, 1.0)));
     }
 
+    const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 120);
+
+    fn play(
+        fill: &mut LoadFill,
+        from: Instant,
+        span: Duration,
+        frame: Duration,
+        progress_at: impl Fn(Duration) -> f32,
+    ) -> Vec<f32> {
+        let mut seen = Vec::new();
+        let mut at = Duration::ZERO;
+        while at <= span {
+            let now = from + at;
+            fill.sync(true, progress_at(at), 500.0, now, false);
+            seen.push(fill.frame(now).filled);
+            at += frame;
+        }
+        seen
+    }
+
+    fn shown_fill(t0: Instant, progress: f32) -> (LoadFill, Instant) {
+        let mut fill = LoadFill::new(t0);
+        fill.sync(true, progress, 500.0, t0, false);
+        let shown = t0 + LASTING_AFTER;
+        fill.sync(true, progress, 500.0, shown, false);
+        (fill, shown)
+    }
+
     #[test]
     fn short_loads_never_show_and_lasting_loads_fade_in_then_sweep_out() {
         let t0 = Instant::now();
@@ -758,26 +788,131 @@ mod tests {
         assert_eq!(fill.phase, Phase::Idle);
         assert!(!fill.shown(t0 + Duration::from_millis(100)));
 
-        let start = t0 + Duration::from_millis(200);
-        fill.sync(true, 0.3, 500.0, start, false);
-        fill.sync(true, 0.3, 500.0, start + LASTING_AFTER, false);
+        let (mut fill, shown) = shown_fill(t0, 0.3);
         assert_eq!(fill.phase, Phase::Loading);
-        let shown = start + LASTING_AFTER + SHOW;
-        let frame = fill.frame(shown + PROGRESS);
+        let settled = shown + Duration::from_millis(600);
+        let seen = play(&mut fill, shown, settled - shown, FRAME, |_| 0.3);
+        let frame = fill.frame(settled);
         assert!((frame.opacity - 1.0).abs() < 1e-4);
-        assert!((frame.filled - 0.3).abs() < 1e-4);
+        assert!(frame.filled >= 0.29 && frame.filled < filled_at(TRICKLE_CEILING, 500.0));
+        assert!(seen.windows(2).all(|w| w[1] >= w[0]));
         assert_eq!(frame.comet, 0.0);
 
-        let done = shown + Duration::from_millis(500);
+        let done = settled + FRAME;
         fill.sync(false, 1.0, 500.0, done, false);
         assert_eq!(fill.phase, Phase::Finishing);
         let swept = fill.frame(done + FINISH);
-        assert!((swept.filled - 1.0).abs() < 1e-4 && (swept.comet - 1.0).abs() < 1e-4);
+        assert!((swept.filled - 1.0).abs() < 1e-3 && (swept.comet - 1.0).abs() < 1e-4);
         assert!((swept.opacity - 1.0).abs() < 1e-4);
         let gone = done + FINISH + HOLD + HIDE;
         fill.sync(false, 1.0, 500.0, gone, false);
         assert_eq!(fill.phase, Phase::Idle);
         assert_eq!(fill.frame(gone).opacity, 0.0);
+    }
+
+    fn bursty(at: Duration) -> f32 {
+        match at.as_millis() {
+            0..120 => 0.1,
+            120..180 => 0.18,
+            180..700 => 0.22,
+            700..760 => 0.6,
+            760..900 => 0.42,
+            900..1000 => 0.65,
+            _ => 0.7,
+        }
+    }
+
+    #[test]
+    fn bursty_progress_moves_the_fill_forward_without_stop_start_jerks() {
+        let (mut fill, shown) = shown_fill(Instant::now(), 0.1);
+        let seen = play(&mut fill, shown, Duration::from_millis(1400), FRAME, bursty);
+        assert!(
+            seen.windows(2).all(|w| w[1] >= w[0]),
+            "the fill stepped backwards"
+        );
+        let speeds: Vec<f32> = seen.windows(2).map(|w| w[1] - w[0]).collect();
+        let peak = speeds.iter().copied().fold(0.0, f32::max);
+        let jerk = speeds
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            jerk < peak * 0.3,
+            "speed jumped {jerk} in one frame against a peak of {peak}"
+        );
+        assert!(*seen.last().unwrap() < filled_at(1.0, 500.0));
+    }
+
+    #[test]
+    fn a_new_navigation_glides_back_while_a_redirect_holds_its_place() {
+        let (mut fill, shown) = shown_fill(Instant::now(), 0.8);
+        let second = Duration::from_secs(1);
+        play(&mut fill, shown, second, FRAME, |_| 0.8);
+        let redirected = play(&mut fill, shown + second, second, FRAME, |_| 0.1);
+        assert!(
+            redirected.windows(2).all(|w| w[1] >= w[0]),
+            "{redirected:?}"
+        );
+        assert!(redirected[0] > 0.7);
+
+        fill.follow(Pace::Page { navigation: 1 });
+        let restarted = play(&mut fill, shown + second * 2, second, FRAME, |_| 0.1);
+        let steps = restarted.windows(2).map(|w| (w[1] - w[0]).abs());
+        assert!(steps.fold(0.0, f32::max) < 0.05, "{restarted:?}");
+        let end = *restarted.last().unwrap();
+        assert!((0.1..0.35).contains(&end), "{restarted:?}");
+    }
+
+    #[test]
+    fn a_measured_fill_settles_on_its_report_and_waits_there() {
+        let (mut fill, shown) = shown_fill(Instant::now(), 0.2);
+        fill.follow(Pace::Measured);
+        let seen = play(&mut fill, shown, Duration::from_secs(5), FRAME, |_| 0.2);
+        assert!(seen.iter().all(|x| *x <= 0.2 + 1e-5), "{seen:?}");
+        assert!((seen.last().unwrap() - 0.2).abs() < 1e-3, "{seen:?}");
+    }
+
+    #[test]
+    fn reduce_motion_turned_on_mid_glide_stops_the_fill_at_once() {
+        let (mut fill, shown) = shown_fill(Instant::now(), 0.9);
+        let moving = shown + FRAME * 6;
+        assert!(fill.frame(moving).filled < 0.6);
+        for (at, progress) in [(moving, 0.9), (moving + FRAME, 1.0)] {
+            fill.sync(true, progress, 500.0, at, true);
+            assert_eq!(fill.frame(at).filled, filled_at(1.0, 500.0));
+        }
+        let later = fill.frame(moving + Duration::from_secs(3)).filled;
+        assert_eq!(later, filled_at(1.0, 500.0));
+    }
+
+    #[test]
+    fn a_stalled_load_keeps_creeping_toward_the_ceiling() {
+        let (mut fill, shown) = shown_fill(Instant::now(), 0.1);
+        let seen = play(&mut fill, shown, Duration::from_secs(6), FRAME, |_| 0.1);
+        let every_half_second: Vec<f32> = seen.iter().step_by(60).copied().collect();
+        assert!(
+            every_half_second.windows(2).all(|w| w[1] > w[0]),
+            "the fill sat still: {every_half_second:?}"
+        );
+        assert!(*seen.last().unwrap() < filled_at(TRICKLE_CEILING, 500.0));
+        assert!(*seen.last().unwrap() > 0.5);
+    }
+
+    #[test]
+    fn the_fill_follows_the_same_path_at_60_and_120_hz() {
+        let t0 = Instant::now();
+        let (mut fast, shown) = shown_fill(t0, 0.1);
+        let (mut slow, _) = shown_fill(t0, 0.1);
+        let span = Duration::from_millis(1400);
+        let at_120 = play(&mut fast, shown, span, FRAME, bursty);
+        let at_60 = play(&mut slow, shown, span, FRAME * 2, bursty);
+        for (i, sixty) in at_60.iter().enumerate() {
+            let hundred_twenty = at_120[i * 2];
+            assert!(
+                (sixty - hundred_twenty).abs() < 0.02,
+                "frame {i}: {sixty} at 60 Hz against {hundred_twenty} at 120 Hz"
+            );
+        }
     }
 
     #[test]
@@ -844,7 +979,7 @@ mod tests {
         assert!(largest(|f| f.opacity) < 0.1, "{frames:?}");
         let end = frames.last().expect("frames");
         assert!(
-            (end.filled - 0.1).abs() < 1e-3 && end.comet == 0.0,
+            (0.1..0.3).contains(&end.filled) && end.comet == 0.0,
             "{end:?}"
         );
         assert!((end.opacity - 1.0).abs() < 1e-3, "{end:?}");
@@ -980,13 +1115,14 @@ mod tests {
 
     #[gpui::test]
     fn load_fill_layers_keep_quad_counts_bounded_across_phases(cx: &mut gpui::TestAppContext) {
-        let color = gpui::hsla(0.8, 0.6, 0.5, 1.0);
+        let color = LoadColors::single(gpui::hsla(0.8, 0.6, 0.5, 1.0));
         let hidden = render_quad_count(cx, 600.0, 30.0, move || {
             layers(
                 LoadFrame {
                     filled: 0.55,
                     opacity: 0.0,
                     comet: 0.0,
+                    ..LoadFrame::default()
                 },
                 color,
                 600.0,
@@ -1002,6 +1138,7 @@ mod tests {
                     filled: 0.55,
                     opacity: 1.0,
                     comet: 0.0,
+                    ..LoadFrame::default()
                 },
                 color,
                 600.0,
@@ -1020,6 +1157,7 @@ mod tests {
                     filled: 0.72,
                     opacity: 1.0,
                     comet: 0.5,
+                    ..LoadFrame::default()
                 },
                 color,
                 600.0,
@@ -1032,12 +1170,47 @@ mod tests {
             "finishing emitted {finishing} quads"
         );
 
+        let pair = LoadColors {
+            primary: gpui::hsla(0.9, 0.35, 0.6, 1.0),
+            secondary: gpui::hsla(0.05, 1.0, 0.7, 1.0),
+        };
+        let glinting = LoadFrame {
+            filled: 0.55,
+            opacity: 1.0,
+            sheen: Some(0.5),
+            ..LoadFrame::default()
+        };
+        let resting = LoadFrame {
+            sheen: None,
+            ..glinting
+        };
+        let field = |cx: &mut gpui::TestAppContext, frame, colors| {
+            render_quad_count(cx, 600.0, 30.0, move || {
+                layers(frame, colors, 600.0, 30.0, 8.0)
+            })
+        };
+        let plain = field(cx, resting, LoadColors::single(pair.primary));
+        let blended = field(cx, resting, pair);
+        let shining = field(cx, glinting, pair);
+        assert!(
+            plain < blended && blended < shining && shining < plain + 320,
+            "{plain} plain, {blended} blended and {shining} shining quads"
+        );
+        let edge_shining = render_quad_count(cx, 280.0, 48.0, move || {
+            edge_layers(glinting, pair, 280.0, 48.0, &centred_fade(0.4))
+        });
+        assert!(
+            edge_shining > 0 && edge_shining < 2400,
+            "shining edge emitted {edge_shining} quads"
+        );
+
         let edge_hidden = render_quad_count(cx, 280.0, 48.0, move || {
             edge_layers(
                 LoadFrame {
                     filled: 0.55,
                     opacity: 0.0,
                     comet: 0.0,
+                    ..LoadFrame::default()
                 },
                 color,
                 280.0,
@@ -1053,6 +1226,7 @@ mod tests {
                     filled: 0.55,
                     opacity: 1.0,
                     comet: 0.0,
+                    ..LoadFrame::default()
                 },
                 color,
                 280.0,
@@ -1071,6 +1245,7 @@ mod tests {
                     filled: 0.72,
                     opacity: 1.0,
                     comet: 0.5,
+                    ..LoadFrame::default()
                 },
                 color,
                 280.0,

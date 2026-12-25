@@ -42,6 +42,8 @@ pub(crate) fn install_background_guard(config: &LaunchConfig) -> anyhow::Result<
 }
 
 pub(crate) fn launch(config: LaunchConfig, adopts: bool) -> anyhow::Result<i32> {
+    crate::platform::drag_sessions::end_each_drag_once();
+    crate::telemetry_events::note_this_run(&config.data_dir);
     if config.engine == EngineChoice::Auto {
         match load() {
             Ok(engine) => return run(config, engine, adopts),
@@ -222,6 +224,7 @@ fn run(config: LaunchConfig, engine: Arc<MacEngine>, adopts: bool) -> anyhow::Re
             config.background,
         ));
     }
+    crate::platform::symbols::make_shared_clear_color();
     crate::symbols::register_icon_symbols();
     ardia_ui::primitives::haptics::install_performer(crate::profile_sync::haptic_alignment);
     crate::window_frames::use_defaults_dir(config.scratch.then_some(config.data_dir.as_path()));

@@ -21,7 +21,6 @@ struct AppearanceStep: View {
 
   var body: some View {
     let selected = controller.settings.selectedPreset
-    let glass = controller.settings.prefersGlass
     let mode = controller.settings.appearanceScheme
     let look = SpaceLook(preset: selected)
     let previewDark = mode == "dark" ? true : mode == "light" ? false : colorScheme == .dark
@@ -32,10 +31,9 @@ struct AppearanceStep: View {
       isLive: isLive
     ) {
       VStack(spacing: Spacing.medium) {
-        AppearancePhonePreview(look: look, glass: glass, dark: previewDark)
+        AppearancePhonePreview(look: look, dark: previewDark)
           .frame(maxHeight: .infinity)
           .animation(reduceMotion ? nil : Motion.snap.animation, value: selected)
-          .animation(reduceMotion ? nil : Motion.snap.animation, value: glass)
           .animation(reduceMotion ? nil : Motion.snap.animation, value: previewDark)
         OnboardingCard {
           VStack(spacing: Spacing.small) {
@@ -65,15 +63,6 @@ struct AppearanceStep: View {
             }
             .padding(.horizontal, Spacing.small)
             OnboardingDivider()
-            HStack(spacing: Spacing.tight) {
-              stylePill(title: "Liquid Glass", selected: glass) {
-                controller.settings.setPrefersGlass(true)
-              }
-              stylePill(title: "Classic", selected: !glass) {
-                controller.settings.setPrefersGlass(false)
-              }
-            }
-            .padding(.horizontal, Spacing.small)
             HStack(spacing: Spacing.tight) {
               ForEach(Self.modes, id: \.id) { item in
                 stylePill(title: item.title, selected: mode == item.id) {
@@ -113,7 +102,6 @@ struct AppearanceStep: View {
 
 private struct AppearancePhonePreview: View {
   let look: SpaceLook
-  let glass: Bool
   let dark: Bool
 
   @Environment(\.glassClarity) private var clarity
@@ -127,7 +115,7 @@ private struct AppearancePhonePreview: View {
     ZStack(alignment: .bottom) {
       VStack(alignment: .leading, spacing: Spacing.small) {
         HStack(spacing: Spacing.tight) {
-          Favicon(image: nil, pageURL: "https://ardia.dev", size: 20)
+          Favicon(image: nil, pageURL: "https://ardia.dev", isPrivate: false, size: 20)
           Text(verbatim: "Ardia")
             .textRole(.label)
             .foregroundStyle(ink)
@@ -161,7 +149,7 @@ private struct AppearancePhonePreview: View {
       .background(page)
 
       GlassEffectContainer(spacing: GlassTokens.barMergeSpacing) {
-        HStack(spacing: Spacing.tight) {
+        HStack(spacing: Spacing.small) {
           barSurface(Circle(), barGlass: barGlass) {
             Image(systemName: "chevron.left")
               .textRole(.supporting)
@@ -171,7 +159,7 @@ private struct AppearancePhonePreview: View {
           }
           barSurface(Capsule(), barGlass: barGlass) {
             HStack(spacing: Spacing.tight) {
-              Favicon(image: nil, pageURL: "https://ardia.dev", size: 16)
+              Favicon(image: nil, pageURL: "https://ardia.dev", isPrivate: false, size: 16)
               Text(verbatim: "ardia.dev")
                 .textRole(.supporting)
                 .fontWeight(.medium)
@@ -207,14 +195,8 @@ private struct AppearancePhonePreview: View {
     .accessibilityHidden(true)
   }
 
-  @ViewBuilder
   private func barSurface<S: Shape, Content: View>(_ shape: S, barGlass: Glass, @ViewBuilder content: () -> Content) -> some View {
-    if glass {
-      content()
-        .clarityGlass(barGlass, clarity: clarity, in: shape)
-    } else {
-      content()
-        .background(ColorRoles.classicBarSurface.resolved(for: dark ? .dark : .light).color, in: shape)
-    }
+    content()
+      .clarityGlass(barGlass, clarity: clarity, in: shape)
   }
 }

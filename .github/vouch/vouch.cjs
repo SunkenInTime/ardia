@@ -59,6 +59,7 @@ const REVIEW_BOT_BLOCKS = [
 const CODE_SPAN = /^ {0,3}(`{3,})[^`\n]*$[\s\S]*?(?:^ {0,3}\1|(?![\s\S]))|^ {0,3}(~{3,}).*$[\s\S]*?(?:^ {0,3}\2|(?![\s\S]))|(`+)(?!`)(?:(?!\n\s*\n)[\s\S])*?(?<!`)\3(?!`)/gm;
 const CLOSING_REFERENCE = /(?:^|[^A-Za-z0-9_])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[^\S\n]+#(\d+)/gim;
 const GATED_WORKFLOWS = [
+  "bot.yml",
   "mobile-core.yml",
   "arch.yml",
   "perf-gate.yml",
@@ -67,6 +68,7 @@ const GATED_WORKFLOWS = [
   "windows.yml",
   "rust.yml",
   "gpui.yml",
+  "kani.yml",
   "engine-series.yml",
   "checks.yml",
   "conventions.yml",
@@ -723,6 +725,7 @@ mutation VouchMinimize($id: ID!, $classifier: ReportedContentClassifiers!) {
 const RETIRED_CHECK_WORKFLOWS = new Map([["Linked issue", "pull_request_target"]]);
 const LAND_GATE_CHECK = "Land gate";
 const LAND_WORKFLOW = "Land";
+const DRAFT_RUN = " (draft)";
 const ACTIONS_APP = "github-actions";
 
 function nodesOf(connection) {
@@ -739,7 +742,8 @@ function latestChecks(checks) {
   const startedAt = (check) => (check.startedAt ? Date.parse(check.startedAt) : Infinity);
   for (const check of checks) {
     const held = newest.get(check.key);
-    if (!held || startedAt(check) >= startedAt(held)) newest.set(check.key, check);
+    const replaces = !held || (Boolean(held.draft) === Boolean(check.draft) ? startedAt(check) >= startedAt(held) : Boolean(held.draft));
+    if (replaces) newest.set(check.key, check);
   }
   return [...newest.values()].map(({ name, conclusion }) => ({ name, conclusion }));
 }
@@ -762,7 +766,8 @@ function rollupChecks(commit) {
       const workflow = suite.workflowRun && suite.workflowRun.workflow ? suite.workflowRun.workflow.name : null;
       const source = workflow || (suite.app ? suite.app.slug : "");
       return {
-        key: `check:${source}/${node.name}`,
+        key: `check:${source}/${node.name.endsWith(DRAFT_RUN) ? node.name.slice(0, -DRAFT_RUN.length) : node.name}`,
+        draft: node.name.endsWith(DRAFT_RUN),
         name: node.name,
         conclusion: node.status === "COMPLETED" ? node.conclusion : null,
         startedAt: node.startedAt,
@@ -1485,6 +1490,8 @@ async function gate(args) {
 }
 
 module.exports = {
+  rollupChecks,
+  DRAFT_RUN,
   TRUSTED,
   UNVOUCHED,
   DENOUNCED,

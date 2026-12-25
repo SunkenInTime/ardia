@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+// Show what the Cargo build folders agents leave on a shared build Mac really cost.
+//
+//   scripts/agent/build-folders [--idle-hours <n>] [--json]
+//   scripts/agent/build-folders --prune <target-dir>
+//   scripts/agent/build-folders --old-versions <target-dir>
+//   scripts/agent/build-folders --reclaim [--idle-hours <n>]
+//   scripts/agent/build-folders -h | --help
+//
+// With no command it lists ~/ardia/target/agent-run-* (scripts/agent/run --host) and ~/ardia-remote/target/*, and
+// deletes nothing. "by du" counts every block; "alone" is what deleting only that folder gives back, and "together" what
+// deleting every one unused for --idle-hours (default 6) does. APFS clones share blocks, so the two differ a lot
+// (scripts/lib/unique-blocks.py reads each file's private size, clone family and hard links).
+//
+// --prune    deletes the rustc debug objects (*.rcgu.o) of earlier builds that no artifact beside them names. On macOS
+//            each rebuild of a crate leaves its whole previous set behind. Also deletes incremental caches (<profile>/incremental/*)
+//            nothing has used for 6 h; a build that wants one makes it again. It takes cargo's own lock files in the folder,
+//            looks for open files while holding them, and only then deletes. Exits 75 and deletes nothing while the
+//            target is in use, and 64 for a folder that isn't a cargo target.
+//            In a build slot's folder (~/ardia/target/agent-run-cargo-*) of a Mac that has the file
+//            ~/.config/ardia/prune-old-versions, and only for the command holding that slot, it also deletes old versions of
+//            this checkout's own crates (<profile>/build/<crate>/<hash>). scripts/agent/run --host marks every source as new,
+//            so its builds compile these crates again and never reuse an old version. The newest one of each crate and kind
+//            (library, each test, build script) stays, and so does whatever a build made in the last 2 h.
+// --old-versions  lists what that would delete in a slot's folder, with sizes, and deletes nothing.
+// --reclaim  deletes the folders our own tools marked as disposable once nothing has used them for --idle-hours
+//            (ARDIA_BUILD_FOLDER_IDLE_HOURS, default 6, at least 3) and prints the space that freed. The marker,
+//            .ardia-disposable, names the folder's path, device and inode; scripts/lib/warm-seed.sh writes it when
+//            scripts/agent/run --host or scripts/agent/locked cargo builds there. A folder whose marker is missing, copied
+//            or unreadable is kept and named, and so is anything that overlaps ARDIA_WARM_ROOT. Holding the folder's cargo
+//            slot and lock files it checks all that, its age and open files, writes a record beside the folder and renames
+//            it to .reclaiming-*. A moved folder is never put back: this or a later reclaim deletes it, when that record
+//            names it and nothing uses it. warm-main --sync runs this first; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns that
+//            off, and --install-launchd keeps the setting.
+import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, pruneIncremental, pruneStaleObjects, withIdleTarget } from "./build-folders-lib.mjs";
+import { KEEP_HOURS, mayPruneVersions, oldVersions, ownCrates, pruneOldVersions } from "./old-versions.mjs";
+import { idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
+
+const self = fileURLToPath(import.meta.url);
+const repo = fileURLToPath(new URL("../..", import.meta.url));
+
+function usage(message) {
+  console.error(`build-folders: ${message}; see --help`);
+  return 64;
+}
+
+function isEmptyOrMissing(dir) {
+  try {
+    return readdirSync(dir).length === 0;
+  } catch (error) {
+    if (error.code === "ENOENT") return true;
+    throw error;
+  }
+}
+
+function show(idleHours, json) {
+  const folders = listFolders({ idleHours });
+  const sizes = folders.length ? measureBlocks(folders.map((folder) => folder.path)) : null;
+  const idle = folders.filter((folder) => !folder.busy);
+  const together = idle.length ? (measureBlocks(idle.map((folder) => folder.path))?.together ?? null) : { allocated: 0, unique: 0 };
+  const rows = folders.map((folder, index) => ({ ...folder, allocated: sizes?.roots[index].allocated ?? null, unique: sizes?.roots[index].unique ?? null }));
+  if (json) {
+    console.log(JSON.stringify({ idleHours, folders: rows, idleTogether: together }, null, 2));
+    return 0;
+  }
+  const size = (bytes) => (bytes === null ? "?" : formatGiB(bytes)).padStart(10);
+  console.log(`${"by du".padStart(10)} ${"alone".padStart(10)}  folder`);
+  for (const row of rows) console.log(`${size(row.allocated)} ${size(row.unique)}  ${row.path} (${row.busy ?? "idle"})`);
+  console.log(`${idle.length} idle folder(s); deleting them together frees ${together ? formatGiB(together.unique) : "an unknown amount"}`);
+  return 0;
+}
+
+function runCli(argv) {
+  let command = "show";
+  let target = null;
+  let idleHours = DEFAULT_IDLE_HOURS;
+  let limit = null;
+  let json = false;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "-h" || argv[i] === "--help") command = "help";
+    else if (argv[i] === "--reclaim") command = "reclaim";
+    else if (argv[i] === "--json") json = true;
+    else if (["--prune", "--old-versions", "--idle-hours"].includes(argv[i]) && argv[i + 1] !== undefined) {
+      if (argv[i] === "--idle-hours") idleHours = Number((limit = argv[++i]));
+      else {
+        command = argv[i].slice(2);
+        target = argv[++i];
+      }
+    } else return usage(`can't use ${argv[i]}`);
+  }
+  if (command === "help") {
+    const lines = readFileSync(self, "utf8").split("\n").slice(1);
+    console.log(lines.slice(0, lines.findIndex((line) => !line.startsWith("//"))).map((line) => line.replace(/^\/\/ ?/, "")).join("\n"));
+    return 0;
+  }
+  if (command === "prune") {
+    if (isEmptyOrMissing(target)) return 0;
+    if (!isCargoTarget(target)) return usage(`${target} isn't a cargo target`);
+    const slot = mayPruneVersions(target);
+    const { versions, objects, incremental } = withIdleTarget(target, (dir) => ({
+      versions: slot ? pruneOldVersions(dir, { own: ownCrates(repo), measure: measureBlocks }) : { versions: 0 },
+      objects: pruneStaleObjects(dir),
+      incremental: pruneIncremental(dir),
+    }));
+    if (versions.versions) console.error(`build-folders: removed ${versions.versions} old version(s) of this repository's crates from ${target}${versions.unique === null ? "" : `, ${formatGiB(versions.unique)} of it in no other folder`}`);
+    if (objects.files) console.error(`build-folders: ${describePrune(objects, target)}`);
+    if (incremental.folders) console.error(`build-folders: removed ${incremental.folders} folder(s) of incremental cache unused for ${DEFAULT_IDLE_HOURS} h from ${target}${incremental.unique === null ? "" : `, ${formatGiB(incremental.unique)} of it in no other folder`}`);
+    return 0;
+  }
+  if (command === "old-versions") {
+    const old = oldVersions(target, { own: ownCrates(repo) });
+    const sizes = old.length ? measureBlocks(old.map((version) => version.dir)) : null;
+    old.forEach((version, index) => console.log(`${(sizes ? formatGiB(sizes.roots[index].unique) : "?").padStart(10)}  ${version.kind}  ${version.dir}`));
+    console.log(`${old.length} old version(s) not used for ${KEEP_HOURS} h${sizes ? `, together ${formatGiB(sizes.together.unique)}` : ""}; nothing deleted`);
+    return 0;
+  }
+  if (command === "reclaim") {
+    const hours = idleHoursFrom(process.env, limit);
+    if (hours && !reclaimFolders({ idleHours: hours }).removed.length) console.log(`build-folders: deleted nothing; no folder was free and idle for ${hours} h`);
+    return 0;
+  }
+  if (!(idleHours >= 0)) return usage("--idle-hours takes a number of hours");
+  return show(idleHours, json);
+}
+
+try {
+  process.exitCode = runCli(process.argv.slice(2));
+} catch (error) {
+  console.error(`build-folders: ${error?.message ?? error}`);
+  process.exitCode = error instanceof RangeError ? 64 : error instanceof BusyTargetError ? 75 : 1;
+}

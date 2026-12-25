@@ -637,9 +637,10 @@ fn autofill_and_settings_commands_open_their_target_subpages(cx: &mut TestAppCon
 
 #[gpui::test]
 fn clicking_settings_toasts_routes_to_their_panes(cx: &mut TestAppContext) {
+    let _clock = super::support::SteppedClock::start();
     let browser = Browser::open(cx);
     let settings = open_settings_for(&browser.host, cx);
-    let now = ardia_state::store::now_ms();
+    let now = crate::sidebar::motion_clock::now_ms();
 
     let battery = Toast {
         id: 101,
@@ -833,7 +834,8 @@ fn alternate_command_bar_dispositions_still_route_native_app_urls(cx: &mut TestA
     let initial_windows = browser.state().windows.len();
     let initial_tabs = browser.state().tabs.len();
 
-    for key in ["shift-enter", "alt-enter"] {
+    let split = crate::tests::support::split_enter(ardia_state::platform::Platform::current());
+    for key in ["shift-enter", "alt-enter", split] {
         for (input, expected) in [
             ("ardia://welcome", UtilityWindowKind::Onboarding),
             ("ardia://onboarding", UtilityWindowKind::Onboarding),
@@ -887,7 +889,7 @@ fn alternate_command_bar_dispositions_still_route_native_app_urls(cx: &mut TestA
 
     cx.simulate_keystrokes(handle, &crate::tests::support::chord("cmd-l"));
     cx.simulate_input(handle, "chrome://settings");
-    cx.simulate_keystrokes(handle, "alt-enter");
+    cx.simulate_keystrokes(handle, split);
     cx.run_until_parked();
     assert_eq!(browser.state().splits.len(), 1);
 }

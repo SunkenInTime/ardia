@@ -1,13 +1,20 @@
-use super::{AppCoordinator, Shell, ShellBackend, ShellEffect};
+use super::{AppCoordinator, Shell, ShellEffect};
 
 impl AppCoordinator {
     pub fn reopen(&self, cx: &mut gpui::App) {
         crate::link_activation::reopened();
-        let browser_shown = self.browser_window_shown(cx, Shell::shown_on_this_space);
+        Shell::answer_dock_click(self, cx);
+    }
+
+    pub(super) fn answer_dock_click(
+        &self,
+        cx: &mut gpui::App,
+        shown: impl Fn(&mut gpui::Window) -> bool,
+        past_floating: impl FnOnce() -> bool,
+    ) {
+        let browser_shown = self.browser_window_shown(cx, shown);
         ardia_profile::expect::dock_clicked(browser_shown);
-        self.dock_clicked(browser_shown, || {
-            Shell::shown_windows().iter().any(floats_over_the_app)
-        });
+        self.dock_clicked(browser_shown, past_floating);
     }
 
     pub fn dock_clicked(&self, browser_shown: bool, past_floating: impl FnOnce() -> bool) {

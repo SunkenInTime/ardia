@@ -35,9 +35,9 @@ The browser layers each plugin’s matching declarations in order, then its matc
 | `type.sizes`, `type.scale` | Set `badge`, `tiny`, `caption`, `small`, `body`, `title` or `large` in points. Each accepts 75% to 160% of its native size, with the limits rounded to whole points. Scale multiplies the resulting sizes by 0.85–1.3. |
 | `type.weights` | Map `regular`, `medium`, `semibold` and `bold` to weights from 100 to 900 in steps of 100. |
 | `spacingScale` | 0.75–1.5 times the standard gaps and padding in shared list, form, sheet and toast primitives. Fixed geometry and pointer targets keep their own measurements. |
-| `metrics` | Sidebar `rowHeight` 24–56, `rowGap` 0–12, `pinnedHeight` 28–72 and `sidebarWidth` 160–400 in points. Width sets the reset target and preserves the user’s current resize. |
+| `metrics` | Sidebar `rowHeight` 24–56, `rowGap` 0–12, `pinnedHeight` 28–72, `pinnedGap` 2–16, `pinnedToList` 0–48 and `sidebarWidth` 160–400 in points. Width sets the reset target and preserves the user’s current resize. |
 | `metrics.radius` | Override individual corners from 0 up to 12 for `control`, 24 for `row`, `pinned`, `tile` and `toolbar`, 28 for `panel`, or 32 for `sheet`. These take precedence over `tokens.radius` in the same rule. |
-| `layout` | Set `newTab` and `addressField` to `top` or `bottom`. The `hide` array accepts `pinned`, `newTab`, `addressField`, `navButtons`, `sidebarButton`, `downloads` and `profile`. |
+| `layout` | Set `newTab` and `addressField` to `top` or `bottom`, `spaceTint` to `soft` or `full`, and `library` to `off` or `swipe`. The `hide` array accepts `pinned`, `newTab`, `addressField`, `navButtons`, `sidebarButton`, `downloads` and `profile`. |
 | `icons` | Map SF Symbol names to replacement names using lowercase letters, digits and dots. |
 | `motion.durationScale` | 0–3 times the duration of newly targeted shared tweens. Zero makes those transitions immediate. |
 | `motion.responseScale` | 0.5–2 times the response time of shared springs, Peek and the tab switcher. Lower values respond faster. |

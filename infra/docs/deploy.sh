@@ -13,7 +13,7 @@ esac
 
 if [ "$step" != deploy ]; then
   node --test "$app/scripts/prepare-subpath.test.mjs"
-  rsync -a --delete --exclude node_modules --exclude nextjs-app --exclude .next --exclude .env --exclude '.env.*' "$app/" "$here/app/"
+  build_app_tar "$here" "$app"
 fi
 if [ "$step" != build ]; then
   cd "$here"

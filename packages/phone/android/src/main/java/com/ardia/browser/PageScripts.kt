@@ -65,6 +65,90 @@ object PageScripts {
 })();
 """.trim()
 
+    val allowPinchZoom: String = """
+(() => {
+  if (window !== window.top || window.__ardiaAllowPinchZoom) return;
+  window.__ardiaAllowPinchZoom = true;
+  const isViewport = (node) => node && node.nodeType === 1 && (node.tagName || "").toUpperCase() === "META" && (node.getAttribute("name") || "").toLowerCase() === "viewport";
+  const allowsScaling = (raw) => {
+    const lower = raw.toLowerCase();
+    if (lower === "yes") return true;
+    const value = Number(lower);
+    return Number.isFinite(value) && value > 0;
+  };
+  const parseScale = (raw) => {
+    const lower = raw.toLowerCase();
+    if (lower === "yes") return 1;
+    if (lower === "no") return 0;
+    return Number(lower);
+  };
+  const unlockContent = (declared) => {
+    const pairs = [];
+    let initialScale = 1;
+    const token = /([^,;\s=]+)(?:\s*=\s*([^,;\s]*))?/g;
+    let match;
+    while ((match = token.exec(declared)) !== null) {
+      const key = match[1];
+      const lowerKey = key.toLowerCase();
+      const hasValue = match[2] !== undefined;
+      const value = hasValue ? match[2] : "";
+      if (lowerKey === "initial-scale" && hasValue) {
+        const parsed = parseScale(value);
+        if (Number.isFinite(parsed) && parsed > 0) initialScale = parsed;
+      }
+      pairs.push([key, lowerKey, hasValue, value]);
+    }
+    const minMaximum = Math.max(1, initialScale);
+    let changed = false;
+    const kept = [];
+    for (const [key, lowerKey, hasValue, value] of pairs) {
+      if (lowerKey === "user-scalable" && !allowsScaling(value)) {
+        changed = true;
+        continue;
+      }
+      if (lowerKey === "maximum-scale" && hasValue) {
+        const parsed = parseScale(value);
+        if (Number.isFinite(parsed) && parsed <= minMaximum) {
+          changed = true;
+          continue;
+        }
+      }
+      kept.push(hasValue ? key + "=" + value : key);
+    }
+    return changed ? kept.join(", ") : null;
+  };
+  const unlock = (meta) => {
+    const content = meta.getAttribute("content");
+    if (!content) return;
+    const updated = unlockContent(content);
+    if (updated !== null && updated !== content) meta.setAttribute("content", updated);
+  };
+  const scan = (node) => {
+    if (isViewport(node)) {
+      unlock(node);
+      return;
+    }
+    if (node && node.nodeType === 1 && node.getElementsByTagName) {
+      for (const meta of node.getElementsByTagName("meta")) if (isViewport(meta)) unlock(meta);
+    }
+  };
+  const scanDocument = () => {
+    for (const meta of document.getElementsByTagName("meta")) if (isViewport(meta)) unlock(meta);
+  };
+  new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "attributes") {
+        if (isViewport(record.target)) unlock(record.target);
+        continue;
+      }
+      for (const node of record.addedNodes) scan(node);
+    }
+  }).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ["content", "name"] });
+  scanDocument();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scanDocument, { once: true });
+})();
+""".trim()
+
     fun nightShadeState(mode: NightShadeMode, verdict: NightShadeVerdict?): String = "${mode.raw} ${verdict?.raw ?: "unknown"}"
 
     fun nightShadeAtStart(script: String, host: String?, mode: NightShadeMode, verdict: NightShadeVerdict?): String {

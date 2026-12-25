@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ardia_state::{Action, ProfileId, ProfilePatch};
-use ardia_theme::ProfileColor;
 use ardia_theme::profile_theme::{LookSource, ProfileTheme, ShownLook, ThemeMode, ink_on};
+use ardia_theme::{ProfileColor, RgbaColor};
 use gpui::{
     AnyElement, Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div, prelude::*,
 };
@@ -24,6 +24,7 @@ pub const PREVIEW_HEIGHT: f32 = 88.0;
 pub const STOP_COMMAND: &str = "settings:themeStop:";
 pub const NO_ARC_THEMES: &str = "No Arc spaces with a theme found";
 const NO_ARC_THEMES_ID: &str = "none";
+const MIN_BAR_CONTRAST: f32 = 1.15;
 
 pub struct ThemeTarget {
     pub profile: ProfileId,
@@ -169,31 +170,68 @@ fn grain_overlay(texture: ardia_theme::ThemeTexture, dark: bool) -> Arc<gpui::Re
         .clone()
 }
 
+fn bar_contrast(bar: RgbaColor, rows: &[RgbaColor]) -> f32 {
+    rows.iter()
+        .map(|row| bar.over(*row).contrast_ratio(*row))
+        .fold(f32::INFINITY, f32::min)
+}
+
+pub(super) fn fill_or_marker(fill: RgbaColor, edge: RgbaColor, window: RgbaColor) -> Hsla {
+    let visible = [fill, edge.over(fill)]
+        .into_iter()
+        .any(|shown| bar_contrast(shown, &[window]) >= MIN_BAR_CONTRAST);
+    if visible {
+        hsla(fill)
+    } else {
+        bridge::neutral_ink(!window.is_light()).opacity(opacity::MARKER)
+    }
+}
+
+fn preview_ink(shown: &ShownLook) -> Hsla {
+    let rows = shown.look.look.opaque_tint(shown.dark);
+    let own = ink_on(&rows, shown.dark);
+    let other = if own == RgbaColor::WHITE {
+        RgbaColor::BLACK
+    } else {
+        RgbaColor::WHITE
+    };
+    let contrast = |ink: RgbaColor| bar_contrast(ink.with_alpha(opacity::MARKER), &rows);
+    let mine = contrast(own);
+    hsla(if mine >= MIN_BAR_CONTRAST || contrast(other) <= mine {
+        own
+    } else {
+        other
+    })
+}
+
+pub(crate) fn preview_look(shown: &ShownLook, top: bool) -> super::mini_window::Look {
+    let ink = preview_ink(shown);
+    let page = preview_page_fill(shown.dark);
+    super::mini_window::Look {
+        window: page.opacity(0.),
+        bar: ink.opacity(opacity::MARKER),
+        page,
+        field: Some(if top {
+            bridge::neutral_ink(shown.dark).opacity(opacity::MARKER)
+        } else {
+            page.opacity(opacity::CAPTION_GLYPH)
+        }),
+        accent: Some(ink.opacity(opacity::MUTED)),
+        ..Default::default()
+    }
+}
+
 fn preview(shown: &ShownLook, top: bool, right: bool) -> AnyElement {
-    use super::mini_window::{Field, Layout, Look, MEDIUM, MiniWindow, TAB_ROWS};
+    use super::mini_window::{Field, Layout, MEDIUM, MiniWindow, TAB_ROWS};
     use crate::primitives::icons::icon;
     let theme = &shown.look;
     let dark = shown.dark;
-    let ink = hsla(ink_on(&theme.look.opaque_tint(dark), dark));
-    let page = preview_page_fill(dark);
     let backdrop = backdrop_image(theme, dark);
     let grain = theme.look.grain_alpha() as f32;
     let radius = px(radius::CONTROL);
     let mini = MiniWindow::new(
         if top { Layout::Top } else { Layout::Side },
-        Look {
-            window: page.opacity(0.),
-            bar: ink.opacity(opacity::MARKER),
-            page,
-            field: if top {
-                None
-            } else {
-                Some(page.opacity(opacity::CAPTION_GLYPH))
-            },
-            accent: Some(ink.opacity(opacity::MUTED)),
-            edge: None,
-            closed: None,
-        },
+        preview_look(shown, top),
         MEDIUM,
     )
     .right(right)
@@ -247,7 +285,7 @@ fn preview(shown: &ShownLook, top: bool, right: bool) -> AnyElement {
                 .inset_0()
                 .rounded(radius)
                 .border(px(0.5))
-                .border_color(ink.opacity(opacity::TINT_WASH)),
+                .border_color(preview_ink(shown).opacity(opacity::TINT_WASH)),
         )
         .into_any_element()
 }
@@ -260,6 +298,10 @@ pub(super) fn preview_page_fill(dark: bool) -> Hsla {
     } else {
         panel.blend(hsla(roles.group_fill))
     }
+}
+
+pub(super) fn preview_window_fill(dark: bool) -> Hsla {
+    preview_page_fill(dark).blend(hsla(ardia_theme::tokens::roles(dark).toolbar_hover))
 }
 
 fn modes(emit: &Emit, target: &ThemeTarget, p: &Palette) -> Option<AnyElement> {

@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/control_peer/linux.rs",
+  "stubs": {
+    "signed_for_distribution": "desktop-only:linux-builds-carry-no-signature"
+  }
+}

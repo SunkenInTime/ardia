@@ -49,7 +49,8 @@ test("the gate reads every row by name, pooled, and calls a round with samples l
   assert.deepEqual(pass.problems, []);
   assert.equal(pass.rows.length, GATE_ROWS.length);
   assert.equal(pass.rows[0].control.n, 6);
-  const fail = gateVerdict([{ control: rows(0), candidate: rows(5) }]);
+  const worse = { control: rows(0), candidate: rows(60) };
+  const fail = gateVerdict([worse, worse]);
   assert.equal(fail.fails.length, GATE_ROWS.length);
   const invalid = gateVerdict([{ control: rows(0), candidate: rows(0, 3) }]);
   assert.match(invalid.problems.join(), /round 1, candidate: 3 samples left out/);
@@ -103,13 +104,14 @@ test("every round must have measured the same two apps, so a retry can't score a
   assert.match(roundsProblems([{ control: ok.control, candidate: prepared("/dist/a") }, { control: ok.control, candidate: prepared("/dist/b") }]).join(), /differs between rounds/);
 });
 
-test("the judged rows are exactly the 19 the 0.2.47 and 0.2.48 gates' pooled tables judged; memory is reported beside them", () => {
+test("the judged rows are the 19 the 0.2.47 and 0.2.48 gates' pooled tables judged and the two power rows; memory is reported beside them", () => {
   assert.deepEqual(GATE_ROWS.map(([label]) => label), [
     "launch → window shown", "launch → with content", "launch → JS running", "launch → first page painted", "launch → first frame",
     "new tab → first paint", "new tab → first frame", "tab switch → shown",
     "new window → on screen", "new window → first paint", "new window → first frame",
     "idle CPU 1 tab, all", "idle CPU 1 tab, browser", "idle wakeups 1 tab, all", "idle wakeups 1 tab, browser",
     "idle CPU 20 tab, all", "idle CPU 20 tab, browser", "idle wakeups 20 tab, all", "idle wakeups 20 tab, browser",
+    "idle power, visible window", "video power",
   ]);
   const memory = (mb) => [...GATE_ROWS.map(([, name]) => ({ name, values: [1, 2] })), { name: "memory (phys_footprint), 20 tab(s)", values: [mb, mb] }];
   const v = gateVerdict([{ control: memory(700), candidate: memory(900) }]);

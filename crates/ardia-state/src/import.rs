@@ -5,6 +5,8 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
+pub mod pulse;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BookmarkSource {
     Chromium,
@@ -46,7 +48,8 @@ pub fn read_capped(path: &Path) -> std::io::Result<Capped> {
         return Ok(Capped::Oversized);
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_INPUT_BYTES as u64 + 1)
+    pulse::Beating(file)
+        .take(MAX_INPUT_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > MAX_INPUT_BYTES {
         return Ok(Capped::Oversized);

@@ -22,7 +22,7 @@ use crate::updater::{
     self, SwitchEvent, current_channel, display_version, note_later, notify_updates, set_pending,
     settle_now,
 };
-use crate::windows_updates::Prefs;
+use crate::windows_updates::{Flushed, Prefs};
 
 pub(super) const AUTOMATIC_CHECKS_KEY: &str = "SUEnableAutomaticChecks";
 pub(super) const AUTOMATIC_DOWNLOADS_KEY: &str = "SUAutomaticallyUpdate";
@@ -48,7 +48,7 @@ pub(crate) trait DesktopUpdateDriver: 'static {
 
     fn on_held_update_dropped() {}
 
-    fn remember_install_failure(_build: u64) {}
+    fn note_update_at_quit(_build: u64) {}
 
     fn after_launch(_coordinator: &AppCoordinator) {}
 
@@ -174,22 +174,28 @@ pub(crate) fn held_update_dropped_with<D: DesktopUpdateDriver>() {
     D::on_held_update_dropped();
 }
 
-pub(crate) fn remember_install_failure_with<D: DesktopUpdateDriver>(build: u64) {
-    D::remember_install_failure(build);
+pub(crate) fn note_update_at_quit_with<D: DesktopUpdateDriver>(build: u64) {
+    D::note_update_at_quit(build);
 }
 
 pub(crate) fn after_launch_with<D: DesktopUpdateDriver>(coordinator: &AppCoordinator) {
     D::after_launch(coordinator);
 }
 
-pub fn flush_settings(wait_at_most: Duration) {
+pub fn flush_settings(wait_at_most: Duration) -> bool {
     PREFS.with(|prefs| {
-        if let Some(prefs) = prefs.borrow().as_ref()
-            && !prefs.flush_within(wait_at_most)
-        {
+        let Some(flushed) = prefs
+            .borrow_mut()
+            .as_mut()
+            .map(|prefs| prefs.flush_within(wait_at_most))
+        else {
+            return true;
+        };
+        if flushed != Flushed::Saved {
             log::warn!("[updater] the update settings weren't all saved before quitting");
         }
-    });
+        flushed != Flushed::StillWriting
+    })
 }
 
 pub(crate) fn channel_switched_with<D: DesktopUpdateDriver>(channel: UpdateChannel) {
@@ -214,7 +220,13 @@ pub(crate) fn info_string_with<D: DesktopUpdateDriver>(key: &str, peek: bool) ->
 }
 
 pub fn default_string(key: &str) -> Option<String> {
-    with_prefs(|prefs| prefs.string(key)).flatten()
+    with_prefs(|prefs| {
+        prefs.string(key).or_else(|| {
+            (key == updater::CHANNEL_DEFAULTS_KEY && prefs.is_unread())
+                .then(|| updater::channel_name(build_channel()).to_owned())
+        })
+    })
+    .flatten()
 }
 
 pub fn set_default_string(key: &str, value: &str) {
@@ -943,7 +955,7 @@ mod tests {
             });
         }
 
-        fn remember_install_failure(build: u64) {
+        fn note_update_at_quit(build: u64) {
             set_default_integer(FAKE_INSTALL_FAILED_KEY, build as i64);
         }
 
@@ -1307,7 +1319,7 @@ mod tests {
         );
 
         let coordinator = test_coordinator(data.path().to_path_buf());
-        remember_install_failure_with::<FakeWindowsDriver>(7400);
+        note_update_at_quit_with::<FakeWindowsDriver>(7400);
         assert_eq!(
             default_string(FAKE_INSTALL_FAILED_KEY).as_deref(),
             Some("7400")
@@ -1385,6 +1397,112 @@ mod tests {
         );
         assert_eq!(updater::pending_update(), None);
         assert_eq!(take_noted(), vec![SwitchEvent::finished(false, Some(0))]);
+    }
+
+    fn start_remembering_the_channel() {
+        updater::remember_build_channel(build_channel(), default_string, set_default_string);
+    }
+
+    #[test]
+    fn starting_while_the_settings_cant_be_read_never_replaces_the_chosen_channel() {
+        use crate::windows_updates::unreadable::{hold_unreadable, let_read};
+        let other = match build_channel() {
+            UpdateChannel::Stable => "nightly",
+            UpdateChannel::Nightly => "stable",
+        };
+        for (picked_meanwhile, kept) in [(false, other), (true, "picked")] {
+            let data = tempfile::tempdir().unwrap();
+            let path = data.path().join(PREFS_FILE);
+            std::fs::write(&path, format!(r#"{{"ACUpdateChannel": "{other}"}}"#)).unwrap();
+            let held = hold_unreadable(&path);
+            set_attached_for_test(Some(data.path().to_path_buf()));
+            start_remembering_the_channel();
+            set_default_string("customKey", "value");
+            if picked_meanwhile {
+                set_default_string(updater::CHANNEL_DEFAULTS_KEY, "picked");
+            }
+            let session = default_string(updater::CHANNEL_DEFAULTS_KEY);
+            let_read(held, &path);
+            assert_eq!(with_prefs(|prefs| prefs.flush()), Some(Flushed::Saved));
+            assert_eq!(
+                default_string(updater::CHANNEL_DEFAULTS_KEY),
+                session,
+                "the session keeps its channel when the file can be read again"
+            );
+            let saved = Prefs::open(Some(path));
+            assert_eq!(
+                saved.string(updater::CHANNEL_DEFAULTS_KEY).as_deref(),
+                Some(kept)
+            );
+            assert_eq!(saved.string("customKey").as_deref(), Some("value"));
+            set_attached_for_test(None);
+        }
+        let fresh = tempfile::tempdir().unwrap();
+        set_attached_for_test(Some(fresh.path().to_path_buf()));
+        start_remembering_the_channel();
+        assert_eq!(
+            with_prefs(|prefs| prefs.string(updater::CHANNEL_DEFAULTS_KEY))
+                .flatten()
+                .as_deref(),
+            Some(updater::channel_name(build_channel())),
+        );
+        set_attached_for_test(None);
+    }
+
+    #[test]
+    fn no_change_ever_writes_over_settings_that_cant_be_read_even_after_quitting() {
+        use crate::windows_updates::unreadable::{hold_unreadable, let_read};
+        let before = br#"{"ACUpdateChannel":"nightly","kept":"yes","SUAutomaticallyUpdate":false}"#;
+        let changes: [(&str, fn()); 6] = [
+            ("text", || set_default_string("text", "new")),
+            ("flag", || set_default_bool("flag", true)),
+            ("number", || set_default_integer("number", 7)),
+            ("cleared", || {
+                with_prefs(|prefs| prefs.set("cleared", Value::Null));
+            }),
+            ("start", start_remembering_the_channel),
+            ("several", || {
+                set_default_integer("several", 1);
+                set_default_integer("several", 2);
+            }),
+        ];
+        for (name, change) in changes {
+            let data = tempfile::tempdir().unwrap();
+            let path = data.path().join(PREFS_FILE);
+            std::fs::write(&path, before).unwrap();
+            let held = hold_unreadable(&path);
+            set_attached_for_test(Some(data.path().to_path_buf()));
+            change();
+            flush_settings(Duration::from_secs(60));
+            let_read(held, &path);
+            assert_eq!(
+                with_prefs(|prefs| prefs.flush()),
+                Some(Flushed::Saved),
+                "{name}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{name}");
+            set_attached_for_test(None);
+        }
+    }
+
+    #[test]
+    fn a_save_refused_while_quitting_is_never_tried_again() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join(PREFS_FILE);
+        std::fs::write(&path, br#"{"kept":"yes"}"#).unwrap();
+        set_attached_for_test(Some(data.path().to_path_buf()));
+        let refused = ardia_fs::durable::refuse_writes_to(&path);
+        set_default_string(updater::CHANNEL_DEFAULTS_KEY, "nightly");
+        assert_eq!(with_prefs(|prefs| prefs.flush()), Some(Flushed::Refused));
+        drop(refused);
+        set_default_bool("later", true);
+        assert_eq!(
+            with_prefs(|prefs| prefs.flush()),
+            Some(Flushed::Saved),
+            "nothing is owed any more: the next Ardia may own the file by now"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"kept":"yes"}"#);
+        set_attached_for_test(None);
     }
 
     #[test]

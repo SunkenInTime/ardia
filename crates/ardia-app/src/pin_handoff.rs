@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use ardia_engine::{BrowserEngine, EngineTabId};
 use ardia_state::pin_handoff::{CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PinHandoffs};
+use ardia_state::splits::SplitSide;
 use ardia_state::{Action, BrowserState, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
 use base64::Engine as _;
@@ -46,6 +47,19 @@ async fn capture_still(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Opti
 
 impl AppCoordinator {
     pub(crate) fn hands_off_pin(&self, tab: &TabId, link: Option<LinkTab>) -> bool {
+        self.start_pin_handoff(tab, link, None)
+    }
+
+    pub(crate) fn hands_off_pin_to_split(&self, tab: &TabId, side: SplitSide) -> bool {
+        self.start_pin_handoff(tab, None, Some(side))
+    }
+
+    fn start_pin_handoff(
+        &self,
+        tab: &TabId,
+        link: Option<LinkTab>,
+        split: Option<SplitSide>,
+    ) -> bool {
         let (request, state) = {
             let mut bridge = self.bridge.lock();
             let (revision, state) = self.store.current();
@@ -74,6 +88,9 @@ impl AppCoordinator {
                     self.hold_link_batch(batch);
                 }
                 bridge.pin_links.insert(request.token, (link, Vec::new()));
+            }
+            if let Some(side) = split {
+                bridge.pin_splits.insert(request.token, side);
             }
             (request, state)
         };
@@ -141,12 +158,17 @@ impl AppCoordinator {
 
     fn commit_handoff(&self, request: HandoffRequest, begun: Arc<BrowserState>) {
         let now = self.store.snapshot();
-        let (target, background, pending) = {
+        let (target, background, pending, split) = {
             let mut bridge = self.bridge.lock();
             let target = bridge.pin_handoffs.activation_target(&request, &now);
             let cancelled = target.is_none() && !bridge.pin_handoffs.still_wanted(&request, &now);
             bridge.pin_handoffs.settle(&request);
-            (target, cancelled, bridge.pin_links.remove(&request.token))
+            (
+                target,
+                cancelled,
+                bridge.pin_links.remove(&request.token),
+                bridge.pin_splits.remove(&request.token),
+            )
         };
         let matches = pending.as_ref().is_none_or(|(link, _)| {
             now.tabs
@@ -164,7 +186,10 @@ impl AppCoordinator {
                 .lock()
                 .pin_handoffs
                 .committing(Some(tab.clone()));
-            let done = self.dispatch_action(Action::ActivateTab { tab });
+            let done = self.dispatch_action(match split {
+                Some(side) => Action::SplitBeside { tab, side },
+                None => Action::ActivateTab { tab },
+            });
             self.bridge.lock().pin_handoffs.committing(None);
             match done {
                 Ok(_) => activated = true,

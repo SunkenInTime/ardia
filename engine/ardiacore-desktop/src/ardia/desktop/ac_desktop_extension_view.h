@@ -81,6 +81,7 @@ class DesktopExtensionView : public extensions::ExtensionView,
   views::Widget* widget() const;
   void ShowInactive();
   void SetMaximumWidth(int width);
+  bool SetMaximumHeight(int height);
   float ContentScale() const;
   void RefreshContentScale();
 
@@ -124,6 +125,7 @@ class DesktopExtensionView : public extensions::ExtensionView,
 
   void BuildWidget(
       base::OnceCallback<void(views::Widget::InitParams*)> configure_params);
+  void SetMaximumSize(const gfx::Size& maximum);
   void EnableAutoResize(content::RenderFrameHost* frame);
   void ClosedByChrome(extensions::ExtensionHost* host);
   void CloseSoon();

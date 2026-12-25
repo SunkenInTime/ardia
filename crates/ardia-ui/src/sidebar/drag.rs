@@ -3580,7 +3580,7 @@ fn pinned_tail_slot(state: &ActiveDrag) -> Option<Point<f32>> {
 }
 
 pub fn pinned_tail(c: &Chrome) -> AnyElement {
-    let window = c.window.id.as_str();
+    let (window, space) = crate::sidebar::slots::page_keys(c);
     let height = drag_motion::pinned_end_room(window).unwrap_or(0.0);
     div()
         .relative()
@@ -3589,7 +3589,7 @@ pub fn pinned_tail(c: &Chrome) -> AnyElement {
         .h(Pixels::from(height))
         .child(crate::sidebar::list_motion::section_edge_probe(
             window,
-            c.window.profile_id.as_str(),
+            space.as_str(),
             crate::sidebar::list_motion::SectionEdge::PinnedTail,
         ))
         .into_any_element()
@@ -3640,7 +3640,7 @@ pub enum GridPlace {
 impl GridPlace {
     pub fn floor(self) -> f32 {
         match self {
-            GridPlace::Fixed => crate::sidebar::TILES_TO_LIST,
+            GridPlace::Fixed => sidebar::pinned_to_list(),
             GridPlace::Scrolling => 0.0,
         }
     }
@@ -4742,7 +4742,7 @@ fn pin_zone_moved(
 }
 
 pub fn pin_slot_pitch() -> f32 {
-    sidebar::pinned_tile_height() + sidebar::PINNED_TILE_GAP
+    sidebar::pinned_tile_height() + sidebar::pinned_tile_gap()
 }
 
 fn pin_slot_shown(c: &Chrome) -> bool {
@@ -5968,8 +5968,7 @@ pub(super) mod tests {
         assert!(short < tall, "the wider grid needs fewer rows");
         let pointer = at(fit.width * 0.25, 40.0 + tall - fit.height / 2.0);
         assert!(
-            f32::from(pointer.y)
-                > 40.0 + short + crate::sidebar::TILES_TO_LIST + PIN_ZONE_HYSTERESIS
+            f32::from(pointer.y) > 40.0 + short + sidebar::PINNED_TO_LIST + PIN_ZONE_HYSTERESIS
         );
 
         let scroll = gpui::ScrollHandle::new();

@@ -1,9 +1,6 @@
 package com.ardia.android.browse
 
-import android.content.ContentUris
 import android.content.Context
-import android.net.Uri
-import android.provider.MediaStore
 import com.ardia.android.core.CoreStore
 import com.ardia.android.telemetry.Counted
 import com.ardia.android.telemetry.NativeTelemetry
@@ -16,6 +13,7 @@ import com.ardia.browser.SystemDownloads
 import com.ardia.mobile.DownloadRecord
 import com.ardia.mobile.DownloadState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,13 +23,15 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
-class DownloadCenter(
-    private val context: Context,
-    private val store: CoreStore,
-    engine: () -> PageEngine?,
-    private val scope: CoroutineScope,
+class DownloadCenter internal constructor(
+    scope: CoroutineScope,
+    private val system: SystemDownloads,
+    save: suspend (DownloadRecord) -> Unit,
 ) {
-    private val system = SystemDownloads(context, engine)
+    constructor(context: Context, store: CoreStore, engine: () -> PageEngine?, scope: CoroutineScope) :
+        this(scope, SystemDownloads(context, engine), { store.downloads.put(it) })
+
+    private val writes = Channel<DownloadRecord>(Channel.UNLIMITED)
     private val records = ConcurrentHashMap<Long, DownloadRecord>()
     private val countWindows = ConcurrentHashMap<Long, Long>()
     private val finishedFlow = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -49,6 +49,16 @@ class DownloadCenter(
     fun decline(download: PageDownload): Boolean = prompts.decline(download)
 
     init {
+        scope.launch {
+            for (record in writes) runCatching { save(record) }
+        }
+        scope.launch {
+            system.cancellations.collect { cancelled ->
+                val record = records.remove(cancelled.id) ?: return@collect
+                if (!cancelled.isPrivate) put(record.copy(state = DownloadState.CANCELLED, finishedMs = System.currentTimeMillis()))
+                NativeTelemetry.countIn(Counted.DownloadsCancelled, countWindows.remove(cancelled.id))
+            }
+        }
         scope.launch {
             system.identifiedOutcomes.collect { identified ->
                 val record = records.remove(identified.id) ?: return@collect
@@ -94,27 +104,12 @@ class DownloadCenter(
         return true
     }
 
-    fun cancel(id: Long) {
-        val opened = countWindows.remove(id)
-        system.cancel(id)
-        NativeTelemetry.countIn(Counted.DownloadsCancelled, opened)
-    }
+    fun cancel(id: Long) = system.cancel(id)
+
+    internal fun isTracking(id: Long): Boolean = records.containsKey(id)
 
     private fun put(record: DownloadRecord) {
-        scope.launch { runCatching { store.downloads.put(record) } }
-    }
-
-    fun locate(fileName: String): Uri? {
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        return runCatching {
-            context.contentResolver.query(
-                collection,
-                arrayOf(MediaStore.MediaColumns._ID),
-                "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
-                arrayOf(fileName),
-                "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-            )?.use { cursor -> if (cursor.moveToFirst()) ContentUris.withAppendedId(collection, cursor.getLong(0)) else null }
-        }.getOrNull()
+        writes.trySend(record)
     }
 }
 

@@ -16,9 +16,9 @@ struct OnboardingCopyTests {
     #expect(AllSetTips.tips(archive: interval).last == tip)
   }
 
-  @Test func `archive defaults to one day`() {
-    #expect(ArchiveInterval.standard == .day)
-    #expect(InMemoryOnboardingSettings(offersDefaultBrowser: false).archiveInterval == .day)
+  @Test func `archive defaults to never`() {
+    #expect(ArchiveInterval.standard == .never)
+    #expect(InMemoryOnboardingSettings(offersDefaultBrowser: false).archiveInterval == .never)
   }
 
   @Test func `tips keep their order`() {
@@ -26,8 +26,8 @@ struct OnboardingCopyTests {
   }
 
   @Test func `sync subtitle follows the connection`() {
-    #expect(SyncCopy.subtitle(connected: false) == "Your Mac’s tabs, right here. End-to-end encrypted.")
-    #expect(SyncCopy.subtitle(connected: true) == "Your Mac’s tabs are here, end-to-end encrypted.")
+    #expect(SyncCopy.subtitle(connected: false) == "Your computer’s tabs, right here. End-to-end encrypted.")
+    #expect(SyncCopy.subtitle(connected: true) == "Your computer’s tabs are here, end-to-end encrypted.")
   }
 
   @Test func `default browser steps are numbered`() {

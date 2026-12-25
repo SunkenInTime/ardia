@@ -15,37 +15,41 @@ WORKSPACE = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/ardia-test-features/*",
     ".github/workflows/gpui.yml", ".github/actions/rust-*", "scripts/ci/rustup.sh",
     "scripts/ci/gpui-tests.py", "scripts/ci/gpui-cache-times.py",
-    "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
 )
 LINT_ONLY = (
     "rustfmt.toml", "tools/lint-rules/*", "sgconfig.yml",
     "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
 )
 CLIPPY_ONLY = ("clippy.toml",)
+CHECKS_SCRIPTS = (
+    "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
+    "scripts/lib/current-copy.sh", "scripts/agent/deadline",
+)
+MAC_BUNDLE_ONLY = ("scripts/release/gpui-premain-dylibs.mjs",)
 GPUI_INPUTS = (
     "crates/*", "third_party/*",
     "packages/core-rs/crates/ardia-crypto/*", "packages/core-rs/crates/ardia-sync-core/*",
     "packages/core-rs/crates/ardia-import-core/*", "packages/core-rs/crates/ardia-update-core/*",
     "packages/core-rs/crates/ardia-shell-migration/*",
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml",
-    "scripts/build-gpui-macos*", "scripts/release/gpui-*",
-    "scripts/ci/gpui-cache-times.py", "scripts/ci/gpui-linux-*", "scripts/ci/linux-*",
+    "scripts/build-gpui-macos.sh", "scripts/release/gpui-premain-dylibs.mjs",
+    "scripts/ci/gpui-cache-times.py", "scripts/ci/gpui-linux-*", "scripts/ci/linux-node24.sh",
     "scripts/linux/apt-install.sh", "scripts/linux/install.sh", "scripts/linux/package.py",
-    "scripts/linux/linux_formats.py", "scripts/linux/rpm/*.repo",
+    "scripts/linux/ardia-launch", "scripts/linux/linux_formats.py", "scripts/linux/rpm/*.repo",
     "scripts/windows/sign-update.mjs", "scripts/release/windows-feeds.sh",
     "scripts/ci/gpui-plan.py", "scripts/ci/gpui-plan.test.py",
     "engine/chromium/*.icns", "engine/chromium/resources/*", "engine/chromium/*/resources/*",
     "engine/patches/build/chromium-originals/resources/*", "engine/patches/build/chromium-originals/*/resources/*",
-    ".github/workflows/agent-check.yml", ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
+    ".github/actions/rust-env/*", ".github/actions/rust-cache-save/*",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", "scripts/gpui-checks.sh",
     "scripts/lib/runtime-shaders.sh", "scripts/lib/cargo-path.sh", "scripts/lib/current-copy.sh",
     "scripts/lib/releases.sh", "scripts/lint-patterns.sh", "scripts/lint-render-reach.mjs",
     "sgconfig.yml", "tools/lint-rules/*", "scripts/agent/deadline",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/metal-fallback/xcrun",
-    "scripts/ci/metal-toolchain.sh", "scripts/ci/rustup.sh", "scripts/ci/free-disk.sh",
-    "scripts/ci/gpui-film-tools.sh", "scripts/ci/gpui-rustdoc.rs",
-    "scripts/ci/gpui-tests.py", "scripts/ci/gpui-tests.test.py", "scripts/ci/xcode-cache-build.sh",
-    "engine/chromium/src/chrome/browser/ardia/*", "engine/ardiacore/src/ardia/core/*",
+    "scripts/ci/metal-toolchain.sh", "scripts/ci/rustup.sh",
+    "scripts/ci/gpui-rustdoc.rs",
+    "scripts/ci/gpui-tests.py", "scripts/ci/gpui-tests.test.py", "scripts/ci/known-issues.json",
+    "scripts/ci/xcode-cache-build.sh", "engine/chromium/src/chrome/browser/ardia/*", "engine/ardiacore/src/ardia/core/*",
     "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js",
     "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_crash.h",
     "engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_observer.cc",
@@ -63,24 +67,41 @@ MAC_ONLY = (
     "crates/ardia-engine/tests/appkit_main_thread/*", "crates/ardia-engine/tests/framework_load/*",
     "*/macos/*", "*_macos.rs", "*_mac.rs",
     *MAC_SOURCES,
-    "scripts/build-gpui-macos*", "scripts/ci/gpui-film-tools.sh",
+    "scripts/build-gpui-macos.sh",
     "scripts/ci/metal-inputs.py", "scripts/ci/metal-fallback/xcrun", "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh",
 )
 LINUX_ONLY = (
     "third_party/gpui/gpui_linux/*", "*/linux/*", "*_linux.rs", "crates/ardia-engine/src/linux.rs",
     "crates/ardia-app/src/linux_update*.rs", "engine/ardiacore-linux/*",
-    "scripts/linux/*", "scripts/ci/gpui-linux-*", "scripts/ci/linux-*",
+    "scripts/linux/*", "scripts/ci/gpui-linux-*", "scripts/ci/linux-node24.sh",
     ".github/actions/tune-runner/*", "scripts/ci/tune-runner.sh", ".github/workflows/linux.yml",
 )
 WINDOWS_ONLY = (
     "third_party/gpui/gpui_windows/*", "*/windows/*", "*_windows.rs", "crates/ardia-engine/src/windows.rs",
-    "crates/ardia-app/src/shared_folders/windows.rs", "scripts/windows/*", "scripts/release/windows-*",
+    "crates/ardia-app/src/shared_folders/windows.rs", "scripts/release/windows-*",
     ".github/actions/rust-env/windows*", ".github/actions/rust-cache-save/windows*",
     ".github/workflows/windows.yml",
+)
+BROWSER_WINDOW_SOURCES = (
+    "*/hidden_windows.rs", "*/held_windows.rs", "*/extension_windows.rs",
+    "*/engine_made_windows.rs", "*/attached_windows.rs",
+)
+WINDOWS_ENGINE_PACKAGE_INPUTS = (
+    "scripts/windows/engine/prebuilt.json",
+    "scripts/windows/engine/inputs/Ardia.ico",
+)
+WINDOWS_NON_PACKAGE_SCRIPTS = (
+    "scripts/windows/film-gpui.ps1",
+    "scripts/windows/keep-in-front.ps1",
 )
 ENGINE_SERVICE_MM = (
     "engine/chromium/src/chrome/browser/ardia/*.mm",
     "engine/ardiacore/src/ardia/core/*.mm",
+)
+ENGINE_SERVICE_SOURCES = (
+    *ENGINE_SERVICE_MM,
+    "engine/chromium/src/chrome/browser/ardia/*.cc",
+    "engine/ardiacore/src/ardia/core/*.cc",
 )
 READ_ON_EVERY_PLATFORM = (
     "crates/ardia-engine/src/macos/bridge.mm",
@@ -90,9 +111,9 @@ READ_ON_EVERY_PLATFORM = (
 MAC_BUNDLE = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "*/Cargo.toml",
     "*/build.rs", "build.rs",
-    "scripts/build-gpui-macos*", "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
+    "scripts/build-gpui-macos.sh", "scripts/gpui-checks.sh", "scripts/lib/runtime-shaders.sh",
     "scripts/ci/metal-toolchain.sh", "scripts/ci/xcode-cache-build.sh", "scripts/lib/releases.sh", "scripts/lib/cargo-path.sh",
-    "scripts/release/gpui-*",
+    "scripts/release/gpui-premain-dylibs.mjs",
     "crates/*/resources/*", "third_party/*/resources/*", "crates/*/icons/*",
     "crates/*.icns", "engine/chromium/*.icns",
     "engine/*/resources/*", *MAC_SOURCES,
@@ -101,16 +122,22 @@ BACKENDS = {"linux": {"gpui_linux"}, "windows": {"gpui_windows"}, "macos": {"gpu
 MOBILE_ONLY = frozenset({"ardia-mobile", "ardia-mobile-store", "ardia-uniffi-bindgen"})
 MOBILE_ONLY_PATHS = ("crates/ardia-mobile/*", "crates/ardia-mobile-store/*", "crates/ardia-uniffi-bindgen/*")
 MACOS_IGNORED = ("*/proofs/*", "*.md")
-PLANNER_ONLY = ("scripts/ci/gpui-plan.py", "scripts/ci/gpui-*.test.py", "scripts/ci/metal-inputs.test.py")
+PLANNER_ONLY = (
+    "scripts/ci/gpui-plan.py", "scripts/ci/gpui-*.test.py", "scripts/ci/metal-inputs.test.py", "scripts/ci/known-issues.json",
+)
 PACKAGE_IGNORED = MOBILE_ONLY_PATHS + (
     "*/tests/*", "*_tests.rs", "*/tests.rs", "tests.rs", "*.swift", "*.mm",
     "*.md", "*/proofs/*", "*.test.mjs", "*.test.ps1", "*/test_*.py", "test_*.py",
+    ".github/actions/rust-env/install-nextest/*", "engine/ardiacore-linux/*",
 )
 ALL_OS = frozenset(BACKENDS)
 ALL_BUILDS = frozenset((os_name, test) for os_name in ALL_OS for test in (False, True))
+MACOS_FILESYSTEM_CRATES = frozenset({
+    "ardia-app", "ardia-fs", "ardia-import-readers", "ardia-profile", "ardia-sync", "ardia-ui",
+})
 MACOS_CLIPPY_CRATES = frozenset({"ardia-webkit", "ardia-engine", "ardia-app", "ardia-hotpatch"})
 LINUX_SHARDS = 12
-WINDOWS_SHARDS = 5
+APP_ONLY_SHARDS = 6
 BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
 CFG = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(|CARGO_CFG_TARGET_(?:OS|FAMILY)\b[^\n]*')
 CFG_TOKEN = re.compile(r'\w+|"(?:[^"\\]|\\.)*"|[(),=]')
@@ -195,12 +222,22 @@ def mac_only(path):
     return matches(path, MAC_ONLY) and not matches(path, READ_ON_EVERY_PLATFORM)
 
 
+def is_windows_package_script(path):
+    if not path.startswith("scripts/windows/") or path in WINDOWS_NON_PACKAGE_SCRIPTS:
+        return False
+    if path.startswith("scripts/windows/engine/"):
+        return path in WINDOWS_ENGINE_PACKAGE_INPUTS
+    return True
+
+
 def platform_path(path):
     if mac_only(path):
         return "macos"
     if matches(path, LINUX_ONLY):
         return "linux"
-    if matches(path, WINDOWS_ONLY) and path != "crates/ardia-app/src/hidden_windows.rs":
+    if path.startswith("scripts/windows/"):
+        return "windows" if is_windows_package_script(path) else None
+    if matches(path, WINDOWS_ONLY) and not matches(path, BROWSER_WINDOW_SOURCES):
         return "windows"
     return None
 
@@ -892,8 +929,10 @@ def impacts_platform(path, only, changes, platform):
 
 
 def shard_list(names, max_shards, *, full=False):
-    if full or "ardia-app" in names or "ardia-ui" in names:
+    if full or "ardia-ui" in names:
         count = max_shards
+    elif "ardia-app" in names:
+        count = min(max_shards, APP_ONLY_SHARDS)
     elif len(names) > 2:
         count = min(max_shards, len(names))
     else:
@@ -909,11 +948,11 @@ def lint_crates_csv(names):
     return ",".join(sorted(name for name in names if not name.startswith("gpui"))) or "none"
 
 
-def warm_lint_crates_csv(names, main):
+def warm_lint_crates_csv(names, main, *, unify_with_test_features=True):
     scoped = lint_crates_csv(names)
     if scoped == "none" or scoped == main:
         return scoped
-    if "ardia-app" not in names:
+    if not unify_with_test_features or "ardia-app" not in names:
         return main
     return scoped + ",ardia-test-features"
 
@@ -922,7 +961,7 @@ def is_gpui_input(packages, path):
     return matches(path, GPUI_INPUTS) or any(path.startswith(pkg + "/") for pkg in packages)
 
 
-def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=True, file_only=None):
+def plan(packages, paths, full=False, changes=None, land=False, file_only=None):
     packages = {path: pkg for path, pkg in packages.items() if pkg["name"] not in MOBILE_ONLY | {"ardia-test-features"}}
     workspace_names = {pkg["name"] for pkg in packages.values()}
     ignored_paths = MOBILE_ONLY_PATHS + PLANNER_ONLY
@@ -932,12 +971,13 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
     file_only = {path: os_name for path, os_name in (file_only or {}).items() if path in active_paths and os_name in ALL_OS}
     lint_only = any(matches(path, LINT_ONLY) for path in paths)
     clippy_only = any(matches(path, CLIPPY_ONLY) for path in paths)
-    lint_paths_full = not allow_lint_only and (lint_only or clippy_only)
-    build_paths = paths if not allow_lint_only else [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY)]
+    checks_script = any(matches(path, CHECKS_SCRIPTS) for path in paths)
+    mac_bundle_only = any(matches(path, MAC_BUNDLE_ONLY) for path in paths)
+    build_paths = [path for path in paths if not matches(path, LINT_ONLY + CLIPPY_ONLY + CHECKS_SCRIPTS + MAC_BUNDLE_ONLY)]
     only = {path: platform_path(path) or file_only.get(path) for path in build_paths}
     roots = {path: input_roots(packages, path, only[path]) for path in build_paths}
     shared = [path for path in build_paths if not only[path]]
-    workspace = full or lint_paths_full or any(matches(path, WORKSPACE) for path in shared)
+    workspace = full or any(matches(path, WORKSPACE) for path in shared)
     rustdoc = "scripts/ci/gpui-rustdoc.rs" in shared
     native = set(only.values()) | set().union(*(changes[path] for path in build_paths if path in changes))
     gpui = any(path.startswith(("third_party/gpui/gpui/", "third_party/gpui/gpui_platform/")) for path in shared)
@@ -954,7 +994,7 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
     )
     linux_os = workspace or gpui or desktop_harness or "linux" in native
     host_stub = "crates/ardia-app-host/src/unsupported.rs" in build_paths
-    macos_inputs = [
+    macos_native_inputs = [
         path for path in build_paths
         if not matches(path, MACOS_IGNORED) and (
             only[path] == "macos" or "macos" in changes.get(path, ())
@@ -965,22 +1005,37 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
             )))
         )
     ]
+    macos_filesystem_inputs = [
+        path for path in shared
+        if (full or land) and path.startswith(tuple(f"crates/{name}/" for name in MACOS_FILESYSTEM_CRATES))
+        and not matches(path, MACOS_IGNORED) and impacts_platform(path, only, changes, "macos")
+    ]
+    macos_inputs = macos_native_inputs + macos_filesystem_inputs
     macos = workspace or bool(macos_inputs)
     bundle = full or (
-        land and any(
-            only[path] in (None, "macos") and not matches(path, ("*/tests/*",)) and matches(path, MAC_BUNDLE)
-            for path in build_paths
+        land and (
+            checks_script
+            or mac_bundle_only
+            or any(
+                only[path] in (None, "macos") and not matches(path, ("*/tests/*",)) and matches(path, MAC_BUNDLE)
+                for path in build_paths
+            )
         )
     )
-    windows_lint = workspace or clippy_only or gpui or desktop_harness or "windows" in native
+    windows_ui_inputs = [
+        path for path in build_paths
+        if (full or land) and path.startswith("crates/ardia-ui/") and only[path] in (None, "windows")
+    ]
+    windows_native_lint = workspace or clippy_only or gpui or desktop_harness or "windows" in native
+    windows_lint = windows_native_lint or bool(windows_ui_inputs)
     windows_tests_run = (
         workspace or gpui or desktop_harness or rustdoc or "windows" in native
         if (full or land)
         else workspace or gpui_platform_windows or rustdoc or "windows" in native
     )
     windows_any = windows_lint or windows_tests_run
-    run_linux_clippy = linux or clippy_only
-    run_lint = linux or windows_lint or macos or lint_only or clippy_only
+    run_linux_clippy = linux or clippy_only or checks_script
+    run_lint = linux or windows_lint or macos or lint_only or clippy_only or checks_script
 
     def affected(inputs):
         touched = set().union(*(roots[path] for path in inputs))
@@ -1006,23 +1061,31 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
     selected = affected(build_paths) if (full or build_paths) else set()
     linux_scope = set(packages) if rustdoc else (affected(path for path in build_paths if only[path] != "windows") if linux else set())
     macos_test_scope = affected(path for path in build_paths if only[path] in (None, "macos")) if macos else set()
-    macos_scope = affected(macos_inputs) if macos and linux else macos_test_scope
+
+    def macos_scope_for(inputs):
+        if not (workspace or inputs):
+            return set()
+        return affected(inputs) if linux else macos_test_scope
+
+    macos_scope = macos_scope_for(macos_inputs)
+    macos_lint_scope = macos_scope_for(macos_native_inputs)
     windows_scope = set(packages) if rustdoc else (affected(
         path for path in build_paths if only[path] == "windows" or "windows" in changes.get(path, ()) or gpui or desktop_harness
-    ) if (windows_tests_run or (windows_lint and not clippy_only)) else set())
+    ) if (windows_tests_run or (windows_native_lint and not clippy_only)) else set())
     linux_names = names_for("linux", linux_scope)
-    linux_lint_names = names_for("linux", packages) if clippy_only else linux_names
-    macos_lint = macos_clippy_crates(workspace_names) if clippy_only else macos_clippy_crates(names_for("macos", macos_scope))
+    linux_lint_names = names_for("linux", packages) if (clippy_only or checks_script) else linux_names
+    macos_lint = macos_clippy_crates(workspace_names) if (clippy_only or checks_script) else macos_clippy_crates(names_for("macos", macos_lint_scope))
     windows_names = names_for("windows", windows_scope)
     if windows_tests_run or (windows_lint and not clippy_only):
         windows_names.update(pkg["name"] for pkg in packages.values() if pkg["name"] == "gpui_windows")
-    windows_lint_names = names_for("windows", packages) if clippy_only else windows_names
+    windows_lint_names = names_for("windows", packages) if clippy_only else (
+        windows_names | (names_for("windows", affected(windows_ui_inputs)) if windows_ui_inputs else set())
+    )
     linux_unify_names = names_for("linux", unify_scope_for(linux_scope)) if linux else set()
     macos_unify_names = names_for("macos", unify_scope_for(macos_scope)) if macos else set()
     windows_tests = "focused" if windows_tests_run else "none"
     linux_shards = shard_list(linux_names, LINUX_SHARDS, full=full) if linux else [1]
     windows_unify_names = windows_names | names_for("windows", unify_scope_for(windows_scope)) if windows_tests_run else set()
-    windows_shards = [1, 2] if windows_tests == "focused" and {"ardia-app", "gpui_windows"} <= windows_names else [1]
     main_lint = lint_crates_csv(names_for("linux", packages))
     main_macos_lint = lint_crates_csv(macos_clippy_crates(workspace_names))
     return {
@@ -1032,7 +1095,7 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
         "main_lint_crates_csv": main_lint,
         "main_macos_lint_crates_csv": main_macos_lint,
         "warm_linux_lint_crates_csv": warm_lint_crates_csv(linux_lint_names, main_lint),
-        "warm_macos_lint_crates_csv": warm_lint_crates_csv(macos_lint, main_macos_lint),
+        "warm_macos_lint_crates_csv": warm_lint_crates_csv(macos_lint, main_macos_lint, unify_with_test_features=False),
         "warm_windows_lint_crates_csv": warm_lint_crates_csv(windows_lint_names, main_lint),
         "macos_lint_crates_csv": ",".join(macos_lint) or "none",
         "macos_crates_csv": ",".join(sorted(names_for("macos", macos_test_scope))),
@@ -1042,7 +1105,6 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
         "windows_unify_crates_csv": ",".join(sorted(windows_unify_names)),
         "windows_lint_crates_csv": lint_crates_csv(windows_lint_names),
         "windows_tests": windows_tests,
-        "windows_shards": windows_shards,
         "crates": sorted(packages[p]["name"] for p in selected),
         "crates_csv": lint_crates_csv(linux_lint_names),
         "full": workspace,
@@ -1050,6 +1112,7 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
         "run_linux_clippy": run_linux_clippy,
         "run_linux_portable": linux,
         "run_linux_os": linux_os,
+        "linux_visual": "ardia-ui" in linux_names,
         "run_macos": macos,
         "run_macos_lint": bool(macos_lint),
         "run_macos_bundle": bundle,
@@ -1064,32 +1127,44 @@ def plan(packages, paths, full=False, changes=None, land=False, allow_lint_only=
     }
 
 
-def package_rules(platform):
-    release = (
-        "engine/*", f"scripts/{platform}/*", f".github/workflows/{platform}.yml",
-        *(("scripts/verify-packaged-features.mjs", "scripts/release/windows-*") if platform == "windows" else ()),
-    )
+def package_rules(platform, *, push=True):
+    if platform == "linux":
+        release = (
+            "scripts/linux/*",
+            ".github/workflows/linux.yml",
+            "engine/chromium/src/chrome/app/theme/chromium/product_logo_256.png",
+        )
+    else:
+        release = (
+            ".github/workflows/windows.yml",
+            "scripts/verify-packaged-features.mjs",
+            "scripts/release/windows-*",
+        )
     build = (
-        ".github/actions/ubo/*", ".github/actions/rust-*", "crates/ardia-engine/*", "crates/ardia-app-host/*",
+        ".github/actions/ubo/*", ".github/actions/ubo-seed/*", "crates/ardia-app/resources/ubo.sh", "scripts/ubo/*",
+        "crates/ardia-engine/*", "crates/ardia-app-host/*",
+        "engine/ardiacore-desktop/src/ardia/desktop/renderer/favicon_links.js",
         "packages/core-rs/Cargo.toml", "packages/core-rs/Cargo.lock", "packages/core-rs/rust-toolchain.toml",
         "packages/core-rs/crates/ardia-update-verify/*", "packages/core-rs/crates/ardia-update-core/*",
         "packages/core-rs/crates/ardia-crypto/*", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
-        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/ci/rustup.sh",
+        "apps/browser/official-plugins.json", "scripts/lib/instance.mjs", "scripts/lib/control-start.mjs", "scripts/ci/rustup.sh",
         f"crates/*/{platform}_*",
     )
     if platform == "linux":
         build += (
             "packages/ardiacore/prebuilt-engines-linux*.tsv", "packages/ardiacore/scripts/fetch-engine.sh",
             "apps/cli/install.sh", "scripts/release/official-plugins.py", "scripts/lib/cargo-path.sh",
-            "scripts/verify-packaged-features*", "scripts/ci/free-disk.sh", "scripts/ci/gpui-tests.py",
+            "scripts/verify-packaged-features*", "scripts/ci/free-disk.sh",
         )
+        if push:
+            build += ("scripts/ci/gpui-tests.py",)
     else:
-        build += ("crates/ardia-app/src/control_ops/windows.rs",)
+        build += (".github/actions/rust-*", "crates/ardia-app/src/control_ops/windows.rs")
     return release, build
 
 
-def package_cfg_candidates(platform, paths):
-    release, build = package_rules(platform)
+def package_cfg_candidates(platform, paths, *, push=True):
+    release, build = package_rules(platform, push=push)
     return [
         path for path in paths
         if not matches(path, PACKAGE_IGNORED)
@@ -1099,8 +1174,8 @@ def package_cfg_candidates(platform, paths):
     ]
 
 
-def package_depth(platform, paths, changes=None):
-    release, build = package_rules(platform)
+def package_depth(platform, paths, changes=None, *, push=True):
+    release, build = package_rules(platform, push=push)
     changes = changes or {}
     relevant = [
         path for path in paths
@@ -1108,7 +1183,10 @@ def package_depth(platform, paths, changes=None):
         and platform_path(path) in (None, platform)
         and not (platform_path(path) is None and path in changes and platform not in changes[path])
     ]
-    full = any(matches(path, release) for path in relevant)
+    full = any(
+        matches(path, release) or (platform == "windows" and is_windows_package_script(path))
+        for path in relevant
+    )
     result = {"full": full, "build": full or any(platform_path(path) == platform or matches(path, build) for path in relevant)}
     if platform == "linux":
         result["arm64"] = any(path == "packages/ardiacore/prebuilt-engines-linux-arm64.tsv" for path in relevant)
@@ -1116,7 +1194,7 @@ def package_depth(platform, paths, changes=None):
 
 
 def service_registry_changed(base, paths):
-    sources = [path for path in paths if matches(path, ENGINE_SERVICE_MM)]
+    sources = [path for path in paths if matches(path, ENGINE_SERVICE_SOURCES)]
     return bool(sources) and subprocess.run([
         "git", "diff", "--quiet", "--no-renames", r"-G^AC_(ENGINE|PROFILE|ARGS)_CALL\(",
         base, "HEAD", "--", *sources,
@@ -1154,9 +1232,9 @@ def main():
         if use_full:
             print(json.dumps(full_pkg))
             return
-        candidates = package_cfg_candidates(args.package, paths)
+        candidates = package_cfg_candidates(args.package, paths, push=args.push)
         pkg_changes = code_changes(args.base, candidates) if candidates else {}
-        depth = package_depth(args.package, paths, pkg_changes)
+        depth = package_depth(args.package, paths, pkg_changes, push=args.push)
         if not depth["full"] and service_registry_changed(args.base, paths):
             depth.update(full=True, build=True)
         print(json.dumps(depth))
@@ -1166,7 +1244,6 @@ def main():
         cargo_packages(), paths, use_full,
         changes,
         land=args.land,
-        allow_lint_only=not args.push and os.environ.get("GITHUB_EVENT_NAME") != "push",
         file_only=file_only,
     )
     print(json.dumps(data, indent=2))

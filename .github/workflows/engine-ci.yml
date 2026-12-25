@@ -73,27 +73,55 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Parallel checkout
+        run: git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: 24
-      - name: Engine CI's helpers
-        run: python3 -m unittest discover -s scripts/engine/ci/tests -v
-      - name: Profile generation and selection
+      - name: Engine CI checks
         run: |
-          python3 -m unittest discover -s scripts/engine/pgo -v
-          if [ ! -x /usr/lib/llvm-18/bin/llvm-profdata ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
-          fi
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          ARDIA_REQUIRE_PGO_TOOLS=1 node --test scripts/engine/pgo/*.test.mjs scripts/benchmarks/desktop/pgo-train.test.mjs
-      - name: The engine gate's policy
-        run: node --test .github/vouch/engine.test.cjs
-      - name: The path filter covers every engine-key input
-        run: python3 -I scripts/engine/ci/paths_check.py
+          set -uo pipefail
+          dir="$RUNNER_TEMP/engine-checks"
+          mkdir -p "$dir"
+          pids=()
+          names=()
+          logs=()
+          trap 'for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done' EXIT
+          python3 -m unittest discover -s scripts/engine/ci/tests -v >"$dir/helpers.log" 2>&1 &
+          pids+=($!); names+=("Engine CI's helpers"); logs+=("$dir/helpers.log")
+          python3 -m unittest discover -s scripts/engine/pgo -v >"$dir/pgo-py.log" 2>&1 &
+          pids+=($!); names+=("PGO Python tests"); logs+=("$dir/pgo-py.log")
+          node --test .github/vouch/engine.test.cjs >"$dir/vouch.log" 2>&1 &
+          pids+=($!); names+=("The engine gate's policy"); logs+=("$dir/vouch.log")
+          python3 -I scripts/engine/ci/paths_check.py >"$dir/paths.log" 2>&1 &
+          pids+=($!); names+=("The path filter covers every engine-key input"); logs+=("$dir/paths.log")
+          (
+            set -e
+            if [ ! -x /usr/lib/llvm-18/bin/llvm-profdata ]; then
+              sudo apt-get update -qq --allow-releaseinfo-change
+              sudo apt-get install -y clang-18 llvm-18 libclang-rt-18-dev
+            fi
+            export PATH="/usr/lib/llvm-18/bin:$PATH"
+            ARDIA_REQUIRE_PGO_TOOLS=1 node --test scripts/engine/pgo/*.test.mjs scripts/benchmarks/desktop/pgo-train.test.mjs
+          ) >"$dir/pgo-node.log" 2>&1 &
+          pids+=($!); names+=("Profile generation and selection"); logs+=("$dir/pgo-node.log")
+          failed=0
+          for i in "${!pids[@]}"; do
+            rc=0
+            wait "${pids[$i]}" || rc=$?
+            echo "::group::${names[$i]} (exit $rc)"
+            cat "${logs[$i]}"
+            echo "::endgroup::"
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::${names[$i]} failed with exit $rc"
+              failed=1
+            fi
+          done
+          trap - EXIT
+          exit "$failed"
 
   gate:
     if: vars.ENGINE_CI_ENABLED == 'true' && github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base)
@@ -200,6 +228,24 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: &engine-sparse |
+            /*
+            !/apps/site/
+            !/apps/videos/
+            !/apps/iphone/
+            !/apps/android/
+            !/apps/dashboard/
+            !/apps/docs/
+            !/assets/
+            !/crates/
+            !/extras/
+            !/packages/core/
+            !/packages/import/
+            !/packages/phone/
+            !/packages/shaders/
+            !/packages/sync/
+            !/third_party/
       - id: plan
         env:
           GH_TOKEN: ${{ github.ref == 'refs/heads/main' && github.token || '' }}
@@ -243,8 +289,10 @@ jobs:
         with:
           ref: ${{ env.HEAD_SHA }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *engine-sparse
       - uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
         with:
           key: engine-tree-${{ matrix.platform }}-${{ env.GENERATION }}
@@ -332,8 +380,10 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-          fetch-depth: 0
+          fetch-depth: 1
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *engine-sparse
       - name: zstd before any cache step, so saves and restores agree on the cache version
         run: command -v zstd >/dev/null || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q zstd
       - id: prefix
@@ -346,8 +396,12 @@ jobs:
           env -u GH_TOKEN scripts/ci/metal-toolchain.sh &
           metal=$!
           trap 'kill "$metal" 2>/dev/null || true' EXIT
-          if python3 -I scripts/engine/ci/artifact_store.py --help 2>&1 | grep -w fetch-tree >/dev/null; then
+          if python3 -I scripts/engine/ci/artifact_store.py --help 2>&1 | grep -- --unpack-root >/dev/null && scripts/engine/ci/mac_tree.sh unpack --help 2>&1 | grep -- --finish-preunpacked >/dev/null; then
+            python3 -I scripts/engine/ci/artifact_store.py fetch-tree --prefix "$PREFIX" --dest "$MAC_INDEX" --parts "$MAC_PARTS" --require-complete --unpack-root "$TREE_ROOT_MAC"
+            env -u GH_TOKEN scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --finish-preunpacked
+          elif python3 -I scripts/engine/ci/artifact_store.py --help 2>&1 | grep -w fetch-tree >/dev/null; then
             python3 -I scripts/engine/ci/artifact_store.py fetch-tree --prefix "$PREFIX" --dest "$MAC_INDEX" --parts "$MAC_PARTS" --require-complete
+            env -u GH_TOKEN scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
           else
             found=$(python3 -I scripts/engine/ci/artifact_store.py fetch-index --prefix "$PREFIX" --kind index --dest "$MAC_INDEX")
             echo "$found"
@@ -355,8 +409,8 @@ jobs:
             mkdir -p "$MAC_PARTS" && cp "$MAC_INDEX/index.json" "$MAC_PARTS/index.json"
             scripts/engine/ci/mac_tree.sh keys --parts "$MAC_PARTS" | grep -x 'complete=true' >/dev/null || { echo "::error::the tree's seed hasn't finished"; exit 1; }
             python3 -I scripts/engine/ci/artifact_store.py fetch-parts --index "$MAC_PARTS/index.json" --parts "$MAC_PARTS"
+            env -u GH_TOKEN scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
           fi
-          env -u GH_TOKEN scripts/engine/ci/mac_tree.sh unpack --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
           wait "$metal"
           trap - EXIT
       - run: scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 90
@@ -435,6 +489,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 20
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *engine-sparse
       - id: todo
         env:
           GH_TOKEN: ${{ github.token }}
@@ -506,7 +562,7 @@ jobs:
 
   main-tree-verdict:
     needs: [plan, main-tree]
-    if: ${{ always() && needs.main-tree.result != 'skipped' }}
+    if: ${{ always() && !cancelled() && needs.main-tree.result != 'skipped' && needs.main-tree.result != 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -538,7 +594,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: ${{ fromJSON(needs.plan.outputs.macrunner) }}
-    runs-on: blacksmith-6vcpu-macos-27
+    runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 300
     environment: engine-publish
     concurrency:
@@ -562,6 +618,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 20
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *engine-sparse
       - id: todo
         env:
           GH_TOKEN: ${{ github.token }}
@@ -585,8 +643,8 @@ jobs:
             metal=$!
             trap 'kill "$metal" 2>/dev/null || true' EXIT
           fi
-          python3 -I scripts/engine/ci/artifact_store.py fetch-tree --prefix "$PREFIX" --dest "$MAC_INDEX" --parts "$MAC_PARTS" --check-signature --require-complete
-          env -u GH_TOKEN scripts/engine/ci/mac_tree.sh unpack --platform "$PLATFORM" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS"
+          python3 -I scripts/engine/ci/artifact_store.py fetch-tree --prefix "$PREFIX" --dest "$MAC_INDEX" --parts "$MAC_PARTS" --check-signature --require-complete --unpack-root "$TREE_ROOT_MAC"
+          env -u GH_TOKEN scripts/engine/ci/mac_tree.sh unpack --platform "$PLATFORM" --root "$TREE_ROOT_MAC" --parts "$MAC_PARTS" --finish-preunpacked
           if [[ "$PLATFORM" == mac-* ]]; then
             wait "$metal"
             trap - EXIT

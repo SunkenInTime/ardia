@@ -175,15 +175,24 @@ fn check_active_switcher_icon(
     room: f32,
 ) -> Result<(), String> {
     let icon_cell = crate::sidebar::footer::switcher_cell(true);
+    let icon_min = crate::sidebar::footer::SWITCHER_ICON_CELL_MIN;
     let dot_cell = crate::sidebar::footer::switcher_cell(false);
-    let total_needed = dot_cell * inactive_widths.len() as f32 + icon_cell;
-    if total_needed <= room + 0.5 && (active_width - icon_cell).abs() > 0.5 {
+    let total_needed = dot_cell * inactive_widths.len() as f32 + icon_min;
+    if total_needed <= room + 0.5 && !(icon_min - 0.5..=icon_cell + 0.5).contains(&active_width) {
         return Err(format!(
-            "active profile fell back to {active_width:.1}pt instead of icon cell {icon_cell:.1}pt (room={room:.1}pt, needed={total_needed:.1}pt)"
+            "active profile fell back to {active_width:.1}pt instead of an icon cell of {icon_min:.1}-{icon_cell:.1}pt (room={room:.1}pt, needed={total_needed:.1}pt)"
         ));
     }
-    let all_icons_needed = icon_cell * (inactive_widths.len() + 1) as f32;
-    if all_icons_needed > room + 0.5 {
+    let all_icons_needed = icon_min * (inactive_widths.len() + 1) as f32;
+    if all_icons_needed <= room + 0.5 {
+        for (idx, width) in inactive_widths.iter().enumerate() {
+            if !(icon_min - 0.5..=icon_cell + 0.5).contains(width) {
+                return Err(format!(
+                    "inactive profile {idx} drew {width:.1}pt instead of an icon cell of {icon_min:.1}-{icon_cell:.1}pt"
+                ));
+            }
+        }
+    } else {
         for (idx, width) in inactive_widths.iter().enumerate() {
             if (*width - dot_cell).abs() > 0.5 {
                 return Err(format!(
@@ -434,6 +443,7 @@ fn seed_downloads_for_all_profiles(host: &MockUiHost) {
                 staging: None,
                 start_time: None,
                 file: None,
+                tab: None,
                 extra: Default::default(),
             }),
         });
@@ -672,6 +682,26 @@ fn profile_icons_stay_put_when_only_one_profile_has_downloads(cx: &mut TestAppCo
         centered[0].left() + centered[5].right(),
         browser.drawn(cx, "sidebar").center().x * 2.0
     );
+}
+
+#[gpui::test]
+fn profile_icons_stay_icons_whichever_side_the_address_bar_is_on(cx: &mut TestAppContext) {
+    let browser = Browser::open_with(cx, |host| {
+        seed_downloads_for_all_profiles(host);
+        add_switcher_icons(host, &["Work", "Home", "Gym", "Music", "Travel"]);
+    });
+    let order = browser.state().profile_order.clone();
+    let dot_cell = crate::sidebar::footer::switcher_cell(false);
+    for address in ["toolbar", "sidebar"] {
+        browser.patch(cx, SettingsPatch::new().set("addressBar", address));
+        for id in order.iter() {
+            let width = f32::from(browser.drawn(cx, dot_selector(id)).size.width);
+            assert!(
+                width > dot_cell,
+                "{address}: profile {id} fell back to a {width}pt dot"
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -952,6 +982,50 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
         "Chrome / narrow sidebar layout violations:\n{}",
         violations.join("\n")
     );
+}
+
+#[test]
+fn settings_preview_pages_and_tab_marks_stay_visible_across_profile_themes() {
+    let marks = |ink: &str| serde_json::json!({"rowSelected": ink, "iconDisabled": ink});
+    let near_window = serde_json::json!({"light": marks("#EEE8D5"), "dark": marks("#2A2A2A")});
+    let near_page = serde_json::json!({"light": marks("#FFFFFF"), "dark": marks("#111111")});
+    for file in [serde_json::json!({}), near_window, near_page] {
+        let parsed = ardia_theme::theme_file::parse_theme_file("custom.json", &file.to_string());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        let _theme = ardia_theme::theme_file::base_theme_here(parsed.roles);
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let presets = ProfileColor::ALL.into_iter().map(|color| (color, None));
+            let customs = [0x007AFF, 0x141F4D, 0x000000, 0xFFFFFF, 0xF8F8F8]
+                .map(|hex| (ProfileColor::Neutral, Some(custom_theme(hex, mode))));
+            for (color, custom) in customs.into_iter().chain(presets) {
+                let theme =
+                    Theme::for_profile(color, custom.as_ref(), dark, LookSource::Utility, true);
+                let app = Look::gallery(theme, None);
+                let preview = crate::settings::mini_window::Look::settings(&app.p);
+                let window = hsla_to_rgba(preview.window);
+                let page = hsla_to_rgba(preview.page).over(window);
+                let contrast = |role: &str, ink, ground, minimum| {
+                    let ratio = effective_contrast(ink, ground);
+                    assert!(
+                        ratio >= minimum,
+                        "{file} {mode} {color:?} {custom:?} {role} contrast {ratio} on {ground:?}"
+                    );
+                };
+                contrast("page", page, window, 1.1);
+                for ground in [window, page] {
+                    for (role, mark, minimum) in [
+                        ("accent", preview.accent.unwrap(), LARGE_UI_CONTRAST),
+                        ("bar", preview.bar, 1.15),
+                        ("closed", preview.closed.unwrap(), 1.9),
+                    ] {
+                        contrast(role, hsla_to_rgba(mark), ground, minimum);
+                    }
+                }
+                assert_eq!((preview.window.s, preview.page.s), (0., 0.));
+            }
+        }
+    }
 }
 
 #[gpui::test]
@@ -1515,6 +1589,110 @@ fn the_find_bars_no_results_text_reads_on_its_tinted_bar() {
                     NORMAL_TEXT_CONTRAST,
                 ) {
                     violations.push(err);
+                }
+            }
+        }
+    }
+    assert!(violations.is_empty(), "{}", violations.join("\n"));
+}
+
+#[test]
+fn theme_cards_stay_visible_on_every_window_tint() {
+    use crate::primitives::theme_bridge::hsla;
+    use crate::primitives::tokens::opacity;
+    use crate::settings::mini_window::{mode_look, style_tile};
+    use crate::settings::theme_section::preview_look;
+    use crate::theme_editor::preset_starting_theme;
+    use ardia_theme::profile_theme::ink_on;
+    use ardia_theme::theme_file::{base_theme_here, parse_theme_file};
+    const VISIBLE_BAR: f32 = 1.15;
+    let preset = |color, dark| Theme::preset(ardia_theme::ThemeFamily::Preset(color), dark);
+    let roles_are_tint = |dark| {
+        let tint = preset(ProfileColor::Plum, dark).window_tint[0].to_hex();
+        serde_json::json!({"rowSelected": tint, "toolbarHover": tint, "popoverBorder": tint})
+    };
+    let file = serde_json::json!({
+        "light": roles_are_tint(false),
+        "dark": roles_are_tint(true),
+    });
+    let parsed = parse_theme_file("custom.json", &file.to_string());
+    assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+    let contrast = |fill: RgbaColor, edge: RgbaColor, rows: &[RgbaColor; 2]| {
+        rows.iter()
+            .map(|row| {
+                effective_contrast(fill, *row).max(effective_contrast(edge.over(fill), *row))
+            })
+            .fold(f32::INFINITY, f32::min)
+    };
+    let mut violations = Vec::new();
+    for roles in [None, parsed.roles] {
+        let source = if roles.is_some() { "file" } else { "stock" };
+        let _base = base_theme_here(roles);
+        for dark in [false, true] {
+            let mode = if dark { "dark" } else { "light" };
+            let presets =
+                ProfileColor::ALL.map(|color| (format!("{color:?}"), preset(color, dark)));
+            let customs = [
+                0x000000, 0xFFFFFF, 0x606060, 0x808080, 0xA0A0A0, 0xFF00FF, 0xFFEE00, 0x007AFF,
+            ]
+            .into_iter()
+            .flat_map(|hex| {
+                [false, true].map(|adapt| {
+                    let custom = custom_theme(hex, mode);
+                    let color = ProfileColor::Neutral;
+                    (
+                        format!("#{hex:06X} adapt={adapt}"),
+                        Theme::custom(&custom, color, dark, LookSource::Utility, adapt),
+                    )
+                })
+            });
+            for (name, theme) in presets.into_iter().chain(customs) {
+                let window = theme.window_tint[0].opaque();
+                let mode_card = mode_look(&theme);
+                assert_eq!(mode_card.window, hsla(window), "{source} {mode} {name}");
+                let look = Look::gallery(theme.clone(), None);
+                let inks = look.ink().theme.roles;
+                let swatch = theme.nearest.preset().map(|color| color.spec().swatch);
+                let profile = theme.custom.as_deref().cloned().unwrap_or_else(|| {
+                    preset_starting_theme(swatch.expect("a built-in color has a swatch"))
+                });
+                let shown = profile.shown(dark, LookSource::Own);
+                let rows = shown.look.look.opaque_tint(shown.dark);
+                let preview_bar = ink_on(&rows, shown.dark).with_alpha(opacity::MARKER);
+                let preview = preview_look(&shown, true);
+                let clear = RgbaColor::TRANSPARENT;
+                for (part, drawn, own, edge, rows) in [
+                    (
+                        "mode bar",
+                        mode_card.bar,
+                        inks.row_selected,
+                        clear,
+                        [window; 2],
+                    ),
+                    (
+                        "style tile",
+                        style_tile(&look),
+                        inks.toolbar_hover,
+                        inks.popover_border,
+                        [window; 2],
+                    ),
+                    ("preview bar", preview.bar, preview_bar, clear, rows),
+                    (
+                        "preview toolbar",
+                        preview.field.unwrap_or(preview.bar),
+                        preview_bar,
+                        clear,
+                        [hsla_to_rgba(preview.page); 2],
+                    ),
+                ] {
+                    let case = format!("{source} {mode} {name}: {part}");
+                    let ratio = contrast(hsla_to_rgba(drawn), edge, &rows);
+                    if ratio < VISIBLE_BAR {
+                        violations.push(format!("{case} contrast {ratio:.3}"));
+                    }
+                    if contrast(own, edge, &rows) >= VISIBLE_BAR {
+                        assert_eq!(drawn, hsla(own), "{case}");
+                    }
                 }
             }
         }

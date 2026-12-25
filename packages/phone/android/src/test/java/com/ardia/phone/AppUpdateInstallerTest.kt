@@ -3,6 +3,7 @@ package com.ardia.phone
 import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -73,9 +74,9 @@ class AppUpdateInstallerTest {
         val extra = "com.ardia.phone.INSTALL_UPDATE"
         val token = AppUpdateHandoff.issueInstallToken(context)
         AppUpdateHandoff.noteInstallRequest(context, android.content.Intent().putExtra(extra, "Ardia-1.0.2.apk"))
-        AppUpdateHandoff.noteInstallRequest(context, android.content.Intent().putExtra(extra, "not-$token"))
+        assertFalse(AppUpdateHandoff.noteInstallRequest(context, android.content.Intent().putExtra(extra, "not-$token")))
         assertEquals(false, AppUpdateHandoff.takeInstallRequest(context, null))
-        AppUpdateHandoff.noteInstallRequest(context, android.content.Intent().putExtra(extra, token))
+        assertTrue(AppUpdateHandoff.noteInstallRequest(context, android.content.Intent().putExtra(extra, token)))
         assertEquals(true, AppUpdateHandoff.takeInstallRequest(context, null))
         assertEquals(false, AppUpdateHandoff.takeInstallRequest(context, null))
         AppUpdateHandoff.noteInstallRequest(context, android.content.Intent().putExtra(extra, token))

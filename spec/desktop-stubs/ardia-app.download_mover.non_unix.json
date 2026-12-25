@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/download_mover/non_unix.rs",
+  "stubs": {
+    "State::recover_entry": "tracked:#13556"
+  }
+}

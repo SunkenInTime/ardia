@@ -7,6 +7,11 @@ pub fn sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
     })
 }
 
+pub(super) fn page_keys<'a>(c: &'a Chrome) -> (&'a str, ardia_state::ProfileId) {
+    let (space, _) = super::drag::page_of(c.sections.profile.as_ref(), &c.window.profile_id);
+    (c.window.id.as_str(), space)
+}
+
 pub(super) fn header(c: &Chrome) -> AnyElement {
     compose(SlotId::SidebarHeader, c.window.id.as_str(), None, || {
         super::header::header(c)
@@ -139,10 +144,7 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
     let arc = c.layout.sidebar_field;
     let index = paging_index(c);
     let window_key = c.window.id.as_str().to_owned();
-    let (position, pager_moving) = with_pager(&window_key, |pager| {
-        let position = pager.sync(&c.window.profile_id, index, now);
-        (position, pager.animating())
-    });
+    let (position, pager_moving) = super::library::sync(c, index, now);
     let field = if arc {
         ARC_FIELD_ROW + ARC_FIELD_GAP
     } else {

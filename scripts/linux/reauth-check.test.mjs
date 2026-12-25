@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { CODE_BOX, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, fieldChanges, launchPlan, noWindow, parseArgs, runCheck, settingsOrigin, viewableWindow } from "./reauth-check.mjs";
+import * as check from "./reauth-check.mjs";
+import { CODE_BOX, ENGINE_ANSWER, KEYRING_SESSION, LOGIN_PASSWORD_ENV, OWNER_CHECK, askedAgain, codeDrawn, droppedError, fieldChanges, gapLine, launchPlan, noWindow, parseArgs, questionDropped, report, runCheck, settingsOrigin, viewableWindow } from "./reauth-check.mjs";
 import { RUN_MARKER, XVFB_ARGS } from "./smoke-gpui.mjs";
 
 test("parseArgs takes one of --app and --package and an --out", () => {
@@ -104,6 +105,107 @@ test("the owner check lines the check reads are the ones linux_reauth.rs writes"
   assert.deepEqual(lines.map((line) => ENGINE_ANSWER.exec(line)?.[1]), [undefined, "Denied"]);
 });
 
+test("only a refused question the log proves the engine dropped is a gap (#13236)", () => {
+  const reauth = readFileSync(new URL("../../crates/ardia-app/src/sync_engine/actions/platform/linux_reauth.rs", import.meta.url), "utf8");
+  assert.ok(reauth.includes('"[sync] device owner check refused by the engine on Linux: {problem}"'));
+  const answer = (name) => `[sync] device owner check on Linux: the engine answered ${name}`;
+  const lost = "[sync] device owner check refused by the engine on Linux: ac_sync_owner_confirm: no reply";
+  const read = (...lines) => {
+    const checks = lines.join("\n").match(OWNER_CHECK) ?? [];
+    return { checks, answers: checks.map((line) => ENGINE_ANSWER.exec(line)?.[1]).filter(Boolean) };
+  };
+  const cancelled = answer("Denied");
+  assert.equal(questionDropped({ ...read(lost, answer("Denied")), answered: 0 }), true);
+  assert.equal(questionDropped({ ...read(cancelled, lost, answer("Denied")), answered: 1 }), true);
+  for (const [why, lines, answered] of [
+    ["denied with no lost reply", [cancelled, answer("Denied")], 1],
+    ["a wrong password accepted", [cancelled, answer("Granted")], 1],
+    ["granted after a lost reply", [cancelled, lost, answer("Granted")], 1],
+    ["not answered", [cancelled, lost, answer("Unanswered")], 1],
+    ["another engine error", [cancelled, lost.replace("no reply", "profile not loaded"), answer("Denied")], 1],
+    ["an earlier question's lost reply", [lost, cancelled, answer("Denied")], 1],
+    ["an earlier question granted", [answer("Granted"), lost, answer("Denied")], 1],
+    ["no answer yet", [cancelled, lost], 1],
+    ["more answers than questions", [cancelled, lost, answer("Denied")], 0],
+    ["no owner check at all", [], 0],
+  ]) {
+    assert.equal(questionDropped({ ...read(...lines), answered }), false, why);
+  }
+});
+
+test("a drawn code, a missing dialog and every other error stay failures even where the gap is allowed", () => {
+  const dropped = droppedError("wrong-password", { asked: true, codeShown: false });
+  assert.match(gapLine(dropped, true), /^GAP {3}wrong-password: .*issues\/13236$/);
+  assert.equal(gapLine(dropped, false), null);
+  for (const error of [
+    droppedError("wrong-password", { asked: true, codeShown: true }),
+    droppedError("cancel", { asked: true, codeShown: true }),
+    droppedError("wrong-password", { asked: false, codeShown: false }),
+    droppedError("wrong-password", { asked: false, codeShown: true }),
+    new Error(noWindow([])),
+    new Error("wrong-password: the engine answered Granted and the code was drawn"),
+    new Error("Ardia exited (code=139, signal=null)"),
+  ]) {
+    assert.equal(gapLine(error, true), null, error.message);
+  }
+  assert.equal(parseArgs(["--app", "d", "--out", "o"]).allowLostAnswer, false);
+  assert.equal(parseArgs(["--app", "d", "--out", "o", "--allow-lost-answer"]).allowLostAnswer, true);
+  assert.deepEqual([parseArgs(["--app", "d", "--out", "o"]).record, parseArgs(["--app", "d", "--out", "o", "--record"]).record], [false, true]);
+});
+
+test("a gap shows in the job summary and as a warning, and never hides a failure", () => {
+  const gap = gapLine(droppedError("wrong-password", { asked: true, codeShown: false }), true);
+  const hit = report(["PASS  cancel", gap]);
+  assert.match(hit.summary, /Known bug hit, not a pass:\*\* \[#13236\]\(https:\/\/github\.com\/ardia-browser\/ardia\/issues\/13236\)/);
+  assert.match(hit.annotations[0], /^::warning title=.*GAP/);
+  assert.deepEqual([hit.json.ok, hit.json.gaps, hit.annotations.length], [true, 1, 1]);
+  assert.equal(report([gap, "FAIL  login-password"]).json.ok, false);
+  const clean = report(["PASS  cancel"]);
+  assert.equal(clean.summary, "### Linux reauth check (no polkit)\n```\nPASS  cancel\n```\n");
+  assert.deepEqual([clean.json.gaps, clean.annotations.length], [0, 0]);
+});
+
+test("a gap needs a second dialog the check saw, so a dropped Cancel or right password fails (#13326)", async () => {
+  const waited = [];
+  const wait = async (probe) => (waited.push(probe), probe());
+  assert.equal(await check.sawSecondDialog(undefined, wait), false);
+  assert.deepEqual(waited, [], "no second dialog is due, so there is nothing to wait for");
+  assert.equal(await check.sawSecondDialog(() => null, wait), false);
+  assert.equal(await check.sawSecondDialog(() => ({ id: "0x20000c" }), wait), true);
+  for (const label of ["cancel", "login-password"]) {
+    const asked = await check.sawSecondDialog(undefined, wait);
+    assert.equal(gapLine(droppedError(label, { asked, codeShown: false }), true), null, label);
+  }
+});
+
+test("a run that skipped a step is incomplete, whatever the other steps said (#13326)", () => {
+  const cancel = "PASS  cancel: closed";
+  const wrong = "PASS  wrong-password: asked again";
+  const login = "PASS  login-password: granted";
+  assert.deepEqual(check.missingSteps([cancel, wrong, login]), []);
+  assert.deepEqual(check.missingSteps([cancel, "GAP   wrong-password: dropped", "SKIP  login-password: not set"]), []);
+  assert.deepEqual(check.missingSteps(["GAP   cancel: dropped", login]), ["wrong-password"]);
+  assert.deepEqual(check.missingSteps([cancel, "SKIP  wrong-password: not run", login]), ["wrong-password"]);
+  assert.deepEqual(check.missingSteps([cancel, "INFO  wrong-password: mentioned", login]), ["wrong-password"]);
+  assert.deepEqual(check.missingSteps([]), ["cancel", "wrong-password", "login-password"]);
+});
+
+test("a packaged engine that has the fix gets no gap, even as a fallback (#13326)", (t) => {
+  const runtime = mkdtempSync(join(tmpdir(), "reauth-engine-"));
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  const engine = (name, text) => writeFileSync(join(runtime, name), Buffer.concat([Buffer.alloc(5000, 0x9f), Buffer.from(`\0${text}\0`), Buffer.alloc(300, 0x9f)]));
+  engine("chrome", "a relaunch shim");
+  engine("ardia", "an older engine");
+  assert.equal(check.engineHasFix(runtime), false);
+  assert.equal(check.gapAllowed({ allowLostAnswer: true }, runtime), true);
+  assert.equal(check.gapAllowed({ allowLostAnswer: false }, runtime), false);
+  engine("ardia", `${check.FIX_MARKER}, so nobody was asked`);
+  assert.equal(check.engineHasFix(runtime), true);
+  assert.equal(check.gapAllowed({ allowLostAnswer: true }, runtime), false);
+  for (const chunk of [1, 7, 64, 4096, 5010]) assert.equal(check.engineHasFix(runtime, chunk), true, `read ${chunk} bytes at a time`);
+  assert.throws(() => check.gapAllowed({ allowLostAnswer: true }, join(runtime, "missing")), /ENOENT/);
+});
+
 test("askedAgain reads the dialog once per probe, so a window that unmaps between reads is a miss, not a crash (#12876)", () => {
   const first = { id: "0x200009", x: 600, y: 393, width: 400, height: 214 };
   const replies = (...windows) => {
@@ -153,4 +255,65 @@ test("runCheck refuses a login password it can't type before it launches anythin
   assert.match(readFileSync(join(out, "reauth-check.md"), "utf8"), /FAIL {2}ARDIA_LOGIN_PASSWORD must be/);
   assert.equal(JSON.parse(readFileSync(join(out, "results.json"), "utf8")).ok, false);
   assert.equal(existsSync(join(out, "01-sync-row.png")), false);
+});
+
+test("runReauthLaunches overlaps launch 2 once launch 1 binds its display, keeps output ordered, and skips launch 2 when launch 1 fails early or login is unset", async () => {
+  const events = [];
+  let finishFirst;
+  const firstDone = new Promise((resolveDone) => {
+    finishFirst = resolveDone;
+  });
+  let secondRunning;
+  const secondEntered = new Promise((resolveEntered) => {
+    secondRunning = resolveEntered;
+  });
+  const overlapping = await check.runReauthLaunches({
+    hasLogin: true,
+    runFirst: async (out, onDisplayBound) => {
+      events.push("first-start");
+      onDisplayBound();
+      await secondEntered;
+      out.push("PASS  launch 1", "PASS  cancel", "PASS  wrong-password");
+      events.push("first-end");
+      finishFirst();
+    },
+    runSecond: async (out) => {
+      events.push("second-start");
+      secondRunning();
+      out.push("PASS  launch 2", "PASS  login-password");
+      await firstDone;
+      events.push("second-end");
+    },
+  });
+  assert.equal(overlapping.secondStarted, true);
+  assert.deepEqual(overlapping.failures, []);
+  assert.deepEqual(overlapping.results, ["PASS  launch 1", "PASS  cancel", "PASS  wrong-password", "PASS  launch 2", "PASS  login-password"]);
+  assert.deepEqual(events, ["first-start", "second-start", "first-end", "second-end"]);
+
+  const earlyFail = await check.runReauthLaunches({
+    hasLogin: true,
+    runFirst: async () => {
+      throw new Error("no display");
+    },
+    runSecond: async () => {
+      throw new Error("should not start");
+    },
+  });
+  assert.equal(earlyFail.secondStarted, false);
+  assert.equal(earlyFail.failures.length, 1);
+  assert.match(earlyFail.failures[0].message, /no display/);
+
+  const noLogin = await check.runReauthLaunches({
+    hasLogin: false,
+    runFirst: async (out, onDisplayBound) => {
+      onDisplayBound();
+      out.push("PASS  launch 1");
+    },
+    runSecond: async () => {
+      throw new Error("should not start without login");
+    },
+  });
+  assert.equal(noLogin.secondStarted, false);
+  assert.deepEqual(noLogin.failures, []);
+  assert.deepEqual(noLogin.results, ["PASS  launch 1", `SKIP  login-password: ${LOGIN_PASSWORD_ENV} is not set`]);
 });

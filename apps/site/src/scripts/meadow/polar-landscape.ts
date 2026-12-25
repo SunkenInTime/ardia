@@ -132,7 +132,7 @@ export class PolarLandscape {
       + (this.bank ? snowman.length + cap.length + 2 * twig.length : 0);
   }
 
-  draw(mobs: Mobs, cursor: number, time: number, powder?: Powder, reduced = false, gifts?: Pick<GiftButtons, "place">) {
+  draw(mobs: Mobs, cursor: number, time: number, powder?: Powder, reduced = false, gifts?: Pick<GiftButtons, "place">, sky = 1) {
     if (cursor + this.count > MOB_PART_LIMIT) return cursor;
     const base = cursor;
     if (this.terrain) {
@@ -162,10 +162,13 @@ export class PolarLandscape {
       for (let i = 0; i < this.ledges.length; i++) powder.surface(`bank${i}`, base + this.ledges[i]);
       if (this.hat >= 0) powder.surface("hat", base + this.hat);
     }
+    if (!sky) return cursor;
     if (this.delivery) return this.delivery.draw(mobs, cursor, time, reduced, gifts);
+    const firstBird = cursor;
     for (let i = 0; i < altitudes.length; i++) {
-      const phase = 0.24 * time - 0.32 * i;
-      const flap = Math.sin(time * 5.8 - i) * Math.max(0, Math.cos(time * 0.95 - i)) ** 4;
+      const phase = Math.PI * time / 40 - 0.32 * i;
+      const beat = time - 7.5 - i * 0.85;
+      const flap = Math.sin(beat * 3.6) * Math.max(0, Math.cos(beat * 0.38)) ** 8;
       const bank = 0.36 * Math.sin(phase);
       const rise = altitudes[i] + 7 * Math.sin(phase * 2 + i);
       const pose = new LakePose(mobs, cursor, this.flock, (this.flock.unit * (1 - 0.15 * i)) / MOB_PX);
@@ -178,6 +181,7 @@ export class PolarLandscape {
       }
       cursor = pose.cursor;
     }
+    for (let i = firstBird; i < cursor; i++) mobs.data[i * MOB_FLOATS + 19] = sky;
     return cursor;
   }
 }

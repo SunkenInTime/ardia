@@ -45,8 +45,11 @@ errors, iOS 26 minimum, iPhone only.
     view, the request alerts, the password save banner and fill pill, and the summary stage.
   - `ArdiaBrowsing`: the browsing screen, its bar, gestures, overlays and reader root.
   - `ArdiaDuo`: the iPhone Duo surfaces. The wide and half-folded layouts (page card, toolbar, sidebar and its
-    panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge and
-    division probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
+    panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge,
+    division and occlusion probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
+    The occlusion probe ignores the safe area on purpose: inside it, an open Duo reports no status area (#14743).
+    `BarStrip` lives there too: on the closed Duo the page, start and deck bars put their side buttons in the status
+    strip, and only the deck goes back to one row while its keyboard is up, so no button rides up under the clock (#14744).
   - `ArdiaSearch`: the search stage, field, rows and voice.
   - `ArdiaStart`, `ArdiaDeck`, `ArdiaLibrary`, `ArdiaPageMenu`, `ArdiaSettings`, `ArdiaOnboarding`: one screen each.
   - Feature modules depend only on `ArdiaDesign` and `ArdiaShell`. Only three more edges exist: `ArdiaBrowsing` and
@@ -96,6 +99,8 @@ node apps/browser/src/conventions.test.mjs
   xcframework fails the build with a message to run `build-core.sh`. On a machine without `rustc` it only warns.
 - Only arm64 slices are built. Intel simulators and `x86_64` are not supported, so always pass `ARCHS=arm64`.
 - `swift test` covers the `ArdiaUI` modules that build on macOS. Some views compile only for iOS (`#if os(iOS)`).
+- Tests keep their store in memory with `ScratchDefaults` (`ArdiaTestSupport`), because every `UserDefaults(suiteName:)` name leaves a plist in
+  the Mac's `~/Library/Preferences`.
 - `ArdiaRuntime` and `ArdiaCoreKit` link the static library, so their tests run only on an iOS simulator.
 - Sync changes must keep `packages/sync` (the TypeScript side, still used by Android) in step. Regenerate vectors with
   `node scripts/mobile/sync-vectors.mjs` and run the `packages/sync` tests.
@@ -106,10 +111,37 @@ Storage
 - The database is `Application Support/Core`, file protection `completeUntilFirstUserAuthentication`, and included in
   backups. `Application Support/Sync` uses the same protection and is excluded from backups. `CorePaths.prepare` sets
   both.
-- Tab snapshots and other caches live in `Caches`. Private tabs, history and downloads are never written to disk.
-  `Documents` holds only Downloads.
+- Tab snapshots and other caches live in `Caches`. Private tabs and history are never written to disk.
+  `Documents` holds only Downloads. Incognito downloads go to `tmp/PrivateDownloads/<session>`, out of Files, and are
+  deleted when the private session ends and at the next launch.
+- Clear Data on Exit (`ClearOnLeaving`) runs when the scene enters the background, never on `inactive` (Control Center,
+  the app switcher). It removes open, archived and Incognito tabs in every space, their groups, saved page state and
+  pictures, history, all website data, cached icons, Night Shade's list of dark sites, and the tabs in widgets, Spotlight
+  and Siri. It keeps bookmarks, the Reading List, downloads, passwords, per-site choices and settings. Clearing history,
+  here or by hand, blanks the addresses of the downloads it covers, and a blanked address stays blank when that
+  download ends (#15935). The rules and the `privacy.clearDataOnExitPending` mark live in the Rust core
+  (`ardia-browsing-core/src/exit_clear.rs`, `ClearOnExit`):
+  the mark is set while Ardia is in use and goes only when every part succeeded with no return in between. A launch that
+  finds it clears in `CoreRuntime.open` before the core is installed, so no tab can show, for at most 15 seconds.
+  Coming back stops a clear that is still running, so it never deletes what the new visit opens, and the next exit
+  finishes it. A video in Picture in Picture holds the clear off until the next exit or launch. A new store of tab or
+  history data must be added to `LiveServices.forgetStoredBrowsing`.
+- Talk to Me's old `UserDefaults` copy stays until a later launch finds the Rust value saved, and follows changes until
+  then, because store writes are queued and one can be lost (#14812).
 - Keychain items are `ThisDeviceOnly`, not synchronizable, and use the data-protection keychain. `KeychainItem.write`
   updates in place and falls back to add.
+- At launch, only a missing sync key (`KeychainProblem.missing`) asks people to connect sync again. Any other Keychain error
+  keeps the pairing, shows sync as waiting and is tried again. A `pairing.json` that is there but can't be read is tried
+  again too, with Connect still on screen in case it never can be. The same goes for the old Expo `sync.json`,
+  `sync.expo-handled` and `retire.json`, but a pairing that works is kept as it is and they are read again at the next
+  launch. When `sync.json` shows the old pairing is lost, an unreadable `retire.json` doesn't hold that up: it is left as
+  it is, and the next launch adds the old device ids unless sync was connected again before that.
+- While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
+  unread file is never written, moved or deleted, and the next save joins both once they can be read.
+- Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
+  Only `retire.json` is oldest first on disk, as released builds write it.
+- Password filling follows the same rule (`EnclavePresenceKeys.problem`): only a key or sealed phrase that can never work
+  again is `keyLost`, which tells people to connect again. An unknown error is `failed`, so the next fill tries again.
 - A locked store waits for protected data. A damaged store is set aside once (`CoreClient.setAsideAndReopen`) and
   reopened; a second failure shows a message. A store written by a newer Ardia fails with its own message.
 
@@ -165,6 +197,9 @@ Sync
   stays unapplied. The file becomes eligible for retry when the stamp enters range or the replica reloads.
   Malformed stamps wait until reload. The clock ignores both, and compaction drops tombstones stamped beyond
   the lead. Change both sides together.
+- A session keeps the folder it opened. When a cycle can't list it, `SyncCoordinator.reopenFolder` resolves the saved
+  bookmark again and starts a new session only if that folder has the sync data. It never uses `change_folder`, which
+  is for a different folder and resets what the phone knows about it (#15347).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark
   outbox item and never edits, moves or deletes.
 - Not in this pass: Google Drive transport and compaction on the phone.
@@ -172,25 +207,66 @@ Sync
 UI
 - WKWebView, one per tab, hosted through UIKit in `ArdiaWeb/Host`. Unloaded tabs keep their interaction state and a
   snapshot.
+- After a Stop during a redirect to another site, WebKit can drop the load without a callback and keep `isLoading` and
+  `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
+  dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.
+  Otherwise it saves the dropped load, and the tab reopens on it with that page one Back away (#15725).
+- After Stop ends a Back or Forward to another site, WebKit's history stays on the page never reached. `WebTab` asks for
+  that page again and refuses it, which puts history back without a reload; until then it shows the page's own address
+  and holds the next Back, Forward, Reload or typed address (#15800).
 - On every screen, `PageSideInsets` keeps the web view's scroll view on `.always` so UIKit folds both side safe
   areas (#4640) and software keyboard overlap into `adjustedContentInset` alongside `obscuredContentInsets`.
   `contentInset.top` subtracts `safeAreaInsets.top` from the wanted top clearance so the top clears the status bar
   or Duo toolbar exactly once, and `contentInset.bottom` stays `0` so keyboard insets are never clipped or offset.
-- The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
-  SearchStage animation was not ported.
+  The exception is a page moving to or from Tabs, or during a bar swipe (`heldInsets`): its safe area shrinks as its
+  top moves down the screen, and following it scrolls the page, so the insets stay fixed on `.never` until the page is
+  at rest (#13310, #14014). In landscape nothing is held: there is no top band to lose, and the sides need `.always`.
+- Back or Forward while another page hasn't shown yet loses the tab's history in WebKit: the page moves and its list
+  doesn't. So `goBack()` and `goForward()` in `WebTab` stop that page first, and only then: stopping a page that has
+  shown would cut off what it still loads. `hasAllowedPage` is there because `isLoading` is false while a link to another
+  site waits to start. A stop during a redirect to another site goes through `StoppedLoad` too, or a step within the
+  page would show that site's address and load for good. Two gaps are left: WebKit can ignore the stop in the few
+  milliseconds around its policy answer or a redirect (#16221), and a swipe goes straight to WebKit, so it still loses
+  the history (#16068, #15927).
+- Stack puts the tab you used last on top, and bar swipes follow the same order, ignoring tab groups (`stack_order` in
+  the shared core). `DeckModel` reads that order each time Tabs opens and keeps it until the next time, so picking a tab
+  never reshuffles the cards on screen (#12910). Closing the current tab there makes the card under it current. Grid,
+  keyboard tab switching and the Duo sidebar use the fixed tab order (#13307).
+- The front card of a stack sits right of the centre on purpose, to leave room for the pile on its left. A card on its
+  own is centred over the bar. Place the current deck's cards with `DeckModel.placed(_:)`, which glides between the two.
+  A preview of another space goes by its own card count, and a card or page on its way out keeps the value it left with.
+  On the closed Duo the card stays put while the keyboard moves the bar, so tapping the field never shifts it (#16106).
+- The search morph is one progress value (`MorphingField`, `SearchMorph`): the field frame, the anchor glyph and
+  tint, the text and the sheet are all functions of it, so a fold retraces the open on the same curves.
+  `MorphMachine` (opening, open, closing, departing, gone) carries a generation so a stale completion never hands
+  the field back after a reopen. The open starts on `keyboardWillShow` with a 300 ms fallback. Asking for the same
+  search while it folds, or tapping the folding field, turns that stage around (`AppModel.resumeSearch`).
+  `AppModel.openSearch` compares the mode you are in now, not the one the open search started in: the same mode keeps
+  the stage and its text if the anchor matches too, the other mode gets a fresh stage through `searchEpoch`.
+  On the phone the field rests just above the keyboard and results list upward from it, best match nearest the field.
+  The Duo command bar keeps the field on top (#11094).
+- SwiftUI builds a sheet or cover twice when it opens as search closes, so its `onDisappear` must not end shared work
+  while its route is still showing (#15233).
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
   Standard (0.5) uses `Glass.regular` with a black shade behind the controls (28% in dark mode, 8% in light).
   The shade fades to zero at both ends. Below Standard, `Glass.regular` gets a frost veil. Above Standard,
   `Glass.clear` gets a veil that thins to nothing at Clear. Use `clarityGlass` or `materializedGlass` in
   `ArdiaDesign` for app glass. Reduce Transparency disables the slider and drops both shade and veil.
-- The paste row detects clipboard patterns without reading them and reads only on tap, so no paste banner appears.
+- Search never offers what is on the clipboard and never reads it, so no paste banner appears from search.
 - Settings search finds single settings as well as pages. `SettingsItem` (`ArdiaSettings/Model`) declares each one
   once: its page, title, tile, search keywords and when it is shown. Pages draw them with `SettingToggle`,
   `SettingPicker`, `SettingsActionRow(_:)` or `.setting(_:)`, and `SettingsSearchIndex` reads the same list, so the
   Settings search field and the main search bar agree. A result's route is `setting:<name>`; opening it pushes the
   item's page, scrolls to the row and flashes it once. `SettingsItemTests` fails when a page gains a raw `Toggle` or
   `Picker`; rows that are not app settings (per-site, rule editors, lists) stay in its `unindexedControls` baseline.
-- Archive Inactive Tabs defaults to Never.
+- Bar Tint starts as Whole Bar on iPhone although the shared core's default is None, because the iPhone bar has always
+  been tinted. `SettingsBridge.phoneDefaults` hands an unchosen value over as unset so the iPhone default applies (#11178).
+- A link to an archived tab reads it on a worker, then shows it, or brings it back behind if the person has moved on
+  (#14666). Any touch or text edit since the link counts, even one that only scrolls: `PersonWatch` sees them on the
+  window. `AppModel` counts its own calls too, for VoiceOver, keys and Siri, unless the caller passes `by: .app`.
+- Archive Inactive Tabs runs at launch, when Ardia comes to the front and when the interval changes
+  (`LiveServices.archiveInactiveTabs`). The default stays Never, so nobody's tabs are archived until they pick an
+  interval (#13832).
 - Keep Playing in the Background defaults on. WebKit owns audio playback under the app's `audio` background mode.
   Leave the native audio session to voice search and Talk to Me. Setting its category to playback did not prevent
   WebKit from pausing inline video before the page went hidden (#4751). When Ardia resigns active, the isolated
@@ -216,6 +292,7 @@ UI
   scene-phase change races iOS (cancelled and paused, or a stuck mode with no window; #4845, #9637). Don't retry
   that. With Keep Playing off, leaving spares full-screen videos and pauses whatever hasn't floated 1.5 s later
   (`MediaDeparture`).
+- `brightness` must stay the last step of Night Shade's page filter: WebKit otherwise turns some pages black (#15135).
 - Hide Distracting Items (#8667) runs `ElementZapScript` in its own content world. The page reports the tapped
   element's selector chain up to the child of `body`; Swift owns the Wider/Narrower ladder, the undo stack and
   persistence (`HiddenElementStore`, backed by the core's `hidden_elements` table). Selectors are ASCII, at most 512
@@ -241,7 +318,20 @@ Security (every external input is untrusted)
   in `ardia-omnibox`. Typed or pasted `data:`, `blob:` and `file:` are blocked at the top level, and `javascript:`
   is blocked everywhere.
 - An unsigned `ardia://open` is external input. Unsigned links downgrade voice and Incognito to a plain search and
-  never auto-submit. Private tabs refuse the `ardia:` scheme.
+  never auto-submit, and cannot restore an archived tab or read the outbox. Private tabs refuse the `ardia:` scheme.
+  Plain search links always open a regular search and replace an open Incognito search with a new one.
+- Widget and intent links carry `sig`, an HMAC-SHA256 over host, path and query with the app group key
+  `link-signing-key`. The old bare `key=` file is deleted on load, so links signed with it count as unsigned.
+- Widget titles, hosts and site icons are `privacySensitive`, so the Lock Screen and StandBy redact them while the
+  iPhone is locked.
+- Site icons come from the site itself (`FaviconLoader`), never a third party. The one exception is Google Docs,
+  Sheets, Slides, Forms and Drawings: they share `docs.google.com`, so their icons come from Google's own image host,
+  `ssl.gstatic.com`, without cookies (`shared_hosts.rs` in `ardia-browsing-core`). `Favicon` takes `isPrivate` with no
+  default. Incognito requests and stores no icon and shows one only if a regular tab already loaded it. The core sends
+  `IconsUnlisted` after every history delete, and both phones then drop the stored icons `History.listed_icons` no
+  longer lists. It must list every row that draws a `Favicon`, so add new kinds of rows there. Icons and
+  Reader images load only through `PageImageFetcher`, which allows public addresses on every redirect and DNS answer and
+  caps sizes. `FaviconLoaderTests` fails on `URLSession.shared`, `AsyncImage` or a new file that opens a `URLSession`.
 - Pasted and fetched sizes are capped. Research fetches check the resolved IP.
 - `ardiaMedia` and the password scripts run in isolated content worlds. Password fill is main frame only, https
   only, origin checked, fills on tap, and is off in private tabs.
@@ -249,6 +339,13 @@ Security (every external input is untrusted)
 - Ids come from the system random source. Secrets are zeroized in Rust and never logged. The log bridge passes only
   static codes.
 - Copy Link from a private tab writes a local-only pasteboard item that expires after two minutes.
+- The app switcher cover (`hidesPrivateContent`) also hides Incognito tabs still on screen after the mode is cleared,
+  and a search switched to Incognito over a regular page. Keep that check out of `isShowingPrivate`, which also
+  decides when Incognito downloads can be listed or removed.
+- Copied and shared page links, and links dragged out of Tabs, the library and search, lose their trackers through
+  `core.cleanLink` (`clean_url` in `crates/ardia-mobile`, the desktop's rule). `LinkPasteboard` takes only a
+  `CleanLink`. Files, links that aren't http or https, and links dragged from inside a web page (WebKit's own drag)
+  stay as they are.
 
 ## Release
 

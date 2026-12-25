@@ -17,7 +17,7 @@ import UIKit
     let pasteboard = UIPasteboard.withUniqueName()
     defer { UIPasteboard.remove(withName: pasteboard.name) }
     let url = try #require(URL(string: "https://private.example/a"))
-    LinkPasteboard.copy(url, isPrivate: true, to: pasteboard)
+    LinkPasteboard.copy(PreviewCoreServices().cleanLink(url), isPrivate: true, to: pasteboard)
     #expect(pasteboard.url == url)
     #expect(pasteboard.string == url.absoluteString)
   }

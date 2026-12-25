@@ -3,19 +3,40 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const WORKFLOWS = join(REPO, ".github/workflows");
 const GITHUB_FREE = new Set(["ubuntu-latest", "ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "macos-15", "windows-latest", "windows-11-arm"]);
+const GITHUB_MAC_JOBS = {
+  "agent-check.yml": ["run"],
+  "engine-pgo.yml": ["train"],
+  "ios-release.yml": ["upload"],
+  "release.yml": ["macos-tests", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke", "intel-sign-package", "intel-appcast-deltas"],
+};
 const BLACKSMITH_ALLOWED = {
+  "agent-check.yml": { run: ["blacksmith-8vcpu-ubuntu-2404", "blacksmith-8vcpu-windows-2025", "blacksmith-6vcpu-macos-27"] },
+  "deploy.yml": { docs: "blacksmith-8vcpu-ubuntu-2404", dashboard: "blacksmith-8vcpu-ubuntu-2404" },
+  "deploy-site.yml": { build: "blacksmith-8vcpu-ubuntu-2404" },
+  "kani.yml": { prove: "blacksmith-4vcpu-ubuntu-2404" },
+  "linux-engine-fixtures.yml": { checks: "blacksmith-4vcpu-ubuntu-2404" },
+  "perf-gate.yml": { test: "blacksmith-6vcpu-macos-27" },
+  "rust.yml": {
+    "core-linux": "blacksmith-4vcpu-ubuntu-2404",
+    "core-linux-exports": "blacksmith-4vcpu-ubuntu-2404",
+    "core-linux-boringssl": "blacksmith-4vcpu-ubuntu-2404",
+    "core-macos": "blacksmith-6vcpu-macos-27",
+    "linux-update-helper": "blacksmith-4vcpu-ubuntu-2404",
+  },
   "android-release.yml": { release: "blacksmith-16vcpu-ubuntu-2404" },
   "engine-ci.yml": {
     "pr-tree": "blacksmith-32vcpu-ubuntu-2404",
     "pr-mac": "blacksmith-12vcpu-macos-27",
     keepalive: "blacksmith-2vcpu-ubuntu-2404",
     "main-tree": "blacksmith-32vcpu-ubuntu-2404",
-    "main-mac": "blacksmith-6vcpu-macos-27",
+    "main-mac": "blacksmith-12vcpu-macos-27",
   },
   "engine-pgo.yml": { build: ["blacksmith-32vcpu-ubuntu-2404", "blacksmith-12vcpu-macos-27"] },
   "engine-seed-mac.yml": { chunk: "blacksmith-12vcpu-macos-27" },
@@ -23,25 +44,35 @@ const BLACKSMITH_ALLOWED = {
   "engine-seed-tree.yml": { chunk: "blacksmith-32vcpu-ubuntu-2404" },
   "gpui.yml": {
     lint: "blacksmith-4vcpu-ubuntu-2404",
-    linux: "blacksmith-8vcpu-ubuntu-2404",
-    macos: "blacksmith-6vcpu-macos-27",
+    linux: "blacksmith-16vcpu-ubuntu-2404",
+    "linux-test": "blacksmith-4vcpu-ubuntu-2404",
+    macos: "blacksmith-12vcpu-macos-27",
+    "macos-lint": "blacksmith-6vcpu-macos-27",
     bundle: "blacksmith-6vcpu-macos-27",
     "windows-lint": "blacksmith-4vcpu-ubuntu-2404",
-    "windows-build": "blacksmith-8vcpu-windows-2025",
+    "windows-build": "blacksmith-16vcpu-windows-2025",
   },
   "mobile-core.yml": {
-    xcframework: "blacksmith-6vcpu-macos-27",
+    rust: "blacksmith-4vcpu-ubuntu-2404",
+    android: "blacksmith-16vcpu-ubuntu-2404",
+    "android-engine": "blacksmith-4vcpu-ubuntu-2404",
+    xcframework: "blacksmith-12vcpu-macos-27",
+    "ardia-ui": "blacksmith-6vcpu-macos-27",
   },
   "ios-release.yml": { release: "blacksmith-6vcpu-macos-27" },
   "linux.yml": {
     "gpui-x64": ["blacksmith-16vcpu-ubuntu-2404", "blacksmith-8vcpu-ubuntu-2404"],
     "gpui-arm64": "blacksmith-16vcpu-ubuntu-2404-arm",
+    "gpui-verify": "blacksmith-8vcpu-ubuntu-2404",
+    "gpui-verify-arm64": "blacksmith-8vcpu-ubuntu-2404-arm",
+    "gpui-install": "blacksmith-8vcpu-ubuntu-2404",
   },
-  "windows.yml": { "gpui-x64-build": "blacksmith-8vcpu-windows-2025", "gpui-arm64-build": "blacksmith-8vcpu-windows-2025" },
+  "windows.yml": { "gpui-x64-build": "blacksmith-16vcpu-windows-2025", "gpui-arm64-build": "blacksmith-16vcpu-windows-2025" },
   "release.yml": {
     build: "blacksmith-12vcpu-macos-27",
     "intel-build": "blacksmith-12vcpu-macos-27",
     "intel-launch": "blacksmith-6vcpu-macos-27",
+    "macos-tests": "blacksmith-6vcpu-macos-27",
   },
 };
 
@@ -166,10 +197,13 @@ test("only versioned Linux x64 packages use 16 vCPUs", () => {
   assert.ok(runner.includes("inputs.version != '' && 'blacksmith-16vcpu-ubuntu-2404'"));
 });
 
-test("GPUI macOS lint stays on free macos-26", () => {
-  const { jobs } = YAML.parse(readFileSync(join(WORKFLOWS, "gpui.yml"), "utf8"));
-  assert.deepEqual(runnerLabels(jobs["macos-lint"]), ["macos-26"]);
-  assert.deepEqual(allowedLabels(BLACKSMITH_ALLOWED, "gpui.yml", "macos-lint"), []);
+test("only release, signing and pinned jobs use GitHub's Macs, because the org gets five at a time", () => {
+  const found = {};
+  for (const { name, doc } of workflows()) {
+    const jobs = jobsOf(doc).filter(([, job]) => runnerLabels(job).some((label) => label.includes("macos-") && !label.startsWith("blacksmith-"))).map(([id]) => id);
+    if (jobs.length) found[name] = jobs;
+  }
+  assert.deepEqual(found, GITHUB_MAC_JOBS);
 });
 
 test("Mac release signing and packaging stay on free GitHub macOS runners", () => {
@@ -181,6 +215,25 @@ test("Mac release signing and packaging stay on free GitHub macOS runners", () =
   for (const id of ["sign-package", "intel-sign-package", "appcast-deltas", "intel-appcast-deltas"]) assert.deepEqual(runnerLabels(jobs[id]), ["macos-26"]);
 });
 
+test("a release job that reads a secret runs only on GitHub's runners", () => {
+  const readers = [];
+  for (const name of ["release.yml", "linux.yml", "windows.yml"]) {
+    for (const [id, job] of jobsOf(YAML.parse(readFileSync(join(WORKFLOWS, name), "utf8")))) {
+      if (job.uses || !/\bsecrets\b(?!\.GITHUB_TOKEN\b)/.test((JSON.stringify(job).match(/\$\{\{.*?\}\}/g) ?? []).join(" "))) continue;
+      readers.push(id);
+      for (const label of runnerLabels(job)) assert.ok(GITHUB_FREE.has(label), `${name} job ${id} reads a secret, so it can't run on ${label}`);
+    }
+  }
+  for (const id of ["sign-package", "intel-sign-package", "appcast-deltas", "intel-appcast-deltas", "gpui-smoke", "gpui-update-smoke", "linux-sign", "linux-rpm-sign", "linux-arm64-sign", "windows-sign", "publish", "aur"]) {
+    assert.ok(readers.includes(id), `${id} reads a secret`);
+  }
+});
+
+test("only the release's signed carry-over tests take a GitHub Mac, because they refuse any other machine", () => {
+  const { include } = YAML.parse(readFileSync(join(WORKFLOWS, "release.yml"), "utf8")).jobs["macos-tests"].strategy.matrix;
+  assert.deepEqual(include.filter(({ runner }) => runner !== "blacksmith-6vcpu-macos-27"), [{ suite: "signed", runner: "macos-26" }]);
+});
+
 test("iOS release builds on 6-vCPU Blacksmith and offloads App Store Connect upload to free macos-26", () => {
   const { jobs } = YAML.parse(readFileSync(join(WORKFLOWS, "ios-release.yml"), "utf8"));
   assert.deepEqual(runnerLabels(jobs.release), ["blacksmith-6vcpu-macos-27"]);
@@ -190,7 +243,7 @@ test("iOS release builds on 6-vCPU Blacksmith and offloads App Store Connect upl
 });
 
 test("the land gate and the bots never run on a paid runner", () => {
-  const cheap = ["land.yml", "vouch-check-pr.yml", "vouch-manage.yml", "stale.yml", "cla.yml", "pr-shepherd.yml", "caches.yml", "conventions.yml", "checks.yml", "agent-check.yml"];
+  const cheap = ["land.yml", "vouch-check-pr.yml", "vouch-manage.yml", "stale.yml", "cla.yml", "pr-shepherd.yml", "caches.yml", "conventions.yml", "checks.yml"];
   for (const name of cheap) assert.equal(BLACKSMITH_ALLOWED[name], undefined, `${name} is allowlisted for Blacksmith`);
 });
 

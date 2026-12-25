@@ -7,27 +7,38 @@ import Testing
 @Suite struct SettingsStorageTests {
   @Test func unsetKeysReadTheirDefaults() {
     let storage = InMemorySettingsStorage()
-    #expect(storage.choice(.autoArchiveInterval, as: TabArchiveInterval.self) == .day)
+    #expect(storage.choice(.autoArchiveInterval, as: TabArchiveInterval.self) == .never)
     #expect(storage.choice(.nightShade, as: NightShadeMode.self) == .disabled)
-    #expect(storage.choice(.schemeChoice, as: SchemeChoice.self) == .matchMac)
+    #expect(storage.choice(.schemeChoice, as: SchemeChoice.self) == .system)
     #expect(storage.bool(.searchSuggestions))
+    #expect(storage.bool(.switchToOpenTab))
     #expect(!storage.bool(.deckGrid))
     #expect(storage.number(.mediaSkipSeconds) == 15)
   }
 
+  @Test func barTintOffersNoneAndWholeBarAndStaysWholeBarUntilNoneIsChosen() {
+    #expect(BarTint.allCases == [.none, .bar])
+    #expect(InMemorySettingsStorage().choice(.barTint, as: BarTint.self) == .bar)
+    #expect(InMemorySettingsStorage([.barTint: .text("plus")]).choice(.barTint, as: BarTint.self) == .bar)
+    #expect(InMemorySettingsStorage([.barTint: .text("none")]).choice(.barTint, as: BarTint.self) == BarTint.none)
+  }
+
   @Test func unknownStoredChoiceFallsBackToTheDefault() {
     let storage = InMemorySettingsStorage([.barTint: .text("rainbow"), .swipeNavigation: .number(3)])
-    #expect(storage.choice(.barTint, as: BarTint.self) == BarTint.none)
+    #expect(storage.choice(.barTint, as: BarTint.self) == .bar)
     #expect(storage.choice(.swipeNavigation, as: SwipeNavigation.self) == .screenEdges)
   }
 
   @Test func writesUseTheCoreKeyNames() {
     let storage = InMemorySettingsStorage()
-    storage.setChoice(.interfaceStyle, InterfaceStyle.classic)
+    storage.setChoice(.barTint, BarTint.none)
     storage.setBool(.clearDataOnExit, true)
-    #expect(storage.values[.interfaceStyle] == .text("classic"))
+    storage.setBool(.switchToOpenTab, false)
+    #expect(storage.values[.barTint] == .text("none"))
     #expect(storage.values[.clearDataOnExit] == .bool(true))
-    #expect(SettingsKey.interfaceStyle.rawValue == "settings.interfaceStyle")
+    #expect(!storage.bool(.switchToOpenTab))
+    #expect(SettingsKey.barTint.rawValue == "settings.barTint")
+    #expect(SettingsKey.switchToOpenTab.rawValue == "browsing.switchToOpenTab")
     #expect(SettingsKey.autoArchiveInterval.rawValue == "tabs.autoArchiveInterval")
   }
 
@@ -175,8 +186,10 @@ struct FakeThemes: ThemeMaker {
 
   @Test func lightOrDarkAndAThemeModeDecideTheScheme() {
     #expect(services().appliedDark(syncEnabled: false, macAppearance: "dark") == nil)
-    #expect(services().appliedDark(syncEnabled: true, macAppearance: "dark") == true)
-    #expect(services().appliedDark(syncEnabled: true, macAppearance: "auto") == nil)
+    #expect(services().appliedDark(syncEnabled: true, macAppearance: "dark") == nil)
+    #expect(services([.schemeChoice: .text("matchMac")]).appliedDark(syncEnabled: false, macAppearance: "dark") == nil)
+    #expect(services([.schemeChoice: .text("matchMac")]).appliedDark(syncEnabled: true, macAppearance: "dark") == true)
+    #expect(services([.schemeChoice: .text("matchMac")]).appliedDark(syncEnabled: true, macAppearance: "auto") == nil)
     #expect(services([.schemeChoice: .text("light")]).appliedDark(syncEnabled: true, macAppearance: "dark") == false)
     #expect(services([.schemeChoice: .text("dark")]).appliedDark(syncEnabled: false, macAppearance: nil) == true)
     #expect(services([.schemeChoice: .text("system")]).appliedDark(syncEnabled: true, macAppearance: "dark") == nil)
@@ -187,8 +200,8 @@ struct FakeThemes: ThemeMaker {
     #expect(forced.appliedDark(syncEnabled: false, macAppearance: nil) == true)
     #expect(forced.chosenDark(syncEnabled: false, macAppearance: nil) == nil)
     let mac = { (dark: Bool) in FakeThemes.theme(FakeThemes.forcedDark, dark: dark) }
-    #expect(services().appliedDark(syncEnabled: true, macAppearance: nil, macTheme: mac) == true)
-    #expect(services().appliedDark(syncEnabled: false, macAppearance: nil, macTheme: mac) == nil)
+    #expect(services([.schemeChoice: .text("matchMac")]).appliedDark(syncEnabled: true, macAppearance: nil, macTheme: mac) == true)
+    #expect(services([.schemeChoice: .text("matchMac")]).appliedDark(syncEnabled: false, macAppearance: nil, macTheme: mac) == nil)
     #expect(services([.color: .text("blue")]).appliedDark(syncEnabled: true, macAppearance: nil, macTheme: mac) == nil)
   }
 

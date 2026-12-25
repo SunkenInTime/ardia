@@ -10,6 +10,8 @@ use gpui::{
 use crate::UiHost;
 use crate::chrome_slots::{self, DockPanel, SlotId};
 use crate::look::Palette;
+use crate::primitives::controls::CloseButton;
+use crate::primitives::plugin_surface;
 use crate::primitives::tokens::space;
 use crate::scale::px;
 use crate::window::layout::{ChromeLayout, Rect};
@@ -31,6 +33,65 @@ impl RailPlan {
     pub fn lit(&self, highlighted: Option<u64>) -> Option<u64> {
         highlighted.filter(|handle| self.handles.contains(handle))
     }
+}
+
+pub fn available_edges(docks: &Docks, private: bool) -> Vec<DockEdge> {
+    let any_entries = DockEdge::ALL
+        .into_iter()
+        .any(|edge| chrome_slots::contributed_in(SlotId::dock(edge), private));
+    if !chrome_slots::has_dock_panels() && !any_entries {
+        return Vec::new();
+    }
+    let shown = chrome_slots::shown_dock_handles_in(docks, private);
+    DockEdge::ALL
+        .into_iter()
+        .filter(|&edge| {
+            let slot = SlotId::dock(edge);
+            !chrome_slots::muted(slot)
+                && (shown.iter().any(|(at, _, _)| *at == edge)
+                    || chrome_slots::contributed_in(slot, private))
+        })
+        .collect()
+}
+
+pub fn toggle_ops(docks: &Docks, private: bool) -> Vec<DockOp> {
+    let edges = available_edges(docks, private);
+    if edges.is_empty() {
+        return Vec::new();
+    }
+    let open: Vec<DockEdge> = edges
+        .iter()
+        .copied()
+        .filter(|&edge| !docks.rail(edge).collapsed)
+        .collect();
+    if open.is_empty() {
+        edges
+            .into_iter()
+            .map(|edge| DockOp::Open { edge })
+            .collect()
+    } else {
+        open.into_iter()
+            .map(|edge| DockOp::Collapse { edge })
+            .collect()
+    }
+}
+
+pub fn primary_panel_title(docks: &Docks, edge: DockEdge, private: bool) -> Option<SharedString> {
+    let shown = chrome_slots::shown_dock_handles_in(docks, private);
+    let here: Vec<&DockPanel> = shown
+        .iter()
+        .filter(|(at, _, _)| *at == edge)
+        .map(|(_, _, panel)| panel)
+        .collect();
+    if here.is_empty() {
+        return None;
+    }
+    let ids: Vec<&str> = here.iter().map(|panel| panel.id.as_ref()).collect();
+    let active = docks.rail(edge).active_of(&ids);
+    here.iter()
+        .find(|panel| Some(panel.id.as_ref()) == active)
+        .or_else(|| here.first())
+        .map(|panel| panel.title.clone())
 }
 
 pub fn plan(docks: &Docks, private: bool) -> Vec<RailPlan> {
@@ -177,6 +238,10 @@ fn splitter(edge: DockEdge, p: &Palette) -> AnyElement {
 
 fn header(plan: &RailPlan, host: &Arc<dyn UiHost>, window: &WindowId, p: &Palette) -> AnyElement {
     let edge = plan.edge;
+    let close_host = Arc::clone(host);
+    let close_window = window.clone();
+    let close_id = SharedString::from(format!("dock-close-{}", edge.as_str()));
+    let close_selector = close_id.clone();
     div()
         .flex_none()
         .h(px(HEADER))
@@ -187,30 +252,52 @@ fn header(plan: &RailPlan, host: &Arc<dyn UiHost>, window: &WindowId, p: &Palett
         .px(px(space::S))
         .border_b(px(crate::primitives::tokens::THICK_HAIRLINE))
         .border_color(p.divider)
-        .children(plan.panels.iter().enumerate().map(|(index, panel)| {
-            let selected = index == plan.active;
-            let host = Arc::clone(host);
-            let window = window.clone();
-            let id = panel.id.clone();
-            let selector = format!("dock-tab-{}-{}", edge.as_str(), panel.id);
-            crate::primitives::list::ListRow::compact_tab(
-                SharedString::from(selector.clone()),
-                panel.title.clone(),
-                selected,
-                p,
-            )
-            .debug_selector(move || selector)
-            .on_click(move |_, _, _| {
-                dispatch(
-                    &host,
-                    &window,
-                    DockOp::Activate {
-                        edge,
-                        panel: id.to_string(),
-                    },
-                )
-            })
-        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(space::XXS))
+                .overflow_hidden()
+                .children(plan.panels.iter().enumerate().map(|(index, panel)| {
+                    let selected = index == plan.active;
+                    let host = Arc::clone(host);
+                    let window = window.clone();
+                    let id = panel.id.clone();
+                    let selector = format!("dock-tab-{}-{}", edge.as_str(), panel.id);
+                    crate::primitives::list::ListRow::compact_tab(
+                        SharedString::from(selector.clone()),
+                        panel.title.clone(),
+                        selected,
+                        p,
+                    )
+                    .debug_selector(move || selector)
+                    .on_click(move |_, _, _| {
+                        dispatch(
+                            &host,
+                            &window,
+                            DockOp::Activate {
+                                edge,
+                                panel: id.to_string(),
+                            },
+                        )
+                    })
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .debug_selector(move || close_selector.to_string())
+                .child(
+                    CloseButton::new(close_id, p)
+                        .tooltip("Close Side Panel")
+                        .on_click(move |_, _, _| {
+                            dispatch(&close_host, &close_window, DockOp::Collapse { edge });
+                        }),
+                ),
+        )
         .into_any_element()
 }
 
@@ -227,20 +314,20 @@ pub fn rail(
     let body = plan
         .panels
         .get(plan.active)
-        .map(|panel| crate::chrome_slots::Portal::new(panel.view.clone()));
+        .map(|panel| crate::chrome_slots::Portal::new(panel.view.clone()).into_any_element());
     let lit = plan.lit(crate::chrome_slots::highlighted());
+    let card = plugin_surface::dock_card(
+        SharedString::from(format!("dock-rail-glass-{}", edge.as_str())),
+        radius,
+        p,
+        header(plan, host, window, p),
+        body,
+    );
     let element = div()
         .id(SharedString::from(format!("dock-rail-{}", edge.as_str())))
         .debug_selector(move || format!("dock-rail-{}", edge.as_str()))
         .size_full()
         .relative()
-        .flex()
-        .flex_col()
-        .bg(p.card)
-        .rounded(px(radius))
-        .border_1()
-        .border_color(p.card_edge)
-        .text_color(p.text)
         .on_drag_move(move |event: &DragMoveEvent<DockDrag>, _, cx: &mut App| {
             let drag = *event.drag(cx);
             if drag.edge != edge {
@@ -255,16 +342,7 @@ pub fn rail(
                 },
             );
         })
-        .child(header(plan, host, window, p))
-        .child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .overflow_hidden()
-                .rounded_b(px(radius))
-                .children(body),
-        )
+        .child(card)
         .child(splitter(edge, p))
         .into_any_element();
     match lit {

@@ -20,54 +20,32 @@ mod fake;
 pub(crate) type MenuAnswer = Box<dyn FnOnce(Option<String>) + Send>;
 pub(crate) type MenuBounds = Option<gpui::Bounds<gpui::Pixels>>;
 
-pub trait PopupHostBridge: PopupPolicy {
-    fn observe_menus(&self) {}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageHold {
+    Hold,
+    Release,
+    Forget,
+}
 
-    fn popup_menu(&self, _items: &[NativeMenuItem], _bounds: MenuBounds, answer: MenuAnswer) {
-        answer(None);
-    }
+pub trait PopoverPresenter {
+    fn prepare_popovers(&self) -> bool;
+    fn show_popover(&self, json: &str) -> Option<UnboundedReceiver<PopoverEvent>>;
+    fn update_popover(&self, json: &str);
+    fn close_popover(&self);
+}
 
-    fn prepare_popovers(&self) -> bool {
-        self.native_popovers()
-    }
-
-    fn show_popover(&self, _json: &str) -> Option<UnboundedReceiver<PopoverEvent>> {
-        None
-    }
-
-    fn update_popover(&self, _json: &str) {}
-    fn close_popover(&self) {}
-
-    fn page_surface(&self, _window: &gpui::Window) -> Option<HostWindowHandle> {
-        None
-    }
-
-    fn watch_keys(
+pub trait PopupHostBridge: PopupPolicy + PopoverPresenter {
+    fn observe_menus(&self);
+    fn popup_menu(&self, items: &[NativeMenuItem], bounds: MenuBounds, answer: MenuAnswer);
+    fn page_surface(
         &self,
-        _owner: HostWindowHandle,
-        _handle: gpui::AnyWindowHandle,
-        _cx: &gpui::App,
-    ) {
-    }
-
-    fn hold_page(&self, _app: &AppCoordinator, _window: &WindowId) {}
-    fn release_page(&self, _window: &WindowId) {}
-    fn forget_window(&self, _app: &AppCoordinator, _window: &WindowId) {}
-
-    fn pointer_from_bottom(&self, _app: &AppCoordinator, _tab: &TabId) -> Option<f64> {
-        None
-    }
-
+        window: &gpui::Window,
+        handle: gpui::AnyWindowHandle,
+        cx: &gpui::App,
+    ) -> Option<HostWindowHandle>;
+    fn hold_page(&self, app: &AppCoordinator, window: &WindowId, hold: PageHold);
+    fn pointer_from_bottom(&self, app: &AppCoordinator, tab: &TabId) -> Option<f64>;
     fn switcher_keys_held(&self, binding: Modifiers) -> bool;
-
-    fn settle_utility(
-        &self,
-        window: &mut gpui::Window,
-        kind: ardia_ui::UtilityWindowKind,
-        floating: bool,
-    ) {
-        crate::host_window::settle_utility_level(window, kind, floating);
-    }
 }
 
 pub struct NativePopupHostBridge;
@@ -79,6 +57,24 @@ impl PopupPolicy for NativePopupHostBridge {
 
     fn native_popovers(&self) -> bool {
         crate::native_popover::available()
+    }
+}
+
+impl PopoverPresenter for NativePopupHostBridge {
+    fn prepare_popovers(&self) -> bool {
+        crate::native_popover::prepare()
+    }
+
+    fn show_popover(&self, json: &str) -> Option<UnboundedReceiver<PopoverEvent>> {
+        crate::native_popover::show(json)
+    }
+
+    fn update_popover(&self, json: &str) {
+        crate::native_popover::update(json);
+    }
+
+    fn close_popover(&self) {
+        crate::native_popover::close();
     }
 }
 
@@ -143,11 +139,7 @@ pub fn app_window_surface(
     handle: gpui::AnyWindowHandle,
     cx: &gpui::App,
 ) -> Option<(NativeWindowHandle, Rect)> {
-    let owner = with_bridge(|host| {
-        let owner = host.page_surface(window)?;
-        host.watch_keys(owner, handle, cx);
-        Some(owner)
-    })?;
+    let owner = with_bridge(|host| host.page_surface(window, handle, cx))?;
     let size = window.viewport_size();
     Some((
         NativeWindowHandle(owner.as_ptr()),
@@ -241,11 +233,12 @@ pub fn set_page_inert(app: &AppCoordinator, window: WindowId, inert: bool) {
             }
             bridge.mirror_escape_facts(&window);
         }
-        if inert {
-            host.hold_page(app, &window);
+        let hold = if inert {
+            PageHold::Hold
         } else {
-            host.release_page(&window);
-        }
+            PageHold::Release
+        };
+        host.hold_page(app, &window, hold);
     });
 }
 
@@ -256,7 +249,7 @@ pub fn forget_window(app: &AppCoordinator, window: &WindowId) {
         bridge.mirror_escape_facts(window);
         bridge.page_presses.remove(window);
     }
-    with_bridge(|host| host.forget_window(app, window));
+    with_bridge(|host| host.hold_page(app, window, PageHold::Forget));
 }
 
 impl AppCoordinator {
@@ -274,7 +267,7 @@ impl AppCoordinator {
                 .cloned()
                 .collect();
             for window in wanted {
-                host.hold_page(self, &window);
+                host.hold_page(self, &window, PageHold::Hold);
             }
         });
     }

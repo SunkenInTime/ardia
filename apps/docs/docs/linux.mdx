@@ -15,6 +15,8 @@ Ardia runs on Wayland and X11. The examples below use x86-64 packages; on ARM64,
 
 On **x86-64** Arch and Omarchy, use Ardia's signed pacman repository to get `ardia-bin` with your system updates. You don't need an AUR helper.
 
+The Ardia packages on the AUR are made by other people, and we don't test them. Our own repository is the one we build and check.
+
 On **ARM64** (`aarch64`), skip repository setup and follow [Manual Arch installs](#manual-arch-installs). The repositories only serve `x86_64`.
 
 **Already have Ardia?** Check who owns the browser and which repositories pacman uses.
@@ -156,15 +158,63 @@ Only proceed if the digests and signatures are OK. Install the file with `sudo d
 
 ## Flatpak
 
+Some things in Settings don't work in the Flatpak yet ([#15604](https://github.com/ardia-browser/ardia/issues/15604)). You can't save your Recovery Kit or show your sync code and recovery words, and you can't show, edit, delete or export saved passwords or show card numbers. Websites still get your saved passwords filled in. If you need any of the things that don't work, install the `.deb` or the AppImage instead, and don't import your passwords into the Flatpak. Installing another package doesn't bring your data along: the Flatpak keeps its own in `~/.var/app/dev.ardia.Ardia`. You can [copy it to the `.deb`](#move-to-the-deb-package).
+
 Download the `.flatpak` from [GitHub Releases](https://github.com/ardia-browser/ardia/releases). Substitute the downloaded filename and repeat with each new release.
 
 ```bash
 flatpak install --user ./Ardia-<version>-linux-x64.flatpak
 ```
 
+### Move to the deb package
+
+You can take your tabs, saved passwords, saved cards and website sign-ins with you, on the same computer and with the same user account.
+
+1. Install the [`.deb`](#debian-and-ubuntu), in the same version as the Flatpak or a newer one. Don't open it yet.
+2. Close every Ardia window, of the Flatpak and of the `.deb`. That quits Ardia. If a download is still running, wait until it has finished. Then check that both have really ended:
+
+   ```bash
+   [ "$(pgrep -u "$(id -u)" -c -f lib/ardia/)" = 0 ] && echo "Go on" || echo "Ardia is still running"
+   ```
+
+3. Check for a profile from a version before 0.2.50. Those versions used another folder, and newer ones keep using it if it's there:
+
+   ```bash
+   test -e "${XDG_CONFIG_HOME:-$HOME/.config}/ardia/Local State" -o -e "$HOME/.var/app/dev.ardia.Ardia/config/ardia/Local State" && echo "Stop" || echo "Go on"
+   ```
+
+   If it says "Stop", these steps don't cover your case yet: your passwords, cards and sign-ins wouldn't come along. Leave everything as it is and tell us in [#15604](https://github.com/ardia-browser/ardia/issues/15604).
+4. If you've used the `.deb` or the AppImage before, `~/.local/share/ardia-gpui` already exists. Move it out of the way first. The new name has the date and time in it, so nothing is overwritten:
+
+   ```bash
+   mv "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-before-$(date +%Y%m%d-%H%M%S)"
+   ```
+
+5. Copy the Flatpak's data. If that folder still exists, this copies nothing and tells you so:
+
+   ```bash
+   mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}"
+   test -e "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui" && echo "Do step 4 first" || cp -a ~/.var/app/dev.ardia.Ardia/data/ardia-gpui "${XDG_DATA_HOME:-$HOME/.local/share}/"
+   ```
+
+6. Open the `.deb` with `/usr/bin/ardia` in a terminal, because the app menu may show both packages as Ardia. Check that everything is there. Only then remove the Flatpak with `flatpak uninstall dev.ardia.Ardia`. That keeps the Flatpak's data in `~/.var/app/dev.ardia.Ardia`, so you still have a copy.
+
+Your extensions come along with their permissions. An extension that you allowed to open local files can reach more files in the `.deb` than in the Flatpak, so turn that off first if you don't want it.
+
+[Config files](/config) that you put in yourself, such as `config.json`, themes and plugins, aren't copied. The Flatpak keeps them in `~/.var/app/dev.ardia.Ardia/config/ardia`.
+
+To go back to what you had before, close every Ardia window, check it as in step 2 and swap the folders. Put in the date and time from the folder's name:
+
+```bash
+mv "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-from-flatpak-$(date +%Y%m%d-%H%M%S)" &&
+mv -T "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui-before-<date>" "${XDG_DATA_HOME:-$HOME/.local/share}/ardia-gpui"
+```
+
+We tested this on Ubuntu 24.04 with GNOME.
+
 ## NixOS
 
-On **x86-64** NixOS or any Linux with Nix flakes enabled, Ardia's flake packages the official Linux tarball. Nothing is compiled from source. To try Stable without installing it, run
+On **x86-64** or **ARM64** NixOS or any Linux with Nix flakes enabled, Ardia's flake packages the official Linux tarball. Nothing is compiled from source. To try Stable without installing it, run
 
 ```bash
 nix run github:ardia-browser/ardia

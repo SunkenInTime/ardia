@@ -600,10 +600,8 @@ pub(super) struct CompositedHost {
 }
 
 impl CompositedHost {
-    pub(super) fn set_deadline(&self, deadline: Instant, continuing_gesture: bool) {
-        let previous = self.deadline.get().filter(|_| continuing_gesture);
-        self.deadline
-            .set(Some(previous.map_or(deadline, |first| first.min(deadline))));
+    pub(super) fn set_deadline(&self, deadline: Instant) {
+        self.deadline.set(Some(deadline));
     }
 
     pub(super) fn is_idle(&self) -> bool {
@@ -681,6 +679,38 @@ impl CompositedHost {
                 layer.acquisition.cancel_prefetch();
             }
         }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn wait_for_fetches(
+        &self,
+        groups: &[CompositedGroup],
+        main: &CAMetalLayer,
+        deadline: Instant,
+    ) -> bool {
+        self.prefetch(groups, main);
+        let NSSize { width, height } = main.drawableSize();
+        let window = gpui::size(DevicePixels(width as i32), DevicePixels(height as i32));
+        let incoming = self.incoming.take();
+        let landed = incoming
+            .iter()
+            .chain(&self.layers)
+            .filter(|surface| {
+                surface.in_use.has_free_drawable(COMPOSITED_DRAWABLES)
+                    && surface.layer.pixelFormat() == main.pixelFormat()
+                    && groups.iter().any(|group| {
+                        group.key == surface.key
+                            && group.glass.is_some() == surface.glass.is_some()
+                            && PixelRect::covering(group.bounds, window).is_some_and(|pixels| {
+                                surface.layer.drawableSize() == pixels.backing_size()
+                            })
+                    })
+            })
+            .all(|surface| {
+                surface.acquisition.wait_for_fetch(&surface.layer, deadline) == Some(true)
+            });
+        self.incoming.set(incoming);
+        landed
     }
 
     pub(super) fn cancel_prefetch(&self) {
@@ -898,15 +928,13 @@ mod tests {
     use gpui::{point, size};
 
     #[test]
-    fn a_gesture_callback_cannot_restart_the_main_drawable_budget() {
+    fn collecting_the_glass_starts_its_wait_anew() {
         let host = CompositedHost::default();
-        let first = Instant::now() + FRAME_DRAWABLE_WAIT;
-        let next = first + FRAME_DRAWABLE_WAIT;
-        host.set_deadline(first, false);
-        host.set_deadline(next, true);
-        assert_eq!(host.deadline.get(), Some(first));
-        host.set_deadline(next, false);
-        assert_eq!(host.deadline.get(), Some(next));
+        let before_drawing = Instant::now();
+        let after_drawing = before_drawing + FRAME_DRAWABLE_WAIT;
+        host.set_deadline(before_drawing);
+        host.set_deadline(after_drawing);
+        assert_eq!(host.deadline.get(), Some(after_drawing));
     }
 
     fn scaled(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {

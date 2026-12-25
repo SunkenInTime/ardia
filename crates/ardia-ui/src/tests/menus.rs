@@ -315,6 +315,71 @@ fn the_incognito_sidebar_menu_has_no_live_folder(cx: &mut TestAppContext) {
     assert!(!titles(&sidebar).contains(&"New Live Folder".to_owned()));
 }
 
+fn pins(msg: &Msg) -> bool {
+    let pins = |action: &Action| match action {
+        Action::SetPin { pin, .. } | Action::PinTabs { pin, .. } => pin.is_some(),
+        Action::UpdateGroup { patch, .. } => patch.pinned == Some(true),
+        _ => false,
+    };
+    match msg {
+        Msg::Store(action) => pins(action),
+        Msg::Stores(actions) => actions.iter().any(pins),
+        _ => false,
+    }
+}
+
+fn pinning_items(entries: &[MenuEntry], out: &mut Vec<(String, bool)>) {
+    for entry in entries {
+        match entry {
+            MenuEntry::Item(item) => {
+                let alternates = std::iter::successors(Some(item), |i| i.alternate.as_deref());
+                out.extend(
+                    alternates
+                        .filter(|i| i.msgs.iter().any(pins))
+                        .map(|i| (i.key.to_string(), i.enabled)),
+                );
+            }
+            MenuEntry::Submenu(sub) => pinning_items(&sub.children, out),
+            _ => {}
+        }
+    }
+}
+
+#[gpui::test]
+fn private_window_menus_show_every_pinning_item_disabled(cx: &mut TestAppContext) {
+    let browser = Browser::open_kind(cx, ardia_state::windows::WindowKind::Incognito, |_| {});
+    let first = browser.active();
+    let second = browser.new_tab(cx, "https://example.org/b");
+    let grouped = browser.new_tab(cx, "https://example.net/c");
+    browser.create_group(cx, vec![grouped.clone()], "Work");
+    let state = browser.state();
+    let window = window_of(&browser, &state);
+    let group = state
+        .group_of(grouped.as_str())
+        .expect("grouped")
+        .id
+        .clone();
+    for (menu, expected) in [
+        (
+            tab_or_selection(&state, &window, &first),
+            vec!["pinRow", "pinTile"],
+        ),
+        (
+            multi_tab_menu(&state, &window, &[first.clone(), second]),
+            vec!["pinRows", "pinTiles"],
+        ),
+        (group_menu(&state, &window, &group, false), vec!["pin"]),
+    ] {
+        let mut found = Vec::new();
+        pinning_items(&menu, &mut found);
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|key| (key.to_owned(), false))
+            .collect();
+        assert_eq!(found, expected);
+    }
+}
+
 #[gpui::test]
 fn clicking_a_menu_item_runs_it_and_closes_the_menu(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -424,7 +489,10 @@ fn site_controls_show_more_in_a_native_menu(cx: &mut TestAppContext) {
         )
     });
     browser.redraw(cx);
-    assert!(browser.bounds(cx, "site-share").is_some());
+    assert_eq!(
+        browser.bounds(cx, "site-share").is_some(),
+        ardia_state::commands::Command::Share.refusal().is_none()
+    );
     assert!(browser.bounds(cx, "site-blocker").is_some());
     let more = browser.pick_from_menu(cx, "site-more", None);
     assert!(more.iter().any(|item| item.title == "Site Settings…"));
@@ -805,5 +873,59 @@ fn show_profiles_menu_opens_under_the_profile_button(cx: &mut TestAppContext) {
             menu.left() < button.right() && menu.right() > button.left(),
             "{case}: the menu {menu:?} sits under the profile button {button:?}"
         );
+    }
+}
+
+fn choices(entries: &[MenuEntry]) -> Vec<(String, Vec<Msg>)> {
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            MenuEntry::Item(item) => {
+                let mut next = Some(item);
+                while let Some(item) = next {
+                    out.push((item.title.to_string(), item.msgs.clone()));
+                    next = item.alternate.as_deref();
+                }
+            }
+            MenuEntry::Submenu(sub) => out.extend(choices(&sub.children)),
+            MenuEntry::Header(_) | MenuEntry::Separator => {}
+        }
+    }
+    out
+}
+
+#[gpui::test]
+fn every_choice_on_a_tab_out_of_view_names_that_tab(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let clicked = browser.active();
+    let window = window_of(&browser, &browser.state()).id;
+    browser.act(
+        cx,
+        Action::NewTab {
+            window,
+            tab: ardia_state::NewTab {
+                url: Some("https://in-view.example/".into()),
+                ..Default::default()
+            },
+        },
+    );
+    assert_ne!(browser.active(), clicked);
+    for pin in [None, Some(TabPin::Row), Some(TabPin::TILE)] {
+        browser.set_pin(cx, &clicked, pin.clone());
+        let state = browser.state();
+        let entries = tab_or_selection(&state, &window_of(&browser, &state), &clicked);
+        for (title, msgs) in choices(&entries) {
+            for msg in &msgs {
+                let acts_on_the_tab_in_view = match msg {
+                    Msg::Command(id) => id != "manageBookmarks" && !id.contains(clicked.as_str()),
+                    Msg::Store(Action::OpenSplitPane { .. } | Action::ActivateTab { .. }) => true,
+                    _ => false,
+                };
+                assert!(
+                    !acts_on_the_tab_in_view,
+                    "{title} ({pin:?}) relies on the tab in view: {msgs:?}"
+                );
+            }
+        }
     }
 }

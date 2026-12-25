@@ -26,15 +26,19 @@ impl AppCoordinator {
         self.follow_site_choice(tab, PageEngine::Webkit, url, previous);
     }
 
-    pub(super) fn apply_webkit_commit(&self, listed: &ardia_state::tabs::Tab, url: &str) {
+    pub(crate) fn apply_webkit_commit(&self, listed: &ardia_state::tabs::Tab, url: &str) {
+        self.bridge.lock().webkit.webkit_listed.remove(&listed.id);
+        self.clear_webkit_crash(&listed.id);
         let home = home_after_document_commit(listed, url);
         let discarded = crate::media::can_resume_discarded_page(listed);
-        if home.is_none() && !discarded {
+        let history_taken = listed.page.pending_restore().is_some();
+        if home.is_none() && !discarded && !history_taken {
             return;
         }
         let mut update = PageUpdate {
             new_tab_home: home,
             discarded: discarded.then_some(false),
+            history_taken,
             ..Default::default()
         };
         let opening = home == Some(Some(NewTabHome::Committed));
@@ -51,6 +55,7 @@ impl AppCoordinator {
     }
 
     pub(super) fn apply_webkit_crash(&self, listed: &ardia_state::tabs::Tab) {
+        self.show_webkit_crash(&listed.id);
         self.finish_webkit_load(&listed.id);
         self.webkit_media_closed(&listed.id);
         self.dispatch_quietly(Action::UpdatePage {

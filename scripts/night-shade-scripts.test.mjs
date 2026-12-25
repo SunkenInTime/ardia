@@ -6,7 +6,7 @@ import vm from "node:vm";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const NATIVE_SOURCE = "apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift";
-const EXPO_SOURCE = "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/NightShade.swift";
+const ANDROID_SOURCE = "packages/phone/android/src/main/assets/ardia-browser/night-shade.js";
 const STYLE_ID = "ardia-night-shade";
 const WHITE = "rgb(255, 255, 255)";
 const DARK = "rgb(17, 17, 17)";
@@ -33,6 +33,24 @@ class FakeElement {
     this.sheet = null;
     this.background = null;
     this.disabled = false;
+    this.edges = { left: 0, right: 400 };
+    this.clientWidth = 400;
+  }
+
+  getBoundingClientRect() {
+    return this.edges;
+  }
+
+  getContext() {
+    let pixel = [0, 0, 0];
+    return {
+      fillStyle: "#000",
+      fillRect() {
+        const [r, g, b, alpha = 1] = this.fillStyle === "#fff" ? [255, 255, 255] : this.fillStyle.match(/[\d.]+/g).map(Number);
+        pixel = [r, g, b].map((value, index) => Math.round(value * alpha + pixel[index] * (1 - alpha)));
+      },
+      getImageData: () => ({ data: Uint8ClampedArray.of(...pixel, 255) }),
+    };
   }
 
   appendChild(child) {
@@ -63,18 +81,18 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     root,
     head: null,
     body: null,
-    links: [],
     readyState: "loading",
     posted: [],
     pendingAnswers: [],
     observers: [],
+    frames: [],
     listeners: { document: [], window: [] },
   };
 
   const backgroundOf = (element) => {
     if (element !== root) return inlineBackground;
     if (find(root, STYLE_ID)) return WHITE;
-    return page.links.reduce((color, link) => (link.sheet && link.background ? link.background : color), TRANSPARENT);
+    return TRANSPARENT;
   };
 
   const receive = (name, sent) => {
@@ -101,7 +119,7 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     },
     getElementById: (id) => find(root, id),
     createElement: (tagName) => new FakeElement(tagName),
-    querySelectorAll: () => page.links,
+    querySelectorAll: () => [],
     addEventListener: addListener("document"),
   };
 
@@ -128,6 +146,7 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     matchMedia: () => ({ matches: prefersDark, addEventListener() {} }),
     addEventListener: addListener("window"),
     MutationObserver: FakeObserver,
+    requestAnimationFrame: (callback) => page.frames.push(callback),
     webkit: {
       messageHandlers: new Proxy({}, { get: (_, name) => ({ postMessage: (body) => receive(String(name), body) }) }),
     },
@@ -151,21 +170,9 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
       page.head = root.appendChild(new FakeElement("head"));
       mutate();
     },
-    addStylesheet() {
-      const link = page.head.appendChild(new FakeElement("link"));
-      link.rel = "stylesheet";
-      page.links.push(link);
-      mutate();
-      return link;
-    },
     startBody() {
       page.body = root.appendChild(new FakeElement("body"));
       mutate();
-    },
-    loadStylesheet(link, background) {
-      link.sheet = {};
-      link.background = background ?? null;
-      dispatch("document", "load", { target: link }, true);
     },
     domContentLoaded() {
       page.readyState = "interactive";
@@ -174,6 +181,16 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
     loadEvent() {
       page.readyState = "complete";
       dispatch("window", "load", {});
+    },
+    drawFrame() {
+      for (const callback of page.frames.splice(0)) callback();
+    },
+    resize(width) {
+      root.clientWidth = width;
+      dispatch("window", "resize", {});
+    },
+    returnFromPageCache() {
+      dispatch("window", "pageshow", { persisted: true });
     },
     answerNative(answer) {
       for (const resolve of page.pendingAnswers.splice(0)) resolve(answer);
@@ -190,12 +207,6 @@ function createPage({ host, prefersDark = true, handlerName, inlineBackground = 
 function nativePage({ start, host = "light.example", ...options }) {
   const page = createPage({ host, handlerName: "ardiaNightShade", ...options });
   page.run(bake(pageScript(NATIVE_SOURCE), "__ARDIA_NIGHT_SHADE_START__", start));
-  return page;
-}
-
-function expoPage({ baked, host = "site.example", ...options }) {
-  const page = createPage({ host, handlerName: "ardiaPage", ...options });
-  page.run(bake(pageScript(EXPO_SOURCE), "__ARDIA_NIGHT_SHADE_BAKED__", baked));
   return page;
 }
 
@@ -219,7 +230,40 @@ describe("the native iPhone app's Night Shade script", () => {
     page.domContentLoaded();
     await page.flush();
     assert.equal(page.isShaded(), true);
-    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false });
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false, surface: [41, 41, 41] });
+
+    const turnedLight = nativePage({ start: { ...light, knownDark: true }, inlineBackground: WHITE });
+    turnedLight.startHead();
+    turnedLight.startBody();
+    turnedLight.domContentLoaded();
+    turnedLight.drawFrame();
+    assert.equal(turnedLight.isShaded(), true);
+    assert.deepEqual(turnedLight.reports(), [{ type: "nightShadeState", active: true, dark: false, surface: [41, 41, 41] }], "a late first frame reports nothing");
+  });
+
+  test("reports the shaded color at the page's edge, and again when the page is resized or comes back", () => {
+    const open = (inlineBackground) => {
+      const page = nativePage({ start: light, inlineBackground });
+      page.startHead();
+      page.startBody();
+      assert.equal(page.reports().at(-1).surface, null, "unknown while the page loads");
+      page.domContentLoaded();
+      return page;
+    };
+    assert.deepEqual(open("rgb(255, 241, 229)").reports().at(-1).surface, [61, 49, 41]);
+    assert.deepEqual(open("rgb(255, 255, 0)").reports().at(-1).surface, [72, 72, 41], "each filter step clamps");
+    assert.deepEqual(open("rgba(255, 241, 229, 0.5)").reports().at(-1).surface, open("rgb(255, 248, 242)").reports().at(-1).surface);
+    const page = open("rgb(255, 241, 229)");
+    page.resize(900);
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: null, surface: [41, 41, 41] });
+    page.body.edges = { left: 8, right: 408 };
+    page.resize(400);
+    assert.deepEqual(page.reports().at(-1).surface, [41, 41, 41], "a shifted body leaves html showing beside it");
+    page.body.edges = { left: -0.4, right: 399.6 };
+    const before = page.reports().length;
+    page.returnFromPageCache();
+    assert.equal(page.reports().length, before + 1);
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: true, dark: false, surface: [61, 49, 41] });
   });
 
   test("lifts the shade from a page that turns out to have its own dark look", async () => {
@@ -229,11 +273,14 @@ describe("the native iPhone app's Night Shade script", () => {
     page.domContentLoaded();
     await page.flush();
     assert.equal(page.isShaded(), false);
-    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: false, dark: true });
+    assert.deepEqual(page.reports().at(-1), { type: "nightShadeState", active: false, dark: true, surface: null });
   });
 
   test("leaves a site it knows is dark alone", async () => {
     const page = nativePage({ start: { ...light, knownDark: true }, inlineBackground: DARK });
+    assert.deepEqual(page.reports(), [], "the last page is still on screen");
+    page.drawFrame();
+    assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();
     assert.equal(page.isShaded(), false);
@@ -244,11 +291,17 @@ describe("the native iPhone app's Night Shade script", () => {
 
   test("never shades a site that is off", async () => {
     const page = nativePage({ start: { ...light, mode: "disabled" }, inlineBackground: WHITE });
+    assert.deepEqual(page.reports(), [], "the last page is still on screen");
+    page.drawFrame();
+    assert.deepEqual(page.reports(), [{ type: "nightShadeState", active: false, dark: null, surface: null }], "clears the last page's color");
     page.startHead();
     page.startBody();
     page.domContentLoaded();
     await page.flush();
     assert.equal(page.isShaded(), false);
+    page.head.appendChild(new FakeElement("style")).id = STYLE_ID;
+    page.resize(500);
+    assert.equal(page.reports().at(-1).active, false, "a page's own element with the style's id changes nothing");
   });
 
   test("in automatic mode shades only when the system is dark", () => {
@@ -298,64 +351,70 @@ describe("the native iPhone app's Night Shade script", () => {
   });
 });
 
-describe("the Expo iPhone app's Night Shade script", () => {
-  test("shades a site with a light verdict at document start", () => {
-    const page = expoPage({ baked: { mode: "always", verdict: "light" } });
-    assert.equal(page.isShaded(), true);
-  });
+const shadeCss = (source) => vm.runInNewContext(/const CSS = ([\s\S]*?);\n/.exec(source)[1]);
+const PHONE_CSS = {
+  iPhone: shadeCss(pageScript(NATIVE_SOURCE)),
+  Android: shadeCss(readFileSync(`${ROOT}${ANDROID_SOURCE}`, "utf8")),
+};
 
-  test("leaves a site with a dark verdict alone", () => {
-    const page = expoPage({ baked: { mode: "always", verdict: "dark" }, inlineBackground: DARK });
+const STEPS = {
+  invert: (amount) => (value) => amount + value * (1 - 2 * amount),
+  "hue-rotate": () => (value) => value,
+  contrast: (amount) => (value) => (value - 0.5) * amount + 0.5,
+  brightness: (amount) => (value) => value * amount,
+};
+
+function throughFilter(steps, grey) {
+  const shown = steps.reduce((value, [, name, amount]) => Math.min(1, Math.max(0, STEPS[name](Number(amount))(value))), grey);
+  return Math.round(shown * 255);
+}
+
+function isPicture(css, style) {
+  const selector = css.split("}")[1].split("{")[0].split(",").find((part) => part.startsWith(":not(html)"));
+  const parts = [...selector.matchAll(/(:not\()?\[style\*="([^"]+)"\]\)?/g)];
+  assert.equal(`:not(html)${parts.map(([part]) => part).join("")}`, selector, "older Android WebViews drop the whole rule over a list in :not()");
+  return parts.every(([, not, text]) => style.includes(text) !== Boolean(not));
+}
+
+for (const [phone, css] of Object.entries(PHONE_CSS)) {
+  describe(`Night Shade's colours on ${phone}`, () => {
+    test("an inline background is a picture unless it is none", () => {
+      for (const value of ["url(a.jpg)", "var(--photo)", "image-set(url(a.jpg) 1x)"]) assert.equal(isPicture(css, `background-image:${value}`), true, value);
+      for (const style of ["background-image:none", "background-image: none"]) assert.equal(isPicture(css, style), false, style);
+    });
+
+    test("brightness is the last step of the page filter, because WebKit otherwise turns some pages black", () => {
+      const steps = [...css.split("!important")[0].matchAll(/([a-z-]+)\(([\d.]+)/g)];
+      assert.equal(steps.at(-1)[1], "brightness");
+      assert.equal(throughFilter(steps, 1), 0x29, "a white page matches the native surfaces");
+      assert.equal(throughFilter(steps, 0), 0xff, "black text turns white");
+    });
+  });
+}
+
+function shadedPixel(css, rgb) {
+  const steps = [...css.split("!important")[0].matchAll(/([a-z-]+)\(([\d.]+)/g)];
+  const luma = [0.213, 0.715, 0.072];
+  const halfTurn = (color) => color.map((_, row) => color.reduce((sum, value, column) => sum + value * (2 * luma[column] - (row === column ? 1 : 0)), 0));
+  const shown = steps.reduce((color, [, name, amount]) => {
+    const next = name === "hue-rotate" ? halfTurn(color) : color.map(STEPS[name](Number(amount)));
+    return next.map((value) => Math.min(1, Math.max(0, value)));
+  }, rgb.map((value) => value / 255));
+  return shown.map((value) => Math.round(value * 255));
+}
+
+test("the color iPhone puts around a page is the one its filter gives the page", () => {
+  for (const rgb of [[255, 255, 255], [255, 241, 229], [255, 255, 0], [230, 240, 255], [200, 220, 200]]) {
+    const page = nativePage({ start: { host: "light.example", mode: "always", knownDark: false }, inlineBackground: `rgb(${rgb.join(", ")})` });
     page.startHead();
     page.startBody();
-    assert.equal(page.isShaded(), false);
-  });
-
-  test("shades a site with no verdict once its stylesheet has loaded, not at DOMContentLoaded", async () => {
-    const page = expoPage({ baked: { mode: "always", verdict: null } });
-    page.startHead();
-    const sheet = page.addStylesheet();
-    page.startBody();
-    assert.equal(page.isShaded(), false, "the colours are unknown while the stylesheet loads");
-    page.loadStylesheet(sheet, WHITE);
-    assert.equal(page.isShaded(), true, "light as soon as the stylesheet says so");
     page.domContentLoaded();
-    await page.flush();
-    assert.equal(page.isShaded(), true);
-    assert.deepEqual(page.reports().at(-1), { type: "nightShadeVerdict", verdict: "light" });
-  });
+    const reported = page.reports().at(-1).surface;
+    const drawn = shadedPixel(PHONE_CSS.iPhone, rgb);
+    assert.ok(drawn.every((value, index) => Math.abs(value - reported[index]) <= 1), `rgb(${rgb}) is drawn as ${drawn} and reported as ${reported}`);
+  }
+});
 
-  test("never shades a site with no verdict whose stylesheet makes it dark", async () => {
-    const page = expoPage({ baked: { mode: "always", verdict: null } });
-    page.startHead();
-    const sheet = page.addStylesheet();
-    page.startBody();
-    page.loadStylesheet(sheet, DARK);
-    assert.equal(page.isShaded(), false);
-    page.domContentLoaded();
-    await page.flush();
-    assert.equal(page.isShaded(), false);
-    assert.deepEqual(page.reports().at(-1), { type: "nightShadeVerdict", verdict: "dark" });
-  });
-
-  test("lifts an early shade when a later stylesheet gives the page a dark look", () => {
-    const page = expoPage({ baked: { mode: "always", verdict: null } });
-    page.startHead();
-    const first = page.addStylesheet();
-    const second = page.addStylesheet();
-    page.startBody();
-    page.loadStylesheet(first, WHITE);
-    assert.equal(page.isShaded(), true);
-    page.loadStylesheet(second, DARK);
-    assert.equal(page.isShaded(), false);
-  });
-
-  test("does not guess while every stylesheet is still loading", () => {
-    const page = expoPage({ baked: { mode: "always", verdict: null } });
-    page.startHead();
-    page.addStylesheet();
-    page.addStylesheet();
-    page.startBody();
-    assert.equal(page.isShaded(), false);
-  });
+test("both phones shade pages with the same CSS", () => {
+  assert.equal(PHONE_CSS.iPhone, PHONE_CSS.Android);
 });

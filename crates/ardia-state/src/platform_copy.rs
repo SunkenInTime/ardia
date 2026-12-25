@@ -124,6 +124,20 @@ pub const fn open_at_login_approval(platform: Platform) -> &'static str {
     }
 }
 
+pub const fn import_part_not_answered(platform: Platform, key: bool) -> &'static str {
+    match (platform, key) {
+        (Platform::Mac, _) => {
+            "{name} hasn't answered yet. Ardia is still waiting for: {part}. macOS may be asking for permission to read {name}'s data. If no answer comes, Ardia goes on without it."
+        }
+        (Platform::Linux, true) => {
+            "{name} hasn't answered yet. Ardia is still waiting for: {part}. Your keyring may be asking you to unlock it. If no answer comes, Ardia goes on without it."
+        }
+        (Platform::Windows | Platform::Linux, _) => {
+            "{name} hasn't answered yet. Ardia is still waiting for: {part}. Its data may be on a slow or disconnected drive. If no answer comes, Ardia goes on without it."
+        }
+    }
+}
+
 pub fn import_unlock_copy(
     platform: Platform,
     app: &str,

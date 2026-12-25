@@ -20,6 +20,7 @@ on:
       - "crates/ardia-app/src/control_signals/**"
       - "crates/ardia-app/src/ipc.rs"
       - "crates/ardia-app/src/launch_open.rs"
+      - "crates/ardia-app/src/links.rs"
       - "crates/ardia-app/src/linux_update_kind.rs"
       - "crates/ardia-app/src/live/**"
       - "crates/ardia-app/src/notifications/**"
@@ -53,6 +54,7 @@ on:
       - "engine/ardiacore-linux/**"
       - "engine/ardiacore-desktop/**"
       - "engine/ardiacore/src/**"
+      - "engine/ardiacore/apply.sh"
       - "engine/chromium/**"
       - "engine/patches/**"
       - "engine/engine-key.*"
@@ -198,7 +200,7 @@ jobs:
     name: Linux engine fixtures
     needs: [gate, scope]
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && needs.scope.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     strategy:
       fail-fast: false

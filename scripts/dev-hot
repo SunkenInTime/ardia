@@ -116,10 +116,7 @@ app_watch=""
 slot=()
 [[ -z "${CI:-}" && -x "$repo/scripts/agent/locked" ]] && slot=("$repo/scripts/agent/locked" cargo --wait 1500 --)
 
-pid_of_executable() {
-  ps -axo pid=,command= 2>/dev/null |
-    EXE="$1" awk '{ line = $0; sub(/^ *[0-9]+ /, "", line); if (line == ENVIRON["EXE"] || index(line, ENVIRON["EXE"] " ") == 1) found = $1 } END { if (found != "") print found }'
-}
+. "$repo/scripts/lib/app-pid.sh"
 
 running_pid() {
   pid_of_executable "$binary"

@@ -17,6 +17,7 @@ pub mod opened_file;
 mod platform;
 #[cfg(unix)]
 pub mod posix;
+pub mod settled_times;
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod sparse_files;
 #[cfg(windows)]

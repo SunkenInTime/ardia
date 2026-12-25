@@ -344,6 +344,27 @@ fn a_refused_save_is_tried_again_and_flush_waits_for_it() {
 }
 
 #[test]
+fn a_path_flush_never_waits_on_another_paths_refused_save() {
+    let dir = tempfile::tempdir().expect("dir");
+    let stuck = dir.path().join("stuck.json");
+    let mine = dir.path().join("mine.json");
+    let held = refuse_writes_to(&stuck);
+    let writer = Writer::new(replace_durably);
+    writer.submit(stuck.clone(), b"{stuck}".to_vec().into(), Options::PLAIN);
+    writer.submit(mine.clone(), b"{mine}".to_vec().into(), Options::PLAIN);
+    assert!(
+        writer.flush_path(&mine, Duration::from_secs(10)),
+        "another file's refused save held this file's flush"
+    );
+    assert_eq!(read(&mine), b"{mine}");
+    assert!(writer.is_pending(&stuck), "the refused save is still owed");
+    assert!(!writer.flush(Duration::from_millis(50)));
+    drop(held);
+    assert!(writer.flush_path(&stuck, Duration::from_secs(10)));
+    assert_eq!(read(&stuck), b"{stuck}");
+}
+
+#[test]
 fn saves_to_different_files_never_wait_on_each_other_and_all_land() {
     let dir = tempfile::tempdir().expect("dir");
     for n in 0..20u32 {
@@ -353,12 +374,10 @@ fn saves_to_different_files_never_wait_on_each_other_and_all_land() {
             Options::PLAIN,
         );
     }
-    assert!(flush(Duration::from_secs(10)));
     for n in 0..20u32 {
-        assert_eq!(
-            read(&dir.path().join(format!("{n}.json"))),
-            format!("{{{n}}}").as_bytes()
-        );
+        let path = dir.path().join(format!("{n}.json"));
+        assert!(flush_path(&path, Duration::from_secs(10)));
+        assert_eq!(read(&path), format!("{{{n}}}").as_bytes());
     }
 }
 
@@ -507,6 +526,30 @@ fn a_save_that_failed_inline_with_no_worker_thread_lands_on_flush() {
     assert!(writer.is_pending(&target), "the refused save is still owed");
     assert!(writer.flush(Duration::from_secs(10)));
     assert_eq!(read(&target), b"{1}");
+}
+
+static SAVED_ON: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+
+fn notes_its_thread(path: &Path, bytes: &[u8], options: Options) -> io::Result<()> {
+    SAVED_ON.lock().unwrap().push(std::thread::current().id());
+    replace(path, bytes, options)
+}
+
+#[test]
+fn a_thread_started_early_takes_every_save_once_no_other_can_start() {
+    let dir = tempfile::tempdir().expect("dir");
+    let writer = Writer::new(notes_its_thread);
+    assert!(writer.start());
+    writer.refuse_threads();
+    for name in ["one.json", "two.json"] {
+        let target = dir.path().join(name);
+        writer.submit(target.clone(), b"{1}".to_vec().into(), Options::PLAIN);
+        assert!(writer.flush(Duration::from_secs(60)));
+        assert_eq!(read(&target), b"{1}");
+    }
+    let saved_on = SAVED_ON.lock().unwrap().clone();
+    assert_eq!(saved_on.len(), 2);
+    assert!(!saved_on.contains(&std::thread::current().id()));
 }
 
 #[test]
@@ -668,6 +711,50 @@ fn a_reader_holding_the_file_never_fails_its_replacement() {
         drop(reader);
         replace_durably(&target, b"newest", options).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"newest");
+    }
+}
+
+#[cfg(windows)]
+thread_local! {
+    static SCANNER: std::cell::RefCell<(PathBuf, u32, Vec<File>)> = const {
+        std::cell::RefCell::new((PathBuf::new(), 0, Vec::new()))
+    };
+}
+
+#[cfg(windows)]
+fn scan_staged_files(_: &[u8]) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    SCANNER.with_borrow_mut(|(dir, share, held)| {
+        let staged = leftovers(dir);
+        assert_eq!(
+            staged.len(),
+            1,
+            "the new bytes are staged before publishing"
+        );
+        let mut options = std::fs::OpenOptions::new();
+        held.extend(
+            options
+                .read(true)
+                .share_mode(*share)
+                .open(dir.join(&staged[0])),
+        );
+    });
+    true
+}
+
+#[cfg(windows)]
+#[test]
+fn a_scanner_opening_the_staged_file_never_fails_its_replacement() {
+    for share in 0..8 {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("event-journal.jsonl");
+        replace(&target, b"old", Options::PLAIN).unwrap();
+        SCANNER.set((dir.path().to_path_buf(), share, Vec::new()));
+        let replaced = replace(&target, b"new", Options::keeping_backup(scan_staged_files));
+        SCANNER.take();
+        replaced.unwrap_or_else(|error| panic!("share mode {share}: {error}"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(leftovers(dir.path()).is_empty(), "share mode {share}");
     }
 }
 

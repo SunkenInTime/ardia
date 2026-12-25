@@ -1,5 +1,7 @@
 mod backend;
 mod paths;
+pub(crate) mod start_later;
+mod stopping;
 mod streams;
 
 pub use backend::FolderWatcher;

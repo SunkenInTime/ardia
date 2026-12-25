@@ -4,13 +4,16 @@ mod cursor;
 mod display;
 mod native_views;
 mod popup;
+mod seats;
 mod serial;
+mod touches;
 pub(crate) mod window;
 
 /// Contains Types for configuring layer_shell surfaces.
 pub mod layer_shell;
 
 pub(crate) use client::*;
+pub(crate) use native_views::settle_attached_host;
 pub(crate) use native_views::{
     PlacementShown, WaylandNativeViews, attached_host, forget_shell, native_view_of_surface,
     placement_shown, remember_shell, set_attached_host,

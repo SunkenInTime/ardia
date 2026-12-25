@@ -1,5 +1,5 @@
 use crate::control_doorbell::{
-    tests::{coordinator_with_control, settling_rig_in},
+    tests::{coordinator_with_control, open_questions, settling_rig_in},
     *,
 };
 use crate::control_peer::{ControlPeer, HALF_HOUR_SECONDS, PeerToken, Policy};
@@ -117,6 +117,7 @@ fn admit_answering(
         std::thread::spawn(move || {
             let _other = other;
             app.admit_control_peer(connection, &stream, &AtomicBool::new(false))
+                .map_err(|refused| refused.map(|refused| refused.outcome))
         })
     };
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -225,4 +226,226 @@ fn a_deleted_linux_program_is_only_offered_allow_once_and_nothing_is_saved() {
             .entries
             .is_empty()
     );
+}
+
+struct Bench {
+    app: Arc<AppCoordinator>,
+    window: gpui::AnyWindowHandle,
+    data: tempfile::TempDir,
+    _folder: tempfile::TempDir,
+    _program: crate::control_peer::linux_tests::programs::Program,
+}
+
+struct Waiting {
+    connection: u64,
+    program: Option<Stream>,
+    stop: Arc<AtomicBool>,
+    admitting: Option<std::thread::JoinHandle<Result<Grant, Option<Outcome>>>>,
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(admitting) = self.admitting.take() {
+            let _ = admitting.join();
+        }
+    }
+}
+
+impl Bench {
+    fn new(cx: &mut gpui::TestAppContext) -> Self {
+        use crate::control_peer::linux_tests::programs;
+        let data = tempfile::tempdir().expect("data");
+        let folder = tempfile::tempdir().expect("folder");
+        let path = programs::install(folder.path());
+        let app = linux_rig(data.path());
+        let program = programs::run(&path);
+        app.set_control_peers(Arc::new(RunningProgram(program.token)));
+        cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+        let window = cx.add_window(|_, _| gpui::Empty).into();
+        Self {
+            app,
+            window,
+            data,
+            _folder: folder,
+            _program: program,
+        }
+    }
+
+    fn connect(&self, connection: u64) -> Waiting {
+        let (stream, program) = Stream::pair().expect("pair");
+        let stop = Arc::new(AtomicBool::new(false));
+        let (app, stopping) = (self.app.clone(), stop.clone());
+        let admitting = std::thread::spawn(move || {
+            app.admit_control_peer(connection, &stream, &stopping)
+                .map_err(|refused| refused.map(|refused| refused.outcome))
+        });
+        Waiting {
+            connection,
+            program: Some(program),
+            stop,
+            admitting: Some(admitting),
+        }
+    }
+
+    fn step(&self, cx: &mut gpui::TestAppContext) {
+        self.app.pump();
+        for effect in self.app.take_effects() {
+            match effect {
+                ShellEffect::AskControlPeer { question, window } => {
+                    let window = window.expect("a window to ask in");
+                    self.app
+                        .bridge
+                        .lock()
+                        .gpui
+                        .insert(window.clone(), self.window);
+                    cx.update(|cx| present(&self.app, question, Some(window), cx));
+                }
+                ShellEffect::DismissControlPeer { ask } => cx.update(|cx| dismiss(ask, cx)),
+                _ => {}
+            }
+        }
+        cx.run_until_parked();
+    }
+
+    fn until(
+        &self,
+        cx: &mut gpui::TestAppContext,
+        what: &str,
+        mut held: impl FnMut(&Self, &mut gpui::TestAppContext) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !held(self, cx) {
+            assert!(std::time::Instant::now() < deadline, "after 10 s: {what}");
+            self.step(cx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn drawn(&self, cx: &mut gpui::TestAppContext) -> Option<gpui::EntityId> {
+        self.window
+            .update(cx, |_, window, _| window.active_prompt_id())
+            .ok()
+            .flatten()
+    }
+
+    fn ask_something_else(
+        &self,
+        cx: &mut gpui::TestAppContext,
+    ) -> futures::channel::oneshot::Receiver<usize> {
+        self.window
+            .update(cx, |_, window, cx| {
+                let buttons = ["Quit", "Keep Downloading"];
+                window.prompt(gpui::PromptLevel::Warning, "Quit?", None, &buttons, cx)
+            })
+            .expect("the window is open")
+    }
+
+    fn close_question(&self, cx: &mut gpui::TestAppContext) {
+        self.window
+            .update(cx, |_, window, cx| {
+                let shown = window.active_prompt_id().expect("a question");
+                window.dismiss_prompt(shown, cx);
+            })
+            .expect("the window is open");
+    }
+
+    fn assert_paused(&self, cx: &mut gpui::TestAppContext, connection: u64, why: Unanswered) {
+        let shown = self.drawn(cx);
+        let refused = self.refused(cx, self.connect(connection));
+        assert!(
+            matches!(
+                refused,
+                Some(Outcome::Unanswered { why: told, seconds_left: 1..=30 }) if told == why
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(self.drawn(cx), shown, "nothing new is asked");
+    }
+
+    fn refused(&self, cx: &mut gpui::TestAppContext, mut waiting: Waiting) -> Option<Outcome> {
+        let connection = waiting.connection;
+        self.until(cx, "the program is still waiting", |_, _| {
+            waiting.admitting.as_ref().is_some_and(|a| a.is_finished())
+        });
+        let answer = waiting.admitting.take().expect("admitting").join();
+        assert!(!self.app.control_connection_live(connection));
+        assert!(
+            crate::control_approvals::load(self.data.path(), now_seconds())
+                .entries
+                .is_empty()
+        );
+        answer.expect("admitting").expect_err("never a yes")
+    }
+}
+
+#[gpui::test]
+fn a_replaced_question_ends_at_once_and_only_the_first_time_may_come_right_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let bench = Bench::new(cx);
+    for (connection, told) in [(1, Outcome::Replaced), (2, Unanswered::Replaced.paused())] {
+        let waiting = bench.connect(connection);
+        bench.until(cx, "no question", |bench, cx| bench.drawn(cx).is_some());
+        let mut other = bench.ask_something_else(cx);
+        let shown = bench.drawn(cx);
+        assert_eq!(bench.refused(cx, waiting), Some(told));
+        assert_eq!(bench.drawn(cx), shown, "the other question stays");
+        assert_eq!(other.try_recv(), Ok(None));
+        bench.close_question(cx);
+    }
+    bench.assert_paused(cx, 3, Unanswered::Replaced);
+}
+
+#[gpui::test]
+fn a_question_ends_at_once_with_its_window_and_never_moves_to_the_next(
+    cx: &mut gpui::TestAppContext,
+) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let mut bench = Bench::new(cx);
+    let waiting = bench.connect(1);
+    bench.until(cx, "no question", |bench, cx| bench.drawn(cx).is_some());
+    bench
+        .window
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    assert_eq!(
+        bench.refused(cx, waiting),
+        Some(Unanswered::WindowClosed.paused())
+    );
+    bench.window = cx.add_window(|_, _| gpui::Empty).into();
+    bench.assert_paused(cx, 2, Unanswered::WindowClosed);
+}
+
+#[gpui::test]
+fn a_programs_question_never_pushes_another_question_away(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let bench = Bench::new(cx);
+    let mut other = bench.ask_something_else(cx);
+    let shown = bench.drawn(cx);
+    for (connection, told) in [(1, Outcome::Busy), (2, Unanswered::Busy.paused())] {
+        let waiting = bench.connect(connection);
+        assert_eq!(bench.refused(cx, waiting), Some(told));
+        assert_eq!(bench.drawn(cx), shown, "the first question is still there");
+        assert_eq!(other.try_recv(), Ok(None), "and still waits for its answer");
+    }
+    bench.assert_paused(cx, 3, Unanswered::Busy);
+}
+
+#[gpui::test]
+fn a_program_that_gives_up_takes_its_question_with_it(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let bench = Bench::new(cx);
+    let mut waiting = bench.connect(1);
+    bench.until(cx, "no question", |bench, cx| bench.drawn(cx).is_some());
+    drop(waiting.program.take());
+    bench.until(cx, "the question stays", |bench, cx| {
+        bench.drawn(cx).is_none()
+    });
+    assert_eq!(open_questions(&bench.app), (None, Vec::new()));
 }

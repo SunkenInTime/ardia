@@ -1,0 +1,34 @@
+id: control-queue-without-byte-limit
+language: rust
+severity: error
+message: "Limit what waits for a program by bytes as well as by count: one event can be megabytes. Keep a bytes field beside the list, check it before adding, and report what was dropped (devtools/held.rs)."
+files:
+  - crates/ardia-app/src/control_ops/devtools.rs
+  - crates/ardia-app/src/control_ops/devtools/**/*.rs
+rule:
+  all:
+    - any:
+        - kind: struct_item
+          has:
+            stopBy: end
+            kind: field_declaration
+            has:
+              field: type
+              regex: '\b(Vec|VecDeque)<\s*[(A-Z]'
+          not:
+            has:
+              stopBy: end
+              kind: field_declaration
+              has:
+                field: name
+                regex: '^bytes$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '(^|::)(channel|sync_channel|unbounded)(::<.*>)?$'
+          not:
+            has:
+              field: function
+              regex: '(^|::)oneshot::channel'
+    - not:
+        matches: in-test-code

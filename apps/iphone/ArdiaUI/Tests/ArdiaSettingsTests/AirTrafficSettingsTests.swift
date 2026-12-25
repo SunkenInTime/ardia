@@ -1,5 +1,6 @@
 import ArdiaDesign
 import ArdiaShell
+import ArdiaTestSupport
 import Foundation
 import Testing
 @testable import ArdiaSettings
@@ -104,9 +105,7 @@ struct AirTrafficSettingsTests {
   }
 
   @Test func `saved drafts route links through the store`() throws {
-    let name = "ardia.tests." + UUID().uuidString
-    let defaults = try #require(UserDefaults(suiteName: name))
-    defaults.removePersistentDomain(forName: name)
+    let defaults = ScratchDefaults()
     let store = AirTrafficStore(defaults: defaults)
     var draft = AirTrafficDraft(newRuleTargeting: .space(id: "work"), id: "jira")
     draft.kind = .contains

@@ -785,6 +785,28 @@ fn dock_cell_drag_reorders_and_ticks_haptics(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_row_unread_count_sits_as_far_from_the_end_as_from_the_top(cx: &mut TestAppContext) {
+    let b = H::open(cx);
+    let _clock = SteppedClock::start();
+    let tab = b.new_tab(cx, "https://mail.example/");
+    b.set(cx, &[("showUnreadCounts", json!(true))]);
+    b.update_page(
+        cx,
+        &tab,
+        PageUpdate {
+            unread_count: Some(1),
+            engine_tab_id: Some(Some("engine-1".into())),
+            ..Default::default()
+        },
+    );
+    b.redraw(cx);
+    super::tab_speaker::step(&b, cx, crate::sidebar::tab_badge_motion::BADGE_MS);
+    let row = b.box_of(cx, "tab-row", &tab);
+    let badge = b.visual(cx).debug_bounds("row-unread").expect("badge");
+    assert_eq!(row.right() - badge.right(), badge.top() - row.top());
+}
+
+#[gpui::test]
 fn strip_tiles_and_corner_radius_follow_settings(cx: &mut TestAppContext) {
     let b = H::open(cx);
     let tile = b.new_tab(cx, "https://mail.example/");

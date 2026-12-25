@@ -5,6 +5,8 @@ mod auto_pip_hold;
 mod code_range;
 mod host_answers;
 mod instant_sheets;
+mod kept_panels;
+mod link_event;
 mod occlusion_frame;
 mod pip_auto_reopen;
 mod pip_click;

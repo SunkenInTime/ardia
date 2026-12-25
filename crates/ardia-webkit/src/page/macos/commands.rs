@@ -12,11 +12,20 @@ pub fn load(tab: &TabId, url: &str) {
     }
     let armed = with_page(tab, |page| {
         cancel_dialogs(&page.delegate);
-        (page.web.clone(), page.delegate.ivars().first_load.arm())
+        let ivars = page.delegate.ivars();
+        ivars.asked_address.replace(Some(url.to_owned()));
+        (page.web.clone(), ivars.first_load.arm())
     });
     if let Some((web, ticket)) = armed {
         queue_navigation(tab.clone(), &web, ticket, url.to_owned());
     }
+}
+
+pub fn pages_before(tab: &TabId) -> Vec<String> {
+    let web = with_page(tab, |page| page.web.clone());
+    web.map(|web| unsafe { web.backForwardList().backList() })
+        .map(|list| list.iter().map(|item| item_url(&item)).collect())
+        .unwrap_or_default()
 }
 
 pub fn go_back(tab: &TabId) {
@@ -34,8 +43,14 @@ pub fn reload(tab: &TabId, ignore_cache: bool) {
         from_origin: ignore_cache,
     };
     queue_page_step(tab, step, |page| {
-        error_reload_waiting(&page.delegate) || !still_idle(&page.web)
+        error_reload_waiting(&page.delegate) || has_document(&page.web) || can_ask_again(page)
     });
+}
+
+fn can_ask_again(page: &Page) -> bool {
+    let ivars = page.delegate.ivars();
+    let listed = unsafe { page.web.backForwardList().currentItem() }.is_some();
+    !ivars.first_load.waiting() && (listed || ivars.asked_address.borrow().is_some())
 }
 
 fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) {
@@ -53,11 +68,19 @@ fn queue_page_step(tab: &TabId, step: Step, wanted: impl FnOnce(&Page) -> bool) 
 }
 
 pub fn stop(tab: &TabId) {
-    with_page(tab, |page| {
-        page.delegate.ivars().first_load.disarm();
-        unsafe { page.web.stopLoading() };
-        reveal_initial_page(&page.web);
-    });
+    let page = with_page(tab, |page| (page.web.clone(), page.delegate.clone()));
+    if let Some((web, delegate)) = page {
+        delegate.ivars().first_load.disarm();
+        if !hold_stop_until_start(&delegate, &web) {
+            stop_load(&delegate, &web);
+        }
+        reveal_initial_page(&web);
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn stop_waits_for_start_for_test(tab: &TabId) -> bool {
+    delegate_of(tab).is_some_and(|delegate| delegate.ivars().early_stop.borrow().holding())
 }
 
 fn apply_zoom(page: &Page, zoom: f64) {

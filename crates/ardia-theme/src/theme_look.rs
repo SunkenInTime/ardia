@@ -6,6 +6,9 @@ use serde_json::{Map, Value};
 
 use crate::tokens::TypeSize;
 
+mod schema;
+pub(crate) use schema::{look_schema, schema_number};
+
 pub const LOOK_KEYS: [&str; 4] = ["type", "metrics", "layout", "icons"];
 pub const MONO_FAMILY: &str = if cfg!(target_os = "macos") {
     "Menlo"
@@ -51,6 +54,15 @@ pub const CHROME_PARTS: [&str; 7] = [
     "profile",
 ];
 const PLACES: [&str; 2] = ["top", "bottom"];
+const SPACE_TINTS: [&str; 2] = ["soft", "full"];
+const LIBRARIES: [&str; 2] = ["off", "swipe"];
+const SCALE: (f32, f32) = (0.85, 1.3);
+const ROW_HEIGHTS: (f32, f32) = (24.0, 56.0);
+const ROW_GAPS: (f32, f32) = (0.0, 12.0);
+const PINNED_HEIGHTS: (f32, f32) = (28.0, 72.0);
+const PINNED_GAPS: (f32, f32) = (2.0, 16.0);
+const PINNED_TO_LISTS: (f32, f32) = (0.0, 48.0);
+const SIDEBAR_WIDTHS: (f32, f32) = (160.0, 400.0);
 pub const ROW_HEIGHT: f32 = 34.0;
 pub const ROW_GAP: f32 = 3.0;
 pub const PINNED_HEIGHT: f32 = 41.0;
@@ -60,6 +72,18 @@ pub struct LookMetrics {
     pub row_height: f32,
     pub row_gap: f32,
     pub pinned_height: f32,
+    pub pinned_gap: f32,
+    pub pinned_to_list: f32,
+}
+
+impl LookMetrics {
+    pub const STOCK: LookMetrics = LookMetrics {
+        row_height: ROW_HEIGHT,
+        row_gap: ROW_GAP,
+        pinned_height: PINNED_HEIGHT,
+        pinned_gap: crate::layout::sidebar::PINNED_TILE_GAP,
+        pinned_to_list: crate::layout::sidebar::PINNED_TO_LIST,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +98,8 @@ pub struct ThemeLook {
     pub hidden: Vec<String>,
     pub address_field_bottom: bool,
     pub new_tab: Option<String>,
+    pub full_space_tint: bool,
+    pub sidebar_library: bool,
     pub icons: BTreeMap<String, String>,
 }
 
@@ -84,11 +110,7 @@ impl Default for ThemeLook {
             mono: MONO_FAMILY.to_owned(),
             sizes: TYPE_SIZES.map(|(_, size)| size.base_points()),
             weights: WEIGHTS.map(|(_, w)| w.to_owned()),
-            metrics: LookMetrics {
-                row_height: ROW_HEIGHT,
-                row_gap: ROW_GAP,
-                pinned_height: PINNED_HEIGHT,
-            },
+            metrics: LookMetrics::STOCK,
             sidebar_width: None,
             radii: RADII
                 .iter()
@@ -97,6 +119,8 @@ impl Default for ThemeLook {
             hidden: Vec::new(),
             address_field_bottom: false,
             new_tab: None,
+            full_space_tint: false,
+            sidebar_library: false,
             icons: BTreeMap::new(),
         }
     }
@@ -161,9 +185,9 @@ fn parse_type(
                     "{at} must be a font family name (1 to 64 characters, no space at either end)"
                 )),
             },
-            "scale" => match number(value, 0.85, 1.3) {
+            "scale" => match number(value, SCALE.0, SCALE.1) {
                 Some(v) => scale = v,
-                None => report(format!("{at} {}", number_rule(0.85, 1.3))),
+                None => report(format!("{at} {}", number_rule(SCALE.0, SCALE.1))),
             },
             "sizes" => {
                 let Some(given) = value.as_object() else {
@@ -226,6 +250,8 @@ fn parse_metrics(
         "rowHeight",
         "rowGap",
         "pinnedHeight",
+        "pinnedGap",
+        "pinnedToList",
         "sidebarWidth",
         "radius",
     ];
@@ -240,22 +266,32 @@ fn parse_metrics(
         };
         match key.as_str() {
             "rowHeight" => {
-                if let Some(v) = set(24.0, 56.0, report) {
+                if let Some(v) = set(ROW_HEIGHTS.0, ROW_HEIGHTS.1, report) {
                     look.metrics.row_height = v;
                 }
             }
             "rowGap" => {
-                if let Some(v) = set(0.0, 12.0, report) {
+                if let Some(v) = set(ROW_GAPS.0, ROW_GAPS.1, report) {
                     look.metrics.row_gap = v;
                 }
             }
             "pinnedHeight" => {
-                if let Some(v) = set(28.0, 72.0, report) {
+                if let Some(v) = set(PINNED_HEIGHTS.0, PINNED_HEIGHTS.1, report) {
                     look.metrics.pinned_height = v;
                 }
             }
+            "pinnedGap" => {
+                if let Some(v) = set(PINNED_GAPS.0, PINNED_GAPS.1, report) {
+                    look.metrics.pinned_gap = v;
+                }
+            }
+            "pinnedToList" => {
+                if let Some(v) = set(PINNED_TO_LISTS.0, PINNED_TO_LISTS.1, report) {
+                    look.metrics.pinned_to_list = v;
+                }
+            }
             "sidebarWidth" => {
-                if let Some(v) = set(160.0, 400.0, report) {
+                if let Some(v) = set(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1, report) {
                     look.sidebar_width = Some(v);
                 }
             }
@@ -288,7 +324,7 @@ fn parse_layout(
     look: &mut ThemeLook,
     report: &mut dyn FnMut(String),
 ) {
-    let keys = ["hide", "addressField", "newTab"];
+    let keys = ["hide", "addressField", "newTab", "spaceTint", "library"];
     let places = PLACES.join(", ");
     for (key, value) in block {
         let at = format!("{path}.{key}");
@@ -319,6 +355,14 @@ fn parse_layout(
                 }
                 Some(place) => look.new_tab = Some(place.to_owned()),
                 None => report(format!("{at} must be one of {places}")),
+            },
+            "spaceTint" => match value.as_str().filter(|tint| SPACE_TINTS.contains(tint)) {
+                Some(tint) => look.full_space_tint = tint == "full",
+                None => report(format!("{at} must be one of {}", SPACE_TINTS.join(", "))),
+            },
+            "library" => match value.as_str().filter(|library| LIBRARIES.contains(library)) {
+                Some(library) => look.sidebar_library = library == "swipe",
+                None => report(format!("{at} must be one of {}", LIBRARIES.join(", "))),
             },
             _ => report(unknown(path, key, "layout", &keys)),
         }
@@ -532,6 +576,14 @@ pub fn address_field_bottom() -> bool {
     with_look(|look| look.is_some_and(|l| l.address_field_bottom))
 }
 
+pub fn full_space_tint() -> bool {
+    with_look(|look| look.is_some_and(|l| l.full_space_tint))
+}
+
+pub fn sidebar_library() -> bool {
+    with_look(|look| look.is_some_and(|l| l.sidebar_library))
+}
+
 pub fn new_tab_at_top() -> Option<bool> {
     with_look(|look| look?.new_tab.as_ref().map(|place| place == "top"))
 }
@@ -561,8 +613,8 @@ mod tests {
     fn look_blocks_follow_the_old_rules_and_words() {
         let (look, problems) = parsed(json!({
             "type": {"family": "Avenir Next", "scale": 1.05, "sizes": {"small": 13, "huge": 9}, "weights": {"medium": "600", "bold": 650}},
-            "metrics": {"rowHeight": 30, "rowGap": 20, "sidebarWidth": 240, "radius": {"row": 6, "panel": 40}},
-            "layout": {"hide": ["navButtons", "toolbar"], "addressField": "bottom", "newTab": "middle"},
+            "metrics": {"rowHeight": 30, "rowGap": 20, "pinnedGap": 10, "pinnedToList": 60, "sidebarWidth": 240, "radius": {"row": 6, "panel": 40}},
+            "layout": {"hide": ["navButtons", "toolbar"], "addressField": "bottom", "newTab": "middle", "spaceTint": "loud", "library": true},
             "icons": {"plus": "plus.circle", "Bad": "x", "ok": "Not Ok"}
         }));
         let look = look.expect("a look");
@@ -572,6 +624,11 @@ mod tests {
         assert_eq!(look.weights[1], "600");
         assert_eq!(look.metrics.row_height, 30.0);
         assert_eq!(look.metrics.row_gap, ROW_GAP);
+        assert_eq!(look.metrics.pinned_gap, 10.0);
+        assert_eq!(
+            look.metrics.pinned_to_list,
+            LookMetrics::STOCK.pinned_to_list
+        );
         assert_eq!(look.sidebar_width, Some(240.0));
         assert_eq!(look.radii["row"], 6.0);
         assert_eq!(look.hidden, vec!["navButtons".to_owned()]);
@@ -587,9 +644,12 @@ mod tests {
                 "t.json: type.sizes.huge isn't a text size key (badge, tiny, caption, small, body, title, large)",
                 "t.json: type.weights.bold must be a weight from \"100\" to \"900\" in steps of 100",
                 "t.json: metrics.rowGap must be a number from 0 to 12",
+                "t.json: metrics.pinnedToList must be a number from 0 to 48",
                 "t.json: metrics.radius.panel must be a number from 0 to 28",
                 "t.json: layout.hide has \"toolbar\", which isn't a part (pinned, newTab, addressField, navButtons, sidebarButton, downloads, profile)",
                 "t.json: layout.newTab must be one of top, bottom",
+                "t.json: layout.spaceTint must be one of soft, full",
+                "t.json: layout.library must be one of off, swipe",
                 "t.json: icons has \"Bad\", which isn't an SF Symbol name (lowercase letters, digits and dots)",
                 "t.json: icons.ok must be an SF Symbol name (lowercase letters, digits and dots)",
             ]

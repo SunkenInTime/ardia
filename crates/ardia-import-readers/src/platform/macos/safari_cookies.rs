@@ -35,8 +35,8 @@ pub fn load(home: &Path, now_ms: f64) -> Result<Vec<Cookie>, String> {
         return Err("Cookies.binarycookies is too large".into());
     }
     let bytes = Zeroizing::new(
-        crate::opened_file::read_limited(file, MAX_FILE_SIZE)
-            .ok_or("Couldn't read Cookies.binarycookies whole")?,
+        crate::read_opened(file, MAX_FILE_SIZE)
+            .map_err(|_| "Couldn't read Cookies.binarycookies whole")?,
     );
     parse(&bytes, now_ms)
 }

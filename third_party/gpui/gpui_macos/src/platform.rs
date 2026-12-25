@@ -11,10 +11,10 @@ use dispatch2::DispatchQueue;
 use futures::channel::oneshot;
 use gpui::{
     Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem,
-    CursorStyle, ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu, MenuItem,
-    OsMenu, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode, Result, SystemMenuType,
-    Task, ThermalState, WindowAppearance, WindowParams, WindowingRequest,
+    CursorStyle, DisplayId, ForegroundExecutor, GraphicalEnvironment, KeyContext, Keymap, Menu,
+    MenuItem, OsMenu, OwnedMenu, PathPromptOptions, Platform, PlatformDisplay,
+    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, PowerMode,
+    Result, SystemMenuType, Task, ThermalState, WindowAppearance, WindowParams, WindowingRequest,
 };
 use gpui_apple::{
     keychain,
@@ -843,6 +843,10 @@ impl Platform for MacPlatform {
             .collect()
     }
 
+    fn known_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
+        MacDisplay::known(id).map(|screen| Rc::new(screen) as Rc<_>)
+    }
+
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().on_displays_changed = Some(callback);
     }
@@ -1629,8 +1633,18 @@ extern "C-unwind" fn on_keyboard_layout_change(this: &AnyObject, _: Sel, _: *mut
 }
 
 extern "C-unwind" fn on_screen_parameters_change(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+    crate::screen_rates::ask_again(this);
+    report_displays_changed(this);
+}
+
+pub(crate) fn report_rates_changed(delegate: &AnyObject) {
+    report_displays_changed(delegate);
+    crate::window::push_refresh_intervals();
+}
+
+fn report_displays_changed(delegate: &AnyObject) {
     crate::window::bump_display_generation();
-    defer_platform_callback(this, |state| &mut state.on_displays_changed);
+    defer_platform_callback(delegate, |state| &mut state.on_displays_changed);
 }
 
 // Deferred to the main queue like the wake and thermal notifications. The

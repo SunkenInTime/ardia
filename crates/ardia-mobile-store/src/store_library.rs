@@ -1,9 +1,12 @@
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
+use rusqlite::Transaction;
+
+use crate::gone_pages::GonePages;
 use crate::{
-    SettingKey, SettingValue, Store, StoreError, StoreEvent, StoreResult, TabsData, bookmarks,
-    check_id, downloads, history, legacy, outbox, rows, settings,
+    Delta, SettingKey, SettingValue, Store, StoreError, StoreEvent, StoreResult, TabsData,
+    bookmarks, check_id, downloads, history, legacy, outbox, rows, settings,
 };
 
 const MOST_LISTED_CHANGES: usize = 1000;
@@ -151,7 +154,7 @@ impl Store {
     }
 
     pub fn delete_visits(&self, ids: Vec<i64>) -> StoreResult<u64> {
-        let removed = self.db.write(move |tx| history::delete_visits(tx, &ids))?;
+        let removed = self.delete_history(move |tx| history::delete_visits(tx, &ids))?;
         let count = u64::try_from(removed.len()).unwrap_or(u64::MAX);
         if !removed.is_empty() {
             self.emit(StoreEvent::HistoryChanged {
@@ -181,7 +184,7 @@ impl Store {
         } else {
             history::HistoryChange::Reset
         };
-        let removed = self.db.write(move |tx| {
+        let removed = self.delete_history(move |tx| {
             history::delete_urls(tx, &urls, space.as_ref().map(Option::as_deref))
         })?;
         self.emit(StoreEvent::HistoryChanged { change });
@@ -204,17 +207,19 @@ impl Store {
         } else {
             history::HistoryChange::Reset
         };
-        let removed = self.db.write(move |tx| {
+        let removed = self.delete_history(move |tx| {
             if settings::read_meta(tx, &key)?.is_some() {
-                return Ok(0);
+                return Ok((0, GonePages::default()));
             }
-            let mut removed =
+            let (mut removed, mut gone) =
                 history::delete_urls(tx, &urls, profile_sync_id.as_deref().map(Some))?;
             if includes_unassigned && profile_sync_id.is_some() {
-                removed = removed.saturating_add(history::delete_urls(tx, &urls, Some(None))?);
+                let (unassigned, more) = history::delete_urls(tx, &urls, Some(None))?;
+                removed = removed.saturating_add(unassigned);
+                gone.add(more);
             }
             settings::write_meta(tx, &key, &removed.to_string())?;
-            Ok(removed)
+            Ok((removed, gone))
         })?;
         if removed > 0 {
             self.emit(StoreEvent::HistoryChanged { change });
@@ -223,21 +228,63 @@ impl Store {
     }
 
     pub fn delete_history_range(&self, from_ms: i64, to_ms: i64) -> StoreResult<u64> {
-        let removed = self
-            .db
-            .write(move |tx| history::delete_range(tx, from_ms, to_ms))?;
+        let (removed, addresses) = self.delete_history(move |tx| {
+            let (removed, gone) = history::delete_range(tx, from_ms, to_ms)?;
+            let addresses = downloads::clear_addresses_in(tx, from_ms, to_ms)?;
+            Ok(((removed, addresses), gone))
+        })?;
         self.emit(StoreEvent::HistoryChanged {
             change: history::HistoryChange::RemovedRange { from_ms, to_ms },
         });
+        self.emit_cleared_addresses(addresses);
         Ok(removed)
     }
 
     pub fn clear_history(&self) -> StoreResult<u64> {
-        let removed = self.db.write(history::delete_all)?;
+        let (removed, addresses) = self.delete_history(|tx| {
+            let removed = (history::delete_all(tx)?, downloads::clear_addresses(tx)?);
+            Ok((removed, GonePages::everything()))
+        })?;
         self.emit(StoreEvent::HistoryChanged {
             change: history::HistoryChange::Reset,
         });
+        self.emit_cleared_addresses(addresses);
         Ok(removed)
+    }
+
+    fn delete_history<T: Send + 'static>(
+        &self,
+        delete: impl FnOnce(&Transaction<'_>) -> StoreResult<(T, GonePages)> + Send + 'static,
+    ) -> StoreResult<T> {
+        let (removed, gone) = self.db.write(delete)?;
+        self.gone_pages.lock().add(gone);
+        Ok(removed)
+    }
+
+    pub fn take_gone_pages(&self) -> StoreResult<GonePages> {
+        let mut gone = std::mem::take(&mut *self.gone_pages.lock());
+        if gone.is_empty() {
+            return Ok(gone);
+        }
+        let saved = self.db.writer().flush();
+        let checked = saved.and_then(|()| self.db.read(|conn| gone.keep_visited(conn)));
+        if let Err(error) = checked {
+            self.return_gone_pages(gone);
+            return Err(error);
+        }
+        Ok(gone)
+    }
+
+    pub fn return_gone_pages(&self, gone: GonePages) {
+        self.gone_pages.lock().add(gone.unchecked());
+    }
+
+    fn emit_cleared_addresses(&self, cleared: u64) {
+        if cleared > 0 {
+            self.emit(StoreEvent::DownloadsChanged {
+                change: downloads::DownloadsChange::Reset,
+            });
+        }
     }
 
     pub fn prune_history(&self, now: i64) -> StoreResult<u64> {
@@ -252,6 +299,24 @@ impl Store {
             });
         }
         Ok(removed)
+    }
+
+    pub fn for_each_shown_page(&self, mut show: impl FnMut(&str, Option<&str>)) -> StoreResult<()> {
+        self.flush()?;
+        self.db.read(|conn| {
+            let mut statement = conn.prepare_cached(
+                "SELECT url, favicon_url FROM tabs \
+                 UNION ALL SELECT DISTINCT url, NULL FROM visits \
+                 UNION ALL SELECT url, NULL FROM bookmarks WHERE url IS NOT NULL \
+                 UNION ALL SELECT url, NULL FROM reading_list",
+            )?;
+            let mut rows = statement.query([])?;
+            while let Some(row) = rows.next()? {
+                let icon: Option<String> = row.get(1)?;
+                show(&row.get::<_, String>(0)?, icon.as_deref());
+            }
+            Ok(())
+        })
     }
 
     pub fn replace_bookmarks(
@@ -411,11 +476,13 @@ impl Store {
                 let mut fresh = TabsData::launch(open, archived);
                 fresh.received_keys.extend(received);
                 fresh.privates = privates;
-                fresh.set_spaces(spaces);
                 if selected_private.is_some() {
                     fresh.selected_id = selected_private;
                 }
+                let mut delta = Delta::default();
+                fresh.set_spaces(spaces, now, &mut delta);
                 *data = fresh;
+                self.persist(&delta)?;
                 self.revision
                     .fetch_add(1, Ordering::AcqRel)
                     .saturating_add(1)

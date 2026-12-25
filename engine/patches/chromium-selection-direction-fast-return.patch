@@ -1,0 +1,55 @@
+Clearing a page's selection no longer forces a style and layout update just to report the direction of a selection
+that is gone. WidgetBase::UpdateSelectionBounds runs at the start of each main frame, before animation callbacks, and
+whenever the selection bounds change WebFrameWidgetImpl::GetSelectionBoundsInWindow asks the focused frame for its
+selection's text direction. With no selection, FrameSelection::ComputeAbsoluteBounds returns before layout, but
+WebLocalFrameImpl::SelectionTextDirection ran Document::UpdateStyleAndLayout first and only then found an empty
+range, so the first frame after every cleared selection laid out early. It now returns false before layout when the
+frame has no selection and no pending selection restore. Both direction outputs stay untouched, as before.
+Carets, ranges, bidi text, plugins, detached documents and the selection bounds IPC are
+unchanged. WebViewTest.SelectionOnReadOnlyInput checks that a live selection still updates style to report
+right-to-left text and that a cleared selection leaves style and layout pending.
+
+--- a/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_local_frame_impl.cc
+@@ -1460,7 +1460,9 @@
+     base::i18n::TextDirection& start,
+     base::i18n::TextDirection& end) const {
+   FrameSelection& selection = frame_->Selection();
+-  if (!selection.IsAvailable()) {
++  if (!selection.IsAvailable() ||
++      (selection.GetSelectionInDomTree().IsNone() &&
++       !frame_->GetDocument()->ShouldUpdateSelectionAfterLayout())) {
+     // plugins/mouse-capture-inside-shadow.html reaches here
+     return false;
+   }
+--- a/third_party/blink/renderer/core/exported/web_view_test.cc
++++ b/third_party/blink/renderer/core/exported/web_view_test.cc
+@@ -5344,6 +5344,28 @@
+   EXPECT_FALSE(range.IsNull());
+   EXPECT_EQ(0, range.StartOffset());
+   EXPECT_EQ(static_cast<int>(test_word.length()), range.length());
++
++  Document& document = *frame->GetFrame()->GetDocument();
++  document.documentElement()->setAttribute(html_names::kDirAttr,
++                                           AtomicString("rtl"));
++  base::i18n::TextDirection start = base::i18n::UNKNOWN_DIRECTION;
++  base::i18n::TextDirection end = base::i18n::UNKNOWN_DIRECTION;
++  EXPECT_TRUE(frame->SelectionTextDirection(start, end));
++  EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, start);
++  EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, end);
++
++  frame->GetFrame()->Selection().Clear();
++  document.documentElement()->removeAttribute(html_names::kDirAttr);
++  ASSERT_TRUE(document.NeedsLayoutTreeUpdate());
++  EXPECT_FALSE(frame->SelectionTextDirection(start, end));
++  EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, start);
++  EXPECT_EQ(base::i18n::RIGHT_TO_LEFT, end);
++  EXPECT_TRUE(document.NeedsLayoutTreeUpdate());
++
++  document.SetShouldUpdateSelectionAfterLayout(true);
++  frame->SelectionTextDirection(start, end);
++  EXPECT_FALSE(document.ShouldUpdateSelectionAfterLayout());
++  EXPECT_FALSE(document.NeedsLayoutTreeUpdate());
+ }
+ 
+ TEST_F(WebViewTest, KeyDownScrollsHandled) {

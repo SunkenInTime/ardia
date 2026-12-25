@@ -1,6 +1,18 @@
+use ardia_state::windows::WindowKind;
 use ardia_state::{BrowserState, ProfileId};
 
 use super::model;
+use crate::window::chrome::Chrome;
+
+pub(super) fn paging_index(c: &Chrome) -> Option<usize> {
+    if c.window.kind == WindowKind::Incognito {
+        return None;
+    }
+    c.state
+        .profile_order
+        .iter()
+        .position(|id| *id == c.window.profile_id)
+}
 
 fn neighbour_pages(order: &[ProfileId], current: &ProfileId) -> Vec<ProfileId> {
     let Some(index) = order.iter().position(|id| id == current) else {

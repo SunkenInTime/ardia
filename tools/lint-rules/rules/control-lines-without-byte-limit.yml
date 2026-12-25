@@ -1,0 +1,33 @@
+id: control-lines-without-byte-limit
+language: rust
+severity: error
+message: "A channel or list here is limited by count only, and one line can be 1 MiB. Send lines through control_events/outbox.rs, which also limits bytes and tells the program what it missed."
+files:
+  - crates/ardia-app/src/control_events.rs
+  - crates/ardia-app/src/control_events/**/*.rs
+  - crates/ardia-app/src/ipc/unix/connection.rs
+  - crates/ardia-app/src/ipc_pipe.rs
+  - crates/ardia-app/src/ipc_pipe_io.rs
+rule:
+  all:
+    - any:
+        - kind: struct_item
+          has:
+            stopBy: end
+            kind: field_declaration
+            has:
+              field: type
+              regex: '\bVecDeque<|\bVec<\s*(\w+::)*(String|Counted<|Waiting)'
+          not:
+            has:
+              stopBy: end
+              kind: field_declaration
+              has:
+                field: name
+                regex: '^bytes$'
+        - kind: call_expression
+          has:
+            field: function
+            regex: '(^|::)(channel|sync_channel|unbounded)(::<.*>)?$'
+    - not:
+        matches: in-test-code

@@ -62,7 +62,7 @@ sealed interface GroupNaming {
 }
 
 @Composable
-internal fun GroupNameDialog(browser: Browser, naming: GroupNaming, onDismiss: () -> Unit) {
+internal fun GroupNameDialog(browser: Browser, naming: GroupNaming, incognito: Boolean, onDismiss: () -> Unit) {
     var name by remember(naming) { mutableStateOf(naming.initial) }
     var failed by remember(naming) { mutableStateOf(false) }
     val creating = naming is GroupNaming.Create
@@ -83,20 +83,22 @@ internal fun GroupNameDialog(browser: Browser, naming: GroupNaming, onDismiss: (
         shape = Corners.panel,
         title = { Text(if (creating) TabGroupWords.newGroup else TabGroupWords.renameTitle, style = MaterialType.titleLarge) },
         text = {
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it; failed = false },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = Corners.field,
-                label = { Text(TabGroupWords.name) },
-                isError = failed,
-                supportingText = if (failed) {
-                    { Text(TabGroupWords.createFailed) }
-                } else {
-                    null
-                },
-            )
+            NoPersonalizedLearning(incognito) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; failed = false },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = Corners.field,
+                    label = { Text(TabGroupWords.name) },
+                    isError = failed,
+                    supportingText = if (failed) {
+                        { Text(TabGroupWords.createFailed) }
+                    } else {
+                        null
+                    },
+                )
+            }
         },
         confirmButton = {
             TextButton(onClick = confirm, enabled = creating || name.isNotBlank()) {

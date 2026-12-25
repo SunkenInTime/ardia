@@ -292,21 +292,6 @@ fn build_sections(
     }
 }
 
-pub fn clearable(state: &BrowserState, window: &str) -> Vec<TabId> {
-    clearable_in(&sections(state, window), state, window)
-}
-
-pub fn clearable_in(sections: &Sections, state: &BrowserState, window: &str) -> Vec<TabId> {
-    let active = state.active_tab(window).map(|t| t.id.clone());
-    sections
-        .unpinned
-        .iter()
-        .flat_map(Entry::tab_ids)
-        .filter(|id| Some(id) != active.as_ref())
-        .filter(|id| state.tab(id.as_str()).is_some_and(|t| !t.live.audible))
-        .collect()
-}
-
 pub fn entry_holds(entry: &Entry, tab: &TabId) -> bool {
     match entry {
         Entry::Tab { tab: t, .. } => &t.id == tab,
@@ -799,24 +784,5 @@ mod tests {
         let sections = sections(&world.state, window.as_str());
         assert!(!sections.ordered_tabs().contains(&item));
         assert_eq!(sections.unpinned.len(), 1);
-    }
-
-    #[test]
-    fn clearing_keeps_the_selected_and_audible_tabs() {
-        let mut world = World::new();
-        let window = world.window("https://a.example");
-        let b = tab(&mut world, &window, "https://b.example");
-        let c = tab(&mut world, &window, "https://c.example");
-        world.act(Action::UpdatePage {
-            tab: b.clone(),
-            update: ardia_state::PageUpdate {
-                audible: Some(true),
-                ..Default::default()
-            },
-        });
-        let ids = clearable(&world.state, window.as_str());
-        assert!(!ids.contains(&b));
-        assert!(!ids.contains(&c));
-        assert_eq!(ids.len(), 1);
     }
 }

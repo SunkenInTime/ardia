@@ -26,6 +26,8 @@ void CloseAllExtensionViews();
 
 gfx::Size ExtensionPopupPreferredSize(content::WebContents* contents);
 
+void SetExtensionPopupMaxHeight(content::WebContents* contents, int height);
+
 void InstallActionPopupHook();
 
 }

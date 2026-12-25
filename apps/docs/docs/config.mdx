@@ -14,14 +14,19 @@ Ardia can be set up from plain files in a config folder, so you can keep your se
 ## The config folder
 
 <Tabs>
-  <TabContent title="macOS">
+  <TabContent title="macOS and Linux">
     ```bash
     ~/.config/ardia/
     ```
   </TabContent>
-  <TabContent title="Linux">
+  <TabContent title="Windows">
+    ```text
+    %USERPROFILE%\.config\ardia\
+    ```
+  </TabContent>
+  <TabContent title="Flatpak">
     ```bash
-    ~/.config/ardia/config/
+    ~/.var/app/dev.ardia.Ardia/config/ardia/
     ```
   </TabContent>
 </Tabs>
@@ -37,7 +42,6 @@ Ardia can be set up from plain files in a config folder, so you can keep your se
     - plugin.json
 - config.schema.json
 - theme.schema.json
-- plugin.schema.json
 
 </FileTree>
 
@@ -50,6 +54,10 @@ Ardia can be set up from plain files in a config folder, so you can keep your se
 | `*.schema.json` | Written by Ardia so your editor can check the other files as you type. |
 
 Ardia never creates the folder. Create it yourself, or run `ardia config init`, which also writes a starter `config.json` and the schemas. `ardia config path` prints where it is. The folder and the files in it may be symlinks.
+
+<Callout type="warning">
+  **On Linux, Command Line 0.12.1 and older use another folder.** Their `ardia config` and `ardia plugins` commands work in `~/.config/ardia/config/`, and Ardia doesn't read settings or plugins from there. Until you have a newer version, edit `~/.config/ardia/config.json` yourself and put plugins into `~/.config/ardia/plugins/`. `ardia --version` shows your version.
+</Callout>
 
 Ardia watches the folder: save a file and the change applies at once, with no restart.
 
@@ -93,7 +101,7 @@ A few settings only exist in the file:
 | `pressMotion` | `"still"` (default) or `"bounce"` | A springy press on tabs, tiles and buttons |
 | `folderStyle` | `"profile"` (default) or `"neutral"` | Folders with no colour of their own take the profile's colour, or stay neutral |
 | `liveFolderIcon` | `"folder"` (default) or `"service"` | Shows a live folder's service icon instead of a folder |
-| `pageScrollBars` | `"system"` (default) or `"thin"` | Slim overlay scroll bars on pages, even with a mouse |
+| `pageScrollBars` | `"thin"` (default) or `"system"` | Slim scroll bars that show while you scroll, even with a mouse, unless macOS is set to always show scroll bars. `"system"` follows macOS. macOS only; on Windows and Linux pages always follow the system |
 
 Launch actions that only open or switch things (`newTab`, `newWindow`, `newLittleArdia`, `focusCommandBar`, `toggleSidebar`, `nextTab`, `previousTab`, `selectTab`, `selectLastTab`) run right away. Any other command waits until you approve it in **Settings › Advanced › Automation rules**.
 
@@ -157,11 +165,11 @@ A theme is a file in `themes/`, picked by `theme` in `config.json`. Every key is
 </Accordion>
 
 <Accordion title="metrics: sizes and corners">
-  `rowHeight` (24 to 56), `rowGap` (0 to 12), `pinnedHeight`, `sidebarWidth` (160 to 400) and corner radii under `radius` (`row`, `pinned`, `tile`, `control`, `toolbar`, `panel`, `sheet`).
+  `rowHeight` (24 to 56), `rowGap` (0 to 12), `pinnedHeight`, `pinnedGap` (2 to 16), `pinnedToList` (0 to 48), `sidebarWidth` (160 to 400) and corner radii under `radius` (`row`, `pinned`, `tile`, `control`, `toolbar`, `panel`, `sheet`).
 </Accordion>
 
 <Accordion title="layout: what the sidebar shows">
-  `hide` takes any of `pinned`, `newTab`, `addressField`, `navButtons`, `sidebarButton`, `downloads` and `profile`. `addressField` is `"top"` or `"bottom"`, and `newTab` puts the New Tab row at the `"top"` or `"bottom"` of the tab list.
+  `hide` takes any of `pinned`, `newTab`, `addressField`, `navButtons`, `sidebarButton`, `downloads` and `profile`. `addressField` is `"top"` or `"bottom"`, and `newTab` puts the New Tab row at the `"top"` or `"bottom"` of the tab list. `spaceTint` set to `"full"` lets a Space's custom color reach full strength. `library` set to `"swipe"` adds a page with your recent downloads before the first Space.
 </Accordion>
 
 <Accordion title="icons: swap symbols">

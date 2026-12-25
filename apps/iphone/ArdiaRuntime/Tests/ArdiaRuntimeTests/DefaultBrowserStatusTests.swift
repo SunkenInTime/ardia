@@ -1,3 +1,4 @@
+import ArdiaTestSupport
 import Foundation
 import Testing
 import UIKit
@@ -38,9 +39,7 @@ struct DefaultBrowserStatusTests {
   }
 
   @Test func `the status survives a relaunch`() throws {
-    let suite = "ardia.tests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     let status = DefaultBrowserStatus(lastKnown: true, nextAsk: Date(timeIntervalSinceReferenceDate: 42))
     status.save(to: defaults)
     #expect(DefaultBrowserStatus.load(from: defaults) == status)

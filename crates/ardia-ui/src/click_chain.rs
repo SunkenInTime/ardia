@@ -70,6 +70,10 @@ fn counted(target: &str, raw: usize, window: &Window) -> usize {
     CHAIN.with(|chain| chain.borrow_mut().count(serial, id, target, raw))
 }
 
+pub(crate) fn tab_target(tab: &ardia_state::tabs::Tab) -> String {
+    format!("tab-clicks:{}", tab.pin_key())
+}
+
 pub fn down(target: &str, event: &MouseDownEvent, window: &Window) -> usize {
     counted(target, event.click_count, window)
 }

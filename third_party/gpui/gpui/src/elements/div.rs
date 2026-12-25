@@ -1365,6 +1365,12 @@ pub trait InteractiveElement: Sized {
         self
     }
 
+    #[allow(missing_docs)]
+    fn hit_outset(mut self, outset: Edges<Pixels>) -> Self {
+        self.interactivity().hit_outset = outset;
+        self
+    }
+
     /// Block non-scroll mouse interactions with elements behind this element's hitbox.
     /// The fluent API equivalent to [`Interactivity::block_mouse_except_scroll`].
     ///
@@ -1458,6 +1464,12 @@ pub trait StatefulInteractiveElement: InteractiveElement {
     #[doc(hidden)]
     fn aria_busy(mut self, busy: bool) -> Self {
         self.interactivity().aria.busy = busy;
+        self
+    }
+
+    #[doc(hidden)]
+    fn aria_live(mut self, live: accesskit::Live) -> Self {
+        self.interactivity().aria.live = Some(live);
         self
     }
 
@@ -1904,10 +1916,11 @@ pub enum HoverListenerMode {
 
 impl HoverListenerMode {
     pub(crate) fn is_hovered(self, hitbox: &Hitbox, window: &Window) -> bool {
-        match self {
-            Self::InputModalityAware => hitbox.is_hovered(window),
-            Self::InputModalityIndependent => hitbox.id.is_hovered_ignoring_last_input(window),
-        }
+        !window.last_input_was_touch()
+            && match self {
+                Self::InputModalityAware => hitbox.is_hovered(window),
+                Self::InputModalityIndependent => hitbox.id.is_hovered_ignoring_last_input(window),
+            }
     }
 }
 
@@ -2433,6 +2446,7 @@ impl DivChildren {
 
 pub(crate) struct DivRare {
     prepaint_listener: Option<Box<dyn Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static>>,
+    prepaint_listener_ignores_scroll: bool,
     image_cache: Option<Box<dyn ImageCacheProvider>>,
     prepaint_order_fn: Option<Box<dyn Fn(&mut Window, &mut App) -> SmallVec<[usize; 8]>>>,
     prepainted_flags: Option<Box<[bool]>>,
@@ -2607,6 +2621,7 @@ impl Div {
         self.ensure_extra().rare.get_or_insert_with(|| {
             Box::new(DivRare {
                 prepaint_listener: None,
+                prepaint_listener_ignores_scroll: false,
                 image_cache: None,
                 prepaint_order_fn: None,
                 prepainted_flags: None,
@@ -2621,6 +2636,12 @@ impl Div {
         listener: impl Fn(Vec<Bounds<Pixels>>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.ensure_rare().prepaint_listener = Some(Box::new(listener));
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn prepaint_listener_ignores_scroll(mut self, ignores: bool) -> Self {
+        self.ensure_rare().prepaint_listener_ignores_scroll = ignores;
         self
     }
 
@@ -4779,6 +4800,15 @@ impl Element for Div {
                 );
                 state.child_bounds.push(child_bounds);
             }
+            if state.nested_items
+                && let [only] = child_layout_ids
+            {
+                state.child_bounds = window
+                    .layout_children(*only)
+                    .into_iter()
+                    .map(|id| window.layout_bounds(id))
+                    .collect();
+            }
             (child_max - child_min).into()
         } else {
             for child_layout_id in child_layout_ids {
@@ -4887,10 +4917,17 @@ impl Element for Div {
                     });
                     crate::fast::layers::paint::end_children(window, cx, global_id, fast_layer);
 
-                    if let Some(listener) = rare.as_ref().and_then(|r| r.prepaint_listener.as_ref())
+                    if let Some(rare) = rare.as_ref()
+                        && let Some(listener) = rare.prepaint_listener.as_ref()
                     {
-                        crate::fast::layers::invalidate::note_uncarried(window);
-                        listener(children_bounds, window, cx);
+                        if rare.prepaint_listener_ignores_scroll {
+                            crate::fast::layers::invalidate::without_offset_reads(|| {
+                                listener(children_bounds, window, cx)
+                            });
+                        } else {
+                            crate::fast::layers::invalidate::note_uncarried(window);
+                            listener(children_bounds, window, cx);
+                        }
                     }
                 });
 
@@ -5074,6 +5111,7 @@ pub(crate) struct AriaProperties {
     pub(crate) pressable: bool,
     pub(crate) disabled: bool,
     pub(crate) busy: bool,
+    pub(crate) live: Option<accesskit::Live>,
 }
 
 /// The interactivity struct. Powers all of the general-purpose
@@ -5142,6 +5180,7 @@ pub struct Interactivity {
     pub(crate) tooltip_show_delay: Option<Duration>,
     pub(crate) window_control: Option<WindowControlArea>,
     pub(crate) hitbox_behavior: HitboxBehavior,
+    pub(crate) hit_outset: Edges<Pixels>,
     pub(crate) tab_index: Option<isize>,
     pub(crate) tab_group: bool,
     pub(crate) tab_stop: bool,
@@ -5223,6 +5262,7 @@ impl Interactivity {
             tooltip_show_delay: Default::default(),
             window_control: Default::default(),
             hitbox_behavior: Default::default(),
+            hit_outset: Default::default(),
             tab_index: Default::default(),
             tab_group: Default::default(),
             tab_stop: Default::default(),
@@ -5522,7 +5562,10 @@ impl Interactivity {
                         style.overflow_mask(bounds, window.current_rem_size()),
                         |window| {
                             let hitbox = if self.should_insert_hitbox(style, window, cx) {
-                                Some(window.insert_hitbox(bounds, self.hitbox_behavior))
+                                Some(window.insert_hitbox(
+                                    bounds.extend(self.hit_outset),
+                                    self.hitbox_behavior,
+                                ))
                             } else {
                                 None
                             };
@@ -6067,7 +6110,13 @@ impl Interactivity {
                 .as_ref()
                 .and_then(|state| state.hover_state.clone())
         });
-        crate::fast::pointer::note_painted_hover(&hover_state, false, &hitbox.id, window);
+        crate::fast::pointer::note_painted_hover(
+            &hover_state,
+            self.hover_style.as_deref(),
+            false,
+            &hitbox.id,
+            window,
+        );
         if let Some(hover_state) = hover_state {
             let hitbox_id = hitbox.id;
             let current_view = window.current_view();
@@ -6094,6 +6143,7 @@ impl Interactivity {
                     .cloned();
                 crate::fast::pointer::note_painted_hover(
                     &hover_state,
+                    Some(&group_hover.style),
                     true,
                     &group_hitbox_id,
                     window,
@@ -6236,7 +6286,7 @@ impl Interactivity {
                         .clone();
                     let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
                     let pending_mouse_down = pending_mouse_down.clone();
-                    let origin = hitbox.origin;
+                    let origin = hitbox.origin + point(self.hit_outset.left, self.hit_outset.top);
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             return;
@@ -6306,6 +6356,9 @@ impl Interactivity {
                                 let is_activation_key = (stroke.key.eq("enter")
                                     || stroke.key.eq("space"))
                                     && !stroke.modifiers.modified();
+                                if is_activation_key && event.is_held {
+                                    return;
+                                }
                                 *pending_keyboard_down.borrow_mut() =
                                     is_activation_key.then_some(window.focus_generation);
                             }
@@ -6747,6 +6800,7 @@ impl Interactivity {
                         !window.last_input_was_touch() && group_hitbox_id.is_hovered(window)
                     } else if let Some(element_state) = element_state {
                         !window.last_input_was_touch()
+                            && !window.last_input_was_keyboard()
                             && element_state
                                 .hover_state
                                 .as_ref()
@@ -6766,6 +6820,7 @@ impl Interactivity {
                     !window.last_input_was_touch() && hitbox.is_hovered(window)
                 } else if let Some(element_state) = element_state {
                     !window.last_input_was_touch()
+                        && !window.last_input_was_keyboard()
                         && element_state
                             .hover_state
                             .as_ref()
@@ -6856,6 +6911,9 @@ impl Interactivity {
         }
         if self.aria.busy {
             node.set_busy();
+        }
+        if let Some(live) = self.aria.live {
+            node.set_live(live);
         }
         if self.aria.disabled {
             node.set_disabled();
@@ -7023,6 +7081,9 @@ pub struct ElementHoverState {
 
     /// True if this element is hovered, false otherwise
     pub element: bool,
+
+    pub(crate) group_flips: crate::fast::pointer::HoverFlips,
+    pub(crate) element_flips: crate::fast::pointer::HoverFlips,
 }
 
 pub(crate) enum ActiveTooltip {
@@ -8150,6 +8211,7 @@ pub(crate) struct ScrollHandleState {
     pub(crate) scroll_to_bottom: bool,
     pub(crate) overflow: Point<Overflow>,
     active_item: Option<ScrollActiveItem>,
+    nested_items: bool,
     pub(crate) version: crate::fast::dependencies::StateVersion,
 }
 
@@ -8190,6 +8252,13 @@ impl ScrollHandle {
     /// Construct a new scroll handle.
     pub fn new() -> Self {
         Self(Rc::default())
+    }
+
+    #[allow(missing_docs)]
+    pub fn with_nested_items() -> Self {
+        let handle = Self::new();
+        handle.0.borrow_mut().nested_items = true;
+        handle
     }
 
     /// Get the current scroll offset.
@@ -8771,6 +8840,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn group_drag_over_applies_to_elements_without_other_interactivity(cx: &mut TestAppContext) {
+        struct DraggedItem;
+        struct View;
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .child(
+                        div()
+                            .id("source")
+                            .size(px(20.))
+                            .on_drag(DraggedItem, |_, _, _, cx| cx.new(|_| crate::Empty)),
+                    )
+                    .child(
+                        div().size(px(50.)).group("target").child(
+                            div()
+                                .size(px(10.))
+                                .bg(crate::red())
+                                .group_drag_over::<DraggedItem>("target", |style| {
+                                    style.bg(crate::blue())
+                                }),
+                        ),
+                    )
+            }
+        }
+
+        fn paints(cx: &mut crate::VisualTestContext, color: crate::Hsla) -> bool {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| quad.background == color.into())
+            })
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| View);
+        let left = crate::MouseButton::Left;
+        cx.simulate_mouse_down(point(px(5.), px(5.)), left, crate::Modifiers::none());
+        cx.simulate_mouse_move(point(px(15.), px(15.)), left, crate::Modifiers::none());
+        assert!(cx.update(|_, cx| cx.has_active_drag()));
+        assert!(paints(cx, crate::red()) && !paints(cx, crate::blue()));
+        cx.simulate_mouse_move(point(px(40.), px(60.)), left, crate::Modifiers::none());
+        assert!(paints(cx, crate::blue()) && !paints(cx, crate::red()));
+
+        cx.simulate_mouse_move(point(px(200.), px(200.)), left, crate::Modifiers::none());
+        assert!(paints(cx, crate::red()) && !paints(cx, crate::blue()));
+    }
+
+    #[gpui::test]
     fn default_hover_listener_ends_after_key_press(cx: &mut TestAppContext) {
         let hover_transitions = Rc::new(RefCell::new(Vec::new()));
         let window = cx.add_window({
@@ -8873,6 +8994,67 @@ mod tests {
         })
         .unwrap();
         assert_eq!(*hover_transitions.borrow(), [true, false, true, false]);
+    }
+
+    #[gpui::test]
+    fn hover_listeners_end_with_a_touch_and_come_back_with_the_mouse(cx: &mut TestAppContext) {
+        let transitions = [
+            Rc::new(RefCell::new(Vec::new())),
+            Rc::new(RefCell::new(Vec::new())),
+        ];
+        let windows: [AnyWindowHandle; 2] = [
+            cx.add_window({
+                let hover_transitions = transitions[0].clone();
+                move |_, _| HoverListenerLayoutTestView {
+                    target_left: px(0.),
+                    hover_transitions,
+                }
+            })
+            .into(),
+            cx.add_window({
+                let hover_transitions = transitions[1].clone();
+                move |_, _| HoverListenerModeLayoutTestView {
+                    target_left: px(0.),
+                    hover_transitions,
+                }
+            })
+            .into(),
+        ];
+        let over = point(px(10.), px(10.));
+        for (window, transitions) in windows.into_iter().zip(transitions) {
+            cx.update_window(window, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_mouse_move(over, cx);
+            })
+            .unwrap();
+            assert_eq!(*transitions.borrow(), [true]);
+
+            cx.update_window(window, |_, window, cx| {
+                for (phase, y) in [
+                    (TouchPhase::Started, 10.),
+                    (TouchPhase::Moved, 40.),
+                    (TouchPhase::Ended, 40.),
+                ] {
+                    window.dispatch_event(
+                        TouchEvent {
+                            id: TouchId(1),
+                            phase,
+                            position: point(px(10.), px(y)),
+                            ..Default::default()
+                        }
+                        .to_platform_input(),
+                        cx,
+                    );
+                }
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            assert_eq!(*transitions.borrow(), [true, false]);
+
+            cx.update_window(window, |_, window, cx| window.simulate_mouse_move(over, cx))
+                .unwrap();
+            assert_eq!(*transitions.borrow(), [true, false, true]);
+        }
     }
 
     #[gpui::test]
@@ -9794,13 +9976,26 @@ mod tests {
     }
 
     fn key_down(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+        dispatch_key_down(cx, window, key, false);
+    }
+
+    fn key_repeat(cx: &mut TestAppContext, window: AnyWindowHandle, key: &str) {
+        dispatch_key_down(cx, window, key, true);
+    }
+
+    fn dispatch_key_down(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        key: &str,
+        is_held: bool,
+    ) {
         let os = cx.read(|cx| cx.platform_info().os);
         let keystroke = Keystroke::parse_with_os(key, os).unwrap();
         cx.update_window(window, |_, window, cx| {
             window.dispatch_event(
                 KeyDownEvent {
                     keystroke,
-                    is_held: false,
+                    is_held,
                     prefer_character_input: false,
                 }
                 .to_platform_input(),
@@ -9849,6 +10044,45 @@ mod tests {
 
         // ...so neither element is clicked: "a" never saw the up, and "b"
         // never saw the down.
+        assert!(clicks.borrow().is_empty(), "clicks: {:?}", clicks.borrow());
+    }
+
+    #[test]
+    fn keyboard_activation_ignores_repeats_after_focus_change() {
+        let (mut cx, window, clicks, focus_a, focus_b) = setup_keyboard_activation_test();
+
+        focus_and_draw(&mut cx, window, &focus_a);
+        key_down(&mut cx, window, "enter");
+        focus_and_draw(&mut cx, window, &focus_b);
+        key_repeat(&mut cx, window, "enter");
+        key_up(&mut cx, window, "enter");
+
+        assert!(clicks.borrow().is_empty(), "clicks: {:?}", clicks.borrow());
+    }
+
+    #[test]
+    fn keyboard_activation_survives_its_own_repeats() {
+        let (mut cx, window, clicks, focus_a, _focus_b) = setup_keyboard_activation_test();
+
+        focus_and_draw(&mut cx, window, &focus_a);
+        key_down(&mut cx, window, "space");
+        key_repeat(&mut cx, window, "space");
+        key_repeat(&mut cx, window, "space");
+        key_up(&mut cx, window, "space");
+
+        assert_eq!(*clicks.borrow(), vec!["a"]);
+    }
+
+    #[test]
+    fn keyboard_activation_cleared_by_repeats_of_another_key() {
+        let (mut cx, window, clicks, focus_a, _focus_b) = setup_keyboard_activation_test();
+
+        focus_and_draw(&mut cx, window, &focus_a);
+        key_down(&mut cx, window, "a");
+        key_down(&mut cx, window, "enter");
+        key_repeat(&mut cx, window, "a");
+        key_up(&mut cx, window, "enter");
+
         assert!(clicks.borrow().is_empty(), "clicks: {:?}", clicks.borrow());
     }
 

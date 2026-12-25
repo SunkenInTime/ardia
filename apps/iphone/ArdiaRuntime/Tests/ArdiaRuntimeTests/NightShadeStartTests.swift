@@ -1,4 +1,5 @@
 import ArdiaShell
+import ArdiaTestSupport
 import Foundation
 import Testing
 import WebKit
@@ -7,16 +8,15 @@ import WebKit
 @Suite("Night Shade starts from the site's own state", .serialized, .timeLimit(.minutes(2)))
 struct NightShadeStartTests {
   let defaults: UserDefaults
-  let suite = "ardia.tests.shadestart.\(UUID().uuidString)"
   let sites: SiteStore
 
   init() throws {
-    defaults = try #require(UserDefaults(suiteName: suite))
+    defaults = ScratchDefaults()
     sites = SiteStore(defaults: defaults)
   }
 
   func controller(global: SiteNightShade = .always, webView: WKWebView) -> NightShadeController {
-    NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] }, defaults: defaults)
+    NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, webView.url?.host(), false)] }, defaults: defaults)
   }
 
   func webView() -> WKWebView {
@@ -68,7 +68,6 @@ struct NightShadeStartTests {
     #expect(shade.startState(for: "light.example", isPrivate: true).mode == .always)
     #expect(shade.startState(for: nil, isPrivate: false) == NightShadeStart(host: "", mode: .disabled, knownDark: false))
     #expect(shade.startState(for: "", isPrivate: false) == NightShadeStart(host: "", mode: .disabled, knownDark: false))
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("The script carries the start state and asks native when it has none")
@@ -95,7 +94,6 @@ struct NightShadeStartTests {
     #expect(view.configuration.userContentController.userScripts.count == 2)
     #expect(view.configuration.userContentController.userScripts.first?.source == "window.__other = true")
     #expect(nightShadeScripts(in: view).map(\.source) == [NightShadeScript.source(shade.startState(for: "b.example", isPrivate: false))])
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("A light site is shaded before its first script runs, without waiting for a reply from the app")
@@ -107,7 +105,6 @@ struct NightShadeStartTests {
     #expect(try await flag("__headSaw", in: view) == true)
     #expect(try await flag("__bodySaw", in: view) == true)
     #expect(try await isShaded(view) == true)
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("A site known to have its own dark look is left alone")
@@ -119,7 +116,6 @@ struct NightShadeStartTests {
     try await load(background: "#111", host: "dark.example", nonce: "1", into: view)
     #expect(try await flag("__headSaw", in: view) == false)
     #expect(try await isShaded(view) == false)
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("Each navigation is baked for its own host before the page loads")
@@ -140,6 +136,5 @@ struct NightShadeStartTests {
     try await load(background: "#fff", host: "light.example", nonce: "again", into: view)
     #expect(try await flag("__headSaw", in: view) == true)
     #expect(nightShadeScripts(in: view).count == 1)
-    defaults.removePersistentDomain(forName: suite)
   }
 }

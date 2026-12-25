@@ -38,6 +38,7 @@ use stack::{PROMPT_RISE, shown};
 pub struct PromptPlace {
     pub page: Rect,
     pub anchor: PageAnchor,
+    pub toolbar_button: Option<(f32, f32)>,
     pub corner_plate: Option<Rect>,
     pub new_tab_shown: bool,
 }
@@ -53,6 +54,13 @@ impl PromptPlace {
     }
 
     pub(crate) fn at(&self, surface: PageSurface, width: f32) -> (f32, f32) {
+        if surface == PageSurface::SiteButton
+            && let Some((x, y)) = self.toolbar_button
+        {
+            let left = self.page.x
+                + crate::site::fit_left(x - self.page.x - width + 14.0, self.page.w, width);
+            return (left, self.top_for(left, width).max(y));
+        }
         let left = self.page.x + page_surface_left(self.anchor, surface, self.page.w, width);
         (left, self.top_for(left, width))
     }
@@ -701,7 +709,7 @@ pub fn engine_offer_prompt(
 
 pub fn blocked_popups_prompt(
     c: &Chrome,
-    place: &PromptPlace,
+    place: crate::site::seat::PanelPlace,
     tab: &TabId,
     popups: &[BlockedPopupItem],
 ) -> Option<AnyElement> {
@@ -760,15 +768,19 @@ pub fn blocked_popups_prompt(
         .children(more)
         .into_any_element();
     let popover = prompt_popover(c, "blocked-popups", BLOCKED_POPUPS_WIDTH, content, None);
-    Some(placed(
-        "site-blocked-popups",
-        place.at(PageSurface::SiteButton, BLOCKED_POPUPS_WIDTH),
-        crate::primitives::appear::rise(
-            gpui::ElementId::Name(format!("popups:{}", first.id).into()),
-            popover,
-            PROMPT_RISE,
+    let card = crate::primitives::appear::rise(
+        gpui::ElementId::Name(format!("popups:{}", first.id).into()),
+        popover,
+        PROMPT_RISE,
+    );
+    Some(
+        place.hold(
+            div()
+                .id("site-blocked-popups")
+                .debug_selector(|| "site-blocked-popups".into())
+                .child(card),
         ),
-    ))
+    )
 }
 
 fn signal(c: &Chrome, level: i32) -> AnyElement {
@@ -1094,13 +1106,6 @@ pub fn asks_to_open_an_app(tab: &Tab) -> bool {
             }
         )
     })
-}
-
-pub fn prompt_waits_on_screen(host: &dyn crate::host::UiHost, tab: &Tab) -> bool {
-    let page = host
-        .site_page(&tab.id)
-        .unwrap_or_else(|| SitePage::from_prompts(tab));
-    page_ask_waits_on_screen(&page, tab, || host.new_tab_shown(&tab.id))
 }
 
 pub fn page_ask_waits_on_screen(

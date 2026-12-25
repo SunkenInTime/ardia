@@ -316,6 +316,15 @@ impl Scene {
         self.glass_surface_paints
     }
 
+    pub fn holds_groups(&self) -> bool {
+        !self.groups.is_empty()
+            || self.layers.frames.iter().any(|frame| {
+                frame.content.operations().any(|operation| {
+                    matches!(operation, PaintOperation::Primitive(Primitive::Group(_)))
+                })
+            })
+    }
+
     pub fn is_painting_group(&self) -> bool {
         !self.open_groups.is_empty()
     }
@@ -968,6 +977,16 @@ impl Scene {
                 self.push_glass_piece(primitive.clone(), at, outside, animation);
             }
         }
+        if let Primitive::PolychromeSprite(sprite) = &primitive
+            && sprite.tile.texture_id.index >= 0xF100_0000
+        {
+            let key = crate::LayerKey(0x0100_0000 + (sprite.tile.texture_id.index - 0xF100_0000));
+            if !upper.layers.frames.iter().any(|frame| frame.key == key)
+                && let Some(frame) = self.layers.frames.iter().find(|frame| frame.key == key)
+            {
+                upper.layers.frames.push(frame.clone());
+            }
+        }
         upper.push_glass_piece(primitive, at, overlap, animation);
         Some(overlap)
     }
@@ -1184,7 +1203,9 @@ fn fills_opaquely(background: &crate::Background) -> bool {
         crate::BackgroundTag::LinearGradient => {
             background.colors.iter().all(|stop| stop.color.a >= 1.)
         }
-        crate::BackgroundTag::PatternSlash | crate::BackgroundTag::Checkerboard => false,
+        crate::BackgroundTag::PatternSlash
+        | crate::BackgroundTag::Checkerboard
+        | crate::BackgroundTag::FrameBlur => false,
     }
 }
 
@@ -2985,6 +3006,55 @@ mod tests {
         assert_eq!(painted(cx, 0.5, true), (1, vec![0.5, 0.5]));
         assert_eq!(painted(cx, 1., true), (0, vec![1., 1.]));
         assert_eq!(painted(cx, 0.5, false), (0, vec![0.5, 0.5]));
+    }
+
+    struct ScrollEdges;
+
+    impl Render for ScrollEdges {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::canvas(
+                |_, _, _| (),
+                |bounds, _, window, _| {
+                    window.with_scroll_blur(bounds, px(16.), px(0.), px(4.), |window| {
+                        window.paint_quad(crate::fill(bounds, crate::red()));
+                    });
+                },
+            )
+            .size(px(60.))
+        }
+    }
+
+    #[crate::test]
+    fn a_window_without_groups_blurs_the_scrolled_edge_after_its_content(cx: &mut TestAppContext) {
+        for composites in [true, false] {
+            let window = cx.add_window(|_, _| ScrollEdges);
+            cx.test_window(window.into())
+                .set_composites_opacity_groups(composites);
+            window.update(cx, |_, window, _| window.refresh()).unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |_, window, _| {
+                    let scale = window.scale_factor();
+                    let scene = &window.rendered_frame.scene;
+                    let blurs = scene
+                        .quads
+                        .iter()
+                        .map(|quad| quad.background.frame_blur_radius())
+                        .collect::<Vec<_>>();
+                    if composites {
+                        assert_eq!((scene.groups.len(), blurs), (1, vec![]));
+                        return;
+                    }
+                    assert_eq!(
+                        (scene.groups.len(), blurs),
+                        (0, vec![None, Some(4. * scale)])
+                    );
+                    let reach = crate::Background::frame_blur_reach(4. * scale);
+                    assert_eq!(scene.quads[1].bounds.size.height.0, 16. * scale + reach);
+                    assert!(scene.quads[0].order <= scene.quads[1].order);
+                })
+                .unwrap();
+        }
     }
 
     fn faded_material(scene: &mut Scene, alpha: f32, material: VisualEffectRegion) {

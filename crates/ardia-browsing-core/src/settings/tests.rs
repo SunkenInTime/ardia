@@ -33,7 +33,7 @@ fn every_key_is_unique_round_trips_and_default_validates() {
 fn auto_archive_uses_shared_archive_intervals() {
     assert_eq!(
         Settings::default().get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text(AutoArchiveInterval::Day.key().into())
+        SettingValue::Text(AutoArchiveInterval::Never.key().into())
     );
     for interval in AutoArchiveInterval::ALL {
         assert_eq!(
@@ -254,6 +254,15 @@ fn from_pairs_insert_loaded_and_unset_work_cleanly() {
     assert!(!settings.insert_loaded("missing.key", "true"));
     assert_eq!(
         settings.get(SettingKey::SearchSuggestions),
+        SettingValue::Bool(false)
+    );
+    assert_eq!(
+        settings.get(SettingKey::SwitchToOpenTab),
+        SettingValue::Bool(true)
+    );
+    assert!(settings.insert_loaded("browsing.switchToOpenTab", "false"));
+    assert_eq!(
+        settings.get(SettingKey::SwitchToOpenTab),
         SettingValue::Bool(false)
     );
 

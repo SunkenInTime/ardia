@@ -37,6 +37,18 @@ extern "C" bool ardia_bridge_background_guard_installed(void) { return true; }
 
 static int gFailures;
 
+extern "C" bool ardia_pip_document_just_pressed(void);
+
+static NSEvent *PressIn(NSWindow *window) {
+  return [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSMakePoint(20, 20) modifierFlags:0 timestamp:0
+                        windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+}
+
+static NSEvent *KeyIn(NSWindow *window, NSEventModifierFlags modifiers) {
+  return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:modifiers timestamp:0
+                      windowNumber:window.windowNumber context:nil characters:@" " charactersIgnoringModifiers:@" " isARepeat:NO keyCode:49];
+}
+
 static void Expect(bool held, const char *what) {
   printf("%s %s\n", held ? "ok" : "FAILED", what);
   if (!held) gFailures++;
@@ -64,6 +76,46 @@ static void DrainMainQueue() {
   return !self.fullScreenElsewhere;
 }
 @end
+
+@interface ACSummonedWindowStandIn : NSWindow
+@property(nonatomic) BOOL elsewhere;
+@property(nonatomic) BOOL panelWhenShown;
+@property(nonatomic) int hides;
+@property(nonatomic) int shows;
+@end
+
+@implementation ACSummonedWindowStandIn
+- (BOOL)isOnActiveSpace {
+  return !self.elsewhere;
+}
+- (void)orderOut:(id)sender {
+  self.hides++;
+}
+- (void)orderFrontRegardless {
+  self.shows++;
+  self.panelWhenShown = [self _isNonactivatingPanel];
+}
+@end
+
+static void CheckSummonedLittleWindow() {
+  ACSummonedWindowStandIn *little = [[ACSummonedWindowStandIn alloc] initWithContentRect:NSMakeRect(0, 0, 500, 350)
+                                                                               styleMask:NSWindowStyleMaskTitled
+                                                                                 backing:NSBackingStoreBuffered
+                                                                                   defer:NO];
+  little.releasedWhenClosed = NO;
+  const auto original = little.collectionBehavior;
+  ardia_bridge_bring_little_window_here((__bridge void *)little);
+  Expect(little.collectionBehavior == original && !little.hides && !little.shows && ![little _isNonactivatingPanel],
+         "a summoned window that is in sight stays as it is");
+  little.elsewhere = YES;
+  ardia_bridge_bring_little_window_here((__bridge void *)little);
+  Expect(little.hides == 1 && little.shows == 1 && little.panelWhenShown, "a summoned window out of sight is shown again over the full-screen app");
+  Expect((little.collectionBehavior & NSWindowCollectionBehaviorFullScreenAuxiliary) &&
+             (little.collectionBehavior & NSWindowCollectionBehaviorMoveToActiveSpace) &&
+             !(little.collectionBehavior & NSWindowCollectionBehaviorCanJoinAllSpaces),
+         "only the active Space gets the summoned window");
+  Expect(little.canBecomeKeyWindow && !ardia_pip::PreventsActivation(little), "a summoned window can take the keyboard");
+}
 
 static void CheckLittleLinkWindow() {
   ACMainWindowStandIn *main = [[ACMainWindowStandIn alloc] initWithContentRect:NSMakeRect(0, 0, 800, 600)
@@ -174,13 +226,24 @@ static void CheckLittleLinkWindow() {
 
 static BOOL ChromeFramelessWindow(id, SEL, NSWindow *window) { return window && window == gChromeWindow; }
 
+static NSRect PulledOntoScreen(NSRect rect, NSScreen *screen) {
+  const NSRect visible = screen.visibleFrame;
+  rect.origin.x = MIN(MAX(NSMinX(rect), NSMinX(visible)), NSMaxX(visible) - NSWidth(rect));
+  rect.origin.y = MIN(MAX(NSMinY(rect), NSMinY(visible)), NSMaxY(visible) - NSHeight(rect));
+  return rect;
+}
+
 static void FakeChromeClasses() {
   Class core = objc_allocateClassPair(NSObject.class, "ArdiaCoreWindow", 0);
   class_addMethod(object_getClass(core), @selector(isChromeFramelessWindow:), (IMP)ChromeFramelessWindow, "B@:@");
   objc_registerClassPair(core);
   objc_registerClassPair(objc_allocateClassPair(NSView.class, "RenderWidgetHostViewCocoa", 0));
   objc_registerClassPair(objc_allocateClassPair(NSWindow.class, "NativeWidgetMacNSWindow", 0));
-  objc_registerClassPair(objc_allocateClassPair(NSWindow.class, "NativeWidgetMacFramelessNSWindow", 0));
+  Class frameless = objc_allocateClassPair(NSWindow.class, "NativeWidgetMacFramelessNSWindow", 0);
+  class_addMethod(frameless, @selector(constrainFrameRect:toScreen:), imp_implementationWithBlock(^NSRect(NSWindow *, NSRect rect, NSScreen *screen) {
+    return PulledOntoScreen(rect, screen ?: NSScreen.mainScreen);
+  }), method_getTypeEncoding(class_getInstanceMethod(NSWindow.class, @selector(constrainFrameRect:toScreen:))));
+  objc_registerClassPair(frameless);
 }
 
 static NSWindow *DocumentWindow() {
@@ -199,6 +262,84 @@ static NSWindow *DocumentWindow() {
   gChromeWindow = window;
   [window orderFront:nil];
   return window;
+}
+
+static NSScreen *OutermostScreen(ArdiaPiPEdge edge) {
+  NSScreen *outermost = NSScreen.screens.firstObject;
+  for (NSScreen *screen in NSScreen.screens) {
+    if (edge == ArdiaPiPEdgeRight ? NSMaxX(screen.frame) > NSMaxX(outermost.frame) : NSMinX(screen.frame) < NSMinX(outermost.frame)) outermost = screen;
+  }
+  return outermost;
+}
+
+static bool ThrowMathAloneRefuses(NSRect rect) {
+  const auto screens = ardia_pip::ThrowScreens();
+  return ardia_pip_throw::Shortfall(ardia_pip::ThrowRect(rect), screens.data(), (int)screens.size()) > 1e-9;
+}
+
+static void CheckTuckedWindowKeepsItsPlace() {
+  NSRect everyScreen = NSZeroRect;
+  for (NSScreen *each in NSScreen.screens) everyScreen = NSUnionRect(everyScreen, each.frame);
+  NSWindow *window = [[NSClassFromString(@"NativeWidgetMacFramelessNSWindow") alloc] initWithContentRect:NSMakeRect(0, 0, 320, 180)
+                                                                                                styleMask:NSWindowStyleMaskBorderless
+                                                                                                  backing:NSBackingStoreBuffered
+                                                                                                    defer:NO];
+  window.releasedWhenClosed = NO;
+  ArdiaPiPController *controller = [[ArdiaPiPController alloc] initWithWindow:window];
+  for (ArdiaPiPEdge edge : {ArdiaPiPEdgeRight, ArdiaPiPEdgeLeft}) {
+    const bool right = edge == ArdiaPiPEdgeRight;
+    NSScreen *screen = OutermostScreen(edge);
+    const NSRect visible = screen.visibleFrame;
+    [window setFrame:NSMakeRect(NSMidX(visible) - 160, NSMidY(visible) - 90, 320, 180) display:NO];
+    const NSRect tucked = [controller frameStashedAt:edge];
+    Expect(ThrowMathAloneRefuses(tucked), right ? "the right tuck sits past the outermost display, where the throw math alone refuses it"
+                                                : "the left tuck sits past the outermost display, where the throw math alone refuses it");
+    Expect(!NSEqualRects([window constrainFrameRect:tucked toScreen:screen], tucked),
+           right ? "a PiP that isn't tucked is still pulled back from the right edge" : "a PiP that isn't tucked is still pulled back from the left edge");
+    [controller setStashedEdge:edge];
+    Expect(NSEqualRects([window constrainFrameRect:tucked toScreen:screen], tucked),
+           right ? "a PiP tucked at the right edge stays tucked when AppKit constrains it on a Space switch"
+                 : "a PiP tucked at the left edge stays tucked when AppKit constrains it on a Space switch");
+    NSRect lost = tucked;
+    lost.origin.x = right ? NSMaxX(everyScreen) + 100 : NSMinX(everyScreen) - NSWidth(tucked) - 100;
+    Expect(!NSEqualRects([window constrainFrameRect:lost toScreen:screen], lost), "a tucked PiP pushed off every screen is still pulled back");
+    [controller setStashedEdge:ArdiaPiPEdgeNone];
+  }
+  [controller detach];
+  [window close];
+}
+
+static void CheckScreenChangeSkipsVisibleFrame() {
+  const NSRect visible = NSScreen.screens.firstObject.visibleFrame;
+  NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(NSMidX(visible) - 160, NSMidY(visible) - 90, 320, 180)
+                                               styleMask:NSWindowStyleMaskBorderless
+                                                 backing:NSBackingStoreBuffered
+                                                   defer:NO];
+  window.releasedWhenClosed = NO;
+  window.contentView.wantsLayer = YES;
+  ArdiaPiPController *controller = [[ArdiaPiPController alloc] initWithWindow:window];
+  window.contentView.layer.cornerRadius = 0;
+  const NSRect before = window.frame;
+  Method method = class_getInstanceMethod(NSScreen.class, @selector(visibleFrame));
+  const IMP original = method_getImplementation(method);
+  __block int reads = 0;
+  const IMP counting = imp_implementationWithBlock(^NSRect(NSScreen *screen) {
+    if (NSThread.isMainThread) reads++;
+    return ((NSRect (*)(id, SEL))original)(screen, @selector(visibleFrame));
+  });
+  method_setImplementation(method, counting);
+  [NSNotificationCenter.defaultCenter postNotificationName:NSApplicationDidChangeScreenParametersNotification object:NSApp];
+  const int asked = reads;
+  (void)NSScreen.screens.firstObject.visibleFrame;
+  const int direct = reads - asked;
+  method_setImplementation(method, original);
+  imp_removeBlock(counting);
+  Expect(direct == 1, "a direct read of the visible frame is counted");
+  Expect(window.contentView.layer.cornerRadius == [controller cornerRadius], "a PiP refits its corners when the screens change");
+  Expect(asked == 0, "a PiP never asks for the visible frame when the screens change");
+  Expect(NSEqualRects(window.frame, before), "a PiP on a screen stays where it is when the screens change");
+  [controller detach];
+  [window close];
 }
 
 static BOOL SendScroll(NSWindow *window, CGScrollPhase phase) {
@@ -410,6 +551,7 @@ int main() {
     FakeChromeClasses();
     [NSApplication sharedApplication];
     ardia_pip::Install();
+    CheckSummonedLittleWindow();
     CheckLittleLinkWindow();
     CheckVideoCaptions();
     NSWindow *window = DocumentWindow();
@@ -424,6 +566,19 @@ int main() {
     Expect(EmittedDocumentEntry(), "the document window is found and reported");
     Expect(ardia_pip::PreventsActivation(window), "a press or drag on the document window leaves the app in the back");
     Expect(ardia_pip::JoinsFullScreenSpaces(window), "the document window still joins full-screen Spaces");
+
+    NSWindow *browser = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 300, 200) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
+    browser.releasedWhenClosed = NO;
+    Expect(!ardia_pip_document_just_pressed(), "an untouched document window was not pressed");
+    ardia_pip::NoteDocumentPress(PressIn(window));
+    Expect(ardia_pip_document_just_pressed(), "a click in the document window counts");
+    ardia_pip::NoteDocumentPress(PressIn(browser));
+    Expect(!ardia_pip_document_just_pressed(), "a later click in the browser window ends it");
+    ardia_pip::NoteDocumentPress(KeyIn(window, 0));
+    Expect(ardia_pip_document_just_pressed(), "a key pressed in the document window counts");
+    ardia_pip::NoteDocumentPress(KeyIn(window, NSEventModifierFlagCommand));
+    Expect(!ardia_pip_document_just_pressed(), "a shortcut typed in the document window does not count");
+    [browser close];
 
     BOOL fromOtherApp = YES;
     Expect(!ardia_pip::TabRequestedActivationFor(tab, NO, &fromOtherApp) && !fromOtherApp,
@@ -448,6 +603,8 @@ int main() {
     [window close];
     CheckFingersRestingOnVideo();
     CheckResizingKeepsWindowEdge();
+    CheckTuckedWindowKeepsItsPlace();
+    CheckScreenChangeSkipsVisibleFrame();
     printf("%d failed\n", gFailures);
     return gFailures ? 1 : 0;
   }

@@ -14,7 +14,7 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
     outputs:
       sha: ${{ steps.checkout.outputs.commit }}
@@ -36,7 +36,7 @@ jobs:
             apps/site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm -C apps/site install --frozen-lockfile
-      - name: Resolve published Windows and Linux downloads
+      - name: Resolve published Windows, Linux and Android downloads
         run: node .agents/skills/release/scripts/site-version.mjs --published
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,7 +74,7 @@ jobs:
       - if: steps.hexclave-deps.outputs.cache-hit != 'true'
         run: npm ci --prefix infra/hexclave-cli --ignore-scripts --no-audit --no-fund
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.hexclave-deps.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name == 'push' && steps.hexclave-deps.outputs.cache-hit != 'true' }}
         with:
           path: infra/hexclave-cli/node_modules
           key: deploy-hexclave-nm-${{ runner.os }}-node24-${{ hashFiles('infra/hexclave-cli/package-lock.json') }}

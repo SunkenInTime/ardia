@@ -157,6 +157,8 @@ impl Tx<'_> {
         }
         if let Some(opener) = opener {
             self.group_with_opener(&id, &opener, spec.background && !spec.opens_split);
+        } else if spec.source == NewTabSource::NewTabCommand {
+            self.join_current_group(&id, shown_before.as_ref());
         }
         if let Some(group) = spec.group.filter(|g| self.s.groups.contains_key(g)) {
             self.drop_into_group(group, vec![id.clone()])?;
@@ -188,7 +190,7 @@ impl Tx<'_> {
         }
     }
 
-    fn group_with_opener(&mut self, id: &TabId, opener: &TabId, background: bool) {
+    pub(super) fn group_with_opener(&mut self, id: &TabId, opener: &TabId, background: bool) {
         let (Some(tab), Some(source)) = (self.s.tabs.get(id), self.s.tabs.get(opener)) else {
             return;
         };
@@ -202,14 +204,7 @@ impl Tx<'_> {
         let creates = background && self.s.settings.cmd_click_creates_tab_group;
         if self.s.in_pinned_container(opener.as_str()) {
             let gathered = self
-                .s
-                .groups
-                .values()
-                .find(|g| {
-                    g.pinned_opener_id.as_ref() == Some(opener)
-                        && g.profile_id == profile
-                        && !g.tab_ids.is_empty()
-                })
+                .gathered_group(opener, &tab.window_id, &profile)
                 .map(|g| g.id.clone());
             if let Some(group) = gathered {
                 self.join_group(&group, id);
@@ -225,7 +220,7 @@ impl Tx<'_> {
         }
     }
 
-    fn join_group(&mut self, group: &GroupId, id: &TabId) {
+    pub(super) fn join_group(&mut self, group: &GroupId, id: &TabId) {
         let Some(window) = self.s.groups.get(group).map(|g| g.window_id.clone()) else {
             return;
         };
@@ -266,7 +261,8 @@ impl Tx<'_> {
         if let Some((next, holder)) = crate::pin_share::handed_off(self.s, id) {
             self.out.changes.note_settled(self.s, &next);
             *self.s = next;
-            return self.activate(&holder);
+            self.activate(&holder);
+            return self.record_replaced_page(tab);
         }
         self.activate_in_place(id);
     }
@@ -297,6 +293,9 @@ impl Tx<'_> {
                 };
             }
             t.live.discarded = false;
+        }
+        if holder.is_some() {
+            self.record_replaced_page(Arc::clone(&tab));
         }
         let kind = self.s.windows.get(&tab.window_id).map(|w| w.kind);
         let leaving = self
@@ -391,13 +390,12 @@ impl Tx<'_> {
             self.sidebar_moves.insert(id.clone());
         }
         if from != *window {
-            self.settle_peeks(&HashSet::from([id.clone()]));
-            let gone = HashSet::from([id.clone()]);
-            let (mut carried, dissolved) = self.detach_from_splits(&gone);
-            if let Some(origin) = carried.shift_remove(id) {
-                self.restore_origin_pin(id, &origin);
+            if self.move_lone_pin(id, window, index)? {
+                return Ok(());
             }
-            self.restore_dissolved_origins(dissolved);
+            let gone = HashSet::from([id.clone()]);
+            self.settle_peeks(&gone);
+            self.leave_splits(id, &gone);
             let left = groups::leave_groups(&self.s.groups, &gone);
             self.set_groups(left);
             let source = self.require_window(&from)?;
@@ -754,8 +752,8 @@ impl Tx<'_> {
         let cosmetic = update.title.as_ref().is_some_and(|t| *t != tab.title)
             || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon)
             || tile_icon;
-        let restore_taken =
-            matches!(update.engine_tab_id, Some(Some(_))) && tab.page.pending_restore().is_some();
+        let restore_taken = tab.page.pending_restore().is_some()
+            && (update.history_taken || matches!(update.engine_tab_id, Some(Some(_))));
         let gains_page = update.url.is_some() && !tab.page.has_page();
         let topics = if persisted || cosmetic || restore_taken || gains_page {
             Topics::TABS | Topics::LIVE
@@ -801,9 +799,8 @@ impl Tx<'_> {
             if let Some(v) = update.can_go_forward {
                 live.can_go_forward = v;
             }
-            if let Some(v) = update.audible {
-                live.audible = v;
-            }
+            live.audible = update.audible.unwrap_or(live.audible);
+            live.in_use = update.in_use.unwrap_or(live.in_use);
             if let Some(v) = update.discarded {
                 live.discarded = v;
             }

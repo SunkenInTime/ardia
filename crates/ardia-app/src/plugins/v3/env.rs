@@ -45,6 +45,10 @@ pub enum DevtoolsOp {
 pub trait V3Env: Send + Sync {
     fn state(&self) -> Option<Arc<BrowserState>>;
 
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.state()
+    }
+
     fn watch(&self, changed: Watcher) -> Option<Guard>;
 
     fn watch_updates(&self, changed: UpdateWatcher) -> Option<Guard> {
@@ -75,6 +79,10 @@ pub trait V3Env: Send + Sync {
     fn restore_migrated_control(&self) -> Result<(), String> {
         Err("Command Line control is unavailable".into())
     }
+
+    fn restore_control_after_failure(&self, _updated: bool) {}
+
+    fn finish_control_restore(&self, _approved: bool) {}
 
     fn turn_on_control(&self) -> Result<(), String> {
         Err("Command Line control is unavailable".into())
@@ -235,6 +243,14 @@ fn control_failure(error: crate::ipc::ControlError) -> String {
 
 fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
     use crate::control_ops::table::{self, Run};
+    if method == crate::control_protocol::OPEN_WINDOW && (params.is_null() || params.is_object()) {
+        return match c.control_admits(0, method) {
+            Ok(()) => {
+                c.open_launch_window_then(&params, |answer| done(answer.map_err(control_failure)))
+            }
+            Err(problem) => done(Err(control_failure(problem))),
+        };
+    }
     let Some((entry, later)) = table::find(method).and_then(|entry| match &entry.run {
         Run::Later(later) => Some((entry, *later)),
         Run::Now(_) => None,
@@ -266,6 +282,10 @@ fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
 impl V3Env for CoordinatorV3Env {
     fn state(&self) -> Option<Arc<BrowserState>> {
         self.with(|c| c.store().snapshot())
+    }
+
+    fn shown_state(&self) -> Option<Arc<BrowserState>> {
+        self.with(|c| c.shown_state())
     }
 
     fn watch(&self, changed: Watcher) -> Option<Guard> {
@@ -311,8 +331,7 @@ impl V3Env for CoordinatorV3Env {
 
     fn dispatch(&self, action: Action) -> Result<Option<TabId>, String> {
         self.with(|c| {
-            c.store()
-                .dispatch(action)
+            c.dispatch_to_store(action)
                 .map(|outcome| outcome.tab)
                 .map_err(|error| error.to_string())
         })
@@ -321,8 +340,7 @@ impl V3Env for CoordinatorV3Env {
 
     fn dispatch_outcome(&self, action: Action) -> Result<ardia_state::actions::Outcome, String> {
         self.with(|c| {
-            c.store()
-                .dispatch(action)
+            c.dispatch_to_store(action)
                 .map_err(|error| error.to_string())
         })
         .unwrap_or_else(|| Err("Ardia is closing".into()))
@@ -414,6 +432,14 @@ impl V3Env for CoordinatorV3Env {
     fn restore_migrated_control(&self) -> Result<(), String> {
         self.with(|c| c.restore_migrated_control())
             .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn restore_control_after_failure(&self, updated: bool) {
+        self.with(|c| c.restore_control_after_failure(updated));
+    }
+
+    fn finish_control_restore(&self, approved: bool) {
+        self.with(|c| c.finish_control_restore(approved));
     }
 
     fn turn_on_control(&self) -> Result<(), String> {

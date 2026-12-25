@@ -74,6 +74,7 @@ pub enum LinkActivation {
     #[default]
     Normal,
     Background,
+    Behind,
     Token(String),
 }
 
@@ -83,11 +84,11 @@ impl LinkActivation {
     }
 
     pub fn from_wire(token: Option<&Value>, focus: Option<&Value>) -> Self {
+        if focus.and_then(Value::as_bool) == Some(false) {
+            return crate::platform::LINK_WITHOUT_FOCUS;
+        }
         if !crate::platform::XDG_ACTIVATION {
             return Self::Normal;
-        }
-        if focus.and_then(Value::as_bool) == Some(false) {
-            return Self::Background;
         }
         token
             .and_then(Value::as_str)
@@ -95,11 +96,15 @@ impl LinkActivation {
             .map_or(Self::Normal, |t| Self::Token(t.to_owned()))
     }
 
+    pub fn takes_focus(&self) -> bool {
+        !matches!(self, Self::Background | Self::Behind)
+    }
+
     pub fn take_for_link(&mut self) -> Self {
-        if *self == Self::Background {
-            Self::Background
-        } else {
+        if self.takes_focus() {
             std::mem::take(self)
+        } else {
+            self.clone()
         }
     }
 }

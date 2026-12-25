@@ -351,15 +351,76 @@ fn top_apps_at_launch_reports_counts_and_the_merge_marker() {
 
 #[test]
 fn a_freeze_keeps_the_signature_its_stack_gave_and_names_none_without_one() {
-    let mut sampled = Map::from_iter([
-        ("freeze_thread".to_owned(), json!("main")),
-        ("signature".to_owned(), json!("sig_0123abcd")),
-    ]);
+    let mut sampled = Map::from_iter([("signature".to_owned(), json!("sig_0123abcd"))]);
     freeze_context(&mut sampled);
     assert_eq!(sampled["signature"], "sig_0123abcd");
-    let mut unsampled = Map::from_iter([("freeze_thread".to_owned(), json!("main"))]);
+    let mut unsampled = Map::new();
     freeze_context(&mut unsampled);
     assert_eq!(unsampled["signature"], "none_main");
+    let from_an_earlier_run = Map::from_iter([("$app_version".to_owned(), json!("0.0.1"))]);
+    let mut fields = from_an_earlier_run.clone();
+    freeze_context(&mut fields);
+    assert_eq!(
+        fields, from_an_earlier_run,
+        "this run's state isn't that run's"
+    );
+}
+
+#[test]
+fn a_freeze_says_nothing_about_a_battery_nobody_has_read_yet() {
+    use crate::system_state::SystemState;
+    for on_battery in [false, true] {
+        for power_unread in [false, true] {
+            let system = SystemState {
+                on_battery,
+                power_unread,
+                ..SystemState::default()
+            };
+            let said = (!power_unread).then_some(on_battery);
+            assert_eq!(system.on_battery_if_read(), said);
+        }
+    }
+}
+
+#[test]
+fn crashes_are_read_from_this_profile_alone_on_every_desktop_os() {
+    use ardia_platform::OsKind;
+    let dir = tempfile::tempdir().expect("dir");
+    let everyday = dir.path().join("everyday");
+    let scratch = dir.path().join("scratch");
+    let linux = scratch.join("Ardia Crash Reports");
+    let inherited = everyday.join("Ardia Crash Reports");
+    for (os, dump_location, folder) in [
+        (OsKind::Mac, None, None),
+        (OsKind::Linux, None, None),
+        (OsKind::Linux, Some(&inherited), None),
+        (OsKind::Linux, Some(&linux), Some(linux.clone())),
+        (OsKind::Windows, None, Some(scratch.join("Crashpad"))),
+        (OsKind::Windows, Some(&inherited), None),
+    ] {
+        assert_eq!(
+            crash_database(os, &scratch, dump_location.map(std::path::PathBuf::as_path)),
+            folder,
+            "{os:?} {dump_location:?}"
+        );
+    }
+}
+
+#[test]
+fn every_wait_and_cause_a_freeze_can_send_is_a_plain_word_the_field_notes_list() {
+    let notes = &ardia_telemetry::schema::port_fields().port_only;
+    let listed = |field: &str, value: &str| {
+        value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            && notes[field]
+                .split([' ', ',', ';', ':'])
+                .any(|word| word == value)
+    };
+    for wait in ardia_profile::WaitKind::ALL {
+        assert!(listed("app_freeze.wait", wait.name()), "{}", wait.name());
+    }
+    for cause in ardia_profile::cause_names() {
+        assert!(listed("app_freeze.cause", cause), "{cause}");
+    }
 }
 
 #[test]
@@ -391,6 +452,83 @@ fn an_ended_freeze_ahead_of_a_live_one_never_holds_it_behind_the_main_threads_lo
     let mut free = Map::new();
     coordinator_context(&coordinator, &mut free);
     assert_eq!(free["sync_on"], json!(false));
+}
+
+#[test]
+fn a_failed_suggestion_says_why_from_a_fixed_list() {
+    use super::SuggestFailure as Why;
+    assert_eq!(suggest_outcome(200, 0, false), SuggestOutcome::Answered);
+    assert_eq!(suggest_outcome(429, 0, true), SuggestOutcome::Blocked);
+    for (status, net_error, why) in [
+        (0, -106, Why::Offline),
+        (0, -21, Why::Offline),
+        (0, -105, Why::Dns),
+        (0, -7, Why::Timeout),
+        (0, -118, Why::Timeout),
+        (0, -101, Why::Connection),
+        (0, -201, Why::Tls),
+        (0, -20, Why::Blocked),
+        (302, 0, Why::Redirect),
+        (0, -303, Why::Redirect),
+        (0, -310, Why::Redirect),
+        (0, -311, Why::Redirect),
+        (200, -101, Why::Connection),
+        (200, -7, Why::Timeout),
+        (404, 0, Why::Refused),
+        (503, -100, Why::Server),
+        (0, 0, Why::Other),
+        (0, i64::MIN, Why::Other),
+    ] {
+        assert_eq!(
+            suggest_outcome(status, net_error, false),
+            SuggestOutcome::Failed(why),
+            "{status} {net_error}"
+        );
+    }
+    let notes = &ardia_telemetry::schema::port_fields().port_only;
+    let note = &notes["perf_omnibox.search_suggest_failure"];
+    for (index, why) in Why::ALL.into_iter().enumerate() {
+        assert_eq!(why as usize, index);
+        assert!(
+            note.split([' ', ',', ';', ':'])
+                .any(|word| word == why.name()),
+            "{}",
+            why.name()
+        );
+    }
+}
+
+#[test]
+fn the_commonest_suggestion_failure_is_sent_only_with_sharing_on_and_only_after_one() {
+    let started = crate::telemetry::test_client::start(true);
+    let consent = crate::counted::token();
+    let failed = |status, net_error| suggest_outcome(status, net_error, false);
+    note_search_suggest(SuggestOutcome::Answered, consent.as_ref());
+    let quiet = take_search_suggests(consent.as_ref());
+    assert_eq!(quiet["search_suggest_ok"], 1);
+    assert!(!quiet.contains_key("search_suggest_failure"));
+    assert!(!quiet.contains_key("search_suggest_throttled"));
+    for _ in 0..2 {
+        note_search_suggest(SuggestOutcome::Throttled, consent.as_ref());
+    }
+    let held_back = take_search_suggests(consent.as_ref());
+    assert_eq!(held_back["search_suggest_throttled"], 2);
+    assert_eq!(held_back["search_suggest_failed"], 0);
+    assert!(!held_back.contains_key("search_suggest_failure"));
+    for (status, net_error) in [(0, -106), (503, 0), (503, 0)] {
+        note_search_suggest(failed(status, net_error), consent.as_ref());
+    }
+    let sent = take_search_suggests(consent.as_ref());
+    assert_eq!(sent["search_suggest_failed"], 3);
+    assert_eq!(sent["search_suggest_failure"], "server");
+    drop(started);
+
+    let _off = crate::telemetry::test_client::start(false);
+    let none = crate::counted::token();
+    note_search_suggest(failed(0, -106), none.as_ref());
+    let kept = take_search_suggests(none.as_ref());
+    assert_eq!(kept["search_suggest_failed"], 0);
+    assert!(!kept.contains_key("search_suggest_failure"));
 }
 
 #[test]
@@ -548,9 +686,26 @@ fn the_cross_os_gap_list_names_only_fields_the_shared_builders_send() {
         None,
         |at| at,
     );
+    let freeze = ardia_profile::report::freeze_event(
+        &ardia_profile::Hang {
+            samples: Some(1),
+            leaf_samples: Some(1),
+            stack: ardia_profile::Stack::from_frames(&[ardia_profile::Frame {
+                image: ardia_profile::Image::Ardia,
+                offset: 1,
+            }]),
+            load: ardia_profile::Load {
+                page_ins: Some(1),
+                ..ardia_profile::Load::default()
+            },
+            ..ardia_profile::Hang::default()
+        },
+        Duration::from_secs(60),
+    );
     for key in gaps.fields.keys() {
         let (event, field) = key.split_once('.').expect("event.field");
         let built = checked.contains(key)
+            || (event == "app_freeze" && freeze.contains_key(field))
             || (event == "perf_launch"
                 && (launch_properties(&LaunchInput {
                     t0: 0,

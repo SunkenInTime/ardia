@@ -7,10 +7,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-const TLD_SOURCE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../packages/core/src/tlds.ts"
-));
+const TLD_SOURCE: &str = include_str!("../../../packages/core/src/tlds.ts");
 
 const KNOWN_SCHEMES: [&str; 28] = [
     "http",
@@ -362,8 +359,12 @@ fn spaced_address(input: &str) -> Option<Spaced> {
     })
 }
 
+pub(crate) fn trim_typed(text: &str) -> &str {
+    text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+}
+
 fn fixup(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let trimmed = trim_typed(raw);
     let spaced = spaced_address(trimmed);
     let input = match &spaced {
         Some(s) if s.certain => s.escaped.as_str(),
@@ -496,7 +497,7 @@ pub fn fixup_url(raw: &str) -> Option<String> {
 }
 
 pub fn preserve_chrome_scheme(input: &str, url: String) -> String {
-    let trimmed = input.trim();
+    let trimmed = trim_typed(input);
     let chrome_page = starts_with_ci(trimmed, "chrome:") || about_page(trimmed).is_some();
     if chrome_page && !crate::new_tab::is_new_tab_address(&url) {
         to_engine_url(&url)
@@ -506,7 +507,7 @@ pub fn preserve_chrome_scheme(input: &str, url: String) -> String {
 }
 
 pub fn spaced_address_guess(raw: &str) -> Option<String> {
-    spaced_address(raw.trim())
+    spaced_address(trim_typed(raw))
         .filter(|s| !s.certain)
         .and_then(|s| fixup_url(&s.escaped))
 }
@@ -582,7 +583,7 @@ fn canonical_email_host(domain: &str) -> Option<String> {
 }
 
 pub fn email_domain_url(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
+    let trimmed = trim_typed(raw);
     let address = trimmed
         .strip_prefix('<')
         .and_then(|inner| inner.strip_suffix('>'))
@@ -599,7 +600,7 @@ fn address_url(input: &str) -> Option<String> {
 }
 
 pub fn resolve_input(raw: &str, search_template: &str) -> String {
-    let input = raw.trim();
+    let input = trim_typed(raw);
     if input.is_empty() {
         return String::new();
     }
@@ -620,7 +621,7 @@ pub enum InputKind {
 }
 
 pub fn classify(raw: &str) -> InputKind {
-    let input = raw.trim();
+    let input = trim_typed(raw);
     match input.strip_prefix('?') {
         Some(query) => InputKind::Search(query.trim().to_owned()),
         None => {
@@ -680,6 +681,11 @@ pub fn to_engine_url(url: &str) -> String {
 pub fn app_url_origin(url: &str) -> Option<String> {
     let (view_source, host, _) = split_webui(url)?;
     Some(format!("{view_source}{APP_SCHEME}://{host}"))
+}
+
+pub fn site_origin(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.origin().ascii_serialization())
 }
 
 pub fn host_of(url: &str) -> String {
@@ -971,7 +977,7 @@ pub enum PasteAction {
 }
 
 pub fn classify_paste(text: &str) -> Option<PasteAction> {
-    let (after_javascript, javascript) = strip_javascript_scheme(text.trim());
+    let (after_javascript, javascript) = strip_javascript_scheme(trim_typed(text));
     let trimmed = after_javascript.trim();
     if trimmed.is_empty() {
         return None;

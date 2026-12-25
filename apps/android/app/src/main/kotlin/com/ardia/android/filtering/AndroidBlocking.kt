@@ -16,6 +16,7 @@ import com.ardia.browser.PageFilter
 import com.ardia.mobile.SettingKey
 import com.ardia.mobile.SettingValue
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.plus
 import org.json.JSONArray
 
 data class BlockingOverview(
@@ -43,7 +45,7 @@ data class BlockingOverview(
 
 class AndroidBlocking(context: Context, private val store: CoreStore, private val scope: CoroutineScope) {
     private val app = context.applicationContext
-    private val backing = CoreBlockingStore(store, app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE))
+    private val backing = CoreBlockingStore(store, app.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE), scope + Dispatchers.IO)
     private val enabledState = MutableStateFlow(enabledIn(store.settingValues.value))
 
     val settings = BlockingSettings(backing)
@@ -54,6 +56,7 @@ class AndroidBlocking(context: Context, private val store: CoreStore, private va
         .stateIn(scope, SharingStarted.Eagerly, describe())
 
     private var attached = false
+    private var prepareStarted = false
     private var backgroundStarted = false
 
     fun attach(engine: DevelopmentWebViewEngine) {
@@ -66,10 +69,16 @@ class AndroidBlocking(context: Context, private val store: CoreStore, private va
         scope.launch { combine(enabledState, blocker.scriptletChanges) { _, _ -> }.drop(1).collect { engine.refreshScriptlets() } }
     }
 
+    fun startPreparing() {
+        if (prepareStarted) return
+        prepareStarted = true
+        scope.launch(Dispatchers.Default) { runSafe { blocker.prepare() } }
+    }
+
     fun startBackgroundWork() {
+        startPreparing()
         if (backgroundStarted) return
         backgroundStarted = true
-        scope.launch(Dispatchers.Default) { blocker.prepare() }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = refreshIfDue()
         })
@@ -78,11 +87,20 @@ class AndroidBlocking(context: Context, private val store: CoreStore, private va
     fun pageFilter(isPrivate: Boolean): PageFilter = SwitchedPageFilter(blocker.pageFilter(isPrivate)) { enabledState.value }
 
     fun refreshIfDue() {
-        scope.launch(Dispatchers.Default) { runCatching { blocker.refreshIfDue() } }
+        scope.launch(Dispatchers.Default) { runSafe { blocker.refreshIfDue() } }
     }
 
     suspend fun updateNow() {
-        runCatching { blocker.refreshIfDue(force = true) }
+        runSafe { blocker.refreshIfDue(force = true) }
+    }
+
+    private inline fun runSafe(block: () -> Unit) {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+        }
     }
 
     fun applyMyFilters(text: String, finished: (Boolean) -> Unit) {
@@ -156,10 +174,14 @@ class AndroidBlocking(context: Context, private val store: CoreStore, private va
     }
 }
 
-private class SwitchedPageFilter(
+internal class SwitchedPageFilter(
     private val filter: com.ardia.blocking.PageFilter,
     private val isOn: () -> Boolean,
 ) : PageFilter {
+    override val isReady: Boolean get() = !isOn() || filter.isReady
+
+    override suspend fun awaitReady(timeoutMs: Long): Boolean = if (!isOn()) true else filter.awaitReady(timeoutMs)
+
     override fun blocks(requestUrl: String, pageUrl: String?, isMainFrame: Boolean, accept: String?): Boolean =
         isOn() && filter.blocks(requestUrl, pageUrl, isMainFrame, accept)
 

@@ -12,7 +12,8 @@ metro="${3:-}"
 case "$app" in /Applications/*) echo "error: never an installed app" >&2; exit 1 ;; esac
 root="$(cd "$(dirname "$0")/../.." && pwd -P)"
 . "$root/scripts/lib/launchservices.sh"
-work="$(cd "$(mktemp -d "${AC_SCRATCH_TMP:-/tmp}/ac-token.XXXXXX")" && pwd -P)"
+made="$(mktemp -d "${AC_SCRATCH_TMP:-/tmp}/ac-token.XXXXXX")" || exit 1
+work="$(cd "${made:?}" && pwd -P)" || exit 1
 data="$work/d"
 mkdir -p "$data" "$work/bin"
 export ARDIA_TELEMETRY=off
@@ -24,7 +25,7 @@ cleanup() {
   [ -n "$pid" ] && { kill "$pid" 2>/dev/null; for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done; kill -KILL "$pid" 2>/dev/null; } || true
   [ -n "$server" ] && { kill "$server"; wait "$server"; } 2>/dev/null || true
   ardia_ls_forget "$app"
-  rm -rf "$work"
+  if [[ "${work##*/}" == ac-token.* ]]; then rm -rf "${work:?}"; else echo "error: not deleting $work: it isn't this script's own folder" >&2; fi
 }
 trap cleanup EXIT
 

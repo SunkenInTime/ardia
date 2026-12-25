@@ -19,6 +19,8 @@ ardia_sources = [
   "ac_cli_cdp.h",
   "ac_cli_console_ring.cc",
   "ac_cli_console_ring.h",
+  "ac_component_extension_storage.cc",
+  "ac_console_allowance.h",
   "ac_container_partitions.cc",
   "ac_container_partitions.h",
   "ac_container_partition_ops.cc",
@@ -93,6 +95,7 @@ ardia_sources = [
   "ac_cli_visible_tabs.h",
   "ac_cookies.cc",
   "ac_downloads.cc",
+  "ac_downloads_list_gate.h",
   "ac_devtools_call_shared.cc",
   "ac_devtools_call_shared.h",
   "ac_page_commands.cc",
@@ -127,6 +130,8 @@ ardia_sources = [
   "ac_passwords_logins.cc",
   "ac_passwords_replace.cc",
   "ac_process.cc",
+  "ac_profile_deletion.cc",
+  "ac_profile_deletion.h",
   "ac_reauth.h",
   "ac_registrable_domains.cc",
   "ac_scripts_policy.cc",
@@ -143,6 +148,7 @@ ardia_sources = [
   "ac_tab_restore_history.cc",
   "ac_tab_restore_internal.h",
   "ac_tabs.cc",
+  "ac_tracing.cc",
   "ac_zoom.cc",
   "pip/ac_pip_controls.cc",
   "pip/ac_pip_controls.h",
@@ -201,6 +207,10 @@ if (is_linux) {
              rebase_path(outputs[0], root_build_dir),
            ] + rebase_path(inputs, root_build_dir)
   }
+}
+
+source_set("quiet_time") {
+  public = [ "ac_quiet_time.h" ]
 }
 
 source_set("ardia") {
@@ -290,7 +300,9 @@ source_set("ardia") {
     "//content/public/common",
     "//crypto",
     "//extensions/browser",
+    "//extensions/browser/api/storage",
     "//extensions/common",
+    "//extensions/common/api",
     "//net",
     "//pdf:buildflags",
     "//pdf:features",
@@ -315,8 +327,6 @@ source_set("ardia") {
       "//components/services/storage/public/mojom",
       "//extensions/browser/api/alarms",
       "//extensions/browser/api/permissions",
-      "//extensions/browser/api/storage",
-      "//extensions/common/api",
     ]
   }
 
@@ -344,6 +354,7 @@ source_set("ardia") {
     deps += [
       ":engine_dispatch_registry",
       "//chrome/browser:shell_integration",
+      "//chrome/browser/profiles/keep_alive",
       "//components/dbus",
       "//dbus",
       "//ui/aura",

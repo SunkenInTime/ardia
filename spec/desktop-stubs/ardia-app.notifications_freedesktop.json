@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/notifications_freedesktop.rs",
+  "stubs": {
+    "DesktopNotifications::app_active": "desktop-only:window-activity-is-tracked-by-the-calendar"
+  }
+}

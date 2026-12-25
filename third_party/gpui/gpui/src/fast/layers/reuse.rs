@@ -432,6 +432,21 @@ pub(crate) fn keep_view_layout(
     }
 }
 
+pub(crate) fn own_paint_writes(
+    window: &mut Window,
+    id: Option<&GlobalElementId>,
+    since: u64,
+    cx: &App,
+) {
+    if let Some(painting) = window.fast_layers.painting.as_mut()
+        && let Some(kept) = id.and_then(|id| painting.view_layouts.get_mut(id))
+    {
+        kept.dependencies = kept
+            .dependencies
+            .with_own_writes(since, cx.entities.write_generation());
+    }
+}
+
 /// Lays out the view `id`, of entity `entity`, which is not dirty, as the
 /// layer whose content it is drawn in kept it, if one kept it and nothing it
 /// read changed since, returning its node and the layout: the frame is then
@@ -451,9 +466,9 @@ pub(crate) fn reuse_kept_layout(
     {
         return None;
     }
-    let kept = window.fast_layers.layers.values().find_map(|layer| {
-        let record = layer.record.as_ref()?;
-        record.view_layouts.get(id)
+    let (view_layouts, kept) = window.fast_layers.layers.values().find_map(|layer| {
+        let view_layouts = &layer.record.as_ref()?.view_layouts;
+        Some((view_layouts, view_layouts.get(id)?))
     })?;
     let layout = kept.layout.clone();
     // A layout over no keys cannot keep its root.
@@ -462,8 +477,11 @@ pub(crate) fn reuse_kept_layout(
     }
     if layout.rem_size != window.current_rem_size()
         || layout.text_style != window.text_style()
-        || cx.dependencies_changed(&kept.dependencies, window.inside_notified_view())
         || crate::fast::layers::invalidate::offset_read_changed(window, &kept.dependencies)
+        || view_layouts.iter().any(|(view, kept)| {
+            view.ids.starts_with(&id.ids)
+                && cx.dependencies_changed(&kept.dependencies, window.inside_notified_view())
+        })
     {
         return None;
     }

@@ -1351,6 +1351,7 @@ fn carry_paint_rows(window: &mut Window, id: &GlobalElementId) {
 fn marker(id: &GlobalElementId, frame: &RowsFrame) -> Painting {
     Painting {
         rounded: false,
+        replayed: false,
         id: id.clone(),
         viewport: frame.viewport,
         painted_region: frame.painted_region,

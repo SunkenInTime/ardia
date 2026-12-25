@@ -531,6 +531,7 @@ fn fs_native_view(input: NativeViewVarying) -> @location(0) vec4<f32> {
 }
 "#,
     );
+    source.push_str(crate::fast::frame_blur::SHADER);
     if source.contains("fn fs_subpixel_sprite(") {
         source.push_str(r#"
 fn fast_clip_subpixel(color: SubpixelSpriteFragmentOutput, position: vec2<f32>) -> SubpixelSpriteFragmentOutput {

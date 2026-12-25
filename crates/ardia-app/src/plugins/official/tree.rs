@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use ardia_fs::settled_times::AskedAt;
+
 use super::platform::{self, TreeEntryKind, file_stamp_kind, remove_sealed_file};
 use super::{
     Limits, Pinned, PinnedFile, digest_lines, is_real_folder, is_reparse, random_suffix,
@@ -20,6 +22,19 @@ struct TreeEntryStamp {
 }
 
 pub fn tree_stamp(root: &Path) -> Option<TreeStamp> {
+    stamp_and_see(root, |_| {})
+}
+
+pub fn settled_tree_stamp(root: &Path) -> Option<(TreeStamp, bool)> {
+    let asked_at = AskedAt::now();
+    let mut settled = true;
+    let stamp = stamp_and_see(root, |file| {
+        settled &= asked_at.sees_every_later_change_to(file);
+    })?;
+    Some((stamp, settled))
+}
+
+fn stamp_and_see(root: &Path, mut see: impl FnMut(&std::fs::Metadata)) -> Option<TreeStamp> {
     let root_meta = std::fs::symlink_metadata(root).ok()?;
     if !root_meta.is_dir() || is_reparse(&root_meta) {
         return None;
@@ -45,6 +60,7 @@ pub fn tree_stamp(root: &Path) -> Option<TreeStamp> {
                 });
                 pending.push(name);
             } else if meta.is_file() && !is_reparse(&meta) {
+                see(&meta);
                 let executable = pinned_executable(u64::from(mode_of(&meta)), KEEPS_EXECUTE_BITS);
                 entries.push(TreeEntryStamp {
                     name,
@@ -60,29 +76,35 @@ pub fn tree_stamp(root: &Path) -> Option<TreeStamp> {
 }
 
 #[cfg(test)]
-static TREE_HASHES: std::sync::Mutex<BTreeMap<std::path::PathBuf, usize>> =
-    std::sync::Mutex::new(BTreeMap::new());
+static TREE_HASHES: std::sync::Mutex<Vec<(std::path::PathBuf, std::thread::ThreadId)>> =
+    std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]
-pub fn tree_hashes_beneath(root: &Path) -> usize {
+pub fn tree_hashes_so_far() -> usize {
+    TREE_HASHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .len()
+}
+
+#[cfg(test)]
+pub fn threads_that_hashed(root: &Path, since: usize) -> Vec<std::thread::ThreadId> {
     TREE_HASHES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .iter()
+        .skip(since)
         .filter(|(hashed, _)| hashed.starts_with(root))
-        .map(|(_, passes)| passes)
-        .sum()
+        .map(|(_, thread)| *thread)
+        .collect()
 }
 
 pub fn tree_pinned(root: &Path) -> Option<Pinned> {
     #[cfg(test)]
-    {
-        *TREE_HASHES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(root.to_path_buf())
-            .or_default() += 1;
-    }
+    TREE_HASHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((root.to_path_buf(), std::thread::current().id()));
     tree_pinned_as(root, KEEPS_EXECUTE_BITS)
 }
 

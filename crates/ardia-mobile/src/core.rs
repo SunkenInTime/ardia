@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::flight::{FlightSample, Timeline};
+use ardia_browsing_core::exit_clear::ExitClear;
 use ardia_flight_recorder::{ActionKind, EventKind};
 
 use ardia_mobile_store::bookmarks::Bookmark;
@@ -13,6 +14,8 @@ use ardia_mobile_store::rows::ArchiveCursor;
 use ardia_mobile_store::{
     Store, StoreEvent, Tab, TabAction, TabSpaces, TabsDeck, TabsOutcome, TabsSnapshot, now_ms,
 };
+
+use parking_lot::Mutex;
 
 use crate::cancel::CancelToken;
 use crate::delivery::Desk;
@@ -134,6 +137,7 @@ pub(crate) struct Inner {
     pub(crate) hub: Arc<EventHub>,
     pub(crate) omnibox: Arc<OmniboxState>,
     pub(crate) desk: Desk,
+    pub(crate) exit_clear: Mutex<ExitClear>,
     legacy_expo_db: Option<PathBuf>,
 }
 
@@ -186,7 +190,7 @@ fn listener(hub: &Arc<EventHub>, omnibox: &Arc<OmniboxState>) -> ardia_mobile_st
         if let StoreEvent::Problem { .. } = &event {
             log(LogLevel::Error, "store.problem", None);
         }
-        if let Some(event) = CoreEvent::from_store(event) {
+        for event in CoreEvent::announced(event) {
             hub.send(event);
         }
     })
@@ -251,6 +255,7 @@ impl Core {
             hub,
             omnibox: Arc::clone(&omnibox),
             desk,
+            exit_clear: Mutex::default(),
             legacy_expo_db,
         });
         omnibox.attach(&inner);
@@ -422,6 +427,11 @@ impl Tabs {
     }
 
     #[must_use]
+    pub fn stack_order(&self) -> Vec<Tab> {
+        self.inner.store.stack_order()
+    }
+
+    #[must_use]
     pub fn deck_snapshot(&self) -> TabsDeck {
         self.inner.store.deck()
     }
@@ -449,7 +459,7 @@ impl Tabs {
     }
 
     pub fn set_spaces(&self, spaces: TabSpaces) -> CoreResult<u64> {
-        Ok(self.inner.store.set_spaces(spaces)?)
+        Ok(self.inner.store.set_spaces(spaces, now_ms())?)
     }
 
     pub async fn archive_page(

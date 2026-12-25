@@ -277,7 +277,7 @@ fun StartCustomizeSheet(store: StartPreferencesStore, onAirTraffic: () -> Unit, 
     val scheme = MaterialTheme.colorScheme
     ModalBottomSheet(onDismissRequest = onDismiss, shape = Corners.top(Radius.sheet)) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = Spacing.large),
+            Modifier.fillMaxWidth().solidNavigationStrip(scheme.surfaceContainerLow).verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = Spacing.large),
         ) {
             Text("Customize Start Page", modifier = Modifier.padding(horizontal = Spacing.large, vertical = Spacing.tight), style = MaterialType.titleLarge, color = scheme.onSurface)
             SheetHeading("Sections")

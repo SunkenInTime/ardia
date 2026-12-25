@@ -1,5 +1,6 @@
 import { identityOf, shortId } from "../lib/identity";
 import { compareVersions } from "../lib/versions";
+import { buildVersions } from "./build-versions";
 import { num, query, str } from "./clickhouse";
 import { reportsFor, withStatus, type ReportWithStatus } from "./feedback-reports";
 import { describeEvent, groupSessions, markReports, SLOW_JOURNEYS, type TimelineEvent, type TimelineSession } from "./people-timeline";
@@ -52,7 +53,6 @@ export type PersonRow = {
 };
 
 export type PeopleSort = "last" | "first" | "crashes" | "reports";
-export const PEOPLE_SORTS: readonly PeopleSort[] = ["last", "first", "crashes", "reports"];
 
 const parseWhen = (value: string): number | null => {
   if (!value) return null;
@@ -188,6 +188,7 @@ export type PersonDetail = {
   engine: string;
   versions: { version: string; first: number; last: number }[];
   reports: ReportWithStatus[];
+  buildsProblem: string;
   sessions: TimelineSession[];
   before: number | null;
   truncated: boolean;
@@ -196,7 +197,7 @@ export type PersonDetail = {
 export async function getPerson(id: string, before: number | null, signal?: AbortSignal): Promise<PersonDetail | null> {
   const who = `DistinctId = {id:String}`;
   const span = otelDateSpan(DATA_START_MS);
-  const [[head], extra, versions, timeline, reports, activity] = await Promise.all([
+  const [[head], extra, versions, timeline, { reports, buildsProblem }, activity, { builds, problem }] = await Promise.all([
     query(`SELECT ${PEOPLE_COLUMNS} FROM ${otelLogs(DATA_START_MS)} WHERE ${PERSON_EVENTS} AND ${span} AND ${who} GROUP BY DistinctId`, signal, undefined, { id }),
     query(
       `SELECT argMaxIf(LogAttributes['$os_version'], Timestamp, LogAttributes['$os_version'] != ''), argMaxIf(LogAttributes['arch'], Timestamp, LogAttributes['arch'] != ''),
@@ -215,7 +216,7 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
     ),
     query(
       `SELECT Uuid, toUnixTimestamp64Milli(Timestamp), toString(Event), SessionId, if(${CLI_SOURCE}, LogAttributes['cli_version'], toString(AppVersion)),
-         mapApply((k, v) -> (k, substring(v, 1, ${VALUE_CAP})), mapFilter((k, v) -> k NOT IN ('$exception_list', 'distinct_id', 'event', 'uuid') AND v != '', CAST(LogAttributes, 'Map(String, String)'))),
+         mapApply((k, v) -> (k, if(k = 'crash_images', v, substring(v, 1, ${VALUE_CAP}))), mapFilter((k, v) -> k NOT IN ('$exception_list', 'distinct_id', 'event', 'uuid') AND v != '', CAST(LogAttributes, 'Map(String, String)'))),
          if(Event = '$exception', substring(LogAttributes['$exception_list'], 1, 6000), '')
        FROM ${otelLogs(DATA_START_MS)}
        WHERE ${PERSON_EVENTS} AND ${span} AND ${who} AND Event IN (${TIMELINE_EVENTS.map((e) => `'${e}'`).join(", ")})
@@ -238,6 +239,7 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
       undefined,
       before ? { id, before } : { id },
     ),
+    buildVersions(),
   ]);
   if (!head) return null;
   const person = personRow(head);
@@ -246,14 +248,14 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
     const event = str(r[2]);
     const properties = { ...((r[5] as Record<string, string>) ?? {}) };
     if (str(r[6])) properties.$exception_list = str(r[6]);
-    return { id: str(r[0]), at: num(r[1]), event, session: str(r[3]), version: str(r[4]), properties, ...describeEvent(event, properties) };
+    return { id: str(r[0]), at: num(r[1]), event, session: str(r[3]), version: str(r[4]), properties, ...describeEvent(event, properties, builds) };
   });
   const oldest = truncated ? events.at(-1)!.at : 0;
   const seen = new Set(events.map((x) => x.id));
   for (const r of reports) {
     if (seen.has(r.uuid) || r.at < oldest || (before && r.at >= before)) continue;
     const properties: Record<string, string> = { feedback_id: r.id, kind: r.kind, title: r.title, ...(r.version ? { [r.source === "cli" ? "cli_version" : "app_version"]: r.version } : {}) };
-    events.push({ id: r.uuid, at: r.at, event: r.legacy ? "cli_feedback" : "feedback_submitted", session: "", version: r.version, properties, ...describeEvent(r.legacy ? "cli_feedback" : "feedback_submitted", properties) });
+    events.push({ id: r.uuid, at: r.at, event: r.legacy ? "cli_feedback" : "feedback_submitted", session: "", version: r.version, properties, ...describeEvent(r.legacy ? "cli_feedback" : "feedback_submitted", properties, builds) });
   }
   const e = extra[0] ?? [];
   return {
@@ -265,6 +267,7 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
     engine: str(e[3]),
     versions: versions.map((r) => ({ version: str(r[0]), first: num(r[1]), last: num(r[2]) })).sort((a, b) => compareVersions(b.version, a.version)),
     reports,
+    buildsProblem: problem || buildsProblem,
     sessions: groupSessions(markReports(events), activity.map((r) => num(r[0]))),
     before: truncated ? events.at(-1)!.at : null,
     truncated,

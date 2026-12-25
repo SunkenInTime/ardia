@@ -2,6 +2,7 @@ import ArdiaShell
 import Foundation
 
 nonisolated public enum PageMenuRow: Hashable, Sendable {
+  case copyLinkAsMarkdown
   case summarize
   case sendTo(SendDevice)
   case sendToDevices([SendDevice])
@@ -18,6 +19,7 @@ nonisolated public enum PageMenuRow: Hashable, Sendable {
 
   public var title: String {
     switch self {
+    case .copyLinkAsMarkdown: String(localized: "Copy Link as Markdown")
     case .summarize: String(localized: "Summarize Page")
     case .sendTo(let device): String(localized: "Send to \(device.name)")
     case .sendToDevices: String(localized: "Send to Device")
@@ -36,6 +38,7 @@ nonisolated public enum PageMenuRow: Hashable, Sendable {
 
   public var systemImage: String {
     switch self {
+    case .copyLinkAsMarkdown: "link"
     case .summarize: "sparkles"
     case .sendTo, .sendToDevices: "paperplane"
     case .contentBlockers(let isOn, _): isOn ? "hand.raised" : "hand.raised.slash"

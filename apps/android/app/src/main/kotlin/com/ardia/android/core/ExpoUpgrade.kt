@@ -138,6 +138,7 @@ class ExpoBlockingCarry(
             if (!preferences.hold(held)) throw IOException("couldn’t keep the blocking settings the core refused")
             carried += held.size
         }
+        settings.persistWaiting()
         writeDurably(receipt, "carried")
         return carried
     }

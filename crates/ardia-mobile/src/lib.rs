@@ -33,13 +33,18 @@ mod core;
 mod delivery;
 mod error;
 mod events;
+mod exit_clear;
 mod features;
 mod flight;
 mod groups;
+mod icon_face;
 mod library;
+mod listed_icons;
 mod logging;
 mod omnibox;
+mod ranked_tabs;
 mod remote;
+mod remote_suggestions;
 mod site_searches;
 mod sync;
 mod sync_remote;
@@ -78,13 +83,15 @@ pub use crate::core::{
 };
 pub use crate::error::{CoreError, CoreResult, InvalidReason, StorageCode, SyncCode};
 pub use crate::events::{CoreEvent, EventStream};
+pub use crate::exit_clear::{ClearOnExit, ExitClearAttempt};
 pub use crate::features::{
     MobileFeatureArea, MobileFeatureInfo, MobileFeatureSupport, MobilePlatform,
     is_mobile_feature_available, mobile_features_for,
 };
 pub use crate::flight::FlightSample;
 pub use crate::groups::TabGroups;
-pub use crate::library::{BookmarkAdded, SettingEntry, Settings, Space};
+pub use crate::icon_face::{IconFace, icon_face};
+pub use crate::library::{BookmarkAdded, GonePages, SettingEntry, Settings, Space};
 pub use crate::logging::{CoreLogger, LogLevel, clear_logger, set_logger};
 pub use crate::omnibox::{
     CustomEngine, EngineInfo, InputKind, Omnibox, RemoteSite, RemoteSuggestions, SearchConfig,
@@ -135,6 +142,12 @@ pub fn display_url(url: String) -> DisplayUrl {
 
 #[uniffi::export]
 #[must_use]
+pub fn shared_app_icon(url: String) -> Option<String> {
+    ardia_browsing_core::shared_hosts::app_icon(&url).map(str::to_owned)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_file_name(name: String) -> String {
     safety::clean_file_name(&name)
 }
@@ -147,8 +160,20 @@ pub fn shown_file_name(name: String) -> String {
 
 #[uniffi::export]
 #[must_use]
+pub fn markdown_link(title: String, url: String) -> String {
+    ardia_omnibox::copied_link::markdown_link(&title, &url)
+}
+
+#[uniffi::export]
+#[must_use]
 pub fn clean_title(title: String) -> String {
     safety::clean_title(&title)
+}
+
+#[uniffi::export]
+#[must_use]
+pub fn clean_url(url: String) -> String {
+    ardia_omnibox::url::clean_url(&url)
 }
 
 #[uniffi::export]
@@ -195,6 +220,10 @@ mod browsing_tests;
 #[cfg(test)]
 mod delivery_tests;
 #[cfg(test)]
+mod exit_clear_tests;
+#[cfg(test)]
 mod library_tests;
+#[cfg(test)]
+mod main_thread_tests;
 #[cfg(test)]
 mod tests;

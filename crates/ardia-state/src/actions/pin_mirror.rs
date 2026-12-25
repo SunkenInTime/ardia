@@ -6,6 +6,8 @@ use crate::{
 };
 use std::collections::BTreeSet;
 
+mod dropped_copies;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Item {
     pub tab: Arc<Tab>,
@@ -305,7 +307,7 @@ fn split_sig(v: &SplitView) -> String {
     )
 }
 
-fn pinned_section(s: &BrowserState, w: &BrowserWindow, profile: &ProfileId) -> Section {
+pub(super) fn pinned_section(s: &BrowserState, w: &BrowserWindow, profile: &ProfileId) -> Section {
     with_splits(s, w, section_of(s, w, profile))
 }
 
@@ -917,20 +919,16 @@ impl Tx<'_> {
                     {
                         self.update_pane_origin_url(&t.id, home);
                     }
-                    let target = if tile {
-                        pinned_url.clone()
+                    let wants = if tile {
+                        pinned_url.as_deref()
                     } else {
-                        src.pinned_url
-                            .as_deref()
-                            .filter(|home| !crate::tabs::is_blank_address(home))
-                            .filter(|home| {
-                                t.pinned_url.as_deref().is_some_and(|was| {
-                                    !crate::tabs::is_blank_address(was)
-                                        && !super::pin_homes::same_address(was, home)
-                                })
-                            })
-                            .map(str::to_owned)
+                        src.pinned_url.as_deref()
                     };
+                    let is_blank = tile && crate::tabs::is_blank_address(&t.url);
+                    let target = wants
+                        .filter(|home| is_blank || super::pin_homes::is_new_home(&t, home))
+                        .filter(|home| !crate::tabs::is_blank_address(home))
+                        .map(str::to_owned);
                     let mut choosing = (*t).clone();
                     choosing.reopen_at_pinned_url = src.reopen_at_pinned_url;
                     let relocate = target.as_deref().is_some_and(|target| {
@@ -966,6 +964,9 @@ impl Tx<'_> {
                             }
                         }
                     });
+                    if relocate {
+                        self.record_replaced_page(Arc::clone(&t));
+                    }
                     t.id.clone()
                 }
             };
@@ -1014,18 +1015,14 @@ impl Tx<'_> {
             g.parent_id = src.parent.as_ref().and_then(|p| group_of.get(p).cloned());
             groups.insert(id, Arc::new(g));
         }
-        let shown: HashSet<TabId> = w.active_tab_ids.values().cloned().collect();
         let leaving: Vec<Arc<Tab>> = mine
             .iter()
             .filter(|t| !used.contains(&t.id))
             .cloned()
             .collect();
-        let off_screen_copy = |t: &Tab| {
-            matches!(t.page.kind, PageKind::Frozen { .. }) && t.profile_id != w.profile_id
-        };
         let demoted: Vec<TabId> = leaving
             .iter()
-            .filter(|t| t.page.has_page() || (shown.contains(&t.id) && !off_screen_copy(t)))
+            .filter(|t| dropped_copies::outlives_its_pin(&w, t))
             .map(|t| t.id.clone())
             .collect();
         let gone: Vec<TabId> = leaving

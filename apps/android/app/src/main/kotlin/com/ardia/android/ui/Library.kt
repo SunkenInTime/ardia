@@ -1,6 +1,5 @@
 package com.ardia.android.ui
 
-import android.content.Intent
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -64,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ardia.android.browse.Browser
 import com.ardia.android.browse.LibrarySection
+import com.ardia.android.browse.rememberDownloadOpener
 import com.ardia.android.theme.MaterialType
 import com.ardia.design.ArdiaSymbols
 import com.ardia.mobile.ArchiveCursor
@@ -110,6 +110,7 @@ private fun clock(ms: Long): String = DateFormat.getTimeInstance(DateFormat.SHOR
 @Composable
 fun LibraryScreen(browser: Browser, section: LibrarySection) {
     val scheme = MaterialTheme.colorScheme
+    val incognito by browser.incognito.collectAsState()
     var searching by remember(section) { mutableStateOf(false) }
     var query by remember(section) { mutableStateOf("") }
     var folders by remember { mutableStateOf(listOf<BookmarkFolderRef>()) }
@@ -139,7 +140,9 @@ fun LibraryScreen(browser: Browser, section: LibrarySection) {
                 BarIconButton(ArdiaSymbols.arrowRight, "Close Search", { searching = false; query = "" }, flipped = true, tint = scheme.onSurface)
                 Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) Text("Search ${sectionNames.getValue(section)}", style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant)
-                    BasicTextField(query, { query = it }, singleLine = true, textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface), cursorBrush = SolidColor(scheme.primary), modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                    NoPersonalizedLearning(incognito) {
+                        BasicTextField(query, { query = it }, singleLine = true, textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface), cursorBrush = SolidColor(scheme.primary), modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                    }
                 }
                 if (query.isNotEmpty()) BarIconButton(ArdiaSymbols.xmark, "Clear Text", { query = "" })
             }
@@ -590,6 +593,9 @@ private fun BookmarkList(browser: Browser, query: String, folder: BookmarkFolder
     }
 }
 
+internal fun failedDownloadDetail(record: DownloadRecord): String =
+    if (record.state == DownloadState.CANCELLED) "Cancelled" else shownHost(record.sourceUrl)
+
 @Composable
 private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirmed: () -> Unit) {
     val context = LocalContext.current
@@ -598,6 +604,7 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
     val running by browser.downloads.active.collectAsState()
     var records by remember(revision) { mutableStateOf<List<DownloadRecord>?>(null) }
     val scope = rememberCoroutineScope()
+    val opener = rememberDownloadOpener({ browser.library.value == LibrarySection.Downloads }, browser::notice)
     LaunchedEffect(revision) {
         records = runCatching { browser.store.downloads.list(500u) }.getOrDefault(emptyList())
     }
@@ -643,13 +650,17 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
                 ListItemRow(
                     leading = { Symbol(ArdiaSymbols.exclamationmarkTriangleFill, tint = scheme.error) },
                     headline = record.fileName,
-                    supporting = shownHost(record.sourceUrl),
+                    supporting = failedDownloadDetail(record),
                     onClick = { },
                     onLongClick = { scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } } },
                     trailingContent = {
                         FilledTonalButton(onClick = {
-                            browser.openTab(record.sourceUrl, TabOrigin.TYPED, isPrivate = false, select = false)
-                            scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } }
+                            if (record.sourceUrl.isEmpty()) {
+                                browser.notice("Ardia can’t retry this one. Download it again from its page.")
+                            } else {
+                                browser.openTab(record.sourceUrl, TabOrigin.TYPED, isPrivate = false, select = false)
+                                scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } }
+                            }
                         }) { Text("Retry") }
                     },
                 )
@@ -661,15 +672,9 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
                 ListItemRow(
                     leading = { Symbol(ArdiaSymbols.docText, tint = scheme.onSurfaceVariant) },
                     headline = record.fileName,
-                    supporting = listOfNotNull(shownHost(record.sourceUrl), record.receivedBytes.takeIf { it > 0 }?.let { android.text.format.Formatter.formatShortFileSize(context, it) }).joinToString(" · "),
+                    supporting = listOfNotNull(shownHost(record.sourceUrl).ifEmpty { null }, record.receivedBytes.takeIf { it > 0 }?.let { android.text.format.Formatter.formatShortFileSize(context, it) }).joinToString(" · "),
                     trailing = record.finishedMs?.let { DateUtils.getRelativeTimeSpanString(it).toString() },
-                    onClick = {
-                        val uri = browser.downloads.locate(record.fileName)
-                        if (uri == null) browser.notice("This file isn’t in Downloads anymore") else {
-                            val open = Intent(Intent.ACTION_VIEW).setDataAndType(uri, record.mimeType ?: context.contentResolver.getType(uri)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                            runCatching { context.startActivity(open) }.onFailure { browser.notice("No app can open this file") }
-                        }
-                    },
+                    onClick = { opener.tap(record) },
                     onLongClick = { scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } } },
                 )
             }
@@ -680,6 +685,7 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
 @Composable
 fun ArchiveScreen(browser: Browser) {
     val scheme = MaterialTheme.colorScheme
+    val incognito by browser.incognito.collectAsState()
     val snapshot by browser.snapshot.collectAsState()
     var query by remember { mutableStateOf("") }
     var searching by remember { mutableStateOf(false) }
@@ -708,7 +714,9 @@ fun ArchiveScreen(browser: Browser) {
             if (searching) {
                 Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) Text("Search Archive", style = MaterialType.bodyLarge, color = scheme.onSurfaceVariant)
-                    BasicTextField(query, { query = it }, singleLine = true, textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface), cursorBrush = SolidColor(scheme.primary), modifier = Modifier.fillMaxWidth())
+                    NoPersonalizedLearning(incognito) {
+                        BasicTextField(query, { query = it }, singleLine = true, textStyle = MaterialType.bodyLarge.copy(color = scheme.onSurface), cursorBrush = SolidColor(scheme.primary), modifier = Modifier.fillMaxWidth())
+                    }
                 }
             } else {
                 Text("Archive", modifier = Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialType.titleLarge, color = scheme.onSurface)

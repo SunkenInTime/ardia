@@ -161,6 +161,7 @@ pub struct Placement<'a> {
     pub display: Option<&'a str>,
     pub little_size: [f64; 2],
     pub pointer: Option<[f64; 2]>,
+    pub first_opening: bool,
 }
 
 pub type FrameSink = std::rc::Rc<dyn Fn(WindowId, Frame, bool)>;

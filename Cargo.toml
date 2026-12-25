@@ -163,6 +163,13 @@ opt-level = 1
 opt-level = 2
 debug = 0
 
+[profile.test]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.test.package.gpui]
+opt-level = 1
+
 [profile.test.package.ardia-state]
 opt-level = 2
 

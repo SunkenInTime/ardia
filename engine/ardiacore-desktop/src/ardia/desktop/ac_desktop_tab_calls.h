@@ -43,7 +43,6 @@ struct DesktopTabCallHooks {
   bool stop_finding_clear_selection = true;
   bool navigation_entries_display_urls = true;
   bool notify_zoom_without_change = false;
-  bool short_circuit_kept_awake = false;
   bool evaluate_requires_live_frame = true;
 };
 

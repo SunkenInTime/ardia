@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -45,6 +46,27 @@ class HandOffTests(unittest.TestCase):
 
     def test_the_earlier_ardia_probe_takes_no_lasting_lock_and_refuses_a_linked_lock_after_releasing(self):
         self.run_case('earlier')
+
+    def test_web_links_only_exits_before_browser_startup_even_when_no_running_ardia_answers(self):
+        self.run_case('web-links-only')
+        self.assertIn('kWebLinksOnly[] __attribute__((used, retain)) = "--ardia-hand-off-only";',
+                      (LINUX / 'ac_linux_hand_off.cc').read_text())
+        patch = (PATCHES / 'chromium-linux-launch-config.patch').read_text()
+        startup = patch.index('std::optional<int> ChromeMainDelegate::BasicStartupComplete() {')
+        configured = patch.index('+  ardiacore::InitializeLinuxLaunchConfig();', startup)
+        browser = patch.index('   std::string ardia_features =', configured)
+        self.assertIn('+  if (ardia_command->HasSwitch("ardia-hand-off-only")) {\n'
+                      '+    return ardiacore::HandOffWebLinksOnly();\n+  }', patch[configured:browser])
+
+    def test_web_links_only_encodes_exactly_the_characters_the_running_ardia_refuses(self):
+        def ranges(path, start, end, pair):
+            table = path.read_text().split(start, 1)[1].split(end, 1)[0]
+            return [(int(low, 16), int(high, 16)) for low, high in re.findall(pair, table)]
+
+        sent = ranges(LINUX / 'ac_linux_hand_off.cc', 'kUnsafeRanges[] = {', '};', r'\{(\w+), (\w+)\}')
+        refused = ranges(REPO / 'crates/ardia-app/src/links.rs', 'const UNSAFE_RANGES:', '];', r'\((0x\w+), (0x\w+)\)')
+        self.assertTrue(refused)
+        self.assertEqual(sent, refused)
 
     def test_an_earlier_ardia_gets_the_singleton_released_before_any_wait_and_takes_the_links(self):
         self.run_case('earlier-releases-first')

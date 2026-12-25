@@ -67,9 +67,9 @@ internal object PageDragDecision {
         if (direction == SwipeDirection.Back) it.canScrollLeft else it.canScrollRight
     }
 
-    fun settlePull(contentClaimed: Boolean, report: TouchScrollers.Report?, pageReports: Boolean, millisSinceSlop: Long): Settle = when {
-        contentClaimed || report?.canScrollUp == true -> Settle.Yield
-        report != null || !pageReports || millisSinceSlop >= REPORT_WAIT_MILLIS -> Settle.Claim
+    fun settlePull(contentClaimed: Boolean, report: TouchScrollers.Report?, pageKept: Boolean?, pageReports: Boolean, millisSinceSlop: Long): Settle = when {
+        contentClaimed || report?.keepsPull == true || pageKept == true -> Settle.Yield
+        report != null && pageKept != null || !pageReports || millisSinceSlop >= REPORT_WAIT_MILLIS -> Settle.Claim
         else -> Settle.Wait
     }
 
@@ -133,6 +133,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     private var pending: PageDragDecision.Decided? = null
     private var pendingAt = 0L
     private var pendingX = 0f
+    private var pendingY = 0f
     private var contentClaimed = false
     private var activationX = 0f
     private var activationY = 0f
@@ -272,32 +273,53 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
                 }
                 pending = choice
                 pendingAt = event.eventTime
+                pendingX = dx
+                pendingY = dy
                 return settlePendingPull(current, event)
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val lifted = pending?.drag == PageDragDecision.Drag.Pull && event.actionMasked == MotionEvent.ACTION_UP
                 deciding = false
                 pending = null
+                if (lifted) settleLiftedPull(current, (event.y - downY - pendingY) / density)
             }
         }
         return false
     }
 
+    private fun settleLiftedPull(current: Page, pulledDp: Float) {
+        if (!PullToRefreshRules.triggers(PullToRefreshRules.distance(pulledDp))) return
+        val touch = downAt
+        scope.launch {
+            val letGo = withTimeoutOrNull(PageDragDecision.REPORT_WAIT_MILLIS) {
+                while (TouchScrollers.pageKept(current.view.value, touch) == null) delay(ANSWER_POLL_MILLIS)
+                PageDragDecision.settlePull(contentClaimed, scrollerReport(current), TouchScrollers.pageKept(current.view.value, touch), true, 0L)
+            } == PageDragDecision.Settle.Claim
+            if (!letGo || downAt != touch || page !== current) return@launch
+            beginPull()
+            followPull(pulledDp)
+            finishPull(current)
+        }
+    }
+
     private fun settlePendingPull(current: Page, event: MotionEvent): Boolean {
         val report = scrollerReport(current)
+        val kept = TouchScrollers.pageKept(current.view.value, downAt)
         val waited = event.eventTime - pendingAt
-        when (PageDragDecision.settlePull(contentClaimed, report, TouchScrollers.everReported(current.view.value), waited)) {
+        when (PageDragDecision.settlePull(contentClaimed, report, kept, TouchScrollers.everReported(current.view.value), waited)) {
             PageDragDecision.Settle.Wait -> return false
             PageDragDecision.Settle.Yield -> {
                 pending = null
-                lab { "pull left to the page after $waited ms: ${if (contentClaimed) "the page asked to keep it" else "a scroller under the finger can scroll up"}" }
+                lab { "pull left to the page after $waited ms: ${if (contentClaimed || kept == true) "the page asked to keep it" else "a scroller under the finger can scroll up, or the page's styles keep the drag"}" }
                 return false
             }
             PageDragDecision.Settle.Claim -> {
                 pending = null
                 decided = PageDragDecision.Decided(PageDragDecision.Drag.Pull, null)
-                activationX = event.x - downX
-                activationY = event.y - downY
+                activationX = pendingX
+                activationY = pendingY
                 beginPull()
+                followPull((event.y - downY - activationY) / density)
                 return true
             }
         }
@@ -321,7 +343,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
     private fun scrollerReport(current: Page): TouchScrollers.Report? = TouchScrollers.since(current.view.value, downAt)
 
     private fun describe(report: TouchScrollers.Report?): String = report?.let {
-        "${if (it.canScrollLeft) "L" else "-"}${if (it.canScrollRight) "R" else "-"}${if (it.canScrollUp) "U" else "-"} ${it.atMillis - downAt} ms after down"
+        "${if (it.canScrollLeft) "L" else "-"}${if (it.canScrollRight) "R" else "-"}${if (it.keepsPull) "U" else "-"} ${it.atMillis - downAt} ms after down"
     } ?: "not reported"
 
     private fun dp(px: Float): Int = (px / density).toInt()
@@ -632,6 +654,7 @@ internal class PageGestures(private val owner: ViewGroup, private val host: View
 
     private companion object {
         const val INDICATOR_DP = 28f
+        const val ANSWER_POLL_MILLIS = 8L
         const val SETTLE_DELAY_MILLIS = 250L
         const val FADE_MILLIS = 200L
         const val PAST_HISTORY_HOLD_MILLIS = 700L

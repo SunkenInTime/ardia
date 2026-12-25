@@ -1,7 +1,10 @@
 use crate::primitives::theme_bridge::hsla;
 use ardia_state::unread::Unread;
 use ardia_theme::tokens::system;
-use gpui::{AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div};
+use gpui::{
+    AnyElement, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
+    Styled, div,
+};
 
 use crate::scale::px;
 
@@ -29,6 +32,11 @@ pub const TILE_PILL: PillSize = PillSize {
     pad_x: 3.0,
     text: 9.0,
 };
+
+fn row_pill_trailing() -> f32 {
+    let row = ardia_theme::layout::sidebar::row_height();
+    (row.min(ardia_theme::tokens::icon_button::S.box_size) - ROW_PILL.height) / 2.0
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnreadInk {
@@ -65,7 +73,7 @@ pub fn row_unread_width(unread: &Unread) -> f32 {
         Unread::Dot => UNREAD_DOT,
         Unread::Count(label) => {
             let glyphs = label.chars().count().max(1) as f32;
-            (glyphs * 7.2 + ROW_PILL.pad_x * 2.0).max(ROW_PILL.height)
+            (glyphs * 7.2 + ROW_PILL.pad_x * 2.0).max(ROW_PILL.height) + row_pill_trailing()
         }
     }
 }
@@ -95,6 +103,10 @@ pub fn unread_dot(row_ink: Option<Hsla>, dark: bool) -> gpui::Div {
 }
 
 pub fn unread_count(unread: &Unread, row_ink: Option<Hsla>, dark: bool) -> AnyElement {
+    let trailing = match unread {
+        Unread::Dot => 0.0,
+        Unread::Count(_) => row_pill_trailing(),
+    };
     let badge = match unread {
         Unread::Dot => unread_dot(row_ink, dark),
         Unread::Count(label) => {
@@ -102,7 +114,12 @@ pub fn unread_count(unread: &Unread, row_ink: Option<Hsla>, dark: bool) -> AnyEl
             pill(label, ROW_PILL, ink.row_fill, ink.row_ink)
         }
     };
-    div().flex_none().child(badge).into_any_element()
+    div()
+        .flex_none()
+        .mr(px(trailing))
+        .debug_selector(|| "row-unread".into())
+        .child(badge)
+        .into_any_element()
 }
 
 pub fn tile_unread(unread: &Unread, dark: bool) -> gpui::Div {

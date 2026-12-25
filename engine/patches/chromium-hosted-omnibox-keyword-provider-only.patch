@@ -1,0 +1,61 @@
+--- a/chrome/browser/ui/omnibox/omnibox_controller.h
++++ b/chrome/browser/ui/omnibox/omnibox_controller.h
+@@ -32,7 +32,8 @@
+   explicit OmniboxController(
+       std::unique_ptr<OmniboxClient> client,
+       std::optional<base::TimeDelta> autocomplete_stop_timer_duration =
+-          std::nullopt);
++          std::nullopt,
++      std::optional<int> provider_types = std::nullopt);
+   ~OmniboxController() override;
+   OmniboxController(const OmniboxController&) = delete;
+   OmniboxController& operator=(const OmniboxController&) = delete;
+--- a/chrome/browser/ui/omnibox/omnibox_controller.cc
++++ b/chrome/browser/ui/omnibox/omnibox_controller.cc
+@@ -35,13 +35,15 @@
+ 
+ OmniboxController::OmniboxController(
+     std::unique_ptr<OmniboxClient> client,
+-    std::optional<base::TimeDelta> autocomplete_stop_timer_duration)
++    std::optional<base::TimeDelta> autocomplete_stop_timer_duration,
++    std::optional<int> provider_types)
+     : client_(std::move(client)),
+       edit_model_(std::make_unique<OmniboxEditModel>(
+           /*omnibox_controller=*/this)),
+       popup_state_manager_(std::make_unique<OmniboxPopupStateManager>()) {
+   AutocompleteControllerConfig autocomplete_controller_config{
+-      .provider_types = AutocompleteClassifier::DefaultOmniboxProviders()};
++      .provider_types = provider_types.value_or(
++          AutocompleteClassifier::DefaultOmniboxProviders())};
+   if (omnibox::IsWebUIOmniboxPopupEnabled()) {
+     autocomplete_controller_config.show_iph_matches = false;
+   }
+--- a/chrome/browser/ui/views/location_bar/location_bar_view.cc
++++ b/chrome/browser/ui/views/location_bar/location_bar_view.cc
+@@ -107,6 +107,7 @@
+ #include "components/favicon/content/content_favicon_driver.h"
+ #include "components/lens/lens_features.h"
+ #include "components/omnibox/browser/aim_eligibility_service.h"
++#include "components/omnibox/browser/autocomplete_provider.h"
+ #include "components/omnibox/browser/location_bar_model.h"
+ #include "components/omnibox/browser/omnibox_client.h"
+ #include "components/omnibox/browser/omnibox_field_trial.h"
+@@ -383,9 +384,15 @@
+   // limited to test environment.
+ 
+   // Create the controller and the view and wire them together.
+-  omnibox_controller_ =
+-      std::make_unique<OmniboxController>(std::make_unique<ChromeOmniboxClient>(
+-          /*location_bar=*/this, browser_, profile_));
++  omnibox_controller_ = std::make_unique<OmniboxController>(
++      std::make_unique<ChromeOmniboxClient>(/*location_bar=*/this, browser_,
++                                            profile_),
++      std::nullopt,
++      is_popup_mode_ && browser_ &&
++              browser_->GetType() == BrowserWindowInterface::TYPE_NORMAL
++          ? std::optional<int>(
++                static_cast<int>(AutocompleteProvider::Type::kKeyword))
++          : std::nullopt);
+   auto omnibox_view = std::make_unique<OmniboxViewViews>(
+       is_popup_mode_, omnibox_controller_.get(),
+       /*location_bar_view=*/this, font_list);

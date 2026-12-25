@@ -67,7 +67,6 @@ pub enum Popover {
     Zoom,
     Downloads,
     Extensions,
-    Share,
     Cast(TabId, i32),
     History,
     BlockedPopups,
@@ -168,6 +167,7 @@ pub struct WindowChrome {
     pub link_app: Option<String>,
     pub strip_detours: IndexMap<ProfileId, crate::strip_mode::StripDetour>,
     pub strip_returns: IndexMap<ProfileId, TabId>,
+    pub folder_opening: Option<crate::folder_opening::FolderOpening>,
 }
 
 impl crate::BrowserState {
@@ -194,6 +194,7 @@ impl WindowChrome {
             link_app,
             strip_detours,
             strip_returns,
+            folder_opening,
         } = self;
         *engine_window == other.engine_window
             && *sidebar_peeking == other.sidebar_peeking
@@ -209,6 +210,7 @@ impl WindowChrome {
             && *link_app == other.link_app
             && *strip_detours == other.strip_detours
             && *strip_returns == other.strip_returns
+            && *folder_opening == other.folder_opening
     }
 }
 
@@ -545,6 +547,13 @@ mod tests {
                 w.chrome
                     .strip_returns
                     .insert(ProfileId::new("p"), TabId::new("t"));
+            }),
+            with("folder_opening", |w| {
+                w.chrome.folder_opening = Some(crate::folder_opening::FolderOpening {
+                    tab: TabId::new("t"),
+                    folder: crate::ids::GroupId::new("g"),
+                    moved: false,
+                })
             }),
             with("command_bar_open", |w| w.chrome.command_bar.open = true),
             with("command_bar_text", |w| {

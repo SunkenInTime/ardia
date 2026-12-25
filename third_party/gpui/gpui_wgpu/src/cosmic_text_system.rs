@@ -1,3 +1,4 @@
+use crate::fast::font_weights;
 use anyhow::{Context as _, Ok, Result};
 use collections::HashMap;
 use cosmic_text::{
@@ -14,7 +15,7 @@ use gpui::{
 use itertools::Itertools;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
-use std::{borrow::Cow, ops::Range, sync::Arc};
+use std::{borrow::Cow, ops::Range, pin::Pin, sync::Arc};
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
     zeno::{Format, Vector},
@@ -63,6 +64,7 @@ pub(crate) struct CosmicTextSystemState {
     system_font_fallback: String,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
     color_emoji_font: Option<Option<FontId>>,
+    pub(crate) late_fonts: crate::fast::late_fonts::State,
 }
 
 #[derive(Clone)] // crate::fast::synthetic_italic clones a face for its italic twin
@@ -75,6 +77,12 @@ pub(crate) struct LoadedFont {
     /// resolved at load time so `layout_line` shares one chain across faces.
     /// `Arc` keeps clone cheap on the per-run hot path.
     user_fallback_chain: Arc<[(FontId, SharedString)]>,
+}
+
+impl LoadedFont {
+    pub(crate) fn instance_weight(&self) -> Weight {
+        self.weight.map_or(Weight::NORMAL, |weight| weight.resolved)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -191,8 +199,10 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
+        Self::with_font_system(FontSystem::new(), system_font_fallback)
+    }
 
+    pub fn with_font_system(font_system: FontSystem, system_font_fallback: &str) -> Self {
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
             scratch: ShapeBuffer::default(),
@@ -207,6 +217,7 @@ impl CosmicTextSystem {
             system_font_fallback: system_font_fallback.to_string(),
             missing_glyph_sink: None,
             color_emoji_font: None,
+            late_fonts: crate::fast::late_fonts::State::default(),
         }))
     }
 
@@ -215,22 +226,7 @@ impl CosmicTextSystem {
             "en-US".to_string(),
             cosmic_text::fontdb::Database::new(),
         );
-
-        Self(RwLock::new(CosmicTextSystemState {
-            font_system,
-            scratch: ShapeBuffer::default(),
-            swash_scale_context: ScaleContext::new(),
-            pending_glyph_image: None,
-            loaded_fonts: Vec::new(),
-            loaded_font_ids_by_key: HashMap::default(),
-            variable_fonts: HashMap::default(),
-            fallback_faces: HashMap::default(),
-            synthetic_italic: crate::fast::synthetic_italic::Twins::default(),
-            font_ids_by_family_cache: HashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
-            missing_glyph_sink: None,
-            color_emoji_font: None,
-        }))
+        Self::with_font_system(font_system, system_font_fallback)
     }
 }
 
@@ -241,6 +237,10 @@ impl PlatformTextSystem for CosmicTextSystem {
 
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
         self.0.write().missing_glyph_sink = sink;
+    }
+
+    fn install_late_fonts(self: Arc<Self>) -> Option<Pin<Box<dyn Future<Output = bool>>>> {
+        crate::fast::late_fonts::install(self)
     }
 
     fn all_font_names(&self) -> Vec<String> {
@@ -269,6 +269,7 @@ impl PlatformTextSystem for CosmicTextSystem {
         } else {
             let font_ids =
                 state.load_family(&font.family, &font.features, font.fallbacks.as_ref())?;
+            let font_ids = crate::fast::late_fonts::or_starter(&mut state, font, font_ids);
             state.font_ids_by_family_cache.insert(key.clone(), font_ids);
             state.font_ids_by_family_cache[&key].as_ref()
         };
@@ -557,23 +558,33 @@ impl CosmicTextSystemState {
             };
             let primary_attributes =
                 properties.attributes(font_id, &properties.primary_family_name);
-            self.font_system.get_font_matches(&primary_attributes);
+            font_weights::match_faces(&mut self.font_system, &primary_attributes);
 
             for (fallback_id, fallback_name) in &*properties.fallback_chain {
                 let fallback_attributes = self.configured_fallback(
                     font_id,
                     properties.attributes(*fallback_id, fallback_name),
                 );
-                self.font_system.get_font_matches(&fallback_attributes);
+                font_weights::match_faces(&mut self.font_system, &fallback_attributes);
             }
         }
     }
 
-    #[profiling::function]
-    fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+    fn forget_matches(&mut self) {
         self.font_ids_by_family_cache.clear();
         self.fallback_faces.clear();
         self.color_emoji_font = None;
+    }
+
+    pub(crate) fn replace_font_system(&mut self, font_system: FontSystem) {
+        self.font_system = font_system;
+        self.loaded_font_ids_by_key.clear();
+        self.forget_matches();
+    }
+
+    #[profiling::function]
+    fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.forget_matches();
         let db = self.font_system.db_mut();
         for bytes in fonts {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
@@ -598,7 +609,7 @@ impl CosmicTextSystemState {
     }
 
     #[profiling::function]
-    fn load_family(
+    pub(crate) fn load_family(
         &mut self,
         name: &str,
         features: &FontFeatures,
@@ -1071,6 +1082,7 @@ impl CosmicTextSystemState {
             offs = run_end;
         }
 
+        font_weights::match_faces_of_line(&mut self.font_system, &attrs_list);
         let line = ShapeLine::new(
             &mut self.font_system,
             text,

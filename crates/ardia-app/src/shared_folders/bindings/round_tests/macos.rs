@@ -4,8 +4,30 @@ use crate::shared_folders::{
 };
 use ardia_state::{ProfileId, shared_folders as sf};
 use std::path::Path;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+
+fn watching(folders: &Arc<SharedFolders>) -> bool {
+    let (tell, told) = std::sync::mpsc::channel();
+    let asked = folders.clone();
+    crate::counted::thread_under("ask-the-watcher", crate::counted::token(), move || {
+        let _ = tell.send(asked.watcher.watching());
+    })
+    .unwrap();
+    told.recv_timeout(Duration::from_secs(20))
+        .unwrap_or_else(|_| {
+            std::mem::forget(folders.clone());
+            panic!("the watcher's queue is stuck")
+        })
+}
+
+fn comes_to(folders: &Arc<SharedFolders>, wanted: bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while watching(folders) != wanted {
+        assert!(Instant::now() < deadline, "watching is never {wanted}");
+        std::thread::yield_now();
+    }
+}
 
 #[test]
 fn an_unbind_saved_during_a_rounds_save_stays_unbound_after_a_restart() {
@@ -100,7 +122,8 @@ fn a_file_another_mac_writes_schedules_a_round_without_polling() {
     let profile = ProfileId::new("default");
     let key = store.snapshot().groups[&group].pin_key().to_owned();
     folders.bind(&profile, &key, &made.path, Some(made.identity));
-    assert!(folders.watcher.watching());
+    folders.watch_current_folders();
+    assert!(watching(&folders));
     folders.plan.lock().due.clear();
     let r = (profile.as_str().to_owned(), key.clone());
     crate::folder_watch::write_until_seen(
@@ -115,5 +138,44 @@ fn a_file_another_mac_writes_schedules_a_round_without_polling() {
         "a round scheduled by the folder watcher",
     );
     folders.unbind(&profile, &key);
-    assert!(!folders.watcher.watching());
+    folders.watch_current_folders();
+    assert!(!watching(&folders));
+}
+
+#[test]
+fn the_worker_watches_what_is_bound_and_stops_watching_when_it_ends() {
+    let data = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let (store, window) = mac("w");
+    let group = shared_group(&store, &window, &[]);
+    let folders = SharedFolders::new(data.path(), true, store.clone(), Weak::new());
+    let made = create(&shared.path().to_string_lossy(), None, "Team Links").unwrap();
+    let profile = ProfileId::new("default");
+    let key = store.snapshot().groups[&group].pin_key().to_owned();
+    folders.start();
+    assert!(folders.bind(&profile, &key, &made.path, Some(made.identity)));
+    comes_to(&folders, true);
+    assert!(
+        folders
+            .stop_by(Instant::now() + Duration::from_secs(20))
+            .finished
+    );
+    comes_to(&folders, false);
+    folders.rewatch();
+    assert!(!watching(&folders), "a late change starts no watch");
+}
+
+#[test]
+fn a_stop_before_the_worker_runs_leaves_nothing_watching() {
+    let data = tempfile::tempdir().unwrap();
+    let (store, _) = mac("w");
+    let folders = SharedFolders::new(data.path(), true, store, Weak::new());
+    folders.stop();
+    folders.start();
+    assert!(
+        folders
+            .stop_by(Instant::now() + Duration::from_secs(20))
+            .finished
+    );
+    comes_to(&folders, false);
 }

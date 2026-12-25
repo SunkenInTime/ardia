@@ -3,8 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use ardia_mobile_store::now_ms;
 use ardia_mobile_store::outbox::{MOST_ITEMS, outbox_dir};
+use ardia_mobile_store::{DATABASE_FILE, now_ms};
 use ardia_mobile_sync::companion::SendState;
 use ardia_mobile_sync::{LocalFile, SyncKeys};
 
@@ -267,6 +267,47 @@ async fn sends_wait_without_a_session_and_go_out_once_a_session_starts() {
     assert_eq!(count_ops(&ops, "send:", "https://send.example/"), 1);
     assert_eq!(count_ops(&ops, "bm:", "https://keep.example/"), 1);
     session.retire().await.unwrap();
+    rig.core.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_page_stays_in_the_outbox_until_its_tab_is_saved() {
+    let rig = Rig::new().await;
+    let url = "https://unsaved.example/";
+    rig.enqueue(OutboxAction::Open {
+        url: url.to_owned(),
+    });
+    let disk = rusqlite::Connection::open(rig.dir.path().join("Core").join(DATABASE_FILE)).unwrap();
+    let left_after_a_kill = || {
+        let rows = |table: &str| -> i64 {
+            disk.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        (rows("tabs"), rows("outbox_applied"), rig.queued())
+    };
+    disk.execute_batch(
+        "CREATE TRIGGER refuse_tabs BEFORE INSERT ON tabs
+         BEGIN SELECT abs(-9223372036854775807 - 1); END;",
+    )
+    .unwrap();
+
+    let refused = rig.core.ingest_outbox().await;
+    assert_eq!(left_after_a_kill(), (0, 0, 1));
+    assert_eq!(
+        refused,
+        Err(CoreError::Storage {
+            code: StorageCode::Io
+        })
+    );
+
+    disk.execute_batch("DROP TRIGGER refuse_tabs;").unwrap();
+    assert_eq!(rig.core.ingest_outbox().await.unwrap().applied, 1);
+    assert_eq!(left_after_a_kill(), (1, 1, 0));
+    let open = rig.core.tabs().snapshot().open;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].url, url);
     rig.core.close().await.unwrap();
 }
 

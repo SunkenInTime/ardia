@@ -22,6 +22,7 @@ const FAKE_SESSION: i64 = 41;
 
 struct StoreEnv {
     store: Arc<BrowserStore>,
+    engine_calls: Mutex<Vec<String>>,
     toasts: Mutex<Vec<String>>,
     changed: AtomicUsize,
     stall: Mutex<Option<String>>,
@@ -108,6 +109,11 @@ impl V3Env for StoreEnv {
     fn toast(&self, title: &str, _message: &str) {
         self.toasts.lock().push(title.to_owned());
     }
+
+    fn engine_call(&self, _profile: &str, service: &str, _args: Value, done: Done) {
+        self.engine_calls.lock().push(service.to_owned());
+        done(Ok(json!({ "entries": [] })));
+    }
 }
 
 #[derive(Default)]
@@ -164,6 +170,7 @@ impl World {
             .expect("a window");
         let env = Arc::new(StoreEnv {
             store: Arc::clone(host.store()),
+            engine_calls: Mutex::new(Vec::new()),
             toasts: Mutex::new(Vec::new()),
             changed: AtomicUsize::new(0),
             stall: Mutex::new(None),
@@ -308,6 +315,52 @@ fn v3_discovery_skips_a_manifest_2_folder_in_the_user_folder() {
         v3.iter().map(|found| found.id.as_str()).collect::<Vec<_>>(),
         vec!["chat"]
     );
+}
+
+#[test]
+fn a_plugin_reaches_engine_services_but_never_the_one_that_deletes_a_profile() {
+    let world = World::new();
+    world.plugin(
+        "eraser",
+        manifest("eraser", json!({ "engine": true })),
+        &[(
+            "main.ts",
+            r#"import { call } from "ardia/engine"; import { set } from "ardia/storage";
+const at = { profile: "Default" };
+call("ac_profile_data_delete", { folder: "Profile work" }, at)
+  .then(() => "deleted", (error) => String(error))
+  .then((answer) => call("ac_history_query", {}, at).then(() => set("refused", answer)));"#,
+        )],
+    );
+    world.approve("eraser");
+    let refused = world.wait_for_storage("eraser", "refused");
+    assert!(
+        refused
+            .as_str()
+            .is_some_and(|why| why.contains("profiles.delete")),
+        "{refused}"
+    );
+    assert_eq!(*world.env.engine_calls.lock(), ["ac_history_query"]);
+}
+
+#[test]
+fn settings_hears_about_official_plugins_only_when_the_answer_changed() {
+    let world = World::new();
+    let told = || {
+        world.manager.settle_shown();
+        world.env.changed.load(Ordering::Acquire)
+    };
+    assert_eq!(told(), 0);
+    let receipts = super::official::receipts_path(world.data.path());
+    std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
+    let kit = json!({ "sha256": "a".repeat(64), "version": "1.0.0", "digest": "" });
+    std::fs::write(
+        &receipts,
+        json!({ "version": 1, "plugins": { "kit": kit } }).to_string(),
+    )
+    .unwrap();
+    assert_eq!(told(), 1);
+    assert_eq!(told(), 1);
 }
 
 #[test]
@@ -1409,7 +1462,7 @@ fn concurrent_theme_changes_take_one_revision_each_and_keep_the_palette_in_step(
     );
     let palette = palette.expect("a palette was pushed");
     assert_eq!(
-        super::manager::theme_info(&palette, theme.dark, theme.revision),
+        super::manager::theme_info(&palette, theme.dark, theme.glass, theme.revision),
         theme,
         "the pushed palette and the theme drifted apart"
     );

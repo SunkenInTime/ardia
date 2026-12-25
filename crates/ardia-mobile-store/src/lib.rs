@@ -25,6 +25,8 @@ pub mod bookmarks;
 pub mod db;
 pub mod downloads;
 pub mod error;
+mod fetched;
+pub mod gone_pages;
 pub mod hidden_elements;
 pub mod history;
 pub mod ids;
@@ -41,6 +43,8 @@ mod store_sites;
 mod store_tabs;
 pub mod tab_groups;
 pub mod tabs;
+#[cfg(feature = "wait-probe")]
+pub mod wait_probe;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -112,6 +116,7 @@ pub enum TabAction {
     ReopenLastClosed,
     RestoreArchived {
         id: String,
+        selecting: bool,
     },
     DeleteArchived {
         ids: Vec<String>,
@@ -131,6 +136,7 @@ pub enum TabAction {
     },
     RunAutoArchive {
         interval: AutoArchiveInterval,
+        in_use: Vec<String>,
     },
 }
 
@@ -161,6 +167,7 @@ pub struct TabsSnapshot {
 pub struct TabsDeck {
     pub revision: u64,
     pub order: Vec<Tab>,
+    pub stack: Vec<String>,
     pub selected_id: Option<String>,
     pub can_reopen: bool,
     pub spaces: TabSpaces,
@@ -177,6 +184,8 @@ pub struct Store {
     revision: AtomicU64,
     next_visit_id: AtomicI64,
     commits: Mutex<navigation::Commits>,
+    fetched: Mutex<fetched::FetchedTabs>,
+    gone_pages: Mutex<gone_pages::GonePages>,
     listener: Listener,
 }
 
@@ -223,6 +232,7 @@ impl Store {
             tab_groups::prune_stored(tx)?;
             Ok(())
         })?;
+        db.writer().enqueue(downloads::shorten_finished_addresses)?;
         let mut tabs_data = TabsData::launch(open, archived);
         tabs_data.received_keys.extend(received);
         Ok(Self {
@@ -235,12 +245,20 @@ impl Store {
             revision: AtomicU64::new(1),
             next_visit_id: AtomicI64::new(max_visit_id),
             commits: Mutex::new(navigation::Commits::default()),
+            fetched: Mutex::default(),
+            gone_pages: Mutex::default(),
             listener,
         })
     }
 
     pub fn with_tabs<R>(&self, f: impl FnOnce(&TabsData) -> R) -> R {
         f(&self.tabs.read())
+    }
+
+    #[cfg(feature = "wait-probe")]
+    #[must_use]
+    pub fn tabs_are_locked(&self) -> bool {
+        self.tabs.is_locked()
     }
 
     #[must_use]

@@ -24,6 +24,7 @@ impl DrawnAsLinux {
 impl Drop for DrawnAsLinux {
     fn drop(&mut self) {
         draw_as(None);
+        crate::window::client_frame::run_on_desktop("");
         crate::sidebar::motion_clock::run_freely();
     }
 }
@@ -372,6 +373,7 @@ fn add_download(browser: &Browser, cx: &mut TestAppContext) {
         staging: None,
         start_time: None,
         file: None,
+        tab: None,
         extra: Default::default(),
     });
     browser.act(cx, Action::UpsertDownload { download });
@@ -1199,6 +1201,22 @@ fn decorations_of(window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> gpu
     cx.update(|cx| window.with_view(cx, |_, window, _| window.window_decorations()))
 }
 
+#[gpui::test]
+fn windows_without_a_frame_never_ask_the_desktop_for_one(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let search = cx
+        .update(|cx| crate::little_search::open(browser.host.clone(), true, cx))
+        .expect("the search bar opens");
+    assert!(
+        matches!(decorations_of(search, cx), gpui::Decorations::Client { .. }),
+        "KDE draws a title bar and border around a window that asks for Server"
+    );
+    assert_eq!(
+        cx.update(|cx| crate::onboarding::intro_window::intro_options(cx).window_decorations),
+        Some(gpui::WindowDecorations::Client)
+    );
+}
+
 fn outer_corners(window: gpui::AnyWindowHandle, cx: &mut TestAppContext) -> [f32; 4] {
     VisualTestContext::from_window(window, cx).update(|window, cx| {
         window.refresh();
@@ -1303,6 +1321,16 @@ fn linux_corners_follow_tiling_maximize_and_fullscreen(cx: &mut TestAppContext) 
             VisualTestContext::from_window(window, cx).update(|window, _| toggle(window));
             assert_eq!(outer_corners(window, cx), [expected; 4]);
         }
+    }
+    for (desktop, expected) in [("Hyprland", 0.), ("ubuntu:GNOME", 16.)] {
+        crate::window::client_frame::run_on_desktop(desktop);
+        assert_eq!(outer_corners(window, cx), [expected; 4], "{desktop}");
+        assert!(
+            VisualTestContext::from_window(window, cx)
+                .debug_bounds("resize-edge-bottom-right")
+                .is_some(),
+            "{desktop}: the window still resizes from its corners"
+        );
     }
 }
 
@@ -2154,6 +2182,7 @@ fn linux_window_buttons_never_sit_on_a_side_panel_or_dock_rail(cx: &mut TestAppC
                     title: "Alpha".into(),
                     icon: None,
                     view: None,
+                    opened: 0,
                 }),
             );
         }
@@ -2262,6 +2291,7 @@ fn linux_window_buttons_leave_the_page_with_an_auto_hiding_toolbar(cx: &mut Test
                             title: "Alpha".into(),
                             icon: None,
                             view: None,
+                            opened: 0,
                         }),
                     );
                     browser.redraw(cx);

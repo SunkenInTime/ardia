@@ -111,11 +111,11 @@ impl Tx<'_> {
         profile: &ProfileId,
         container: &ContainerId,
     ) -> Result<(), ActionError> {
+        let note = self.s.container_to_delete(profile, container);
         let owner = self.container_profile_mut(profile)?;
-        if owner.container(container).is_none() {
-            return Err(ActionError::NoContainer(container.to_string()));
-        }
+        let note = note.ok_or_else(|| ActionError::NoContainer(container.to_string()))?;
         owner.containers.retain(|c| c.id != *container);
+        self.s.note_deletion(note);
         let stranded: Vec<TabId> = self
             .s
             .tabs
@@ -192,13 +192,18 @@ impl Tx<'_> {
                 window
             }
         };
+        let opened = if url.is_none() {
+            NewTab::by_command()
+        } else {
+            NewTab::default()
+        };
         let tab = self.new_tab(
             &window,
             NewTab {
                 url,
                 profile: Some(profile.clone()),
                 container,
-                ..NewTab::default()
+                ..opened
             },
         )?;
         if new_window {

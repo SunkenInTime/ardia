@@ -14,7 +14,9 @@ much you can have open at once depends on who you are.
 | --- | --- | --- |
 | Anyone | Bug reports, feature requests, bug fixes and features | 3 claimed issues and 3 open PRs; CI waits for a maintainer |
 | On the vouched list, `.github/VOUCHED.td` | The same | None; CI runs by itself |
-| The team, `.github/TEAM.td` | Anything | None |
+| The team, `.github/TEAM.td` | Feature PRs and bug fixes | None |
+| Mobile releasers, `.github/MOBILE_RELEASERS.td` | Mobile releases (iOS and Android) | None |
+| Owner, `.github/OWNER.td` | Everything, including cutting desktop releases | None |
 
 A crash, a regression, and something that shipped and behaves wrong are bugs. A new setting, a new shortcut, a
 restyle, a new platform, and a Dia feature Ardia doesn't have yet are features. Both start as an issue: use the bug
@@ -384,9 +386,9 @@ no-comments rule), and they're why a change goes in without a long back-and-fort
 come first: if you tell it to skip local builds, it pushes and lets CI check the change, and it never needs a full
 local app build or the full toolchain to open a PR. If you want a second opinion on risky logic (races, object
 lifetimes, security, migrations, sync), ask for one with the provider and model of your choice, and reproduce each
-finding before acting on it; an agent doesn't start another provider's model unless you ask. The local multi-agent
-guards (`scripts/agent/guard-git`, `scripts/agent/guard-kill` and a pre-push hook) are off unless you turn them on
-with `scripts/agent/guard-launch --enable`. Check the agent's diff yourself before you open the PR. You're the one
+finding before acting on it; an agent doesn't start another provider's model unless you ask. The local
+multi-agent guards (`scripts/agent/guard-git`, `scripts/agent/guard-kill` and a pre-push hook) are off unless you
+turn them on with `scripts/agent/guard-launch --enable`. Check the agent's diff yourself before you open the PR. You're the one
 answering for it. End the PR description with the model and harness that did the work.
 
 ## License

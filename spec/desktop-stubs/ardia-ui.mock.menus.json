@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-ui/src/mock/menus/platform.rs",
+  "stubs": {
+    "show_popup": "desktop-only:preview-popups-use-appkit-menus"
+  }
+}

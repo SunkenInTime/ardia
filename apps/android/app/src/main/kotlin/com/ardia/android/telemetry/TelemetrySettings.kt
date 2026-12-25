@@ -50,13 +50,8 @@ internal fun WhatsSentPane() {
     TelemetryWords.sections.forEachIndexed { index, section ->
         SettingsGroup(header = section.title, footer = if (index == TelemetryWords.sections.lastIndex) TelemetryWords.footnote else null) {
             section.items.forEach { item ->
-                custom {
-                    Text(
-                        item.text,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = SettingsLayout.rowInset, vertical = 12.dp),
-                        style = MaterialType.bodyLarge,
-                        color = scheme.onSurface,
-                    )
+                item {
+                    SettingsNavRow(item.text)
                 }
             }
         }

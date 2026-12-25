@@ -264,6 +264,7 @@ fn list_of(key: &str, window: &str) -> bool {
         "bookmark-folder:",
         "downloads-popover:",
         "downloads-page:",
+        "library-downloads:",
     ]
     .iter()
     .any(|prefix| crate::window::forget::owns_after(key, prefix, window))
@@ -801,6 +802,7 @@ impl<'a> VirtualList<'a> {
             .flex_none()
             .gap(px(gap))
             .children(children)
+            .prepaint_listener_ignores_scroll(everything)
             .on_children_prepainted(move |bounds: Vec<Bounds<Pixels>>, window, _| {
                 let Some(first) = bounds.first() else {
                     return;

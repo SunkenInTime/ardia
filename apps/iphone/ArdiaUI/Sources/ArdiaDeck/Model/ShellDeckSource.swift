@@ -69,6 +69,11 @@ public final class ShellDeckSource: DeckSource {
     return current
   }
 
+  public func setSpaces(_ next: [DeckSpace]) {
+    spaces = next
+    currentSpaceId = next.first?.id
+  }
+
   public func assign(_ tabID: String, to spaceId: String) {
     spaceOf[tabID] = spaceId
   }
@@ -106,6 +111,9 @@ public final class ShellDeckSource: DeckSource {
       guard model.tabs.tabs.contains(where: { $0.id == id }) else { return false }
       model.selectTab(id: id)
       return true
+    case .closeCurrent(let id, let next):
+      _ = try? model.core.apply(.select(id: next), nowMs: wallClockMs())
+      return !close(ids: [id]).isEmpty
     case .close(let ids):
       return !close(ids: ids).isEmpty
     case .closeAll:
@@ -128,6 +136,7 @@ public final class ShellDeckSource: DeckSource {
       return true
     case .selectSpace(let id):
       guard spaces.contains(where: { $0.id == id }), currentSpaceId != id else { return false }
+      model.personActed()
       currentSpaceId = id
       return true
     case .setPinned(let id, let isPinned):

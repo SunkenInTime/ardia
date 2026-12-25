@@ -1,7 +1,10 @@
 pub mod engine_offer;
+mod quiet;
 pub mod steps;
+mod window_events;
 
 pub use engine_offer::{OfferedEngine, offered_engine};
+pub use quiet::{QuietPart, quiet_note};
 
 use crate::primitives::tokens::typography::TextRole;
 use std::sync::Arc;
@@ -169,16 +172,7 @@ impl ImportWindowView {
             cx.set_global(ImportWindowOpen(false));
         })
         .detach();
-        cx.observe_window_activation(window, |view, window, cx| {
-            if window.is_window_active()
-                && (view.waits_for_access() || view.missing_source().is_some())
-            {
-                view.host
-                    .import_command(crate::host::ImportCommand::RefreshBrowsers);
-                cx.notify();
-            }
-        })
-        .detach();
+        Self::follow_window(window, cx);
         cx.observe_global::<FirstSetupOpen>(|view, cx| {
             view.first_setup = cx.global::<FirstSetupOpen>().0;
         })
@@ -523,15 +517,14 @@ impl ImportWindowView {
         let Some(browser) = self.chosen() else {
             return false;
         };
-        if !browser.by_spaces() {
+        if !browser.picks_spaces() {
             return !self.source_profiles.is_empty();
         }
         !self.spaces.is_empty()
-            || (browser.sidebar == ImportSidebar::Zen
-                && browser
-                    .profiles
-                    .iter()
-                    .any(|p| p.spaces.is_empty() && self.source_profiles.contains(&p.id)))
+            || browser
+                .profiles
+                .iter()
+                .any(|p| p.spaces.is_empty() && self.source_profiles.contains(&p.id))
     }
 
     fn skip_encrypted(&mut self) {
@@ -1200,7 +1193,7 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
     let Some(browser) = view.chosen() else {
         return div().into_any_element();
     };
-    if browser.by_spaces() {
+    if browser.picks_spaces() {
         let zen = browser.sidebar == ImportSidebar::Zen;
         let mut rows: Vec<gpui::AnyElement> = browser
             .spaces()
@@ -1221,25 +1214,23 @@ fn profiles_body(view: &ImportWindowView) -> gpui::AnyElement {
                 )
             })
             .collect();
-        if zen {
-            rows.extend(
-                browser
-                    .profiles
-                    .iter()
-                    .filter(|profile| profile.spaces.is_empty())
-                    .map(|profile| {
-                        select_row(
-                            view,
-                            format!("import-profile:{}", profile.id),
-                            view.source_profiles.contains(&profile.id),
-                            monogram(&profile.name, &p),
-                            profile.name.clone(),
-                            profile.is_default.then(|| "Default profile".to_owned()),
-                            command(format!("import:profile:{}", profile.id)),
-                        )
-                    }),
-            );
-        }
+        rows.extend(
+            browser
+                .profiles
+                .iter()
+                .filter(|profile| profile.spaces.is_empty())
+                .map(|profile| {
+                    select_row(
+                        view,
+                        format!("import-profile:{}", profile.id),
+                        view.source_profiles.contains(&profile.id),
+                        monogram(&profile.name, &p),
+                        profile.name.clone(),
+                        profile.is_default.then(|| "Default profile".to_owned()),
+                        command(format!("import:profile:{}", profile.id)),
+                    )
+                }),
+        );
         return div()
             .child(title_block(
                 SPACES_TITLE.to_owned(),
@@ -1557,13 +1548,13 @@ fn progress_body(
             true,
             p,
         ))
-        .child(
+        .child(quiet::notice(view, source, p).unwrap_or_else(|| {
             div()
                 .mb(px(space::L))
                 .text_size(px(TypeSize::Small.points()))
                 .text_color(p.text_secondary)
-                .child(crate::i18n::t("Hold on while we fetch your data…")),
-        )
+                .child(crate::i18n::t("Hold on while we fetch your data…"))
+        }))
         .child(
             div()
                 .flex()

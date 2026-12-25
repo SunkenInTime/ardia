@@ -458,7 +458,7 @@ impl AppCoordinator {
                 if let Some(stale) = stale {
                     self.answer_page(tab, &stale, None, false);
                 }
-                if popup.is_some() || self.opened_a_share_popup(tab) {
+                if popup.is_some() || self.asked_beside_its_tab(tab, &data) {
                     self.bring_forward(tab);
                 }
                 self.signal.emit(HostTopics::PAGE);
@@ -749,6 +749,80 @@ mod tests {
         assert_eq!(native_pick("screen:1:0"), None);
     }
 
+    fn offer_for(
+        system_audio: bool,
+        window_audio: &str,
+        captures_system: bool,
+        captures_app: bool,
+    ) -> AudioOffer {
+        audio_offer(
+            &json!({ "audio": true, "systemAudio": system_audio, "windowAudio": window_audio }),
+            &json!({ "system": captures_system, "application": captures_app }),
+        )
+        .expect("the page asked for audio")
+    }
+
+    #[test]
+    fn system_audio_governs_screens_and_window_audio_governs_windows_as_in_the_spec_and_chromium() {
+        const APP: Option<&str> = Some("application");
+        const SYSTEM: Option<&str> = Some("system");
+        let window_rows = [
+            ("exclude", false, false, None),
+            ("exclude", false, true, None),
+            ("exclude", true, false, None),
+            ("exclude", true, true, None),
+            ("window", false, false, None),
+            ("window", false, true, APP),
+            ("window", true, false, SYSTEM),
+            ("window", true, true, APP),
+            ("system", false, false, None),
+            ("system", false, true, None),
+            ("system", true, false, SYSTEM),
+            ("system", true, true, SYSTEM),
+        ];
+        let screen_rows = [
+            (false, false, None),
+            (false, true, None),
+            (true, false, None),
+            (true, true, SYSTEM),
+        ];
+        for (window_audio, captures_system, captures_app, on_window) in window_rows {
+            for (system_audio, screen_support, on_screen) in screen_rows {
+                if screen_support != captures_system {
+                    continue;
+                }
+                let offer = offer_for(system_audio, window_audio, captures_system, captures_app);
+                let case = format!(
+                    "systemAudio {system_audio}, windowAudio {window_audio}, captures system {captures_system}, app {captures_app}"
+                );
+                let granted = |source| audio_for(Some(&offer), source);
+                assert_eq!(offer.window.as_deref(), on_window, "{case}");
+                assert_eq!(granted("window:7:0:s").as_deref(), on_window, "{case}");
+                assert_eq!(offer.screen, on_screen.is_some(), "{case}");
+                assert_eq!(granted("screen:1:0").as_deref(), on_screen, "{case}");
+                assert_eq!(
+                    granted("web-contents-media-stream://1:2").as_deref(),
+                    Some("tab"),
+                    "{case}"
+                );
+                assert_eq!(granted("other:1"), None, "{case}");
+                for audio in [json!(false), Value::Null] {
+                    let silent = json!({ "audio": audio, "systemAudio": system_audio, "windowAudio": window_audio });
+                    let support = json!({ "system": captures_system, "application": captures_app });
+                    assert_eq!(audio_offer(&silent, &support), None, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn window_audio_window_falls_back_to_system_audio_without_app_capture_even_with_system_audio_excluded()
+     {
+        let offer = offer_for(false, "window", true, false);
+        assert_eq!(offer.window.as_deref(), Some("system"));
+        assert!(!offer.screen);
+    }
+
     fn share_test_app() -> (
         crate::control_scope::Entered,
         std::sync::Arc<AppCoordinator>,
@@ -792,6 +866,15 @@ mod tests {
     }
 
     fn send_display_request(app: &AppCoordinator, tab: &TabId, id: u32) {
+        send_display_request_after(app, tab, id, None);
+    }
+
+    fn send_display_request_after(
+        app: &AppCoordinator,
+        tab: &TabId,
+        id: u32,
+        clicked: Option<bool>,
+    ) {
         app.note_share_event(&EngineEvent::PageMessage {
             tab: app.engine_tab(tab).expect("the tab's page"),
             message: PageMessage {
@@ -801,7 +884,8 @@ mod tests {
                     "audio": true,
                     "systemAudio": true,
                     "windowAudio": "window",
-                    "controller": true
+                    "controller": true,
+                    "clicked": clicked
                 })
                 .to_string(),
                 frame_id: "frame-1".into(),
@@ -1230,6 +1314,85 @@ mod tests {
             .collect()
     }
 
+    fn call_behind_another_tab(
+        kind: Option<ardia_engine::PipKind>,
+        clicked: Option<bool>,
+        player_pressed: bool,
+    ) -> (bool, bool, bool) {
+        popups::MINI_PLAYER_PRESSED.set(Some(player_pressed));
+        let (_scope, app, _engine, call) = share_test_app();
+        if let Some(kind) = kind {
+            app.bridge.lock().media.pip_kinds.insert(call.clone(), kind);
+        }
+        let window = app.window_of(&call).expect("the call's window");
+        app.dispatch_quietly(Action::NewTab {
+            window: window.clone(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://notes.example/".into()),
+                ..Default::default()
+            },
+        });
+        pump_share(&app);
+        let shown = |app: &AppCoordinator| {
+            app.store
+                .snapshot()
+                .active_tab(window.as_str())
+                .map(|tab| tab.id.clone())
+        };
+        assert_ne!(shown(&app).as_ref(), Some(&call), "another tab is in front");
+        let _ = app.take_effects();
+        send_display_request_after(&app, &call, 4, clicked);
+        let raised = app.take_effects().iter().any(|effect| {
+            matches!(
+                effect,
+                crate::coordinator::ShellEffect::FocusWindow { window: raised } if raised == &window
+            )
+        });
+        (
+            app.display_request_for(&call).is_some(),
+            shown(&app).as_ref() == Some(&call),
+            raised,
+        )
+    }
+
+    #[test]
+    fn a_share_request_from_a_calls_mini_player_shows_its_tab_so_the_picker_can_be_seen() {
+        assert_eq!(
+            call_behind_another_tab(Some(ardia_engine::PipKind::Document), Some(true), true),
+            (true, true, true)
+        );
+    }
+
+    #[test]
+    fn a_call_that_waits_out_the_click_never_pulls_its_tab_in_front_of_another() {
+        for clicked in [Some(false), None] {
+            assert_eq!(
+                call_behind_another_tab(Some(ardia_engine::PipKind::Document), clicked, true),
+                (true, false, false),
+                "{clicked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_play_press_outside_the_mini_player_never_brings_the_calls_tab_forward_to_share() {
+        assert_eq!(
+            call_behind_another_tab(Some(ardia_engine::PipKind::Document), Some(true), false),
+            (true, false, false)
+        );
+    }
+
+    #[test]
+    fn a_hidden_tab_without_a_mini_player_of_its_own_never_comes_forward_to_share() {
+        for kind in [None, Some(ardia_engine::PipKind::Video)] {
+            assert_eq!(
+                call_behind_another_tab(kind, Some(true), true),
+                (true, false, false),
+                "{kind:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_popup_windows_share_request_gets_the_picker_in_its_home_window_and_the_answer_in_the_popup()
      {
@@ -1554,6 +1717,9 @@ mod tests {
         );
         assert!(app.media_access(&tab).screen);
         assert!(app.shared_tab(&other));
+        use ardia_state::tab_use::TabUse;
+        let sharing = |tab: &TabId| app.store.snapshot().tabs[tab].live.in_use == TabUse::SHARING;
+        assert!(sharing(&tab) && sharing(&other));
         assert_eq!(
             app.tab_capture(&other),
             Some(ardia_ui::host_data::CaptureBadge::Screen)
@@ -1573,6 +1739,7 @@ mod tests {
         pump_share(&app);
         assert!(app.tab_capture(&tab).is_none());
         assert!(!app.shared_tab(&other));
+        assert!(!sharing(&tab) && !sharing(&other));
         assert!(
             !app.capture_possible
                 .load(std::sync::atomic::Ordering::Acquire)

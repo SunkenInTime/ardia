@@ -20,6 +20,10 @@ pub(super) struct NewTabHooks {
     pub(super) rewritten_new_tab_urls: HashMap<String, Option<String>>,
     pub(super) pending_new_tabs: HashMap<TabId, Arc<AtomicBool>>,
     pub(super) decline_open_window: bool,
+    #[cfg(test)]
+    pub(super) held_activation: Option<Option<(WindowId, TabId)>>,
+    #[cfg(test)]
+    pub(super) loads_pinned_addresses: bool,
 }
 
 impl MockUiHost {
@@ -82,6 +86,74 @@ impl MockUiHost {
         self.recorded.lock().new_tab_hooks.decline_open_window = decline;
     }
 
+    #[cfg(test)]
+    pub(crate) fn load_pinned_addresses(&self) {
+        self.recorded.lock().new_tab_hooks.loads_pinned_addresses = true;
+    }
+
+    #[cfg(test)]
+    fn load_pinned_address(&self, tab: TabId) {
+        let state = self.store.snapshot();
+        let home = state.tab(tab.as_str()).and_then(|t| t.pinned_url.clone());
+        let Some(home) = home else {
+            return;
+        };
+        let input = home.clone();
+        self.act(Action::Navigate { tab, input });
+        let state = self.store.snapshot();
+        let mut tabs = state.tabs.values();
+        let Some(loading) = tabs.find(|t| t.live.navigation.as_ref() == Some(&home)) else {
+            return;
+        };
+        let update = ardia_state::actions::PageUpdate {
+            url: Some(home),
+            ..Default::default()
+        };
+        let tab = loading.id.clone();
+        self.act(Action::UpdatePage { tab, update });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_activation(&self) {
+        self.recorded.lock().new_tab_hooks.held_activation = Some(None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn release_activation(&self) {
+        let held = self.recorded.lock().new_tab_hooks.held_activation.take();
+        let (window, tab) = held.flatten().expect("a click asked for the tab");
+        let state = self.store.snapshot();
+        let waits = state.tab(tab.as_str()).filter(|t| t.window_id == window);
+        if waits.is_some_and(|t| !t.page.has_page()) {
+            self.act(Action::ActivateTab { tab });
+        }
+    }
+
+    #[cfg(test)]
+    fn dispatch_like_the_app(&self, action: Action) -> Option<Action> {
+        let state = self.store.snapshot();
+        match action {
+            Action::ActivateTab { tab } => {
+                let mut recorded = self.recorded.lock();
+                let Some(held) = &mut recorded.new_tab_hooks.held_activation else {
+                    return Some(Action::ActivateTab { tab });
+                };
+                let window = state.tab(tab.as_str()).map(|t| t.window_id.clone());
+                *held = window.map(|window| (window, tab));
+                None
+            }
+            Action::ReturnToPinnedUrl { tab } => {
+                let loads = self.recorded.lock().new_tab_hooks.loads_pinned_addresses;
+                if !loads {
+                    return Some(Action::ReturnToPinnedUrl { tab });
+                }
+                self.load_pinned_address(tab);
+                None
+            }
+            other => Some(other),
+        }
+    }
+
     pub(super) fn save_onboarding_impl(&self, record: crate::host::OnboardingRecord) {
         #[cfg(any(test, feature = "preview"))]
         {
@@ -97,6 +169,10 @@ impl MockUiHost {
         {
             return;
         }
+        #[cfg(test)]
+        let Some(action) = self.dispatch_like_the_app(action) else {
+            return;
+        };
         if let Action::NewTab { window, tab } = action {
             let _ = self.dispatch_new_tab_impl(window, tab);
             return;

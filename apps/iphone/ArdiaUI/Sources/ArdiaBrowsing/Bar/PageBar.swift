@@ -50,6 +50,7 @@ struct PageBar: View {
   @Environment(\.deckTransition) private var deckTransition
   @State private var labelWidth: CGFloat = 100
   @State private var labelSlot: CGFloat = 200
+  @State private var hostLeading: CGFloat?
 
   private var fold: CGFloat { presentation == .folded ? 1 : 0 }
   private var hidden: Bool { presentation == .hidden }
@@ -57,7 +58,7 @@ struct PageBar: View {
   private var showsForward: Bool { page.canGoForward }
 
   var body: some View {
-    PullGlassContainer(gap: geometry.gap) {
+    GlassEffectContainer(spacing: GlassTokens.barMergeSpacing) {
       ZStack {
         if presentation == .expanded {
           row
@@ -99,11 +100,12 @@ struct PageBar: View {
     let tabs = geometry.tabsButton
     return ZStack {
       navButton
-        .frame(width: nav.width, height: geometry.control)
-        .overlay(alignment: .leading) {
+        .frame(width: nav.width, height: nav.height, alignment: geometry.strip == nil ? .center : .bottom)
+        .overlay(alignment: geometry.strip == nil ? .leading : .bottom) {
           PullGhost(fold: fold) { bar in
-            PullLeadingGhost(spaces: bar.spaces)
+            PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
               .frame(width: geometry.control, height: geometry.control)
+              .offset(y: geometry.pullGhostDrop)
           }
         }
         .clipShape(.capsule)
@@ -225,11 +227,12 @@ struct PageBar: View {
     .background { loadingLine.modifier(PullGlyphs()) }
     .overlay(alignment: .leading) { sharedLabel.modifier(PullGlyphs()) }
     .background { measuredLabel }
+    .coordinateSpace(.named(AddressSpace.name))
     .clipShape(.capsule)
     .presentationSource(.reader)
     .handedOff(hiddenAnchor == .address)
     .materializedGlass(true, glass, in: .capsule, handedOff: hiddenAnchor == .address, clarity: clarity)
-    .searchAnchor(.address, shape: .capsule, glyph: .host(page.barHost), tint: anchorTint)
+    .searchAnchor(.address, shape: .capsule, glyph: .host(page.barHost), tint: anchorTint, glyphLeading: hostLeading, ends: BarGlyph.addressEnds)
     .modifier(MorphID(id: .address, namespace: morph))
     .contentShape(.contextMenuPreview, Capsule())
     .contextMenu { addressMenu }
@@ -271,10 +274,14 @@ struct PageBar: View {
   }
 
   private var navButton: some View {
-    HStack(spacing: 0) {
+    let layout = AnyLayout.bar(strip: geometry.strip, gap: 0)
+    return layout {
       navGlyph("chevron.left", label: String(localized: "Back"), enabled: page.canGoBack, action: actions.goBack)
+        .frame(height: geometry.strip?.control)
       if showsForward {
         navGlyph("chevron.right", label: String(localized: "Forward"), enabled: true, action: actions.goForward)
+          .frame(height: geometry.strip == nil ? nil : geometry.navSlot)
+          .padding(.bottom, geometry.strip?.control ?? 0)
           .transition(.opacity)
       }
     }
@@ -314,7 +321,7 @@ struct PageBar: View {
         .padding(.trailing, BarLabel.spacing)
         .accessibilityHidden(true)
     } else if !incognito {
-      Favicon(image: nil, pageURL: page.url?.absoluteString, size: size)
+      Favicon(image: nil, pageURL: page.url?.absoluteString, isPrivate: incognito, size: size)
         .frame(width: size * siteIcon, alignment: .leading)
         .opacity(siteIcon)
         .padding(.trailing, BarLabel.spacing * siteIcon)
@@ -339,7 +346,11 @@ struct PageBar: View {
   }
 
   private var sharedLabel: some View {
-    addressLabel(siteIcon: fold) { HostText(host: page.barHost).fixedFont(.barHost) }
+    addressLabel(siteIcon: fold) {
+      HostText(host: page.barHost)
+        .fixedFont(.barHost)
+        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(AddressSpace.name)).minX } action: { hostLeading = $0 }
+    }
       .frame(width: fold == 1 ? labelWidth : labelSlot, alignment: fold == 1 ? .leading : .center)
       .scaleEffect(fold == 1 ? BarLabel.pillScale : 1, anchor: .leading)
       .padding(.leading, fold == 1 ? BarLabel.pillLeading : geometry.control)
@@ -364,19 +375,6 @@ struct PageBar: View {
     .fixedSize()
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pillWidth = $0 }
     .foregroundStyle(.primary)
-  }
-}
-
-private struct PullGlassContainer<Content: View>: View {
-  let gap: CGFloat
-  @ViewBuilder let content: Content
-  @Environment(\.deckTransition) private var deckTransition
-
-  var body: some View {
-    let ghosts = deckTransition?.bar?.ghosts ?? 0
-    GlassEffectContainer(spacing: GlassTokens.barMergeSpacing + (min(gap, GlassTokens.barMergeSpacing) - GlassTokens.barMergeSpacing) * ghosts) {
-      content
-    }
   }
 }
 
@@ -406,12 +404,34 @@ private struct PullGhost<Ghost: View>: View {
 
 private struct PullLeadingGhost: View {
   let spaces: Bool
+  var incognito = false
 
   var body: some View {
     if spaces {
       Image(systemName: "laptopcomputer").font(.system(size: BarGlyph.deckGhost, weight: .medium))
     } else {
-      IncognitoEyes(isOpen: true, size: 20)
+      IncognitoEyes(isOpen: !incognito, size: 20)
+    }
+  }
+}
+
+struct DeckRaisedStandIn: View {
+  let geometry: BarGeometry
+  let incognito: Bool
+  @Environment(\.deckTransition) private var deckTransition
+  @Environment(\.glassClarity) private var clarity
+
+  var body: some View {
+    if let frame = geometry.deckRaisedButton, let bar = deckTransition?.bar, bar.handed {
+      PullLeadingGhost(spaces: bar.spaces, incognito: incognito)
+        .fontWeight(.medium)
+        .foregroundStyle(.primary)
+        .frame(width: frame.width, height: frame.height)
+        .clarityGlass(GlassTokens.glass(clarity: clarity, interactive: false, tint: nil, incognito: incognito), clarity: clarity, in: .circle)
+        .position(x: frame.midX, y: frame.midY)
+        .incognitoGlassScheme(incognito)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
   }
 }
@@ -442,6 +462,7 @@ private enum BarGlyph {
   static let nav: CGFloat = 19 * pointPerSide
   static let search: CGFloat = 17 * pointPerSide
   static let menu: CGFloat = 23.3 * pointPerSide
+  static let addressEnds = SearchAnchorEnds(leading: "magnifyingglass", leadingSize: search, trailing: "ellipsis", trailingSize: menu)
   static let deckGhost: CGFloat = 18
   static let deckSearch: CGFloat = 14
 }
@@ -463,6 +484,10 @@ extension Color {
   init(rgb: RGB) {
     self = RGBA(rgb).color
   }
+}
+
+private nonisolated enum AddressSpace {
+  static let name = "pageBarAddress"
 }
 
 struct HostText: View {

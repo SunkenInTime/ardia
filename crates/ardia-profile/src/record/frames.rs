@@ -8,7 +8,7 @@ use crate::trace;
 
 use super::{
     Culprit, Deciding, ENABLED, LAST_ACTIVE_NS, began_in_period, began_this_period, current_period,
-    note_done, note_last_input, now_ns, ns_at, offer_culprit, settle_opens,
+    note_done, note_last_input, now_ns, ns_at, offer_culprit, settle_opens, slept_between_ns,
 };
 
 pub const FRAME_BUDGET_US: u64 = 16_667;
@@ -387,7 +387,9 @@ pub(crate) fn record_frame(slot: FrameSlot, window: u64, frame: &PresentedFrame,
     let handoff = frame.handoff();
     let total = frame.total();
     let deciding = Deciding::begin();
-    let frame_counted = deciding.is_some() && began_this_period(ns_at(frame.draw_start));
+    let slept_ns = slept_between_ns(ns_at(frame.draw_start), ns_at(frame.submitted_at));
+    let frame_counted =
+        slept_ns == 0 && deciding.is_some() && began_this_period(ns_at(frame.draw_start));
     if frame_counted {
         histograms[FrameMetric::Layout as usize].record(frame.layout);
         histograms[FrameMetric::Prepaint as usize].record(frame.prepaint);
@@ -404,7 +406,7 @@ pub(crate) fn record_frame(slot: FrameSlot, window: u64, frame: &PresentedFrame,
             stats.dropped.fetch_add(dropped, Relaxed);
         }
     }
-    let total_us = total.as_micros() as u64;
+    let awake_us = (total.as_micros() as u64).saturating_sub(slept_ns / 1_000);
     let end_ns = ns_at(frame.submitted_at);
     let (input, input_period) = if window == 0 {
         (0, 0)
@@ -428,7 +430,7 @@ pub(crate) fn record_frame(slot: FrameSlot, window: u64, frame: &PresentedFrame,
         histograms[FrameMetric::InputToFrame as usize].record_us(ns / 1_000);
     }
     LAST_ACTIVE_NS.store(end_ns, Relaxed);
-    offer_culprit(Culprit::Frame(slot), total_us);
+    offer_culprit(Culprit::Frame(slot), awake_us);
     note_done(Culprit::Frame(slot), ns_at(frame.draw_start), end_ns);
     settle_opens(window, end_ns, deciding.is_some());
     drop(deciding);

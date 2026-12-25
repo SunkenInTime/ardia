@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-profile/src/freeze/linux.rs",
+  "stubs": {
+    "symbol": "desktop-only:only-macos-records-a-system-image"
+  }
+}

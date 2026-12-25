@@ -1,0 +1,21 @@
+diff --git a/components/value_store/lazy_leveldb.cc b/components/value_store/lazy_leveldb.cc
+--- a/components/value_store/lazy_leveldb.cc
++++ b/components/value_store/lazy_leveldb.cc
+@@ -12,6 +12,7 @@
+ #include "base/metrics/histogram.h"
+ #include "base/strings/string_util.h"
+ #include "third_party/leveldatabase/env_chromium.h"
++#include "third_party/leveldatabase/src/include/leveldb/filter_policy.h"
+ #include "third_party/leveldatabase/src/include/leveldb/iterator.h"
+ #include "third_party/leveldatabase/src/include/leveldb/write_batch.h"
+ 
+@@ -64,6 +65,9 @@ LazyLevelDb::LazyLevelDb(const std::string& uma_client_name,
+     : db_path_(path) {
+   open_options_.create_if_missing = true;
+   open_options_.paranoid_checks = true;
++  static const leveldb::FilterPolicy* g_filter_policy =
++      leveldb::NewBloomFilterPolicy(10);
++  open_options_.filter_policy = g_filter_policy;
+ 
+   read_options_.verify_checksums = true;
+ 

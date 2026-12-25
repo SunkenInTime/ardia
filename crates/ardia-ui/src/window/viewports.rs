@@ -4,17 +4,17 @@ use std::rc::Rc;
 
 use ardia_state::TabId;
 use gpui::{
-    AnyElement, App, Bounds, Element, Focusable as _, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, NativeView, ParentElement, Pixels, SharedString, Styled, Window, div,
-    prelude::*,
+    AnyElement, App, Bounds, Corners, Element, Focusable as _, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, NativeView, ParentElement, Pixels, SharedString,
+    Styled, Window, div, prelude::*,
 };
 
 use crate::content::web_slot::PageSlots;
 
 #[derive(Default)]
 struct Mounts {
-    declared: Vec<(TabId, f32)>,
-    previous: Vec<(TabId, f32)>,
+    declared: Vec<(TabId, Corners<f32>)>,
+    previous: Vec<(TabId, Corners<f32>)>,
     views: HashMap<TabId, NativeView>,
     drawn: HashMap<TabId, AnyElement>,
     drawn_ids: HashSet<TabId>,
@@ -89,7 +89,7 @@ pub(crate) fn awake(
 }
 
 pub(crate) struct Frame {
-    pub mounted: Vec<(TabId, f32)>,
+    pub mounted: Vec<(TabId, Corners<f32>)>,
     pub unmounted: Vec<TabId>,
 }
 
@@ -221,19 +221,19 @@ fn record_bounds(
     })
 }
 
-fn redeclare(window: gpui::WindowId, tab: &TabId, radius: f32) {
+fn redeclare(window: gpui::WindowId, tab: &TabId, corners: Corners<f32>) {
     MOUNTS.with_borrow_mut(|all| {
         if let Some(mounts) = all.get_mut(&window)
             && mounts.allowed.contains(tab)
             && mounts.declared.len() < MAX_VIEWPORTS_PER_WINDOW
             && !mounts.declared.iter().any(|(kept, _)| kept == tab)
         {
-            mounts.declared.push((tab.clone(), radius));
+            mounts.declared.push((tab.clone(), corners));
         }
     });
 }
 
-fn undeclared(window: gpui::WindowId) -> Vec<(TabId, f32, Option<NativeView>)> {
+fn undeclared(window: gpui::WindowId) -> Vec<(TabId, Corners<f32>, Option<NativeView>)> {
     MOUNTS.with_borrow(|all| {
         let Some(mounts) = all.get(&window) else {
             return Vec::new();
@@ -242,7 +242,7 @@ fn undeclared(window: gpui::WindowId) -> Vec<(TabId, f32, Option<NativeView>)> {
             .previous
             .iter()
             .filter(|(tab, _)| !mounts.declared.iter().any(|(kept, _)| kept == tab))
-            .map(|(tab, radius)| (tab.clone(), *radius, mounts.views.get(tab).cloned()))
+            .map(|(tab, corners)| (tab.clone(), *corners, mounts.views.get(tab).cloned()))
             .collect()
     })
 }
@@ -313,7 +313,7 @@ enum Placement {
     Capped,
 }
 
-fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
+fn place(window: gpui::WindowId, tab: &TabId, corners: Corners<f32>) -> Placement {
     MOUNTS.with_borrow_mut(|all| {
         let Some(mounts) = all.get_mut(&window) else {
             return Placement::Foreign;
@@ -333,7 +333,7 @@ fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
             mounts.capped += 1;
             return Placement::Capped;
         }
-        mounts.declared.push((tab.clone(), radius));
+        mounts.declared.push((tab.clone(), corners));
         Placement::Live {
             view: mounts.views.get(tab).cloned(),
             drawn: mounts.drawn.remove(tab),
@@ -345,7 +345,8 @@ fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
 
 pub struct TabViewport {
     tab: TabId,
-    radius: f32,
+    corners: Corners<f32>,
+    explicit_corners: bool,
     child: Option<AnyElement>,
     live: bool,
     pane: Option<gpui::EntityId>,
@@ -355,7 +356,8 @@ pub struct TabViewport {
 pub fn tab_viewport(tab: TabId) -> TabViewport {
     TabViewport {
         tab,
-        radius: 0.0,
+        corners: Corners::default(),
+        explicit_corners: false,
         child: None,
         live: false,
         pane: crate::window::panes::drawing_pane(),
@@ -363,32 +365,51 @@ pub fn tab_viewport(tab: TabId) -> TabViewport {
     }
 }
 
+fn clamp_corner(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 64.0)
+    } else {
+        0.0
+    }
+}
+
 impl TabViewport {
     pub fn radius(mut self, radius: f32) -> Self {
-        self.radius = if radius.is_finite() {
-            radius.clamp(0.0, 64.0)
-        } else {
-            0.0
-        };
+        self.corners = Corners::all(clamp_corner(radius));
+        self.explicit_corners = true;
         self
     }
 
-    fn keep_across_reuse(&self, window: gpui::WindowId) {
+    pub fn corners(mut self, corners: Corners<f32>) -> Self {
+        self.corners = corners.map(|r| clamp_corner(*r));
+        self.explicit_corners = true;
+        self
+    }
+
+    fn effective_corners(&self) -> Corners<f32> {
+        let host = crate::primitives::plugin_surface::current_host_corners();
+        crate::primitives::plugin_surface::merge_corners(
+            self.explicit_corners.then_some(self.corners),
+            host,
+        )
+    }
+
+    fn keep_across_reuse(&self, window: gpui::WindowId, corners: Corners<f32>) {
         crate::window::panes::note_hole_in(self.pane);
         crate::window::parts::note_hole_in(&self.parts);
         let tab = self.tab.clone();
-        let radius = self.radius;
         crate::window::parts::on_reuse(|| {
-            Rc::new(move |_: &mut Window, _: &mut App| redeclare(window, &tab, radius))
+            Rc::new(move |_: &mut Window, _: &mut App| redeclare(window, &tab, corners))
         });
     }
 
     fn build(&mut self, window: &mut Window) -> AnyElement {
         let id = window.window_handle().window_id();
-        let placement = place(id, &self.tab, self.radius);
+        let corners = self.effective_corners();
+        let placement = place(id, &self.tab, corners);
         self.live = matches!(placement, Placement::Live { .. });
         if self.live {
-            self.keep_across_reuse(id);
+            self.keep_across_reuse(id, corners);
         }
         let kind = match placement {
             Placement::Live { .. } => "tab-viewport",
@@ -403,7 +424,10 @@ impl TabViewport {
             .size_full()
             .relative()
             .overflow_hidden()
-            .rounded(crate::scale::px(self.radius));
+            .rounded_tl(crate::scale::px(corners.top_left))
+            .rounded_tr(crate::scale::px(corners.top_right))
+            .rounded_bl(crate::scale::px(corners.bottom_left))
+            .rounded_br(crate::scale::px(corners.bottom_right));
         match placement {
             Placement::Live {
                 view,
@@ -424,7 +448,9 @@ impl TabViewport {
                 match (drawn, docked) {
                     (Some(drawn), _) => {
                         crate::window::viewport_focus::activates_on_press(shell, &self.tab)
-                            .child(drawn)
+                            .child(crate::primitives::plugin_surface::rounded_clip_frame(
+                                corners, drawn,
+                            ))
                             .into_any_element()
                     }
                     (None, Some((docked, split))) => shell

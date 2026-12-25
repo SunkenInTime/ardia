@@ -7,7 +7,7 @@ nonisolated public enum ArchiveInterval: String, CaseIterable, Hashable, Sendabl
   case week
   case never
 
-  public static let standard = ArchiveInterval.day
+  public static let standard = ArchiveInterval.never
 
   public var hours: Int? {
     switch self {

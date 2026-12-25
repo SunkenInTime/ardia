@@ -7,6 +7,11 @@ use crate::state::{BrowserState, TabMap};
 use crate::tabs::Tab;
 use crate::windows::{BrowserWindow, WindowKind};
 
+mod leaving_pages;
+mod on_screen;
+pub use leaving_pages::leave_shared_pages;
+use on_screen::{on_screen_in_front, shown_in};
+
 pub fn holder_of_page(tab: Option<&Tab>) -> Option<&TabId> {
     match &tab?.page.kind {
         PageKind::Frozen { holder } => Some(holder),
@@ -152,6 +157,7 @@ fn holds(s: &BrowserState, holder: Option<&Tab>, copy: &Tab) -> bool {
         && family_of(s, h, copy)
         && h.pin_key() == copy.pin_key()
         && has_page(h)
+        && s.in_pinned_container(h.id.as_str()) == s.in_pinned_container(copy.id.as_str())
 }
 
 pub fn open_pages(s: &BrowserState, id: &TabId) -> Vec<TabId> {
@@ -439,12 +445,6 @@ fn swap_pin_page_in(next: &mut BrowserState, id: &TabId) -> Option<TabId> {
     Some(a)
 }
 
-fn shown_in(s: &BrowserState, t: &Tab) -> bool {
-    s.windows.get(&t.window_id).is_some_and(|w| {
-        w.profile_id == t.profile_id && w.active_tab_ids.get(&t.profile_id) == Some(&t.id)
-    })
-}
-
 fn split_leavers(s: &BrowserState, prev: &BrowserState) -> Vec<TabId> {
     if Arc::ptr_eq(&s.splits, &prev.splits) {
         return Vec::new();
@@ -510,6 +510,7 @@ fn one_owner_per_pin(
     if candidates.is_empty() {
         return None;
     }
+    let in_front = on_screen_in_front(prev);
     let mut view = s.clone();
     let mut touched = false;
     for id in &candidates {
@@ -530,11 +531,11 @@ fn one_owner_per_pin(
         }
         let newcomer = gained.contains(&c.id) && prev.split_of(c.id.as_str()).is_none();
         let rank = |t: &Tab| {
-            if joined.contains(&c.id) && shown_in(&view, t) {
-                i64::MAX
-            } else {
-                t.last_active_at
-            }
+            (
+                in_front.contains(&t.id),
+                joined.contains(&c.id) && shown_in(&view, t),
+                t.last_active_at,
+            )
         };
         let Some(mut keeper) = std::iter::once(&c)
             .filter(|_| !newcomer)
@@ -882,6 +883,7 @@ pub(crate) mod tests {
 
         let (a, b) = (TabId::new("a"), TabId::new("b"));
         let mut prev = two_windows();
+        Arc::make_mut(&mut prev.focus_order).reverse();
         let tabs = Arc::make_mut(&mut prev.tabs);
         let keeper = Arc::make_mut(tabs.get_mut(&a).unwrap());
         keeper.pinned_url = Some(keeper.url.clone());

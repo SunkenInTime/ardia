@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::devtools::{forget_inspection, inspect_owner, inspection_events, watch_inspection};
+use super::devtools::{
+    Loss, TRANSPORT_LOSS, forget_inspection, inspect_owner, inspection_events, watch_inspection,
+};
 use super::issues::{MAX_ISSUES, describe_issues};
 use super::kit::{bad, failed, or_done, refused};
 use super::source_maps::{MAX_MAPS_PER_CALL, Resolver};
@@ -83,6 +85,8 @@ pub struct Inspection {
     owner: String,
     session: i64,
     enabled: parking_lot::Mutex<Vec<&'static str>>,
+    lost: parking_lot::Mutex<Loss>,
+    reading: futures::lock::Mutex<()>,
 }
 
 impl Inspection {
@@ -124,7 +128,27 @@ impl Inspection {
             owner,
             session,
             enabled: parking_lot::Mutex::new(Vec::new()),
+            lost: parking_lot::Mutex::default(),
+            reading: futures::lock::Mutex::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub fn watching(session: i64) -> Self {
+        Self::watching_on(ardia_engine::MockBrowserEngine::started(), session)
+    }
+
+    #[cfg(test)]
+    fn watching_on(engine: ardia_engine::MockBrowserEngine, session: i64) -> Self {
+        Self {
+            engine: std::sync::Arc::new(engine),
+            profile: String::new(),
+            owner: "o".into(),
+            session,
+            enabled: parking_lot::Mutex::new(Vec::new()),
+            lost: parking_lot::Mutex::default(),
+            reading: futures::lock::Mutex::default(),
+        }
     }
 
     pub async fn send(&self, method: &str, params: Value) -> Result<Value, ControlError> {
@@ -145,8 +169,34 @@ impl Inspection {
         inspection_reply(&reply)
     }
 
-    pub fn events(&self) -> Result<Vec<(String, Value)>, ControlError> {
-        inspection_events(self.session).ok_or_else(|| failed(SESSION_ENDED))
+    pub async fn events(&self) -> Result<Vec<(String, Value)>, ControlError> {
+        let events = inspection_events(self.session)
+            .await
+            .ok_or_else(|| failed(SESSION_ENDED))?;
+        for (_, told) in events.iter().filter(|(method, _)| method == TRANSPORT_LOSS) {
+            self.lost.lock().add(Loss::told_by(told));
+        }
+        Ok(events)
+    }
+
+    pub async fn read_each(
+        &self,
+        wanted: &str,
+        mut record: impl FnMut(&Value),
+    ) -> Result<(), ControlError> {
+        let _turn = self.reading.lock().await;
+        let events = self.events().await?;
+        if self.is_closed() {
+            return Err(failed(SESSION_ENDED));
+        }
+        for (_, params) in events.iter().filter(|(method, _)| method == wanted) {
+            record(params);
+        }
+        Ok(())
+    }
+
+    pub fn mark_truncated(&self, answer: &mut Value) {
+        self.lost.lock().mark(answer);
     }
 
     pub fn session(&self) -> i64 {
@@ -213,7 +263,7 @@ fn issues(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             Err(problem) => Err(problem),
             Ok(_) => {
                 let _ = timer(wait).await;
-                inspection.events()
+                inspection.events().await
             }
         };
         inspection.close();
@@ -233,6 +283,7 @@ fn issues(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             described["issues"].as_array().map_or(0, Vec::len),
         );
         described["tab"] = json!(tab.as_str());
+        inspection.mark_truncated(&mut described);
         done(Ok(described))
     });
 }
@@ -270,7 +321,7 @@ async fn styles_in(
         .send("CSS.getComputedStyleForNode", json!({ "nodeId": node }))
         .await?;
     let mut headers = std::collections::HashMap::new();
-    for (method, params) in inspection.events()? {
+    for (method, params) in inspection.events().await? {
         if method == "CSS.styleSheetAdded"
             && headers.len() < 5000
             && let Some((id, header)) = super::cascade::header_of(&params)
@@ -281,10 +332,12 @@ async fn styles_in(
     let wanted = properties
         .filter(|p| !p.is_empty())
         .unwrap_or_else(|| super::cascade::declared_properties(&matched));
-    Ok(json!({
+    let mut result = json!({
         "selector": selector,
         "properties": super::cascade::cascade_for(&matched, &computed, &wanted, &headers),
-    }))
+    });
+    inspection.mark_truncated(&mut result);
+    Ok(result)
 }
 
 fn styles(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
@@ -349,7 +402,7 @@ fn cause_chain(_: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlEr
 
 pub const METHODS: &[SocketMethod] = &[
     method! {
-        "devtools.issues", false, Later(issues) wait Some(Duration::from_secs(30)), "{tab, issues:[{code, kind, severity, title, explanation, fix, reasons, affected:{request, nodeId, frameId, source, cookie}}], dropped, byKind}",
+        "devtools.issues", false, Later(issues) wait Some(Duration::from_secs(30)), "{tab, issues:[{code, kind, severity, title, explanation, fix, reasons, affected:{request, nodeId, frameId, source, cookie}}], dropped, byKind, truncated?, eventsDropped?}",
         "DevTools Issues for a tab (CORS, cookies and SameSite, Content Security Policy, mixed content, deprecations, …), each explained with a fix and the affected request, element, source line or cookie (never its value). Or explain Audits.issueAdded payloads you pass as issues",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
@@ -358,7 +411,7 @@ pub const METHODS: &[SocketMethod] = &[
         }, "required": [], "additionalProperties": false })
     },
     method! {
-        "devtools.styles", false, Later(styles) wait Some(Duration::from_secs(60)), "{tab, selector, properties:[{property, computed, winner:{value, important, origin, selector, specificity, source, inheritedFrom}, overridden:[{…, reason}]}]}",
+        "devtools.styles", false, Later(styles) wait Some(Duration::from_secs(60)), "{tab, selector, properties:[{property, computed, winner:{value, important, origin, selector, specificity, source, inheritedFrom}, overridden:[{…, reason}]}], truncated?, eventsDropped?}",
         "Which CSS rule wins for each property of the first element matching a selector: the winning declaration with its selector, specificity, origin and stylesheet line, every overridden one with why it lost, and the computed value. Without properties, the ones the page's own rules set",
         json!({ "type": "object", "properties": {
             "tab": { "type": "string", "description": "A tab id from windows or tabs.list" },
@@ -406,6 +459,36 @@ mod tests {
             inspection_reply(&json!({ "result": { "matched": 1 } })).expect("normal reply"),
             json!({ "matched": 1 })
         );
+    }
+
+    #[test]
+    fn styles_say_they_are_truncated_only_when_the_inspection_lost_events() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let engine = ardia_engine::MockBrowserEngine::started();
+        engine.set_service_handler("ac_cli_devtools_send", |_, args| {
+            Ok(json!({ "result": match args["method"].as_str() {
+                Some("DOM.getDocument") => json!({ "root": { "nodeId": 1 } }),
+                Some("DOM.querySelector") => json!({ "nodeId": 2 }),
+                _ => json!({}),
+            } }))
+        });
+        watch_inspection(1, "", "o");
+        let inspection = Inspection::watching_on(engine, 1);
+        for (dropped, want) in [(0, Value::Null), (3, json!(true))] {
+            crate::control_ops::devtools::route(
+                &json!({ "session": 1, "method": "Page.noise", "dropped": dropped }),
+            );
+            let answer = futures::executor::block_on(styles_in(&inspection, "p", None));
+            let answer = answer.expect("styles");
+            assert_eq!(answer["truncated"], want);
+            let count = (dropped > 0).then(|| json!(dropped));
+            assert_eq!(answer.get("eventsDropped"), count.as_ref());
+        }
+        crate::control_ops::devtools::lose_from_every_inspection();
+        let answer = futures::executor::block_on(styles_in(&inspection, "p", None));
+        let answer = answer.expect("styles");
+        assert_eq!(answer["truncated"], true);
+        assert_eq!(answer.get("eventsDropped"), Some(&Value::Null));
     }
 
     #[test]

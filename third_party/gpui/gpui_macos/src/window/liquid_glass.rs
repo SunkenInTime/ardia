@@ -1388,6 +1388,9 @@ impl PoolOps<Retained<NSView>, GlassPlacement> for GlassOps<'_> {
             mutated = true;
             if let Some(old_superview) = unsafe { view.superview() } {
                 self.dirty_slots.push(Retained::as_ptr(&old_superview));
+                if !ptr::eq(&*old_superview, slot.unwrap_or(self.host)) {
+                    view.removeFromSuperview();
+                }
             }
             super::native_views::anchor_to_metal(view, slot.is_none());
             match slot {

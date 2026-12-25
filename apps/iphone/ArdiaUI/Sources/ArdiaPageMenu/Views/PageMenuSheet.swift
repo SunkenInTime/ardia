@@ -67,9 +67,7 @@ struct PageMenuSheet: View {
     case .reader: run(.reader)
     case .find: run(.find)
     case .share: run(.share)
-    case .copyLink:
-      run(.copyLink)
-      show(PageMenuLayout.copiedFeedback)
+    case .copyLink: run(.copyLink)
     }
   }
 
@@ -85,6 +83,7 @@ struct PageMenuSheet: View {
     if case .toggleReadingList = action, let facts = source.facts {
       show(PageMenuLayout.readingListFeedback(wasSaved: PageMenuLayout.isSavedForLater(facts)))
     }
+    if action == .copyLink || action == .copyLinkAsMarkdown { show(PageMenuLayout.copiedFeedback) }
     guard PageMenuLayout.closesMenu(action) else {
       source.perform(action)
       return

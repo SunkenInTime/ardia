@@ -8,6 +8,7 @@ public struct DeckRoot: View {
   @Environment(DeckController.self) private var controller
   @Environment(\.colorScheme) private var scheme
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.screenSpace) private var screenSpace
   @State private var driver = DeckStackDriver()
   @State private var openingTab: DeckTab?
   @State private var actions = DeckCardActions()
@@ -25,7 +26,10 @@ public struct DeckRoot: View {
       let bottom = containerBottom ?? proxy.safeAreaInsets.bottom
       let geometry = DeckGeometry(
         screen: screen, safeTop: proxy.safeAreaInsets.top, safeSide: safeSide, safeBottom: bottom,
-        keyboardBottom: app.shell.search == nil && proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0
+        keyboardBottom: app.shell.search == nil && proxy.safeAreaInsets.bottom > bottom ? proxy.safeAreaInsets.bottom : 0,
+        strip: BarStrip(
+          hinge: screenSpace.hinge, safeLeading: proxy.safeAreaInsets.leading, safeTrailing: proxy.safeAreaInsets.trailing, control: BarInsets.control
+        )
       )
       DeckSurface(
         deck: controller.deck,
@@ -55,6 +59,7 @@ public struct DeckRoot: View {
       openingTab = nil
     }
     .onChange(of: app.tabs.revision) { _, _ in controller.deck.refresh() }
+    .hidesInAppSwitcher(whileShowingIncognito: controller.deck.showsIncognito)
   }
 
   private func enter() {
@@ -71,9 +76,7 @@ public struct DeckRoot: View {
     let transition = controller.transition
     let deck = controller.deck
     deck.pageWidth = geometry.width
-    transition.screen = CGSize(width: geometry.width, height: geometry.height)
-    transition.screenCorner = geometry.screenCorner
-    transition.barTop = geometry.insets.barTopFromBottom
+    transition.fit(geometry)
     transition.spacesInBar = { [weak deck] in deck?.snapshot.syncOn ?? false }
     transition.reduceMotion = reduceMotion
     let slot: (String) -> CGRect? = { [weak deck] id in deck?.cardFrame(of: id, geometry: geometry) }
@@ -87,9 +90,10 @@ public struct DeckRoot: View {
     actions.open = { tab, frame in open(tab, from: frame, geometry: geometry) }
     actions.close = { tab in close(tab, geometry: geometry) }
     actions.copy = { tab in
-      DeckPasteboard.copy(tab.url, isPrivate: tab.isPrivate)
+      DeckPasteboard.copy(tab.url, isPrivate: tab.isPrivate, core: app.core)
       app.toasts.show(.copiedLink())
     }
+    actions.cleanLink = { app.core.cleanLink($0).url }
     actions.pin = { [weak deck] tab in deck?.togglePin(tab) }
     actions.menu = { [weak deck] tab, phase in
       switch phase {
@@ -171,8 +175,7 @@ public struct DeckRoot: View {
   }
 
   private func newTab(_ incognito: Bool) {
-    app.isIncognito = incognito
-    app.send(.openSearch(SearchSession(anchor: .deckPlus, incognito: incognito)))
+    app.openSearch(SearchSession(anchor: .deckPlus, incognito: incognito))
   }
 }
 #endif

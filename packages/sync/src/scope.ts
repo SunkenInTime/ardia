@@ -219,8 +219,6 @@ export function restoreJournal(state: ScopeState, batches: LogFile[], clock: Clo
   state.seq = Math.max(state.seq, written);
 }
 
-export const writtenSeq = (state: ScopeState) => state.seq - (state.journal?.length ?? 0);
-
 export async function pull(state: ScopeState, transport: Transport, scope: string, clock: Clock, now: number, options: ScopeOptions = {}) {
   const { damagedGiveUp } = { ...DEFAULTS, ...options };
   const bounded = options.maxPayloadBytes !== undefined;

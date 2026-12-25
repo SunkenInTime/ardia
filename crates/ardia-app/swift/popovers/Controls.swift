@@ -333,12 +333,12 @@ enum PopoverContent {
   }
 
   static var fillsUnderArrow: Bool {
-    if #available(macOS 14.0, *) { return true }
+    if #available(macOS 26.0, *) { return true }
     return false
   }
 
   static func fill(glass: Bool) -> NSColor {
-    usesGlass(glass) || !fillsUnderArrow ? .clear : .windowBackgroundColor
+    usesGlass(glass) ? .clear : .windowBackgroundColor
   }
 
   static func controller(body: NSView, glass: Bool, style: PopoverStyle, bottom: CGFloat? = nil) -> NSViewController {

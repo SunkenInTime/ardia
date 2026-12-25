@@ -38,6 +38,23 @@ function publishedAssets(version, optional = false) {
   return assets;
 }
 
+function publishedAndroid() {
+  const jq = '.[] | select(.tag_name | startswith("android-v")) | {tag_name, draft, assets: [.assets[] | {name, state}]}';
+  let result;
+  try {
+    result = execFileSync("gh", ["api", "--paginate", `repos/${REPO}/releases?per_page=100`, "--jq", jq], { encoding: "utf8", stdio: "pipe" });
+  } catch (error) {
+    console.warn(`Warning: keeping Android ${release.android} after GitHub lookup failed: ${error.stderr?.trim() || error.message}`);
+    return release.android;
+  }
+  const versions = result.split("\n").filter(Boolean).map((line) => JSON.parse(line)).flatMap(({ tag_name, draft, assets }) => {
+    const version = tag_name.slice("android-v".length);
+    const uploaded = assets.some(({ name, state }) => name === `Ardia-${version}.apk` && state === "uploaded");
+    return !draft && uploaded && channelOf(version) === "stable" ? [version] : [];
+  });
+  return versions.sort(compareVersions).at(-1) ?? release.android;
+}
+
 function newerThan(version, current) {
   return !current || compareVersions(version, current) > 0;
 }
@@ -51,7 +68,7 @@ function updatePcDownloads(version, assets) {
 
 function saveDownloads() {
   writeFileSync(releasePath, `${JSON.stringify(release)}\n`);
-  console.log(`site: Mac ${release.version}, Linux ${release.linux}, Windows ${release.windows}`);
+  console.log(`site: Mac ${release.version}, Linux ${release.linux}, Windows ${release.windows}, Android ${release.android}`);
 }
 
 if (version === "--published") {
@@ -64,6 +81,7 @@ if (version === "--published") {
     if (!newerThan(candidate, release.windows) && !newerThan(candidate, release.linux)) break;
     updatePcDownloads(candidate, publishedAssets(candidate, true));
   }
+  release.android = publishedAndroid();
   saveDownloads();
   process.exit(0);
 }
@@ -88,13 +106,20 @@ if (linux) {
   if (compareVersions(version, current.version) < 0) {
     throw new Error(`v${version} is older than the ${channel} Nix pin v${current.version}`);
   }
-  const digest = /^sha256:([a-f0-9]{64})$/.exec(linux.digest);
-  if (linux.state !== "uploaded" || !digest) {
-    throw new Error(`Run site-version.mjs again once GitHub has uploaded ${linuxName} and published its SHA-256`);
-  }
-  const hash = `sha256-${Buffer.from(digest[1], "hex").toString("base64")}`;
-  writeFileSync(pin, `${JSON.stringify({ version, hash }, null, 2)}\n`);
-  console.log(`Nix: pinned ${linuxName} (${hash})`);
+  const pinned = ({ name, state, digest }) => {
+    const sha256 = /^sha256:([a-f0-9]{64})$/.exec(digest);
+    if (state !== "uploaded" || !sha256) {
+      throw new Error(`Run site-version.mjs again once GitHub has uploaded ${name} and published its SHA-256`);
+    }
+    return { version, hash: `sha256-${Buffer.from(sha256[1], "hex").toString("base64")}` };
+  };
+  const armName = linuxTarball(version, "arm64");
+  const arm = assets.find((asset) => asset.name === armName);
+  const next = { ...pinned(linux), arm64: arm ? pinned(arm) : current.arm64 };
+  writeFileSync(pin, `${JSON.stringify(next, null, 2)}\n`);
+  console.log(`Nix: pinned ${linuxName} (${next.hash})`);
+  if (arm) console.log(`Nix: pinned ${armName} (${next.arm64.hash})`);
+  else console.log(`note: v${version} has no ${armName}, so the ${channel} Nix pin for ARM64 stays on ${current.arm64.version}`);
 } else {
   console.log(`note: v${version} has no ${linuxName}, so the Linux download and ${channel} Nix pin stay unchanged`);
 }

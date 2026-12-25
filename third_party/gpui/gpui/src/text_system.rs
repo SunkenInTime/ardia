@@ -336,13 +336,17 @@ impl TextSystem {
     /// Cached font resolution and line layouts are invalidated after installation.
     /// Layouts already in progress may complete against the previous font set.
     pub fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        crate::fast::text::fonts_changed();
-        self.platform_text_system.add_fonts(fonts)?;
+        let added = self.platform_text_system.add_fonts(fonts);
+        self.fonts_changed();
+        added
+    }
+
+    pub(crate) fn fonts_changed(&self) {
         self.font_ids_by_font.write().clear();
+        crate::fast::text::fonts_changed();
         self.missing_glyph_reporter.reset();
         self.font_generation.fetch_add(1, Ordering::Release);
         GLOBAL_LAYOUT_GENERATION.fetch_add(1, Ordering::Release);
-        Ok(())
     }
 
     /// Takes the receiver for missing-glyph reports.
@@ -537,7 +541,7 @@ impl TextSystem {
         line_height: Pixels,
     ) -> Pixels {
         let ascent = self.ascent(font_id, font_size);
-        let descent = self.descent(font_id, font_size);
+        let descent = -self.descent(font_id, font_size);
         let padding_top = (line_height - ascent - descent) / 2.;
         padding_top + ascent
     }
@@ -1601,6 +1605,33 @@ mod font_resolution_tests {
 
         text_system.fallback_font_stack.clear();
         assert_eq!(text_system.resolve_font(&requested), FontId(42));
+    }
+}
+
+#[cfg(test)]
+mod baseline_offset_tests {
+    use super::*;
+    use crate::NoopTextSystem;
+
+    #[test]
+    fn baseline_offset_centers_glyphs_in_line_height() {
+        let platform = Arc::new(NoopTextSystem::new());
+        let text_system = TextSystem::new(platform.clone());
+        let font_id = text_system.resolve_font(&font(".ZedSans"));
+        let font_size = px(10.);
+        let line_height = px(20.);
+
+        let ascent = text_system.ascent(font_id, font_size);
+        let descent = text_system.descent(font_id, font_size);
+        assert_eq!((ascent, descent), (px(10.25), px(-2.75)));
+
+        let baseline = text_system.baseline_offset(font_id, font_size, line_height);
+        assert_eq!(baseline, px(13.75));
+        assert_eq!(baseline - ascent, line_height - baseline + descent);
+
+        let layout = platform.layout_line("a", font_size, &[FontRun { font_id, len: 1 }]);
+        let painted = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
+        assert_eq!(painted, baseline);
     }
 }
 

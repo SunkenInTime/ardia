@@ -115,7 +115,10 @@ pub struct SceneSnapshot {
     group_frosts: Vec<(usize, Vec<Primitive>)>,
 }
 
-fn recorded_at(recorded: &[(usize, Vec<Primitive>)], index: usize) -> Option<Vec<Primitive>> {
+pub(crate) fn recorded_at(
+    recorded: &[(usize, Vec<Primitive>)],
+    index: usize,
+) -> Option<Vec<Primitive>> {
     recorded
         .binary_search_by_key(&index, |(at, _)| *at)
         .ok()
@@ -209,7 +212,7 @@ pub struct Scene {
     pub client_corner_radii: Corners<ScaledPixels>,
     pub(crate) paint_operations: Vec<PaintOperation>,
     pub(crate) primitive_bounds: BoundsTree<ScaledPixels>,
-    layer_stack: Vec<usize>,
+    pub(crate) layer_stack: Vec<usize>,
     pending_layers: VecDeque<Layer>,
     pub shadows: Vec<Shadow>,
     pub quads: Vec<Quad>,
@@ -224,20 +227,20 @@ pub struct Scene {
     pub visual_effect_regions: Vec<VisualEffectRegion>,
     pub groups: Vec<PaintGroup>,
     open_groups: Vec<group::OpenGroup>,
-    adopted_native_views: Vec<PaintNativeView>,
+    pub(crate) adopted_native_views: Vec<PaintNativeView>,
     pub native_holes: Vec<(DrawOrder, Bounds<ScaledPixels>)>,
     pub lifted_glass_backings: Vec<LiftedGlassBacking>,
-    lifted_glass: Vec<u64>,
+    pub(crate) lifted_glass: Vec<u64>,
     attached_in_order: Vec<PaintNativeView>,
     pub(crate) animations: Vec<SpriteAnimation>,
     pub(crate) source_animations: Option<Vec<SpriteAnimation>>,
     pub(crate) last_animation_elapsed: Option<Duration>,
     paint_transform: Option<PaintTransform>,
     fade_ramps: SmallVec<[FadeRamp; 2]>,
-    fallbacks: Vec<(usize, Vec<Primitive>)>,
-    group_frosts: Vec<(usize, Vec<Primitive>)>,
-    liquid_glass_paints: usize,
-    glass_surface_paints: usize,
+    pub(crate) fallbacks: Vec<(usize, Vec<Primitive>)>,
+    pub(crate) group_frosts: Vec<(usize, Vec<Primitive>)>,
+    pub(crate) liquid_glass_paints: usize,
+    pub(crate) glass_surface_paints: usize,
     capture: Option<Vec<Primitive>>,
     pub(crate) fast_purpose: crate::fast::scene::ScenePurpose,
     pub(crate) sort_scratch: crate::fast::scene::SortScratch,

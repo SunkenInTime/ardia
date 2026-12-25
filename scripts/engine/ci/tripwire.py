@@ -21,6 +21,7 @@ import gzip
 import hashlib
 import hmac
 import json
+import multiprocessing
 import os
 import pathlib
 import shutil
@@ -115,22 +116,61 @@ def metadata_diff(records, expected):
     return diff
 
 
+def use_fork_pool():
+    return sys.platform == "linux" and "fork" in multiprocessing.get_all_start_methods()
+
+
+def make_pool(max_workers):
+    if use_fork_pool():
+        return concurrent.futures.ProcessPoolExecutor(
+            max_workers=max_workers,
+            mp_context=multiprocessing.get_context("fork"),
+            initializer=init_worker,
+            initargs=({},),
+        )
+    return concurrent.futures.ThreadPoolExecutor(max_workers=max_workers)
+
+
+def v2_metadata_matches(records, blob):
+    if not blob.startswith(V2) or not blob.endswith(b"\n"):
+        return False
+    lines = blob.decode("utf-8", "surrogateescape").split("\n")[1:-1]
+    if len(records) != len(lines):
+        return False
+    for (rel, _full, kind, mode, size, mtime, target), line in zip(records, lines):
+        prefix = f"{escape(rel)}\t{kind}\t{mode}\t{size}\t{mtime}\t"
+        if kind == stat.S_IFREG:
+            if not line.startswith(prefix):
+                return False
+        elif kind == stat.S_IFLNK:
+            if line != prefix + "->" + escape(target):
+                return False
+        else:
+            if line != prefix + "special":
+                return False
+    return True
+
+
 def collect_records(root, expected_blob=None):
     jobs = list(tree_scan.shards(tree_scan.root_task(root, True), SKIP, ()))
-    walk_workers = min(32, max(1, (os.cpu_count() or 1) * 2), max(1, len(jobs) + (1 if expected_blob is not None else 0)))
+    walk_workers = tree_scan.workers(jobs)
     records = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=walk_workers) as pool:
-        sealed_future = pool.submit(decode, expected_blob) if expected_blob is not None else None
-        futures = [pool.submit(collect_shard, job) for job in jobs]
-        for future in futures:
-            records.extend(future.result())
-        sealed = sealed_future.result() if sealed_future is not None else None
+    if walk_workers <= 1:
+        for job in jobs:
+            records.extend(collect_shard(job))
+        sealed = decode(expected_blob) if expected_blob is not None else None
+    else:
+        with make_pool(walk_workers) as pool:
+            chunks = pool.map(collect_shard, jobs)
+            sealed = decode(expected_blob) if expected_blob is not None else None
+            for chunk in chunks:
+                records.extend(chunk)
     return records, sealed
 
 
 def hash_records(records, reuse=None):
     reuse = reuse or {}
-    digests = {}
+    digests = [None] * len(records)
     to_hash = []
     for idx, (rel, full, kind, mode, size, mtime, _target) in enumerate(records):
         if kind != stat.S_IFREG:
@@ -148,7 +188,7 @@ def hash_records(records, reuse=None):
                 for idx, value in hash_batch(batch):
                     digests[idx] = value
         else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+            with make_pool(max_workers) as pool:
                 for result in pool.map(hash_batch, batches):
                     for idx, value in result:
                         digests[idx] = value
@@ -219,17 +259,28 @@ def main():
         expected = signature(key, manifest_sha, a.platform, a.generation, seal.get("commit", ""), seal.get("run", ""), version)
         if not hmac.compare_digest(expected, str(seal.get("mac", ""))):
             sys.exit("tripwire: the seal isn't a main job's for this platform and generation: reseed the tree")
-        records, sealed = collect_records(root, expected_blob=blob)
-        diff = metadata_diff(records, sealed)
-        if diff:
-            sys.exit(f"tripwire: {len(diff)} entries differ from main's run {seal.get('run')} (first: {diff[:5]}): "
-                     "something other than a successful main job committed this disk. Reseed it and check "
-                     "sticky-disk branch protection")
+        records, sealed = collect_records(root, expected_blob=blob if version == 1 else None)
+        if version == 2:
+            if not v2_metadata_matches(records, blob):
+                sealed = decode(blob)
+                diff = metadata_diff(records, sealed)
+                if diff:
+                    sys.exit(f"tripwire: {len(diff)} entries differ from main's run {seal.get('run')} (first: {diff[:5]}): "
+                             "something other than a successful main job committed this disk. Reseed it and check "
+                             "sticky-disk branch protection")
+        else:
+            diff = metadata_diff(records, sealed)
+            if diff:
+                sys.exit(f"tripwire: {len(diff)} entries differ from main's run {seal.get('run')} (first: {diff[:5]}): "
+                         "something other than a successful main job committed this disk. Reseed it and check "
+                         "sticky-disk branch protection")
         live = hash_records(records)
         now = decode(live) if version == 1 else live
         if now != (sealed if version == 1 else blob):
             if version == 2:
                 now = decode(live)
+                if sealed is None:
+                    sealed = decode(blob)
             diff = sorted(set(now) ^ set(sealed) | {r for r in now.keys() & sealed.keys() if now[r] != sealed[r]})
             sys.exit(f"tripwire: {len(diff)} entries differ from main's run {seal.get('run')} (first: {diff[:5]}): "
                      "something other than a successful main job committed this disk. Reseed it and check "

@@ -13,6 +13,7 @@ const gpui = read(".github/workflows/gpui.yml");
 const rustEnv = read(".github/actions/rust-env/action.yml");
 const gpuiTests = read("scripts/ci/gpui-tests.py");
 const GPUI_JOB = { ubuntu: "linux", macos: "macos" };
+const CACHE_JOB = { macos: "macos" };
 const LOCK = "0123abcd";
 const SHA = "f".repeat(40);
 
@@ -29,7 +30,7 @@ function runBlock(text, id, indent) {
 }
 
 function stepEnv(text, id) {
-  const found = text.match(new RegExp(`- id: ${id}\\n {8}env:\\n((?: {10}.*\\n)+)`));
+  const found = text.match(new RegExp(`- id: ${id}\\n(?: {8}if: .*\\n)? {8}env:\\n((?: {10}.*\\n)+)`));
   assert.ok(found, `step ${id} has an env block`);
   return Object.fromEntries([...found[1].matchAll(/^ {10}([A-Z_]+): (.+)$/gm)].map(([, key, value]) => [key, value]));
 }
@@ -64,7 +65,7 @@ function outputs(script, env) {
 
 const restore = agentCheck.match(/- id: cargo-cache\n[\s\S]*?- uses: actions\/cache\/restore@\S+\n(?: {8}if: .*\n)? {8}with:\n((?: {10}.*\n)+)/)?.[1];
 
-test("the Agent check run restores the cache key the GPUI job saves on main for its runner", () => {
+test("the Agent check run restores the cache key the GPUI job saves on main for macOS and mounts the read-only sticky disk for Ubuntu", () => {
   assert.ok(restore, "agent-check.yml restores the Cargo cache right after the cargo-cache step");
   const restoreKeys = [...restore.matchAll(/^ {12}\$\{\{ steps\.cargo-cache\.outputs\.main \}\}-(.*)$/gm)].map(([, rest]) => rest);
   assert.deepEqual(restoreKeys, ["${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-", ""], "restore-keys are main's lockfile prefix, then any main key");
@@ -72,7 +73,7 @@ test("the Agent check run restores the cache key the GPUI job saves on main for 
   const agentKey = runBlock(agentCheck, "cargo-cache", 10);
   const prefixes = stepEnv(agentCheck, "cargo-cache");
   const saveKey = runBlock(rustEnv, "key", 8);
-  for (const [runner, jobName] of Object.entries(GPUI_JOB)) {
+  for (const [runner, jobName] of Object.entries(CACHE_JOB)) {
     const prefix = job(gpui, jobName).match(/cache_prefix: (\S+)/)?.[1];
     assert.ok(prefix, `gpui.yml's ${jobName} job names a cache prefix`);
     const xcode = runner === "macos" ? "17A400" : "";
@@ -83,17 +84,29 @@ test("the Agent check run restores the cache key the GPUI job saves on main for 
       assert.ok(savedKey.startsWith(`${main}-${LOCK}-`), `${runner} on ${environment}: ${savedKey} starts with the restore prefix ${main}-${LOCK}-`);
     }
   }
+  const gpuiLinux = job(gpui, "linux");
+  const gpuiStickyKey = gpuiLinux.match(/useblacksmith\/stickydisk@\S+\n\s+with:\n\s+key: (\S+)\n\s+path: (\S+)/);
+  assert.ok(gpuiStickyKey, "gpui.yml's linux job mounts a sticky disk");
+  const agentSticky = agentCheck.match(/useblacksmith\/stickydisk@\S+\n\s+with:\n\s+key: (\S+)\n\s+path: (\S+)\n\s+commit: "false"/);
+  assert.ok(agentSticky, "agent-check.yml mounts the Linux sticky disk strictly read-only (commit: false)");
+  assert.equal(agentSticky[1], gpuiStickyKey[1], "agent-check.yml reads the same sticky disk key gpui.yml writes on main");
+  assert.equal(agentSticky[2], gpuiStickyKey[2], "agent-check.yml mounts the sticky disk at the same path so Cargo paths stay identical");
+  assert.match(gpuiLinux, /use_mold: "true"/, "gpui.yml's linux job links with mold");
+  assert.match(agentCheck, /if command -v mold >\/dev\/null;\s*then\s*\n\s*linker=mold/, "agent-check.yml links with mold on Linux so sticky-disk Cargo fingerprints match");
+  assert.match(gpuiLinux, /CARGO_INCREMENTAL: "1"/, "gpui.yml's linux job builds incrementally on the sticky disk");
+  assert.match(agentCheck, /CARGO_INCREMENTAL: \$\{\{ inputs\.runner == 'ubuntu' && '1' \|\| '0' \}\}/, "agent-check.yml matches gpui.yml's CARGO_INCREMENTAL on ubuntu");
+  assert.match(agentCheck, /echo "CARGO_PROFILE_DEV_DEBUG=0"/, "agent-check.yml matches gpui.yml's dev debug setting on ubuntu");
+  assert.match(agentCheck, /echo "CARGO_PROFILE_DEV_OPT_LEVEL=0"/, "agent-check.yml matches gpui.yml's dev opt-level on ubuntu");
 });
 
-test("the Agent check run restores the same paths the GPUI jobs save", () => {
+test("the Agent check run restores the same paths the GPUI macOS job saves", () => {
   const defaults = rustEnv.match(/ {2}cache_path:\n {4}default: \|\n((?: {6}.*\n)+)/)?.[1];
   assert.deepEqual(cachePaths(restore), cachePaths(defaults), "macOS saves rust-env's default paths");
-  assert.deepEqual(cachePaths(restore), cachePaths(job(gpui, "linux").match(/cache_path: \|\n((?: {12}.*\n)+)/)?.[1] ?? ""), "Linux saves its own list");
 });
 
 test("the Agent check run builds tests with the Cargo profile the GPUI job cached, so restored artifacts stay fresh", () => {
   const agentEnv = agentCheck.match(/\n {4}env:\n((?: {6}.*\n)+)/)[1];
-  for (const [runner, jobName] of Object.entries({ ...GPUI_JOB, windows: "windows-build", "windows-arm": "windows-build" })) {
+  for (const [runner, jobName] of Object.entries({ ...GPUI_JOB, windows: "windows-build", "windows-latest": "windows-build", "windows-arm": "windows-build" })) {
     const cached = profileEnv(job(gpui, jobName), "unused", "TEST");
     assert.ok(Object.keys(cached).length, `gpui.yml's ${jobName} job sets its test profile`);
     assert.deepEqual(profileEnv(agentEnv, runner, "TEST"), cached, `${runner} matches gpui.yml's ${jobName} job`);

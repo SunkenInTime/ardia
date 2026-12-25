@@ -31,20 +31,30 @@ pub(crate) fn clear_bounds_callbacks(callbacks: &crate::window::Callbacks) {
     callbacks.moved.take();
 }
 
-/// Whether `WM_DESTROY` has been handled for a window.
 #[derive(Default)]
-pub(crate) struct Teardown(Cell<bool>);
+pub(crate) struct Teardown {
+    destroyed: Cell<bool>,
+    dropped: Cell<bool>,
+}
 
 impl Teardown {
     /// The HWND has been destroyed and must not be used any more.
     pub(crate) fn destroyed(&self) -> bool {
-        self.0.get()
+        self.destroyed.get()
     }
+
+    pub(crate) fn dropped(&self) -> bool {
+        self.dropped.get()
+    }
+}
+
+pub(crate) fn on_drop(teardown: &Teardown) {
+    teardown.dropped.set(true);
 }
 
 /// Called from `WM_DESTROY`, while the handle is still valid.
 pub(crate) fn on_destroy(teardown: &Teardown, hwnd: HWND) {
-    teardown.0.set(true);
+    teardown.destroyed.set(true);
     crate::fast::popup_host::destroyed(hwnd);
     unsafe { RevokeDragDrop(hwnd).ok() };
 }

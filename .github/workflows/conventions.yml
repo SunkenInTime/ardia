@@ -43,12 +43,17 @@ jobs:
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           filter: blob:none
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -70,6 +75,9 @@ jobs:
           design_log="$RUNNER_TEMP/check-design.log"
           node apps/videos/scripts/check-design.mjs >"$design_log" 2>&1 &
           design_pid=$!
+          lock_log="$RUNNER_TEMP/mobile-lock-hash.log"
+          python3 -IB scripts/ci/mobile-lock-hash.test.py >"$lock_log" 2>&1 &
+          lock_pid=$!
           test_rc=0
           node --no-warnings --test --test-concurrency=4 \
             apps/browser/src/conventions.test.mjs \
@@ -77,6 +85,9 @@ jobs:
             scripts/design-tokens-check.test.mjs \
             scripts/parity-check.test.mjs \
             scripts/telemetry-schema-check.test.mjs \
+            scripts/ci/mobile-tests-run.test.mjs \
+            scripts/ci/test-files-run.test.mjs \
+            scripts/ci/apt-update.test.mjs \
             apps/iphone/scripts/asc.test.mjs \
             extras/plugins/opencode-sidechat/test/session.test.ts \
             extras/plugins/zen-tiling-shell/test/tiling.test.ts || test_rc=$?
@@ -85,5 +96,37 @@ jobs:
           if [ -s "$design_log" ]; then
             cat "$design_log"
           fi
+          lock_rc=0
+          wait "$lock_pid" || lock_rc=$?
+          cat "$lock_log"
+          [ "$lock_rc" -eq 0 ] || exit "$lock_rc"
           [ "$design_rc" -eq 0 ] || exit "$design_rc"
           exit "$test_rc"
+      - name: Service, dashboard and plugin tests
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          node --no-warnings --test --test-concurrency=4 "infra/feedback/test/*.test.mjs" "extras/plugins/pdf-viewer/test/*.test.ts" extras/plugins/kitchen-sink/test/sink.test.ts engine/ardiacore-desktop/tests/media_command_script.test.mjs
+          (cd apps/dashboard && node --no-warnings --import ./test-resolve.mjs --test --test-concurrency=4 "src/**/*.test.ts")
+          (cd apps/dashboard/pipeline && python3 -m unittest test_attention test_lead_metrics)
+      - name: Tracked parity gaps point at open issues
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          diff_base="$BASE_SHA"
+          if [ "$(git rev-parse --verify -q HEAD^1 2>/dev/null || true)" = "$BASE_SHA" ]; then
+            diff_base="HEAD^1"
+          elif [ "$(git rev-parse --verify -q HEAD^2 2>/dev/null || true)" = "$HEAD_SHA" ] && git rev-parse --verify -q HEAD^1 >/dev/null 2>&1; then
+            diff_base="HEAD^1"
+          else
+            git fetch --quiet --depth=1 --filter=blob:none origin "$BASE_SHA"
+          fi
+          if git diff --quiet "$diff_base" HEAD -- spec/feature-matrix.json spec/desktop-stubs engine/desktop-unsupported-ops.json; then
+            export TABLES_CHANGED=false
+          fi
+          node scripts/parity-open-issues.mjs

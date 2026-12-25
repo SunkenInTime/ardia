@@ -411,9 +411,12 @@ bool IsProfileDeleting(const Profile* profile) {
 }
 
 - (void)holdNavigationsUntilRulesetsOf:(NSString*)extensionId {
-  if (_profile) {
-    ardiacore::HoldNavigationsForRulesets(_profile.get(), base::SysNSStringToUTF8(extensionId));
-  }
+  [self holdNavigationsUntilRulesetsOf:extensionId renew:NO];
+}
+
+- (BOOL)holdNavigationsUntilRulesetsOf:(NSString*)extensionId renew:(BOOL)renew {
+  return _profile && ardiacore::HoldNavigationsForRulesets(
+                         _profile.get(), base::SysNSStringToUTF8(extensionId), renew);
 }
 
 - (void)releaseNavigationHold:(NSString*)reason {

@@ -279,6 +279,8 @@ pub(crate) struct RetainedState {
     /// Reusable subtrees found out of date too late in a frame to build them
     /// again, which become [`RetainedState::dirty_subtrees`] for the next one.
     pub(crate) subtrees_dirty_next_frame: FxHashSet<GlobalElementId>,
+    pub(crate) hover_correction_requested: bool,
+    pub(crate) hover_correction_sequence: u32,
     /// Whether each hitbox whose hover a retained subtree was painted by was
     /// hovered then, in painting order. A subtree keeps the stretch it
     /// added and is built again once any of them is hovered differently.
@@ -335,6 +337,8 @@ impl RetainedState {
             subtree_stack: Vec::new(),
             dirty_subtrees: FxHashSet::default(),
             subtrees_dirty_next_frame: FxHashSet::default(),
+            hover_correction_requested: false,
+            hover_correction_sequence: 0,
             hover_dependencies: Vec::new(),
             hover_reads: RefCell::new(Vec::new()),
             open_paints: Vec::new(),
@@ -1994,6 +1998,7 @@ pub(crate) fn finish_retained_frame(window: &mut Window) {
             &mut window.retained_state.subtrees_dirty_next_frame,
         );
     }
+    crate::fast::pointer::finish_frame(window);
     window.retained_state.hover_dependencies.clear();
     window.retained_state.hover_reads.get_mut().clear();
     window.retained_state.rendering_since.clear();
@@ -2158,13 +2163,16 @@ impl<V: View> ViewElement<V> {
                         if let Some((prebuilt, layout_id)) = window.take_prebuilt(global_id, cx) {
                             return (layout_id, ViewLayout::Prebuilt(Box::new(prebuilt)));
                         }
-                        if !window.dirty_views.contains(&entity_id)
+                        let reuses = !self.built_with_parent;
+                        if reuses
+                            && !window.dirty_views.contains(&entity_id)
                             && let Some(previous) = window.reusable_retained(global_id, cx)
                             && let Some(layout_id) = window.reuse_retained_layout(previous, cx)
                         {
                             return (layout_id, ViewLayout::Retained { previous });
                         }
-                        if !window.dirty_views.contains(&entity_id)
+                        if reuses
+                            && !window.dirty_views.contains(&entity_id)
                             && let Some((layout_id, kept)) =
                                 crate::fast::layers::reuse::reuse_kept_layout(
                                     window, global_id, entity_id, cx,
@@ -2172,7 +2180,8 @@ impl<V: View> ViewElement<V> {
                         {
                             return (layout_id, ViewLayout::Kept(kept));
                         }
-                        if window.dirty_views.contains(&entity_id)
+                        if reuses
+                            && window.dirty_views.contains(&entity_id)
                             && let Some(splice) = window.splice_layout(global_id, cx)
                             && let Some(root) = window.retained_layout_root(splice.previous())
                         {
@@ -2639,7 +2648,11 @@ fn paint_entity_view(
         ViewPrepaint::Built {
             element,
             record: None,
-        } => element.paint(window, cx),
+        } => {
+            let writes_start = cx.entities.write_generation();
+            element.paint(window, cx);
+            crate::fast::layers::reuse::own_paint_writes(window, global_id, writes_start, cx);
+        }
         ViewPrepaint::Built {
             element,
             record: Some(record),

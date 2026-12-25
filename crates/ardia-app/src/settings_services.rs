@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::coordinator::AppCoordinator;
-use crate::path_picker::PathRequest;
+use crate::path_picker::{PathRequest, read_picked, write_picked};
 
 fn shown_error(error: ardia_engine::EngineError) -> String {
     match error {
@@ -477,35 +477,19 @@ impl AppCoordinator {
         reply
     }
 
-    fn add_extension_from_link(&self, profile: &ProfileId) -> CallReply {
-        let Some(asked) = crate::platform::dialogs::ask_extension_link() else {
-            return refused("adding extensions from a link isn't supported here yet");
-        };
+    fn add_extension_from_link(&self, profile: &ProfileId, link: &str) -> CallReply {
         let (answer, reply) = oneshot::channel();
-        let me = self.weak();
-        let profile = profile.clone();
-        let consent = crate::counted::token();
-        self.spawn(async move {
-            let Some(typed) = asked.await else {
-                let _ = answer.send(Ok(json!({})));
-                return;
-            };
-            let result = match ardia_state::extension_rules::web_store_extension_id(&typed) {
-                None => Err(ardia_state::extension_rules::NOT_A_STORE_LINK.to_owned()),
-                Some(id) => {
-                    if let Some(me) = me.upgrade() {
-                        ardia_telemetry::counts::counting_under(consent, || {
-                            me.open_in_extension_profile(
-                                &profile,
-                                &[ardia_state::extension_rules::web_store_detail_url(&id)],
-                            )
-                        });
-                    }
-                    Ok(json!({ "opened": id }))
-                }
-            };
-            let _ = answer.send(result);
-        });
+        let result = match ardia_state::extension_rules::web_store_extension_id(link) {
+            None => Err(ardia_state::extension_rules::NOT_A_STORE_LINK.to_owned()),
+            Some(id) => {
+                self.open_in_extension_profile(
+                    profile,
+                    &[ardia_state::extension_rules::web_store_detail_url(&id)],
+                );
+                Ok(json!({ "opened": id }))
+            }
+        };
+        let _ = answer.send(result);
         reply
     }
 
@@ -595,7 +579,7 @@ impl AppCoordinator {
         reply
     }
 
-    pub(crate) fn run_settings_call(&self, call: SettingsCall) -> CallReply {
+    pub(crate) fn settings_call_in(&self, call: SettingsCall, dir: Option<String>) -> CallReply {
         match &call {
             SettingsCall::ExportBookmarks(profile) => {
                 return self.export_bookmarks_for_settings(profile);
@@ -647,8 +631,8 @@ impl AppCoordinator {
             } => {
                 return self.save_user_filters_for_settings(profile, expected, text);
             }
-            SettingsCall::AddExtensionFromLink(profile) => {
-                return self.add_extension_from_link(profile);
+            SettingsCall::AddExtensionFromLink(profile, link) => {
+                return self.add_extension_from_link(profile, link);
             }
             SettingsCall::ChooseUnpackedExtension(_) => {
                 return self.choose_unpacked_extension();
@@ -683,7 +667,7 @@ impl AppCoordinator {
         let Some(profile) = call.profile().cloned() else {
             return refused("no profile");
         };
-        let (Some(engine), Some(dir)) = (self.engine(), self.service_profile_dir(&profile)) else {
+        let (Some(engine), Some(dir)) = (self.engine(), dir) else {
             return refused("the profile isn't open");
         };
         if let SettingsCall::RevealPassword { .. } = &call
@@ -870,7 +854,7 @@ impl AppCoordinator {
                 | SettingsCall::RestoreHiddenElements { .. }
                 | SettingsCall::ReadUserFilters(_)
                 | SettingsCall::SaveUserFilters { .. }
-                | SettingsCall::AddExtensionFromLink(_)
+                | SettingsCall::AddExtensionFromLink(..)
                 | SettingsCall::ChooseUnpackedExtension(_) => Err("unreachable".to_owned()),
             };
             if let Some(me) = me.upgrade() {
@@ -930,9 +914,9 @@ impl AppCoordinator {
         let (answer, reply) = oneshot::channel();
         self.spawn(async move {
             let result = match chosen.await {
-                Ok(Ok(Some(path))) => std::fs::write(&path, html.as_bytes())
-                    .map(|()| json!({ "path": path.to_string_lossy() }))
-                    .map_err(|problem| problem.to_string()),
+                Ok(Ok(Some(path))) => write_picked(path, html)
+                    .await
+                    .map(|path| json!({ "path": path.to_string_lossy() })),
                 Ok(Err(problem)) => Err(problem),
                 Ok(Ok(None)) | Err(_) => Ok(json!({})),
             };
@@ -1067,8 +1051,7 @@ async fn import_passwords_csv<E: ardia_engine::BrowserEngine + ?Sized>(
     let Some(path) = chosen_csv(chosen).await? else {
         return Ok(json!({ "cancelled": true }));
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let credentials = crate::import_readers::csv::passwords(&text)?;
+    let credentials = read_picked(path, crate::import_readers::csv::passwords).await?;
     let total = credentials.len();
     let mut saved = 0usize;
     for credential in credentials {
@@ -1325,6 +1308,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_password_file_on_a_slow_drive_never_holds_the_main_thread() {
+        use futures::FutureExt;
+        let engine = ardia_engine::MockBrowserEngine::started();
+        engine.set_service_handler("ac_passwords_add", |_, _| Ok(json!({ "ok": true })));
+        let mut file = crate::path_picker::slow_file_tests::SlowFile::holding(
+            "url,username,password\nhttps://a.example/,alex,pw\n",
+        );
+        let (answer, chosen) = oneshot::channel();
+        answer.send(Ok(Some(file.path()))).unwrap();
+        let services = ardia_engine::Services::new(&engine, "/mock/Default");
+        let mut import = std::pin::pin!(import_passwords_csv(services, chosen));
+        assert_eq!(import.as_mut().now_or_never(), None);
+        file.answer();
+        assert_eq!(
+            futures::executor::block_on(import),
+            Ok(json!({ "saved": 1, "skipped": 0 }))
+        );
+    }
 
     #[test]
     fn logins_reduce_to_their_origin_like_the_old_import() {

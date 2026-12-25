@@ -148,7 +148,7 @@ fn queued_on_disk(dir: &Path) -> Option<usize> {
 fn sharing_doc(dir: &Path, sharing: bool) {
     std::fs::write(
         dir.join("telemetry.json"),
-        json!({"version": 2, "sharing": sharing, "installId": "11111111-2222-4333-8444-555555555555", "decidedAt": 1, "askDoneAt": 1, "lastVersion": "9.9.9", "lastBuild": "gpui"}).to_string(),
+        json!({"version": 2, "sharing": sharing, "installId": "11111111-2222-4333-8444-555555555555", "decidedAt": 1, "askDoneAt": 1, "lastVersion": "9.9.9", "lastBuild": "gpui", "crashCursor": 1}).to_string(),
     )
     .expect("doc");
 }
@@ -253,6 +253,38 @@ fn turning_sharing_off_and_on_again_drops_what_was_counted_before() {
     assert_eq!(usage.get("full_screens_entered"), Some(&json!(1)));
     assert_eq!(usage.get("tabs_opened"), Some(&json!(0)));
     assert_eq!(usage.get("windows_opened"), Some(&json!(0)));
+    stop();
+}
+
+#[test]
+fn a_freeze_from_an_earlier_run_counts_for_the_version_that_froze() {
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().expect("dir");
+    sharing_doc(dir.path(), true);
+    let poster = Capture::new(200);
+    start(dir.path(), poster.clone());
+    for version in [None, Some("0.0.1-nightly.4")] {
+        let props = version.map(|version| ("$app_version".to_owned(), json!(version)));
+        ardia_telemetry::capture_raw_now_for(
+            "app_freeze",
+            Map::from_iter(props),
+            Map::from_iter([("freeze_frames".to_owned(), json!("A100"))]),
+            ardia_telemetry::consent_now().as_ref(),
+        );
+    }
+    assert!(wait_for(SETTLE, || {
+        ardia_telemetry::flush();
+        let names = poster.names();
+        names.iter().filter(|name| *name == "app_freeze").count() == 2
+    }));
+    let mut versions: Vec<Value> = poster
+        .events()
+        .into_iter()
+        .filter(|(name, _)| name == "app_freeze")
+        .map(|(_, event)| event["$app_version"].clone())
+        .collect();
+    versions.sort_by_key(Value::to_string);
+    assert_eq!(versions, [json!("0.0.1-nightly.4"), json!("9.9.9")]);
     stop();
 }
 
@@ -431,6 +463,35 @@ fn a_newer_state_file_keeps_its_id_and_choice() {
     assert_eq!(client.shown().install_id.as_deref(), Some("keep-me"));
     assert_eq!(client.saved_number("futureField"), Some(1));
     stop();
+}
+
+#[test]
+fn an_expected_end_is_clean_until_it_is_called_off() {
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().expect("dir");
+    sharing_doc(dir.path(), true);
+    let poster = Capture::new(200);
+    for (expected, previous) in [
+        (&[true][..], PreviousSession::Clean),
+        (&[true, false], PreviousSession::Unclean),
+        (&[true, false, true], PreviousSession::Clean),
+    ] {
+        start(dir.path(), poster.clone());
+        let last_quit = || {
+            let client = ardia_telemetry::client().expect("client");
+            client.saved_number("lastQuitAt")
+        };
+        for end in expected {
+            let before = last_quit();
+            let deadline = std::time::Instant::now() + SETTLE;
+            assert!(ardia_telemetry::expect_session_end(*end, deadline));
+            assert!(*end || last_quit() == before, "nobody quit");
+        }
+        stop();
+        let session = start(dir.path(), poster.clone());
+        assert_eq!(session.previous, previous, "{expected:?}");
+        stop();
+    }
 }
 
 #[test]
@@ -860,10 +921,17 @@ fn a_layout_exception_without_asi_reaches_the_native_crash_upload_after_restart(
     let header = json!({"bundleID": owner.bundle_id});
     let body = json!({
         "procPath": owner.executable, "pid": std::process::id(),
+        "procLaunch": "2026-12-22 00:47:48.8769 +0000",
         "exception": {"type": "EXC_BREAKPOINT", "signal": "SIGTRAP"},
         "lastExceptionBacktrace": [{"imageIndex":0, "imageOffset": 42}]
     });
     std::fs::write(&report, format!("{header}\n{body}")).unwrap();
+    ardia_telemetry::native_crash::note_run(
+        dir.path(),
+        std::process::id(),
+        1_797_900_468_876,
+        &Default::default(),
+    );
     let at = Duration::from_millis(saved["at"].as_u64().unwrap());
     std::fs::File::options()
         .write(true)
@@ -896,5 +964,509 @@ fn a_layout_exception_without_asi_reaches_the_native_crash_upload_after_restart(
     assert_eq!(props["crash_layout_last_writer"], "page");
     assert_eq!(props["crash_layout_writes_callbacks"], 3);
     assert!(!json!(props).to_string().contains("ardia-layout-writes"));
+    stop();
+}
+
+const LINUX: u32 = 0x8201;
+const WINDOWS: u32 = 2;
+
+fn small_dump(platform: u32, crashed_at_s: u32) -> Vec<u8> {
+    let words = |values: &[u32]| -> Vec<u8> {
+        values
+            .iter()
+            .flat_map(|value| value.to_le_bytes())
+            .collect()
+    };
+    let mut dump = words(&[0x504d_444d, 0, 3, 32, 0, crashed_at_s, 0, 0]);
+    let (system, thrown, modules) = (56_u32, 168_u32, 112_u32);
+    let first = 32 + 3 * 12;
+    dump.extend(words(&[7, system, first, 6, thrown, first + system]));
+    dump.extend(words(&[4, modules, first + system + thrown]));
+    let mut info = words(&[9, 0, 0, 0, 0, platform]);
+    info.resize(system as usize, 0);
+    let mut exception = words(&[1, 0, 11, 1]);
+    exception.resize(thrown as usize, 0);
+    let name = first + system + thrown + modules;
+    let mut list = words(&[1, 0x1000, 0, 0x1000, 0, 0, name]);
+    list.resize(modules as usize, 0);
+    let path: Vec<u8> = "ardia".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for part in [info, exception, list, words(&[10]), path] {
+        dump.extend(part);
+    }
+    dump
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn write_at(path: &Path, bytes: impl AsRef<[u8]>, at: std::time::SystemTime) {
+    std::fs::write(path, bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
+#[test]
+fn a_crash_dump_written_while_sharing_was_off_is_never_sent() {
+    use ardia_telemetry::native_crash::report_new_dumps;
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now();
+    let crashes = dir.path().join("Crash Reports");
+    std::fs::create_dir_all(crashes.join("pending")).unwrap();
+    let report = |poster: &Arc<Capture>| {
+        let client = ardia_telemetry::client().unwrap();
+        let consent = ardia_telemetry::consent_now();
+        let sent = report_new_dumps(&client, &crashes, consent.as_ref(), &|_| Map::new());
+        ardia_telemetry::flush();
+        (sent, poster.names().iter().any(|name| name == "$exception"))
+    };
+    let poster = Capture::new(200);
+    sharing_doc(dir.path(), false);
+    start(dir.path(), poster.clone());
+    write_at(
+        &crashes.join("pending/off.dmp"),
+        small_dump(LINUX, 1_000_000),
+        now - MINUTE,
+    );
+    assert_eq!(report(&poster), (0, false));
+    write_at(
+        &crashes.join("pending/unread.dmp"),
+        small_dump(LINUX, 1_000_000),
+        now - MINUTE,
+    );
+    ardia_telemetry::set_sharing(true, SharingSource::Settings, None);
+    assert_eq!(
+        report(&poster),
+        (0, false),
+        "the crash happened with sharing off"
+    );
+    write_at(
+        &crashes.join("pending/on.dmp"),
+        small_dump(LINUX, 1_000_000),
+        now + MINUTE,
+    );
+    assert_eq!(report(&poster).0, 1);
+    assert_eq!(report(&poster).0, 0, "a crash is reported once");
+    assert!(flush_until_sent(&poster, &["$exception"]));
+    stop();
+}
+
+fn exceptions(poster: &Capture) -> Vec<Map<String, Value>> {
+    poster
+        .events()
+        .into_iter()
+        .filter(|(name, _)| name == "$exception")
+        .map(|(_, props)| props)
+        .collect()
+}
+
+#[test]
+fn no_launch_sends_a_crash_from_another_profile_on_linux_or_windows() {
+    use ardia_telemetry::native_crash::dump_folder::{linux_database, windows_database};
+    use ardia_telemetry::native_crash::report_new_dumps;
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let everyday = dir.path().join("config/ardia");
+    let scratch = dir.path().join("scratch/Chromium");
+    let telemetry = dir.path().join("telemetry");
+    std::fs::create_dir_all(&telemetry).unwrap();
+    sharing_doc(&telemetry, true);
+    let poster = Capture::new(200);
+    start(&telemetry, poster.clone());
+    let crash = |folder: &Path, platform| {
+        std::fs::create_dir_all(folder.join("pending")).unwrap();
+        std::fs::write(
+            folder.join("pending/one.dmp"),
+            small_dump(platform, 1_000_000),
+        )
+        .unwrap();
+    };
+    crash(&everyday.join("Crash Reports"), LINUX);
+    crash(&everyday.join("Ardia Crash Reports"), LINUX);
+    crash(&everyday.join("Crashpad"), WINDOWS);
+    let client = ardia_telemetry::client().unwrap();
+    let report = |database: Option<std::path::PathBuf>| {
+        let consent = ardia_telemetry::consent_now();
+        database.map_or(0, |database| {
+            report_new_dumps(&client, &database, consent.as_ref(), &|_| Map::new())
+        })
+    };
+    let linux =
+        |profile: &Path, location: Option<&Path>| linux_database(profile, location, |a, b| a == b);
+    let shared = everyday.join("Crash Reports");
+    let inherited = everyday.join("Ardia Crash Reports");
+    for database in [
+        linux(&scratch, None),
+        linux(&scratch, Some(&shared)),
+        linux(&scratch, Some(&inherited)),
+        linux(&scratch, Some(&scratch.join("Ardia Crash Reports"))),
+        linux(&everyday, None),
+        linux(&everyday, Some(&shared)),
+        windows_database(&scratch, None),
+        windows_database(&scratch, Some(&everyday.join("Crashpad"))),
+    ] {
+        assert_eq!(report(database.clone()), 0, "{database:?}");
+    }
+    ardia_telemetry::flush();
+    assert!(exceptions(&poster).is_empty());
+
+    crash(&scratch.join("Ardia Crash Reports"), LINUX);
+    crash(&scratch.join("Crashpad"), WINDOWS);
+    assert_eq!(
+        report(linux(&scratch, Some(&scratch.join("Ardia Crash Reports")))),
+        1
+    );
+    assert_eq!(report(windows_database(&scratch, None)), 1);
+    stop();
+}
+
+#[test]
+fn a_crash_from_before_this_version_ran_never_names_this_version() {
+    use ardia_telemetry::native_crash::report_new_dumps;
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let crashes = dir.path().join("Crashpad");
+    std::fs::create_dir_all(crashes.join("reports")).unwrap();
+    sharing_doc(dir.path(), true);
+    let doc = dir.path().join("telemetry.json");
+    let updated = std::fs::read_to_string(&doc)
+        .unwrap()
+        .replace("\"9.9.9\"", "\"9.9.8\"");
+    std::fs::write(&doc, updated).unwrap();
+    let poster = Capture::new(200);
+    start(dir.path(), poster.clone());
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32;
+    let client = ardia_telemetry::client().unwrap();
+    let mut versions = Vec::new();
+    for (name, crashed_at) in [("a", now_s - 60), ("b", now_s + 5)] {
+        let dump = crashes.join(format!("reports/{name}.dmp"));
+        std::fs::write(dump, small_dump(WINDOWS, crashed_at)).unwrap();
+        let consent = ardia_telemetry::consent_now();
+        let sent = report_new_dumps(&client, &crashes, consent.as_ref(), &|report| {
+            Map::from_iter([("dump".to_owned(), json!(report.time))])
+        });
+        assert_eq!(sent, 1, "{name}");
+        assert!(flush_until_sent(&poster, &["$exception"]));
+    }
+    for props in exceptions(&poster) {
+        let crashed_at = props["dump"].as_f64().unwrap();
+        versions.push((crashed_at, props["crashed_version"].clone()));
+    }
+    versions.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let versions: Vec<_> = versions.into_iter().map(|(_, version)| version).collect();
+    assert_eq!(
+        versions,
+        ["unknown", "9.9.9"],
+        "the older crash comes first"
+    );
+    stop();
+}
+
+#[test]
+fn progress_in_one_crash_folder_never_counts_for_another() {
+    use ardia_telemetry::native_crash::report_new_dumps;
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    sharing_doc(dir.path(), true);
+    start(dir.path(), Capture::new(200));
+    let crash = |profile: &str, name: &str, at_s: u64| {
+        let folder = dir.path().join(profile).join("pending");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, small_dump(LINUX, 1_000_000)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(at_s))
+            .unwrap();
+    };
+    let client = ardia_telemetry::client().unwrap();
+    let report = |profile: &str| {
+        let consent = ardia_telemetry::consent_now();
+        report_new_dumps(
+            &client,
+            &dir.path().join(profile),
+            consent.as_ref(),
+            &|_| Map::new(),
+        )
+    };
+    crash("one", "new.dmp", 9_000);
+    crash("two", "old.dmp", 5_000);
+    assert_eq!(report("one"), 1);
+    assert_eq!(
+        report("two"),
+        1,
+        "an older crash in a folder never read before"
+    );
+    assert_eq!((report("one"), report("two")), (0, 0));
+    crash("two", "later.dmp", 6_000);
+    assert_eq!((report("one"), report("two")), (0, 1));
+    stop();
+}
+
+#[test]
+fn sharing_with_no_recorded_start_counts_from_now_and_sends_no_older_crash() {
+    use ardia_telemetry::native_crash::{Owner, report_new, report_new_dumps};
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    sharing_doc(dir.path(), true);
+    let doc = dir.path().join("telemetry.json");
+    let older = std::fs::read_to_string(&doc).unwrap();
+    let older = older.replace(",\"crashCursor\":1", "");
+    let owner = Owner {
+        executable: "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
+        bundle: "/Applications/Ardia.app".into(),
+        ..Owner::default()
+    };
+    ardia_telemetry::native_crash::note_run(
+        dir.path(),
+        700,
+        1_797_900_468_876,
+        &Default::default(),
+    );
+    let now = std::time::SystemTime::now();
+    let pending = dir.path().join("pending");
+    let crash = |name: &str, at| {
+        std::fs::create_dir_all(&pending).unwrap();
+        let dump = small_dump(LINUX, 1_000_000);
+        write_at(&pending.join(format!("{name}.dmp")), dump, at);
+        let body = json!({
+            "procPath": owner.executable, "exception": {"signal": "SIGSEGV"},
+            "pid": 700, "procLaunch": "2026-12-22 00:47:48.8769 +0000",
+        });
+        let report = dir.path().join(format!("Ardia-{name}.ips"));
+        write_at(&report, format!("{{}}\n{body}"), at);
+    };
+    for mac in [true, false] {
+        std::fs::write(&doc, &older).unwrap();
+        let _ = std::fs::remove_dir_all(&pending);
+        start(dir.path(), Capture::new(200));
+        let client = ardia_telemetry::client().unwrap();
+        assert!(client.is_sharing());
+        assert_eq!(client.saved_number("crashCursor"), None);
+        let report = || {
+            let consent = ardia_telemetry::consent_now();
+            let context = |_: &_| Map::new();
+            if mac {
+                report_new(&client, &owner, dir.path(), consent.as_ref(), &context)
+            } else {
+                report_new_dumps(&client, dir.path(), consent.as_ref(), &context)
+            }
+        };
+        crash("before", now - MINUTE);
+        assert_eq!(report(), 0, "mac {mac}");
+        crash("after", now + MINUTE);
+        assert_eq!(report(), 1, "mac {mac}");
+        stop();
+    }
+}
+
+#[test]
+fn on_a_mac_no_copy_sends_the_crash_of_another_copy_of_the_same_app() {
+    use ardia_telemetry::native_crash::{Owner, note_run, note_still_running, report_new};
+
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let (everyday, reports) = (dir.path().join("everyday"), dir.path().join("reports"));
+    let second = dir.path().join("second");
+    for folder in [&everyday, &second, &reports] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let owner = Owner {
+        executable: "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
+        bundle: "/Applications/Ardia.app".into(),
+        bundle_id: "com.ardia.browser".into(),
+        helpers: vec![("Ardia Helper (Renderer)".into(), None)],
+        ..Owner::default()
+    };
+    let started = 1_797_900_468_876;
+    let last_seen = std::time::UNIX_EPOCH + Duration::from_millis(started as u64 + 60_000);
+    for (folder, pid) in [(&everyday, 41_140), (&second, 35_557)] {
+        note_run(folder, pid, started, &Default::default());
+        note_still_running(folder, pid, started, last_seen);
+    }
+    let page = "/Applications/Ardia.app/Contents/Frameworks/Chromium Framework.framework/Versions/1/Helpers/Ardia Helper (Renderer).app/Contents/MacOS/Ardia Helper (Renderer)";
+    let crash = |name: &str, path: &str, pid: u32, parent: u32| {
+        let body = json!({
+            "procPath": path, "pid": pid, "parentPid": parent,
+            "procLaunch": "2026-12-22 00:47:48.8769 +0000",
+            "exception": {"type": "EXC_BAD_ACCESS", "signal": "SIGSEGV"},
+        });
+        std::fs::write(reports.join(name), format!("{{}}\n{body}")).unwrap();
+    };
+    sharing_doc(&everyday, true);
+    let poster = Capture::new(200);
+    start(&everyday, poster.clone());
+    let client = ardia_telemetry::client().unwrap();
+    let report = || {
+        let consent = ardia_telemetry::consent_now();
+        report_new(&client, &owner, &reports, consent.as_ref(), &|_| Map::new())
+    };
+    crash("Ardia-second.ips", &owner.executable, 35_557, 1);
+    crash("Ardia Helper (Renderer)-second.ips", page, 35_600, 35_557);
+    assert_eq!(report(), 0, "the second copy's browser and page crashes");
+    ardia_telemetry::flush();
+    assert!(exceptions(&poster).is_empty());
+    for n in 0..8 {
+        crash(
+            &format!("Ardia-second-{n}.ips"),
+            &owner.executable,
+            35_557,
+            1,
+        );
+    }
+    crash("Ardia-own.ips", &owner.executable, 41_140, 1);
+    crash("Ardia Helper (Renderer)-own.ips", page, 41_200, 41_140);
+    assert_eq!(
+        report(),
+        2,
+        "our own browser and page crashes, and only those"
+    );
+    assert_eq!(report(), 0);
+    assert!(flush_until_sent(&poster, &["$exception"]));
+    stop();
+}
+
+#[test]
+fn a_mac_crash_names_the_version_that_ran_even_after_an_update_replaced_the_app() {
+    use ardia_telemetry::native_crash::{Owner, Ran, note_run, report_new};
+
+    const OLD: &str = "11111111-1111-1111-1111-111111111111";
+    const NEW: &str = "22222222-2222-2222-2222-222222222222";
+    let _serial = SERIAL.lock();
+    let dir = tempfile::tempdir().unwrap();
+    let app = "/Applications/Ardia.app";
+    let owner = Owner {
+        executable: format!("{app}/Contents/MacOS/Ardia"),
+        bundle: app.into(),
+        bundle_id: "dev.ardia".into(),
+        executable_uuid: Some(NEW.into()),
+        helpers: vec![("Ardia Helper".into(), Some("dev.ardia.helper".into()))],
+    };
+    let ran = |version: &str, build: &str| Ran {
+        version: Some(version.into()),
+        build: Some(build.into()),
+    };
+    let started = 1_797_900_468_876;
+    note_run(dir.path(), 701, started, &ran("0.3.0-nightly.1", "101"));
+    note_run(dir.path(), 702, started, &Ran::default());
+    note_run(dir.path(), 703, started, &ran("a private note", "/home/me"));
+    let crash = |name: &str, pid: u32, parent: u32, uuid: &str, label: &str, at| {
+        let helper = parent != 1;
+        let path = if helper {
+            format!(
+                "{app}/Contents/Frameworks/Helpers/Ardia Helper.app/Contents/MacOS/Ardia Helper"
+            )
+        } else {
+            owner.executable.clone()
+        };
+        let bundle = if helper {
+            "dev.ardia.helper"
+        } else {
+            "dev.ardia"
+        };
+        let header = json!({"bundleID": bundle, "slice_uuid": uuid, "app_version": label, "build_version": "999"});
+        let body = json!({
+            "procPath": path, "pid": pid, "parentPid": parent,
+            "procLaunch": "2026-12-22 00:47:48.8769 +0000",
+            "exception": {"type": "EXC_CRASH", "signal": "SIGABRT"}
+        });
+        let prefix = if helper { "Ardia Helper" } else { "Ardia" };
+        write_at(
+            &dir.path().join(format!("{prefix}-{name}.ips")),
+            format!("{header}\n{body}"),
+            at,
+        );
+    };
+    let poster = Capture::new(200);
+    let report = || {
+        let client = ardia_telemetry::client().unwrap();
+        let consent = ardia_telemetry::consent_now();
+        report_new(&client, &owner, dir.path(), consent.as_ref(), &|_| {
+            Map::new()
+        })
+    };
+    sharing_doc(dir.path(), false);
+    start(dir.path(), poster.clone());
+    let now = std::time::SystemTime::now();
+    crash("off", 701, 1, OLD, "0.3.0-nightly.2", now - MINUTE);
+    assert_eq!(report(), 0);
+    ardia_telemetry::set_sharing(true, SharingSource::Settings, None);
+    assert_eq!(report(), 0, "the crash happened with sharing off");
+    let mut expected = Vec::new();
+    let mut at = now;
+    for (name, pid, parent, uuid, label, version) in [
+        (
+            "updated",
+            701,
+            1,
+            OLD,
+            "0.3.0-nightly.2",
+            json!("0.3.0-nightly.1"),
+        ),
+        (
+            "updated-twice",
+            701,
+            1,
+            OLD,
+            "0.3.0-nightly.3",
+            json!("0.3.0-nightly.1"),
+        ),
+        (
+            "page",
+            5_000,
+            701,
+            OLD,
+            "159.0.8154.112",
+            json!("0.3.0-nightly.1"),
+        ),
+        ("older-note", 702, 1, OLD, "0.3.0-nightly.2", Value::Null),
+        ("older-note-other-label", 702, 1, OLD, "0.2.9", Value::Null),
+        (
+            "older-note-same-build",
+            702,
+            1,
+            NEW,
+            "0.3.0-nightly.2",
+            json!("0.3.0-nightly.2"),
+        ),
+        (
+            "bad-note",
+            703,
+            1,
+            NEW,
+            "0.3.0-nightly.2",
+            json!("0.3.0-nightly.2"),
+        ),
+    ] {
+        at += MINUTE;
+        crash(name, pid, parent, uuid, label, at);
+        assert_eq!(report(), 1, "{name}");
+        expected.push(version);
+    }
+    assert!(wait_for(SETTLE, || {
+        ardia_telemetry::flush();
+        exceptions(&poster).len() == expected.len()
+    }));
+    let sent = exceptions(&poster);
+    let versions: Vec<Value> = sent
+        .iter()
+        .map(|props| props.get("crashed_version").cloned().unwrap_or_default())
+        .collect();
+    assert_eq!(versions, expected);
+    assert_eq!(sent[0]["crashed_build"], "101");
+    assert!(!json!(sent).to_string().contains("private note"));
     stop();
 }

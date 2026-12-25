@@ -225,6 +225,7 @@ class Host : public TabStripModelObserver,
   std::set<HWND> put_back_pending_;
   bool placing_ = false;
   bool started_ = false;
+  HWINEVENTHOOK move_loop_hook_ = nullptr;
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
       browsers_observation_{this};
   base::WeakPtrFactory<Host> weak_factory_{this};

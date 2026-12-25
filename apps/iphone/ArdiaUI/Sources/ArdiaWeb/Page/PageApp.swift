@@ -1,5 +1,11 @@
 import Foundation
 
+nonisolated public enum OpenInAppOutcome: Equatable, Sendable {
+  case opened
+  case askAppStore(URL)
+  case unavailable
+}
+
 nonisolated public struct PageApp: Hashable, Sendable {
   public let appID: String
   public let page: URL
@@ -21,6 +27,12 @@ nonisolated public struct PageApp: Hashable, Sendable {
   public var storeURL: URL? { URL(string: "https://apps.apple.com/app/id\(appID)") }
 
   public func isFor(_ url: URL) -> Bool { Self.withoutFragment(url) == page }
+
+  public static func fallback(opened: Bool, storeURL: URL?) -> OpenInAppOutcome {
+    if opened { return .opened }
+    if let storeURL { return .askAppStore(storeURL) }
+    return .unavailable
+  }
 
   static func withoutFragment(_ url: URL) -> URL {
     guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false), components.fragment != nil else { return url }

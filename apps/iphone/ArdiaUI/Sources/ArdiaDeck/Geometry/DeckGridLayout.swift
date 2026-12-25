@@ -66,6 +66,41 @@ nonisolated public struct DeckGridLayout: Hashable, Sendable {
     public let center: CGPoint
   }
 
+  public func faceFrame(at index: Int, contentTop: CGFloat, width: CGFloat) -> CGRect {
+    let total = CGFloat(columns) * columnWidth + CGFloat(columns - 1) * Self.columnSpacing
+    let left = (width - total) / 2
+    let row = self.row(of: index)
+    let column = max(index, 0) % max(columns, 1)
+    let rowHeight = cellHeight + Self.rowSpacing
+    let cellTop = contentTop + Self.topPadding + CGFloat(row) * rowHeight
+    return CGRect(
+      x: left + CGFloat(column) * (columnWidth + Self.columnSpacing),
+      y: cellTop + Self.headerRow + Self.belowHeader,
+      width: columnWidth,
+      height: faceHeight
+    )
+  }
+
+  public func isBackground(_ point: CGPoint, count: Int, contentTop: CGFloat, geometry: DeckGeometry) -> Bool {
+    guard point.y + contentTop < geometry.bandExclusionY else { return false }
+    let header = Self.headerRow + Self.belowHeader
+    return !(0..<count).contains { index in
+      let face = faceFrame(at: index, contentTop: 0, width: geometry.width)
+      return CGRect(x: face.minX, y: face.minY - header, width: face.width, height: cellHeight).contains(point)
+    }
+  }
+
+  public func restingContentTop(for index: Int, count: Int, height: CGFloat) -> CGFloat {
+    let totalRows = rows(count: count)
+    guard totalRows > 0 else { return top }
+    let contentHeight = Self.topPadding + CGFloat(totalRows) * cellHeight + CGFloat(max(totalRows - 1, 0)) * Self.rowSpacing
+    let minTop = min(top, height - bottom - contentHeight)
+    let rowHeight = cellHeight + Self.rowSpacing
+    let cellCenter = Self.topPadding + CGFloat(row(of: index)) * rowHeight + cellHeight / 2
+    let viewportCenter = top + (height - top - bottom) / 2
+    return min(max(viewportCenter - cellCenter, minTop), top)
+  }
+
   public func visibleSlots(count: Int, contentTop: CGFloat, height: CGFloat, width: CGFloat) -> [Slot] {
     guard count > 0, columns > 0 else { return [] }
     let rowHeight = cellHeight + Self.rowSpacing

@@ -5,6 +5,9 @@ use crate::scale::px;
 use ardia_theme::tokens::{icon_button, space};
 use gpui::{App, IntoElement, RenderOnce, Window, div, prelude::*};
 
+#[cfg_attr(target_os = "macos", path = "navigation/macos.rs")]
+mod platform;
+
 #[derive(IntoElement)]
 pub(crate) struct NavigationCapsule {
     pub id: &'static str,
@@ -15,33 +18,11 @@ pub(crate) struct NavigationCapsule {
 }
 
 impl RenderOnce for NavigationCapsule {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let size = icon_button::TOOLBAR;
         let height = size.box_size + 2. * space::XS;
-        #[cfg(target_os = "macos")]
-        if self.p.glass {
-            use gpui_macos::{GlassButton, GlassControls};
-            let controls = GlassControls {
-                id: self.id,
-                dark: self.p.dark,
-                width: px(2. * height),
-                height: px(height),
-                buttons: [
-                    GlassButton {
-                        symbol: "chevron.left",
-                        label: crate::i18n::t(self.labels[0]),
-                    },
-                    GlassButton {
-                        symbol: "chevron.right",
-                        label: crate::i18n::t(self.labels[1]),
-                    },
-                ],
-            };
-            if let Some(view) =
-                controls.element(&self.enabled, self.on_navigate.clone(), _window, _cx)
-            {
-                return view.into_any_element();
-            }
+        if let Some(native) = platform::glass_capsule(&self, height, window, cx) {
+            return native;
         }
         let button = |index: usize, glyph, selector| {
             let navigate = self.on_navigate.clone();

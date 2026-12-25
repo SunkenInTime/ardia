@@ -1,5 +1,9 @@
 package com.ardia.browser
 
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,6 +52,26 @@ class SystemDownloadsSessionTest {
         assertTrue(engine.live)
         assertEquals(DownloadStart.Refused(DownloadFailure.PrivateSessionEnded), downloads.start(download("s1")))
         assertTrue(downloads.start(download("s2")) is DownloadStart.Started)
+    }
+
+    @Test
+    fun aPrivateDownloadStillWaitingWhenItsSessionEndsIsReportedAsEndedNotCancelled() = repeat(50) {
+        val engine = EndingEngine()
+        val downloads = SystemDownloads(RuntimeEnvironment.getApplication(), sessions = engine, maxRunning = 1)
+        val running = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val held = DownloadSource {
+            running.countDown()
+            release.await()
+            throw DownloadRefused(DownloadFailure.Server)
+        }
+        downloads.start(download("s1").copy(source = held))
+        running.await()
+        val waiting = downloads.start(download("s2")) as DownloadStart.Started
+        engine.listener!!("s2")
+        val ended = runBlocking { withTimeout(10_000) { downloads.identifiedOutcomes.first() } }
+        release.countDown()
+        assertEquals(IdentifiedOutcome(waiting.id, DownloadOutcome.Failed("a.txt", DownloadFailure.PrivateSessionEnded, isPrivate = true)), ended)
     }
 
     @Test

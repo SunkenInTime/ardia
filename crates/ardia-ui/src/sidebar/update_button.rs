@@ -7,7 +7,7 @@ use gpui::{
     Styled, div, prelude::*,
 };
 
-use crate::content::load_fill::{FLOOR as LOAD_FILL_FLOOR, FieldLoadFill, filled_at};
+use crate::content::load_fill::{FLOOR as LOAD_FILL_FLOOR, FieldLoadFill, Pace, filled_at};
 use crate::host::{PendingUpdate, UpdateStage};
 use crate::primitives::controls::{PushButton, PushTint, tooltip};
 use crate::primitives::glass::{GlassLook, GlassState};
@@ -16,6 +16,7 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::outer_glow::outer_glow;
 use crate::primitives::tokens::type_size;
 use crate::settings::updates::{format_update_bytes, format_update_transfer};
+use crate::sidebar::header::{downloads_in_footer, has_downloads};
 use crate::sidebar::row_look;
 use crate::window::chrome::Chrome;
 
@@ -162,7 +163,16 @@ pub fn update_button_shown(c: &Chrome, fit: Fit, shown: f32) -> Option<AnyElemen
 
 fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::Div> {
     let p = c.p;
-    let radius = row_look::chrome_radius();
+    let mut radius = row_look::chrome_radius();
+    let takes_corner = downloads_in_footer(c) && !has_downloads(c);
+    if takes_corner {
+        let chosen = c.state.settings.tab_corner_radius.is_some()
+            || radius
+                != ardia_theme::layout::sidebar::row_radius(
+                    ardia_theme::layout::sidebar::ROW_HEIGHT,
+                );
+        radius = crate::sidebar::footer_corner::footer_corner_radius(c, radius, chosen);
+    }
     let in_progress = update.in_progress();
     let glass = GlassLook::of_look(c.look).controls;
     let button_width = width(c, fit);
@@ -192,9 +202,10 @@ fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::D
             id: load_id,
             loading: in_progress,
             progress: fill_progress(&update, button_width),
+            pace: Pace::Measured,
             width: button_width,
             height: HEIGHT,
-            color: crate::content::toolbar::field_load_color(c),
+            colors: crate::content::toolbar::field_load_colors(c),
             radius,
         });
     let tint = if glass {
@@ -213,7 +224,8 @@ fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::D
         }
     };
     let show_tip = tooltip(SharedString::from(tip(&update)), c.p);
-    let prepare = (cfg!(target_os = "macos") && update.downloaded).then(|| c.host.clone());
+    let prepare = (crate::platform::Platform::current().is_mac() && update.downloaded)
+        .then(|| c.host.clone());
     PushButton::tinted(
         "update-button",
         tip(&update),
@@ -226,6 +238,10 @@ fn button(c: &Chrome, fit: Fit, update: PendingUpdate) -> gpui::Stateful<gpui::D
     )
     .debug_selector(|| "update-button".into())
     .flex_none()
+    .when(
+        takes_corner && crate::sidebar::footer_corner::in_window_corner(c),
+        |this| this.continuous_corners(),
+    )
     .when(fit == Fit::Label, |this| this.min_w(px(button_width)))
     .when(fit == Fit::Icon, |this| this.w(px(HEIGHT)))
     .child(load_fill)

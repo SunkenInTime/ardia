@@ -172,14 +172,14 @@ impl HostLink {
             let _ = sender.unbounded_send(topics);
         });
         let task = cx.spawn_in(window, async move |view, cx| {
+            let mut missed_one = false;
             while let Some(mut topics) = receiver.next().await {
                 while let Ok(more) = receiver.try_recv() {
                     topics |= more;
                 }
-                if view
-                    .update_in(cx, |view, window, cx| on_change(view, topics, window, cx))
-                    .is_err()
-                {
+                if !crate::store_link::deliver(&view, cx, &mut missed_one, |view, window, cx| {
+                    on_change(view, topics, window, cx)
+                }) {
                     break;
                 }
             }
@@ -251,6 +251,7 @@ impl ExtensionList {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtensionPopupView {
     pub extension_id: String,
+    pub anchor: Option<crate::window::layout::Rect>,
     pub name: String,
     pub view: Option<NativeViewHandle>,
     pub size: (f32, f32),
@@ -520,13 +521,7 @@ impl ExtensionInstallView {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct SidePanelView {
-    pub extension_id: String,
-    pub title: String,
-    pub icon: Option<Arc<Image>>,
-    pub view: Option<NativeViewHandle>,
-}
+pub use crate::popovers::side_panel::SidePanelView;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CastPanel {
@@ -611,6 +606,10 @@ pub struct ImportBrowser {
 impl ImportBrowser {
     pub fn by_spaces(&self) -> bool {
         self.sidebar != ImportSidebar::None
+    }
+
+    pub fn picks_spaces(&self) -> bool {
+        self.sidebar == ImportSidebar::Zen || (self.by_spaces() && !self.spaces().is_empty())
     }
 
     pub fn spaces(&self) -> Vec<(&ImportBrowserProfile, &ImportSpace)> {
@@ -822,6 +821,7 @@ pub struct ImportProgress {
     pub run: u64,
     pub source: String,
     pub preparing: usize,
+    pub quiet: Option<crate::import::QuietPart>,
     pub stages: Vec<ImportStage>,
     pub finished: bool,
     pub error: Option<String>,
@@ -837,6 +837,7 @@ impl ImportProgress {
             run,
             source: source.to_owned(),
             preparing: 1,
+            quiet: None,
             stages,
             finished: false,
             error: None,

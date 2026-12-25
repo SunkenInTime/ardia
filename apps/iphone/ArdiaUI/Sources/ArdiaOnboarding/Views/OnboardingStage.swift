@@ -51,6 +51,7 @@ struct OnboardingStage: View {
     .onAppear(perform: controller.start)
     .onChange(of: controller.step) { _, step in show(step) }
     .onChange(of: model.onboardingStep) { controller.restoreFromModel() }
+    .onChange(of: controller.settings.offer) { controller.offerChanged() }
     .onChange(of: model.shell.isPresenting) { _, presenting in controller.presentationChanged(isPresenting: presenting) }
   }
 

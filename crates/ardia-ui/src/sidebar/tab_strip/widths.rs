@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ardia_state::WindowId;
+use gpui::FontId;
 
 pub(crate) const STALE_STRIP_WIDTHS_KEPT: usize = 512;
 
@@ -12,9 +13,28 @@ pub(super) struct StripWidths {
     shown: HashMap<WindowId, Vec<WidthKey>>,
     pub(super) count: usize,
     clock: u64,
+    font: Option<FontId>,
 }
 
 impl StripWidths {
+    pub(super) fn measure_in(&mut self, font: FontId) {
+        if self.font != Some(font) {
+            self.font = Some(font);
+            self.widths.clear();
+            self.count = 0;
+        }
+    }
+
+    pub(super) fn missing_in(
+        &mut self,
+        font: FontId,
+        texts: &[(String, f32)],
+    ) -> Vec<(String, f32)> {
+        self.measure_in(font);
+        let missing = |(text, size): &&(String, f32)| self.width(text, size.to_bits()).is_none();
+        texts.iter().filter(missing).cloned().collect()
+    }
+
     pub(super) fn width(&self, text: &str, size_bits: u32) -> Option<f32> {
         self.widths
             .get(&size_bits)

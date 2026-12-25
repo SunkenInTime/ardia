@@ -10,17 +10,20 @@ use super::{
     PERIOD_LONGEST_STALL_US, PERIOD_ROTATION, PERIOD_STARTED_NS, PERIOD_WRITERS, in_period, now_ns,
     on_main,
 };
+use crate::freeze::cause::WaitKind;
+use crate::freeze::load::Load;
 use crate::freeze::{self, Stack};
 use crate::trace;
 
 pub const STALL_FLOOR_US: u64 = 250_000;
-const MAX_HANGS: usize = 8;
+pub(crate) const MAX_HANGS: usize = 8;
 pub const MAX_HANG_EVENTS: usize = 5;
 pub const STALL_LIMITS_US: [u64; 5] = [500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000];
 pub const STALL_NAMES: [&str; 6] = ["250_500ms", "500ms_1s", "1_2s", "2_5s", "5_10s", "over_10s"];
 
 pub(crate) static STALLS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 pub(crate) static LONGEST_STALL_US: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LONGEST_PAUSE_US: AtomicU64 = AtomicU64::new(0);
 pub(crate) static BUSY_SINCE_NS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +37,9 @@ pub struct Hang {
     pub samples: Option<u8>,
     pub stack: Stack,
     pub late_stack: Stack,
+    pub wait: Option<WaitKind>,
+    pub leaf_samples: Option<u8>,
+    pub load: Load,
     pub ongoing: bool,
     pub last_activity: &'static str,
     pub unmeasured_ms: u64,
@@ -54,6 +60,9 @@ impl Default for Hang {
             samples: None,
             stack: Stack::EMPTY,
             late_stack: Stack::EMPTY,
+            wait: None,
+            leaf_samples: None,
+            load: Load::default(),
             ongoing: false,
             last_activity: "none",
             unmeasured_ms: 0,
@@ -71,6 +80,7 @@ struct Hangs {
     queued: Vec<Hang>,
     queued_ever: usize,
     still_busy: StillBusyEvents,
+    stuck: Option<Hang>,
 }
 
 static HANGS: Mutex<Hangs> = Mutex::new(Hangs {
@@ -80,6 +90,7 @@ static HANGS: Mutex<Hangs> = Mutex::new(Hangs {
     queued: Vec::new(),
     queued_ever: 0,
     still_busy: StillBusyEvents::EMPTY,
+    stuck: None,
 });
 
 pub const HANG_EVENT_FLOOR_US: u64 = 400_000;
@@ -91,14 +102,21 @@ pub(super) fn blocked_main(
     start_ns: u64,
     end_ns: u64,
     us: u64,
+    slept_ns: u64,
     name: &'static str,
     period: Option<u64>,
 ) {
+    let slept_ns = slept_ns.min(us.saturating_mul(1_000));
+    let us = us - slept_ns.div_ceil(1_000);
+    if us < STALL_FLOOR_US {
+        return;
+    }
+    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     if start_ns < REPORTED_UNTIL_NS.load(Relaxed) {
         return;
     }
     REPORTED_UNTIL_NS.fetch_max(end_ns, Relaxed);
-    stall(start_ns, us, name, period);
+    stall(start_ns, us, slept_ns, name, period);
 }
 
 pub fn input_waited(waited: Duration) {
@@ -125,18 +143,22 @@ fn action_in_flight() -> &'static str {
 
 #[cfg(test)]
 pub(crate) fn note_stall(at_ns: u64, us: u64, culprit: &'static str) {
-    stall(at_ns, us, culprit, None);
+    stall(at_ns, us, 0, culprit, None);
 }
 
-fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
+fn stall(at_ns: u64, us: u64, slept_ns: u64, culprit: &'static str, period: Option<u64>) {
     let bucket = STALL_LIMITS_US
         .iter()
         .position(|limit| us < *limit)
         .unwrap_or(STALL_LIMITS_US.len());
     LONGEST_STALL_US.fetch_max(us, Relaxed);
+    LONGEST_PAUSE_US.fetch_max(us, Relaxed);
     let eventful = us >= HANG_EVENT_FLOOR_US;
     let action_in_flight = if eventful { action_in_flight() } else { "none" };
-    let captured = eventful.then(|| freeze::take(at_ns));
+    let captured = eventful.then(|| {
+        let slept_before_ns = awake::slept_this_turn_ns().saturating_sub(slept_ns);
+        freeze::take(at_ns.saturating_sub(slept_before_ns))
+    });
     let mut hang = Hang {
         at_ns,
         us,
@@ -146,11 +168,16 @@ fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
         app_active: captured.as_ref().and_then(|taken| taken.app_active),
         samples: captured.as_ref().and_then(|taken| taken.samples),
         stack: captured.as_ref().map_or(Stack::EMPTY, |taken| taken.stack),
-        late_stack: captured.map_or(Stack::EMPTY, |taken| taken.late_stack),
+        late_stack: captured
+            .as_ref()
+            .map_or(Stack::EMPTY, |taken| taken.late_stack),
+        wait: captured.as_ref().and_then(|taken| taken.wait),
+        leaf_samples: captured.as_ref().and_then(|taken| taken.leaf_samples),
+        load: captured.map_or_else(Load::default, |taken| taken.load),
         ..Hang::default()
     };
     if eventful {
-        attribute(&mut hang);
+        attribute(&mut hang, slept_ns);
     }
     if trace::on() {
         trace::push(culprit, at_ns, Duration::from_micros(us));
@@ -164,6 +191,7 @@ fn stall(at_ns: u64, us: u64, culprit: &'static str, period: Option<u64>) {
     let Ok(mut hangs) = HANGS.lock() else {
         return;
     };
+    hangs.stuck = None;
     let slot = hangs.next;
     hangs.recent[slot] = Some(hang);
     hangs.next = (slot + 1) % MAX_HANGS;
@@ -209,6 +237,7 @@ pub(crate) fn begin_period<T>(baseline: impl FnOnce() -> T) -> T {
         hangs.queued.clear();
         hangs.queued_ever = 0;
         hangs.still_busy = StillBusyEvents::EMPTY;
+        hangs.stuck = None;
     }
     let baseline = baseline();
     PERIOD_WRITERS.fetch_and(!PERIOD_CLOSED, Release);
@@ -222,9 +251,13 @@ pub(crate) fn take_queued_hangs() -> Vec<Hang> {
         .unwrap_or_default()
 }
 
+pub(crate) fn stuck() -> Option<Hang> {
+    HANGS.lock().ok()?.stuck
+}
+
 pub fn main_busy_for() -> Option<Duration> {
     let since = BUSY_SINCE_NS.load(Relaxed);
-    (since != 0).then(|| Duration::from_nanos(now_ns().saturating_sub(since)))
+    (since != 0).then(|| Duration::from_nanos(turn_now_ns().saturating_sub(since)))
 }
 
 pub(super) fn recent_bytes() -> usize {
@@ -233,6 +266,7 @@ pub(super) fn recent_bytes() -> usize {
 
 #[cfg(test)]
 pub(super) fn clear_hangs() {
+    awake::reset_for_tests();
     if let Ok(mut hangs) = HANGS.lock() {
         hangs.recent = [None; MAX_HANGS];
         hangs.next = 0;
@@ -240,5 +274,6 @@ pub(super) fn clear_hangs() {
         hangs.queued.clear();
         hangs.queued_ever = 0;
         hangs.still_busy = StillBusyEvents::EMPTY;
+        hangs.stuck = None;
     }
 }

@@ -1,5 +1,6 @@
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -17,6 +18,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/ardia/ac_quiet_time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "content/public/browser/navigation_handle.h"
@@ -44,26 +46,26 @@ class HoldGuard : public ProfileObserver {
  public:
   explicit HoldGuard(Profile* profile) : profile_(profile) {
     observation_.Observe(profile);
-    Arm(policy::kDeadlineMs);
+    Arm(ardia::kQuietBeatMs);
   }
 
   void OnProfileWillBeDestroyed(Profile* profile) override {
     observation_.Reset();
-    deadline_.Stop();
+    beat_.Stop();
     EndHold(profile_, policy::Ending::kProfileGone, "");
   }
 
  private:
   void Arm(int64_t delay_ms) {
-    deadline_.Start(FROM_HERE, base::Milliseconds(delay_ms),
-                    base::BindOnce(&HoldGuard::DeadlinePassed,
-                                   weak_factory_.GetWeakPtr()));
+    beat_.Start(FROM_HERE, base::Milliseconds(delay_ms),
+                base::BindOnce(&HoldGuard::OnBeat,
+                               weak_factory_.GetWeakPtr()));
   }
 
-  void DeadlinePassed();
+  void OnBeat();
 
   raw_ptr<Profile> profile_;
-  base::OneShotTimer deadline_;
+  base::OneShotTimer beat_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
   base::WeakPtrFactory<HoldGuard> weak_factory_{this};
 };
@@ -124,19 +126,21 @@ class HoldThrottle : public content::NavigationThrottle {
   base::WeakPtrFactory<HoldThrottle> weak_factory_{this};
 };
 
-void EndOverdueHolds() {
-  for (Profile* overdue : Holds().Overdue(NowMs())) {
+void EndOverdueHolds(int64_t now_ms) {
+  for (Profile* overdue : Holds().Overdue(now_ms)) {
     EndHold(overdue, policy::Ending::kTimedOut, "timed out");
   }
 }
 
-void HoldGuard::DeadlinePassed() {
-  const std::optional<int64_t> left = Holds().RemainingMs(profile_, NowMs());
+void HoldGuard::OnBeat() {
+  const int64_t now_ms = NowMs();
+  Holds().Beat(now_ms);
+  const std::optional<int64_t> left = Holds().RemainingMs(profile_, now_ms);
   if (left && *left > 0) {
-    Arm(*left);
+    Arm(std::min(*left, ardia::kQuietBeatMs));
     return;
   }
-  EndOverdueHolds();
+  EndOverdueHolds(now_ms);
 }
 
 void EndHold(Profile* profile, policy::Ending ending, const std::string& why) {
@@ -201,12 +205,16 @@ void InstallDesktopNavigationHold() {
 }
 
 bool HoldDesktopNavigationsForRulesets(Profile* profile,
-                                       const std::string& extension_id) {
+                                       const std::string& extension_id,
+                                       bool renew) {
   if (!profile || extension_id.empty()) {
     return false;
   }
   InstallDesktopNavigationHold();
   Profile* original = profile->GetOriginalProfile();
+  if (renew) {
+    return Holds().Renew(original, extension_id, NowMs());
+  }
   if (Holds().Holds(original)) {
     return true;
   }

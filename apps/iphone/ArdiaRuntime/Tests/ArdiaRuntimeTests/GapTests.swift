@@ -1,6 +1,7 @@
 import ArdiaCoreKit
 import ArdiaSettings
 import ArdiaShell
+import ArdiaTestSupport
 import ArdiaWeb
 import Foundation
 import Synchronization
@@ -27,11 +28,10 @@ nonisolated final class ListServer: Sendable {
 struct CustomFilterListsTests {
   let scratch: Scratch
   let defaults: UserDefaults
-  let suite = "ardia.tests.lists.\(UUID().uuidString)"
 
   init() throws {
     scratch = try Scratch()
-    defaults = try #require(UserDefaults(suiteName: suite))
+    defaults = ScratchDefaults()
   }
 
   func lists(_ server: ListServer) -> CustomFilterLists {
@@ -51,7 +51,6 @@ struct CustomFilterListsTests {
     #expect(reopened.ruleTexts[added]?.contains("||ads.example^") == true)
     reopened.remove(added)
     #expect(lists(server).ids.isEmpty)
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 
@@ -74,7 +73,6 @@ struct CustomFilterListsTests {
     #expect(await store.add("https://lists.example.com/ok", known: []) == .failure(.alreadyAdded))
     #expect(await store.add("https://lists.example.com/ok", known: [id]) == .failure(.alreadyAdded))
     #expect(store.ids == [id])
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 
@@ -86,7 +84,6 @@ struct CustomFilterListsTests {
     await gone.refresh()
     #expect(gone.ruleTexts[id] == "||a.example^")
     #expect(gone.failures[id] == .cannotFindHost)
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 
@@ -95,7 +92,6 @@ struct CustomFilterListsTests {
     let entries = [CustomListEntry(id: "custom-000000000000", url: try #require(URL(string: "https://a.example/x")), title: "x")]
     defaults.set(try JSONEncoder().encode(entries), forKey: CustomFilterLists.defaultsKey)
     #expect(lists(ListServer(answers: [:])).ids.isEmpty)
-    defaults.removePersistentDomain(forName: suite)
     scratch.remove()
   }
 }
@@ -126,6 +122,49 @@ struct PageMenuGapTests {
     let specs = await source.ruleLists(isPrivate: false)
     #expect(!specs.isEmpty)
     #expect((source.ruleCount(for: LiveContentRuleSource.myFiltersId) ?? 0) > 0)
+    await runtime.close()
+  }
+
+  @Test("Cold launch rule preparation loads persisted blocking flags and custom lists before settings.start")
+  func coldLaunchPrepareRuleInputs() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(await runtime.openedClient())
+    try client.settings.set(key: .blockingAds, value: .bool(false))
+    try client.settings.set(key: .blockingTrackers, value: .bool(false))
+    try client.settings.set(key: .blockingCookieBanners, value: .bool(false))
+
+    let customDir = scratch.root.appending(path: "custom-lists", directoryHint: .isDirectory)
+    let defaults = ScratchDefaults()
+    let listURL = try #require(URL(string: "https://lists.example.test/custom.txt"))
+    let listId = CustomFilterList.id(for: listURL)
+    let entry = CustomListEntry(id: listId, url: listURL, title: "Custom")
+    defaults.set(try JSONEncoder().encode([entry]), forKey: CustomFilterLists.defaultsKey)
+    #expect(await CustomFilterLists.write("||custom-ad.example^\n", id: listId, directory: customDir))
+    try client.settings.set(key: .filterSelection, value: SettingsBridge.hostsValue([listId]))
+
+    let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "Test")
+    let vault = LiveLoginVault(sync: sync, currentSpace: { nil })
+    let customLists = CustomFilterLists(directory: customDir, defaults: defaults)
+    let settings = LiveSettings(
+      runtime: runtime,
+      sync: sync,
+      vault: vault,
+      bundledLists: [],
+      offers: SettingsOffers(pinchToSummarize: false, defaultBrowser: false, isDefaultBrowser: false),
+      customLists: customLists
+    )
+    let source = LiveContentRuleSource(
+      runtime: runtime,
+      bundledDirectory: nil,
+      lists: { await settings.prepareRuleInputs() },
+      exemptHosts: { settings.trustedHosts }
+    )
+    let specs = await source.ruleLists(isPrivate: false)
+    #expect(!specs.isEmpty)
+    #expect((source.ruleCount(for: listId) ?? 0) > 0)
+    #expect(source.ruleCount(for: BuiltInBlockRules.adsId) == nil)
     await runtime.close()
   }
 
@@ -166,8 +205,7 @@ struct PageMenuGapTests {
 
   @Test("Translation remembers the language and the first confirmation")
   func translationPreferences() throws {
-    let suite = "ardia.tests.translate.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = ScratchDefaults()
     let preferences = TranslationPreferences(runtime: nil, defaults: defaults)
     #expect(!preferences.confirmed)
     preferences.confirm()
@@ -176,17 +214,15 @@ struct PageMenuGapTests {
     let reopened = TranslationPreferences(runtime: nil, defaults: defaults)
     #expect(reopened.confirmed)
     #expect(reopened.target == "fr")
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("Night Shade resolves per site over the global mode and installs once")
   func nightShade() throws {
-    let suite = "ardia.tests.shade.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
+    let defaults = ScratchDefaults()
     let sites = SiteStore(defaults: defaults)
     var global = SiteNightShade.automatic
     let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, false)] }, defaults: defaults)
+    let controller = NightShadeController(sites: sites, globalMode: { global }, webViews: { [(webView, nil, false)] }, defaults: defaults)
     #expect(controller.isOn(for: "a.example", isPrivate: false, dark: true))
     #expect(!controller.isOn(for: "a.example", isPrivate: false, dark: false))
     controller.setSite(false, host: "a.example", isPrivate: false)
@@ -206,10 +242,9 @@ struct PageMenuGapTests {
     controller.installAll()
     let scripts = webView.configuration.userContentController.userScripts.filter { $0.source.contains("__ardiaNightShade") }
     #expect(scripts.count == 1)
-    #expect(NightShadeScript.source(nil).contains("invert(0.87)"))
+    #expect(NightShadeScript.source(nil).contains("html{filter:invert(1) hue-rotate(180deg) contrast(0.7241) brightness(1.16)!important"))
     #expect(NightShadeScript.source(nil).contains("if (wanted() && !knownDark)"))
     #expect(NightShadeScript.apply(.always) == "window.__ardiaNightShade && window.__ardiaNightShade(\"always\")")
-    defaults.removePersistentDomain(forName: suite)
   }
 
   @Test("Blocking category toggles filter bundled lists and fall back to built-in rules")

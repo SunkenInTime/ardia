@@ -4,9 +4,12 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import YAML from "yaml";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
+
+const YAML = requirePackage("yaml");
 
 const workflow = readFileSync(fileURLToPath(new URL("../../.github/workflows/release.yml", import.meta.url)), "utf8");
 const job = (name) => {
@@ -26,12 +29,14 @@ test("the Intel engine is fetched with the release checkout's bundler from the t
   const build = job("intel-build");
   const check = step(build, "Intel engine");
   assert.match(check, /echo "ARDIACORE_ENGINE_TABLE=\$table" >> "\$GITHUB_ENV"/);
+  assert.match(check, /echo "key=\$key" >> "\$GITHUB_OUTPUT"/);
   assert.match(check, /\$GITHUB_WORKSPACE\/packages\/ardiacore\/prebuilt-engines-mac-x64\.tsv/);
   assert.match(check, /git -C "\$tree" rev-parse HEAD\)" = "\$PORT_SHA"/);
   const fetch = step(build, "Start Intel engine download");
+  assert.match(fetch, /ENGINE_KEY: \$\{\{ steps\.engine\.outputs\.key \}\}/);
   assert.ok(fetch.indexOf('git fetch') < fetch.indexOf('release_key='));
   assert.ok(fetch.indexOf('[ "$release_key" = "$key" ]') < fetch.indexOf("start_bg engine"));
-  assert.match(fetch, /key=\$\("\$GPUI_TREE\/engine\/engine-key.sh" --platform macos\)/);
+  assert.match(fetch, /key="\$\{ENGINE_KEY:-\$\("\$GPUI_TREE\/engine\/engine-key\.sh" --platform macos\)\}"/);
   assert.match(step(build, "Start Rust toolchain setup"), /start_rustup x86_64-apple-darwin/);
   const finish = step(build, "Fetch the Intel engine");
   assert.match(finish, /wait_bg engine\s+framework=\$\(cat "\$prep\/engine.out"\)/);
@@ -260,8 +265,8 @@ test("release Cargo caches scope on main, fall back to main read-only, and hash 
       assert.equal(rust.with["restore-keys"], toolchainKey("host"));
       assert.equal(rustSave.with.key, "${{ steps.rustup-cache.outputs.cache-primary-key }}");
       assert.equal(rustSave.with.path, rust.with.path);
-      assert.ok(steps.findIndex((step) => step.run?.includes("wait_bg rustup")) < steps.indexOf(rustSave));
-      assert.ok(steps.indexOf(rustSave) < steps.findIndex((step) => step.name === "Fetch the Intel engine"));
+      assert.ok(steps.findIndex((step) => step.id === "enable-fast-zstd") < steps.indexOf(rustSave));
+      assert.ok(steps.indexOf(rustSave) < steps.findIndex((step) => step.id === "restore-default-zstd"));
     } else {
       assert.equal(rustSave, undefined);
     }
@@ -436,7 +441,8 @@ test("both Mac builds reuse only matching Swift invocations and pass Metal throu
     const build = steps.findIndex((s) => s.name === "Build");
     const verify = steps.findIndex((s) => s.run?.includes("wait_bg swift"));
     assert.match(steps[build].run, /scripts\/release.sh/);
-    assert.ok(build < verify && verify < steps.findIndex((s) => s.run?.includes("start_bg archive")));
+    const archive = steps.findIndex((s) => s.run?.includes("start_bg archive"));
+    assert.ok(build < archive && archive < verify && verify < steps.findIndex((s) => s.id === "prepare-cache"));
     assert.match(steps[verify].run, /if \[ -n "\$\{ARDIA_SWIFT_SHIMS:-\}" \]; then wait_bg swift; fi/);
     const tree = join(dir, name);
     const swift = join(tree, "crates/ardia-app/swift");

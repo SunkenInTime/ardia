@@ -63,11 +63,10 @@ Current desktop benchmarks live in `scripts/benchmarks/desktop/`. The table also
 | `render-bench.mjs` | render | Wasted renders per interaction, using React's profiling build (`js-bench.mjs bundle <dir> --profiling 1`). |
 | `census.mjs` | render | Per action of each journey (Cmd-T, keystroke, Cmd-L, tab switch, Enter, page load, hover): components rendered, wasted renders, hooks run, store subscriptions notified, selectors evaluated, native view updates, timers scheduled. Its results and fix list: [render-census.md](render-census.md). |
 | `micro-bench.mjs` | Node | Store-side work that grows with a profile (sidebar entries, group names, omnibox) in Node. No app needed. Its `counts` and `instr` cases feed the ratchet. |
-| `suggest-instr.mjs`, `suggest-hermes.mjs`, `bar-actions.json` | Node, Hermes | One command-bar keystroke on the seed profile (typing `github.com/net` and `react native perf`: site check, the bar's 46 actions, suggestions). `micro-bench.mjs suggest-keys` prints ops and time per key (`SUGGEST_BEFORE=1` runs the code as it was before the J2 hill-climb: the frozen spec `packages/core/src/suggest.reference.ts`); `suggest-instr.mjs` the instructions retired per round; `suggest-hermes.mjs` the same keys in the app's Hermes (the app's babel transform, the `hermes` CLI from Pods), per key, run under the perflab lock. `packages/core/src/suggest.property.test.ts` and `fuzzy.property.test.ts` hold the live code to the frozen spec on random profiles and typing sequences. |
 | `session-save-bench.mjs` | Node | One session save on a large session (1500 tabs, pins, folders, closed windows; `--tabs N`, `--runs N`, `--json`): JS time to build `session.json` and hand it to the document store after a title, address or settings change and a dropped pin. Run from `apps/browser` with `node --import ./src/test-loader.mjs scripts/perf/session-save-bench.mjs`. No app needed. |
 | `bookmark-move-bench.mjs` | Node | A Bookmarks page drag of a selection into another folder: CPU time of the store update and of the diff sent to Chrome, and how many ops it sends (`--each` and `--slice`/`--flat` time older code). No app needed. |
 | `ratchet.mjs`, `ratchet.json` | ratchet | Ceilings on counts that can only go down, and the commands that check, lower and rebuild them. |
-| `ratchet-app.js`, `ops.mjs` | ratchet | The `launch` scenario the ratchet adds to js-bench, and the builtin-call counter micro-bench uses. |
+| `ratchet-app.js` | ratchet | The `launch` scenario the ratchet adds to js-bench. |
 | `median.mjs`, `processes.mjs` | shared | The median the app benches and the gate report (session-save-bench keeps its own upper-middle sample), and the process-table helpers (a launched app's process tree, Chromium process kinds) the benches and the gate share. |
 
 Every bench that runs a copy of the app (js-bench, render-bench, census, native-bench, tab-actions) makes it with
@@ -168,7 +167,7 @@ The GPUI app's stable gate is one command, `scripts/benchmarks/desktop/stable-ga
 (`--help` lists its options and exit codes; `.claude/skills/release/SKILL.md` › 4b). Under one perflab lock it
 downloads the newest published stable below the candidate as the control (or takes `--previous`/`--control`), prepares
 ad-hoc signed copies of both, runs `--rounds` (default 2) interleaved rounds of `native-bench --prepared --only
-launch,session,windows --launch-runs 6 --runs 2` and reads them with `gate-verdict.mjs`. It refuses a nightly on either
+launch,session,windows,energy --launch-runs 6 --runs 2` and reads them with `gate-verdict.mjs`. It refuses a nightly on either
 side and a candidate that isn't the GPUI app. A React Native control (0.2.50, the first GPUI stable's) still needs its
 own bench bundle (step 2, `--control-bundle`); a GPUI control takes none. The steps below are how the React Native
 era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on `release/legacy-desktop`, and steps 2,
@@ -228,7 +227,7 @@ era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on 
      someone used the Mac" rows count the seconds of input during each run's idle windows. Don't call an idle
      regression from runs where they're nonzero. The 0.2.26 gate's idle spikes came in a round the owner was using the
      Mac and didn't come back in 16 more interleaved runs, 8 of them with the owner at work.
-6. **Collect two rounds and read them pooled.** A round is one native-bench run with `--only launch,session,windows
+6. **Collect two rounds and read them pooled.** A round is one native-bench run with `--only launch,session,windows,energy
    --launch-runs 6 --runs 2`: 6 launches, 2 session runs and 2 windows runs per app, interleaved. Run two rounds, back
    to back, each into a new empty folder, and score only when both exited 0. `gate-verdict.mjs` reads them (the rule
    the 0.2.47 and 0.2.48 gates used). It scores nothing and exits 2 when a round is incomplete: a phase or run
@@ -292,7 +291,7 @@ scripts/benchmarks/desktop/stable-gate.sh dist/0.2.52-rc/export/Ardia.app --out 
 ```
 
 On `release/legacy-desktop`, `gate.sh --help` lists what it runs: `smoke.sh`, `ratchet.mjs run --own` and `native-bench --only prepare` side by
-side, then two rounds (`native-bench --prepared --only launch,session,windows --launch-runs 6 --runs 2`, each in a new
+side, then two rounds (`native-bench --prepared --only launch,session,windows,energy --launch-runs 6 --runs 2`, each in a new
 `mktemp -d` folder), then `gate-verdict.mjs` on both. On a pass it keeps the candidate's bench bundle as
 `dist/<v>/bench/main.jsbundle` (step 2: the next gate's `--control-bundle`, its default) before you delete the out dir.
 Its exit status is the verdict's (0 pass, 1 a row fails, 2 invalid), or the step that failed (10 smoke, 11 ratchet,
@@ -360,7 +359,7 @@ makes ad-hoc signed bench copies of both (scratch launches use Chromium's mock k
 keychain and it runs over ssh), seeds both templates with two profiles, then runs two rounds of
 `native-bench --quick` under the perflab lock and reads them with `gate-verdict.mjs --quick`. A quick round is, per
 side, interleaved: 4 launches, then one instance that settles 15 s, idles 20 s at 1 tab, opens 9 tabs, switches 8
-times, swipes between the two profiles 6 times on the sidebar and opens 4 new windows.
+times, swipes between the two profiles 6 times on the sidebar, 4 more times for the page times, and opens 4 new windows.
 
 | Row | Measures |
 |---|---|
@@ -368,20 +367,29 @@ times, swipes between the two profiles 6 times on the sidebar and opens 4 new wi
 | tab switch → shown | `activate_tab` → the page visible and 2 frames drawn, median of 8 |
 | idle wakeups 1 tab, browser | the browser process's wakeups/s over the 20 s idle window |
 | profile swipe → main-thread turn p99 | Main-thread turns starting within 700 ms of each successful swipe. The gate takes the slowest 1% rank rounded up over the smaller of the measured turn count and the expected frame count at the detected display rate. This limits dilution from idle turns. Six complete windows with enough turns use rank 3 at 60 Hz and rank 6 at 120 Hz. The summary also shows p99 over every measured turn. A missed profile switch invalidates the round. |
+| swipe to an unopened profile → page | The first swipe to the second profile, whose page hasn't loaded in this launch → its first contentful paint. This is what people see on the first swipe after a restart or an update |
+| swipe to an opened profile → page | A swipe to a profile whose page is loaded → that page drawn again, median of 4 swipes made after the turn measurement, so their DevTools calls don't disturb it |
 | new window → on screen | `open_url` routed into a new window → the window on screen, median of 4 |
 
 Two more rows come from an `energy` run per side, with a visible window (launched with `open -g` and no background
 mode, so it's on screen but never takes focus): 3 loaded tabs idle for 60 s, then a looping local H.264 video for
-30 s. They read the process tree's billed energy (`ri_billed_energy`, as mW), CPU and wakeups, plus the GPUI app's
+30 s. They read the energy macOS counts for the process tree's own processor work (`ri_energy_nj`, as mW; not the
+GPU's or the screen's), CPU and wakeups, plus the GPUI app's
 presented frames per second. A window only gets display-link frames on an awake, unlocked screen, so these rows count
-only runs where `acperf display` said so, and video power only when the video played; otherwise they print "not
-measured" and don't make the round invalid. mini's screen is usually locked, so on mini they need the owner to
-unlock it first.
+only runs where `acperf display` said so, and video power only when the video played. `acperf makevideo` makes that
+video, so no file has to be passed (`--video-file` takes another one). A row that wasn't measured prints **NOT
+MEASURED** with the reason and is named again beside the gate's result. It doesn't make a nightly's round invalid; the
+stable gate judges both rows and is invalid without them.
 
 A quick row fails only when it's worse in both rounds and its pooled median moved by more than its limit (the larger
 of a share of the control's median and an absolute floor, `QUICK_GATE_ROWS` in `gate-verdict.mjs`). With one session
 a side a round, the stable gate's separated-ranges rule fails a build against itself about one row in six. Exit 0
 pass, 1 a row fails, 2 a round is invalid; the publish waits for 0 unless the owner overrides.
+
+**A quiet Mac:** iCloud's `fileproviderd` can keep one core busy for minutes after a sync. Before each round, both gates
+wait up to 10 minutes until it has been still for a minute and say how long they waited (`quiet-mac.mjs`). A round it
+worked in for more than 5 s of processor time is marked **DISTURBED**, on screen and in `verdict.md`. The result doesn't
+change: repeat a disturbed round yourself if a row is close. `GATE_STILL_SECONDS=0` skips the wait and says so.
 
 ## The ratchet
 
@@ -540,7 +548,7 @@ Valgrind doesn't run on macOS arm64, and `perf` doesn't exist. What works withou
 `/usr/bin/time -l` (`instructions retired`, from `proc_pid_rusage`). Under `node --predictable` (one thread, no concurrent
 compiler) a whole `micro-bench.mjs instr` process repeats within 0.3%, and the difference between a run of 10 rounds and
 a run of none, divided by 10, within 0.5% on a quiet machine (289–292 million instructions a round in 6 runs) and 1.7%
-with the machine loaded (295–300 million in 4 runs). That is too loose to detect a 2% change, so it gets a 4% tolerance, and the exact builtin-call counts (`ops.mjs`) are the sharper tool. `kpc`
+with the machine loaded (295–300 million in 4 runs). That is too loose to detect a 2% change, so it gets a 4% tolerance. `kpc`
 and `xctrace` counters need root or Instruments and weren't tried.
 
 ### Do the counts track wall-clock?
@@ -836,8 +844,8 @@ Locally:
 In the field (sharing on only): `perf_gpui` once an hour with each span's and frame phase's count and p50/p95/p99/max
 in ms for that hour, `input_<window>_<scroll|momentum|magnify>_count`, `_late` and the five band counts
 (`_under_17ms`, `_17_33ms`, `_33_50ms`, `_50_100ms`, `_over_100ms`; counts only), and the old app's `main_stall_*` fields; `perf_omnibox` with the old fields (`samples`, `p50_ms`,
-`p95_ms`, `max_ms`); and `app_freeze` for a stall of 0.4 s or more (at most 5 a session) with `freeze_duration`,
-`freeze_ms`, `uptime` and `activity`, the name of what was running. Nothing from before sharing was turned on is sent.
+`p95_ms`, `max_ms`); and `app_freeze` for a stall of 0.4 s or more (at most 5 a session) with `freeze_ms`,
+`wait`, `cause`, `uptime` and `activity`, the name of what was running. Nothing from before sharing was turned on is sent.
 
 To build without it, turn off `ardia-profile`'s default `enabled` feature; every call then compiles to nothing.
 
@@ -971,16 +979,16 @@ thread); the JS-only job it merely ran beside (a session save, whose disk write 
 mostly a coincidence: the 0.2.48 rise came from the sign-in carry's whole-jar `Network.getAllCookies` reads (#2942), which
 run on the main thread right after the same tab changes that schedule a save.
 
-`app_freeze` (sharing on, and only for a freeze whose consent epoch at its start is still current): `freeze_thread`,
-`freeze_duration` (400ms_1s … over_30s), `freeze_ms`, `freeze_ongoing` (true on the report the watchdog sends while
+`app_freeze` (sharing on, and only for a freeze whose consent epoch at its start is still current): `freeze_ms`, `freeze_ongoing` (true on the report the watchdog sends while
 the main thread is still stuck 10 s in, persisted and flushed at once so a hang that is force quit still arrives on the
-next launch; at most 2 a session, apart from the 5 below; false on the report sent when a freeze ends, which a freeze
+next launch; at most 2 a session, apart from the 5 below; also true on the one the next launch sends for a freeze that was
+force quit after 2 s but before 10 s, whose `freeze_ms` is about 2,000 and means "at least"; false on the report sent when a freeze ends, which a freeze
 that was reported live still sends if it does end, so count `freeze_ongoing` = false for finished freezes, as the
 dashboard's freeze count, freeze length and daily freezes do; its Freezes card keeps both, to show where a hang that
 never ended was stuck), `input_wait_ms`, `gc_ms`, `gc_count`, `heap_mb_floor`,
 `activity`, `js_activity` (main-thread freezes: the JS-only job alongside), `tabs_floor`, `windows`, `sync_on`, `layout`, `action_in_flight` (the journeys' pending new tab, switch,
-navigation or launch), `memory_pressure`, `thermal`, `on_battery`, `uptime`, `signature` (`sig_` and the FNV-1a, in hex, of the top three frames
-from our own images), `samples`, `freeze_frames`/`freeze_images` in the crash reports' shape, and `freeze_system_cache` (the
+navigation or launch), `memory_pressure`, `thermal`, `on_battery` (left out until the battery has been read), `uptime`, `signature` (`sig_` and the FNV-1a, in hex, of the top three frames
+from our own images), `samples`, `leaf_samples`, `wait`, `cause`, `main_cpu_pct`, `machine_cpu_pct`, `page_ins`, `freeze_frames`, `freeze_late_frames` and `freeze_images` (`.agents/guides/symbolication.md`), and `freeze_system_cache` (the
 dyld shared cache UUID that `system` frames are offsets into, from its base, or null without a system frame). At most 5 a session and
 20 a UTC day, one per signature a day, counted in `freeze-sends.json` (the day, its send count and its signatures; apart from the 20-slot local ring, which wraps). The dashboard's Performance › Freezes card
 ranks signatures over 7 days by people affected, then total time frozen.

@@ -28,6 +28,14 @@ pub fn chord(keys: &str) -> String {
     chord_on(ardia_state::shortcuts::Platform::current(), keys)
 }
 
+pub fn split_enter(platform: ardia_state::shortcuts::Platform) -> &'static str {
+    if platform.is_mac() {
+        "alt-enter"
+    } else {
+        "alt-shift-enter"
+    }
+}
+
 pub fn chord_on(platform: ardia_state::shortcuts::Platform, keys: &str) -> String {
     if platform.is_mac() {
         return keys.to_owned();
@@ -735,6 +743,24 @@ impl Browser {
         self.redraw(cx);
         let mut visual = VisualTestContext::from_window(self.handle.into(), cx);
         visual.simulate_click(at, gpui::Modifiers::none());
+        visual.run_until_parked();
+    }
+
+    pub fn rapid_click_at(&self, cx: &mut TestAppContext, at: gpui::Point<Pixels>) {
+        let mut visual = self.visual(cx);
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
         visual.run_until_parked();
     }
 

@@ -84,6 +84,8 @@ ac_cli_token_policy_events.cc
 ac_cli_token_policy_internal.h
 ac_cli_visible_tabs.cc
 ac_cli_visible_tabs.h
+ac_component_extension_storage.cc
+ac_console_allowance.h
 ac_container_partition_ops.cc
 ac_container_partitions.cc
 ac_container_partitions.h
@@ -91,6 +93,7 @@ ac_cookies.cc
 ac_devtools_call_shared.cc
 ac_devtools_call_shared.h
 ac_downloads.cc
+ac_downloads_list_gate.h
 ac_engine.cc
 ac_engine.h
 ac_extension_actions.cc
@@ -121,6 +124,8 @@ ac_passwords_internal.h
 ac_passwords_logins.cc
 ac_passwords_replace.cc
 ac_process.cc
+ac_profile_deletion.cc
+ac_profile_deletion.h
 ac_reauth.cc
 ac_reauth.h
 ac_registrable_domains.cc
@@ -140,5 +145,6 @@ ac_tab_restore.h
 ac_tab_restore_history.cc
 ac_tab_restore_internal.h
 ac_tabs.cc
+ac_tracing.cc
 ac_zoom.cc
 public/ac_engine.h

@@ -26,10 +26,15 @@ pub const PLATFORM_ARTIFACT: &str = match OsKind::current() {
     OsKind::Windows => "windows-x64",
 };
 
+pub(super) const COMMAND_LINE_NESTS_CONFIG: bool = OsKind::current().is_linux();
+
 pub(super) fn config_home() -> Option<std::ffi::OsString> {
-    if OsKind::current().is_linux() {
-        std::env::var_os("XDG_CONFIG_HOME")
-    } else {
-        None
-    }
+    config_home_on(OsKind::current(), std::env::var_os("XDG_CONFIG_HOME"))
+}
+
+pub(super) fn config_home_on(
+    system: OsKind,
+    named: Option<std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    named.filter(|_| system.is_linux())
 }

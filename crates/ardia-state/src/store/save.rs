@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionSaved {
+    Written,
+    Unchanged,
+}
+
 pub(super) fn save_dirty(
     dir: &DataDir,
     files: &mut SessionFiles,
@@ -14,7 +20,7 @@ pub(super) fn save_dirty(
     let mut downloads_written = None;
     let mut pin_backup = PinBackupOutcome::None;
     let mut pin_backup_failed = false;
-    let mut session_written = false;
+    let mut session_saved = None;
     let mut note = |ok: Result<(), String>, flag: &mut bool| {
         if let Err(e) = ok {
             *flag = true;
@@ -22,6 +28,12 @@ pub(super) fn save_dirty(
         }
     };
     if dirty.session {
+        note(
+            files
+                .note_profiles(&state.profiles, false)
+                .map_err(|e| format!("unlisted profiles: {e}")),
+            &mut failed.session,
+        );
         let unchanged = revision.is_some() && pin_guard.saved_revision == revision;
         let prepared = if unchanged {
             Ok(PinBackupOutcome::None)
@@ -34,11 +46,21 @@ pub(super) fn save_dirty(
                 let json = state.session_json();
                 match files.write_session(&json, now) {
                     Ok(wrote) => {
-                        session_written = wrote;
+                        session_saved = Some(if wrote {
+                            SessionSaved::Written
+                        } else {
+                            SessionSaved::Unchanged
+                        });
                         if !unchanged {
                             pin_guard.commit(Arc::clone(state));
                             pin_guard.saved_revision = revision;
                         }
+                        note(
+                            files
+                                .note_profiles(&state.profiles, true)
+                                .map_err(|e| format!("unlisted profiles: {e}")),
+                            &mut failed.session,
+                        );
                         #[cfg(test)]
                         fence_tests::pause_before_daily_backup(dir.root());
                         note(
@@ -102,6 +124,6 @@ pub(super) fn save_dirty(
         downloads_written,
         pin_backup,
         pin_backup_failed,
-        session_written,
+        session_saved,
     }
 }

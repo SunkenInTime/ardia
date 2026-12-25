@@ -48,10 +48,13 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
   public let safeTop: CGFloat
   public let safeSide: CGFloat
   let keyboardBottom: CGFloat
+  let strip: BarStrip?
   public let cardWidth: CGFloat
   public let cardHeight: CGFloat
   public let spacing: CGFloat
-  public let focusLeading: CGFloat
+  public private(set) var focusLeading: CGFloat
+  let stackLeading: CGFloat
+  let loneLeading: CGFloat
   public let tail: CGFloat
   public let leftReach: CGFloat
   public let cardCenterY: CGFloat
@@ -59,7 +62,7 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
   public let screenCorner: CGFloat
   public let insets: BarInsets
 
-  public init(screen: CGSize, safeTop: CGFloat, safeSide: CGFloat = 0, safeBottom: CGFloat = 0, keyboardBottom: CGFloat = 0, insets: BarInsets? = nil) {
+  public init(screen: CGSize, safeTop: CGFloat, safeSide: CGFloat = 0, safeBottom: CGFloat = 0, keyboardBottom: CGFloat = 0, insets: BarInsets? = nil, strip: BarStrip? = nil) {
     let w = max(screen.width.isFinite ? screen.width : 1, 1)
     let h = max(screen.height.isFinite ? screen.height : 1, 1)
     let insets = insets ?? BarInsets(screen: CGSize(width: w, height: h), safeBottom: safeBottom)
@@ -78,12 +81,15 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
     self.safeTop = safeTop
     self.safeSide = safeSide
     self.keyboardBottom = keyboardBottom
+    self.strip = strip
     self.insets = insets
     self.cardWidth = cardWidth
     self.cardHeight = cardHeight
     self.spacing = spacing
     self.tail = tail
-    focusLeading = max((w - spacing) / 2 - cardWidth * Arc.focusNudge, safeSide + peek)
+    stackLeading = max((w - spacing) / 2 - cardWidth * Arc.focusNudge, safeSide + peek)
+    loneLeading = (strip?.rowMidX(in: w, edge: insets.edge) ?? w / 2) - cardWidth / 2
+    focusLeading = stackLeading
     leftReach = Self.reach(peek: peek - tail, spacing: spacing - tail)
     cardCenterY = min(max(h * Arc.centerRatio, bandTop + cardHeight / 2), bandBottom - cardHeight / 2)
     barCenterY = h - barCenter
@@ -95,6 +101,14 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
     var value = clamped
     for _ in 0..<6 { value = clamped / (1 - exp(-spacing / value)) }
     return value
+  }
+
+  public static func centring(count: Int) -> CGFloat { count == 1 ? 1 : 0 }
+
+  public func centred(_ amount: CGFloat) -> DeckGeometry {
+    var placed = self
+    placed.focusLeading = stackLeading + (loneLeading - stackLeading) * amount
+    return placed
   }
 
   public var cardCorner: CGFloat { Arc.cardCorner }
@@ -234,6 +248,17 @@ nonisolated public struct DeckGeometry: Hashable, Sendable {
     let center = mountedAround.map { CGFloat($0) } ?? scroll
     return mountedRange(scroll: center, count: count).last { index in
       cardFrame(CGFloat(index) - scroll + offset(index)).contains(point)
+    }
+  }
+
+  public func isBackground(
+    _ point: CGPoint, count: Int, scroll: CGFloat, offset: (Int) -> CGFloat = { _ in 0 }, lift: (Int) -> CGFloat = { _ in 0 }
+  ) -> Bool {
+    guard point.y < bandExclusionY else { return false }
+    let header = Self.headerGap + Band.headerHeight
+    return !mountedRange(scroll: scroll, count: count).contains { index in
+      let card = cardFrame(CGFloat(index) - scroll + offset(index), lift: lift(index))
+      return CGRect(x: card.minX, y: card.minY - header, width: card.width, height: card.height + header).contains(point)
     }
   }
 

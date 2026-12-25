@@ -101,6 +101,18 @@ struct BrowserKeyCommandsTests {
     #expect(app.shell.search?.query == "https://example.com/2")
   }
 
+  @Test(arguments: [("t2", Surface.browsing, false), ("p1", .browsing, true), ("t2", .deck, true)])
+  func `cancelling a search in the other mode goes back to the mode you were in`(selected: String, surface: Surface, incognito: Bool) {
+    app.selectTab(id: selected)
+    if surface == .deck { app.send(.openDeck) }
+    app.isIncognito = incognito
+    keys.perform(incognito ? .newTab : .newIncognitoTab)
+    #expect(app.shell.surface == surface)
+    #expect(app.isIncognito == !incognito)
+    app.send(.closeSearch)
+    #expect(app.isIncognito == incognito)
+  }
+
   @Test func `shortcuts wait while search, a sheet or onboarding is in front`() {
     app.send(.openSearch(SearchSession(anchor: nil)))
     #expect(!keys.isEnabled(.newTab))

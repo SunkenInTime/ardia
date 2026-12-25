@@ -1,8 +1,8 @@
 {
   "source": "crates/ardia-app/src/undo_reopen/platform.rs",
   "stubs": {
-    "forward_redo": "tracked:#5077",
-    "forward_undo": "tracked:#5077",
-    "key_responder_edits_text": "tracked:#5077"
+    "forward_redo": "desktop-only:gpui-text-fields-handle-undo",
+    "forward_undo": "desktop-only:gpui-text-fields-handle-undo",
+    "key_responder_edits_text": "desktop-only:gpui-text-fields-handle-undo"
   }
 }

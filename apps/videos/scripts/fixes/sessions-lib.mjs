@@ -1,6 +1,5 @@
 import look from "./demo-look.json" with { type: "json" };
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { session } from "../../../../scripts/lib/instance.mjs";
@@ -10,7 +9,6 @@ export const sites = join(dirname(fileURLToPath(import.meta.url)), "../capture/s
 export const FRAME = [80, 60, 1360, 860];
 export const PERSONAL = { id: "default", name: "Personal", color: "plum", icon: "🪐" };
 export const WORK = { id: "work", name: "Work", color: "blue", icon: "🔥" };
-export const TRAVEL = { id: "travel", name: "Travel", color: "orange", icon: "✈️" };
 export const DEMO_SETTINGS = {
   appearance: "dark",
   addressBar: "sidebar",
@@ -48,13 +46,4 @@ export function writeSession(file, { profiles = [PERSONAL], tabs, groups, active
   s.settings = { ...DEMO_SETTINGS, ...settings };
   writeFileSync(join(out, file), JSON.stringify(s, null, 2));
   return s;
-}
-
-export function ensureMedia(media) {
-  for (const [file, args] of media) {
-    const path = join(sites, file);
-    if (existsSync(path)) continue;
-    mkdirSync(dirname(path), { recursive: true });
-    execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-y", ...args, path]);
-  }
 }

@@ -6,6 +6,9 @@ use objc2_foundation::{NSHTTPURLResponse, NSURLResponse};
 use std::path::PathBuf;
 use std::sync::{Mutex as SafetyMutex, OnceLock as SafetyOnce};
 
+#[path = "page_safety/examined.rs"]
+mod examined;
+
 use crate::page_events::PageEvent;
 use crate::page_text::{self as text, Interstitial};
 use crate::{certs, downloads};
@@ -316,8 +319,7 @@ struct Safety {
     pending_hsts: Option<(String, String)>,
     history_generation: u64,
     strict_url: Option<String>,
-    strict_loading: bool,
-    restricted_port_page: Option<String>,
+    pending_block_pages: PendingBlockPages<Retained<WKNavigation>>,
 }
 
 type ExternalGrant = (String, String, String);
@@ -543,22 +545,22 @@ fn answer_parked_challenges() {
     }
 }
 
-fn check_challenge_off_main(
+fn check_challenge_off_main<T: Send + 'static>(
     answer: ChallengeAnswer,
     trust: HeldTrust,
-    evaluate: impl FnOnce(&HeldTrust) -> Vec<String> + Send + 'static,
-    allows: impl FnOnce(&[String]) -> bool + Send + 'static,
+    examine: impl FnOnce(&HeldTrust) -> T + Send + 'static,
+    allows: impl FnOnce(&T) -> bool + Send + 'static,
     spawn: impl FnOnce(MainJob) -> std::io::Result<()>,
     post: impl FnOnce(MainJob) + Send + 'static,
 ) {
     let id = park_challenge(answer);
     let work: MainJob = Box::new(move || {
-        let errors = evaluate(&trust);
+        let examined = examine(&trust);
         post(Box::new(move || {
             let Some(answer) = take_challenge(id) else {
                 return;
             };
-            if allows(&errors) {
+            if allows(&examined) {
                 answer.give(Some(trust));
             } else {
                 answer.give(None);
@@ -1512,7 +1514,7 @@ fn show_error_page(
     domain: &str,
     code: i64,
     failing: &str,
-) {
+) -> Option<Retained<WKNavigation>> {
     let host = url::Url::parse(failing)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
@@ -1535,7 +1537,8 @@ fn show_error_page(
     let base = NSURL::URLWithString(&ns(failing));
     let shown: Option<Retained<WKNavigation>> =
         unsafe { msg_send![web, loadHTMLString: &*ns(&page.html), baseURL: base.as_deref()] };
-    note_sent(delegate, shown);
+    note_sent(delegate, shown.clone());
+    shown
 }
 
 fn error_parts(error: &NSError) -> (String, i64, Option<String>) {
@@ -1571,7 +1574,7 @@ fn load_failed(delegate: &PageDelegate, web: &WKWebView, error: &NSError, commit
     let (domain, code, failing) = error_parts(error);
     let failing = failing.unwrap_or_else(|| current_url(web));
     if text::is_cancelled(&domain, code) || committed || failing.is_empty() {
-        if !unsafe { web.isLoading() } {
+        if !still_loading(web) {
             reveal_initial_page(web);
         }
         delegate.queue_navigation();
@@ -1731,14 +1734,7 @@ fn strict_decision(
     url: &str,
     exempt: bool,
 ) -> bool {
-    let passing = with_safety(delegate, |s| {
-        let passing = s.strict_loading && s.strict_url.as_deref() == Some(url);
-        if passing {
-            s.strict_loading = false;
-        }
-        passing
-    });
-    if passing || exempt {
+    if block_page_loading(delegate, action, url) || exempt {
         return true;
     }
     let source = unsafe { action.sourceFrame() };
@@ -1789,8 +1785,6 @@ fn strict_decision(
 fn show_strict_block(delegate: &PageDelegate, web: &WKWebView, url: &str) {
     let token = new_token(delegate);
     with_safety(delegate, |s| {
-        s.strict_url = Some(url.to_owned());
-        s.strict_loading = true;
         s.interstitial = None;
         s.error_title = "Page blocked".into();
         s.error_url = Some(url.to_owned());
@@ -1800,7 +1794,8 @@ fn show_strict_block(delegate: &PageDelegate, web: &WKWebView, url: &str) {
     let base = NSURL::URLWithString(&ns(url));
     let shown: Option<Retained<WKNavigation>> =
         unsafe { msg_send![web, loadHTMLString: &*ns(&html), baseURL: base.as_deref()] };
-    note_sent(delegate, shown);
+    note_sent(delegate, shown.clone());
+    note_block_page(delegate, shown, url, BlockPage::Strict);
     crate::telemetry::note_webkit_count("blockerStrictBlocked");
     delegate.queue_navigation();
 }
@@ -2102,14 +2097,15 @@ fn answer_challenge(
         store,
         private,
         host,
-        print,
     } = check;
     let carried = crate::counted::carried();
     check_challenge_off_main(
         answer,
         trust,
-        |trust| security::evaluate(trust.address()),
-        move |errors| !errors.is_empty() && certs::allows(&store, private, &host, &print, errors),
+        |trust| examined::Examined::of(trust.address()),
+        move |examined| {
+            examined.allowed(|print, errors| certs::allows(&store, private, &host, print, errors))
+        },
         |work| {
             std::thread::Builder::new()
                 .name("ardia-webkit-trust".into())
@@ -2128,7 +2124,6 @@ struct ExceptionCheck {
     store: String,
     private: bool,
     host: String,
-    print: String,
 }
 
 unsafe fn exception_check(
@@ -2150,7 +2145,6 @@ unsafe fn exception_check(
         let host: Retained<NSString> = msg_send![&*space, host];
         let host = host.to_string();
         let (store, private) = store_key(delegate);
-        let print = security::fingerprint(trust as usize)?;
         if !certs::has_exception(&store, private, &host) {
             return None;
         }
@@ -2159,7 +2153,6 @@ unsafe fn exception_check(
             store,
             private,
             host,
-            print,
         })
     }
 }
@@ -2962,10 +2955,10 @@ fn history_to_restore(web: &WKWebView, spec: &PageSpec) -> Option<SavedHistory> 
     }
     let folder = history_folder(&spec.profile)?;
     let generation = history_generation(&folder);
-    let (url, state) = copied.or_else(|| saved_history(&folder, &spec.tab))?;
-    if !text::same_page(&url, &spec.url) {
-        return None;
-    }
+    let of_this_page = |(url, _): &(String, Vec<u8>)| text::same_page(url, &spec.url);
+    let (_, state) = copied
+        .filter(of_this_page)
+        .or_else(|| saved_history(&folder, &spec.tab).filter(of_this_page))?;
     let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
     responds.then_some(SavedHistory { state, generation })
 }
@@ -4600,7 +4593,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["expired".into()],
+            |_| vec!["expired".to_owned()],
             |_| true,
             |work| {
                 drop(work);
@@ -4619,7 +4612,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["expired".into()],
+            |_| vec!["expired".to_owned()],
             |_| true,
             inline,
             drop,
@@ -4648,7 +4641,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| vec!["self-signed".into()],
+            |_| vec!["self-signed".to_owned()],
             move |errors| {
                 seen.fetch_add(errors.len(), Ordering::SeqCst);
                 true
@@ -4670,7 +4663,7 @@ mod challenge_tests {
         check_challenge_off_main(
             answer,
             watched.held(),
-            |_| Vec::new(),
+            |_| Vec::<String>::new(),
             |errors| !errors.is_empty(),
             inline,
             |job: MainJob| job(),

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/sys_string_conversions.h"
 #include "chrome/browser/ardia/ac_load_signals.h"
 #include "chrome/browser/ardia/ac_tab_restore.h"
@@ -314,6 +315,12 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
   const gfx::Size size =
       _contents ? ardiacore::ExtensionPopupPreferredSize(_contents) : gfx::Size();
   return NSMakeSize(size.width(), size.height());
+}
+
+- (void)setPopupMaxHeight:(NSInteger)height {
+  if (_contents) {
+    ardiacore::SetExtensionPopupMaxHeight(_contents, base::saturated_cast<int>(height));
+  }
 }
 
 - (NSDictionary<NSString*, NSNumber*>*)popupFeatures {

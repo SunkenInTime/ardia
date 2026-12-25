@@ -74,7 +74,9 @@ plugin still on its manifest 2 copy, on or off, and records the version whose pl
 `PluginsV3/browser-upgrade.json`. No step of it turns a plugin off: only your switch or an uninstall
 does (`scripts/gpui-invariants.test.mjs` checks the update paths). The first launch of a build with
 this pass turns an installed Command Line on, with control, exactly once; turning it off afterwards
-stays off, and Ardia never installs it for you.
+stays off, and Ardia never installs it for you. It records the step before it turns anything on and
+keeps a backup of the record. A damaged record, or a backup without one, counts as already done, so
+a lost file never undoes your Off.
 
 - Nothing runs until the user turns the plugin on. Once enabled, a plugin runs trusted with full
   direct access to every host module (`ardia/fs`, `ardia/net`, `ardia/process`, `ardia/browser`,
@@ -98,7 +100,9 @@ stays off, and Ardia never installs it for you.
   can't be saved is shown on the plugin's row and never kept; turning off still stops the plugin and says
   the change won't last past a restart.
 - Grants live in `<data>/PluginsV3/grants.json` (tracking enabled state and manifest fingerprint for
-  Settings).
+  Settings). If it can't be read, changes are refused. If it is damaged, every plugin stays off until
+  the person turns it on again, and the damaged file is kept beside it. `grants.json.bak` is never
+  restored: it holds the state before the last change, so it could bring back access just removed.
 
 ## Host modules
 
@@ -107,12 +111,12 @@ stays off, and Ardia never installs it for you.
 | `ardia/process` | `spawn(command, args, { cwd, env, pty, cols, rows })`, `write`, `closeStdin`, `kill`, `resize`, `list`; events `output`, `exit`. Login `PATH`. Process groups + watchdog (macOS, Linux; plus `PR_SET_PDEATHSIG` on Linux), `KILL_ON_JOB_CLOSE` job objects (Windows). PTY on macOS and Linux. |
 | `ardia/fs` | `pickFile`, `saveFile`, `printFile`, `paths`, `readText`, `readBase64`, `writeText`, `writeBase64`, `stat`, `exists`, `readDir`, `mkdir`, `remove`, `rename`, `watch`/`unwatch` (event `changed`). Relative paths resolve inside the plugin's storage folder; absolute and `~` paths run with the user's account access directly. |
 | `ardia/net` | `fetchToFile`, streaming `fetch` (events `chunk`, `end`), `websocket` (events `message`, `closed`), `connect` to TCP or Unix sockets (events `data`, `closed`), `send`, `close`. |
-| `ardia/storage` | Per-profile (validated against existing browser profiles) or global KV (`get`, `set`, `remove`, `keys`, `clear`, up to 64 MB per store) plus private file and append-log APIs (`readFile`, `writeFile`, `append`, `listFiles`, `removeFile`, `path`, up to 256 MB per scope, 512 MB total per plugin) under `<data>/PluginStorage/<id>/` with private permissions. When a profile is deleted, Ardia automatically wipes `<data>/PluginStorage/<id>/profiles/<profile>/` for every plugin. Local-only and excluded from Ardia Sync by default. |
+| `ardia/storage` | Per-profile (validated against existing browser profiles) or global KV (`get`, `set`, `remove`, `keys`, `clear`, up to 64 MB per store) plus private file and append-log APIs (`readFile`, `writeFile`, `append`, `listFiles`, `removeFile`, `path`, up to 256 MB per scope, 512 MB total per plugin) under `<data>/PluginStorage/<id>/` with private permissions. When a profile is deleted, Ardia automatically wipes `<data>/PluginStorage/<id>/profiles/<profile>/` for every plugin. If `kv.json` can't be read, calls fail and nothing is replaced. If it is damaged, storage starts empty and the damaged file is kept beside it as `kv-unreadable-*.json` (newest three, outside the storage limit) until `clear` or the profile is deleted. Local-only and excluded from Ardia Sync by default. |
 | `ardia/secrets` | `get`, `set`, `remove`, `keys` in the system keychain under `v3.<id>`, a name no manifest 2 plugin can take; in memory for hidden and scratch instances. |
 | `ardia/clipboard` | `readText`, `writeText`; a private clipboard for hidden and scratch instances. |
 | `ardia/worker` | `start(module)`, `post`, `terminate`; event `message`. Workers run with a 512 MB heap, 10 s turn budget, and 16 MB messages, and can import `ardia/worker/self`, `ardia/storage`, `ardia/process`, `ardia/fs`, `ardia/net`, `ardia/secrets`, `ardia/clipboard`, `ardia/tabs`, `ardia/browser`, `ardia/state`, and `ardia/engine` (each gated by the plugin's declared capabilities; `ardia/cdp`, `ardia/theme`, `ardia/shortcuts`, and `ardia/chrome` run on the main plugin VM). |
 | `ardia/state` | `snapshot({ include })`, `windowLayout(windowId?)`, `eventsSince(cursor?, { limit, types })`, `latestCursor()`, `apiVersion()`; events `changed`, `historyDeleted`, `profileDeleted`. Exposes full browser state (windows, tabs, groups, folders, splits, profiles, settings, bookmarks, history, downloads, closed tabs) filtered by the Private Windows grant, plus a durable host-maintained event journal (`<data>/PluginsV3/event-journal.jsonl`, non-private windows only) for catch-up across plugin restarts, crashes, hot reloads, and Safe Mode. Clearing a profile's history or deleting a profile purges prior `navigation` entries for that profile from the journal. |
-| `ardia/engine` | `call(service, args, { profile })`, `profiles()`. Calls allow-listed Chromium and WebKit engine services when the Engine Services grant is on (`ac_extension*` services also require `extensions`, private profiles require `privateWindows`, and `ac_cli_*` page/DevTools services, download-folder overrides, password, autofill, cookie, local-storage, site-permission, and file services are refused — use `ardia/cdp` and `ardia/browser` for page access). |
+| `ardia/engine` | `call(service, args, { profile })`, `profiles()`. Calls any Chromium or WebKit engine service in a loaded regular profile when the Engine Services grant is on, except `ac_profile_data_delete`, which is refused: `profiles.delete` asks the person and deletes a profile. Services that handle secrets, such as revealing or exporting passwords, are refused too: see `SECRET_SERVICES` and `DESKTOP_SECRET_SERVICES` in `crates/ardia-engine/src/services.rs`. |
 | `ardia/tabs` | `contentType`, `saveDocument`, `active`, `list`, `layout`, `open`, `activate`, `close`, `navigate`, `restoreLayout` (see › Saving and restoring a tab layout); events `activeChanged`, `opened`, `updated`, `closed`, with full tab metadata (pin kind, home URL, group, split, order, favicon, audio, mute, discard, back/forward, unread count). |
 | `ardia/browser` | `call(method, params)` across Ardia's control catalog, `methods()`, `windows()`. Page-reading/driving methods (`tabs.snapshot`, `tabs.pageDelta`, `tabs.networkDelta`, `tabs.act`, `tabs.waitSettled`, `tabs.hitTest`, `tabs.click`, `tabs.screenshot`, `tabs.diagnostics`, `tabs.input`, `tabs.setInterceptors`, `tabs.getInterceptors`, `tabs.answerDialog`, `offscreen`) require `cdp`, `extensions.*` requires `extensions`, `downloads.open`/`downloads.reveal` require `process`, and `files.*`, `passwords.*`, `autofill.*`, `permissions.*`, `sites.set`/`sites.reset`, `downloads.setSettings`/`downloads.keep`, `devtools.*` (use `ardia/cdp`), and `test.*` are excluded. |
 | `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. |

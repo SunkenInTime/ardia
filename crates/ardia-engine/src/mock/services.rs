@@ -1,6 +1,7 @@
 use super::{MockBrowserEngine, MockCall};
 use crate::error::{EngineError, EngineResult};
 use crate::services::{ServiceArgs, ServiceName, parse_service_reply, wipe_value};
+use crate::types::{EngineProfileId, EngineTabId};
 use serde_json::{Value, json};
 
 impl MockBrowserEngine {
@@ -37,11 +38,77 @@ impl MockBrowserEngine {
         let answer = match handler {
             Some(handler) => handler(profile_dir, &parsed)
                 .and_then(|value| parse_service_reply(name.as_str(), Some(&value.to_string()))),
+            None if name.as_str() == "ac_profile_data_delete" => self.delete_profile_data(&parsed),
+            None if name.as_str() == "ac_extension_grants_get" => {
+                Ok(self.extension_grants(profile_dir, &parsed))
+            }
             None => Err(EngineError::MissingService(name.as_str().to_owned())),
         };
         if secret {
             wipe_value(&mut parsed);
         }
         answer
+    }
+
+    pub(super) fn answer_container_delete(
+        &self,
+        profile: EngineProfileId,
+        container: &str,
+    ) -> EngineResult<()> {
+        let path = self.state.lock().profile(profile)?.info.path.clone();
+        self.record(MockCall::ContainerDelete(profile, container.to_owned()));
+        let handler = self.services.read().get("container_delete").cloned();
+        handler.map_or(Ok(()), |handler| {
+            handler(&path, &json!({ "container": container })).map(drop)
+        })
+    }
+
+    fn extension_grants(&self, profile_dir: &str, args: &Value) -> Value {
+        let state = self.state.lock();
+        let entry = state.profiles.values().find(|p| {
+            !p.info.off_the_record
+                && !p.info.destroyed
+                && (p.info.path == profile_dir || p.info.name == profile_dir)
+        });
+        let ids = args["ids"].as_array().into_iter().flatten();
+        let grants: Vec<Value> = ids
+            .filter_map(Value::as_str)
+            .filter(|id| entry.is_some_and(|entry| entry.extensions.contains_key(*id)))
+            .map(|id| json!({ "id": id }))
+            .collect();
+        json!({ "grants": grants })
+    }
+
+    fn delete_profile_data(&self, args: &Value) -> EngineResult<Value> {
+        let mut events = Vec::new();
+        {
+            let mut state = self.state.lock();
+            let found = state
+                .profiles
+                .iter()
+                .find(|(_, p)| {
+                    args["folder"] == *p.info.name && !p.info.off_the_record && !p.info.destroyed
+                })
+                .map(|(id, _)| *id);
+            if found.is_none() || found == state.default_profile {
+                return Err(EngineError::bad_argument(
+                    "this profile's data can't be deleted",
+                ));
+            }
+            let tabs: Vec<EngineTabId> = state
+                .tabs
+                .iter()
+                .filter(|(_, t)| !t.info.closed && t.info.profile == found)
+                .map(|(id, _)| *id)
+                .collect();
+            for tab in tabs {
+                state.remove_tab(tab, &mut events);
+            }
+            if let Some(entry) = found.and_then(|id| state.profiles.get_mut(&id)) {
+                entry.info.destroyed = true;
+            }
+        }
+        self.publish_all(events);
+        Ok(json!({ "deleted": true }))
     }
 }

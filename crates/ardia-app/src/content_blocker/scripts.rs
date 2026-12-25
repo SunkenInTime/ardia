@@ -2,11 +2,18 @@ use serde_json::Value;
 
 pub const EXTENSION_ID: &str = ardia_ui::settings::destination::BUNDLED_CONTENT_BLOCKER_ID;
 pub const OFF_DIRECTIVE: &str = "/^(?:ardia-blocking-off|)/";
+pub const WHITELIST_KEY: &str = "netWhitelist";
 pub const PAGE_FILE: &str = "blank.html";
 pub const RELOAD_WAIT_MS: u64 = 4000;
 
 pub fn origin_of(extension_id: &str) -> String {
     format!("chrome-extension://{extension_id}/")
+}
+
+pub fn stored_off(answer: &Value) -> bool {
+    answer["value"]
+        .as_array()
+        .is_some_and(|lines| lines.iter().any(|line| line == OFF_DIRECTIVE))
 }
 
 pub fn is_blocked_page(url: &str) -> bool {
@@ -168,7 +175,9 @@ pub const STATE: &str = r#"Promise.all([lists(), trusted(), fetch('/assets/asset
   const langs = new Set([chrome.i18n.getUILanguage(), ...(navigator.languages || [])].map((x) => (/^[a-z]+/.exec(x) || [])[0]).filter(Boolean));
   const forLanguages = (lang) => typeof lang === 'string' && lang.split(/\s+/).some((x) => langs.has(x));
   const onByDefault = (id) => !!assets[id] && (assets[id].off !== true || forLanguages(assets[id].lang));
+  const {version_name: versionName, version} = chrome.runtime.getManifest();
   return {
+    version: versionName || version,
     lists: Object.entries(l.available)
       .filter(([id, list]) => list && list.content === 'filters' && list.group !== 'user')
       .map(([id, list]) => ({id, title: list.title || id, group: list.group || '', enabled: list.off !== true,
@@ -479,6 +488,27 @@ pub fn picker_call(keys: &PickerKeys, op: PickerOp, args: &[Value]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_stored_list_holding_the_off_directive_reads_as_off() {
+        assert!(stored_off(
+            &json!({"value": ["news.example", OFF_DIRECTIVE]})
+        ));
+        for other in [
+            json!({"value": []}),
+            json!({"value": ["news.example"]}),
+            json!({"value": [format!("# {OFF_DIRECTIVE}")]}),
+            json!({"value": [[OFF_DIRECTIVE]]}),
+            json!({"value": OFF_DIRECTIVE}),
+            json!({"value": {OFF_DIRECTIVE: true}}),
+            json!({"value": null}),
+            json!({}),
+            json!([OFF_DIRECTIVE]),
+            Value::Null,
+        ] {
+            assert!(!stored_off(&other), "{other}");
+        }
+    }
 
     #[test]
     fn scripts_substitute_json_arguments_in_order() {

@@ -171,6 +171,7 @@ proptest! {
                 off_the_record: false,
                 start_time: 1.0,
                 sha256: None,
+                tab: None,
             }),
         }));
         for i in 0..flood_len {

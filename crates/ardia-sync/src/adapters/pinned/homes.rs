@@ -1,4 +1,76 @@
-use ardia_state::tabs::pin_address;
+use ardia_state::ProfileId;
+use ardia_state::sync_engine::scope::ApplyRecords;
+use ardia_state::sync_engine::{IndexMap, IndexSet};
+use ardia_state::tabs::{is_blank_address, pin_address, pin_home_address};
+use serde_json::Value;
+
+use super::{PIN_HOME, home_window, offered_home, pinned_members, windows_home_first};
+use crate::adapters::CycleContext;
+
+pub(super) fn is_syncable(home: &str) -> bool {
+    let web = ardia_sync_protocol::tabs::is_web_url(home) && url::Url::parse(home).is_ok();
+    web || home == ardia_state::tabs::NEW_TAB_ADDRESS
+}
+
+pub(super) enum LocalHome {
+    OwnRow,
+    Blank,
+    Address(String),
+}
+
+pub(super) fn local_homes(
+    cx: &CycleContext,
+    profile: &ProfileId,
+) -> Option<IndexMap<String, LocalHome>> {
+    let s = cx.view.profile_view(profile)?;
+    let mut homes = IndexMap::new();
+    let mut note = |key: &str, member: bool, home: Option<&str>| {
+        homes.entry(key.to_owned()).or_insert_with(|| {
+            match home.filter(|h| !is_blank_address(h)) {
+                _ if !member => LocalHome::OwnRow,
+                None => LocalHome::Blank,
+                Some(home) => LocalHome::Address(home.to_owned()),
+            }
+        });
+    };
+    let members = pinned_members(&s);
+    let home = home_window(&s, profile);
+    for w in windows_home_first(&s, home.as_ref()) {
+        for id in &w.tab_ids {
+            let Some(t) = s.tabs.get(id) else { continue };
+            if t.profile_id == *profile && (t.pin.is_some() || members.contains(id)) {
+                note(t.pin_key(), t.pin.is_none(), t.pinned_url.as_deref());
+            }
+        }
+    }
+    if let Some(park) = s.persisted.parked_pins.get(profile) {
+        for p in &park.tabs {
+            let home = pin_home_address(p.snapshot.pinned_url.as_deref(), &p.snapshot.url);
+            note(&p.id, p.group_id.is_some(), home.as_deref());
+        }
+    }
+    Some(homes)
+}
+
+pub(super) fn keep_own_over_refused(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    visible: &IndexMap<String, Value>,
+    changed: &IndexSet<String>,
+    records: &ApplyRecords,
+) {
+    let own = local_homes(cx, profile).unwrap_or_default();
+    let own = |key: &str| match own.get(key.strip_prefix(PIN_HOME)?)? {
+        LocalHome::Address(home) => Some(home.clone()),
+        LocalHome::OwnRow | LocalHome::Blank => None,
+    };
+    for key in changed {
+        if offered_home(visible.get(key)).is_some_and(|home| !is_syncable(&home)) {
+            let agreed = records.base(key).filter(|_| !records.rebasing);
+            records.settle_as(key, agreed.or_else(|| own(key).map(Value::from)));
+        }
+    }
+}
 
 pub(super) fn member_home(
     kept: Option<&str>,

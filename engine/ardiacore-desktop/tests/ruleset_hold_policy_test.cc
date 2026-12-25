@@ -73,6 +73,195 @@ void DeadlineIsTenSeconds() {
   EXPECT(book.Overdue(14000) == std::vector<int>{2});
 }
 
+void AskingAgainRestartsOnlyARunningHold() {
+  ++tests;
+  Book book;
+  EXPECT(!book.Renew(1, kBlocker, 0));
+  EXPECT(!book.Holds(1));
+  EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(book.Begin(2, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(book.Defer(1, 31, 100));
+  EXPECT(!book.Renew(1, "another extension", 9000));
+  EXPECT(book.RemainingMs(1, 9000) == 1000);
+  for (int64_t now = 2000; now <= 28000; now += 2000) {
+    EXPECT(book.Renew(1, kBlocker, now));
+    EXPECT(book.RemainingMs(1, now) == hold::kDeadlineMs);
+  }
+  EXPECT(book.Renew(1, kBlocker, 27000));
+  EXPECT(book.Overdue(28000 + hold::kDeadlineMs - 1) == std::vector<int>{2});
+  EXPECT(book.Overdue(28000 + hold::kDeadlineMs) == (std::vector<int>{1, 2}));
+  std::optional<Book::Ended> ended = book.End(1, Ending::kTimedOut, 38000);
+  EXPECT(ended && ended->held_ms == 38000 && ended->first_waited_ms == 37900);
+  EXPECT(ended && ended->waiters == std::vector<int>{31});
+  EXPECT(!book.Renew(1, kBlocker, 38001));
+  EXPECT(!book.Holds(1));
+}
+
+void NoEndedHoldComesBackWhenAskedAgain() {
+  for (Ending ending : {Ending::kReady, Ending::kGaveUp, Ending::kTimedOut, Ending::kProfileGone}) {
+    ++tests;
+    Book book;
+    EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+    EXPECT(book.Begin(2, std::string(kBlocker), 0, std::make_unique<Guard>()));
+    EXPECT(book.Defer(1, 41, 100));
+    EXPECT(book.Renew(1, kBlocker, 2000));
+    std::optional<Book::Ended> ended = book.End(1, ending, 3000);
+    EXPECT(ended && ended->waiters.size() == (hold::ResumesHeld(ending) ? 1u : 0u));
+    EXPECT(!book.Renew(1, kBlocker, 3000));
+    EXPECT(!book.Renew(1, kBlocker, 4000));
+    EXPECT(!book.Holds(1) && !book.RemainingMs(1, 4000).has_value());
+    EXPECT(!book.Defer(1, 42, 4000));
+    EXPECT(book.RemainingMs(2, 4000) == 6000);
+  }
+  EXPECT(g_guards_alive == 0);
+}
+
+void AnAppThatOnlyRepeatsTheOldRequestGetsNoMoreTime() {
+  ++tests;
+  Book book;
+  EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(!book.Begin(1, std::string(kBlocker), 8000, std::make_unique<Guard>()));
+  EXPECT(book.RemainingMs(1, 8000) == 2000);
+  EXPECT(book.Overdue(hold::kDeadlineMs) == std::vector<int>{1});
+}
+
+struct Blocked {
+  int64_t from = 0;
+  int64_t until = 0;
+};
+
+struct Outcome {
+  int64_t ended_at = -1;
+  int beats = 0;
+};
+
+Outcome RunOneThread(std::optional<int64_t> repeat_every, std::vector<Blocked> blocks, bool beat_first,
+                     int64_t until, int64_t late_by = 0) {
+  Book book;
+  EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  Outcome outcome;
+  int64_t beat_due = ardia::kQuietBeatMs;
+  int64_t repeat_due = repeat_every.value_or(INT64_MAX);
+  int64_t now = 0;
+  while (now < until) {
+    now = std::max(now, std::min(beat_due, repeat_due));
+    for (const Blocked& block : blocks) {
+      if (now >= block.from && now < block.until) now = block.until;
+    }
+    const bool both = beat_due <= now && repeat_due <= now;
+    if (repeat_due <= now && !(both && beat_first)) {
+      EXPECT(book.Renew(1, kBlocker, now));
+      repeat_due = now + *repeat_every;
+      continue;
+    }
+    now += late_by;
+    ++outcome.beats;
+    book.Beat(now);
+    const std::optional<int64_t> left = book.RemainingMs(1, now);
+    if (*left == 0) {
+      EXPECT(book.Overdue(now) == std::vector<int>{1});
+      outcome.ended_at = now;
+      return outcome;
+    }
+    beat_due = now + std::min(*left, ardia::kQuietBeatMs);
+    if (both) {
+      EXPECT(book.Renew(1, kBlocker, now));
+      repeat_due = now + *repeat_every;
+    }
+  }
+  return outcome;
+}
+
+void ABlockedThreadNeverEndsAHoldTheAppStillWants() {
+  ++tests;
+  for (int64_t length : {8000, 9900, 10000, 20000, 60000}) {
+    for (int64_t from = 0; from <= 4000; from += 50) {
+      for (bool beat_first : {true, false}) {
+        const std::vector<Blocked> once = {{from, from + length}};
+        EXPECT(RunOneThread(2000, once, beat_first, from + length + 45000).ended_at == -1);
+        const std::vector<Blocked> twice = {{from, from + length}, {from + length + 600, from + 2 * length}};
+        EXPECT(RunOneThread(2000, twice, beat_first, from + 2 * length + 45000).ended_at == -1);
+      }
+    }
+  }
+}
+
+void AQuietAppLosesItsHoldEvenOnABlockedThread() {
+  ++tests;
+  const Outcome free = RunOneThread(std::nullopt, {}, true, 60000);
+  EXPECT(free.ended_at >= hold::kDeadlineMs && free.ended_at <= hold::kDeadlineMs + ardia::kQuietBeatMs);
+  for (int64_t length : {8000, 20000, 60000}) {
+    for (int64_t from = 0; from <= 9000; from += 100) {
+      const Outcome blocked = RunOneThread(std::nullopt, {{from, from + length}}, true, 200000);
+      EXPECT(blocked.ended_at >= length);
+      EXPECT(blocked.ended_at <= length + hold::kDeadlineMs + ardia::kQuietBeatMs);
+      EXPECT(blocked.beats <= 21);
+    }
+  }
+  const Outcome crawling = RunOneThread(std::nullopt, {}, true, 200000, 5000);
+  EXPECT(crawling.ended_at > 0 && crawling.beats <= 10);
+}
+
+int64_t EndedByTheClock(const std::vector<Blocked>& blocks) {
+  int64_t ended = hold::kDeadlineMs;
+  for (const Blocked& block : blocks) {
+    if (ended >= block.from && ended < block.until) ended = block.until;
+  }
+  return ended;
+}
+
+void AQuietAppWaitsLongerOnlyByWhatWasBlocked() {
+  ++tests;
+  int64_t longest_once = 0;
+  for (int64_t length = 0; length <= 30000; length += 250) {
+    for (int64_t from = 0; from <= 12000; from += 100) {
+      for (int count : {1, 2, 3, 6}) {
+        std::vector<Blocked> blocks;
+        for (int each = 0; each < count; ++each) {
+          const int64_t start = from + each * (length + 600);
+          blocks.push_back({start, start + length});
+        }
+        const Outcome quiet = RunOneThread(std::nullopt, blocks, true, 600000);
+        const int64_t longer = quiet.ended_at - EndedByTheClock(blocks);
+        EXPECT(quiet.ended_at > 0);
+        EXPECT(longer <= count * length + ardia::kQuietBeatMs);
+        if (count == 1) longest_once = std::max(longest_once, longer);
+      }
+    }
+  }
+  EXPECT(longest_once == hold::kDeadlineMs - ardia::kMostQuietPerBeatMs);
+}
+
+void ABeatForgivesEveryProfileAndARepeatOnlyItsOwn() {
+  ++tests;
+  Book book;
+  EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(book.Begin(2, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  book.Beat(20000);
+  EXPECT(book.Overdue(20000).empty());
+  EXPECT(book.RemainingMs(1, 20000) == 9000 && book.RemainingMs(2, 20000) == 9000);
+  EXPECT(book.Renew(1, kBlocker, 20000));
+  EXPECT(book.RemainingMs(1, 20000) == hold::kDeadlineMs && book.RemainingMs(2, 20000) == 9000);
+  for (int64_t now = 20500; now <= 29000; now += 500) {
+    book.Beat(now);
+    EXPECT(book.Renew(1, kBlocker, now));
+  }
+  EXPECT(book.Overdue(29000) == std::vector<int>{2});
+  std::optional<Book::Ended> ended = book.End(1, Ending::kReady, 29000);
+  EXPECT(ended && ended->held_ms == 29000);
+}
+
+void ARepeatRightAfterABlockIsWorthTenSecondsAndNoMore() {
+  ++tests;
+  Book book;
+  EXPECT(book.Begin(1, std::string(kBlocker), 0, std::make_unique<Guard>()));
+  EXPECT(book.Renew(1, kBlocker, 60000));
+  book.Beat(60000);
+  EXPECT(book.RemainingMs(1, 60000) == hold::kDeadlineMs);
+  EXPECT(book.RemainingMs(1, 61000) == 9000);
+  EXPECT(book.Overdue(70000) == std::vector<int>{1});
+}
+
 int64_t RunDeadlineTimer(Book& book, int key, int64_t armed_at, std::vector<int64_t> wakes_early_by) {
   int64_t now = armed_at + hold::kDeadlineMs;
   for (size_t fired = 0;; ++fired) {
@@ -186,14 +375,16 @@ void ThrottleSourcesInstallOnce() {
   EXPECT(log == (std::vector<int>{1, 2}));
 }
 
-enum class Event { kBegin0, kBegin1, kDefer0, kDefer1, kReady0, kGiveUp1, kGone0, kGone1, kTick, kExpire };
-constexpr std::array<Event, 10> kEvents = {Event::kBegin0, Event::kBegin1, Event::kDefer0, Event::kDefer1,
+enum class Event { kBegin0, kBegin1, kRenew0, kDefer0, kDefer1, kReady0, kGiveUp1, kGone0, kGone1, kTick, kExpire };
+constexpr std::array<Event, 11> kEvents = {Event::kBegin0, Event::kBegin1, Event::kRenew0,
+                                           Event::kDefer0, Event::kDefer1,
                                            Event::kReady0, Event::kGiveUp1, Event::kGone0, Event::kGone1,
                                            Event::kTick, Event::kExpire};
 constexpr int kDepth = 6;
 
 struct Model {
   std::map<int, int64_t> began;
+  std::map<int, int64_t> renewed;
   std::map<int, std::vector<int>> waiting;
   std::set<int> accepted;
   std::set<int> resumed;
@@ -216,6 +407,7 @@ void Finish(Book& book, Model& model, int key, Ending ending, int64_t now) {
   }
   EXPECT(ended->held_ms == now - model.began[key]);
   model.began.erase(key);
+  model.renewed.erase(key);
   model.waiting.erase(key);
 }
 
@@ -224,8 +416,8 @@ void CheckInvariants(const Book& book, const Model& model, int64_t now) {
   EXPECT(book.size() == model.began.size());
   for (int key : {0, 1}) EXPECT(book.Holds(key) == model.began.contains(key));
   const std::vector<int> overdue = book.Overdue(now);
-  for (int key : overdue) EXPECT(model.began.contains(key) && now - model.began.at(key) >= hold::kDeadlineMs);
-  for (const auto& [key, at] : model.began) {
+  for (int key : overdue) EXPECT(model.began.contains(key) && now - model.renewed.at(key) >= hold::kDeadlineMs);
+  for (const auto& [key, at] : model.renewed) {
     EXPECT((now - at >= hold::kDeadlineMs) == (std::find(overdue.begin(), overdue.end(), key) != overdue.end()));
     EXPECT((book.RemainingMs(key, now) == 0) == (now - at >= hold::kDeadlineMs));
   }
@@ -241,11 +433,16 @@ void Step(Book& book, Model& model, int64_t& now, Event event) {
       EXPECT(began == !model.began.contains(key));
       if (began) {
         model.began[key] = now;
+        model.renewed[key] = now;
         model.waiting[key];
         ++model.begins;
       }
       return;
     }
+    case Event::kRenew0:
+      EXPECT(book.Renew(0, kBlocker, now) == model.began.contains(0));
+      if (model.began.contains(0)) model.renewed[0] = now;
+      return;
     case Event::kDefer0:
     case Event::kDefer1: {
       const int key = event == Event::kDefer0 ? 0 : 1;
@@ -264,7 +461,7 @@ void Step(Book& book, Model& model, int64_t& now, Event event) {
     case Event::kTick: now += hold::kDeadlineMs / 2; return;
     case Event::kExpire:
       for (int key : book.Overdue(now)) Finish(book, model, key, Ending::kTimedOut, now);
-      for (const auto& [key, at] : model.began) EXPECT(now - at < hold::kDeadlineMs);
+      for (const auto& [key, at] : model.renewed) EXPECT(now - at < hold::kDeadlineMs);
       return;
   }
 }
@@ -293,7 +490,7 @@ void EveryReachableSequenceKeepsTheInvariants() {
     while (at < kDepth && ++path[at] == kEvents.size()) path[at++] = 0;
     if (at == kDepth) break;
   }
-  EXPECT(sequences == 1000000);
+  EXPECT(sequences == 1771561);
 }
 
 }
@@ -301,6 +498,14 @@ void EveryReachableSequenceKeepsTheInvariants() {
 int main() {
   SchemesMatchTheMacHold();
   DeadlineIsTenSeconds();
+  AskingAgainRestartsOnlyARunningHold();
+  NoEndedHoldComesBackWhenAskedAgain();
+  AnAppThatOnlyRepeatsTheOldRequestGetsNoMoreTime();
+  ABlockedThreadNeverEndsAHoldTheAppStillWants();
+  AQuietAppLosesItsHoldEvenOnABlockedThread();
+  AQuietAppWaitsLongerOnlyByWhatWasBlocked();
+  ABeatForgivesEveryProfileAndARepeatOnlyItsOwn();
+  ARepeatRightAfterABlockIsWorthTenSecondsAndNoMore();
   AnEarlyDeadlineWakeRearmsInsteadOfStranding();
   BeginDeferAndReadyResumeEveryWaiterOnce();
   GiveUpResumesButProfileGoneDropsWaiters();

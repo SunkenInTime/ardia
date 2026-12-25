@@ -97,13 +97,12 @@ fn the_prompt_copy_matches_the_old_doorbell() {
             "“An unknown program”: Not signed by an identified developer\n\n{WHAT_IT_CAN_DO}\n\n{ONLY_ONCE}"
         )
     );
-    assert_eq!(
-        q.answer_for(PromptResult::Chose(Some(1))),
-        Some(Outcome::Deny)
-    );
-    assert_eq!(q.answer_for(PromptResult::Chose(None)), None);
-    assert_eq!(q.answer_for(PromptResult::Chose(Some(5))), None);
-    assert_eq!(q.answer_for(PromptResult::Unshown), Some(Outcome::Unshown));
+    assert_eq!(q.answer_for(PromptResult::Chose(Some(1))), Outcome::Deny);
+    let closed = Unanswered::WindowClosed.paused();
+    assert_eq!(q.answer_for(PromptResult::Chose(None)), closed);
+    assert_eq!(q.answer_for(PromptResult::Chose(Some(5))), closed);
+    assert_eq!(q.answer_for(PromptResult::Replaced), Outcome::Replaced);
+    assert_eq!(q.answer_for(PromptResult::Unshown), Outcome::Unshown);
     assert_eq!(prompt_text("a\u{2028}b", 5), "ab");
 }
 
@@ -184,6 +183,326 @@ fn denying_refuses_and_keeps_the_program_quiet_for_30_seconds() {
         refusal(Outcome::Quiet),
         "You chose Don't Allow when Ardia asked whether this program may control it."
     );
+    assert_eq!(doorbell_outcome_field(Outcome::Quiet), None);
+}
+
+const NOBODY_ANSWERED: &str =
+    "Ardia asked whether this program may control it, and nobody answered in time.";
+const QUESTION_CLOSED: &str = "Ardia's question about this program closed before anyone answered.";
+
+fn try_again_in(what: &str, wait: &str) -> String {
+    format!("{what} Try again in {wait}, and Ardia will ask again.")
+}
+
+fn window_closed_ask_again_in(wait: &str) -> String {
+    format!("Ardia's window closed before anyone answered. Ardia can ask again in {wait}.")
+}
+
+fn assert_hears(outcome: Outcome, message: &str) {
+    assert_eq!(
+        refusal_line(outcome),
+        serde_json::json!({ "id": null, "error": { "code": "refused", "message": message } })
+    );
+}
+
+fn assert_refused_without_asking(ring: Ring, message: &str) {
+    let Ring::Refused(outcome) = ring else {
+        panic!("a paused program is refused and nobody is asked, got {ring:?}");
+    };
+    assert_hears(outcome, message);
+    assert_eq!(doorbell_outcome_field(outcome), None, "and isn't counted");
+}
+
+fn ends_without_a_yes(bell: &mut Doorbell, ask: u64, result: Outcome, now: f64) -> Outcome {
+    let (_, ended) = bell.answer(ask, result, now, |_| true, |_| panic!("nothing is saved"));
+    let [ended] = &ended[..] else {
+        panic!("one question ends: {ended:?}");
+    };
+    assert_eq!((ended.ask, ended.admit), (ask, false));
+    assert_eq!(ended.grant, Grant::default());
+    assert!(!ended.connections.is_empty(), "the program is told");
+    ended.outcome
+}
+
+fn programs_with_and_without_a_key() -> [(ControlPeer, Option<String>); 2] {
+    let known = peer("agent");
+    let key = known.approval_key();
+    assert!(key.is_some());
+    [(known, key), (ControlPeer::unknown(1), None)]
+}
+
+#[test]
+fn a_replaced_question_may_be_asked_again_once_and_then_waits() {
+    for (p, key) in programs_with_and_without_a_key() {
+        let mut bell = Doorbell::default();
+        let ring = |bell: &mut Doorbell, connection, now| {
+            bell.ring(connection, &p, key.clone(), token(7), now)
+        };
+        let first = asked(ring(&mut bell, 1, 0.0));
+        let told = ends_without_a_yes(&mut bell, first.ask, Outcome::Replaced, 1.0);
+        assert_hears(
+            told,
+            &format!("{QUESTION_CLOSED} Try again, and Ardia will ask again."),
+        );
+        let second = asked(ring(&mut bell, 2, 1.0));
+        let told = ends_without_a_yes(&mut bell, second.ask, Outcome::Replaced, 2.0);
+        assert_hears(told, &try_again_in(QUESTION_CLOSED, "30 seconds"));
+        for (now, wait) in [
+            (2.0, "30 seconds"),
+            (11.5, "21 seconds"),
+            (31.9, "1 second"),
+        ] {
+            let message = try_again_in(QUESTION_CLOSED, wait);
+            assert_refused_without_asking(ring(&mut bell, 3, now), &message);
+        }
+        asked(ring(&mut bell, 4, 32.0));
+    }
+}
+
+#[test]
+fn leaving_and_coming_back_gives_no_second_free_try_but_an_answer_does() {
+    for (p, key) in programs_with_and_without_a_key() {
+        let mut bell = Doorbell::default();
+        let ring = |bell: &mut Doorbell, connection, now| {
+            asked(bell.ring(connection, &p, key.clone(), token(7), now)).ask
+        };
+        let ask = ring(&mut bell, 1, 0.0);
+        ends_without_a_yes(&mut bell, ask, Outcome::Replaced, 1.0);
+        ring(&mut bell, 2, 2.0);
+        bell.leave(2);
+        assert_eq!(bell.check(3.0, |_| true)[0].outcome, Outcome::Left);
+        let ask = ring(&mut bell, 3, 4.0);
+        assert_eq!(
+            ends_without_a_yes(&mut bell, ask, Outcome::Replaced, 5.0),
+            Unanswered::Replaced.paused()
+        );
+        let ask = ring(&mut bell, 4, 35.0);
+        ends_without_a_yes(&mut bell, ask, Outcome::Replaced, 36.0);
+        let ask = ring(&mut bell, 5, 37.0);
+        let (_, ended) = bell.answer(ask, Outcome::Once, 38.0, |_| true, |_| true);
+        assert!(ended[0].admit);
+        let ask = ring(&mut bell, 6, 39.0);
+        assert_eq!(
+            ends_without_a_yes(&mut bell, ask, Outcome::Replaced, 40.0),
+            Outcome::Replaced
+        );
+    }
+}
+
+#[test]
+fn a_question_whose_window_closed_waits_30_seconds() {
+    for (p, key) in programs_with_and_without_a_key() {
+        let mut bell = Doorbell::default();
+        let ring = |bell: &mut Doorbell, connection, now| {
+            bell.ring(connection, &p, key.clone(), token(7), now)
+        };
+        let q = asked(ring(&mut bell, 1, 0.0));
+        let closed = q.answer_for(PromptResult::Chose(None));
+        let told = ends_without_a_yes(&mut bell, q.ask, closed, 1.0);
+        assert_hears(told, &window_closed_ask_again_in("30 seconds"));
+        for (now, wait) in [(1.0, "30 seconds"), (1.1, "30 seconds"), (30.0, "1 second")] {
+            let message = window_closed_ask_again_in(wait);
+            assert_refused_without_asking(ring(&mut bell, 2, now), &message);
+        }
+        asked(ring(&mut bell, 3, 31.0));
+    }
+}
+
+fn script_of(tool: &str) -> ControlPeer {
+    let peer = ControlPeer {
+        path: Some(format!("/usr/bin/{tool}")),
+        ..ControlPeer::unknown(1)
+    };
+    assert_eq!(
+        peer.approval_key(),
+        None,
+        "{tool} runs other people's scripts"
+    );
+    peer
+}
+
+fn connects(bell: &mut Doorbell, peer: &ControlPeer, process: u32, now: f64) -> Ring {
+    bell.ring(
+        u64::from(process),
+        peer,
+        peer.approval_key(),
+        token(process),
+        now,
+    )
+}
+
+fn dont_allow(bell: &mut Doorbell, peer: &ControlPeer, process: u32, now: f64) -> Vec<Ended> {
+    let q = asked(connects(bell, peer, process, now));
+    let (answered, ended) = bell.answer(
+        q.ask,
+        Outcome::Deny,
+        now,
+        |_| true,
+        |_| panic!("nothing is saved"),
+    );
+    assert!(answered);
+    assert_eq!((ended[0].ask, ended[0].outcome), (q.ask, Outcome::Deny));
+    assert!(ended.iter().all(|end| !end.admit));
+    ended
+}
+
+fn assert_hears_about_its_tool(ring: Ring, peer: &ControlPeer, wait: &str) {
+    let Ring::Refused(outcome) = ring else {
+        panic!("nobody is asked, got {ring:?}");
+    };
+    assert_eq!(doorbell_outcome_field(outcome), None);
+    let line = Refused::hearing(outcome, peer).line();
+    assert_eq!(line["error"]["code"], "refused");
+    assert_eq!(
+        line["error"]["message"],
+        format!(
+            "You chose Don't Allow for another program run by {}. Ardia can ask again in {wait}.",
+            peer.name()
+        )
+    );
+}
+
+#[test]
+fn after_dont_allow_a_script_waits_30_seconds_and_other_scripts_do_not() {
+    let mut bell = Doorbell::default();
+    let python = script_of("python3");
+    dont_allow(&mut bell, &python, 1, 0.0);
+    for now in [0.0, 15.0, 29.9] {
+        assert_eq!(
+            connects(&mut bell, &python, 1, now),
+            Ring::Refused(Outcome::Quiet)
+        );
+    }
+    asked(connects(&mut bell, &python, 2, 1.0));
+    asked(connects(&mut bell, &python, 1, 30.0));
+}
+
+#[test]
+fn a_second_dont_allow_within_a_minute_makes_the_whole_tool_wait_30_seconds() {
+    for (second, waits) in [(0.0, true), (59.9, true), (60.0, false), (90.0, false)] {
+        let mut bell = Doorbell::default();
+        let python = script_of("python3");
+        dont_allow(&mut bell, &python, 1, 0.0);
+        let ended = dont_allow(&mut bell, &python, 2, second);
+        assert_eq!(ended.len(), 1);
+        if !waits {
+            asked(connects(&mut bell, &python, 3, second));
+            continue;
+        }
+        for (after, wait) in [(0.0, "30 seconds"), (9.5, "21 seconds"), (29.5, "1 second")] {
+            let ring = connects(&mut bell, &python, 3, second + after);
+            assert_hears_about_its_tool(ring, &python, wait);
+        }
+        assert_eq!(
+            connects(&mut bell, &python, 2, second + 1.0),
+            Ring::Refused(Outcome::Quiet),
+            "the script that was refused hears its own Don't Allow"
+        );
+        asked(connects(&mut bell, &script_of("node"), 4, second + 1.0));
+        let known = peer("agent");
+        asked(connects(&mut bell, &known, 5, second + 1.0));
+        asked(connects(&mut bell, &python, 3, second + 30.0));
+    }
+}
+
+#[test]
+fn a_waiting_script_is_told_at_once_when_its_tool_starts_to_wait() {
+    let mut bell = Doorbell::default();
+    let python = script_of("python3");
+    let node = script_of("node");
+    let waiting = asked(connects(&mut bell, &python, 9, 0.0));
+    let other = asked(connects(&mut bell, &node, 8, 0.0));
+    dont_allow(&mut bell, &python, 1, 1.0);
+    assert_eq!(bell.open_asks(), vec![waiting.ask, other.ask]);
+    let ended = dont_allow(&mut bell, &python, 2, 2.0);
+    assert_eq!(ended.len(), 2);
+    assert_eq!((ended[1].ask, ended[1].admit), (waiting.ask, false));
+    assert_eq!(ended[1].connections, vec![9]);
+    assert_hears_about_its_tool(Ring::Refused(ended[1].outcome), &python, "30 seconds");
+    assert_eq!(bell.open_asks(), vec![other.ask]);
+}
+
+#[test]
+fn only_two_scripts_make_their_tool_wait_and_allow_once_starts_over() {
+    let python = script_of("python3");
+    let mut bell = Doorbell::default();
+    dont_allow(&mut bell, &python, 1, 0.0);
+    dont_allow(&mut bell, &python, 1, 30.0);
+    asked(connects(&mut bell, &python, 2, 31.0));
+
+    let mut bell = Doorbell::default();
+    dont_allow(&mut bell, &python, 1, 0.0);
+    let q = asked(connects(&mut bell, &python, 2, 1.0));
+    let (_, ended) = bell.answer(q.ask, Outcome::Once, 1.0, |_| true, |_| true);
+    assert!(ended[0].admit);
+    dont_allow(&mut bell, &python, 3, 2.0);
+    asked(connects(&mut bell, &python, 4, 3.0));
+
+    let mut bell = Doorbell::default();
+    dont_allow(&mut bell, &python, 1, 0.0);
+    assert!(bell.stop().is_empty());
+    dont_allow(&mut bell, &python, 2, 1.0);
+    asked(connects(&mut bell, &python, 3, 2.0));
+}
+
+#[test]
+fn a_tool_never_waits_longer_however_often_it_is_refused() {
+    let mut bell = Doorbell::default();
+    let python = script_of("python3");
+    let mut now = 0.0;
+    for round in 0..20 {
+        let process = round * 3 + 1;
+        dont_allow(&mut bell, &python, process, now);
+        dont_allow(&mut bell, &python, process + 1, now);
+        let ring = connects(&mut bell, &python, process + 2, now);
+        assert_hears_about_its_tool(ring, &python, "30 seconds");
+        now += QUIET_AFTER_REFUSAL;
+    }
+    asked(connects(&mut bell, &python, 1000, now));
+}
+
+#[test]
+fn a_question_nobody_answers_makes_only_its_own_script_wait() {
+    let mut bell = Doorbell::default();
+    let python = script_of("python3");
+    for process in [1, 2] {
+        asked(connects(&mut bell, &python, process, 0.0));
+    }
+    let ended = bell.check(60.0, |_| true);
+    assert_eq!(ended.len(), 2);
+    for end in &ended {
+        assert_eq!(end.outcome, Outcome::Timeout);
+        assert_hears(end.outcome, &try_again_in(NOBODY_ANSWERED, "30 seconds"));
+    }
+    let ring = connects(&mut bell, &python, 1, 80.0);
+    assert_refused_without_asking(ring, &try_again_in(NOBODY_ANSWERED, "10 seconds"));
+    asked(connects(&mut bell, &python, 3, 80.0));
+    asked(connects(&mut bell, &python, 1, 90.0));
+}
+
+#[test]
+fn a_program_hears_that_ardia_is_asking_something_else() {
+    const BUSY: &str = "Ardia is asking something else right now.";
+    for (p, key) in programs_with_and_without_a_key() {
+        let mut bell = Doorbell::default();
+        let ring = |bell: &mut Doorbell, connection, now| {
+            bell.ring(connection, &p, key.clone(), token(7), now)
+        };
+        let q = asked(ring(&mut bell, 1, 0.0));
+        assert_eq!(q.answer_for(PromptResult::Busy), Outcome::Busy);
+        let told = ends_without_a_yes(&mut bell, q.ask, Outcome::Busy, 0.0);
+        assert_hears(
+            told,
+            &format!("{BUSY} Try again, and Ardia will ask about this program."),
+        );
+        let q = asked(ring(&mut bell, 2, 1.0));
+        let told = ends_without_a_yes(&mut bell, q.ask, Outcome::Busy, 1.0);
+        let wait =
+            |wait| format!("{BUSY} Try again in {wait}, and Ardia will ask about this program.");
+        assert_hears(told, &wait("30 seconds"));
+        assert_refused_without_asking(ring(&mut bell, 3, 11.0), &wait("20 seconds"));
+        asked(ring(&mut bell, 4, 31.0));
+    }
 }
 
 #[test]
@@ -195,10 +514,19 @@ fn asks_time_out_after_a_minute_and_end_when_the_program_leaves() {
     let ended = bell.check(60.0, |_| true);
     assert_eq!(ended[0].outcome, Outcome::Timeout);
     assert_eq!(ended[0].connections, vec![1]);
-    assert_eq!(
-        bell.ring(2, &p, p.approval_key(), token(7), 61.0),
-        Ring::Refused(Outcome::Quiet)
+    assert_hears(
+        ended[0].outcome,
+        &try_again_in(NOBODY_ANSWERED, "30 seconds"),
     );
+    for now in 60..90 {
+        let left = 90 - now;
+        let unit = if left == 1 { "second" } else { "seconds" };
+        let message = try_again_in(NOBODY_ANSWERED, &format!("{left} {unit}"));
+        for now in [f64::from(now), f64::from(now) + 0.5] {
+            let ring = bell.ring(2, &p, p.approval_key(), token(7), now);
+            assert_refused_without_asking(ring, &message);
+        }
+    }
     let (ok, _) = bell.answer(q.ask, Outcome::Once, 61.0, |_| true, |_| true);
     assert!(!ok);
     let anon = ControlPeer::unknown(1);
@@ -211,6 +539,27 @@ fn asks_time_out_after_a_minute_and_end_when_the_program_leaves() {
     let ended = bell.check(1.0, |_| false);
     assert_eq!(ended[0].ask, q.ask);
     assert_eq!(ended[0].outcome, Outcome::Left);
+}
+
+#[test]
+fn an_answer_at_the_deadline_keeps_the_timeout_reason_for_retries() {
+    let mut bell = Doorbell::default();
+    let p = peer("agent");
+    let q = asked(bell.ring(1, &p, p.approval_key(), token(7), 0.0));
+    let (ok, ended) = bell.answer(q.ask, Outcome::Deny, q.deadline, |_| true, |_| true);
+    assert!(!ok);
+    assert_eq!(ended[0].outcome, Outcome::Timeout);
+    assert_refused_without_asking(
+        bell.ring(2, &p, p.approval_key(), token(7), 89.0),
+        &try_again_in(NOBODY_ANSWERED, "1 second"),
+    );
+    let q = asked(bell.ring(3, &p, p.approval_key(), token(7), 90.0));
+    bell.answer(q.ask, Outcome::Deny, 95.0, |_| true, |_| true);
+    assert_eq!(
+        bell.ring(4, &p, p.approval_key(), token(7), 96.0),
+        Ring::Refused(Outcome::Quiet),
+        "after Don't Allow the reason is Don't Allow"
+    );
 }
 
 #[test]
@@ -278,6 +627,36 @@ fn an_ask_stopped_by_turning_control_off_counts_under_the_consent_of_that_write(
 }
 
 #[test]
+fn an_ask_another_app_stops_at_the_same_time_never_counts_in_a_labs_period() {
+    let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
+        telemetry: true,
+        ..crate::race_lab::LabOptions::default()
+    });
+    let field = doorbell_outcome_field(Outcome::Stopped).expect("stops are counted");
+    let period = ardia_telemetry::consent_now();
+    assert!(period.is_some());
+    let _ = ardia_telemetry::counts::take(period.as_ref());
+    std::thread::spawn(|| {
+        let (app, gate) = settling_rig();
+        let a = peer("a");
+        let _ = asked(gate.state.lock().doorbell.ring(
+            1,
+            &a,
+            a.approval_key(),
+            token(1),
+            now_seconds(),
+        ));
+        app.retire_control_programs();
+        assert!(gate.state.lock().doorbell.open_asks().is_empty());
+    })
+    .join()
+    .expect("the other app");
+    let counts = ardia_telemetry::counts::take(period.as_ref());
+    assert_eq!(counts.get(field), None);
+    drop(lab);
+}
+
+#[test]
 fn an_ask_that_times_out_is_counted_under_the_consent_it_was_asked_under() {
     let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
         telemetry: true,
@@ -302,6 +681,28 @@ fn an_ask_that_times_out_is_counted_under_the_consent_it_was_asked_under() {
     assert_eq!(timeouts(), 0, "the ask began while sharing was off");
 }
 
+pub(crate) fn shown_count() -> u64 {
+    ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+        .get("cli_socket_doorbells_shown")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn sent_to_the_window(app: &AppCoordinator) -> Question {
+    app.take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            crate::coordinator::ShellEffect::AskControlPeer { question, .. } => Some(question),
+            _ => None,
+        })
+        .expect("a question to show")
+}
+
+pub(crate) fn ask_to_show(app: &AppCoordinator, question: Question) -> Question {
+    app.run_prompt_steps(vec![PromptStep::Show(question)]);
+    sent_to_the_window(app)
+}
+
 #[test]
 fn a_queued_question_is_counted_shown_under_the_consent_it_was_asked_under() {
     let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
@@ -321,21 +722,23 @@ fn a_queued_question_is_counted_shown_under_the_consent_it_was_asked_under() {
     assert_eq!(gate.state.lock().prompts.asked(qa.clone(), 0.0).len(), 1);
     assert!(gate.state.lock().prompts.asked(qb, 0.0).is_empty());
     lab.sharing(true);
-    let shown = || {
-        ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
-            .get("cli_socket_doorbells_shown")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0)
-    };
-    let _ = shown();
+    let _ = shown_count();
     lab.app
         .answer_control_peer(qa.ask, PromptResult::Chose(None));
-    assert_eq!(gate.state.lock().prompts.showing(), Some(2));
+    assert_eq!(open_questions(&lab.app).0, Some(2));
+    let queued = sent_to_the_window(&lab.app);
+    queued.count_shown();
     assert_eq!(
-        shown(),
+        shown_count(),
         0,
         "the queued question was asked while sharing was off"
     );
+    let asked_now = Question {
+        asked_under: crate::counted::carried(),
+        ..queued
+    };
+    ask_to_show(&lab.app, asked_now).count_shown();
+    assert_eq!(shown_count(), 1, "one asked while sharing is on counts");
 }
 
 #[test]
@@ -378,6 +781,18 @@ fn the_prompt_queue_shows_one_question_at_a_time() {
         queue.answered(qa.ask, PromptResult::Unshown, 1.0),
         vec![PromptStep::Answer(qa.ask, Outcome::Unshown)]
     );
+    for (result, outcome) in [
+        (PromptResult::Replaced, Outcome::Replaced),
+        (PromptResult::Chose(None), Unanswered::WindowClosed.paused()),
+    ] {
+        assert_eq!(queue.asked(qa.clone(), 0.0).len(), 1);
+        assert_eq!(
+            queue.answered(qa.ask, result, 1.0),
+            vec![PromptStep::Answer(qa.ask, outcome)],
+            "the program is told, and the same question isn't shown again"
+        );
+        assert_eq!(queue.showing(), None);
+    }
 }
 
 #[test]
@@ -447,6 +862,12 @@ fn saving_an_approval_leaves_the_gate_free_for_main_thread_checks() {
 
 fn settling_rig() -> (Arc<AppCoordinator>, Arc<ControlGate>) {
     settling_rig_in(None)
+}
+
+pub(crate) fn open_questions(app: &AppCoordinator) -> (Option<u64>, Vec<u64>) {
+    let gate = app.control_gate();
+    let state = gate.state.lock();
+    (state.prompts.showing(), state.doorbell.open_asks())
 }
 
 pub(crate) fn settling_rig_in(

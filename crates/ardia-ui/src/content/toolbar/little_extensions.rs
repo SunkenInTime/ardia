@@ -52,8 +52,15 @@ impl LittleExtensions {
             row: &self.row,
             pressed: None,
         };
-        trailing_row(&bar, tab, &self.actions, self.items, "little-extensions")
-            .flex_none()
-            .into_any_element()
+        trailing_row(
+            &bar,
+            tab,
+            &self.actions,
+            self.items,
+            Some(0),
+            "little-extensions",
+        )
+        .flex_none()
+        .into_any_element()
     }
 }

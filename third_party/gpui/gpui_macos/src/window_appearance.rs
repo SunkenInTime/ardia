@@ -1,8 +1,11 @@
 use gpui::WindowAppearance;
 use objc2::{msg_send, rc::Retained};
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSAppearanceNameVibrantDark,
-    NSAppearanceNameVibrantLight,
+    NSAppearance, NSAppearanceNameAccessibilityHighContrastAqua,
+    NSAppearanceNameAccessibilityHighContrastDarkAqua,
+    NSAppearanceNameAccessibilityHighContrastVibrantDark,
+    NSAppearanceNameAccessibilityHighContrastVibrantLight, NSAppearanceNameAqua,
+    NSAppearanceNameDarkAqua, NSAppearanceNameVibrantDark, NSAppearanceNameVibrantLight,
 };
 use objc2_foundation::{NSArray, NSString};
 use std::cell::OnceCell;
@@ -24,39 +27,49 @@ pub(crate) fn window_appearance_from_native(appearance: Option<&NSAppearance>) -
         return WindowAppearance::Light;
     };
     let name: Option<Retained<NSString>> = unsafe { msg_send![appearance, name] };
-    let (aqua, dark_aqua, vibrant_light, vibrant_dark) = unsafe {
-        (
-            NSAppearanceNameAqua,
-            NSAppearanceNameDarkAqua,
-            NSAppearanceNameVibrantLight,
-            NSAppearanceNameVibrantDark,
-        )
+    name.and_then(|name| appearance_from_name(&name))
+        .or_else(|| {
+            let best = appearance.bestMatchFromAppearancesWithNames(&aqua_match_names())?;
+            appearance_from_name(&best)
+        })
+        .unwrap_or(WindowAppearance::Light)
+}
+
+fn appearance_from_name(name: &NSString) -> Option<WindowAppearance> {
+    let known = unsafe {
+        [
+            (NSAppearanceNameAqua, WindowAppearance::Light),
+            (NSAppearanceNameDarkAqua, WindowAppearance::Dark),
+            (NSAppearanceNameVibrantLight, WindowAppearance::VibrantLight),
+            (NSAppearanceNameVibrantDark, WindowAppearance::VibrantDark),
+            (
+                NSAppearanceNameAccessibilityHighContrastAqua,
+                WindowAppearance::Light,
+            ),
+            (
+                NSAppearanceNameAccessibilityHighContrastDarkAqua,
+                WindowAppearance::Dark,
+            ),
+            (
+                NSAppearanceNameAccessibilityHighContrastVibrantLight,
+                WindowAppearance::VibrantLight,
+            ),
+            (
+                NSAppearanceNameAccessibilityHighContrastVibrantDark,
+                WindowAppearance::VibrantDark,
+            ),
+        ]
     };
-    match name {
-        Some(name) if name.isEqualToString(aqua) => WindowAppearance::Light,
-        Some(name) if name.isEqualToString(dark_aqua) => WindowAppearance::Dark,
-        Some(name) if name.isEqualToString(vibrant_light) => WindowAppearance::VibrantLight,
-        Some(name) if name.isEqualToString(vibrant_dark) => WindowAppearance::VibrantDark,
-        _ if is_dark_by_best_match(appearance, dark_aqua) => WindowAppearance::Dark,
-        _ => WindowAppearance::Light,
-    }
+    known
+        .into_iter()
+        .find_map(|(known, appearance)| name.isEqualToString(known).then_some(appearance))
 }
 
 pub(crate) fn is_dark(appearance: &NSAppearance) -> bool {
-    let name: Option<Retained<NSString>> = unsafe { msg_send![appearance, name] };
-    let (aqua, dark_aqua, vibrant_light, vibrant_dark) = unsafe {
-        (
-            NSAppearanceNameAqua,
-            NSAppearanceNameDarkAqua,
-            NSAppearanceNameVibrantLight,
-            NSAppearanceNameVibrantDark,
-        )
-    };
-    match name {
-        Some(name) if name.isEqualToString(dark_aqua) || name.isEqualToString(vibrant_dark) => true,
-        Some(name) if name.isEqualToString(aqua) || name.isEqualToString(vibrant_light) => false,
-        _ => is_dark_by_best_match(appearance, dark_aqua),
-    }
+    matches!(
+        window_appearance_from_native(Some(appearance)),
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
 }
 
 pub(crate) fn same_appearance(
@@ -74,16 +87,29 @@ pub(crate) fn same_appearance(
     }
 }
 
-fn is_dark_by_best_match(appearance: &NSAppearance, dark_aqua: &NSString) -> bool {
-    let names = aqua_match_names();
-    appearance
-        .bestMatchFromAppearancesWithNames(&names)
-        .is_some_and(|name| name.isEqualToString(dark_aqua))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2::{AllocAnyThread as _, DefinedClass as _, define_class};
+    use objc2_foundation::NSCopying as _;
+
+    define_class!(
+        #[unsafe(super(NSAppearance))]
+        #[ivars = Retained<NSString>]
+        struct NamedAppearance;
+
+        impl NamedAppearance {
+            #[unsafe(method_id(name))]
+            fn reported_name(&self) -> Retained<NSString> {
+                self.ivars().clone()
+            }
+        }
+    );
+
+    fn reporting(name: &NSString) -> Retained<NamedAppearance> {
+        let this = NamedAppearance::alloc().set_ivars(name.copy());
+        unsafe { msg_send![super(this), init] }
+    }
 
     fn from_name(name: &NSString) -> WindowAppearance {
         let appearance = NSAppearance::appearanceNamed(name).expect("AppKit ships this appearance");
@@ -105,6 +131,46 @@ mod tests {
             );
         }
         assert_eq!(window_appearance_from_native(None), WindowAppearance::Light);
+    }
+
+    #[test]
+    fn increase_contrast_keeps_the_light_or_dark_and_vibrant_side() {
+        let names = unsafe {
+            [
+                (
+                    NSAppearanceNameAccessibilityHighContrastAqua,
+                    WindowAppearance::Light,
+                ),
+                (
+                    NSAppearanceNameAccessibilityHighContrastDarkAqua,
+                    WindowAppearance::Dark,
+                ),
+                (
+                    NSAppearanceNameAccessibilityHighContrastVibrantLight,
+                    WindowAppearance::VibrantLight,
+                ),
+                (
+                    NSAppearanceNameAccessibilityHighContrastVibrantDark,
+                    WindowAppearance::VibrantDark,
+                ),
+            ]
+        };
+        for (name, expected) in names {
+            let appearance = reporting(name);
+            assert_eq!(
+                window_appearance_from_native(Some(&appearance)),
+                expected,
+                "{name}"
+            );
+            assert_eq!(
+                is_dark(&appearance),
+                matches!(
+                    expected,
+                    WindowAppearance::Dark | WindowAppearance::VibrantDark
+                ),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
-import { createRequire } from "node:module";
 import { posix } from "node:path";
+import { requirePackage } from "../lib/packages.cjs";
 
-const ts = createRequire(import.meta.url)("typescript");
+const ts = requirePackage("typescript");
 
 const kindOf = (path) => (/\.tsx$/.test(path) ? ts.ScriptKind.TSX : /\.(?:js|mjs|cjs)$/.test(path) ? ts.ScriptKind.JS : ts.ScriptKind.TS);
 export const parse = (path, text) => ts.createSourceFile(`/${path}`, text, ts.ScriptTarget.Latest, true, kindOf(path));
@@ -162,8 +162,6 @@ const memo = (kind, path, text, compute) => {
   if (!remembered.has(key)) remembered.set(key, compute());
   return remembered.get(key);
 };
-
-export const evaluateCalls = (path, text) => (text.includes("evaluate") ? memo("evaluate", path, text, () => calls(parse(path, text), "evaluate").length) : 0);
 
 export const listenerCalls = (path, text) => memo("listener", path, text, () => calls(parse(path, text), "addEventListener"));
 

@@ -114,8 +114,6 @@ impl AppCoordinator {
         for step in steps {
             match step {
                 PromptStep::Show(question) => {
-                    let _counting = question.asked_under.enter();
-                    ardia_telemetry::counts::count("cli_socket_doorbells_shown");
                     let window = crate::ipc::control_window(&self.store().snapshot());
                     self.effect(ShellEffect::AskControlPeer { question, window });
                 }
@@ -395,20 +393,11 @@ impl AppCoordinator {
         });
     }
 
-    pub(crate) fn admit_remote_control_connection(&self, connection: u64) {
-        let gate = self.control_gate();
-        gate.served_programs.store(true, Ordering::Release);
-        gate.state
-            .lock()
-            .live
-            .insert(connection, LiveConnection::remote(Grant::default()));
-    }
-
     pub(crate) fn control_connection_live(&self, connection: u64) -> bool {
         connection == 0
             || self
                 .with_live_connection(connection, |live| {
-                    if live.peer.as_ref().is_some_and(|peer| peer.hung_up()) {
+                    if live.peer.hung_up() {
                         ardia_telemetry::counts::count("cli_socket_left_while_served");
                         live.retire();
                         return None;
@@ -436,7 +425,6 @@ impl AppCoordinator {
     }
 
     pub(crate) fn retire_control_programs(&self) {
-        self.stop_remote_control_host();
         self.clear_file_arms();
         self.end_all_handoffs();
         let gate = self.control_gate();
@@ -459,7 +447,7 @@ impl AppCoordinator {
                     state
                         .live
                         .extract_if(|_, live| !live.grant.instance)
-                        .filter_map(|(_, live)| live.peer),
+                        .map(|(_, live)| live.peer),
                 );
             }
             (state.doorbell.stop(), connections)

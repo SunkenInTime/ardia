@@ -150,6 +150,9 @@ pub use fast::layers::tile_cache::{
     LayerTileCache, LayerTileTexture, composited_layer_tiles, direct_layer_tiles, is_layer_texture,
     layer_tile_runs, rounded_clip_group,
 };
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub use fast::misc::frame_stall;
 #[cfg(any(test, feature = "test-support"))]
 pub use fast::stats::LayoutStats;
 #[expect(deprecated)]
@@ -387,4 +390,11 @@ pub struct GpuSpecs {
     pub driver_name: String,
     /// Further information about the driver, as reported by Vulkan.
     pub driver_info: String,
+}
+
+#[allow(missing_docs)]
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct GpuFrameFailures {
+    pub count: u64,
+    pub last: Option<String>,
 }

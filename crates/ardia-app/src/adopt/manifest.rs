@@ -7,6 +7,7 @@ use super::{
     ADOPTED_FILE, BACKUPS_DIR, ENGINE_DIR, ENGINE_FILES, ENGINE_ROOT_FILES, LIMITS, Limits,
     MANIFEST_FILE, MANIFEST_VERSION, MAX_ENTRIES, read_regular, real_dir, regular_file,
 };
+use crate::sync_engine::store::migrate::sealed_name;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
@@ -122,6 +123,7 @@ fn kept_document(name: &str) -> bool {
     name != ADOPTED_FILE
         && !name.starts_with('.')
         && (name.ends_with(".json") || name.ends_with(".nns"))
+        && !sealed_name(name)
 }
 
 fn engine_profiles(engine: &Path) -> std::io::Result<Vec<String>> {

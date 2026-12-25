@@ -31,6 +31,7 @@ chromium chromium-global-trace-id-64bit.patch
 chromium chromium-drag-start-event-id.patch
 chromium chromium-devtools-control-token.patch
 chromium chromium-drag-always-ends.patch
+chromium chromium-promised-file-drops.patch mac
 chromium chromium-widget-presentation-callback.patch
 chromium chromium-copy-popup-output-scale.patch mac,linux
 chromium chromium-capture-wake-lock-awake-only.patch
@@ -138,7 +139,11 @@ chromium chromium-password-store-conditional-writes.patch
 chromium chromium-mac-passkey-configured-cached.patch mac
 chromium chromium-mac-token-watcher-shared.patch mac
 chromium chromium-mac-secure-enclave-token-watcher.patch mac
+chromium chromium-mac-managed-check-off-ui-thread.patch mac
 chromium chromium-mac-window-restoration.patch mac
+chromium chromium-mac-known-screens-off-main.patch mac
+chromium chromium-mac-frame-adjustment-skips-space-query.patch mac
+chromium chromium-zombie-dealloc-tagged-pointers.patch mac
 chromium chromium-ardia-layer.patch mac
 chromium chromium-session-ending-hook.patch mac
 chromium chromium-ardia-linux-layer.patch linux
@@ -169,24 +174,42 @@ chromium chromium-linux-floating-windows.patch linux
 chromium chromium-linux-hosted-browser-windows.patch linux
 chromium chromium-linux-wayland-hosted-pages.patch linux
 chromium chromium-linux-wayland-tab-drag.patch linux
+chromium chromium-linux-accessibility-check-never-blocks.patch linux
 
 chromium chromium-blink-page-snapshot.patch
 chromium chromium-agent-tab-interceptors.patch
 chromium chromium-lean-mode-loader-hook.patch
 chromium chromium-page-window-drag-listeners.patch mac
 chromium chromium-ardia-container-partitions.patch
+chromium chromium-web-app-clean-up-keeps-containers.patch
 chromium chromium-adaptive-dark-web-content.patch
 chromium chromium-hidden-document-pip-focus.patch
+chromium chromium-pip-document-observer-ends-with-its-window.patch
 chromium chromium-extension-tab-opener.patch
 chromium chromium-extension-tab-activation.patch linux
+chromium chromium-user-script-listener-per-profile.patch
 chromium chromium-hidden-window-navigate.patch
 chromium chromium-hosted-link-preview.patch linux
+chromium chromium-linux-dma-buf-modifier-bits.patch linux
+chromium chromium-hosted-location-bar-children-on-demand.patch linux,win
 chromium chromium-idle-timers-off.patch mac,linux
 chromium chromium-isolated-world-trusted-events.patch linux,win
 chromium chromium-lazy-subframe-input-hook.patch linux,win
+chromium chromium-link-to-copy.patch linux,win
+chromium chromium-hosted-omnibox-keyword-provider-only.patch linux,win
 chromium chromium-blink-memory-monitor-off.patch
 chromium chromium-selector-token-collector-fast-path.patch
+chromium chromium-html-fastpath-character-references.patch
 chromium chromium-viz-compositor-hang-watchdog.patch
+chromium chromium-mac-battery-read-off-main.patch mac
+chromium chromium-regexp-interpreter-fallback.patch
+chromium chromium-console-flood-limit.patch
+chromium chromium-value-store-bloom-filter.patch
+chromium chromium-selection-direction-fast-return.patch
+chromium chromium-html-fastpath-sectioning-tags.patch
+chromium chromium-split-view-needs-new-active-tab.patch
+chromium chromium-page-storage-open-retry.patch
+chromium chromium-blank-page-embedded-document.patch
 
 layer engine/chromium
 layer engine/ardiacore mac

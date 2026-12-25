@@ -78,6 +78,7 @@ impl Teardown {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeInfo {
     pub dark: bool,
+    pub glass: bool,
     pub tokens: Vec<(String, String)>,
     pub revision: u64,
 }
@@ -89,7 +90,12 @@ impl ThemeInfo {
             .iter()
             .map(|(name, value)| (name.clone(), Value::String(value.clone())))
             .collect();
-        serde_json::json!({ "dark": self.dark, "tokens": tokens, "revision": self.revision })
+        serde_json::json!({
+            "dark": self.dark,
+            "glass": self.glass,
+            "tokens": tokens,
+            "revision": self.revision
+        })
     }
 }
 

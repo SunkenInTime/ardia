@@ -1,0 +1,11 @@
+{
+  "source": "crates/ardia-app/src/instance/windows.rs",
+  "stubs": {
+    "claim_queued": "desktop-only:chromium-hands-links-to-the-open-browser",
+    "discard_queued": "desktop-only:chromium-hands-links-to-the-open-browser",
+    "leave_for_later": "desktop-only:chromium-hands-links-to-the-open-browser",
+    "take_queued": "desktop-only:chromium-hands-links-to-the-open-browser",
+    "take_queued_each": "desktop-only:chromium-hands-links-to-the-open-browser",
+    "verify_lock_metadata": "desktop-only:unix-link-count-check"
+  }
+}

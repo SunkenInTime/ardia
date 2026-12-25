@@ -37,7 +37,9 @@ internal class SpareWebView(private val handler: Handler, private val baseContex
         handler.postDelayed(expire, EXPIRE_MS)
     }
 
-    fun acquire(isPrivate: Boolean): WebView = (if (isPrivate) null else take()) ?: create()
+    fun acquire(isPrivate: Boolean): WebView = ((if (isPrivate) null else take()) ?: create()).also {
+        (it as? PageMediaWebView)?.noPersonalizedLearning = isPrivate
+    }
 
     private fun take(): WebView? {
         handler.removeCallbacks(expire)

@@ -59,6 +59,15 @@ pub fn freeze_sends_now(fields: &Map<String, Value>) -> bool {
     fields.get("freeze_ongoing").and_then(Value::as_bool) == Some(true)
 }
 
+fn is_urgent(event: &str) -> bool {
+    matches!(
+        event,
+        ardia_profile::expect::STUCK_EVENT
+            | ardia_profile::expect::GATE_EVENT
+            | ardia_profile::expect::FRUSTRATION_EVENT
+    )
+}
+
 fn submit(event: &'static str, mut fields: Map<String, Value>, epoch: &str) {
     let Some(gathered) = ardia_telemetry::Consent::from_epoch(epoch) else {
         return;
@@ -66,15 +75,11 @@ fn submit(event: &'static str, mut fields: Map<String, Value>, epoch: &str) {
     if !ardia_telemetry::still_valid(Some(&gathered)) {
         return;
     }
+    if is_urgent(event) {
+        ardia_telemetry::capture_urgent_for(event, fields, &gathered);
+        return;
+    }
     match event {
-        ardia_profile::report::FPS_EVENT
-        | ardia_profile::report::SLOW_FRAME_EVENT
-        | ardia_profile::expect::STUCK_EVENT
-        | ardia_profile::expect::GATE_EVENT
-        | ardia_profile::expect::FRUSTRATION_EVENT => {
-            ardia_telemetry::capture_urgent_for(event, fields, &gathered);
-            return;
-        }
         "app_freeze" => {
             let sends_now = freeze_sends_now(&fields);
             crate::telemetry_events::freeze_context(&mut fields);
@@ -145,13 +150,29 @@ mod tests {
     }
 
     #[test]
+    fn only_rare_stalls_take_the_urgent_path_never_frame_pacing_reports() {
+        for event in [
+            ardia_profile::expect::STUCK_EVENT,
+            ardia_profile::expect::GATE_EVENT,
+            ardia_profile::expect::FRUSTRATION_EVENT,
+        ] {
+            assert!(is_urgent(event), "{event}");
+        }
+        for event in [
+            ardia_profile::report::FPS_EVENT,
+            ardia_profile::report::SLOW_FRAME_EVENT,
+            ardia_profile::report::FREEZE_EVENT,
+            ardia_profile::report::PERF_EVENT,
+        ] {
+            assert!(!is_urgent(event), "{event}");
+        }
+    }
+
+    #[test]
     fn a_freeze_sends_its_frames_beside_its_properties_not_among_them() {
         let mut fields = Map::new();
         fields.insert("freeze_ms".into(), 500.into());
-        fields.insert(
-            "freeze_frames".into(),
-            serde_json::json!([{"module": "Ardia"}]),
-        );
+        fields.insert("freeze_frames".into(), "A100 s300".into());
         fields.insert("freeze_images".into(), serde_json::json!([]));
         fields.insert("freeze_system_cache".into(), Value::Null);
         let raw = take_freeze_raw(&mut fields);
@@ -160,7 +181,7 @@ mod tests {
             raw.keys().collect::<Vec<_>>(),
             ["freeze_frames", "freeze_images", "freeze_system_cache"]
         );
-        assert_eq!(raw["freeze_frames"][0]["module"], "Ardia");
+        assert_eq!(raw["freeze_frames"], "A100 s300");
     }
 
     #[test]

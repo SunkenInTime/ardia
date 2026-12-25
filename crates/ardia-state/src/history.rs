@@ -2,6 +2,8 @@ use crate::json;
 use crate::model::Millis;
 use crate::omnibox::suggest::PageRow;
 use rows::Rows;
+pub(crate) use rows::key as page_key;
+pub use rows::same_entry;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -38,35 +40,6 @@ impl Ord for TopVisit<'_> {
         other
             .last_visit
             .cmp(&self.last_visit)
-            .then_with(|| self.idx.cmp(&other.idx))
-    }
-}
-
-struct TopFrecency<'a> {
-    score: f64,
-    idx: usize,
-    entry: &'a HistoryEntry,
-}
-
-impl PartialEq for TopFrecency<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for TopFrecency<'_> {}
-
-impl PartialOrd for TopFrecency<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for TopFrecency<'_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .score
-            .total_cmp(&self.score)
             .then_with(|| self.idx.cmp(&other.idx))
     }
 }
@@ -320,48 +293,6 @@ impl History {
         self.recent_matching(limit, |_| true)
     }
 
-    pub fn top_sites(&self, limit: usize, now: Millis) -> Vec<&HistoryEntry> {
-        if limit == 0 || self.is_empty() {
-            return Vec::new();
-        }
-        if limit <= TOP_K_HEAP_MAX {
-            let mut heap: BinaryHeap<TopFrecency<'_>> = BinaryHeap::with_capacity(limit);
-            for (idx, entry) in self.entries.values().enumerate() {
-                let score = entry.frecency(now);
-                if heap.len() < limit {
-                    heap.push(TopFrecency { score, idx, entry });
-                } else if heap
-                    .peek()
-                    .is_some_and(|worst| worst.score.total_cmp(&score).is_lt())
-                    && let Some(mut worst) = heap.peek_mut()
-                {
-                    *worst = TopFrecency { score, idx, entry };
-                }
-            }
-            return heap
-                .into_sorted_vec()
-                .into_iter()
-                .map(|t| t.entry)
-                .collect();
-        }
-        let mut list: Vec<(f64, usize, &HistoryEntry)> = self
-            .entries
-            .values()
-            .enumerate()
-            .map(|(i, e)| (e.frecency(now), i, e))
-            .collect();
-        let cmp = |(sa, ia, _): &(f64, usize, &HistoryEntry),
-                   (sb, ib, _): &(f64, usize, &HistoryEntry)| {
-            sb.total_cmp(sa).then_with(|| ia.cmp(ib))
-        };
-        if limit < list.len() {
-            list.select_nth_unstable_by(limit, cmp);
-            list.truncate(limit);
-        }
-        list.sort_unstable_by(cmp);
-        list.into_iter().map(|(_, _, e)| e).collect()
-    }
-
     pub fn search(&self, text: &str, limit: usize) -> Vec<&HistoryEntry> {
         let needle = text.trim().to_lowercase();
         if needle.is_empty() {
@@ -526,7 +457,6 @@ mod tests {
                 ..fresh
             },
         ]);
-        assert_eq!(history.top_sites(1, NOW)[0].url, "b");
         assert_eq!(history.search("B", 5).len(), 1);
         assert_eq!(
             history.remove_between(NOW - 300 * DAY_MS, NOW - 100 * DAY_MS),

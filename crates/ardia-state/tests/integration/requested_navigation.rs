@@ -40,6 +40,40 @@ fn asking_for_the_same_address_again_is_a_new_navigation() {
 }
 
 #[test]
+fn a_new_navigation_never_starts_from_the_progress_of_the_last_one() {
+    let mut w = World::new();
+    let win = w.open();
+    let tab = w.open_tab(&win, "https://a.test/");
+    let requests = [
+        Action::Navigate {
+            tab: tab.clone(),
+            input: "https://b.test/".into(),
+        },
+        Action::RequestAgain { tab: tab.clone() },
+        Action::MovePage {
+            tab: tab.clone(),
+            engine: PageEngine::Webkit,
+        },
+    ];
+    for request in requests {
+        w.act(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                loading: Some(true),
+                progress: Some(0.8),
+                ..PageUpdate::default()
+            },
+        });
+        let before = w.state.tabs[&tab].page.navigation_seq();
+        assert_eq!(w.state.tabs[&tab].live.progress, 0.8);
+        w.act(request.clone());
+        let after = &w.state.tabs[&tab];
+        assert_ne!(after.page.navigation_seq(), before, "{request:?}");
+        assert_eq!(after.live.progress, 0.0, "{request:?}");
+    }
+}
+
+#[test]
 fn a_copy_of_a_chromium_page_keeps_the_address_its_source_asked_for() {
     let mut w = World::new();
     webkit_only(&mut w);

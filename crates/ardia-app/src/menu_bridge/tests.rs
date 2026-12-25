@@ -263,6 +263,10 @@ fn every_command_reaches_a_handler_and_app_commands_never_bounce_to_the_window()
         }
         let id = command.id();
         let result = app.run_command(id, command.spec().variants.first().map(|v| v.arg));
+        if let Some(reason) = command.refusal() {
+            assert_eq!(result, Err(reason.to_owned()), "{id}");
+            continue;
+        }
         if unrouted(&result) {
             dead.push(id);
         }
@@ -282,6 +286,79 @@ fn every_command_reaches_a_handler_and_app_commands_never_bounce_to_the_window()
         bounced.is_empty(),
         "app commands sent back to the window, which would loop: {bounced:?}"
     );
+}
+
+#[test]
+fn a_command_this_platform_refuses_says_why_on_every_route() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let app = routed_app();
+    let listed = crate::control_tabs::commands_listing();
+    let listed: Vec<&str> = listed
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(|command| command["id"].as_str())
+        .collect();
+    let mut refused = 0;
+    for command in Command::ALL.iter().copied() {
+        let Some(reason) = command.refusal() else {
+            continue;
+        };
+        refused += 1;
+        let id = command.id();
+        app.take_effects();
+        assert_eq!(app.run_command(id, None), Err(reason.to_owned()), "{id}");
+        assert_eq!(
+            app.run_menu_command(id, None),
+            Err(reason.to_owned()),
+            "{id}"
+        );
+        assert!(app.take_effects().is_empty(), "{id} had an effect");
+        assert!(!app.command_enabled(id, None), "{id}");
+        assert!(!listed.contains(&id), "{id}");
+        let answer = crate::control_methods::runnable_command(id).expect_err(id);
+        assert_eq!(answer.code, "refused", "{id}");
+        assert!(answer.message.contains(reason), "{id}: {}", answer.message);
+        let launch = crate::config_settings::launch_action_problem(id).expect(id);
+        assert!(launch.contains(reason), "{id}: {launch}");
+    }
+    assert!(refused > 0);
+}
+
+#[test]
+fn copy_last_freeze_copies_what_was_recorded() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let app = routed_app();
+    app.take_effects();
+    assert_eq!(
+        app.run_command("copyLastFreeze", None),
+        Ok(CommandOutcome::Ran)
+    );
+    let copied = app
+        .take_effects()
+        .into_iter()
+        .find_map(|effect| match effect {
+            crate::coordinator::ShellEffect::Copy(text) => Some(text),
+            _ => None,
+        })
+        .expect("copied text");
+    let (version, report) = copied.split_once('\n').expect("a version, then a report");
+    assert_eq!(
+        version,
+        format!("Ardia {}", crate::cli::current_app_version())
+    );
+    let whole = match report.split_once('\n') {
+        Some((froze, fields)) => {
+            froze.starts_with("The main thread froze for ")
+                && froze.ends_with(" s ago")
+                && serde_json::from_str::<serde_json::Value>(fields).is_ok()
+        }
+        None => {
+            report == crate::app_commands::NO_FREEZES
+                || (report.starts_with("No freeze ") && report.ends_with(" ms."))
+        }
+    };
+    assert!(whole, "{copied}");
 }
 
 #[test]

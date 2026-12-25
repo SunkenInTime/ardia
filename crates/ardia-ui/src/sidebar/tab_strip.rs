@@ -1,11 +1,13 @@
 use crate::primitives::controls::TabControl;
 use ardia_theme::tokens::SHADE;
 mod drag_snapshot;
+mod hit_area;
 mod insets;
 mod peek;
 mod slots;
 mod widths;
 use drag_snapshot::DragGeometry;
+use hit_area::{chip_hit_outset, tile_hit_outset};
 use peek::disarm_peek_at_edge;
 pub use peek::*;
 use slots::{strip_body, tab_chip_tucked};
@@ -46,21 +48,10 @@ use crate::primitives::tokens::{opacity, space, type_size};
 use crate::sidebar::pinned_grid::click;
 use crate::sidebar::row_look;
 use crate::sidebar::strip_layout::*;
-use crate::sidebar::tab_row::{drag_payload, plain_press, row_id, tab_press_target};
+use crate::sidebar::tab_row::{drag_payload, plain_press, row_id};
 use crate::sidebar::tile_transition::{self, Surface};
 use crate::window::chrome::{Chrome, TabDrag, TabDragGhost, tab_title};
 use crate::window::layout::Rect;
-
-pub fn strip_minimum(selected: bool, has_favicon: bool) -> f32 {
-    use ardia_theme::layout::tab_strip;
-    if selected {
-        tab_strip::TAB_MIN_SELECTED
-    } else if has_favicon {
-        tab_strip::TAB_MIN_WITH_FAVICON
-    } else {
-        tab_strip::TAB_MIN_SHARED_FAVICON
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 struct Revealed {
@@ -100,18 +91,19 @@ pub(crate) fn measured_widths() -> usize {
 fn measure_probe(window: &WindowId, texts: Vec<(String, f32)>) -> AnyElement {
     let keys = texts.iter().map(|(t, s)| width_key(t, *s)).collect();
     MEASURED.with(|m| m.borrow_mut().show(window, keys));
-    let missing: Vec<(String, f32)> = texts
-        .into_iter()
-        .filter(|(t, s)| measured(t, *s).is_none())
-        .collect();
-    if missing.is_empty() {
+    if texts.is_empty() {
         return div().into_any_element();
     }
     canvas(
         move |_, window, _| {
             let mut font = window.text_style().font();
             font.weight = FontWeight::SEMIBOLD;
-            for (text, size) in &missing {
+            let font_id = window.text_system().resolve_font(&font);
+            let missing = MEASURED.with(|m| m.borrow_mut().missing_in(font_id, &texts));
+            if missing.is_empty() {
+                return;
+            }
+            for (text, size) in missing {
                 let run = TextRun {
                     len: text.len(),
                     font: font.clone(),
@@ -122,10 +114,10 @@ fn measure_probe(window: &WindowId, texts: Vec<(String, f32)>) -> AnyElement {
                 };
                 let width = window
                     .text_system()
-                    .shape_line(SharedString::from(text.clone()), px(*size), &[run], None)
+                    .shape_line(SharedString::from(text.clone()), px(size), &[run], None)
                     .width;
                 let width = (crate::scale::points(width) * 2.0).ceil() / 2.0;
-                note_measured(text.clone(), *size, width);
+                note_measured(text, size, width);
             }
             window.request_animation_frame();
         },
@@ -615,6 +607,7 @@ fn press_handlers_in(
     let card_tab = tab.id.clone();
     let press_window = c.window.id.as_str().to_owned();
     let press_tab = tab.id.clone();
+    let press_target = crate::click_chain::tab_target(tab);
     let press_switches = !c.is_active(&tab.id);
     let top_app = dock.is_some() && ardia_state::pin_share::is_top_app(tab);
     let pick_window = c.window.id.clone();
@@ -634,14 +627,15 @@ fn press_handlers_in(
     let drag_window = c.window.id.clone();
     let drag_split_members = split_members.clone();
     let ghost_window_id = c.window.id.clone();
-    let defer_pick = crate::sidebar::tab_row::shows_another_split(c, &tab.id);
+    let defer_pick = crate::window::active_switch::picks_on_release(c, &tab.id);
     let deferred_pick = {
         let emit = c.emit.clone();
         let id = tab.id.clone();
         let pick_window = c.window.id.clone();
+        let target = crate::click_chain::tab_target(tab);
         move |event: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
             if let gpui::ClickEvent::Mouse(click) = event {
-                let clicks = crate::click_chain::click(&tab_press_target(&id), event, window);
+                let clicks = crate::click_chain::click(&target, event, window);
                 if !plain_press(&click.down, clicks) {
                     return;
                 }
@@ -690,7 +684,7 @@ fn press_handlers_in(
         if top_app && click::pop_out_press(event) {
             return;
         }
-        let clicks = crate::click_chain::down(&tab_press_target(&press_tab), event, window);
+        let clicks = crate::click_chain::down(&press_target, event, window);
         if defer_pick && plain_press(event, clicks) {
             return;
         }
@@ -1437,6 +1431,7 @@ fn native_tab_chip(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
         !active,
         inset,
     )
+    .hit_outset(chip_hit_outset(true, true))
     .when_some(
         container.filter(|_| surface_wash.is_none()),
         |this, mark| {
@@ -1710,6 +1705,7 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
                 .items_center()
                 .when(i == 0, |this| this.pl(px(CHIP_PAD_LEFT)))
                 .when(i + 1 == count, |this| this.pr(px(CHIP_PAD_RIGHT)))
+                .hit_outset(chip_hit_outset(i == 0, i + 1 == count))
                 .when(i == 0, |this| {
                     this.child(div().flex_none().w(px(14.)).mr(px(space::XS)).child(icon(
                         if vertical {
@@ -1784,6 +1780,7 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
                 !active,
                 Some(0.0),
             )
+            .hit_outset(chip_hit_outset(true, true))
             .when_some(split_look.as_ref(), |this, look| {
                 this.opacity(1.0 - look.shown)
             })
@@ -2655,6 +2652,7 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
                 .h(px(ITEM_HEIGHT - 1.0 - PINNED_FACE_INSET * 2.0))
                 .rounded(px(pinned_face_radius()))
                 .continuous_corners()
+                .hit_outset(tile_hit_outset())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -2988,6 +2986,7 @@ fn dock_folder_cell(
         .w(px(PINNED_CELL - PINNED_FACE_INSET * 2.0))
         .continuous_corners()
         .justify_center()
+        .hit_outset(tile_hit_outset())
         .when(glass, |this| {
             this.child(crate::primitives::glass_states::stateful_glass_in(
                 group.clone(),
@@ -3993,8 +3992,9 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         } else {
             shown.get(&key).copied().unwrap_or(1.0)
         };
-        let offset = offsets.get(&key).copied().unwrap_or(0.0)
-            + crate::sidebar::strip_drag::slot_offset(&c.window.id, current_slot, now);
+        let slide = offsets.get(&key).copied().unwrap_or(0.0);
+        let offset =
+            slide + crate::sidebar::strip_drag::slot_offset(&c.window.id, current_slot, now);
         items.push(
             div()
                 .flex_none()
@@ -4005,7 +4005,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                     opacity < 0.999 && local_hidden != Some(current_slot),
                     |this| this.scale(0.95 + 0.05 * opacity),
                 )
-                .child(element)
+                .child(crate::sidebar::list_motion::hits_at_rest(slide, element))
                 .into_any_element(),
         );
     }
@@ -4030,9 +4030,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let p = *c.p;
     let ring = (left - 4.0, frame.right - 4.0);
     let index = super::paging_index(c);
-    super::pager::with_pager(window_id, |pager| {
-        pager.sync(&c.window.profile_id, index, now)
-    });
+    super::library::sync(c, index, now);
     let swipe: crate::sidebar::SwipeHandler = std::rc::Rc::new(crate::sidebar::swipe_handler(
         c,
         page_width + flare * 2.0,
@@ -4438,6 +4436,8 @@ mod tests {
         assert!(measured_widths() <= STALE_STRIP_WIDTHS_KEPT);
         let last = format!("Group {}", 10 * STALE_STRIP_WIDTHS_KEPT - 1);
         assert_eq!(measured(&last, 12.0), Some(40.0));
+        MEASURED.with(|m| m.borrow_mut().measure_in(gpui::FontId(1)));
+        assert_eq!((measured(&last, 12.0), measured_widths()), (None, 0));
     }
 
     fn many_labels(count: usize) -> Vec<WidthKey> {
@@ -4660,13 +4660,6 @@ mod tests {
         assert_eq!(strip_ring_width(SelectedTopApp::Fill), 0.0);
         assert_eq!(dock_face_glass(true, false).rest, Some(GlassState::Active));
         assert_eq!(dock_face_glass(false, false).rest, None);
-    }
-
-    #[test]
-    fn strip_minimums_follow_the_dia_rules() {
-        assert_eq!(strip_minimum(true, true), 128.0);
-        assert_eq!(strip_minimum(false, true), 32.0);
-        assert_eq!(strip_minimum(false, false), 64.0);
     }
 
     #[gpui::test]

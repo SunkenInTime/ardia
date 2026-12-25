@@ -4,68 +4,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
-
-use super::archive::BLOCK;
 use super::*;
 use crate::plugins::folders::PinEntry;
-
-pub struct Entry<'a> {
-    pub path: &'a str,
-    pub body: &'a [u8],
-    pub mode: u32,
-    pub kind: u8,
-}
-
-pub fn file<'a>(path: &'a str, body: &'a [u8]) -> Entry<'a> {
-    Entry {
-        path,
-        body,
-        mode: 0o644,
-        kind: b'0',
-    }
-}
-
-fn octal_field(field: &mut [u8], value: u64) {
-    let text = format!("{value:0width$o}", width = field.len() - 1);
-    field[..text.len()].copy_from_slice(text.as_bytes());
-}
-
-pub fn tar(entries: &[Entry]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for entry in entries {
-        let mut raw = [0u8; BLOCK];
-        raw[..entry.path.len()].copy_from_slice(entry.path.as_bytes());
-        octal_field(&mut raw[100..108], u64::from(entry.mode));
-        octal_field(&mut raw[108..116], 0);
-        octal_field(&mut raw[116..124], 0);
-        octal_field(&mut raw[124..136], entry.body.len() as u64);
-        octal_field(&mut raw[136..148], 0);
-        raw[156] = entry.kind;
-        raw[257..263].copy_from_slice(b"ustar\0");
-        raw[263..265].copy_from_slice(b"00");
-        raw[148..156].copy_from_slice(b"        ");
-        let sum: u64 = raw.iter().map(|b| u64::from(*b)).sum();
-        let text = format!("{sum:06o}\0 ");
-        raw[148..156].copy_from_slice(text.as_bytes());
-        out.extend_from_slice(&raw);
-        out.extend_from_slice(entry.body);
-        out.resize(out.len().div_ceil(BLOCK) * BLOCK, 0);
-    }
-    out.extend_from_slice(&[0u8; BLOCK * 2]);
-    out
-}
-
-pub fn gz(bytes: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder.write_all(bytes).unwrap();
-    encoder.finish().unwrap()
-}
-
-pub fn sha(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
+pub use crate::plugins::official::test_archives::{Entry, file, gz, sha, tar};
 
 pub fn manifest(name: &str, version: &str, programs: &str) -> String {
     format!(
@@ -675,6 +616,29 @@ fn a_tree_only_check_never_vouches_for_a_replaced_archive() {
 }
 
 #[test]
+fn a_checked_copy_is_only_remembered_once_a_later_change_would_show_in_its_times() {
+    use ardia_fs::settled_times::{FILE_TIME_STEP, clock::after_the_last_change};
+    let dir = tempfile::tempdir().unwrap();
+    let archive = good_archive("kit");
+    let entry = pin_entry("kit", &archive);
+    fetch_from(dir.path(), &entry, &archive).unwrap();
+    let store = Store::new(dir.path().join("OfficialPlugins"));
+    let copy = store.copy_path("kit", &entry.sha256);
+    let kept = store.archive_path("kit", &entry.sha256);
+    let remembered = |path: &Path, after| {
+        after_the_last_change(path, after, || {
+            assert!(store.verified_copy("kit", &entry.sha256, false).is_ok());
+        });
+        let stamps = VERIFIED_STAMPS.lock();
+        stamps.get(&copy).is_some_and(|known| known.stamp.is_some())
+    };
+    for path in [&kept, &copy, &copy.join("bin/tool")] {
+        assert!(!remembered(path, Duration::ZERO), "{path:?}");
+        assert!(remembered(path, FILE_TIME_STEP * 1_000), "{path:?}");
+    }
+}
+
+#[test]
 fn a_pipe_in_the_archive_place_is_refused_without_waiting_for_a_writer() {
     let dir = tempfile::tempdir().unwrap();
     let fifo = dir.path().join("kit.tar.gz");
@@ -734,4 +698,34 @@ fn a_stricter_store_never_reuses_a_looser_stores_verified_stamp() {
         "a pin verified under looser limits never stands for a stricter store"
     );
     assert!(loose.verified_copy("kit", &entry.sha256, true).is_ok());
+}
+
+#[test]
+fn removing_an_official_copy_counts_only_a_missing_folder_as_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().join("OfficialPlugins"));
+    assert!(store.remove("kit"), "a folder that was never there is gone");
+    let folder = store.plugin_folder("kit");
+    std::fs::create_dir_all(folder.join("copy")).unwrap();
+    std::fs::write(folder.join("copy").join("plugin.json"), "{}").unwrap();
+    assert!(store.remove("kit"));
+    assert!(std::fs::symlink_metadata(&folder).is_err());
+
+    for kind in [
+        std::io::ErrorKind::NotFound,
+        std::io::ErrorKind::NotADirectory,
+    ] {
+        assert!(folder_absent(&std::io::Error::from(kind)), "{kind:?}");
+    }
+    for kind in [
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::TimedOut,
+        std::io::ErrorKind::Interrupted,
+        std::io::ErrorKind::Other,
+    ] {
+        assert!(
+            !folder_absent(&std::io::Error::from(kind)),
+            "{kind:?} says nothing about whether the folder is there"
+        );
+    }
 }

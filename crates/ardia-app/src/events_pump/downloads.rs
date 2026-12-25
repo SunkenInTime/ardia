@@ -1,6 +1,46 @@
-use ardia_state::downloads::{DownloadFailureReason, DownloadState};
+use ardia_engine::DownloadItem;
+use ardia_state::DownloadId;
+use ardia_state::downloads::{Download, DownloadFailureReason, DownloadState};
 
-pub(super) fn download_failure_reason(
+pub fn state_download(profile: Option<String>, item: &DownloadItem) -> Download {
+    let state = DownloadState::from_key(&item.state).unwrap_or_default();
+    Download {
+        id: DownloadId::new(item.id.as_str()),
+        url: item.url.clone(),
+        filename: item.filename.clone(),
+        path: item.path.clone(),
+        state,
+        failure_reason: download_failure_reason(state, item.error.as_deref()),
+        paused: item.paused,
+        dangerous: item.dangerous.then_some(true),
+        received: if item.received.is_finite() {
+            item.received.max(0.0)
+        } else {
+            0.0
+        },
+        total: if item.total.is_finite() {
+            item.total
+        } else {
+            -1.0
+        },
+        speed: if item.speed.is_finite() {
+            item.speed.max(0.0)
+        } else {
+            0.0
+        },
+        mime_type: item.mime_type.clone(),
+        profile,
+        off_the_record: item.off_the_record.then_some(true),
+        staging: None,
+        start_time: (item.start_time.is_finite() && item.start_time > 0.0)
+            .then_some(item.start_time),
+        file: None,
+        tab: item.tab,
+        extra: Default::default(),
+    }
+}
+
+fn download_failure_reason(
     state: DownloadState,
     reason: Option<&str>,
 ) -> Option<DownloadFailureReason> {

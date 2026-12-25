@@ -15,6 +15,9 @@
 #                                                                   complete (siso ended by itself, built or failed),
 #                                                                   stopped (the budget ran out and siso stopped on
 #                                                                   SIGINT within 10 minutes) or killed
+#                                                                   A Mac build that succeeds dates the framework now:
+#                                                                   siso leaves it alone when a source changed only for
+#                                                                   another OS, and engine-fresh.sh compares dates
 #   tree.sh package --platform <p> --root <dir> --dest <dir>        packs as the publisher does, uploads nothing, and
 #                                                                   writes <dest>/engine-key
 #   tree.sh base --platform <p> --root <dir> --dest <dir>          a fresh mac or linux tree (never a seeded one):
@@ -155,7 +158,7 @@ win_packages() {
     dpkg-query -W -f '${Status}\n' "$package" 2>/dev/null | grep -x 'install ok installed' >/dev/null || missing=1
   done
   [ "$missing" = 1 ] || return 0
-  sudo apt-get update -qq
+  sudo apt-get update -qq --allow-releaseinfo-change
   sudo apt-get install -y -qq msitools librsvg2-bin python3-pil git curl unzip zip patch fuse3 libfuse2t64 >/dev/null
 }
 [ "$platform" != win-x64 ] || case "$cmd" in seed | build | instrument | package) win_packages ;; esac
@@ -163,7 +166,7 @@ win_packages() {
 cross_binutils() {
   [ "$(uname -m)" != aarch64 ] || return 0
   command -v aarch64-linux-gnu-strip >/dev/null && command -v aarch64-linux-gnu-objcopy >/dev/null && return 0
-  sudo apt-get update -qq
+  sudo apt-get update -qq --allow-releaseinfo-change
   sudo apt-get install -y -qq binutils-aarch64-linux-gnu >/dev/null
 }
 [ "$platform" != linux-arm64 ] || case "$cmd" in build | instrument | package) cross_binutils ;; esac
@@ -240,6 +243,7 @@ case "$cmd" in
       bounded "$repo/scripts/agent/engine-build" --as ci --wait 60 --synced --out-dir "$GN_OUT_CONFIGS" --pgo-phase 1 chrome
     elif [ "$os" = mac ]; then
       bounded "$repo/scripts/agent/engine-build" --as ci --wait 60 --synced --write-args chrome_framework
+      touch -c "$CHROMIUM_SRC/$out/Chromium Framework.framework/Versions/Current/Chromium Framework"
     elif [ "$os" = win ]; then
       if [ -f "$root/.ardia-ci-tree.json" ]; then
         prune_win_toolchain

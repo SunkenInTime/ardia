@@ -14,13 +14,16 @@ before its first line is read until the user allows it in the doorbell; a client
 and revoked, and the test-instance rule are in `spec/automation.md` › Who the program is. Every admitted connection is
 the owner: the methods below don't vary by client. `usage_counts.cli_socket_doorbells_shown` and
 `cli_socket_doorbell_<outcome>` (`once`, `half_hour`, `always`, `deny`, `unshown`, `timeout`, `left`, `stopped`,
-`unsaved`) count the doorbells and how they ended. A program the socket admitted can ask it for the engine's DevTools
+`unsaved`) count the doorbells a window really showed and how every ask ended; one that closed unanswered has no count of its own. A program the socket admitted can ask it for the engine's DevTools
 token (`control.devtoolsEndpoint`, › The DevTools token) instead of reading `ArdiaControl.json`.
 
 GPUI on Windows uses the same wire format on the local named pipe
 `\\.\pipe\ardia-control-<user SID>-<data-folder key>`. Its profile's `ardia.pipes` file lists up to eight
 additional 32-character IDs, one per line. Append `-` and an ID to the primary pipe name to try another slot
-when the primary is busy. Each name has a kernel limit of one server instance. The app publishes the IDs
+when the primary is busy. Each name has a kernel limit of one server instance.
+When a connection ends, its name waits until the program has read what is in the pipe or has left, for at most 2 s, and
+all names together for at most 250 ms when Ardia stops. A program paused for longer loses what it hadn't read. The
+connection then ends with `ERROR_PIPE_NOT_CONNECTED` (233). The app publishes the IDs
 after reserving the slots and keeps serving the primary name if it cannot write the file. Before forwarding
 links, the app verifies the server's user and the profile lock owner's PID. A connection refused due to
 capacity receives an error with `id: null` and `code: busy`. The launcher can retry a capacity refusal or a disconnect
@@ -232,37 +235,20 @@ UI update still happens.
     list as `{count}` and `truncated: true`;
   - a decide request that wouldn't fit isn't sent: Ardia goes on as if nobody answered (its default);
   - an error message is cut to 4 KiB.
-- **The native queue** (`ControlOutput.swift`, `ControlConnection.swift`) holds three kinds of line per connection:
-  - replies, and decide messages (requests and cancels, any line starting `{"decide":`): never dropped;
-  - events: evicted oldest first when a reader falls behind (past 4 MiB or 1,000 waiting events, or to make room for a
-    reply or decide message). The next event written starts with `"dropped": <n>`. If adding the marker would push
-    that event over 1 MiB, it goes out unmarked and the count moves to the next event.
-  - Everything waiting shares 34 MiB (32 pending requests of 1 MiB each, and room), less 64 bytes kept for the marker,
-    which no reply uses.
-  - The queue checks the line limit again: an event over 1 MiB is dropped and counted, and a reply over it is replaced
-    with a `failed` error for the same id.
-  - A connection is closed only when its own unread replies and decide messages fill the 34 MiB, it sends more than 32
-    requests without reading, a request line passes 1 MiB or stalls for 30 s, or control is turned off. Ardia doesn't
-    close it in the middle of a line by choice: it drops what was queued after that line (the replies are reported
-    unwritten), stops reading, finishes the line within 5 s and then closes. A peer that reads nothing for those 5 s
-    can see a cut line before the end of the stream; every shipped command reads an end of stream in the middle of a
-    line as a dropped connection whose outcome is unknown, which is what it is. A write error closes at once.
-  - A peer that closes only its writing side (it sent its requests and waits) gets only its replies: Ardia stops
-    reading, drops the events and decide messages still queued (finishing a line only if at least one byte of it was written:
-    a head that met a full socket with nothing written is dropped too), sends no new ones,
-    and writes the replies queued and those still being worked out until all are written or 5 s pass, then closes.
-  - A retiring connection keeps its descriptor and the one line it's finishing (at most 1 MiB) for up to 5 s but
-    no longer counts against the 16 connections the socket admits, so at most 16 retire at once: a 17th closes the
-    oldest retiring one at once, which can cut that client's line even during normal serving (a peer retired for
-    passing the request or queue limits while others are retiring). At worst the socket holds 16 live connections with 34 MiB of queued output each and 16 retiring ones with 1 MiB
-    each, about 560 MiB. That counts queued bytes; the line being written also holds up to 64 KiB of what already went
-    out (the queue releases the written prefix every 64 KiB), about 2 MiB more across all 32. An event counts as started, and leaves the 1,000-event count, only once a byte of it is written, and until then
-    it is evictable like any other: events behind a full socket drop oldest first, blocked head included (a
-    `dropped` count it already carried goes back to the next marker). Retiring connections already keep only their current line, so there's
-    no cheap cut left there; lowering the live 34 MiB would cut the 32
-    pending 1 MiB replies a client may have, which is a protocol change.
-  - `cli_socket_lines_shrunk` counts replies, events and decide requests that went out shortened.
-  - Linux has its own queue in `engine/ardiacore-linux` and doesn't have these rules yet; that's an engine change.
+- **What waits for a program** (`control_events/outbox.rs`, the same on macOS, Linux and Windows). Each connection has
+  one queue for its events and decide messages (requests and cancels, any line starting `{"decide":`):
+  - It holds at most 32 MiB and 4,096 events, plus the one line being written. Past that the oldest events are dropped,
+    and the next event written starts with `"dropped": <n>`. If adding the marker would push that event over 1 MiB, it
+    goes out unmarked and the count moves to the next event.
+  - A queued decide message is never dropped. A decide request that doesn't fit even without the events isn't sent:
+    Ardia goes on as if nobody answered.
+  - Replies don't use this queue. The thread that worked one out writes it: at most 32 at once on macOS and Linux, one
+    on Windows.
+  - Each connection has its own writer, so one program that doesn't read never holds up another or the app.
+- **A program that stops reading stays connected**, for as long as it likes: paused in a debugger, stopped with Ctrl-Z or
+  just busy. When it reads again it gets the newest events that were kept and the number of those that weren't.
+- `cli_socket_lines_shrunk` counts replies, events and decide requests that went out shortened, and `cli_events_dropped`
+  the events a full queue dropped.
 - **Telemetry.** Each call counts once in its method family (`cli_socket_calls_<family>`) and once in
   `cli_socket_call_failures` when it answers an error: counts only, never which method's params
   (`state/telemetry/cliCounts.ts`).
@@ -589,7 +575,10 @@ and fall back to CDP. An ambiguous failure after sending input must keep its own
   `clear` forgot isn't counted. `clear` forgets everything before the reply's `nextSeq`, and `cleared` says whether it took. `dropped` counts only up
   to the returned `nextSeq`, so paged reads never count a gap twice. Memory is fixed per tab: 150
   console warnings and errors, 50 other console messages, 100 failed and 150 other requests, each message cut to 1000
-  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. Only the tab's
+  UTF-16 units and each address to 512 bytes, freed with the tab and emptied when it is discarded. A page's
+  process sends at most 5,000 warnings and errors, and 5,000 other messages, in one second. The rings take at most 10,000
+  of each from the whole tab, which only a page with frames in several processes can reach. The rest of that second is
+  left out, and one warning entry says how many. Only the tab's
   primary page is kept (not a prerender or the back-forward cache), and only frames Chrome's DevTools policy may
   inspect; a tab it may not inspect is `refused`, and a private tab keeps nothing. No headers, cookies or bodies are
   kept. Addresses lose their user name, password, query and fragment in the engine, and the app replaces tokens, keys,
@@ -813,7 +802,26 @@ four calls in `engine/ardiacore-linux` (an engine change, so a new engine), and 
 `debug.windows` (read-only, no params) answers `{windows: [...]}` with one row per open window, private ones included:
 `category` (`main`, `little`, `private`, `settings`, `onboarding`, `import`, `intro`, `inspector`), `platform_key`, `platform_main`, `gpui_active`, `ardia_focused`,
 `visible`, `display_link_attached`, `drawables_parked`, `pending_presents`, `first_frame_drawn`, `frame_count`,
-`last_frame_age_ms` and `queued_keys`. A row never carries a window id, tab, URL, title or profile, so a private window is
+`last_frame_age_ms`, `queued_keys`, `stall_recoveries`, `stalled_with` and `renderer`. `stall_recoveries` counts how often
+the window restarted its frame source because it owed the screen a frame (dirty, or a drawn frame never presented) for
+several refreshes (at least 250 ms) since its last present while input kept arriving: GPUI checks after each input it
+dispatches (platform keys and mouse, keys forwarded from native views, input-method text), so an idle window adds no
+timer or wakeup. A restart counts only when it arms a frame source; a stall it doesn't end is restarted again at most
+every 2 s. A refused restart is retried after 250 ms, then 500 ms, 1 s and 2 s while it keeps being refused, and a present starts that wait over at 250 ms. Never while hidden or occluded (macOS draws
+the owed frame directly where a `CAMetalDisplayLink` drives the window, because a new link can stay as silent as the old
+one, and attaches a link again when more frames are due; with `ARDIA_GPUI_DIRECT_PRESENT=0` or a `CVDisplayLink` it only
+restarts the link; other platforms don't restart and report 0). Where the owed frame is drawn directly, the third restart in a row also gives the window a new Metal layer; in a row means at most 10 s after the one before, with fewer than 30 frames from the link in between. `stalled_with` is one number whose bits are the presentation flags set at the last restart, in fixed order: 1 `display_link_attached`, 2 `display_link_paused`, 4 `frame_demand_pending`, 8 `gesture_mode`, 16 `pending_material_motion`, 32 `presents_with_transaction`, 64 `uses_chrome_surfaces`, 128 `chrome_surfaces_bound`, 256 `observing_commit`, 512 `deferred_presents_pending`; 0 when it never restarted. A number, not a list of names, so telemetry's string limit can't cut it. Both ride on
+`app_stuck` too. On the Mac `renderer` says which presentation path the window's
+Metal renderer is on and what it holds back: `presentation` (`idle_detached`, `animated_display_link`, or
+`cv_display_link` while a `CVDisplayLink` drives it instead of `CAMetalDisplayLink`: before macOS 15, while the frame tap
+films a hidden window, or with `ARDIA_GPUI_METAL_DISPLAY_LINK=0`), `gesture_mode`, `pending_material_motion`,
+`presents_with_transaction` (whether the layer presents with the Core Animation transaction, which a chrome transaction or
+bound chrome surfaces also turn on), `uses_chrome_surfaces`, `chrome_surfaces_bound`,
+`observing_commit` (a deferred present waits for the next Core Animation commit), `unpresented_frames`,
+`unavailable_drawables`, `deferred_presents_pending`, `deferred_presents_presented`, `deferred_presents_superseded`,
+`link_frames_deferred` (display link frames dropped because glass layers moved), `composited_frames`, `composited_live`
+and `composited_placed`; elsewhere it is `null`. Only flags, counts and that fixed name, and it stays off `app_stuck`.
+A row never carries a window id, tab, URL, title or profile, so a private window is
 only the category `private`. Plugins can't call it, whatever their grants: a row of a private window would reach a plugin without the Private Windows grant. Rows come from `ardia_profile::expect`'s health table, which the shell refreshes at most
 every 250 ms while it pumps, on every activation change and just before an expectation's deadline; the platform fields
 come from GPUI's `Window::presentation_health` (key, main, on screen, display link, parked drawables, pending presents on
@@ -985,6 +993,11 @@ Downloads, History, Bookmarks, Task Manager and Extensions windows, the Web Stor
 `bookmarkPage` (it saves at once), copying, find, zoom,
 navigation, tab, group, split, sidebar, DevTools and profile-switching commands.
 
+**Commands this system can't run.** A command that can't work on this operating system, or in this build, is left out of
+`commands`, and `run` answers `refused` with the reason, such as "std:hideOtherApplications: can't run here: Hiding apps
+works only on macOS." The list is `Availability::of` in `crates/ardia-state/src/commands/availability.rs`; the command bar,
+menus, Settings › Shortcuts and default keys read the same list. Command names stay the same on every system.
+
 **Opening a file the socket names is allowed.** `apply`'s `open` op, `windows.create` and `tabs.navigate` load `file:`
 URLs (`file:///…` and `file://localhost/…` both pass `openableUrl`; there is no `tabs.open`). That is full control by
 design: it loads a file the caller named, in a tab, and opens no picker. `downloads.open`, which hands a download to an
@@ -1103,7 +1116,9 @@ results instead of raw protocol data. Every method is in `methods` with its sche
 | `devtools.styles` | For the first element matching `selector`, which declaration wins each property (selector, specificity, origin, stylesheet line), each overridden one with why it lost, and the computed value |
 | `devtools.logpoint`, `devtools.logpoints`, `devtools.clearLogpoint` | Non-pausing logpoints on a tab the command opened; `url` may be an original source path named by a script's inline `data:` source map, and then the logpoint binds to that one script (`Debugger.setBreakpoint` by script id), not to every script sharing its URL. A logpoint the tab won't remove stays listed so it can be cleared again. The condition wraps the expression so it always answers `false`, so the page never pauses. The expression and condition are **not** a sandbox: they run as the page's own JavaScript where the line runs, with the page's privileges, and can change page state, so keep them to reads. At most 50 per connection; they end when the connection closes, control stops, or their tab's inspection session ends (when the tab closes, for example) |
 
-**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer process, from the selected navigation's start up to the next one.
+**Scope.** A trace counts only the inspected tab: its main frame's navigation, its frames' requests and its renderer
+process, from the selected navigation's start up to the next one. Chromium can write a second `navigationStart` without
+an address within 3 ms of the page's own; that one never ends the trace's window.
 
 **Isolation.** `InspectionSession` (`state/automation/devToolsSession.ts`) sends only `INSPECTION_METHODS`, never an
 emulation, network or audit override, so it can't reset what the command or DevTools set. Each session belongs to the
@@ -1111,6 +1126,21 @@ connection that opened it and ends when that connection closes or control stops,
 opening; once it starts closing it refuses new commands and waits for the ones in flight, for at most two seconds, before it cleans up; the transport is always closed, and an open still pending when its connection closes is abandoned at once. When it closes it removes its
 breakpoints, ends its trace and disables only the domains it enabled. Each trace is recorded into a buffer owned by
 that call and analysed into a model built for that call, so nothing carries over from one trace to the next.
+
+**Limits.** The app holds at most 64 MiB of an inspection's events, as JSON text, and 20,000 of them until the method
+reads them. Past that new events are dropped, except the one that ends a trace. A method whose events were dropped, there
+or in the engine, answers `truncated: true` and `eventsDropped` with how many, since its inspection opened (`perfTrace`
+always has `truncated`; everything else is added only then).
+
+- `eventsDropped` counts DevTools events. One `Tracing.dataCollected` event holds many trace entries.
+- It adds up what this limit dropped, what the engine says it dropped, and events the engine cut because they were over
+  16 MiB. Each is counted once.
+- It's `null` when some may be gone but the number can't be known. Either Ardia's queue for all engine events overflowed,
+  or on Windows and Linux a single event was still over 16 MiB when it reached the app. Neither tells which session lost
+  any, so every open inspection says so.
+- Not included: what the engine dropped after the last event it sent.
+- `perfTrace` can answer `truncated: true` without `eventsDropped`: Chromium's own trace buffer was full, or the trace had
+  more than 1,000,000 entries.
 
 **Field data is opt-in.** `includeFieldData: true` with your `fieldDataKey` asks the public field-data service for
 real-user metrics of the traced page's origin, read from the tab after the trace ends: only the origin, never a path or
@@ -1120,9 +1150,10 @@ and never for a private window's page.
 **Engine.** The tab-reading methods run on the engine's event-capable sessions (`engine.cliDevToolsOpen` with
 `scope: "inspect"`, `ac_cli_devtools_sessions.cc`, #4055): a separate DevTools client per session that never shares or
 resets another client's overrides, sends only the same `INSPECTION_METHODS` list again in the engine (an inspect session
-refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; trace chunks up
-to 16 MiB). On Windows, whose engine has no such session yet, they answer `failed` with "This Ardia can't open a DevTools
-inspection session on a tab yet." Ardia's app makes no request for a source map: React Native's `fetch` follows
+refuses anything else and any child `sessionId`), and pushes the tab's events back (`engine.cliDevTools`; events up to
+16 MiB arrive whole on every OS). A tab with no live page, such as a sleeping one, has nothing to attach to:
+`perfTrace`, `issues`, `styles` and `logpoint` then answer `failed` with "This Ardia can't open a DevTools inspection
+session on a tab yet.", on every OS. Ardia's app makes no request for a source map: React Native's `fetch` follows
 redirects and buffers whole bodies, so it can't enforce the limits such a fetch needs.
 
 **Why not the DevTools frontend's own trace engine.** `third_party/devtools-frontend`'s `models/trace` handlers and
@@ -1266,7 +1297,7 @@ the token on. Plugin sessions can't call any of them.
 | Method | What it does |
 | --- | --- |
 | `devtools.attach {tab}` | Opens a DevTools session on a tab for this connection: every domain of that tab's DevTools (local files included, for uploads and downloads), within the `RemoteDebuggingAllowed` policy (checked again at every command; revoking it ends every session) and Chrome's DevTools availability policy. It reaches only that tab: the session is not a trusted client, and of the `Target` domain only `setAutoAttach`, `detachFromTarget` and `getTargetInfo` for itself are taken (no `getTargets`, `attachToTarget`, `createTarget` or browser contexts; no command naming a `browserContextId`; no `Browser` command but `getVersion`, and none of the browser-wide cookie and cache calls: `Storage.getCookies`, `setCookies`, `clearCookies`, `Network.getAllCookies`, `clearBrowserCookies`, `clearBrowserCache`), for the tab's own iframes and workers; it never attaches to a private profile's frame or a `chrome://` page. Open tabs with `apply` instead. Events arrive on this connection as `devtools.event {session, method, params, sessionId?}`, with no `subscribe` needed; one over 900 KiB comes as `{cut: true, bytes}` so the line fits, and an event after a loss carries `dropped` (events the engine dropped) or `droppedByHost` (events the app dropped) so a recording can tell it's incomplete. `devtools.detached {session, reason}` says it ended (`tab-closed`, `target-closed`, `control-off`). A tab that isn't on screen keeps drawing while its session is open (a capturer count, as for the token connection's sessions). At most 8 per connection, 32 in all |
-| `devtools.send {session, method, params?, sessionId?, timeoutMs?}` | One command and its result. `Target.setAutoAttach {flatten: true}` gives child sessions (cross-site iframes, workers) whose `sessionId` you pass back. `Page.captureScreenshot` on a tab that isn't on screen is answered from the offscreen surface (`offscreen: true`), as `tabs.screenshot` does, `format: "webp"` included. It shares that path's limits: a full queue, 10 s spent waiting for a capture slot, or a cancel answers an error instead of falling back to Chromium's own capture |
+| `devtools.send {session, method, params?, sessionId?, timeoutMs?}` | One command and its result. `Target.setAutoAttach {flatten: true}` gives child sessions (cross-site iframes, workers) whose `sessionId` you pass back. `Page.captureScreenshot` on a tab that isn't on screen is answered from the offscreen surface (`offscreen: true`), as `tabs.screenshot` does, `format: "webp"` included. It shares that path's limits: a full queue, 10 s spent waiting for a capture slot, a cancel, or a surface that couldn't be copied (`the page's surface couldn't be copied (<reason>)`, a tab presenting no frame) answers an error instead of falling back to Chromium's own capture, which copies the same surface with no deadline and holds the display awake while it waits |
 | `devtools.batch {session, commands, stopOnError?, parallel?}` | Up to 64 commands on one session, answered as `{results, completed, stopped, overBudget}` with each sent command's outcome at its own index. Runs sequentially and stops at the first error unless `stopOnError: false`. Pass `parallel: true` to run up to 8 commands concurrently and continue through errors (implies `stopOnError: false`). All results share one budget sized so the reply fits on one 1 MiB line: a result that doesn't fit, or that the engine refuses as too large for a line, comes back as `{error: {code: "over_budget"}}`, `overBudget` is `true`, and no further command is sent; in parallel mode the commands already running still finish and keep their entries. `devtools.send` answers a reply the engine refuses as too large with the error code `reply_too_large` |
 | `devtools.detach {session}`, `devtools.sessions` | Ends one; lists this connection's |
 | `tabs.snapshot {tab, maxRefs?, maxTextBytes?, interactiveOnly?, wholePage?, occlusion?}` | The page as a compact list read in the engine from Chromium's accessibility tree of each frame (`Accessibility.getFullAXTree`) and its layout (`DOMSnapshot.captureSnapshot`) through the tab's own DevTools session and its iframes' child sessions, stitched into one tree: at most 24 frames, in frame-tree order, each checked against the DevTools policy, the private-profile rule and WebUI before it is read (a refused frame and everything in it are left out). Cross-site iframes in their own process and closed shadow roots are included, since the accessibility tree is the flat tree. Each row: `ref` (`e12`), `role`, `name`, `value`, `box` (CSS pixels from the viewport's top left), `depth`, `frame`, states (`disabled`, `checked`, `expanded`, `focused`, `offscreen`), and for interactive rows `fp` (a hash of role and name) and `node` (the DOM node id, DevTools' `backendNodeId`). A password field, and an input whose `autocomplete` names a card (`cc-*`), a one-time code or a password, is listed with `redacted: true` and no value, and nothing under it is listed. A frame whose layout couldn't be read lists no values at all and redacts every editable field in it, and so does a node the layout read never saw (added between the two reads, `DocRead::known`), and a frame whose layout and accessibility tree describe different documents (it navigated mid-read) is left out. Only the planned frames' documents are read. An iframe scaled by CSS has its content scaled to match. `truncated` is also set when the page has more than 20,000 accessibility nodes. With a modal dialog open only the topmost is listed (`scope: "modal"`, `modal: {ref, name}`) unless `wholePage`. Up to 40 interactive rows in view are hit-tested, and one covered by something else says `occludedBy` with the covering layer's ref (`blocker: true` on that row). Budgets: 400 rows and 64 KiB of text by default, names cut to 200 bytes, at most 24 frames (`counts.framesTruncated` says more were left out) |

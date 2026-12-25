@@ -1,4 +1,5 @@
 import ArdiaShell
+import ArdiaTestSupport
 @testable import ArdiaSystem
 import Foundation
 import Testing
@@ -43,7 +44,6 @@ struct SpaceIntentTests {
 }
 
 struct SpaceFocusTests {
-  let suite = "test.focus." + UUID().uuidString
   var hooks: SpaceHooks
   let selected: Selected
   let defaults: UserDefaults
@@ -54,7 +54,7 @@ struct SpaceFocusTests {
   }
 
   init() throws {
-    defaults = try #require(UserDefaults(suiteName: suite))
+    defaults = ScratchDefaults()
     let selected = Selected()
     self.selected = selected
     let spaces = try ["home", "work"].map { try #require(IntentSpace(id: $0, name: $0, symbol: nil)) }
@@ -68,7 +68,6 @@ struct SpaceFocusTests {
   }
 
   @Test func aFocusShowsItsSpaceThenRestoresThePreviousOne() {
-    defer { defaults.removePersistentDomain(forName: suite) }
     let focus = SpaceFocus(defaults: defaults)
     focus.focusChanged(to: "work")
     focus.apply(using: hooks)
@@ -81,7 +80,6 @@ struct SpaceFocusTests {
   }
 
   @Test func aSpaceThatIsGoneOrForgedIsIgnored() {
-    defer { defaults.removePersistentDomain(forName: suite) }
     let focus = SpaceFocus(defaults: defaults)
     focus.focusChanged(to: "deleted")
     focus.apply(using: hooks)

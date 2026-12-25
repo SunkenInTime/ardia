@@ -5,7 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+import { SCRATCH_GIT_CONFIG } from "../lib/scratch-git.mjs";
+import { testFolder } from "../lib/test-folder.mjs";
+
+const YAML = requirePackage("yaml");
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const script = join(root, "scripts/release/promote-source.sh");
@@ -208,6 +212,10 @@ test("expired artifacts don't count", () => {
   assert.match(readFileSync(script, "utf8"), /--jq '\.artifacts\[\] \| select\(\.expired == false\) \| \.name'/);
 });
 
+const ownerLogin = readFileSync(join(root, ".github/OWNER.td"), "utf8")
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .find((line) => line && !line.startsWith("#"));
 const statusFunctions = /\b(always|cancelled|failure|success)\(\)/;
 const evaluate = (name, context) => {
   const job = jobs[name];
@@ -216,14 +224,21 @@ const evaluate = (name, context) => {
   const implicitSuccess = !statusFunctions.test(raw);
   if (implicitSuccess && !needs.every((need) => context.results[need] === "success")) return false;
   if (!raw) return true;
+  const actor = context.github?.actor ?? ownerLogin;
+  const triggeringActor = context.github?.triggering_actor ?? actor;
   const js = raw
     .replace(/needs\.([a-z0-9-]+)\.result/g, (_, need) => JSON.stringify(context.results[need] ?? ""))
     .replace(/needs\.([a-z0-9-]+)\.outputs\.([a-z_]+)/g, (_, need, output) => JSON.stringify(context.outputs[need]?.[output] ?? ""))
     .replace(/inputs\.([a-z_]+)/g, (_, input) => JSON.stringify(context.inputs[input]))
+    .replace(/github\.triggering_actor/g, JSON.stringify(triggeringActor))
+    .replace(/github\.actor/g, JSON.stringify(actor))
     .replace(/!cancelled\(\)/g, "true");
-  return Boolean(new Function("contains", `return (${js});`)((haystack, needle) => String(haystack).includes(needle)));
+  return Boolean(new Function("contains", "fromJSON", `return (${js});`)(
+    (haystack, needle) => (Array.isArray(haystack) ? haystack.includes(needle) : String(haystack).includes(needle)),
+    (value) => JSON.parse(value),
+  ));
 };
-const simulate = (inputs, preflightOutputs, engine = "true") => {
+const simulate = (inputs, preflightOutputs, engine = "true", github = undefined) => {
   const pending = new Set(Object.keys(jobs));
   const results = {};
   const outputs = { preflight: preflightOutputs, "intel-build": { engine }, "intel-sign-package": { engine } };
@@ -231,7 +246,7 @@ const simulate = (inputs, preflightOutputs, engine = "true") => {
     const ready = [...pending].find((name) => [jobs[name].needs ?? []].flat().every((need) => need in results));
     assert.ok(ready, "release.yml's needs graph has a cycle");
     pending.delete(ready);
-    results[ready] = evaluate(ready, { inputs, results, outputs }) ? "success" : "skipped";
+    results[ready] = evaluate(ready, { inputs, results, outputs, github }) ? "success" : "skipped";
     if (ready === "publish") outputs.publish = { primary_outcome: results.publish };
   }
   return results;
@@ -362,7 +377,7 @@ test("the tag step tags a promoted commit the shallow checkout lacks", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "promote-tag-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const git = (cwd, ...args) => {
-    const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+    const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
@@ -376,7 +391,32 @@ test("the tag step tags a promoted commit the shallow checkout lacks", (t) => {
   const clone = join(dir, "clone");
   git(dir, "clone", "-q", "--depth", "1", `file://${origin}`, clone);
   const tag = jobs.publish.steps.find((step) => step.name === "Tag");
-  const result = spawnSync("bash", ["-c", tag.run], { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", VERSION: "0.2.52", TAG_SHA: built } });
+  const result = spawnSync("bash", ["-c", tag.run], { cwd: clone, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, VERSION: "0.2.52", TAG_SHA: built } });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(git(origin, "rev-parse", "v0.2.52^{commit}"), built);
+});
+
+test("the tag step pushes again when GitHub rejects the tag, and gives up after four tries", (t) => {
+  const dir = testFolder("promote-tag-retry-");
+  const tag = jobs.publish.steps.find((step) => step.name === "Tag");
+  for (const [failures, status, tries] of [[0, 0, 1], [1, 0, 2], [3, 0, 4], [4, 1, 4]]) {
+    const log = join(dir, `pushes-${failures}`);
+    const stub = `sleep() { :; }\ngit() { [ "$1" = push ] || return 0; echo push >> "$LOG"; [ "$(wc -l < "$LOG")" -gt "$FAILURES" ]; }\n`;
+    const result = spawnSync("bash", ["-c", stub + tag.run], { encoding: "utf8", env: { ...process.env, LOG: log, FAILURES: String(failures), VERSION: "0.2.52", TAG_SHA: "a".repeat(40) } });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(log, "utf8").split("\n").length - 1, tries);
+  }
+});
+
+test("non-owner actors and reruns skip preflight and every downstream release job", () => {
+  const inputs = { version: "0.2.53", dry_run: false, linux: true, windows: true, iphone: true };
+  for (const github of [
+    { actor: "shivamhwp", triggering_actor: "shivamhwp" },
+    { actor: ownerLogin, triggering_actor: "shivamhwp" },
+    { actor: "shivamhwp", triggering_actor: ownerLogin },
+  ]) {
+    const results = simulate(inputs, promotedOutputs, "true", github);
+    const ran = Object.entries(results).filter(([, state]) => state === "success").map(([name]) => name);
+    assert.deepEqual(ran, [], `expected zero jobs for ${JSON.stringify(github)}`);
+  }
 });

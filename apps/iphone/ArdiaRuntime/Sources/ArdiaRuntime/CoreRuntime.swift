@@ -34,12 +34,14 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     var syncCycle: (@Sendable () async -> Void)?
     var remoteSuggestions = true
     var syncView: SyncView?
+    var syncedEngineName: String?
     var problem: ArdiaShell.StorageCode?
-    var legacySettled = false
+    var settledLegacyData: URL?
     var legacyShares: (system: URL, ledger: URL)?
     var cachedTabs: TabsSnapshot?
     var recentTabsChanges: [TabsChange] = []
     var cacheGeneration: UInt64 = 0
+    var newTabSpaceId: String?
   }
 
   public typealias Opener = @Sendable (CoreConfig) async throws -> CoreClient
@@ -53,16 +55,21 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
   private let opener: Opener
   private let recover: Opener?
   private let unlocked: @Sendable () async -> Void
+  private let forgetsStoredBrowsing: @Sendable () async -> Bool
+  private let longestLaunchClear: Duration
 
   public init(
     flushDelay: Duration = .milliseconds(16), rulesCacheFile: URL? = nil, opener: @escaping Opener = { config in try await CoreClient.open(config) },
-    recover: Opener? = CoreRuntime.setAsideDamagedAndReopen, unlocked: @escaping @Sendable () async -> Void = CoreRuntime.protectedDataAvailable
+    recover: Opener? = CoreRuntime.setAsideDamagedAndReopen, unlocked: @escaping @Sendable () async -> Void = CoreRuntime.protectedDataAvailable,
+    forgetsStoredBrowsing: @escaping @Sendable () async -> Bool = { await LiveServices.forgetStoredBrowsing() }, longestLaunchClear: Duration = .seconds(15)
   ) {
     self.flushDelay = flushDelay
     rulesCache = rulesCacheFile.map { ContentRulesCache(file: $0) } ?? .standard()
     self.opener = opener
     self.recover = recover
     self.unlocked = unlocked
+    self.forgetsStoredBrowsing = forgetsStoredBrowsing
+    self.longestLaunchClear = longestLaunchClear
   }
 
   public static func protectedDataAvailable() async {
@@ -121,15 +128,16 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     Self.signposter.endInterval("core.open", signpost)
     var legacy = LegacyOutcome.skipped
     if importsLegacy {
-      legacy = await LegacyExpoImport.run(client, paths: paths)
+      legacy = await LegacyExpoImport.run(client)
     }
     if legacy == .failed || legacy == .newer {
       let code: ArdiaShell.StorageCode = legacy == .newer ? .newerSchema : .io
       report(code)
     } else {
-      state.withLock { $0.legacySettled = true }
+      state.withLock { $0.settledLegacyData = paths.data }
     }
-    configureOmnibox(client, customEngines: [])
+    await clearLeftFromLastSession(client)
+    configureOmnibox(client)
     guard install(client) else {
       try? await client.close()
       return CoreOpenReport(phase: .closed, legacy: legacy, openDuration: openDuration)
@@ -138,6 +146,39 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     try? await client.core.prune()
     _ = currentTabsSnapshot(client)
     return CoreOpenReport(phase: .open, legacy: legacy, openDuration: openDuration)
+  }
+
+  private func clearLeftFromLastSession(_ client: CoreClient) async {
+    guard let attempt = client.clearOnExit.beginLaunch() else { return }
+    let sessionGone = (try? await client.clearOnExit.forgetSession(attempt: attempt)) == true
+    let restGone = await Self.answer(within: longestLaunchClear, of: forgetsStoredBrowsing)
+    _ = try? client.clearOnExit.finish(attempt: attempt, everythingGone: sessionGone && restGone)
+  }
+
+  static func answer(within limit: Duration, of work: @escaping @Sendable () async -> Bool) async -> Bool {
+    let (answers, continuation) = AsyncStream.makeStream(of: Bool.self)
+    let working = Task { continuation.yield(await work()) }
+    let waiting = Task {
+      try? await Task.sleep(for: limit)
+      continuation.yield(false)
+    }
+    defer {
+      working.cancel()
+      waiting.cancel()
+    }
+    for await answer in answers { return answer }
+    return false
+  }
+
+  func forgetSession(_ attempt: ExitClearAttempt) async -> Bool {
+    guard let client else { return false }
+    let gone = (try? await client.clearOnExit.forgetSession(attempt: attempt)) == true
+    state.withLock { state in
+      guard state.client === client else { return }
+      state.cacheGeneration &+= 1
+      state.cachedTabs = nil
+    }
+    return gone
   }
 
   private func openRecovering(_ config: CoreConfig) async throws(ArdiaShell.CoreError) -> CoreClient {
@@ -172,7 +213,7 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     broadcast([.storageProblem(code: code)])
   }
 
-  public var legacyImportSettled: Bool { state.withLock { $0.legacySettled } }
+  public var legacyImportSettled: Bool { state.withLock { $0.settledLegacyData != nil } }
 
   public func setLegacyShares(system: URL?, ledger: URL) {
     state.withLock { $0.legacyShares = system.map { ($0, ledger) } }
@@ -305,19 +346,33 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   func setSyncView(_ view: SyncView?) {
     state.withLock { $0.syncView = view }
-    if let client, let search = view?.search {
-      configureOmnibox(client, customEngines: search.customEngines)
-    }
+    if let client { configureOmnibox(client) }
   }
 
-  func configureOmnibox(_ client: CoreClient, customEngines: [CustomEngine]) {
-    var engine = "google"
-    if case .text(let id) = client.settings.get(key: .searchEngine) { engine = id }
+  var syncedEngineName: String? { state.withLock { $0.syncedEngineName } }
+
+  private static func customEngines(from search: SyncSearch?) -> [CustomEngine] {
+    guard let search else { return [] }
+    guard let url = search.customUrl, !search.customEngines.contains(where: { $0.id == "custom" }) else { return search.customEngines }
+    return search.customEngines + [CustomEngine(id: "custom", name: "Custom", keyword: "custom", url: url)]
+  }
+
+  func configureOmnibox(_ client: CoreClient) {
+    let search = syncView?.search
+    let customEngines = Self.customEngines(from: search)
+    var phoneEngine = "google"
+    if case .text(let id) = client.settings.get(key: .searchEngine) { phoneEngine = id }
     if case .bool(let on) = client.settings.get(key: .searchSuggestions) { setRemoteSuggestions(on) }
-    let config = SearchConfig(engineId: engine, customEngines: customEngines, websiteFirst: false, switchToOpenTab: true)
-    if (try? client.omnibox.configure(config: config)) == nil {
-      try? client.omnibox.configure(config: SearchConfig(engineId: "google", customEngines: customEngines, websiteFirst: false, switchToOpenTab: true))
+    var switchToOpenTab = true
+    if case .bool(let on) = client.settings.get(key: .switchToOpenTab) { switchToOpenTab = on }
+    let use = { (id: String) -> Bool in
+      let config = SearchConfig(engineId: id, customEngines: customEngines, websiteFirst: false, switchToOpenTab: switchToOpenTab)
+      return (try? client.omnibox.configure(config: config)) != nil
     }
+    let isSynced = search.map { use($0.engineId) } ?? false
+    if !isSynced, !use(phoneEngine) { _ = use("google") }
+    let name = isSynced ? client.omnibox.currentEngine().name : nil
+    state.withLock { $0.syncedEngineName = name }
   }
 
   public func validateExternalUrl(_ text: String, source: ArdiaShell.UrlSource) throws(ArdiaShell.CoreError) -> ArdiaShell.ValidatedUrl {
@@ -332,11 +387,28 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
     CoreMapping.display(mobileDisplay(url))
   }
 
+  public func cleanUrl(_ url: String) -> String {
+    mobileCleanUrl(url)
+  }
+
+  public func markdownLink(title: String, url: String) -> String {
+    mobileMarkdownLink(title: title, url: url)
+  }
+
   public var tabsRevision: UInt64 {
     client?.tabs.revision() ?? 0
   }
 
-  var cachedTabsSnapshot: TabsSnapshot? { state.withLock { $0.cachedTabs } }
+  struct TabsCacheMark: Sendable {
+    let snapshot: TabsSnapshot?
+    let generation: UInt64
+  }
+
+  var cachedTabsSnapshot: TabsSnapshot? { tabsCacheMark.snapshot }
+
+  var tabsCacheMark: TabsCacheMark {
+    state.withLock { TabsCacheMark(snapshot: $0.cachedTabs, generation: $0.cacheGeneration) }
+  }
 
   public func tabsSnapshot() -> CoreTabsSnapshot {
     guard let client else { return .empty }
@@ -351,7 +423,6 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
       }
       guard let cached = state.cachedTabs, cached.revision < revision else { return }
       state.cachedTabs = change.flatMap { Self.applyDelta($0, to: cached) }
-      state.cacheGeneration &+= 1
     }
   }
 
@@ -369,32 +440,48 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   func currentTabsSnapshot(_ client: CoreClient) -> TabsSnapshot {
     let revision = client.tabs.revision()
-    let (cached, generation) = state.withLock { ($0.cachedTabs, $0.cacheGeneration) }
-    if let cached, cached.revision == revision {
+    let mark = tabsCacheMark
+    if let cached = mark.snapshot, cached.revision == revision {
       return cached
     }
     let fresh = client.tabs.snapshot()
+    keepTabs(fresh, readSince: mark, client: client)
+    return fresh
+  }
+
+  func keepTabs(_ fresh: TabsSnapshot, readSince mark: TabsCacheMark, client: CoreClient) {
     state.withLock { state in
-      guard state.client === client, state.cacheGeneration == generation else { return }
+      guard state.client === client, state.cacheGeneration == mark.generation else { return }
+      if let cached = state.cachedTabs, cached.revision > fresh.revision { return }
       state.cachedTabs = fresh
     }
-    return fresh
+  }
+
+  func setNewTabSpace(_ id: String?) {
+    state.withLock { $0.newTabSpaceId = id }
+  }
+
+  private func newTabSpace(in client: CoreClient, openerId: String?) -> String? {
+    if let openerId, let opener = currentTabsSnapshot(client).open.first(where: { $0.id == openerId }) { return opener.spaceId }
+    guard let id = state.withLock({ $0.newTabSpaceId }) else { return nil }
+    let spaces = client.tabs.spaces()
+    return spaces.isEmpty || spaces.contains(where: { $0.id == id }) ? id : nil
   }
 
   @discardableResult
   public func apply(_ action: CoreTabAction, nowMs: Int64) throws(ArdiaShell.CoreError) -> CoreTabsSnapshot {
+    guard let client else { throw .storage(code: .busy) }
     let mobile: TabAction =
       switch action {
-      case .open(let url, let isPrivate, let fromAnotherApp):
+      case .open(let url, let isPrivate, let fromAnotherApp, let openerId):
         .open(
           request: OpenRequest(
             url: url, title: nil, origin: fromAnotherApp ? .link : .typed, isPrivate: isPrivate, after: nil, selecting: true,
-            spaceId: nil, received: nil, pinnedKey: nil))
+            spaceId: isPrivate ? nil : newTabSpace(in: client, openerId: openerId), received: nil, pinnedKey: nil))
       case .select(let id): .select(id: id)
       case .close(let id): .close(id: id)
       case .closeAll: .closeAll
       }
-    guard let client else { throw .storage(code: .busy) }
     let (_, patched) = try applyMobileWithSnapshot(mobile, client: client, nowMs: nowMs)
     return CoreMapping.snapshot(patched ?? currentTabsSnapshot(client))
   }
@@ -425,23 +512,25 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
   private func applyMobileWithSnapshot(
     _ action: TabAction, client: CoreClient, nowMs: Int64
   ) throws(ArdiaShell.CoreError) -> (change: TabsChange, snapshot: TabsSnapshot?) {
+    let mark = tabsCacheMark
     let change: TabsChange
     do {
       change = try client.tabs.apply(action: action, nowMs: nowMs)
     } catch {
       throw CoreMapping.error(folding: error)
     }
-    let patched = state.withLock { state -> TabsSnapshot? in
+    return (change, patchTabs(change, for: action, since: mark, client: client))
+  }
+
+  func patchTabs(_ change: TabsChange, for action: TabAction, since mark: TabsCacheMark, client: CoreClient) -> TabsSnapshot? {
+    state.withLock { state in
       guard state.client === client else { return nil }
+      let cached = state.cachedTabs ?? (state.cacheGeneration == mark.generation ? mark.snapshot : nil)
+      let next = cached.flatMap { Self.applyDelta(change, for: action, to: $0) }
       state.cacheGeneration &+= 1
-      guard let cached = state.cachedTabs, let next = Self.applyDelta(change, for: action, to: cached) else {
-        state.cachedTabs = nil
-        return nil
-      }
       state.cachedTabs = next
       return next
     }
-    return (change, patched)
   }
 
   static func applyDelta(_ change: TabsChange, for action: TabAction, to cached: TabsSnapshot) -> TabsSnapshot? {
@@ -525,8 +614,9 @@ public nonisolated final class CoreRuntime: CoreServices, CoreNavigationServices
 
   public func ingestOutboxReport() async throws(ArdiaShell.CoreError) -> ArdiaShell.OutboxReport {
     guard let client = await openedClient() else { throw .closed }
-    if let shares = state.withLock({ $0.legacySettled ? $0.legacyShares : nil }) {
-      LegacyShareInbox.handOff(system: shares.system, ledgerFile: shares.ledger)
+    let (shares, data) = state.withLock { ($0.legacyShares, $0.settledLegacyData) }
+    if let shares, let data {
+      LegacyShareInbox.handOff(system: shares.system, ledgerFile: shares.ledger, expoData: data)
     }
     do {
       return CoreMapping.report(try await client.ingestOutbox())

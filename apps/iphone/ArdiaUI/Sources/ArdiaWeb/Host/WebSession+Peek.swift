@@ -21,6 +21,7 @@ extension WebSession {
       return
     }
     closePeek()
+    model.personActed()
     let id = UUID()
     let tab = WebTab(id: "peek-\(id.uuidString)", isPrivate: source.isPrivate, url: page, title: "", session: self, isPeek: true)
     tab.makeLive()
@@ -45,7 +46,7 @@ extension WebSession {
       return false
     }
     self.peek = nil
-    guard model.openPage(validated, isPrivate: tab.isPrivate) else {
+    guard model.openPage(validated, isPrivate: tab.isPrivate, openerId: peek.sourceID) else {
       self.peek = peek
       return false
     }

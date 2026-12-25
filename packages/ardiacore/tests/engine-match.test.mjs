@@ -5,6 +5,7 @@ import os from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import "../../../scripts/lib/scratch-git.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const scripts = join(repoRoot, "packages/ardiacore/scripts");
@@ -218,7 +219,7 @@ test("get reads one field and calls a line without a match local", () => {
   assert.equal(resolve(scratch(), "match=local").stdout.trim(), "match=local");
 });
 
-test("plist writes the engine keys into the app's Info.plist, and a local build keeps only its match", { skip: !isMac }, () => {
+test("plist writes the engine keys into the app's Info.plist, and a local build keeps only its match", { skip: !isMac && "macOS only" }, () => {
   const plist = join(scratch(), "Info.plist");
   write(dirname(plist), "Info.plist", '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleName</key><string>Ardia</string></dict></plist>\n');
   const read = () => JSON.parse(execFileSync("plutil", ["-convert", "json", "-o", "-", plist], { encoding: "utf8" }));

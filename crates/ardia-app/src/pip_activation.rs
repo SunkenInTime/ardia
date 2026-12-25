@@ -66,6 +66,41 @@ impl Leaving {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameForward {
+    ForArdia,
+    ForLittleArdia,
+    WaitedForLittleArdia,
+}
+
+impl CameForward {
+    pub fn new(little_expected: bool, may_bring_a_link: bool, just_left: bool) -> Self {
+        if little_expected || (may_bring_a_link && !just_left) {
+            Self::ForLittleArdia
+        } else {
+            Self::ForArdia
+        }
+    }
+
+    pub fn next(self, little_opened: bool, pip_took_the_key: bool) -> NextFocus {
+        match self {
+            Self::ForArdia => NextFocus::Browser,
+            _ if little_opened && pip_took_the_key => NextFocus::LittleArdia,
+            _ if little_opened => NextFocus::Leave,
+            Self::ForLittleArdia => NextFocus::WaitForLittleArdia,
+            Self::WaitedForLittleArdia => NextFocus::Browser,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextFocus {
+    Browser,
+    LittleArdia,
+    Leave,
+    WaitForLittleArdia,
+}
+
 pub fn note_hand_back(again: bool, consent: Option<&ardia_telemetry::Consent>) {
     log::info!("an activation over the Picture in Picture handed focus back (again: {again})");
     ardia_telemetry::counts::add_for(consent, "pip_activation_hand_backs", 1);
@@ -117,6 +152,51 @@ mod tests {
         let mut leaving = Leaving::default();
         leaving.resigned(at, false);
         leaving
+    }
+
+    #[test]
+    fn ardia_comes_forward_for_little_ardia_when_one_or_a_link_is_expected() {
+        for just_left in [false, true] {
+            assert_eq!(
+                CameForward::new(true, false, just_left),
+                CameForward::ForLittleArdia
+            );
+            assert_eq!(
+                CameForward::new(false, false, just_left),
+                CameForward::ForArdia
+            );
+        }
+        assert_eq!(
+            CameForward::new(false, true, false),
+            CameForward::ForLittleArdia
+        );
+        assert_eq!(
+            CameForward::new(false, true, true),
+            CameForward::ForArdia,
+            "an activation just after leaving still gives focus back"
+        );
+    }
+
+    #[test]
+    fn the_browser_comes_forward_only_when_no_little_ardia_opened() {
+        use CameForward::{ForArdia, ForLittleArdia, WaitedForLittleArdia};
+        for pip_took_the_key in [false, true] {
+            for opened in [false, true] {
+                assert_eq!(ForArdia.next(opened, pip_took_the_key), NextFocus::Browser);
+            }
+            assert_eq!(
+                ForLittleArdia.next(false, pip_took_the_key),
+                NextFocus::WaitForLittleArdia
+            );
+            assert_eq!(
+                WaitedForLittleArdia.next(false, pip_took_the_key),
+                NextFocus::Browser
+            );
+        }
+        for came in [ForLittleArdia, WaitedForLittleArdia] {
+            assert_eq!(came.next(true, true), NextFocus::LittleArdia);
+            assert_eq!(came.next(true, false), NextFocus::Leave);
+        }
     }
 
     #[test]

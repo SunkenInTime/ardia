@@ -3,10 +3,10 @@ import Testing
 @testable import ArdiaLibrary
 
 struct LibraryStoreTests {
-  @Test func `archive interval defaults to one day`() {
-    #expect(ArchiveInterval.default == .day)
+  @Test func `archive interval defaults to never`() {
+    #expect(ArchiveInterval.default == .never)
     let store = LibraryStore(source: PreviewLibrarySource())
-    #expect(store.interval == .day)
+    #expect(store.interval == .never)
   }
 
   @Test func `changing the interval reaches the source`() {

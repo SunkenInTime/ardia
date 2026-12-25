@@ -28,6 +28,7 @@ process-wide-mutable-static crates/ardia-app/src/control_signals.rs the control 
 process-wide-mutable-static crates/ardia-app/src/control_targets.rs target generations handed to socket clients; control state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/ardia-telemetry/src/counted.rs shared timer wheel for counted delayed work across the process; process-wide by nature
 process-wide-mutable-static crates/ardia-app/src/download_hooks.rs download hooks loaded from config; per-coordinator, candidate for Bridge
+process-wide-mutable-static crates/ardia-app/src/drag_sessions/macos.rs ObjC table of the drag source classes whose end is hooked, one per process
 process-wide-mutable-static crates/ardia-app/src/engine_cli_counts.rs CLI engine-command tallies and a weak handle to the coordinator that reports them; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/extensions.rs extension load-report bookkeeping for this run; per-coordinator, candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/extensions/staging/mod.rs extension staging bookkeeping for this run; per-coordinator, candidate for Bridge
@@ -57,6 +58,7 @@ process-wide-mutable-static crates/ardia-app/src/system_permissions/mod.rs wheth
 process-wide-mutable-static crates/ardia-app/src/tab_lifecycle.rs why a menu Sleep Tab was kept, for telemetry; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/telemetry/mod.rs the telemetry watch follower and its notice subscription for the running coordinator; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/telemetry_events.rs launch marks, hang, page-gone and main-work tallies of this process run, and a weak handle to the reporting coordinator
+process-wide-mutable-static crates/ardia-app/src/telemetry_events/suggest.rs search suggestion tallies of this process run, moved out of telemetry_events.rs
 process-wide-mutable-static crates/ardia-app/src/telemetry_snapshot.rs the latest state snapshot for the settings-snapshot event; candidate for Bridge
 process-wide-mutable-static crates/ardia-app/src/text_services.rs the macOS text-services command channel, one services provider per process
 process-wide-mutable-static crates/ardia-app/src/linux_update_kind.rs the program an installed Linux update relaunches, read by the shutdown path on its own thread, one updater per process

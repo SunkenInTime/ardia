@@ -1,10 +1,18 @@
 use crate::import_readers::dia_tabs::DiaTabsResult;
 use crate::import_readers::{ImportedTab, SpaceSuggestion};
-use crate::import_run::{
-    DIA_NOT_BROUGHT, ReadProfile, SAFARI, SAFARI_EXPORT, SIDEBAR_UNREAD, read, wants,
+use crate::import_run::read::patience::{
+    BOOKMARKS, COOKIES, HISTORY, PROFILES, Part, Patience, TABS, data,
 };
+use crate::import_run::read::{HeldKey, opened};
+use crate::import_run::{DIA_NOT_BROUGHT, ReadProfile, SAFARI_EXPORT, SIDEBAR_UNREAD, read, wants};
 use ardia_ui::host_data::{ImportBrowserProfile, ImportPlan};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+const DIA_SIDEBAR: Part = data("Sidebar", &[]);
+const EXPORT_FILE: Part = data(
+    "Safari export",
+    &["bookmarks", "history", "passwords", "cards"],
+);
 
 pub fn dia_tabs_from_dia() -> Option<Result<DiaTabsResult, String>> {
     use crate::import_readers::dia_tabs;
@@ -43,85 +51,118 @@ fn dia_spaces_wanted(plan: &ImportPlan, all: Vec<SpaceSuggestion>) -> Vec<SpaceS
         .collect()
 }
 
-pub fn read_dia_sidebar(
+pub(crate) fn read_dia_sidebar(
     plan: &ImportPlan,
     profile: &ImportBrowserProfile,
-    tabs_key: Option<&crate::import_readers::chromium_sessions::SessionKey>,
+    key: &HeldKey,
     asks: bool,
     app_kinds: &[&str],
     read: &mut ReadProfile,
+    patience: &Patience<'_>,
 ) {
-    let sidebar = tabs_key
-        .ok_or_else(|| "Unlock Dia to read its sidebar".to_owned())
-        .and_then(|key| {
-            crate::import_readers::dia_sidebar::load(
-                Path::new(&profile.path),
-                &profile.id,
-                key.root_bytes(),
-            )
-        });
+    let (path, id, key) = (
+        PathBuf::from(&profile.path),
+        profile.id.clone(),
+        key.clone(),
+    );
+    let sidebar = patience.part(&DIA_SIDEBAR, move |_| {
+        let key = opened(&key).ok_or_else(|| "Unlock Dia to read its sidebar".to_owned())?;
+        crate::import_readers::dia_sidebar::load(&path, &id, key.root_bytes())
+    });
     match sidebar {
-        Ok(found) if !found.spaces.is_empty() => {
+        Some(Ok(found)) if !found.spaces.is_empty() => {
             read.dia.file = true;
             read.dia_spaces = Some((
                 dia_spaces_wanted(plan, found.spaces),
                 found.primary_space_id,
             ));
         }
-        _ => {
+        found => {
+            let empty = matches!(found, Some(Ok(_)));
             read.dia.unreadable = true;
-            if read::sidebar_kinds(plan, asks)
+            let (from_app, lost): (Vec<&str>, Vec<&str>) = read::sidebar_kinds(plan, asks)
                 .into_iter()
-                .any(|k| app_kinds.contains(&k))
-            {
+                .partition(|kind| app_kinds.contains(kind));
+            if !from_app.is_empty() {
                 read.notes.push(SIDEBAR_UNREAD.to_owned());
             }
-            if wants(plan, "favorites") {
-                read.refused.push("favorites");
-            }
+            read.refused.extend(
+                lost.into_iter()
+                    .filter(|kind| !empty || *kind == "favorites"),
+            );
         }
     }
 }
 
-pub fn read_safari(plan: &ImportPlan, home: Option<&Path>) -> Result<ReadProfile, String> {
-    use crate::import_readers::safari;
-    let data = if plan.source_id == SAFARI_EXPORT {
-        safari::load_export(Path::new(plan.file.as_deref().unwrap_or_default()))?
-    } else {
-        safari::load_direct_with(
-            home.ok_or("there's no home folder to look in")?,
-            wants(plan, "cookies"),
-            ardia_state::store::now_ms() as f64,
-        )?
-    };
-    let history = data.history();
-    Ok(ReadProfile {
-        name: String::new(),
-        bookmarks: wants(plan, "bookmarks")
-            .then(|| match (&data.bookmarks, &data.bookmarks_problem) {
-                (Some(tree), _) => Some(Ok(tree.clone())),
-                (None, Some(problem)) => Some(Err(problem.clone())),
-                (None, None) => None,
-            })
-            .flatten(),
-        history: wants(plan, "history").then_some(Ok(history)),
-        passwords: (wants(plan, "passwords") && plan.source_id == SAFARI_EXPORT)
-            .then_some(Ok(data.credentials)),
-        cookies: (wants(plan, "cookies") && plan.source_id == SAFARI).then_some(Ok(data.cookies)),
-        tabs: (wants(plan, "tabs") && plan.source_id == SAFARI).then(|| {
-            Ok(data
-                .tabs
-                .iter()
-                .map(|t| ImportedTab {
-                    url: t.url.clone(),
-                    title: t.title.clone(),
+fn is_there(file: &Path, _: &str) -> bool {
+    !crate::import_readers::confirmed_absent(file)
+}
+
+pub(crate) fn read_safari(
+    plan: &ImportPlan,
+    home: Option<&Path>,
+    patience: &Patience<'_>,
+) -> Result<ReadProfile, String> {
+    use crate::import_readers::{safari, safari_cookies};
+    if plan.source_id == SAFARI_EXPORT {
+        let file = PathBuf::from(plan.file.as_deref().unwrap_or_default());
+        let Some(data) = patience.part(&EXPORT_FILE, move |_| safari::load_export(&file)) else {
+            return Ok(ReadProfile::default());
+        };
+        let data = data?;
+        let history = data.history();
+        return Ok(ReadProfile {
+            bookmarks: wants(plan, "bookmarks")
+                .then(|| data.bookmarks.map(Ok).or(data.bookmarks_problem.map(Err)))
+                .flatten(),
+            history: wants(plan, "history").then_some(Ok(history)),
+            passwords: wants(plan, "passwords").then_some(Ok(data.credentials)),
+            cards: wants(plan, "cards").then_some(Ok(data.cards)),
+            ..ReadProfile::default()
+        });
+    }
+    let home = home.ok_or("there's no home folder to look in")?;
+    let looked_in = home.to_path_buf();
+    if patience.part(&PROFILES, move |_| safari::has_access(&looked_in)) == Some(false) {
+        return Err(safari::FULL_DISK_ACCESS_NEEDED.into());
+    }
+    let folder = safari::directory(home);
+    let mut read = ReadProfile::default();
+    if wants(plan, "bookmarks") {
+        let file = folder.join("Bookmarks.plist");
+        read.bookmarks = patience.if_there(&BOOKMARKS, &file, is_there, |file, _| {
+            safari::bookmarks(file)
+        });
+    }
+    if wants(plan, "tabs") {
+        let file = folder.join("LastSession.plist");
+        let tabs = patience.part(&TABS, move |_| safari::tabs(&file));
+        read.tabs = tabs.map(|tabs| {
+            Ok(tabs
+                .into_iter()
+                .map(|tab| ImportedTab {
+                    url: tab.url,
+                    title: tab.title,
                     ..ImportedTab::default()
                 })
                 .collect())
-        }),
-        cards: (wants(plan, "cards") && plan.source_id == SAFARI_EXPORT).then_some(Ok(data.cards)),
-        ..ReadProfile::default()
-    })
+        });
+    }
+    if wants(plan, "history") {
+        let file = folder.join("History.db");
+        read.history =
+            patience.if_there(&HISTORY, &file, is_there, |file, _| safari::history(file));
+    }
+    if wants(plan, "cookies") {
+        let now = ardia_state::store::now_ms() as f64;
+        read.cookies = patience.if_there(
+            &COOKIES,
+            home,
+            |home, _| safari_cookies::file(home).is_some(),
+            move |home, _| safari_cookies::load(home, now),
+        );
+    }
+    Ok(read)
 }
 
 #[cfg(test)]

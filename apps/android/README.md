@@ -6,7 +6,7 @@ The native app uses Compose, WebView and the Rust mobile core. The default build
 ## Build
 
 From the repository root, run `cd apps/android`, then
-`./gradlew :app:assembleDebug :app:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
+`./gradlew :app:assembleDebug :app:testDebugUnitTest :engine:testDebugUnitTest :design:testDebugUnitTest :ardia-mobile:testDebugUnitTest`.
 Use `-Pardia.core.abis=arm64-v8a` for a phone or `-Pardia.core.abis=x86_64` for an Intel emulator.
 `-PardiaBuildRoot=<absolute-directory>` redirects Gradle output.
 
@@ -14,6 +14,16 @@ The engine and app share Kotlin sources, the design module (`ardia-design`), the
 resources (`res-launcher`, `res-system`, `res-shortcuts`) and the development key from `packages/phone/android`.
 The seeded Material palettes come from `packages/phone/src/materialSchemes.ts`. The build reads nothing from
 `apps/phone`.
+
+## Shared tests
+
+Tests of Kotlin shared from `packages/phone/android` stay in `packages/phone/android/src/test`.
+`packages/phone/android/test-modules.json` says which module compiles each one: `app`, `engine`, or `uncompiled` when no
+module compiles its subject. A test goes with the module that lists its subject. `engineSupport` names main sources only
+the engine's tests need. Run one class with `./gradlew :engine:testDebugUnitTest --tests '*LoginStoreTest'`.
+`scripts/ci/mobile-tests-run.test.mjs` fails when CI runs a Kotlin or Swift test file nowhere, and `boundaries.test.mjs`
+fails when a boundary row cites a test CI doesn't run. Robolectric uses the Android images named in
+`apps/android/build.gradle.kts`, so a new `@Config(sdk = ...)` level needs its image added there.
 
 ## Test an upgrade
 
@@ -50,14 +60,48 @@ These count migration outcomes and retries, so they do not measure unique phones
 - Pair by scanning a Mac code or entering a recovery phrase. Select a sync folder or configure Drive with
   `ARDIA_RUST_GOOGLE_DRIVE_ANDROID_CLIENT_ID` for the development build. Register the exact package and
   signing certificate in the same Google project as the Mac client.
+- Only a sync key that is gone or damaged asks people to set up sync again. A key or `pairing.json` that is there but
+  can't be read is tried again each minute, with Connect still on screen in case the pairing never can be.
+- Lists of old sync devices are newest first and `SyncPairing.uniqueIds` keeps the first 16, so the oldest are forgotten.
+- Stop Syncing runs in the app's scope, not the page's, and takes turns with connecting and renaming on one lock.
 - Password filling requires a compatible WebView, synced logins and device authentication.
 - Browse for Me and Pinch to Summarize can use a connected ChatGPT plan. Reader supports images, text
   sizes, typefaces and themes.
 - To enable Talk to Me, run `scripts/phonon/build-phonon-android --abi arm64-v8a --print-dir` from
   the repository root. Pass the printed directory as `-PardiaPhononDir=<directory>` and select the same
   ABI when building. The APK includes the engine and its third-party notices.
+  Its choices live in the Rust settings. The old `talk_to_me` copies stay until a later launch finds them there,
+  because settings are written in the background (#14446). Only turning it off removes that copy at once.
 - Usage sharing is optional. Only a release build with the store package can send reports. General
   settings lists the fields under What's Sent.
+
+## Interface styles
+
+Classic is laid out like the iPhone app and drawn with solid fills. Its bars are separate floating shapes with the page
+between them, where Material 3 joins the controls in one capsule. The buttons and their order are the same in both
+(#13308).
+
+Classic draws no shadows: bars, cards, menus and floating panels have a thin edge instead (#15211). Take a surface's
+shadow from `liftOf` or `Modifier.lifted`, which only raise it in Material 3.
+
+## Address field
+
+The app never writes into the address field while someone types: text the keyboard didn't send restarts its connection,
+which drops letters on their way. Only a tap or a key that uses the completion writes. A completion is drawn after the text, a keyword that opened its search stays in the
+field, hidden, and screen readers get only what was typed (#13688).
+
+## Tabs in use
+
+A page counts as using the camera or microphone from the moment it is allowed to until its document ends, even
+after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855). Such a page, or one
+playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
+isn't heard (#13833).
+
+## Download addresses
+
+Clearing history or Clear Data on Exit blanks the addresses of the downloads it covers, and a finished download keeps only
+its site. A blanked address stays blank when that download ends, so Retry on it only says to download the file again from its
+page (#15935).
 
 ## System entry points
 
@@ -66,6 +110,12 @@ Links signed with the key in `no_backup/link-key` act right away. Unsigned `ardi
 field. The Mac Tabs widget and `ardia://mac-tabs` follow `ardia_sync_offered`. The share sheet and widgets read
 `files/System/snapshot.json`. Sends the sheet couldn't finish stay in the `ardia-share-sends` preferences and retry
 when sync next connects, for up to a day. Expo's snapshot, queue and pinned page shortcuts carry over.
+
+## Copied and shared links
+
+`copyLink`, `shareLink` and the tab export in `ui/` drop trackers with the core's `cleanUrl`, the desktop's rule. If the
+core can't load, the link goes out as it is. `conventions.test.mjs` lists every place that writes to the clipboard or
+share sheet on both phones and fails on a new one.
 
 ## Release
 
@@ -88,6 +138,10 @@ Releases go through the Android Release workflow (or the paired Mobile Release w
   artifact.
 - `scripts/release-plan` turns the version into the versionName and versionCode with
   `apps/android/scripts/android-version.ts` and refuses any version at or below a published `android-v` tag.
+- Publishing the draft points ardia.dev at it: `android-site.yml` starts a site deploy from `main`, and every site
+  deploy from CI runs `site-version.mjs --published`, which picks the newest published stable `android-v` release
+  whose APK is uploaded. GitHub runs the workflow from the release's own commit, so for a tag older than
+  `android-site.yml`, or after deleting or unpublishing a release, run `gh workflow run deploy.yml -f service=site`.
 
 To build and check a release locally, start from a clean checkout of the commit:
 

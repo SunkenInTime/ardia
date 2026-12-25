@@ -70,6 +70,7 @@ struct DuoBrowsing: View {
     }
     .onChange(of: model.tabs, initial: true) { _, tabs in session.sync(with: tabs) }
     .onChange(of: model.selectedTab?.id, initial: true) { _, _ in
+      session.attach(model)
       if let selected = model.selectedTab, selected.hasPage { _ = session.show(selected, owner: liveOwner) }
     }
     .onChange(of: shownTab?.id) { _, id in
@@ -149,15 +150,20 @@ struct DuoBrowsing: View {
     guard entry == .deck else { return }
     if layout.fold == nil { show(true) }
     if DuoSidebarState.handsDeckBack(surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: true))
+      model.send(.closeDeck(selectedHasPage: true), by: .app)
     }
   }
 
   private func show(_ shown: Bool) {
     if DuoSidebarState.leavesDeck(hiding: !shown, surface: model.shell.surface, selected: model.selectedTab) {
-      model.send(.closeDeck(selectedHasPage: false))
+      model.send(.closeDeck(selectedHasPage: false), by: model.shell.search == nil ? .person : .app)
     }
-    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) { sidebar.show(shown) }
+    guard sidebar.isShown != shown else { return }
+    withAnimation(reduceMotion ? Motion.fade : Motion.layout.animation) {
+      sidebar.show(shown)
+    } completion: {
+      sidebar.finishHiding()
+    }
   }
 
   @ViewBuilder
@@ -266,13 +272,7 @@ struct DuoPageCard: View {
       }
     }
     .animation(.easeOut(duration: 0.22), value: page.saveOffer)
-    .overlay(alignment: .bottom) {
-      if let offer = page.loginOffer {
-        PasswordFillPill(offer: offer, fill: { tab.fill($0) }, dismiss: { tab.dismissLoginOffer() })
-          .padding(.bottom, bottomInset + 10)
-          .transition(.opacity)
-      }
-    }
+    .modifier(LoginOfferPill(tab: tab, bottomPadding: bottomInset + 10))
     .modifier(PageRequestPresenter(page: page))
   }
 }

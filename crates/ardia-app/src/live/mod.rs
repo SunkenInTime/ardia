@@ -3,6 +3,7 @@ pub mod oauth;
 mod refilter;
 pub mod session;
 pub mod sources;
+mod waiting;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -110,6 +111,8 @@ pub struct LiveHub {
     main: Mutex<Option<MainRunner>>,
     last_saved: Mutex<Option<Value>>,
     revision: AtomicU64,
+    waiting: waiting::WaitingTabs,
+    github_marks: waiting::GithubMarks,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -179,6 +182,8 @@ impl LiveHub {
             main: Mutex::new(None),
             last_saved: Mutex::new(None),
             revision: AtomicU64::new(1),
+            waiting: waiting::WaitingTabs::default(),
+            github_marks: waiting::GithubMarks::default(),
         })
     }
 
@@ -404,6 +409,8 @@ impl LiveHub {
             log::warn!("live folders couldn't start: {problem}");
         }
         self.sync_tabs();
+        self.watch_waiting_tabs();
+        self.on_main(Box::new(LiveHub::close_all_completed_tabs));
     }
 
     pub fn note_focus(&self) {
@@ -532,6 +539,10 @@ impl LiveHub {
         let _ui = (source == LiveSourceId::Github).then(|| self.github_ui.lock());
         let mut guard = self.state.lock();
         let state = Arc::make_mut(&mut guard);
+        if source == LiveSourceId::Github {
+            self.github_marks
+                .account_changes(state.accounts.get(&source), account.as_ref());
+        }
         state.set_account(source, account);
         self.bump_source_gen(source);
         self.next_auto_at.lock().retain(|id, _| {
@@ -562,6 +573,8 @@ impl LiveHub {
                 state.finish_completing(&folder, &ids);
             }
         }
+        drop(guard);
+        self.forget_another_accounts_marks();
     }
 
     pub(crate) fn begin_github_connect(&self) -> u64 {
@@ -723,16 +736,7 @@ impl LiveHub {
             }
             LiveSourceId::Confluence => {
                 let email = user.unwrap_or_default().trim().to_owned();
-                let base = site
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_end_matches('/')
-                    .to_owned();
-                let base = if base.starts_with("http://") || base.starts_with("https://") {
-                    base
-                } else {
-                    format!("https://{base}")
-                };
+                let base = sources::confluence_site(site.unwrap_or_default())?;
                 let (me, _) = net.request(
                     "GET",
                     &format!(
@@ -1470,12 +1474,7 @@ impl LiveHub {
             return;
         };
         let state = store.snapshot();
-        let shown: HashSet<TabId> = state
-            .windows
-            .values()
-            .filter_map(|w| state.active_tab(w.id.as_str()).map(|t| t.id.clone()))
-            .collect();
-        let tabs: Vec<TabId> = state
+        let finished: Vec<TabId> = state
             .tabs
             .values()
             .filter(|t| {
@@ -1485,15 +1484,14 @@ impl LiveHub {
                 only_folder.is_none_or(|f| r.folder_id == f)
                     && allow_item(&r.item_id)
                     && (!r.item_id.starts_with("github:")
-                        || live.accounts.contains_key(&LiveSourceId::Github))
+                        || (live.accounts.contains_key(&LiveSourceId::Github)
+                            && !self.github_marks.are_another_accounts()))
                     && r.completed
                     && live
                         .folders
                         .get(&r.folder_id)
                         .is_some_and(|f| !f.show_completed)
-                    && !shown.contains(&t.id)
-                    && t.pin.is_none()
-                    && !t.live.audible
+                    && !state.in_pinned_container(t.id.as_str())
                     && !live
                         .items
                         .get(&r.folder_id)
@@ -1501,13 +1499,7 @@ impl LiveHub {
             })
             .map(|t| t.id.clone())
             .collect();
-        if !tabs.is_empty() {
-            ardia_telemetry::counts::add("live_completed_tabs_closed", tabs.len() as u64);
-            let _ = store.dispatch(Action::CloseTabs {
-                tabs,
-                last_closes_window: false,
-            });
-        }
+        self.close_finished_tabs(store, &finished, only_folder.is_none());
     }
 
     pub fn sync_tabs(&self) {

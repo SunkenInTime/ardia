@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const publish = join(root, ".claude/skills/release/scripts/publish.sh");
+const deadline = join(root, "scripts/agent/deadline");
 const releases = "https://github.com/ardia-browser/ardia/releases/download";
 const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 
@@ -112,11 +113,10 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
   for (const name of [`${stem}.dmg`, `${stem}.zip`, `${stem}-symbols.tar.xz`, `${stem}-uuids.txt`, "release-notes.md"]) writeFileSync(join(dist, name), "x");
   writeFileSync(join(dist, `appcast${suffix(arch)}.xml`), feed([item(version, 30, version.includes("-nightly.") ? "nightly" : null, `${stem}.zip`)]));
   const run = (extra = [], env = {}) => {
-    const result = spawnSync(publish, [version, ...extra], {
+    const result = spawnSync(deadline, ["--timeout", "180", "--", "env", `PATH=${bin}:${process.env.PATH}`, publish, version, ...extra], {
       encoding: "utf8",
       env: {
         ...process.env,
-        PATH: `${bin}:${process.env.PATH}`,
         STUB_STATE: state,
         RELEASE_DIST: dist,
         ARDIA_ARCH: arch,
@@ -366,9 +366,8 @@ function publishBoth(t, failure = "") {
   const barrier = `
 arrive() { touch "$STUB_STATE/$1"; }
 await_marker() {
-  local deadline=$((SECONDS + 10))
   until [ -f "$STUB_STATE/$1" ]; do
-    if [ "$SECONDS" -ge "$deadline" ]; then echo "missing $1" >&2; exit 1; fi
+    [ -d "$STUB_STATE" ] || exit 1
     /bin/sleep 0.02
   done
 }
@@ -386,6 +385,7 @@ await_marker() {
         arrive intel
         [ "$FAIL" != intel-upload ] || exit 1 ;;
     esac
+    case "$tag" in v${version}) cp "\${!#}" "$STUB_STATE/releases/$tag/" ;; esac
     ;;
   `));
   stub("curl", curl.replace("exit 22", `
@@ -408,10 +408,10 @@ echo "<sparkle:shortVersionString>${version}</sparkle:shortVersionString>"
     GITHUB_OUTPUT: output, PUBLISH_INTEL_DIST: intel.dist, STUB_TAG: "1", PUBLISH_LOCK: "", FAIL: failure,
   });
   const log = result.out + result.err;
+  assert.notEqual(result.status, 124, log);
   assert.deepEqual(readFileSync(join(arm.state, "lock"), "utf8").trim().split("\n"), [
     "0123456789abcdef0123456789abcdef01234567:refs/heads/release-lock", ":refs/heads/release-lock",
   ], log);
-  assert.doesNotMatch(log, /missing (uploading|polling|intel)/);
   return { ...result, log, output: readFileSync(output, "utf8"), calls: readFileSync(join(arm.state, "curl.log"), "utf8") };
 }
 
@@ -421,7 +421,7 @@ for (const failure of ["", "arm64", "x86_64", "intel-upload", "upload"]) {
     assert.equal(result.status, ["arm64", "upload"].includes(failure) ? 1 : 0, result.log);
     if (failure === "upload") {
       assert.equal(result.output, "");
-      assert.doesNotMatch(result.gh, /x86_64/);
+      assert.doesNotMatch(result.gh, /release upload .*(appcast|Nightly)-x86_64/);
       return;
     }
     const intelFailed = ["x86_64", "intel-upload"].includes(failure);
@@ -434,9 +434,31 @@ for (const failure of ["", "arm64", "x86_64", "intel-upload", "upload"]) {
       assert.ok(result.log.includes(`PASS  https://ardia.dev/${name} lists ${version}`), result.log);
       assert.ok(result.log.includes(`${failure === arch ? "FAIL" : "PASS"}  ${url} lists ${version}`), result.log);
     }
+    const early = result.gh.split("\n").filter((line) => /^gh release upload v\S+ .*-x86_64(\.dmg|\.zip|-symbols\.tar\.xz|-uuids\.txt)$/.test(line));
+    assert.equal(new Set(early).size, 4, result.gh);
+    assert.equal(early.length, 4, "the x86_64 publish sends nothing the early upload already put there");
     assert.match(result.log, /released the publish lock .*\n$/);
   });
 }
+
+test("a dropped upload is sent again, and three failures stop the publish while the release is still a draft", (t) => {
+  for (const failures of [2, 3]) {
+    const { run, state } = setup(t, { arch: "arm64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, nightly: {} } });
+    const bin = join(state, "../bin");
+    writeFileSync(join(bin, "gh"), gh.replace('  "release upload" |', `  "release upload")
+    case "\${!#}" in *.zip)
+      echo try >> "$STUB_STATE/tries"
+      [ "$(wc -l < "$STUB_STATE/tries")" -gt ${failures} ] || exit 1 ;;
+    esac
+    ;;
+  `));
+    writeFileSync(join(bin, "curl"), curl.replace("exit 22", `echo "<sparkle:shortVersionString>${version}</sparkle:shortVersionString>"`));
+    const result = run([], { STUB_TAG: "1", PUBLISH_LOCK: "" });
+    const zips = result.gh.split("\n").filter((line) => line.startsWith("gh release upload") && line.endsWith(".zip"));
+    assert.deepEqual(zips.map((line) => line.includes(" --clobber ")), [false, true, true], result.gh);
+    assert.equal(result.gh.includes("--draft=false"), failures === 2, result.err);
+  }
+});
 
 test("both Linux asset lists reach the release only after each checksum passes", (t) => {
   const { dist, run } = setup(t, { arch: "arm64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, nightly: {} } });

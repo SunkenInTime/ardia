@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-webkit/src/platform/passkeys.rs",
+  "stubs": {
+    "access": "desktop-only:webkit-engine-is-macos-only",
+    "entitled": "desktop-only:webkit-engine-is-macos-only"
+  }
+}

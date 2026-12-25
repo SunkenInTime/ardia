@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/control_methods.rs",
+  "stubs": {
+    "own_file": "desktop-only:windows-sends-tokens-over-the-connection"
+  }
+}

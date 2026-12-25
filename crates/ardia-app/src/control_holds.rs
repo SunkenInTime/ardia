@@ -135,6 +135,9 @@ impl AppCoordinator {
             .name("ardia-cli-holds".into())
             .spawn(move || {
                 let _scope = scope.enter();
+                let _claim = crate::if_it_crashes::IfItCrashes(|| {
+                    PUSHING.with(|pushing| pushing.refreshing = false);
+                });
                 loop {
                     std::thread::sleep(HOLD_REFRESH);
                     let Some(coordinator) = weak.upgrade() else {

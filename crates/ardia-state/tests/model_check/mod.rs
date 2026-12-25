@@ -2,6 +2,7 @@
 mod bounded;
 
 mod bookmarks;
+mod closed_pins;
 mod desktop;
 mod group_edits;
 mod lifecycle;
@@ -56,7 +57,8 @@ fn canonical(s: &BrowserState) -> String {
                 &w.chrome.peek,
                 &w.emptied_profiles,
                 &w.chrome.strip_returns,
-                &w.chrome.strip_detours
+                &w.chrome.strip_detours,
+                &w.chrome.folder_opening
             )
         )
         .unwrap();
@@ -160,6 +162,7 @@ struct Search {
     seed: BrowserState,
     moves: Box<Moves>,
     goals: &'static [Witness],
+    relaunches: bool,
     coverage: parking_lot::Mutex<HashMap<std::mem::Discriminant<Action>, (Action, bool)>>,
 }
 
@@ -186,6 +189,9 @@ impl Model for Search {
                 (step, next)
             })
             .collect_into_vec(out);
+        if self.relaunches {
+            out.push((Step::Reload, self.step(n, Step::Reload)));
+        }
     }
 
     fn next_state(&self, _: &Node, (_, next): Self::Action) -> Option<Node> {
@@ -258,6 +264,7 @@ impl Search {
                 s
             }
         };
+        closed_pins::check(&n.s, &step, &s);
         drop(guard);
         let key: Arc<str> = canonical(&s).into();
         let mut trace = n.trace.clone();
@@ -274,11 +281,33 @@ fn explore(
     step_limit: Option<usize>,
     _workers: usize,
 ) {
+    run(name, w, moves, goals, step_limit, false);
+}
+
+fn explore_with_relaunches(
+    name: &str,
+    w: World,
+    moves: impl Fn(&BrowserState, &mut Vec<Action>) + Send + Sync + 'static,
+    goals: &'static [Witness],
+    step_limit: Option<usize>,
+) {
+    run(name, w, moves, goals, step_limit, true);
+}
+
+fn run(
+    name: &str,
+    w: World,
+    moves: impl Fn(&BrowserState, &mut Vec<Action>) + Send + Sync + 'static,
+    goals: &'static [Witness],
+    step_limit: Option<usize>,
+    relaunches: bool,
+) {
     let start = Instant::now();
     let checker = Search {
         seed: w.state,
         moves: Box::new(moves),
         goals,
+        relaunches,
         coverage: Default::default(),
     }
     .checker()

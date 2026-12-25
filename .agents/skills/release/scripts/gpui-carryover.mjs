@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { launch, listenerPids, sleep } from "../../../../scripts/lib/instance.mjs";
+import { judgeLogin, keychainProblem, loginOf, loginSteps, resultLine, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
 
 const [app, home, port, origin, createdFile, out, usedFile] = process.argv.slice(2);
 if (!usedFile) {
@@ -15,11 +16,22 @@ const created = JSON.parse(fs.readFileSync(createdFile, "utf8")).read ?? {};
 setTimeout(() => { console.log("FAIL  the GPUI app read the data  (no result in 300 s)"); process.exit(3); }, 300_000).unref();
 if (listenerPids(port).length) { console.error(`gpui-carryover: port ${port} is taken`); process.exit(4); }
 
+const loginPages = { Work: `${origin}/work.html`, Personal: `${origin}/page1.html` };
+const savedLogins = Object.fromEntries(Object.entries(loginPages).map(([profile, url]) => {
+  const login = loginOf([created[`${profile} passwords`]].flat()[0]);
+  return [profile, login && { url, ...login }];
+}));
+const secrets = Object.values(savedLogins).map((login) => login?.password);
 let failed = false;
 const line = (ok, name, detail) => {
-  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${String(detail).slice(0, 220)})` : ""}`);
+  console.log(resultLine(ok, name, detail, secrets));
   if (!ok) failed = true;
 };
+const unsafe = signatureProblem(signatureOf(app));
+if (unsafe) {
+  line(false, "the GPUI app uses the mock keychain", unsafe);
+  process.exit(1);
+}
 const sha = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const topDocuments = () => fs.readdirSync(docs).filter((name) => /\.(json|nns)$/.test(name) && !name.startsWith(".") && fs.statSync(path.join(docs, name)).isFile());
 const harnessFiles = new Set(["instance.json", "dev-eval-result.json"]);
@@ -39,6 +51,12 @@ try {
   process.exit(1);
 }
 line(true, "the GPUI app starts on the installed copy's folder, without ARDIA_DATA_DIR", `pid ${instance.pid}`);
+const unconfirmed = await keychainProblem(instance);
+line(!unconfirmed, "the GPUI app uses the mock keychain", unconfirmed);
+if (unconfirmed) {
+  instance.kill("SIGKILL");
+  process.exit(1);
+}
 await sleep(8000);
 
 async function pageValue(urlPart, expression) {
@@ -62,6 +80,10 @@ if (report.targets.some((url) => url.includes("work.html"))) {
 } else {
   console.log("INFO  the Work profile's tab isn't loaded at launch (its window shows Personal): its cookies are checked on disk here and read back through the engine by the previous build");
 }
+
+const triedProfiles = Object.keys(loginPages).filter((profile) => profile === "Personal" || report.targets.includes(loginPages[profile]));
+const tried = {};
+for (const profile of triedProfiles) if (savedLogins[profile]) tried[profile] = await tryLogin(instance, savedLogins[profile]);
 
 const browser = await fetch(`http://127.0.0.1:${port}/json/version`).then((r) => r.json(), () => ({}));
 let gpuiEra = null;
@@ -121,7 +143,15 @@ const engineProfiles = Object.keys(localState.profile?.info_cache ?? {}).sort();
 line(engineProfiles.length >= 2, "the engine kept both profile folders", engineProfiles.join(", "));
 const sqlite = (db, query) => { try { return execFileSync("sqlite3", ["-readonly", `file:${db}?immutable=1`, query]).toString().trim().split("\n").filter(Boolean); } catch { return []; } };
 const logins = engineProfiles.flatMap((dir) => sqlite(path.join(engine, dir, "Login Data"), "select username_value from logins").map((user) => `${dir} ${user}`));
-line(logins.some((l) => l.endsWith(" alice")) && logins.some((l) => l.endsWith(" bob")), "saved passwords are still in the engine profiles", logins.join(", "));
+line(logins.some((l) => l.endsWith(" alice")) && logins.some((l) => l.endsWith(" bob")), "saved logins are still in the engine profiles", logins.join(", "));
+const stored = storedUsernames(engine, engineProfiles, origin);
+for (const profile of triedProfiles) {
+  const login = savedLogins[profile];
+  const problem = judgeLogin({ stored: stored.includes(login?.username), ...tried[profile] }, login);
+  line(!problem, `the GPUI app fills in the password the previous build saved in the ${profile} profile`, problem);
+  console.log(`INFO  the GPUI app, ${profile} login: ${loginSteps(tried[profile])}`);
+}
+if (!triedProfiles.includes("Work")) console.log("INFO  the Work profile's password is NOT TESTED here: its tab isn't loaded at launch, so only its saved login was looked for");
 const cookies = engineProfiles.flatMap((dir) => sqlite(path.join(engine, dir, "Cookies"), "select name from cookies").map((name) => `${dir} ${name}`));
 line(cookies.some((c) => c.endsWith(" p_persist")) && cookies.some((c) => c.endsWith(" w_persist")), "cookies are still in the engine profiles", cookies.filter((c) => /_persist$/.test(c)).join(", "));
 for (const [key, value] of Object.entries(report.pages)) {

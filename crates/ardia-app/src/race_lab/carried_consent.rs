@@ -100,7 +100,7 @@ fn carried_consent_a_thread_and_a_reply_block_keep_the_consent_they_began_under(
     let (go, wait) = std::sync::mpsc::channel::<()>();
     let carried = crate::counted::carried();
     let threaded = seen.clone();
-    let worker = std::thread::spawn(move || {
+    let worker = lab.thread(move || {
         let _counting = carried.enter();
         let _ = wait.recv();
         threaded.lock().push(crate::counted::token());
@@ -204,19 +204,28 @@ fn carried_consent_a_cli_call_counts_under_the_consent_it_arrived_under() {
     let lab = sharing_off_lab();
     let weak = lab.app.weak();
     let line = serde_json::json!({ "id": 1, "method": "tabs.list" }).to_string();
-    let call = std::thread::spawn(move || crate::ipc::socket::answer_line(line.as_bytes(), &weak));
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while lab.app.queued_jobs() == 0 && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(
-        lab.app.queued_jobs() > 0,
-        "the call is waiting on the main thread"
-    );
+    let (waiting, call_waits) = std::sync::mpsc::channel();
+    let call = lab.thread(move || {
+        let caller_still_here = || {
+            let _ = waiting.send(());
+            crate::ipc::wire::Peer::Here
+        };
+        crate::ipc::wire::answer_wire_line_with(
+            0,
+            0,
+            line.as_bytes(),
+            &weak,
+            Some(&caller_still_here),
+        )
+    });
+    call_waits
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the call never waited on the main thread");
     lab.sharing(true);
     let _ = counted_now("cli_socket_calls_tabs");
     lab.settle_until("the call answered", |_| call.is_finished());
     let answer = call.join().expect("the call finished");
+    let answer: serde_json::Value = serde_json::from_str(&answer).expect("a JSON answer");
     assert_eq!(answer["id"], 1);
     assert_eq!(
         counted_now("cli_socket_calls_tabs"),
@@ -262,7 +271,7 @@ fn carried_consent_a_store_update_drained_by_another_thread_keeps_its_dispatch_c
     };
     let store = lab.app.store().clone();
     let off_action = set(true);
-    let first = std::thread::spawn(move || {
+    let first = lab.thread(move || {
         let _counting = ardia_telemetry::counts::counting_scope(None);
         let _ = store.dispatch(off_action);
     });

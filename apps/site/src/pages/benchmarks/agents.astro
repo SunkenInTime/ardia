@@ -1,0 +1,293 @@
+---
+import "../../styles/guides.css";
+import { base, homeUrl, pagePath } from "../../data/site";
+import Base from "../../layouts/Base.astro";
+import Header from "../../components/Header.astro";
+import Footer from "../../components/Footer.astro";
+import LocalApps from "../../components/agent-bench/LocalApps.astro";
+import ModelName from "../../components/agent-bench/ModelName.astro";
+import ToolName from "../../components/agent-bench/ToolName.astro";
+import { computerUse } from "../../data/computerUse";
+import { aboutArdiaPage, breadcrumbs } from "../../data/jsonLd";
+import { cliOverlap, liveTasks, matchups } from "../../data/matchups";
+import { REPO } from "../../data/release";
+
+const home = homeUrl(Astro.site);
+const url = new URL("benchmarks/agents/", home).href;
+const title = "How we tested agents in Ardia, Aside, Ego Lite and OpenCode Browse";
+const description = `Every number we have from ${liveTasks} live web tasks and ${computerUse.runs} local app runs, how we ran them and what they can’t tell you.`;
+const data = `${REPO}/blob/main/apps/site/src/data`;
+
+const rows = [
+  { label: "Tasks finished", key: "passes", suffix: `/${liveTasks}` },
+  { label: "Average score", key: "scoreText" },
+  { label: "Tokens per finished task", key: "tokensText" },
+  { label: `Tokens for all ${liveTasks} tasks`, key: "totalText" },
+  { label: "Median task time", key: "timeText" },
+] as const;
+
+const method = [
+  { term: "Who ran it", text: "We did. We make Ardia, so check our work." },
+  { term: "Tasks", text: `Real-World Bench, ${liveTasks} tasks on live websites. Both tools in a pair got the same ${liveTasks}. Live sites change, so a rerun can score differently.` },
+  { term: "Scoring", text: "Every task is scored out of 100%. Only full marks count as finished. The average score includes partial credit." },
+  { term: "Tokens", text: "We add up every billed token, failed attempts included, then divide by the number of finished tasks." },
+  { term: "MCP setup", text: "Ardia MCP and Aside MCP 2.26.1213, both with persistent profiles." },
+  { term: "CLI setup", text: "Ardia CLI and the ego-browser CLI from Ego Lite 2.3.1. We used the latest attempt at each task." },
+  { term: "Rescored", text: "We rescored two finance tasks for both MCP tools, using the test date of December 14, 2026." },
+  { term: "Rerun", text: "We reran the Reddit task for Ardia MCP only, with an existing profile." },
+  { term: "Timeout", text: "Ego Lite timed out once at 20 minutes. Its token counts are minimums, which is why they have a ≥." },
+];
+
+const limits = [
+  `${liveTasks} tasks is a small sample. Gaps of 5 and 3 tasks are small enough to be chance.`,
+  "The MCP and CLI pairs used different models, so you can’t compare MCP with CLI.",
+  "These tests cover work inside a browser, not control of the whole desktop.",
+  "We haven’t published the task list, the score for each task or the transcripts for the live test. Until we do, nobody else can check it line by line.",
+];
+---
+
+<Base
+  title={title}
+  description={description}
+  jsonLd={[aboutArdiaPage({ home, url, title, description }), breadcrumbs(home, ["Benchmarks", new URL("benchmarks/", home).href], ["Agents", url])]}
+>
+  <Header home={`${base}/`} current="benchmarks" />
+  <main id="main" class="agent-bench">
+    <section class="guide-intro">
+      <div class="wrap">
+        <h1 class="poster">How we tested agents</h1>
+        <p class="lede">{description}</p>
+      </div>
+    </section>
+
+    <section class="guide-block" id="live" aria-labelledby="live-title">
+      <div class="wrap">
+        <h2 class="poster" id="live-title">{liveTasks} live web tasks</h2>
+        <div class="results">
+          {matchups.map(({ protocol, model, brand, tools }) => (
+            <table>
+              <caption>
+                <span class="caption"><b>{protocol}</b><ModelName brand={brand} model={model} /></span>
+              </caption>
+              <thead>
+                <tr>
+                  <td />
+                  {tools.map((tool) => <th scope="col"><ToolName tool={tool.tool} name={tool.name} /></th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr>
+                    <th scope="row">{row.label}</th>
+                    {tools.map((tool) => <td>{tool[row.key]}{"suffix" in row && row.suffix}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ))}
+        </div>
+        <h3>Same {liveTasks} tasks, Ardia CLI and Ego Lite</h3>
+        <dl class="overlap">
+          {cliOverlap.map(({ label, count }) => (
+            <div>
+              <dd>{count}</dd>
+              <dt>{label}</dt>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+
+    <section class="guide-block" id="method" aria-labelledby="method-title">
+      <div class="wrap">
+        <h2 class="poster" id="method-title">How we ran it</h2>
+        <dl class="rows">
+          {method.map(({ term, text }) => (
+            <div class="row">
+              <dt>{term}</dt>
+              <dd>{text}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </section>
+
+    <section class="guide-block" id="limits" aria-labelledby="limits-title">
+      <div class="wrap">
+        <h2 class="poster" id="limits-title">What this can’t tell you</h2>
+        <ul class="limits">
+          {limits.map((limit) => <li>{limit}</li>)}
+        </ul>
+      </div>
+    </section>
+
+    <section class="guide-block benchmark" id="local-apps" aria-labelledby="local-title">
+      <div class="wrap">
+        <h2 class="poster" id="local-title">Eight local web apps</h2>
+        <p class="note">An earlier, separate test. Every agent got the same prompt, and a checker on each app’s own server graded the result.</p>
+        <LocalApps />
+      </div>
+    </section>
+
+    <section class="guide-block" id="data" aria-labelledby="data-title">
+      <div class="wrap">
+        <h2 class="poster" id="data-title">Raw data</h2>
+        <ul class="files">
+          <li>
+            <a class="link" href={`${data}/realWorldBench.ts`} rel="noopener">Live task totals</a>
+            <span>Totals for each tool. No results for single tasks yet.</span>
+          </li>
+          <li>
+            <a class="link" href={`${data}/computerUse.json`} rel="noopener">Local app results</a>
+            <span>Median time, median tokens and passes for every task, tool and model.</span>
+          </li>
+          <li>
+            <a class="link" href={computerUse.source} rel="noopener" data-track="github_clicked" data-track-link="agent_bench" data-track-location="computer_use">Local app test code</a>
+            <span>The apps, prompts, checkers and runner. The task set has changed since our November run.</span>
+          </li>
+          <li>
+            <a class="link" href={pagePath("benchmarks")}>Browser benchmarks</a>
+            <span>Launch, memory, CPU and power against Dia and Helium.</span>
+          </li>
+        </ul>
+      </div>
+    </section>
+  </main>
+  <Footer />
+</Base>
+
+<style>
+  h3 {
+    margin-top: var(--section);
+    font-size: 1.1rem;
+    letter-spacing: -0.015em;
+  }
+  .results {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--section) var(--column-gap);
+    margin-top: var(--section-head);
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  .caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: var(--ardia-space-tight);
+    font-size: 0.9rem;
+    color: var(--ink-2);
+  }
+  .caption b {
+    font-size: 1.5rem;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+  th,
+  td {
+    padding: 12px 0 12px var(--ardia-space-page);
+    text-align: right;
+    font-weight: 400;
+    vertical-align: middle;
+  }
+  tr > :first-child {
+    padding-left: 0;
+    text-align: left;
+    color: var(--ink-2);
+  }
+  thead {
+    --tool-size: 0.82rem;
+  }
+  thead :global(.lockup) {
+    justify-content: flex-end;
+  }
+  tbody tr {
+    border-top: 1px solid var(--rule);
+  }
+  tbody td {
+    font-weight: 500;
+  }
+  .overlap {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--ardia-space-large) var(--column-gap);
+    margin: var(--section-stack) 0 0;
+  }
+  .overlap div {
+    display: flex;
+    flex-direction: column;
+    padding-top: var(--ardia-space-small);
+    border-top: 1px solid var(--rule);
+  }
+  .overlap dd {
+    margin: 0;
+    font-size: 2.25rem;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -0.04em;
+  }
+  .agent-bench .overlap dt {
+    margin-top: 4px;
+    font-weight: 400;
+    color: var(--ink-2);
+  }
+  .agent-bench .rows {
+    border-top-width: 1px;
+    border-top-color: var(--rule);
+  }
+  .limits {
+    display: grid;
+    gap: var(--ardia-space-small);
+    max-width: 62ch;
+    margin: var(--section-head) 0 0;
+    padding-left: 1.1em;
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
+  .note {
+    margin-bottom: var(--section-head);
+  }
+  .files {
+    display: grid;
+    margin: var(--section-head) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .files li {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 4px var(--column-gap);
+    padding-block: var(--ardia-space-page);
+    border-top: 1px solid var(--rule);
+    color: var(--ink-2);
+  }
+  .files .link {
+    justify-self: start;
+    color: var(--ink);
+    font-weight: 500;
+  }
+  @media (max-width: 880px) {
+    .results {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .overlap {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 480px) {
+    .files li {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    thead {
+      --tool-size: 0.66rem;
+    }
+    th,
+    td {
+      padding-left: 10px;
+      font-size: 0.9rem;
+    }
+  }
+</style>

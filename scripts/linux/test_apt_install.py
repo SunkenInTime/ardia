@@ -1,11 +1,15 @@
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
 SCRIPT = Path(__file__).with_name("apt-install.sh")
+DEV_PACKAGES = SCRIPT.parent.parent / "ci/gpui-linux-dev-packages.sh"
+DPKG = shutil.which("dpkg-query") and shutil.which("dpkg")
 
 
 class AptInstallTests(unittest.TestCase):
@@ -23,6 +27,7 @@ class AptInstallTests(unittest.TestCase):
 set -eu
 echo "$*" >> "$CALLS"
 case " $* " in
+  " xargs "*) cat >/dev/null ;;
   *" dpkg "*" -i "*) exit "${DPKG_RC:-1}" ;;
   *" --with-source "*)
     if [ "${INTERRUPTED:-}" = yes ]; then echo "E: dpkg was interrupted"; exit 100; fi
@@ -38,9 +43,15 @@ case " $* " in
 esac
 ''')
         sudo.chmod(0o755)
+        find = self.root / "find"
+        find.write_text(f'#!/bin/sh\nset -e\ncase "$1" in "{self.cache}/debs") head -c 200000 /dev/zero ;; esac\nexec {shutil.which("find")} "$@"\n')
+        find.chmod(0o755)
         query = self.root / "dpkg-query"
-        query.write_text('#!/bin/sh\necho "${PACKAGE_STATUS:-installed}"\n')
+        query.write_text('#!/bin/sh\necho "${PACKAGE_STATUS:-installed} arm64"\n')
         query.chmod(0o755)
+        dpkg = self.root / "dpkg"
+        dpkg.write_text("#!/bin/sh\necho arm64\n")
+        dpkg.chmod(0o755)
 
     def install(self, *packages, status=0, **options):
         self.log.write_text("")
@@ -142,13 +153,18 @@ esac
         self.assertLess(calls.index("dpkg --configure -a"), calls.index(" update "))
 
     def test_portable_subset_reuses_full_cache_without_requesting_mesa(self):
-        self.install("tool", "mesa-vulkan-drivers")
-        calls = self.install("tool", ARDIA_APT_CACHE_EXTRA="mesa-vulkan-drivers", ARDIA_APT_CACHE_READ_ONLY="true")
+        self.install("tool", "xvfb", "xauth", "mesa-vulkan-drivers")
+        calls = self.install(
+            "tool",
+            ARDIA_APT_CACHE_EXTRA="xvfb xauth mesa-vulkan-drivers",
+            ARDIA_APT_CACHE_READ_ONLY="true",
+        )
         self.assertIn("--with-source", calls)
         self.assertNotIn(" dpkg ", calls)
-        self.assertNotIn("mesa-vulkan-drivers", calls)
+        for skipped in ("xvfb", "xauth", "mesa-vulkan-drivers"):
+            self.assertNotIn(skipped, calls)
         self.assertIn(" update ", self.install("tool", ARDIA_APT_CACHE_READ_ONLY="true"))
-        self.assertIn("--with-source", self.install("tool", "mesa-vulkan-drivers"))
+        self.assertIn("--with-source", self.install("tool", "xvfb", "xauth", "mesa-vulkan-drivers"))
 
     def test_timeout_wrapper_sets_https_timeout_and_retries_stalled_mirror_once(self):
         timeout_log = self.root / "timeouts"
@@ -222,3 +238,122 @@ exec "$@"
         self.assertEqual(len(recovery_lines), 3)
         self.assertIn("dpkg --configure -a", recovery_lines[2])
         self.assertTrue(recovery_lines[2].startswith("75 "))
+
+    def test_fallback_reuses_only_verified_needed_debs_and_drops_corrupt_or_extra(self):
+        self.install("tool", "extra")
+        (self.cache / "debs/extra.deb").write_text("unused")
+        manifest = subprocess.run(
+            ["sha256sum", "./extra.deb", "./lib.deb", "./tool.deb"],
+            cwd=self.cache / "debs",
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        (self.cache / "manifest").write_text(manifest)
+        (self.cache / "debs/tool.deb").write_text("reused-package")
+        manifest = subprocess.run(
+            ["sha256sum", "./extra.deb", "./lib.deb", "./tool.deb"],
+            cwd=self.cache / "debs",
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        (self.cache / "manifest").write_text(manifest)
+        apt_get = self.root / "apt-get"
+        apt_get.write_text('''#!/usr/bin/env bash
+set -eu
+if [[ " $* " == *" --print-uris "* ]]; then
+  echo "'http://example/tool.deb' tool.deb 123 SHA256:abc"
+  echo "'http://example/lib.deb' lib.deb 456 SHA256:def"
+fi
+''')
+        apt_get.chmod(0o755)
+        seen = self.root / "seeded"
+        sudo = self.root / "sudo"
+        sudo.write_text(sudo.read_text().replace(
+            'if [[ "$*" == *Dir::Cache::archives=* ]]; then',
+            'if [[ "$*" == *Dir::Cache::archives=* ]]; then\n'
+            '      ls "$ARDIA_APT_CACHE/debs" | LC_ALL=C sort > "$SEEDED_LIST"\n'
+            '      cat "$ARDIA_APT_CACHE/debs/tool.deb" > "$SEEDED_LIST.tool" 2>/dev/null || true',
+        ))
+        calls = self.install("tool", SEEDED_LIST=str(seen))
+        self.assertIn(" update ", calls)
+        self.assertEqual(seen.read_text().splitlines(), ["lib.deb", "tool.deb"])
+        self.assertEqual(Path(f"{seen}.tool").read_text(), "reused-package")
+        self.assertFalse((self.cache / "debs/extra.deb").exists())
+        (self.cache / "debs/tool.deb").write_text("tampered")
+        Path(f"{seen}.tool").unlink(missing_ok=True)
+        self.install("other", SEEDED_LIST=str(seen))
+        self.assertEqual(seen.read_text().splitlines(), [])
+
+    def test_refresh_cache_updates_timestamp_even_when_fallback_matches(self):
+        self.install("tool")
+        stale_but_valid = str(int(time.time()) - 3600)
+        (self.cache / "lists-fetched").write_text(stale_but_valid + "\n")
+        calls = self.install("tool", ARDIA_APT_REFRESH_CACHE="true")
+        self.assertIn(" update ", calls)
+        self.assertGreater(int((self.cache / "lists-fetched").read_text().strip()), int(stale_but_valid))
+
+
+@unittest.skipUnless(DPKG or os.environ.get("ARDIA_REQUIRE_HOST_TOOLS") == "1", "no dpkg on this host")
+class InstalledTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.native = subprocess.run(["dpkg", "--print-architecture"], check=True, capture_output=True, text=True).stdout.strip()
+        self.foreign = "arm64" if self.native == "amd64" else "amd64"
+        (self.root / "arch").write_text(f"{self.native}\n{self.foreign}\n")
+        sudo = self.root / "sudo"
+        sudo.write_text('#!/bin/sh\ncase " $* " in *" install "*) touch "$DEBS/tool.deb" ;; esac\n')
+        sudo.chmod(0o755)
+
+    def run_with(self, copies, script, *args):
+        (self.root / "status").write_text("".join(
+            f"Package: {name}\nStatus: {'deinstall' if state == 'config-files' else 'install'} ok {state}\n"
+            f"Maintainer: Test <test@example.com>\nArchitecture: {arch}\n"
+            f"{'' if arch == 'all' else 'Multi-Arch: same' + chr(10)}Version: 1\nDescription: test\n\n"
+            for name, arch, state in copies))
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", DPKG_ADMINDIR=str(self.root),
+                   DEBS=str(self.root / "debs"), RUNNER_TEMP=str(self.root))
+        return subprocess.run(["bash", str(script), *args], env=env, capture_output=True, text=True)
+
+    def test_each_copy_of_a_package_counts_for_its_own_architecture(self):
+        native, foreign = self.native, self.foreign
+        for copies, asked, answer in (
+            ([(native, "installed")], "tool", 0),
+            ([("all", "installed")], "tool", 0),
+            ([(native, "installed"), (foreign, "installed")], "tool", 0),
+            ([(native, "installed"), (foreign, "half-installed")], "tool", 0),
+            ([(native, "installed"), (foreign, "config-files")], "tool", 0),
+            ([(foreign, "installed")], "tool", 1),
+            ([(native, "half-installed"), (foreign, "installed")], "tool", 1),
+            ([(native, "unpacked")], "tool", 1),
+            ([(native, "half-configured")], "tool", 1),
+            ([(native, "half-installed")], "tool", 1),
+            ([(native, "config-files")], "tool", 1),
+            ([], "tool", 1),
+            ([(native, "installed"), (foreign, "installed")], f"tool:{foreign}", 0),
+            ([(native, "installed")], f"tool:{foreign}", 1),
+            ([(native, "installed"), (foreign, "half-installed")], f"tool:{foreign}", 1),
+        ):
+            with self.subTest(copies=copies, asked=asked):
+                present = [("other", native, "installed"), *(("tool", *copy) for copy in copies)]
+                result = self.run_with(present, SCRIPT, "--installed", "other", asked)
+                self.assertEqual(result.returncode, answer, result.stdout + result.stderr)
+                self.assertEqual("tool isn't installed for" in result.stderr, answer == 1, result.stderr)
+
+    def test_dev_packages_accept_a_second_architecture_and_refuse_a_missing_or_half_installed_one(self):
+        source = DEV_PACKAGES.read_text()
+        names = source[source.index("libraries=(") + len("libraries=("):].split(")", 1)[0].split()
+        self.assertIn("libasound2t64", names)
+        both = [(name, self.native, "installed") for name in names] + [("libasound2t64", self.foreign, "installed")]
+        broken = [(name, arch, "half-installed" if name == "libasound2t64" and arch == self.native else state) for name, arch, state in both]
+        missing = [copy for copy in both if copy[:2] != ("libasound2t64", self.native)]
+        for copies, answer in ((both, 0), (broken, 1), (missing, 1)):
+            with self.subTest(answer=answer, copies=len(copies)):
+                shutil.rmtree(self.root / "debs", ignore_errors=True)
+                result = self.run_with(copies, DEV_PACKAGES, str(self.root / "debs"))
+                self.assertEqual(result.returncode, answer, result.stdout + result.stderr)
+                self.assertEqual((self.root / "debs/.packages").exists(), answer == 0)
+                self.assertEqual("libasound2t64 isn't installed" in result.stderr, answer == 1, result.stderr)

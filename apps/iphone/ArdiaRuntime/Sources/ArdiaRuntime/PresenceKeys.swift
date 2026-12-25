@@ -1,4 +1,5 @@
 import CryptoKit
+import CryptoTokenKit
 import Foundation
 import LocalAuthentication
 import Security
@@ -66,19 +67,16 @@ actor EnclavePresenceKeys: PresenceKeys {
   }
 
   func open(_ sealed: Data, reason: String) async throws(VaultKeyProblem) -> Data {
-    guard sealed.count > Self.encapsulatedLength else { throw .keyLost }
-    let context = try await authenticated(reason: reason)
     let encapsulated = Data(sealed.prefix(Self.encapsulatedLength))
+    guard sealed.count > Self.encapsulatedLength, (try? P256.KeyAgreement.PublicKey(x963Representation: encapsulated)) != nil
+    else { throw .keyLost }
+    let context = try await authenticated(reason: reason)
     let body = Data(sealed.dropFirst(Self.encapsulatedLength))
     do {
       var opener = try recipient(encapsulated: encapsulated, context: context)
       return try opener.open(body)
-    } catch let problem as VaultKeyProblem {
-      throw problem
-    } catch let error as LAError {
-      throw Self.problem(error)
     } catch {
-      throw .keyLost
+      throw Self.problem(error)
     }
   }
 
@@ -139,6 +137,25 @@ actor EnclavePresenceKeys: PresenceKeys {
     }
   }
 
+  static func problem(_ error: any Error) -> VaultKeyProblem {
+    switch error {
+    case let error as LAError: problem(error)
+    case KeychainProblem.denied, TKError.canceledByUser: .cancelled
+    case KeychainProblem.unavailable: .unavailable
+    case CryptoKitError.underlyingCoreCryptoError: .failed
+    case is CryptoKitError, HPKE.Errors.ciphertextTooShort, KeychainProblem.missing, TKError.corruptedData, TKError.objectNotFound: .keyLost
+    default: .failed
+    }
+  }
+
+  static func unlessMissing(_ read: () throws(KeychainProblem) -> Data) throws(KeychainProblem) -> Data? {
+    do {
+      return try read()
+    } catch .missing {
+      return nil
+    }
+  }
+
   private func publicKey() throws(VaultKeyProblem) -> P256.KeyAgreement.PublicKey {
     do {
       return try P256.KeyAgreement.PublicKey(x963Representation: try KeychainItem.presencePublicKey.read())
@@ -185,25 +202,11 @@ actor EnclavePresenceKeys: PresenceKeys {
   }
 
   private func recipient(encapsulated: Data, context: LAContext) throws -> HPKE.Recipient {
-    if let blob = try? KeychainItem.presenceEnclaveKey.read() {
+    if let blob = try Self.unlessMissing({ () throws(KeychainProblem) -> Data in try KeychainItem.presenceEnclaveKey.read() }) {
       let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: blob, authenticationContext: context)
       return try HPKE.Recipient(privateKey: key, ciphersuite: Self.suite, info: Self.info, encapsulatedKey: encapsulated)
     }
-    let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: try read(.presenceSoftwareKey, context: context))
+    let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: try KeychainItem.presenceSoftwareKey.read(context: context))
     return try HPKE.Recipient(privateKey: key, ciphersuite: Self.suite, info: Self.info, encapsulatedKey: encapsulated)
-  }
-
-  private func read(_ item: KeychainItem, context: LAContext?) throws(VaultKeyProblem) -> Data {
-    do {
-      return try item.read(context: context)
-    } catch .missing {
-      throw .keyLost
-    } catch .denied {
-      throw .cancelled
-    } catch .unavailable {
-      throw .unavailable
-    } catch {
-      throw .failed
-    }
   }
 }

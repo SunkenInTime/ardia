@@ -1,16 +1,17 @@
-use crate::shell::Shell;
-#[cfg(not(windows))]
-use crate::shell::ShellBackend;
-use crate::shell::{DownloadsQuestion, ShellMode};
-#[cfg(not(windows))]
-use ardia_state::{WindowId, windows::WindowKind};
-#[cfg(not(windows))]
-use gpui::AnyWindowHandle;
-use gpui::App;
-use gpui::Window;
 use std::sync::Arc;
+
+use ardia_state::{WindowId, windows::WindowKind};
+use ardia_ui::UtilityWindowKind;
+use gpui::{AnyWindowHandle, App, Window};
+
+use crate::coordinator::AppCoordinator;
+use crate::shell::{DownloadsQuestion, Shell, ShellBackend, ShellMode};
+
 impl ShellBackend for Shell {
-    fn install_controls(cx: &mut App, _: ShellMode) {
+    const QUIT_WORDS: (&str, &str) = ("Quit", "quit");
+    const SHOW_ONBOARDING_INTRO: bool = false;
+
+    fn install_controls(cx: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {
         ardia_ui::alert::install_prompt_builder(cx);
     }
 
@@ -37,6 +38,16 @@ impl ShellBackend for Shell {
         )
         .show(window, cx, &question.title)
     }
+
+    fn utility_placement(_: UtilityWindowKind) -> Option<ardia_ui::UtilityPlacement> {
+        None
+    }
+
+    fn install_identity(_: &mut App) {}
+    fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
+    fn restore_minimized(_: &mut Window) {}
+    fn activate_app(_: &mut App) {}
+    fn dismiss_quit_question(_: u64) {}
 }
 
 pub use crate::linux_update_kind::UpdateNotice;

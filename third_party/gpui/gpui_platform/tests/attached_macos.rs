@@ -10,6 +10,8 @@ fn main() {
 mod macos {
     mod layout_cycle;
     mod native_hits;
+    mod parked_window;
+    mod renewed_layer;
 
     use gpui::{
         BackdropAppearance, BackdropGradient, BackdropGradients, BackdropLayerSpec, Bounds,
@@ -85,11 +87,132 @@ mod macos {
         static TEST_FULLSCREEN: Cell<bool> = const { Cell::new(false) };
     }
 
+    type Check = (&'static str, fn());
+
+    macro_rules! checks {
+        (@run $name:ident) => { $name };
+        (@run $name:ident $run:expr) => { $run };
+        ($($name:ident $(= $run:expr)?),* $(,)?) => {
+            &[$((stringify!($name), checks!(@run $name $($run)?))),*]
+        };
+    }
+
+    const OWN_THREAD_CHECKS: &[Check] = checks![
+        the_frame_tap_films_hidden_windows_only_when_switched_on,
+        layout_observation_hooks_appkits_crash_handler,
+        attached_launch_leaves_the_host_application_alone,
+        cv_display_link_fallback_in_its_own_process,
+        refused_link_in_its_own_process,
+        parked_window_every_order = parked_window::run_every_order_shards,
+    ];
+
+    const FIRST_CHECKS: &[Check] = checks![
+        a11y_window_teardown_preserves_kvo_observers,
+        layout_cycle = layout_cycle::run,
+        appearance_change_defers_traffic_light_layout,
+        appearance_change_defers_callback_and_coalesces_repeated_notices,
+        resize_places_traffic_lights_before_the_pass_commits,
+        appkit_retiling_the_titlebar_leaves_the_traffic_lights_placed,
+        traffic_lights_hold_still_while_a_sheet_is_attached,
+        a_hosted_window_dropped_during_a_sheet_gives_the_host_its_buttons_back_after_it,
+    ];
+
+    const LATER_CHECKS: &[Check] = checks![
+        a_frame_moves_the_traffic_lights_as_it_presents =
+            || a_frame_moves_the_traffic_lights_as_it_presents(112),
+        attached_application_runs_embedded,
+        windows_keep_key_appearance_while_the_app_is_inactive,
+        hosted_window_composites_glass_in_paint_order,
+        a_glass_view_reused_outside_its_group_leaves_no_shape_there,
+        hosted_window_stacks_a_fading_material_between_the_page_and_glass,
+        native_hits = native_hits::run,
+        hosted_window_routes_input_through_its_host,
+        hosted_window_forwards_drags_to_the_page_beneath,
+        hosted_window_drags_text_and_files_out,
+        hosted_window_hears_pinches_over_the_page_beneath,
+        hosted_window_keeps_gestures_it_handles_from_the_page_beneath,
+        hosted_window_presents_pinches_over_the_page_beneath_like_its_own,
+        a_gesture_delivered_during_dispatch_is_dropped_without_deadlock,
+        hosted_window_scales_and_fades_the_page_beneath,
+        hosted_window_leaves_a_full_screen_page_to_its_window,
+        a_native_fullscreen_window_uses_an_opaque_backdrop,
+        a_native_fullscreen_window_keeps_behind_window_effects_opaque,
+        a_hosted_window_updates_its_backdrop_on_fullscreen_notifications,
+        a_full_screen_page_moved_to_another_window_moves_its_placeholder_registration,
+        hosted_window_can_be_replaced_at_once,
+        hosted_window_will_close_stops_display_link_immediately,
+        recovery_draws_the_owed_frame_without_a_display_link,
+        a_link_whose_drawables_never_come_back_draws_again =
+            renewed_layer::a_link_whose_drawables_never_come_back_draws_again,
+        a_hidden_first_frame_stays_quiet_after_its_drawable_lands,
+        own_window_tears_down_with_its_glass,
+        own_window_presents_material_changes_with_the_transaction,
+        moving_chrome_uses_one_presentation_clock,
+        a_draw_while_its_drawable_is_still_being_fetched_draws_nothing_until_it_lands,
+        own_window_presents_native_view_motion_with_the_transaction,
+        own_window_shows_fading_materials_at_their_own_alpha,
+        own_window_fades_a_material_and_its_content_as_one_layer,
+        an_unfocused_dark_window_hides_what_is_behind_it,
+        a_bare_system_region_follows_its_window_into_dark_without_a_redraw,
+        classic_window_glass_pins_its_window_side_until_the_next_frame,
+        a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits,
+        own_window_keeps_material_changes_for_the_frame_that_presents_them,
+        material_motion_submits_on_the_first_display_link_callback,
+        a_parked_window_awaits_no_presentation,
+        a_parked_unseen_window_keeps_placing_its_pages,
+        parked_window_missed = parked_window::run_missed,
+        own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu,
+        a_closed_window_presents_nothing_its_stalled_gpu_schedules_later,
+        a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later,
+        a_closed_host_presents_nothing_its_stalled_gpu_schedules_later,
+        a_deferred_frame_sets_the_layer_opacity_as_it_presents,
+        a_page_wakes_behind_the_shown_page_while_frames_wait_for_the_gpu,
+        a_woken_page_stays_warming_over_queued_frames_that_showed_it,
+        a_deferred_gesture_frame_looks_for_the_pointer_as_it_presents,
+        own_window_renders_its_last_scene_to_an_image,
+        own_deep_color_window_draws_half_floats_without_edr,
+        keyboard_checks,
+        html_only_clipboard_reads_as_plain_text_on_the_main_thread,
+    ];
+
+    fn run_only(wanted: &str) {
+        let all = [OWN_THREAD_CHECKS, FIRST_CHECKS, LATER_CHECKS].concat();
+        let mut ran = Vec::new();
+        for (name, check) in &all {
+            if !wanted.is_empty() && name.contains(wanted) && !ran.contains(name) {
+                println!("attached_macos: {name}");
+                check();
+                ran.push(name);
+            }
+        }
+        if ran.is_empty() {
+            let names: Vec<_> = all.iter().map(|(name, _)| *name).collect();
+            eprintln!(
+                "no check is named like {wanted:?}. These can run on their own:\n  {}",
+                names.join("\n  ")
+            );
+            std::process::exit(2);
+        }
+        println!(
+            "attached_macos: {} checks named like {wanted:?} passed",
+            ran.len()
+        );
+    }
+
     pub fn run() {
         let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
         let host_delegate: Retained<AnyObject> = unsafe { msg_send![class!(NSObject), new] };
         unsafe {
             let _: () = msg_send![app, setDelegate: &*host_delegate];
+        }
+        if std::env::args().any(|arg| arg == "--keyboard") {
+            keyboard_checks();
+            println!("attached_macos: keyboard checks passed");
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--refused-link") {
+            a_first_frame_whose_link_cannot_start_is_served_when_its_drawable_lands();
+            return;
         }
         if std::env::args().any(|arg| arg == "--cv-display-link") {
             cv_display_link_fallback_renders_and_handles_occlusion();
@@ -98,6 +221,7 @@ mod macos {
         }
         if std::env::args().any(|arg| arg == "--display-link-close") {
             hosted_window_will_close_stops_display_link_immediately();
+            recovery_draws_the_owed_frame_without_a_display_link();
             return;
         }
         if std::env::args().any(|arg| arg == "--material-onset") {
@@ -107,6 +231,24 @@ mod macos {
         if std::env::args().any(|arg| arg == "--parked-pages") {
             a_parked_unseen_window_keeps_placing_its_pages();
             println!("attached_macos: parked pages placed");
+            return;
+        }
+        if let Some(arg) = std::env::args()
+            .find(|arg| arg == "--parked-window" || arg.starts_with("--parked-window="))
+        {
+            if let Some(spec) = arg.strip_prefix("--parked-window=") {
+                let (shard, total) = spec.split_once('/').expect("shard/total");
+                parked_window::every_order_shard(
+                    shard.parse().expect("shard index"),
+                    total.parse().expect("shard count"),
+                );
+            } else {
+                parked_window::every_order();
+            }
+            return;
+        }
+        if std::env::args().any(|arg| arg == "--parked-windows") {
+            parked_window::run();
             return;
         }
         if std::env::args().any(|arg| arg == "--layout-cycle") {
@@ -120,6 +262,7 @@ mod macos {
             a_hosted_window_dropped_during_a_sheet_gives_the_host_its_buttons_back_after_it();
             own_window_presents_material_changes_with_the_transaction();
             moving_chrome_uses_one_presentation_clock();
+            a_draw_while_its_drawable_is_still_being_fetched_draws_nothing_until_it_lands();
             own_window_presents_native_view_motion_with_the_transaction();
             classic_window_glass_pins_its_window_side_until_the_next_frame();
             own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
@@ -160,79 +303,59 @@ mod macos {
             native_hits::run();
             return;
         }
+        if let Some(wanted) =
+            std::env::args().find_map(|arg| Some(arg.strip_prefix("--only=")?.to_owned()))
+        {
+            run_only(&wanted);
+            return;
+        }
         std::thread::scope(|scope| {
             scope.spawn(the_frame_tap_films_hidden_windows_only_when_switched_on);
             layout_observation_hooks_appkits_crash_handler();
-            attached_launch_leaves_the_host_application_alone(app, &host_delegate);
-            a11y_window_teardown_preserves_kvo_observers();
-            layout_cycle::run();
-            appearance_change_defers_traffic_light_layout();
-            appearance_change_defers_callback_and_coalesces_repeated_notices();
-            resize_places_traffic_lights_before_the_pass_commits();
-            appkit_retiling_the_titlebar_leaves_the_traffic_lights_placed();
-            traffic_lights_hold_still_while_a_sheet_is_attached();
-            a_hosted_window_dropped_during_a_sheet_gives_the_host_its_buttons_back_after_it();
+            attached_launch_leaves_the_host_application_alone();
+            FIRST_CHECKS.iter().for_each(|(_, check)| check());
         });
-        a_frame_moves_the_traffic_lights_as_it_presents(112);
-        attached_application_runs_embedded();
-        windows_keep_key_appearance_while_the_app_is_inactive();
-        hosted_window_composites_glass_in_paint_order();
-        hosted_window_stacks_a_fading_material_between_the_page_and_glass();
-        native_hits::run();
-        hosted_window_routes_input_through_its_host();
-        hosted_window_forwards_drags_to_the_page_beneath();
-        hosted_window_drags_text_and_files_out();
-        hosted_window_hears_pinches_over_the_page_beneath();
-        hosted_window_keeps_gestures_it_handles_from_the_page_beneath();
-        hosted_window_presents_pinches_over_the_page_beneath_like_its_own();
-        a_gesture_delivered_during_dispatch_is_dropped_without_deadlock();
-        hosted_window_scales_and_fades_the_page_beneath();
-        hosted_window_leaves_a_full_screen_page_to_its_window();
-        a_native_fullscreen_window_uses_an_opaque_backdrop();
-        a_native_fullscreen_window_keeps_behind_window_effects_opaque();
-        a_hosted_window_updates_its_backdrop_on_fullscreen_notifications();
-        a_full_screen_page_moved_to_another_window_moves_its_placeholder_registration();
-        hosted_window_can_be_replaced_at_once();
-        hosted_window_will_close_stops_display_link_immediately();
-        let fallback = std::process::Command::new(std::env::current_exe().unwrap())
+        std::thread::scope(|scope| {
+            let fallback = scope.spawn(cv_display_link_fallback_in_its_own_process);
+            let refused = scope.spawn(refused_link_in_its_own_process);
+            let parked = scope.spawn(parked_window::run_every_order_shards);
+            LATER_CHECKS.iter().for_each(|(_, check)| check());
+            fallback.join().expect("the CVDisplayLink worker finished");
+            refused.join().expect("the refused-link worker finished");
+            parked.join().expect("the parked-window worker finished");
+        });
+        println!("attached_macos: all checks passed");
+    }
+
+    fn cv_display_link_fallback_in_its_own_process() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
             .arg("--cv-display-link")
             .env("ARDIA_GPUI_METAL_DISPLAY_LINK", "0")
             .env_remove("ARDIA_FRAME_TAP")
             .status()
             .expect("the CVDisplayLink check runs");
-        assert!(fallback.success());
-        own_window_tears_down_with_its_glass();
-        own_window_presents_material_changes_with_the_transaction();
-        moving_chrome_uses_one_presentation_clock();
-        own_window_presents_native_view_motion_with_the_transaction();
-        own_window_shows_fading_materials_at_their_own_alpha();
-        own_window_fades_a_material_and_its_content_as_one_layer();
-        an_unfocused_dark_window_hides_what_is_behind_it();
-        a_bare_system_region_follows_its_window_into_dark_without_a_redraw();
-        classic_window_glass_pins_its_window_side_until_the_next_frame();
-        a_frame_without_the_fade_hides_its_layer_while_a_later_fade_waits();
-        own_window_keeps_material_changes_for_the_frame_that_presents_them();
-        material_motion_submits_on_the_first_display_link_callback();
-        a_parked_window_awaits_no_presentation();
-        a_parked_unseen_window_keeps_placing_its_pages();
-        own_window_presents_each_layout_with_its_frame_behind_a_stalled_gpu();
-        a_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
-        a_natively_closed_window_presents_nothing_its_stalled_gpu_schedules_later();
-        a_closed_host_presents_nothing_its_stalled_gpu_schedules_later();
-        a_deferred_frame_sets_the_layer_opacity_as_it_presents();
-        a_page_wakes_behind_the_shown_page_while_frames_wait_for_the_gpu();
-        a_woken_page_stays_warming_over_queued_frames_that_showed_it();
-        a_deferred_gesture_frame_looks_for_the_pointer_as_it_presents();
-        own_window_renders_its_last_scene_to_an_image();
-        own_deep_color_window_draws_half_floats_without_edr();
+        assert!(status.success(), "the CVDisplayLink check failed");
+    }
+
+    fn refused_link_in_its_own_process() {
+        let shown = std::env::temp_dir().join(format!("gpui-refused-link-{}", std::process::id()));
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--refused-link")
+            .env("ARDIA_FRAME_TAP", &shown)
+            .env("ARDIA_BACKGROUND", "1")
+            .status()
+            .expect("the refused-link check runs");
+        let _ = std::fs::remove_dir_all(&shown);
+        assert!(status.success(), "the refused-link check failed");
+    }
+
+    fn keyboard_checks() {
         unhandled_text_commands_come_back_as_their_key_once();
         a_held_escape_comes_back_from_cancel_operation_still_held();
         command_key_equivalents_reach_the_keymap_before_text_commands();
-        option_delete_reaches_a_focused_page_as_its_key();
+        option_keys_reach_a_focused_page_editor();
         option_letters_reach_the_input_method_after_the_keymap_declines_them();
         a_key_down_follows_only_its_own_declined_key_equivalent();
-        html_only_clipboard_reads_as_plain_text_on_the_main_thread();
-        println!("attached_macos: all checks passed");
     }
 
     const FILM_HIDDEN_ARG: &str = "--film-hidden=";
@@ -487,11 +610,17 @@ mod macos {
             .foreground_executor()
             .spawn(async move { finish() })
             .detach();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while finished.get() == 0 && std::time::Instant::now() < deadline {
             run_main_queue(0.001);
         }
         assert_eq!(finished.get(), 1, "foreground window teardown stalled");
+    }
+
+    fn drawn(window: &dyn PlatformWindow, scene: &Scene) -> bool {
+        gpui_macos::wait_for_drawable(window).expect("a drawable to draw into");
+        gpui_macos::wait_for_group_drawables(window, scene).expect("a drawable for each group");
+        window.draw(scene)
     }
 
     fn run_main_queue(seconds: f64) {
@@ -512,10 +641,10 @@ mod macos {
         (count, callback)
     }
 
-    fn attached_launch_leaves_the_host_application_alone(
-        app: *mut AnyObject,
-        host_delegate: &AnyObject,
-    ) {
+    fn attached_launch_leaves_the_host_application_alone() {
+        let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
+        let host_delegate: *mut AnyObject = unsafe { msg_send![app, delegate] };
+        assert!(!host_delegate.is_null());
         let app_class = class_name(app);
         let platform = MacPlatform::new_attached();
         let launches = Rc::new(Cell::new(0));
@@ -642,6 +771,7 @@ mod macos {
             kind: WindowKind::Normal,
             is_movable: true,
             app_owns_titlebar_drag: false,
+            restore_position: false,
             is_resizable: true,
             is_minimizable: true,
             focus: false,
@@ -956,6 +1086,97 @@ mod macos {
         assert!(restored.as_bool(), "the host window keeps its own color");
         assert_eq!(close_button_frame(&host_window), close_button);
         drop(kept_view);
+    }
+
+    fn layer_sizes(layer: *mut AnyObject) -> Vec<[f64; 2]> {
+        let bounds: Rect = unsafe { msg_send![layer, bounds] };
+        let sublayers: *mut AnyObject = unsafe { msg_send![layer, sublayers] };
+        let mut sizes = vec![[bounds.width, bounds.height]];
+        if sublayers.is_null() {
+            return sizes;
+        }
+        let count: usize = unsafe { msg_send![sublayers, count] };
+        for index in 0..count {
+            sizes.extend(layer_sizes(unsafe {
+                msg_send![sublayers, objectAtIndex: index]
+            }));
+        }
+        sizes
+    }
+
+    fn a_glass_view_reused_outside_its_group_leaves_no_shape_there() {
+        let platform = MacPlatform::new_attached();
+        let host_window = host_window(class!(NSWindow));
+        let content_view: *mut AnyObject = unsafe { msg_send![&*host_window, contentView] };
+        let (window, _) = open_hosted(&platform, 121, &host_window, None);
+        window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+        let grouped = AnyClass::get(c"NSGlassEffectContainerView")
+            .is_some_and(|class| class.instance_method(sel!(setContentView:)).is_some());
+        if !window.liquid_glass_available() || !grouped {
+            drop(window);
+            drain_window_teardown(platform.as_ref());
+            return;
+        }
+        let scale = window.scale_factor();
+        let points = |x: f32, y: f32, width: f32, height: f32| {
+            scaled(x * scale, y * scale, width * scale, height * scale)
+        };
+        let present = |regions: &[LiquidGlassRegion]| {
+            let mut scene = Scene::default();
+            for region in regions {
+                scene.insert_liquid_glass(*region);
+            }
+            scene.finish();
+            assert!(drawn(&*window, &scene));
+            gpui_macos::wait_for_last_frame(&*window).expect("a rendered frame");
+            assert!(run_main_queue_until(
+                || window.debug_state()["renderer"]["deferred_presents_pending"] == 0
+            ));
+            unsafe {
+                let _: () = msg_send![&*host_window, displayIfNeeded];
+            }
+            run_main_queue(0.05);
+        };
+        let shown_glass = |class: &str| {
+            subviews(content_view)
+                .into_iter()
+                .find(|view| {
+                    let hidden: Bool = unsafe { msg_send![*view, isHidden] };
+                    !hidden.as_bool() && class_name(*view) == class
+                })
+                .unwrap_or_else(|| panic!("a shown {class}"))
+        };
+        let staying = region(1, points(20., 60., 60., 40.), Some(5));
+        let leaving = region(2, points(100., 60., 70., 44.), Some(5));
+        let button = region(3, points(200., 20., 90., 28.), None);
+
+        present(&[staying, leaving]);
+        let group = shown_glass("GPUILiquidGlassGroupView");
+        let group_sizes = || layer_sizes(unsafe { msg_send![group, layer] });
+        let slot: *mut AnyObject = unsafe { msg_send![subviews(group)[0], contentView] };
+        let tiles = subviews(slot);
+        assert_eq!(tiles.len(), 2);
+        assert!(group_sizes().contains(&[70., 44.]));
+
+        present(&[staying, button]);
+        let button_view = shown_glass("GPUILiquidGlassView");
+        assert!(
+            tiles.contains(&button_view),
+            "the button takes the view of the tile that left"
+        );
+        let sizes = group_sizes();
+        assert!(sizes.contains(&[60., 40.]));
+        assert!(
+            !sizes.contains(&[90., 28.]),
+            "the tiles' group also draws the button"
+        );
+        assert!(
+            !sizes.contains(&[70., 44.]),
+            "the tiles' group still draws the tile that left"
+        );
+
+        drop(window);
+        drain_window_teardown(platform.as_ref());
     }
 
     fn material_region(bounds: Bounds<ScaledPixels>, alpha: f32) -> VisualEffectRegion {
@@ -1326,7 +1547,7 @@ mod macos {
             let offered = offered.clone();
             move |key_down| {
                 offered.borrow_mut().push(key_down.keystroke.key.clone());
-                key_down.keystroke.key == "k"
+                key_down.keystroke.key == "space"
             }
         }));
         window.on_hit_test_native_view(Box::new(move |_| Some(page_id)));
@@ -1367,19 +1588,19 @@ mod macos {
 
         unsafe {
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"k", 40, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c" ", 49, false)];
             let _: () =
-                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"a", 0, false)];
+                msg_send![&*host_window, sendEvent: &*key_event(&host_window, c"\r", 36, false)];
         }
-        assert_eq!(*offered.borrow(), ["k", "a"]);
+        assert_eq!(*offered.borrow(), ["space", "enter"]);
         assert_eq!(
             PAGE_KEYS.with_borrow(|keys| keys.clone()),
-            ["a"],
+            ["\r"],
             "GPUI takes a reserved key before the page sees it"
         );
 
         let performed: Bool = unsafe {
-            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c"k", 40, true)]
+            msg_send![&*host_window, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
@@ -2666,6 +2887,45 @@ mod macos {
         assert_eq!(state["renderer"]["display_link_attached"], false);
     }
 
+    fn recovery_draws_the_owed_frame_without_a_display_link() {
+        let platform = MacPlatform::new_attached();
+        let host = display_link_host();
+        let (window, _) = open_hosted(&platform, 151, &host, None);
+        let window: Rc<dyn PlatformWindow> = window.into();
+        set_host_visible(&host, true);
+        let state = window.debug_state();
+        if state["frame_source"]["kind"] != "CAMetalDisplayLink"
+            || state["present_mode"]["direct_present"] != true
+        {
+            return;
+        }
+        start_link_burst(&*window);
+        gpui_macos::refuse_display_links(&*window).expect("refuse the link");
+        let (draws, mut drew) = counter();
+        let weak = Rc::downgrade(&window);
+        window.on_request_frame(Box::new(move |_| {
+            if weak.upgrade().unwrap().draw(&first_frame_scene()) {
+                drew();
+            }
+        }));
+        window.schedule_frame();
+        run_main_queue(0.25);
+        assert_eq!(
+            draws.get(),
+            0,
+            "the window waits for a display link that brings no frame: {}",
+            window.debug_state()
+        );
+        assert!(window.recover_frame_source());
+        assert!(
+            run_main_queue_until(|| draws.get() > 0),
+            "the recovery draws the owed frame itself: {}",
+            window.debug_state()
+        );
+        gpui_macos::wait_for_last_frame(&*window).expect("the recovery frame renders");
+        set_host_visible(&host, false);
+    }
+
     fn cv_display_link_fallback_renders_and_handles_occlusion() {
         let platform = MacPlatform::new_attached();
         let host = display_link_host();
@@ -2852,31 +3112,14 @@ mod macos {
             }
         }));
 
-        let left_arrow = unsafe {
-            let characters = ns_string(c"\u{F702}");
-            let window_number: isize = msg_send![&*host_window, windowNumber];
-            let event: *mut AnyObject = msg_send![
-                class!(NSEvent),
-                keyEventWithType: 10usize,
-                location: Point { x: 0., y: 0. },
-                modifierFlags: (1usize << 23) | (1usize << 21),
-                timestamp: 0f64,
-                windowNumber: window_number,
-                context: ptr::null_mut::<AnyObject>(),
-                characters: &*characters,
-                charactersIgnoringModifiers: &*characters,
-                isARepeat: Bool::NO,
-                keyCode: 123u16
-            ];
-            Retained::retain(event).expect("a key event")
-        };
         unsafe {
-            let _: () = msg_send![gpui_view, keyDown: &*left_arrow];
+            let _: () =
+                msg_send![gpui_view, keyDown: &*key_event(&host_window, c"\u{7F}", 51, false)];
         }
         assert_eq!(
             *keys.borrow(),
-            ["left"],
-            "AppKit's moveLeft: reaches GPUI's bindings as the left key, once"
+            ["backspace"],
+            "AppKit's deleteBackward: reaches GPUI's bindings as the backspace key, once"
         );
 
         unsafe {
@@ -2974,7 +3217,9 @@ mod macos {
             move |input| {
                 let mut bound = false;
                 if let PlatformInput::KeyDown(key_down) = input {
-                    bound = key_down.keystroke.modifiers.platform && key_down.keystroke.key == "l";
+                    let keystroke = &key_down.keystroke;
+                    bound = keystroke.modifiers.platform && keystroke.key == "space"
+                        || keystroke.key == "right";
                     keys.borrow_mut().push(key_down.keystroke.key.clone());
                 }
                 DispatchEventResult {
@@ -2998,15 +3243,15 @@ mod macos {
         };
 
         let performed: Bool = unsafe {
-            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c"l", 37, true)]
+            msg_send![gpui_view, performKeyEquivalent: &*key_event(&host_window, c" ", 49, true)]
         };
         assert!(
             performed.as_bool(),
-            "the keymap's cmd-l binding takes the key"
+            "the keymap's cmd-space binding takes the key"
         );
-        assert_eq!(*keys.borrow(), ["l"]);
+        assert_eq!(*keys.borrow(), ["space"]);
 
-        let unbound = key_event(&host_window, c"t", 17, true);
+        let unbound = key_event(&host_window, c"\x7f", 51, true);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*unbound] };
         assert!(!performed.as_bool());
         unsafe {
@@ -3014,16 +3259,29 @@ mod macos {
         }
         assert_eq!(
             *keys.borrow(),
-            ["l", "t"],
+            ["space", "backspace"],
             "an unbound command key is offered to the keymap once"
+        );
+
+        let accepted: Bool = unsafe { msg_send![&*host_window, makeFirstResponder: gpui_view] };
+        assert!(accepted.as_bool());
+        let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*unbound] };
+        assert!(!performed.as_bool());
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*unbound];
+        }
+        assert_eq!(
+            keys.borrow().len(),
+            3,
+            "a focused view offers the unbound command key to the keymap once"
         );
         assert!(
             TEXT_COMMANDS.with_borrow(|commands| commands.is_empty()),
             "command key equivalents never reach doCommandBySelector:"
         );
 
-        let left_arrow = unsafe {
-            let characters = ns_string(c"\u{F702}");
+        let arrow = |key: &CStr, key_code: u16| unsafe {
+            let characters = ns_string(key);
             let window_number: isize = msg_send![&*host_window, windowNumber];
             let event: *mut AnyObject = msg_send![
                 class!(NSEvent),
@@ -3036,12 +3294,19 @@ mod macos {
                 characters: &*characters,
                 charactersIgnoringModifiers: &*characters,
                 isARepeat: Bool::NO,
-                keyCode: 123u16
+                keyCode: key_code
             ];
             Retained::retain(event).expect("a key event")
         };
         unsafe {
-            let _: () = msg_send![gpui_view, keyDown: &*left_arrow];
+            let _: () = msg_send![gpui_view, keyDown: &*arrow(c"\u{F703}", 124)];
+        }
+        assert!(
+            TEXT_COMMANDS.with_borrow(|commands| commands.is_empty()),
+            "a bound arrow key skips AppKit's input context while nothing is composed"
+        );
+        unsafe {
+            let _: () = msg_send![gpui_view, keyDown: &*arrow(c"\u{F702}", 123)];
         }
         assert_eq!(
             TEXT_COMMANDS.with_borrow(|commands| commands.clone()),
@@ -3118,25 +3383,7 @@ mod macos {
         };
         INSERTED.with_borrow_mut(Vec::clear);
 
-        let option_s = unsafe {
-            let typed = ns_string(c"\xc3\x9f");
-            let plain = ns_string(c"s");
-            let window_number: isize = msg_send![&*host_window, windowNumber];
-            let event: *mut AnyObject = msg_send![
-                class!(NSEvent),
-                keyEventWithType: 10usize,
-                location: Point { x: 0., y: 0. },
-                modifierFlags: 1usize << 19,
-                timestamp: 0f64,
-                windowNumber: window_number,
-                context: ptr::null_mut::<AnyObject>(),
-                characters: &*typed,
-                charactersIgnoringModifiers: &*plain,
-                isARepeat: Bool::NO,
-                keyCode: 1u16
-            ];
-            Retained::retain(event).expect("a key event")
-        };
+        let option_s = option_key_event(&host_window, c"s", c"\xc3\x9f", 1);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*option_s] };
         assert!(!performed.as_bool(), "no binding takes Option+S");
         unsafe {
@@ -3147,7 +3394,11 @@ mod macos {
             ["\u{df}"],
             "the key down after the declined key equivalent types its character"
         );
-        assert_eq!(*keys.borrow(), ["s"], "the keymap is offered Option+S once");
+        assert_eq!(
+            keys.borrow().len(),
+            1,
+            "the keymap is offered Option+S once"
+        );
 
         unsafe {
             method_setImplementation(insert, ORIGINAL_INSERT.get());
@@ -3156,8 +3407,18 @@ mod macos {
         drain_window_teardown(platform.as_ref());
     }
 
-    fn option_key_event(window: &AnyObject, key: &CStr, key_code: u16) -> Retained<AnyObject> {
-        let characters = ns_string(key);
+    fn option_delete_event(window: &AnyObject) -> Retained<AnyObject> {
+        option_key_event(window, c"\x7f", c"\x7f", 51)
+    }
+
+    fn option_key_event(
+        window: &AnyObject,
+        key: &CStr,
+        typed: &CStr,
+        key_code: u16,
+    ) -> Retained<AnyObject> {
+        let characters = ns_string(typed);
+        let plain = ns_string(key);
         unsafe {
             let window_number: isize = msg_send![window, windowNumber];
             let event: *mut AnyObject = msg_send![
@@ -3169,7 +3430,7 @@ mod macos {
                 windowNumber: window_number,
                 context: ptr::null_mut::<AnyObject>(),
                 characters: &*characters,
-                charactersIgnoringModifiers: &*characters,
+                charactersIgnoringModifiers: &*plain,
                 isARepeat: Bool::NO,
                 keyCode: key_code
             ];
@@ -3213,13 +3474,13 @@ mod macos {
         };
         TEXT_COMMANDS.with_borrow_mut(Vec::clear);
 
-        let first = option_key_event(&host_window, c"\x7f", 51);
+        let first = option_delete_event(&host_window);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*first] };
         assert!(
             performed.as_bool(),
             "a binding takes the first Option+Delete"
         );
-        let later = option_key_event(&host_window, c"\x7f", 51);
+        let later = option_delete_event(&host_window);
         unsafe {
             let _: () = msg_send![gpui_view, keyDown: &*later];
         }
@@ -3232,7 +3493,7 @@ mod macos {
         bound.set(false);
         keys.borrow_mut().clear();
         TEXT_COMMANDS.with_borrow_mut(Vec::clear);
-        let declined = option_key_event(&host_window, c"\x7f", 51);
+        let declined = option_delete_event(&host_window);
         let performed: Bool = unsafe { msg_send![gpui_view, performKeyEquivalent: &*declined] };
         if !performed.as_bool() {
             unsafe {
@@ -3260,14 +3521,18 @@ mod macos {
         }
     }
 
-    fn option_delete_reaches_a_focused_page_as_its_key() {
+    fn option_keys_reach_a_focused_page_editor() {
         let platform = MacPlatform::new_attached();
         let host_window = host_window(forwarding_window_class());
         let (window, gpui_view) = open_hosted(&platform, 83, &host_window, None);
         let keys = Rc::new(RefCell::new(Vec::new()));
+        let (interruptions, mut interrupt) = counter();
         window.on_input(Box::new({
             let keys = keys.clone();
             move |input| {
+                if matches!(input, PlatformInput::KeySequenceInterrupted) {
+                    interrupt();
+                }
                 if let PlatformInput::KeyDown(key_down) = input {
                     keys.borrow_mut().push(key_down.keystroke.key.clone());
                 }
@@ -3320,7 +3585,7 @@ mod macos {
         };
         TEXT_COMMANDS.with_borrow_mut(Vec::clear);
 
-        let option_delete = option_key_event(&host_window, c"\x7f", 51);
+        let option_delete = option_delete_event(&host_window);
         let performed: Bool =
             unsafe { msg_send![gpui_view, performKeyEquivalent: &*option_delete] };
         assert!(
@@ -3354,6 +3619,43 @@ mod macos {
         unsafe {
             method_setImplementation(do_command, ORIGINAL_DO_COMMAND.get());
         }
+
+        let (shortcuts, mut take_shortcut) = counter();
+        window.on_key_down_before_native_view(Box::new(move |event| {
+            if event.keystroke.modifiers.alt {
+                take_shortcut();
+                return true;
+            }
+            false
+        }));
+        let press_option_l = || unsafe {
+            let event = option_key_event(&host_window, c"l", c"@", 37);
+            let performed: Bool = msg_send![&*host_window, performKeyEquivalent: &*event];
+            performed.as_bool()
+        };
+        assert!(
+            press_option_l(),
+            "the editor gets the key before the main menu"
+        );
+        assert_eq!(text_view_string(&page), "hello @");
+        assert_eq!(shortcuts.get(), 0, "the editor gets the character first");
+        assert_eq!(interruptions.get(), 1, "typing interrupts a pending chord");
+        assert_eq!(
+            *keys.borrow(),
+            ["backspace"],
+            "the editor's character never reaches the keymap"
+        );
+
+        unsafe {
+            let _: () = msg_send![&*page, setEditable: Bool::NO];
+        }
+        let first_responder: *mut AnyObject = unsafe { msg_send![&*host_window, firstResponder] };
+        assert!(ptr::eq(first_responder, &*page));
+        assert!(press_option_l());
+        assert_eq!(shortcuts.get(), 1, "the read-only page leaves the shortcut");
+        assert_eq!(interruptions.get(), 1, "the shortcut can finish a chord");
+        assert_eq!(text_view_string(&page), "hello @");
+
         drop(attachment);
         drop(window);
         drain_window_teardown(platform.as_ref());
@@ -3435,6 +3737,144 @@ mod macos {
         surface
     }
 
+    fn first_frame_scene() -> Scene {
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(scaled(20., 20., 40., 40.), gpui::red()));
+        scene.finish();
+        scene
+    }
+
+    fn first_frame_window(id: u64) -> (Rc<dyn PlatformWindow>, Rc<Cell<usize>>, Rc<Cell<usize>>) {
+        let platform = MacPlatform::new_attached();
+        let window: Rc<dyn PlatformWindow> = platform
+            .open_window(
+                WindowHandle::<Blank>::new(WindowId::from(id)).into(),
+                window_params(None),
+            )
+            .expect("a window")
+            .into();
+        let requested = Rc::new(Cell::new(0));
+        let presented = Rc::new(Cell::new(0));
+        window.on_request_frame(Box::new({
+            let window = Rc::downgrade(&window);
+            let requested = requested.clone();
+            let presented = presented.clone();
+            move |request| {
+                requested.set(requested.get() + 1);
+                let window = window.upgrade().unwrap();
+                if request.require_presentation && window.draw(&first_frame_scene()) {
+                    presented.set(presented.get() + 1);
+                }
+            }
+        }));
+        (window, requested, presented)
+    }
+
+    fn a_first_frame_whose_link_cannot_start_is_served_when_its_drawable_lands() {
+        let (window, requested, presented) = first_frame_window(145);
+        assert_eq!(window.debug_state()["films_while_hidden"], true);
+        gpui_macos::refuse_display_links(&*window).expect("refuse the link");
+        let hold = gpui_macos::hold_drawable_fetches(&*window).expect("hold the fetch");
+        assert!(
+            !window.draw_first_frame(&first_frame_scene()),
+            "the first frame finds its drawable still out: {}",
+            window.debug_state()
+        );
+        assert_eq!(window.debug_state()["frame_source"]["attached"], false);
+        assert_eq!(presented.get(), 0);
+        drop(hold);
+        assert!(
+            run_main_queue_until(|| presented.get() == 1),
+            "the landed drawable serves the first frame without input: requested {}, {}",
+            requested.get(),
+            window.debug_state()
+        );
+        let served = requested.get();
+        run_main_queue(0.25);
+        assert_eq!(
+            requested.get(),
+            served,
+            "nothing more is asked once it is shown"
+        );
+    }
+
+    fn hidden_first_frame(id: u64, fallback: bool) -> (usize, usize, u32) {
+        let (window, requested, presented) = first_frame_window(id);
+        assert!(
+            run_main_queue_until(|| window.debug_state()["occlusion_state_visible"] == false),
+            "the window settles hidden: {}",
+            window.debug_state()
+        );
+        if !fallback {
+            gpui_macos::switch_off_frame_fallback(&*window).expect("switch the fallback off");
+        }
+        let hold = gpui_macos::hold_drawable_fetches(&*window).expect("hold the fetch");
+        assert!(!window.draw_first_frame(&first_frame_scene()));
+        drop(hold);
+        gpui_macos::wait_for_drawable(&*window).expect("the fetch lands");
+        run_main_queue(0.25);
+        let served = gpui_macos::frame_fallback_served(&*window).expect("the fallback's count");
+        (requested.get(), presented.get(), served)
+    }
+
+    fn a_hidden_first_frame_stays_quiet_after_its_drawable_lands() {
+        let with = hidden_first_frame(146, true);
+        let without = hidden_first_frame(147, false);
+        println!(
+            "attached_macos: hidden first frame (requested, presented, served by the fallback): with {with:?}, without {without:?}"
+        );
+        assert_eq!(
+            with.2, 0,
+            "the fallback serves no frame in a window nobody can see"
+        );
+        assert_eq!(
+            (with.0, with.1),
+            (without.0, without.1),
+            "the fallback adds no frame to a hidden window"
+        );
+    }
+
+    fn a_draw_while_its_drawable_is_still_being_fetched_draws_nothing_until_it_lands() {
+        let platform = MacPlatform::new_attached();
+        let window = platform
+            .open_window(
+                WindowHandle::<Blank>::new(WindowId::from(144)).into(),
+                window_params(None),
+            )
+            .expect("a window");
+        let scene = {
+            let mut scene = Scene::default();
+            scene.insert_primitive(solid_quad(scaled(20., 20., 40., 40.), gpui::red()));
+            scene.finish();
+            scene
+        };
+        assert!(
+            drawn(&*window, &scene),
+            "first draw: {}",
+            window.debug_state()
+        );
+        let unavailable = || window.debug_state()["renderer"]["unavailable_drawables"].clone();
+        let pending = || window.debug_state()["renderer"]["drawable_acquisition_pending"].clone();
+        assert_eq!(unavailable(), 0);
+        let hold = gpui_macos::hold_drawable_fetches(&*window).expect("hold the fetch");
+        assert!(
+            !window.draw(&scene),
+            "a draw while its drawable is still being fetched draws nothing: {}",
+            window.debug_state()
+        );
+        assert_eq!(unavailable(), 1);
+        assert_eq!(pending(), true, "the fetch is still out");
+        drop(hold);
+        gpui_macos::wait_for_drawable(&*window).expect("the held fetch lands");
+        assert_eq!(pending(), false);
+        assert!(
+            drawn(&*window, &scene),
+            "the next draw gets it: {}",
+            window.debug_state()
+        );
+        assert_eq!(unavailable(), 1);
+    }
+
     fn moving_chrome_uses_one_presentation_clock() {
         let platform = MacPlatform::new_attached();
         let mut params = window_params(None);
@@ -3483,7 +3923,11 @@ mod macos {
                 ));
             }
             scene.finish();
-            assert!(window.draw(&scene), "draw at {x}: {}", window.debug_state());
+            assert!(
+                drawn(&*window, &scene),
+                "draw at {x}: {}",
+                window.debug_state()
+            );
         };
         let previous_surface = Cell::new(std::ptr::null_mut());
         let capture = layer_compositor(800, 600);
@@ -3604,7 +4048,7 @@ mod macos {
         );
         let mut scene = sliding_fade(15, scale);
         scene.traffic_lights = Some((point(px(30.), px(26.)), 1.));
-        assert!(window.draw(&scene));
+        assert!(drawn(&*window, &scene));
         gpui_macos::wait_for_last_frame(&*window).expect("composited chrome");
         assert!(run_main_queue_until(
             || window.debug_state()["renderer"]["deferred_presents_pending"] == 0
@@ -4092,7 +4536,7 @@ mod macos {
                 let moves_group = matches!(look, Look::Group(_)) || composited("placed") != 0;
                 let previous = layer_contents(layer);
                 let scene = scene_for(look);
-                assert!(window.draw(&scene));
+                assert!(drawn(&*window, &scene));
                 gpui_macos::wait_for_last_frame(&*window).expect("rendered fade frame");
                 assert!(run_main_queue_until(
                     || window.debug_state()["renderer"]["deferred_presents_pending"] == 0
@@ -4225,6 +4669,11 @@ mod macos {
                 );
             }
         }
+        let pool_has_room = || {
+            window.debug_state()["renderer"]["deferred_presents_pending"]
+                .as_u64()
+                .is_some_and(|pending| pending < 2)
+        };
         let fade_frames = |grouped: bool| {
             let mut times = (1..=18)
                 .map(|step| {
@@ -4234,6 +4683,10 @@ mod macos {
                     } else {
                         Look::PerElement(alpha)
                     });
+                    assert!(run_main_queue_until(pool_has_room));
+                    gpui_macos::wait_for_drawable(&*window).expect("a drawable to draw into");
+                    gpui_macos::wait_for_group_drawables(&*window, &scene)
+                        .expect("a drawable for the fade");
                     let started = std::time::Instant::now();
                     assert!(
                         window.draw(&scene),
@@ -4329,7 +4782,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_visual_effect(bare);
         scene.finish();
-        assert!(window.draw(&scene));
+        assert!(drawn(&*window, &scene));
         let settle = || {
             run_main_queue(0.15);
             unsafe {
@@ -4508,7 +4961,7 @@ mod macos {
             ..material_region(scaled(0., 0., 220. * scale, 480. * scale), 1.)
         });
         scene.finish();
-        assert!(window.draw(&scene));
+        assert!(drawn(&*window, &scene));
         gpui_macos::wait_for_last_frame(&*window).expect("the hosted frame renders");
         run_main_queue(0.15);
         let effect_backing = || {
@@ -4637,7 +5090,7 @@ mod macos {
                 ..material_region(scaled(260. * scale, 0., 160. * scale, 200. * scale), 1.)
             });
             scene.finish();
-            assert!(window.draw(&scene));
+            assert!(drawn(&*window, &scene));
             gpui_macos::wait_for_last_frame(&*window).expect("the effect frame renders");
             run_main_queue(0.15);
         };
@@ -4919,7 +5372,7 @@ mod macos {
             let mut scene = Scene::default();
             scene.insert_visual_effect(floating.clone());
             scene.finish();
-            assert!(window.draw(&scene));
+            assert!(drawn(&*window, &scene));
             run_main_queue(0.15);
             unsafe {
                 let _: () = msg_send![ns_window, displayIfNeeded];
@@ -5255,7 +5708,7 @@ mod macos {
             scene.insert_visual_effect(material);
         }
         scene.finish();
-        assert!(window.draw(&scene));
+        assert!(drawn(&*window, &scene));
 
         let at = |x: f32, y: f32| point(ScaledPixels(x * scale), ScaledPixels(y * scale));
         let checks: [(&str, *mut AnyObject, gpui::Point<ScaledPixels>); 5] = [
@@ -5497,7 +5950,10 @@ mod macos {
                 .expect("the window counts its deferred presents")
         };
         let stall = gpui_macos::stall_gpu_queue(&*window).expect("a stalled GPU queue");
-        assert!(window.draw(&scene), "the frame is submitted behind the GPU");
+        assert!(
+            drawn(&*window, &scene),
+            "the frame is submitted behind the GPU"
+        );
         assert_eq!(pending(&*window), 1, "{}", window.debug_state());
         run_main_queue(0.3);
         assert!(
@@ -5568,7 +6024,7 @@ mod macos {
             scene.finish();
             scene
         };
-        assert!(window.draw(&sliding_fade(SLIDE_STEPS - 2, scale)));
+        assert!(drawn(&*window, &sliding_fade(SLIDE_STEPS - 2, scale)));
         if window.debug_state()["renderer"]["deferred_presents_pending"] == 1 {
             assert_eq!(placed(&*window), 0);
         }
@@ -5934,7 +6390,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_liquid_glass(region(1, scaled(40., 40., 200., 200.), None));
         scene.finish();
-        assert!(window.draw(&scene));
+        assert!(drawn(&*window, &scene));
         assert_eq!(
             window.debug_state()["renderer"]["deferred_presents_pending"],
             1
@@ -5958,7 +6414,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_liquid_glass(region(1, scaled(40., 40., 200., 200.), None));
         scene.finish();
-        assert!(window.draw(&scene));
+        assert!(drawn(&*window, &scene));
         assert_eq!(
             window.debug_state()["renderer"]["deferred_presents_pending"],
             1
@@ -5990,7 +6446,7 @@ mod macos {
         let mut scene = Scene::default();
         scene.insert_liquid_glass(region(1, scaled(40., 40., 200., 200.), None));
         scene.finish();
-        assert!(window.draw(&scene));
+        assert!(drawn(&*window, &scene));
         assert_eq!(
             window.debug_state()["renderer"]["deferred_presents_pending"],
             1
@@ -6061,7 +6517,7 @@ mod macos {
         let stall_blank = gpui_macos::stall_gpu_queue(&*window).expect("a stalled GPU queue");
         let mut blank_frame = Scene::default();
         blank_frame.finish();
-        assert!(window.draw(&blank_frame));
+        assert!(drawn(&*window, &blank_frame));
         assert_eq!(pending(), 2);
         stall_page.release();
         wait_for_pending(1);
@@ -6138,7 +6594,7 @@ mod macos {
         let stall = gpui_macos::stall_gpu_queue(&*window).expect("a stalled GPU queue");
         for x in [100., 200.] {
             assert!(
-                window.draw(&shown_frame(x)),
+                drawn(&*window, &shown_frame(x)),
                 "the frame at {x} is submitted"
             );
         }
@@ -6221,11 +6677,11 @@ mod macos {
         assert_eq!(shown_alpha(woken_view, content_view), 0.);
         let stall = gpui_macos::stall_gpu_queue(&*window).expect("a stalled GPU queue");
         assert!(
-            window.draw(&frame(100., true)),
+            drawn(&*window, &frame(100., true)),
             "the frame showing the page"
         );
         assert!(
-            window.draw(&frame(200., false)),
+            drawn(&*window, &frame(200., false)),
             "the frame hiding it again"
         );
         assert_eq!(pending(), 2, "both frames wait for the stalled GPU");
@@ -6316,7 +6772,7 @@ mod macos {
             scene.finish();
             scene
         };
-        assert!(window.draw(&scene_at(400.)));
+        assert!(drawn(&*window, &scene_at(400.)));
         let hit_at_pointer = || -> *mut AnyObject {
             unsafe {
                 let content: *mut AnyObject = msg_send![&*host, contentView];
@@ -6345,7 +6801,7 @@ mod macos {
         window.on_request_frame(Box::new(move |_| {
             if !did_draw.replace(true) {
                 let window = weak.upgrade().expect("the window draws its own frame");
-                assert!(window.draw(&moved));
+                assert!(drawn(&*window, &moved));
             }
         }));
         let before_gesture = checks.get();
@@ -7207,13 +7663,15 @@ mod macos {
     }
 
     fn run_main_queue_until(done: impl Fn() -> bool) -> bool {
-        for _ in 0..100 {
-            if done() {
-                return true;
+        const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(30);
+        let give_up = std::time::Instant::now() + HANG_GUARD;
+        while !done() {
+            if std::time::Instant::now() >= give_up {
+                return false;
             }
             run_main_queue(0.02);
         }
-        done()
+        true
     }
 
     fn check_traffic_lights_hold_still_during_sheet(

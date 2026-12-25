@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { randomBytes } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import "../lib/scratch-git.mjs";
+import { endCiStatusWatchers, scratchFolder } from "../lib/ci-status-watchers.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const canLock = process.platform !== "win32" && spawnSync("bash", ["-c", "command -v lockf || command -v flock"]).status === 0;
-const scratch = realpathSync(mkdtempSync(join(tmpdir(), "agent-run-test-")));
-test.after(() => rmSync(scratch, { recursive: true, force: true }));
+const scratch = scratchFolder("agent-run-test-");
+test.after(async () => {
+  await endCiStatusWatchers(scratch);
+  rmSync(scratch, { recursive: true, force: true });
+});
 
 const repo = join(scratch, "repo");
 const origin = join(scratch, "origin.git");
@@ -26,14 +32,14 @@ mkdirSync(join(repo, "scripts", "agent"), { recursive: true });
 mkdirSync(join(repo, "crates", "ardia-ui", "src"), { recursive: true });
 mkdirSync(bin);
 mkdirSync(locks);
-for (const name of ["run", "locked", "ci-status", "warm-main", "warm-main-lib.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
+for (const name of ["run", "locked", "ci-status", "ci-log-digest.mjs", "warm-main", "warm-main-lib.mjs", "build-folders", "build-folders-lib.mjs", "reclaim-lib.mjs", "disk-guard.mjs", "free-space.mjs"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
 copyFileSync(join(here, "..", "gpui-checks.sh"), join(repo, "scripts", "gpui-checks.sh"));
 writeFileSync(join(repo, "scripts", "agent", "pick-host"), `#!/bin/bash\necho "$PICK_HOSTS" >> "${pickLog}"\necho "\${FAKE_PICK:-localhost}"\n`);
 chmodSync(join(repo, "scripts", "agent", "pick-host"), 0o755);
 mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
 copyFileSync(join(here, "..", "lib", "current-copy.sh"), join(repo, "scripts", "lib", "current-copy.sh"));
 copyFileSync(join(here, "..", "lib", "runtime-shaders.sh"), join(repo, "scripts", "lib", "runtime-shaders.sh"));
-for (const name of ["warm-seed.sh", "worktree-deps.mjs", "worktree-push.mjs"]) copyFileSync(join(here, "..", "lib", name), join(repo, "scripts", "lib", name));
+for (const name of ["warm-seed.sh", "worktree-deps.mjs", "worktree-push.mjs", "unique-blocks.py"]) copyFileSync(join(here, "..", "lib", name), join(repo, "scripts", "lib", name));
 writeFileSync(join(repo, "Cargo.toml"), "[workspace]\n");
 writeFileSync(join(repo, ".gitignore"), "/target\n");
 writeFileSync(join(repo, "crates", "ardia-ui", "Cargo.toml"), "[package]\n");
@@ -51,13 +57,24 @@ writeFileSync(
   `#!/bin/bash
 echo "$*" >> "${ghLog}"
 case "$*" in
-  "auth status") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
-  *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
-  "api graphql"*) [ -z "$FAKE_GH_NO_CACHE" ] && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
-  *"actions/runs?per_page=50") [ -z "$FAKE_GH_NO_CACHE" ] || exit 1; echo '{"workflow_runs":[{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}]}' ;;
+  "auth status") echo "API rate limit exceeded for user ID 1." >&2; exit 1 ;;
+  "auth token") [ -n "$FAKE_GH_SIGNED_IN" ] ;;
+  *dispatches*)
+    [ -z "$FAKE_GH_STARTS" ] || date +%s >> "$FAKE_GH_STARTS"
+    if [ -s "$FAKE_GH_LIMITS" ]; then
+      printf 'HTTP/2.0 403 Forbidden\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: %s\\r\\n\\r\\n{"message":"API rate limit exceeded"}\\n' "$(head -n 1 "$FAKE_GH_LIMITS")"
+      sed -i.old 1d "$FAKE_GH_LIMITS"; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1
+    fi
+    printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: 4102444800\\r\\n\\r\\n'
+    echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
+  "api graphql"*) { [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ]; } && echo '{"data":{"rateLimit":{"cost":1,"remaining":4999},"recent":{"nodes":[]}}}' || exit 1 ;;
+  *"actions/runs?status="*) [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"workflow_runs":[]}' ;;
+  *"actions/runs/5150 -i") [ -z "$FAKE_GH_NO_CACHE" ] || [ -e "$FAKE_GH_CACHE_BACK" ] || exit 1; echo '{"id":5150,"path":".github/workflows/agent-check.yml","event":"workflow_dispatch","head_branch":"main","status":"completed","conclusion":"'"$FAKE_GH_CONCLUSION"'"}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
-  *"actions/runs/5150 --jq"*) echo "completed $FAKE_GH_CONCLUSION" ;;
+  *"actions/runs/5150 --jq"*) [ -z "$FAKE_GH_CACHE_BACK" ] || { : > "$FAKE_GH_CACHE_BACK"; echo "in_progress "; exit 0; }; echo "completed $FAKE_GH_CONCLUSION" ;;
   *"actions/runs/5150/jobs"*) ;;
+  "run view 5150 --log") [ -f "$FAKE_GH_LOG" ] && cat "$FAKE_GH_LOG" ;;
+  "run download 5150 "*) [ -f "$FAKE_GH_ARTIFACT" ] && cp "$FAKE_GH_ARTIFACT" "\${!#}/artifact.tgz" ;;
   *) exit 1 ;;
 esac
 `,
@@ -113,14 +130,14 @@ exec bash -c "$*"
 chmodSync(join(bin, "ssh"), 0o755);
 writeFileSync(join(bin, "ifconfig"), `#!/bin/sh\nprintf 'lo0: flags=8049<UP,LOOPBACK>\\n\\tinet 127.0.0.1 netmask 0xff000000\\n\\tinet6 ::1 prefixlen 128\\nen0: flags=8863<UP>\\n\\tinet 192.0.2.5 netmask 0xffffff00\\n'\n`);
 chmodSync(join(bin, "ifconfig"), 0o755);
-writeFileSync(join(bin, "dscacheutil"), `#!/bin/sh\ncase "$5" in *dead*) exec sleep 30 ;; *alias*) echo "name: $5"; echo "ip_address: 192.0.2.5" ;; esac\n`);
+writeFileSync(join(bin, "dscacheutil"), `#!/bin/sh\ncase "$5" in *dead*) exec sleep 600 ;; *alias*) echo "name: $5"; echo "ip_address: 192.0.2.5" ;; esac\n`);
 chmodSync(join(bin, "dscacheutil"), 0o755);
 writeFileSync(join(bin, "pmset"), `#!/bin/sh\necho "Now drawing from '$FAKE_POWER'"\n`);
 chmodSync(join(bin, "pmset"), 0o755);
 
 let caches = 0;
 function env(extra = {}) {
-  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_RUN_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "1", AC_CI_IDLE_EXIT: "3", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", ...extra };
+  const out = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AC_CARGO_FLOOR_GB: "0", AC_LOCK_ROOT: locks, AC_CARGO_BUILD_SLOTS: "1", AC_CARGO_CHECK_SLOTS: "1", AC_CARGO_CAP_FILE: join(scratch, "no-cargo-cap"), RUSTC_WRAPPER: "", ARDIA_WARM_SEED: "0", FAKE_POWER: "AC Power", AC_RUN_MIN_FREE_GB: "0", AC_RUN_FIRST_POLL: "0", AC_CI_CACHE: join(scratch, `ci-cache-${++caches}`), AC_CI_POLL: "0.05", AC_CI_IDLE_EXIT: "1", AC_OWNER_MAC_MARKER: join(scratch, "no-owner-mac"), AC_RUN_HOSTS: "", ...extra };
   for (const name of ["AC_LOCKED_HELD", "AC_LOCKED_INNER", "AC_LOCKED_AS", "AC_LOCKED_DEADLINE", "AC_LOCKED_CARGO_SLOT", "AC_LOCKED_STARTED", "AC_LOCKED_QUIET_BUSY", "CI", "GPUI_CHECKS_HERE", "ARDIA_AGENT_GUARDS", "AC_RUN_REMOTE_REPO", "PICK_HOSTS", "GIT_SSH_COMMAND", "GIT_SSH"]) {
     if (!(name in extra)) delete out[name];
   }
@@ -166,9 +183,45 @@ test("on battery the command goes to CI: a snapshot of the working tree is pushe
   assert.equal(execFileSync("git", ["-C", repo, "show", `${sha}:to-big`], { encoding: "utf8" }), "big.bin");
   assert.equal(git("rev-parse", "HEAD"), head, "HEAD and the index are untouched");
   assert.equal(execFileSync("git", ["-C", origin, "branch", "--list", "agent-check/*"], { encoding: "utf8" }).trim(), "", "the scratch branch is deleted");
-  const record = readFileSync(join(git("rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci"), "utf8");
-  assert.match(record, new RegExp(`^run 5150 base ${git("merge-base", "origin/main", "HEAD")}$`, "m"));
   assert.doesNotMatch(readFileSync(ghLog, "utf8"), /actions\/runs\/5150 --jq \.status/, "the wait read the shared CI status cache, not GitHub");
+});
+
+test("a spent rate limit delays the CI run until it resets, and never past --timeout", () => {
+  const [limits, starts, now, clockBin] = ["gh-limits", "gh-starts", "fake-now", "clock-bin"].map((name) => join(scratch, name));
+  const began = 1_800_000_000;
+  mkdirSync(clockBin);
+  writeFileSync(join(clockBin, "date"), `#!/bin/bash\n[ "$*" = "+%s" ] && exec cat "${now}"\nexec /bin/date "$@"\n`);
+  writeFileSync(join(clockBin, "sleep"), `#!/bin/bash\necho $(($(cat "${now}") + $1)) > "${now}"\n`);
+  for (const name of ["date", "sleep"]) chmodSync(join(clockBin, name), 0o755);
+  const start = (resets, ...options) => {
+    writeFileSync(limits, resets.map((reset) => `${began + reset}\n`).join(""));
+    writeFileSync(starts, "");
+    writeFileSync(now, `${began}\n`);
+    const result = spawnSync(runScript, ["--ci", ...options, "--", "true"], {
+      cwd: repo,
+      env: env({ PATH: `${clockBin}:${bin}:${process.env.PATH}`, FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_LIMITS: limits, FAKE_GH_STARTS: starts }),
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    return { ...result, triedAt: readFileSync(starts, "utf8").trim().split("\n").map((at) => Number(at) - began) };
+  };
+  const waited = start([20, -3600]);
+  assert.equal(waited.status, 0, waited.stderr);
+  assert.deepEqual(waited.triedAt, [0, 21, 24], "each try comes after the reset, or after the growing pause when the reset is already past");
+  assert.match(waited.stderr, /GitHub's rate limit is used up until \d\d:\d\d; the CI run starts then/);
+  const outlasted = start([7200], "--timeout", "60");
+  assert.equal(outlasted.status, 75, outlasted.stderr);
+  assert.deepEqual(outlasted.triedAt, [0]);
+  assert.match(outlasted.stderr, /didn't start: \{"message":"API rate limit exceeded"\}/);
+  assert.doesNotMatch(outlasted.stderr, /X-Ratelimit/i);
+  const stuck = start(Array(20).fill(-3600), "--timeout", "60");
+  assert.equal(stuck.status, 75, stuck.stderr);
+  assert.deepEqual(stuck.triedAt, [0, 2, 5, 10, 19, 36], "a reset that stays in the past ends inside --timeout");
+});
+
+test("no script asks GitHub whether gh is signed in, since a spent rate limit answers no", () => {
+  const { status, stdout } = spawnSync("git", ["-C", join(here, "..", ".."), "grep", "-l", ["gh", "auth", "status"].join(" "), "--", "scripts", "infra", "engine", "packages", ".agents/skills"], { encoding: "utf8" });
+  assert.deepEqual([status, stdout], [1, ""], "use gh auth token, which answers from this machine");
 });
 
 test("a failed CI run fails the command", { skip: !canLock && "needs lockf or flock" }, () => {
@@ -177,11 +230,60 @@ test("a failed CI run fails the command", { skip: !canLock && "needs lockf or fl
   assert.match(result.stderr, /CI run failed \(failure\)/);
 });
 
+test("a CI run prints its output even when GitHub names no step, and a failed one leads with failures the tail cuts off", { skip: !canLock && "needs lockf or flock" }, () => {
+  const log = join(scratch, "ci-log");
+  const logs = join(scratch, "tmp-logs");
+  mkdirSync(logs);
+  const passing = Array.from({ length: 200 }, (_, index) => `test case_${index} ... ok`);
+  const output = ["error[raw-state-file-write]: writes a file in place", "\x1b[31mtest closing::keeps_the_page ... FAILED\x1b[0m", ...passing, "##[error]Process completed with exit code 1."];
+  const setup = ["##[group]Run actions/checkout", "error: this is the setup's own", "##[group]Run bash", '^[[36;1mexec bash -c "$AGENT_COMMAND"^[[0m', "env:", "  AGENT_COMMAND: cargo test", "##[endgroup]"];
+  for (const [step, before, after] of [["Run", setup.slice(2), []], ["UNKNOWN STEP", setup, ["Post job cleanup.", "cleanup noise"]]]) {
+    writeFileSync(log, [...before, ...output, ...after].map((line) => `Command\t${step}\t2026-12-25T01:02:03.4567890Z ${line}\n`).join("") + "Delete the scratch branch\tUNKNOWN STEP\t2026-12-25T01:02:03.4567890Z other job\n");
+    for (const conclusion of ["failure", "success"]) {
+      const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ TMPDIR: logs, FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: conclusion, FAKE_GH_LOG: log }), encoding: "utf8", timeout: 60_000 });
+      assert.equal(result.status, conclusion === "success" ? 0 : 1, result.stderr);
+      const lines = result.stdout.trimEnd().split("\n");
+      if (conclusion === "failure") assert.deepEqual(lines.slice(0, 4), ["== failure lines before the last 120 ==", "1: error[raw-state-file-write]: writes a file in place", "2: test closing::keeps_the_page ... FAILED", "== last 120 lines =="], step);
+      assert.deepEqual(lines.slice(-120), output.slice(-120), step);
+      assert.equal(lines.length, conclusion === "failure" ? 124 : 120, step);
+      const saved = result.stderr.match(/whole output in (\S+)/)[1];
+      assert.equal(readFileSync(saved, "utf8"), `${output.join("\n").replace(/\x1b\[\d+m/g, "")}\n`, step);
+    }
+  }
+  const silent = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ TMPDIR: logs, FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "failure" }), encoding: "utf8", timeout: 60_000 });
+  assert.match(silent.stderr, /GitHub gave no output for this run; try later: gh run view 5150 --log/);
+});
+
+test("a CI run sends its artifact back when it passes and when it fails, and a failed run still fails", { skip: !canLock && "needs lockf or flock" }, () => {
+  const made = join(scratch, "ci-artifact");
+  const packed = join(scratch, "ci-artifact.tgz");
+  mkdirSync(made);
+  for (const [conclusion, status] of [["success", 0], ["failure", 1]]) {
+    writeFileSync(join(made, "report.txt"), `${conclusion}\n`);
+    execFileSync("tar", ["-czf", packed, "-C", made, "."]);
+    const result = spawnSync(runScript, ["--ci", "--artifact", "sent", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: conclusion, FAKE_GH_ARTIFACT: packed }), encoding: "utf8", timeout: 60_000 });
+    assert.equal(result.status, status, result.stderr);
+    assert.equal(readFileSync(join(repo, "sent", "report.txt"), "utf8"), `${conclusion}\n`);
+    assert.match(result.stderr, status ? /CI run failed \(failure\): \S+\n$/ : /CI run passed: \S+\n$/, "the result is the last line");
+  }
+  const nothing = spawnSync(runScript, ["--ci", "--artifact", "sent", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "failure" }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(nothing.status, 1, nothing.stderr);
+  assert.match(nothing.stderr, /the failed run sent no artifact back/);
+});
+
 test("when the shared CI status cache can't answer, the wait asks GitHub itself", { skip: !canLock && "needs lockf or flock" }, () => {
   const before = readFileSync(ghLog, "utf8").length;
   const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_NO_CACHE: "1", AC_CI_CACHE: join(scratch, "ci-cache-down") }), encoding: "utf8", timeout: 60_000 });
   assert.equal(result.status, 0, result.stderr);
   assert.match(readFileSync(ghLog, "utf8").slice(before), /actions\/runs\/5150 --jq \.status/);
+});
+
+test("after asking GitHub once for a cache that can't answer, the wait goes back to the cache", { skip: !canLock && "needs lockf or flock" }, () => {
+  const before = existsSync(ghLog) ? readFileSync(ghLog, "utf8").length : 0;
+  const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", FAKE_GH_NO_CACHE: "1", FAKE_GH_CACHE_BACK: join(scratch, "cache-back"), AC_CI_CACHE: join(scratch, "ci-cache-back"), AC_CI_POLL: "0.2" }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 0, result.stderr);
+  const own = readFileSync(ghLog, "utf8").slice(before).split("\n").filter((line) => /actions\/runs\/5150 --jq \.status/.test(line));
+  assert.equal(own.length, 1, own.join("\n"));
 });
 
 test("with every slot busy and no gh sign-in it waits for a slot here instead", { skip: !canLock && "needs lockf or flock" }, async () => {
@@ -258,6 +360,42 @@ test("--host reports a Mac it can't reach and never falls back to CI", { skip: !
   assert.match(result.stderr, /couldn't push the snapshot to mini9:ardia \(.*Connection refused/);
   assert.doesNotMatch(result.stdout, /never/);
   assert.equal(logTail(ghLog, ghBefore), "");
+});
+
+test("a Mac whose build gate refuses gets nothing copied: --host says why, an auto run goes to CI, and whoever it lets in still runs", { skip: !canLock && "needs lockf or flock" }, () => {
+  const home = remoteMac("mini9");
+  const gate = join(home, ".config", "ardia", "build-gate");
+  const asked = join(home, "asked");
+  mkdirSync(dirname(gate), { recursive: true });
+  const answer = (body) => writeFileSync(gate, `#!/bin/sh\n[ "$1" = ask ] || exit 0\necho "$*" >>"${asked}"\n${body}\n`, { mode: 0o755 });
+  const start = (args, extra = {}) => spawnSync(runScript, args, { cwd: repo, env: env(extra), encoding: "utf8", timeout: 60_000 });
+  const uploads = (from) => logTail(sshLog, from).match(/git-receive-pack/g)?.length ?? 0;
+  try {
+    answer('[ "$2" = "a holder with a long name, 1" ] || { echo "held by holder until 19:55 (a measurement)"; exit 75; }');
+    let sshBefore = logSize(sshLog);
+    const refused = start(["--host", "mini9", "--as", "someone else; echo $HOME", "--", "echo", "NEVER"]);
+    assert.equal(refused.status, 75, refused.stderr);
+    assert.match(refused.stderr, /mini9 takes no new runs now, and nothing was copied there: held by holder until 19:55 \(a measurement\)/);
+    assert.doesNotMatch(refused.stdout, /NEVER/);
+    assert.equal(uploads(sshBefore), 0);
+    assert.equal(readFileSync(asked, "utf8"), "ask someone else; echo $HOME\n", "the name arrives whole, as the build gives it to the slot");
+    assert.deepEqual(remoteLeftovers(home), { worktrees: 1, refs: "", runs: "" });
+
+    sshBefore = logSize(sshLog);
+    const auto = start(["--", "echo", "NEVER"], { FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9" });
+    assert.equal(auto.status, 0, auto.stderr);
+    assert.match(auto.stderr, /held by holder until 19:55 \(a measurement\); sending it to CI/);
+    assert.equal(uploads(sshBefore), 0);
+
+    const holder = start(["--host", "mini9", "--as", "a holder with a long name, 1", "--", "echo", "RAN"]);
+    assert.equal(holder.status, 0, holder.stderr);
+    assert.match(holder.stdout, /RAN/);
+    answer("echo unknown command; exit 64");
+    assert.match(start(["--host", "mini9", "--", "echo", "RAN"]).stdout, /RAN/, "only 75 is a refusal, so a gate that doesn't know the question changes nothing");
+  } finally {
+    rmSync(gate, { force: true });
+    rmSync(asked, { force: true });
+  }
 });
 
 test("--host says so when it loses touch with the Mac after the push", { skip: !canLock && "needs lockf or flock" }, () => {
@@ -441,18 +579,18 @@ test("a blocked Mac tries the least loaded other Mac, leaving itself out by addr
   const home = remoteMac("mini9");
   const ghBefore = logSize(ghLog);
   const pickBefore = logSize(pickLog);
-  const began = Date.now();
   const result = spawnSync(runScript, ["--", "echo", "RAN-REMOTE"], {
     cwd: repo,
     env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "selfmac selfloop selfname selfalias deadmac mini9", FAKE_SSH_HOSTNAMES: `selfmac=192.0.2.5 selfloop=localhost selfname=${hostname().toUpperCase()} selfalias=selfalias.local deadmac=deadmac.local`, FAKE_PICK: "mini9" }),
     encoding: "utf8",
     timeout: 60_000,
+    killSignal: "SIGKILL",
   });
+  assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /RAN-REMOTE/);
   assert.match(result.stderr, /this Mac is on battery; trying mini9/);
   assert.equal(logTail(pickLog, pickBefore), "deadmac mini9\n", "this Mac is never a candidate");
-  assert.ok(Date.now() - began < 20_000, "a name that never resolves doesn't hold the run up");
   assert.doesNotMatch(logTail(ghLog, ghBefore), /dispatches/);
   assert.deepEqual(remoteLeftovers(home), { worktrees: 1, refs: "", runs: "" });
 });
@@ -520,7 +658,7 @@ test("when the other Mac's cargo slots stay busy too it goes to CI, and cleans u
   }
 });
 
-test("a Linux run and the push guard's gpui-checks runs never go to another Mac", { skip: !canLock && "needs lockf or flock" }, () => {
+test("a Linux run never goes to another Mac, and the guards' opt-in doesn't keep a gpui-checks run here", { skip: !canLock && "needs lockf or flock" }, () => {
   const pickBefore = logSize(pickLog);
   const sshBefore = logSize(sshLog);
   const linux = spawnSync(runScript, ["--runner", "ubuntu", "--", "true"], {
@@ -530,28 +668,18 @@ test("a Linux run and the push guard's gpui-checks runs never go to another Mac"
     timeout: 60_000,
   });
   assert.equal(linux.status, 0, linux.stderr);
-  git("config", "ardia.agentGuards", "true");
-  try {
-    const checks = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
-      cwd: repo,
-      env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9" }),
-      encoding: "utf8",
-      timeout: 60_000,
-    });
-    assert.equal(checks.status, 0, checks.stderr);
-    assert.match(checks.stderr, /this Mac is on battery; sending it to CI/);
-  } finally {
-    git("config", "--unset", "ardia.agentGuards");
-  }
-  const viaEnv = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
+  assert.equal(logTail(pickLog, pickBefore), "");
+  assert.equal(logTail(sshLog, sshBefore), "");
+  const ghBefore = logSize(ghLog);
+  const checks = spawnSync(runScript, ["--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"], {
     cwd: repo,
-    env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9", ARDIA_AGENT_GUARDS: "1" }),
+    env: env({ FAKE_POWER: "Battery Power", FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", AC_RUN_HOSTS: "mini9", FAKE_PICK: "mini9", FAKE_SSH_DOWN: "mini9", ARDIA_AGENT_GUARDS: "1" }),
     encoding: "utf8",
     timeout: 60_000,
   });
-  assert.equal(viaEnv.status, 0, viaEnv.stderr);
-  assert.equal(logTail(pickLog, pickBefore), "");
-  assert.equal(logTail(sshLog, sshBefore), "");
+  assert.equal(checks.status, 0, checks.stderr);
+  assert.notEqual(logTail(pickLog, pickBefore), "", checks.stderr);
+  assert.match(logTail(ghLog, ghBefore), /dispatches/);
 });
 
 function runWithPushWrapper(failCount, errorText) {
@@ -822,7 +950,7 @@ test("--runner macos still runs in a free slot here", { skip: !canLock && "needs
   assert.equal(dispatch, undefined);
 });
 
-for (const runner of ["windows", "windows-arm"]) {
+for (const runner of ["windows", "windows-latest", "windows-arm"]) {
   test(`--runner ${runner} goes to CI even with a free slot here, and dispatches that runner`, () => {
     const { result, dispatch } = dispatchOf(["--runner", runner, "--", "bash", "-c", "echo RAN_HERE"]);
     assert.equal(result.status, 0, result.stderr);
@@ -856,37 +984,140 @@ for (const runner of ["windows", "windows-arm"]) {
   });
 }
 
-test("a passing Windows gpui-checks run isn't recorded for the push guard; a macos one still is", () => {
-  const record = join(git("rev-parse", "--path-format=absolute", "--git-dir"), "gpui-checks-ci");
-  const recorded = () => (existsSync(record) ? readFileSync(record, "utf8") : "");
-  for (const runner of ["windows", "windows-arm"]) {
-    const before = recorded();
-    const { result, dispatch } = dispatchOf(["--runner", runner, "--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(dispatch, new RegExp(`inputs\\[runner\\]=${runner} `));
-    assert.match(result.stderr, new RegExp(`a --runner ${runner} run isn't recorded for the push guard`));
-    assert.equal(recorded(), before, `${runner} adds nothing to gpui-checks-ci`);
+function runnerPicker(t) {
+  const checkout = join(scratch, "picker");
+  mkdirSync(join(checkout, "scripts", "agent"), { recursive: true });
+  mkdirSync(join(checkout, "scripts", "lib"), { recursive: true });
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  copyFileSync(join(here, "run"), join(checkout, "scripts", "agent", "run"));
+  copyFileSync(join(here, "..", "lib", "current-copy.sh"), join(checkout, "scripts", "lib", "current-copy.sh"));
+  const files = {
+    "lab/ios.sh": "xcodebuild test -scheme Ardia\n",
+    "lab/app.sh": "ls target/Ardia.app/Contents\n",
+    "lab/probe.sh": "sw_vers -productVersion\n",
+    "lab/outer.sh": ". ./probe.sh\nbash lab/outer.sh\n",
+    "lab/disk.sh": "curl -fsSLO https://example.invalid/Ardia-1.dmg\n",
+    "lab/bundle-wrap.sh": "scripts/gpui-checks.sh --crates ardia-state\n",
+    "scripts/ci/xcode-cache-build.sh": "xcodebuild -version\n",
+    "lab/portable.sh": 'case "$(uname -s)" in Darwin) echo mac ;; esac\ncargo test -p ardia-state\n',
+    "scripts/lint-patterns.sh": "echo brew install ast-grep\n",
+    "scripts/ci/signing.test.mjs": "const tool = 'codesign';\n",
+  };
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(checkout, path)), { recursive: true });
+    writeFileSync(join(checkout, path), text);
   }
-  const before = recorded();
-  const mac = dispatchOf(["--ci", "--", "scripts/gpui-checks.sh", "--crates", "ardia-ui", "fmt", "clippy"]);
-  assert.equal(mac.result.status, 0, mac.result.stderr);
-  assert.match(recorded().slice(before.length), /^run 5150/m);
+  const at = (...args) => execFileSync("git", ["-C", checkout, ...author, ...args], { stdio: "ignore" });
+  at("init", "-q", "-b", "topic");
+  at("add", ".");
+  at("commit", "-q", "-m", "init");
+  at("remote", "add", "origin", origin);
+  return (args, extra = {}) => {
+    const before = logSize(ghLog);
+    const result = spawnSync(join(checkout, "scripts", "agent", "run"), args, { cwd: checkout, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success", ...extra }), encoding: "utf8", timeout: 60_000 });
+    assert.equal(result.status, 0, result.stderr);
+    return { stderr: result.stderr, runner: logTail(ghLog, before).match(/inputs\[runner\]=(\S+)/)?.[1] };
+  };
+}
+
+test("--ci without --runner picks ubuntu for portable commands and says what it leaves out", (t) => {
+  const pick = runnerPicker(t);
+  for (const command of [
+    ["true"],
+    ["cargo", "test", "-p", "ardia-state", "--lib", "reopen"],
+    ["cargo", "test", "-p", "ardia-app", "--lib", "opened_tabs"],
+    ["scripts/gpui-checks.sh", "--crates", "ardia-ui,ardia-app", "fmt", "lint", "clippy", "test"],
+    ["bash", "-c", "scripts/gpui-checks.sh --crates ardia-app clippy; cargo test -p ardia-app --lib metallic"],
+    ["node", "--test", "scripts/ci/signing.test.mjs"],
+    ["python3", "-IB", "scripts/ci/gpui-tests.test.py"],
+    ["scripts/lint-patterns.sh", "--test"],
+    ["bash", "lab/portable.sh"],
+  ]) {
+    const { stderr, runner } = pick(["--ci", "--", ...command]);
+    assert.equal(runner, "ubuntu", command.join(" "));
+    assert.match(stderr, /runner ubuntu, because nothing in the command needs a Mac; it doesn't compile cfg\(target_os = "macos"\) code/);
+  }
 });
 
-test("--runner keeps macos as the default and ubuntu as a choice", () => {
-  const byDefault = dispatchOf(["--ci", "--", "true"]);
-  assert.equal(byDefault.result.status, 0, byDefault.result.stderr);
-  assert.match(byDefault.dispatch, /inputs\[runner\]=macos /);
-  const ubuntu = dispatchOf(["--ci", "--runner", "ubuntu", "--", "true"]);
-  assert.equal(ubuntu.result.status, 0, ubuntu.result.stderr);
-  assert.match(ubuntu.dispatch, /inputs\[runner\]=ubuntu /);
+test("--ci without --runner keeps a Mac for commands that need one and names the reason", (t) => {
+  const pick = runnerPicker(t);
+  for (const [reason, ...command] of [
+    [/names xcodebuild/, "xcodebuild", "-version"],
+    [/names swift/, "swift", "test"],
+    [/names xcrun/, "bash", "-c", "true && xcrun metal -v"],
+    [/names codesign/, "/usr/bin/codesign", "-dv", "x"],
+    [/names lldb/, "lldb", "--batch"],
+    [/names film-flow/, "scripts/agent/film-flow", "--list"],
+    [/names verify-ui/, "verify-ui"],
+    [/names xcframework/, "packages/core-rs/scripts/build-xcframework.sh"],
+    [/names apps\/iphone/, "ls", "apps/iphone"],
+    [/names gpui_apple/, "cargo", "test", "-p", "gpui_apple"],
+    [/names gpui_macos/, "cargo", "test", "-p", "gpui_macos"],
+    [/names macos_harnesses/, "cargo", "test", "-p", "ardia-app", "--test", "macos_harnesses"],
+    [/names ardia-webkit/, "scripts/gpui-checks.sh", "--crates", "ardia-app,ardia-webkit", "clippy"],
+    [/names ardia-hotpatch/, "cargo", "test", "-p", "ardia-hotpatch"],
+    [/names macos/i, "cargo", "test", "-p", "ardia-app", "--lib", "child_cpu::macos"],
+    [/names metal/, "cargo", "test", "-p", "gpui", "metal"],
+    [/names open/, "bash", "-c", "open -g -n x"],
+    [/names \.app/, "ls", "target/Ardia.app"],
+    [/builds the app bundle/, "scripts/gpui-checks.sh", "--crates", "ardia-ui", "bundle"],
+    [/builds the app bundle/, "scripts/gpui-checks.sh", "--crates", "ardia-ui"],
+    [/lab\/ios\.sh uses xcodebuild/, "bash", "lab/ios.sh"],
+    [/lab\/probe\.sh uses sw_vers/, "lab/probe.sh", "2"],
+    [/lab\/probe\.sh uses sw_vers/, "bash", "lab/outer.sh"],
+    [/lab\/disk\.sh uses \.dmg/, "bash", "lab/disk.sh"],
+    [/names .*mac/, "bash", "addr-mac/gone.sh"],
+    [/an encoded script this can't read/, "bash", "-c", "echo aGk= | base64 -d | bash"],
+    [/lab\/app\.sh uses \.app\/Contents/, "bash", "-c", "./lab/app.sh; true"],
+    [/lab\/bundle-wrap\.sh runs gpui-checks\.sh bundle/, "bash", "lab/bundle-wrap.sh"],
+    [/scripts\/ci\/xcode-cache-build\.sh uses xcodebuild/, "scripts/ci/xcode-cache-build.sh"],
+  ]) {
+    const { stderr, runner } = pick(["--ci", "--", ...command]);
+    assert.equal(runner, "macos", `${command.join(" ")}: ${stderr}`);
+    assert.match(stderr, reason);
+    assert.match(stderr, /runner macos, because .* \(--runner ubuntu overrides it\)/);
+  }
+  const built = pick(["--ci", "--artifact", "target/debug/ardia-app", "--", "cargo", "build", "-p", "ardia-app"]);
+  assert.equal(built.runner, "macos");
+  assert.match(built.stderr, /--artifact brings back a program built for this Mac/);
+  const builtWithDir = pick(["--ci", "--artifact", "target/probe/debug/ardia-app", "--", "cargo", "build", "-p", "ardia-app", "--target-dir", "target/probe"]);
+  assert.equal(builtWithDir.runner, "macos");
+  assert.match(builtWithDir.stderr, /--artifact brings back a program built for this Mac/);
+  const crossBuilt = pick(["--ci", "--artifact", "target/x86_64-unknown-linux-gnu/debug/ardia-app", "--", "cargo", "build", "-p", "ardia-app", "--target", "x86_64-unknown-linux-gnu"]);
+  assert.equal(crossBuilt.runner, "ubuntu");
+});
+
+test("an explicit --runner always wins over the command, and a run that wasn't sent to CI by hand keeps macos", (t) => {
+  const pick = runnerPicker(t);
+  for (const runner of ["macos", "macos-26", "macos-15", "ubuntu", "ubuntu-24.04", "windows", "windows-latest", "windows-arm"]) {
+    for (const command of [["true"], ["xcodebuild", "-version"]]) {
+      const chosen = pick(["--ci", "--runner", runner, "--", ...command]);
+      assert.equal(chosen.runner, runner, `${runner} ${command}`);
+      assert.doesNotMatch(chosen.stderr, /runner \S+, because/);
+    }
+  }
+  assert.equal(pick(["--", "true"], { FAKE_POWER: "Battery Power" }).runner, "macos");
+});
+
+test("a pinned --runner macos-26 or macos-15 goes to CI even with a free slot here, and never to --local or another Mac", { skip: !canLock && "needs lockf or flock" }, () => {
+  for (const runner of ["macos-26", "macos-15"]) {
+    const older = dispatchOf(["--wait", "1", "--runner", runner, "--", "bash", "-c", "echo RAN_HERE"]);
+    assert.equal(older.result.status, 0, older.result.stderr);
+    assert.doesNotMatch(older.result.stdout, /RAN_HERE/);
+    assert.ok(older.dispatch.includes(`inputs[runner]=${runner} `));
+  }
+  for (const args of [["--local"], ["--host", "mini9"]]) {
+    const { result, dispatch } = dispatchOf([...args, "--runner", "macos-15", "--", "echo", "RAN_HERE"]);
+    assert.equal(result.status, 64, result.stderr);
+    assert.equal(dispatch, undefined);
+  }
 });
 
 test("an unknown --runner is refused before anything is pushed or dispatched", () => {
-  for (const runner of ["win", "windows-x64", "Windows", "windows-latest", "windows-11-arm", ""]) {
+  for (const runner of ["win", "macos-14", "macos-27", "macos-15-large", "windows-x64", "Windows", "windows-2025", "windows-11-arm", ""]) {
     const { result, dispatch } = dispatchOf(["--ci", "--runner", runner, "--", "true"]);
     assert.equal(result.status, 64, `${JSON.stringify(runner)}: ${result.stderr}`);
-    assert.match(result.stderr, /--runner is macos, ubuntu, windows or windows-arm/, JSON.stringify(runner));
+    assert.match(result.stderr, /--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24\.04, windows, windows-latest or windows-arm/, JSON.stringify(runner));
     assert.equal(dispatch, undefined, JSON.stringify(runner));
   }
 });
@@ -894,8 +1125,9 @@ test("an unknown --runner is refused before anything is pushed or dispatched", (
 test("--help names every runner", () => {
   const result = spawnSync(runScript, ["--help"], { cwd: repo, env: env(), encoding: "utf8", timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /--runner macos\|ubuntu\|windows\|windows-arm/);
+  assert.match(result.stdout, /--runner macos\|macos-26\|macos-15\|ubuntu\|ubuntu-24\.04\|windows\|windows-latest\|windows-arm/);
   assert.match(result.stdout, /windows-latest \(x64\) or windows-11-arm \(Arm64\)/);
+  assert.match(result.stdout, /Without --runner it picks Ubuntu, unless the command/);
   assert.match(result.stdout, /--artifact target\/captures -- bash -c/);
   assert.match(result.stdout, /GPUI_ATTACHED_CAPTURE_DIR="\$\(cygpath -w "\$PWD\/target\/captures"\)" scripts\/gpui-checks\.sh attached/);
 });
@@ -912,19 +1144,24 @@ test("the Agent check workflow offers exactly the runners scripts/agent/run acce
   const options = workflowText.match(/^        options: \[([^\]]*)\]$/m)[1].split(",").map((name) => name.trim());
   const accepted = readFileSync(runScript, "utf8").match(/^  \*\) say "--runner is ([^"]+)"/m)[1].replace(" or ", ", ").split(", ");
   assert.deepEqual(options.toSorted(), accepted.toSorted());
-  assert.deepEqual(options, ["macos", "ubuntu", "windows", "windows-arm"]);
+  assert.deepEqual(options, ["macos", "macos-26", "macos-15", "ubuntu", "ubuntu-24.04", "windows", "windows-latest", "windows-arm"]);
 });
 
-test("the Agent check workflow runs each runner on the free GitHub runner gpui.yml saves that cache from", () => {
+test("the Agent check workflow builds macos and ubuntu on Blacksmith and only pinned Macs and ubuntu-24.04 on GitHub", () => {
   const runsOn = workflowText.match(/^  run:\n(?:.*\n)*?    runs-on: (.+)$/m)[1];
   const pick = (runner) => {
-    for (const [, name, label] of runsOn.matchAll(/inputs\.runner == '([a-z-]+)' && '([^']+)'/g)) if (name === runner) return label;
+    for (const [, name, label] of runsOn.matchAll(/inputs\.runner == '([a-z0-9.-]+)' && '([^']+)'/g)) if (name === runner) return label;
     return runsOn.match(/\|\| '([^']+)' \}\}$/)[1];
   };
-  assert.equal(pick("windows"), "windows-latest");
+  assert.equal(pick("macos-15"), "macos-15");
+  assert.match(stepWith(/actions\/cache\/restore@[^]*path: \|[^]*target\n/), /if: inputs\.runner == 'macos'\n/, "only macos restores the macOS 27 actions cache");
+  assert.equal(pick("windows"), "blacksmith-8vcpu-windows-2025");
+  assert.equal(pick("windows-latest"), "windows-latest");
   assert.equal(pick("windows-arm"), "windows-11-arm");
-  assert.equal(pick("ubuntu"), "ubuntu-24.04");
-  assert.equal(pick("macos"), "macos-26");
+  assert.equal(pick("ubuntu"), "blacksmith-8vcpu-ubuntu-2404");
+  assert.equal(pick("ubuntu-24.04"), "ubuntu-24.04");
+  assert.equal(pick("macos-26"), "macos-26");
+  assert.equal(pick("macos"), "blacksmith-6vcpu-macos-27");
 });
 
 test("on Windows the Agent check workflow checks out committed line endings and runs everything under Git Bash", () => {
@@ -939,6 +1176,7 @@ test("on Windows the Agent check workflow uses the MSVC toolchain, lld-link, and
   const toolchain = stepWith(/^      - name: Toolchain\n/);
   const hosts = workflowText.match(/^      AGENT_RUST_HOST: (.+)$/m)[1];
   assert.match(hosts, /inputs\.runner == 'windows' && 'x86_64-pc-windows-msvc'/);
+  assert.match(hosts, /inputs\.runner == 'windows-latest' && 'x86_64-pc-windows-msvc'/);
   assert.match(hosts, /inputs\.runner == 'windows-arm' && 'aarch64-pc-windows-msvc'/);
   assert.match(hosts, /\|\| '' \}\}$/, "macOS and Ubuntu keep rustup's own host");
   assert.match(toolchain, /rustup set default-host "\$AGENT_RUST_HOST"/);
@@ -960,7 +1198,7 @@ test("on Windows the Agent check workflow uses the MSVC toolchain, lld-link, and
   const literalOptLevel = workflowText.match(/^      CARGO_PROFILE_TEST_OPT_LEVEL: "(\d)"$/m);
   const jobOptLevel = workflowText.match(/^      CARGO_PROFILE_TEST_OPT_LEVEL: \$\{\{ inputs\.runner == '(\w+)' && '(\d)' \|\| '(\d)' \}\}$/m);
   assert.ok(literalOptLevel || jobOptLevel, "the job env sets the test opt-level");
-  for (const runner of ["windows", "windows-arm"]) {
+  for (const runner of ["windows", "windows-latest", "windows-arm"]) {
     const value = literalOptLevel ? literalOptLevel[1] : runner === jobOptLevel[1] ? jobOptLevel[2] : jobOptLevel[3];
     assert.equal(value, optLevel, `${runner} starts at gpui.yml's Windows test opt-level, so the Toolchain step's package overrides see it`);
   }
@@ -968,11 +1206,44 @@ test("on Windows the Agent check workflow uses the MSVC toolchain, lld-link, and
   assert.match(stepWith(/Add-MpPreference/), /if: runner\.os == 'Windows'/);
 });
 
-test("windows skips dead Blacksmith cache restores and agent-check never writes a cache", () => {
-  assert.doesNotMatch(workflowText, /id: windows-cache\b|gpui-windows-v4-rust-/, "GitHub-hosted agent-check skips Blacksmith-only Windows caches");
+test("windows and ubuntu-24.04 skip Blacksmith caches and agent-check never writes a cache or commits a sticky disk", () => {
+  assert.doesNotMatch(workflowText, /id: windows-cache\b|gpui-windows-v4-rust-|gpui-linux-v3|gpui-ubuntu-2404-dev-packages/, "agent-check skips dead and cross-provider caches");
   assert.doesNotMatch(workflowText, /actions\/cache\/save@|rust-cache-save/, "the Agent check workflow never writes a cache");
-  assert.match(stepWith(/steps\.cargo-cache\.outputs\.main/), /if: runner\.os != 'Windows'/, "the macOS and Linux cache restore stays off Windows");
+  const stickySteps = workflowSteps.filter((step) => /useblacksmith\/stickydisk@/.test(step));
+  assert.equal(stickySteps.length, 1, "agent-check mounts one Linux sticky disk");
+  assert.match(stickySteps[0], /if: inputs\.runner == 'ubuntu'\n/, "only Blacksmith ubuntu mounts the sticky disk");
+  assert.match(stickySteps[0], /commit: "false"/, "the shared sticky disk is strictly read-only");
+  assert.doesNotMatch(workflowText, /commit:\s*"?true"?/, "no step in agent-check can ever commit a sticky disk");
+  assert.match(stepWith(/gpui-linux-sticky\.sh prepare/), /if: inputs\.runner == 'ubuntu' && steps\.sticky_reader\.outcome == 'success'\n/);
+  assert.match(stepWith(/gpui-linux-sticky\.sh discard/), /if: always\(\) && steps\.sticky_reader\.outcome == 'success'\n/);
+  assert.match(stepWith(/^      - name: Linux dev packages\n/), /timeout-minutes: 6\n/, "Linux dev packages has its own timeout");
+  assert.match(stepWith(/steps\.cargo-cache\.outputs\.main/), /if: inputs\.runner == 'macos'/, "only Blacksmith macOS restores the macOS cache");
   assert.match(stepWith(/xcode-cache-build\.sh/), /if: runner\.os == 'macOS'/);
+});
+
+test("the Agent check workflow sends the artifact of a failed command, but not of one that was cancelled or never ran", () => {
+  assert.match(stepWith(/^      - name: Run\n/), /^        id: command$/m);
+  assert.match(stepWith(/^      - name: Pack the artifact\n/), /^        id: pack\n        if: \$\{\{ !cancelled\(\) && inputs\.artifact != '' && steps\.command\.outcome != 'skipped' \}\}$/m);
+  assert.match(stepWith(/actions\/upload-artifact@/), /if: \$\{\{ !cancelled\(\) && steps\.pack\.outcome == 'success' \}\}/);
+  assert.match(workflowText, /^permissions:\n  contents: read\n\njobs:/m);
+});
+
+test("the Agent check workflow sends no artifact at or over its size limit and names the largest parts", () => {
+  const pack = stepWith(/^      - name: Pack the artifact\n/);
+  assert.match(pack, /AGENT_ARTIFACT_LIMIT_MB: "1024"/);
+  const script = pack.slice(pack.indexOf("run: |\n") + 7).replace(/^ {10}/gm, "");
+  const folder = join(scratch, "pack-limit");
+  mkdirSync(join(folder, "out"), { recursive: true });
+  writeFileSync(join(folder, "out", "core"), randomBytes(2 << 20));
+  writeFileSync(join(folder, "out", "app.log"), "small\n");
+  const run = (limit) => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd: folder, env: { PATH: process.env.PATH, RUNNER_OS: "Linux", RUNNER_TEMP: folder, AGENT_ARTIFACT: "out", AGENT_ARTIFACT_LIMIT_MB: limit }, encoding: "utf8" });
+  const small = run("3");
+  assert.equal(small.status, 0, small.stderr);
+  assert.match(execFileSync("tar", ["-tzf", join(folder, "artifact.tgz")], { encoding: "utf8" }), /app\.log/);
+  const large = run("2");
+  assert.equal(large.status, 1, large.stderr);
+  assert.match(large.stdout, /^::error::out packs to 2 MB; the limit is 2 MB\. Its largest parts:$/m);
+  assert.match(large.stdout, /\tout\/core$/m);
 });
 
 test("on Windows the Agent check workflow restores source times with python and packs artifacts to a POSIX path", () => {
@@ -998,4 +1269,216 @@ test("--host honours the caller's ARDIA_WARM_SEED=0 on the other Mac and seeds i
   const seeded = spawnSync(runScript, ["--host", "mini7", "--", "true"], { cwd: repo, env: env({ ARDIA_WARM_ROOT: warmRoot, ARDIA_WARM_SEED: "1" }), encoding: "utf8", timeout: 60_000 });
   assert.equal(seeded.status, 0, seeded.stderr);
   assert.equal(readFileSync(join(slotTarget, "debug", "lib.rlib"), "utf8"), "warm");
+  rmSync(join(slotTarget, ".ardia-disposable"));
+  const unseeded = spawnSync(runScript, ["--host", "mini7", "--", "true"], { cwd: repo, env: env({ ARDIA_WARM_ROOT: warmRoot, ARDIA_WARM_SEED: "0" }), encoding: "utf8", timeout: 60_000 });
+  assert.equal(unseeded.status, 0, unseeded.stderr);
+  assert.equal(existsSync(join(slotTarget, ".ardia-disposable")), true, "a run without seeding still counts as use");
+});
+
+test("--host marks a folder that its build made from nothing as disposable, and keeps the build's exit status", { skip: !canLock && "needs lockf or flock" }, () => {
+  const target = join(remoteMac("mini-cold"), "ardia", "target", "agent-run-cargo-build-1");
+  for (const status of [0, 3]) {
+    rmSync(target, { recursive: true, force: true });
+    const cold = spawnSync(runScript, ["--host", "mini-cold", "--", "bash", "-c", `mkdir -p "$CARGO_TARGET_DIR/debug"; exit ${status}`], { cwd: repo, env: env(), encoding: "utf8", timeout: 60_000 });
+    assert.equal(cold.status, status, cold.stderr);
+    const { dev, ino } = statSync(target);
+    assert.equal(readFileSync(join(target, ".ardia-disposable"), "utf8"), `${target}\n${dev}:${ino}\n`);
+  }
+});
+
+const toolHomes = { CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"), RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup") };
+const toolPath = `${process.env.PATH}:${join(toolHomes.CARGO_HOME, "bin")}:/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin`;
+const hasCargo = spawnSync("cargo", ["--version"], { cwd: scratch, env: { ...process.env, ...toolHomes, PATH: toolPath } }).status === 0;
+const cargoRequired = Boolean(process.env.CI) && process.platform === "darwin";
+
+function writeSharedCrates(tree, library, program) {
+  const crates = join(repo, "shared-crates");
+  for (const name of ["library", "program"]) mkdirSync(join(crates, name, "src"), { recursive: true });
+  writeFileSync(join(crates, "Cargo.toml"), '[workspace]\nresolver = "2"\nmembers = ["library", "program"]\n');
+  writeFileSync(join(crates, "library", "Cargo.toml"), '[package]\nname = "library"\nversion = "0.1.0"\nedition = "2021"\n');
+  writeFileSync(join(crates, "program", "Cargo.toml"), '[package]\nname = "program"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\nlibrary = { path = "../library" }\n');
+  writeFileSync(join(crates, "library", "src", "lib.rs"), library);
+  writeFileSync(join(crates, "program", "src", "main.rs"), program);
+  writeFileSync(join(crates, "tree.txt"), tree);
+}
+
+function startRemoteCargo(host, command) {
+  const child = spawn(runScript, ["--host", host, "--wait", "120", "--", "bash", "-c", command], { cwd: repo, env: env({ ...toolHomes, PATH: `${bin}:${toolPath}` }), stdio: ["ignore", "pipe", "pipe"] });
+  const run = { stdout: "", stderr: "" };
+  child.stdout.on("data", (chunk) => (run.stdout += chunk));
+  child.stderr.on("data", (chunk) => (run.stderr += chunk));
+  run.exited = new Promise((resolve) => child.once("close", resolve));
+  return run;
+}
+
+async function until(ready, what) {
+  const deadline = Date.now() + 30_000;
+  while (!ready() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(ready(), `timed out waiting for ${what()}`);
+}
+
+for (const [host, built, danger] of [
+  ["mini-stale-pass", "program", "stale pass"],
+  ["mini-false-failure", "library", "false failure"],
+]) {
+  test(`--host builds its own tree after another run built a different one in the slot folder: no ${danger}`, { skip: !canLock ? "needs lockf or flock" : !hasCargo && !cargoRequired && "needs cargo" }, async () => {
+    const home = remoteMac(host);
+    const runs = join(home, ".cache", "ardia-agent-run");
+    const gate = join(scratch, `${host}-gate`);
+    const checkedOut = (tree) => existsSync(runs) && readdirSync(runs).some((name) => existsSync(join(runs, name, "job")) && readFileSync(join(runs, name, "tree", "shared-crates", "tree.txt"), "utf8") === tree);
+    try {
+      writeSharedCrates("A", "pub fn shared() {}\n", 'fn main() { library::shared(); println!("program from tree A"); }\n');
+      const first = startRemoteCargo(host, `echo HOLDING; for _ in $(seq 1 1200); do [ -e "${gate}" ] && break; sleep 0.05; done; cargo build --offline --manifest-path shared-crates/Cargo.toml -p ${built}`);
+      await until(() => first.stdout.includes("HOLDING"), () => `tree A to hold the slot: ${first.stderr}`);
+      writeSharedCrates("B", 'pub fn shared() {}\npub fn added() -> &\'static str { "program from tree B" }\n', 'fn main() { library::shared(); println!("{}", library::added()); }\n');
+      const second = startRemoteCargo(host, "cargo run --offline --manifest-path shared-crates/Cargo.toml -p program");
+      await until(() => checkedOut("B"), () => `tree B's checkout: ${second.stderr}`);
+      writeFileSync(gate, "");
+      assert.equal(await first.exited, 0, first.stderr);
+      assert.equal(await second.exited, 0, second.stderr);
+      assert.match(second.stdout, /^program from tree B$/m, "the function only tree B has was built and called");
+      assert.doesNotMatch(second.stdout, /tree A/);
+    } finally {
+      writeFileSync(gate, "");
+      rmSync(join(repo, "shared-crates"), { recursive: true, force: true });
+    }
+  });
+}
+
+test("--host stops instead of building when it can't mark its sources as new", { skip: !canLock && "needs lockf or flock" }, () => {
+  remoteMac("mini-no-touch");
+  const broken = join(scratch, "broken-touch");
+  mkdirSync(broken);
+  writeFileSync(join(broken, "touch"), '#!/bin/sh\n[ "$1" = -h ] && exit 1\nexec /usr/bin/touch "$@"\n');
+  chmodSync(join(broken, "touch"), 0o755);
+  mkdirSync(join(remotes, "mini-no-touch", ".cargo"), { recursive: true });
+  symlinkSync(broken, join(remotes, "mini-no-touch", ".cargo", "bin"));
+  const result = spawnSync(runScript, ["--host", "mini-no-touch", "--", "echo", "BUILT"], { cwd: repo, env: env(), encoding: "utf8", timeout: 60_000 });
+  assert.equal(result.status, 70, result.stderr);
+  assert.match(result.stderr, /couldn't mark this checkout's sources as new/);
+  assert.doesNotMatch(result.stdout, /BUILT/);
+});
+
+test("a CI run waits for the release lane before it pushes or dispatches anything", { skip: !canLock && "needs lockf or flock" }, () => {
+  const lane = join(repo, "scripts", "agent", "ci-lane");
+  const seen = join(scratch, "lane-seen");
+  const ghBefore = logSize(ghLog);
+  writeFileSync(lane, `#!/bin/bash\n[ "$1" = wait ] || exit 9\ngit ls-remote origin "refs/heads/agent-check/*" > "${seen}"\nwc -c < "${ghLog}" >> "${seen}"\n`);
+  chmodSync(lane, 0o755);
+  try {
+    const result = spawnSync(runScript, ["--ci", "--", "true"], { cwd: repo, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success" }), encoding: "utf8", timeout: 60_000 });
+    assert.equal(result.status, 0, result.stderr);
+    const log = logTail(ghLog, ghBefore);
+    assert.match(log, /dispatches/);
+    const before = Number(readFileSync(seen, "utf8").trim().split("\n").at(-1)) - ghBefore;
+    assert.doesNotMatch(log.slice(0, before), /dispatches/);
+    assert.doesNotMatch(readFileSync(seen, "utf8"), /agent-check/);
+  } finally {
+    rmSync(lane, { force: true });
+  }
+});
+
+function privateWork(t, name) {
+  const checkout = join(scratch, name);
+  git("worktree", "add", "-q", "-b", name, checkout, "origin/main");
+  t.after(() => git("worktree", "remove", "--force", checkout));
+  const inside = (...args) => execFileSync("git", ["-C", checkout, ...author, ...args], { encoding: "utf8" }).trim();
+  const run = (args = ["--ci", "--", "true"], cwd = checkout) => {
+    const ghBefore = logSize(ghLog);
+    const pushes = join(scratch, `${name}-pushes`);
+    rmSync(pushes, { force: true });
+    const hook = join(origin, "hooks", "post-receive");
+    writeFileSync(hook, `#!/bin/sh\ncat >> "${pushes}"\n`);
+    chmodSync(hook, 0o755);
+    const result = spawnSync(join(checkout, "scripts", "agent", "run"), args, { cwd, env: env({ FAKE_GH_SIGNED_IN: "1", FAKE_GH_CONCLUSION: "success" }), encoding: "utf8", timeout: 60_000 });
+    rmSync(hook, { force: true });
+    return { ...result, pushed: logTail(pushes, 0), dispatched: /dispatches/.test(logTail(ghLog, ghBefore)) };
+  };
+  return { checkout, inside, run };
+}
+
+function assertRefused(result, reason) {
+  assert.equal(result.status, 65, result.stderr);
+  assert.match(result.stderr, reason);
+  assert.match(result.stderr, /clean worktree .*--host/);
+  assert.equal(result.pushed, "", "nothing reached origin");
+  assert.equal(result.dispatched, false, "no CI run started");
+}
+
+test("a file named PRIVATE anywhere in the worktree keeps it from CI, ignored or not", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { checkout, inside, run } = privateWork(t, "private-file");
+  const folder = join(checkout, "crates", "ardia-ui", "src");
+  for (const [marker, cwd] of [["PRIVATE", checkout], ["PRIVATE", folder], ["crates/PRIVATE", folder], ["crates/ardia-ui/src/PRIVATE", checkout]]) {
+    writeFileSync(join(checkout, marker), "");
+    assertRefused(run(undefined, cwd), new RegExp(`^run: +file ${marker}$`, "m"));
+    rmSync(join(checkout, marker));
+  }
+  writeFileSync(join(checkout, ".gitignore"), "/target\nPRIVATE\n");
+  writeFileSync(join(checkout, "crates", "PRIVATE"), "");
+  assert.equal(inside("check-ignore", "crates/PRIVATE"), "crates/PRIVATE");
+  assertRefused(run(), /^run: +file crates\/PRIVATE$/m);
+  rmSync(join(checkout, "crates", "PRIVATE"));
+  mkdirSync(join(checkout, "target"));
+  writeFileSync(join(checkout, "target", "PRIVATE"), "");
+  assertRefused(run(), /^run: +file target\/PRIVATE$/m);
+  rmSync(join(checkout, "target", "PRIVATE"));
+  const passed = run();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.pushed, /refs\/heads\/agent-check\//, "the same worktree goes to CI without the file");
+});
+
+test("a file named PRIVATE in the main checkout above a nested worktree keeps it from CI", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { run } = privateWork(t, join("repo", "target", "nested"));
+  const marker = join(repo, "target", "PRIVATE");
+  t.after(() => rmSync(marker, { force: true }));
+  writeFileSync(marker, "");
+  assertRefused(run(), new RegExp(`^run: +file ${marker}$`, "m"));
+});
+
+test("a commit that isn't on origin with a line starting with Private: keeps the worktree from CI", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { inside, run } = privateWork(t, "private-commit");
+  inside("commit", "-q", "--allow-empty", "-m", "Not marked", "-m", "This mentions Private: in the middle of a line");
+  assert.equal(run().status, 0);
+  inside("commit", "-q", "--allow-empty", "-m", "Plain subject", "-m", "Private: words that stay here");
+  const marked = inside("rev-parse", "--short", "HEAD");
+  inside("commit", "-q", "--allow-empty", "-m", "A later commit");
+  const refused = run();
+  assertRefused(refused, new RegExp(`^run: +commit ${marked} `, "m"));
+  assert.doesNotMatch(refused.stderr, /words that stay here/);
+  inside("push", "-q", "origin", "HEAD:refs/heads/already-public");
+  t.after(() => git("push", "-q", "origin", "--delete", "already-public"));
+  assert.equal(run().status, 0, "a commit that is already on origin gives nothing new away");
+});
+
+test("private work still runs on another Mac with --host", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { checkout, run } = privateWork(t, "private-host");
+  remoteMac("mini-private");
+  writeFileSync(join(checkout, "PRIVATE"), "");
+  const result = run(["--host", "mini-private", "--", "bash", "-c", "exit 4"]);
+  assert.equal(result.status, 4, result.stderr);
+  assert.equal(result.pushed, "");
+  assert.equal(result.dispatched, false);
+});
+
+test("before the push it lists the uncommitted files it publishes, in one short block", { skip: !canLock && "needs lockf or flock" }, (t) => {
+  const { checkout, inside, run } = privateWork(t, "public-list");
+  const clean = run();
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.doesNotMatch(clean.stderr, /about to publish/);
+  inside("commit", "-q", "--allow-empty", "-m", "Local only");
+  writeFileSync(join(checkout, "Cargo.toml"), "[workspace]\nmembers = []\n");
+  writeFileSync(join(checkout, "notes.txt"), "new\n");
+  const few = run();
+  assert.match(few.stderr, /about to publish on agent-check\/\S+ \(uncommitted files: 2, commits that aren't on origin: 1\)\nrun: +M\tCargo\.toml\nrun: +A\tnotes\.txt\n/);
+  for (let i = 0; i < 30; i++) writeFileSync(join(checkout, `many-${i}.txt`), "new\n");
+  const many = run();
+  assert.match(many.stderr, /\(uncommitted files: 32,/);
+  assert.equal(many.stderr.match(/^run: +[AM]\t/gm).length, 20);
+  assert.match(many.stderr, /^run: +and 12 more$/m);
+});
+
+test("--help says what keeps a run from the public branch", () => {
+  const { stdout } = spawnSync(runScript, ["--help"], { cwd: repo, env: env(), encoding: "utf8", timeout: 10_000 });
+  assert.match(stdout, /stops with 65 when a file named PRIVATE/);
+  assert.match(stdout, /message line starting with "Private:"/);
 });

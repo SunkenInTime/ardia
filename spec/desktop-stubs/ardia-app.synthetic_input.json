@@ -1,10 +1,10 @@
 {
   "source": "crates/ardia-app/src/synthetic_input/platform.rs",
   "stubs": {
-    "SUPPORTS_CURSOR_UPDATE": "tracked:#5077",
-    "add_status": "tracked:#5077",
+    "SUPPORTS_CURSOR_UPDATE": "desktop-only:appkit-event-path",
+    "add_status": "desktop-only:appkit-event-path",
     "deliver_through_appkit": "desktop-only:appkit-event-path",
-    "needs_mixed_scroll_sequence": "tracked:#5077",
-    "post_native_scrolls": "tracked:#5077"
+    "needs_mixed_scroll_sequence": "desktop-only:appkit-event-path",
+    "post_native_scrolls": "tracked:#13553"
   }
 }

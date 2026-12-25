@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{AppCoordinator, QuitAttempt, ShellEffect};
-use crate::events_pump::SHUTDOWN_FLUSH;
 
 static QUIT_ATTEMPTS: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) mod saving;
 mod updates;
 #[cfg(windows)]
 mod windows;
@@ -25,6 +25,14 @@ impl AppCoordinator {
 
     pub fn begin_shutdown(&self) -> bool {
         self.begin_shutdown_within(crate::sync_engine::QUIT_WAIT)
+    }
+
+    pub fn begin_shutdown_with_a_drain_to_follow(&self) -> bool {
+        self.hold_for_quit();
+        let deadline = std::time::Instant::now() + crate::sync_engine::QUIT_WAIT;
+        let stopped = crate::sync_engine::ui_bridge::stop_with_another_to_follow_by(self, deadline);
+        self.stop_extras();
+        stopped.succeeded
     }
 
     pub fn begin_shutdown_within(&self, sync_wait: std::time::Duration) -> bool {
@@ -242,23 +250,32 @@ impl AppCoordinator {
             }
             return self.quit_now();
         }
+        if self.system_quit.lock().is_saving_for(attempt.id) {
+            return;
+        }
         let decided = self.system_quit.lock().app_decided(attempt.id, true);
-        let Some(engine_attempt) =
-            decided.filter(|engine_attempt| self.engine_quit_is_open(engine_attempt))
-        else {
+        if decided.is_none_or(|engine_attempt| !self.engine_quit_is_open(&engine_attempt)) {
             let ended = self.system_quit.lock().answer_refused();
             self.take_quit_attempt(|open| open.id == attempt.id);
             self.apply_quit_end(ended);
             ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
             log::info!("the system quit was answered after the engine had already ended it");
             return;
-        };
+        }
         self.mark_quit_handed(attempt.id);
         self.hold_for_quit();
-        if !self.flush() {
-            log::warn!("the session didn't finish saving before quitting");
-        }
-        if !self.answer_engine_quit(true, &engine_attempt) {
+        saving::then_answer(self, attempt.id);
+    }
+
+    fn answer_saved_quit(&self, id: u64) {
+        let Some(engine_attempt) = self.system_quit.lock().saved(id) else {
+            ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
+            log::info!("the session was saved for a quit that had already ended");
+            return;
+        };
+        if !self.engine_quit_is_open(&engine_attempt)
+            || !self.answer_engine_quit(true, &engine_attempt)
+        {
             let ended = self.system_quit.lock().answer_refused();
             self.take_quit_attempt(|_| true);
             self.apply_quit_end(ended);
@@ -292,7 +309,7 @@ impl AppCoordinator {
     }
 
     pub(crate) fn holds_system_quit(&self) -> bool {
-        self.system_quit.lock().is_asking()
+        self.system_quit.lock().is_held()
     }
 
     pub(crate) fn end_quit_attempt(&self, id: u64) {
@@ -361,6 +378,7 @@ impl AppCoordinator {
         self.wake_lifecycle();
         self.resume_new_tab_wait_expiry();
         self.control_quit_cancelled();
+        self.place_every_page_again();
     }
 
     pub(crate) fn quit_cancelled_by_engine(&self) {
@@ -372,6 +390,7 @@ impl AppCoordinator {
             .store(applied.saturating_add(1).min(seen), Ordering::Release);
         let ended = self.system_quit.lock().cancelled();
         self.engine_quit_ended(ended.app);
+        self.bridge.lock().asking_tab = None;
         if !self.engine_shutting_down_again() {
             self.leave_shutdown();
         }
@@ -553,9 +572,18 @@ impl AppCoordinator {
     }
 
     pub fn flush(&self) -> bool {
-        let session = self.store.flush_before_quit(SHUTDOWN_FLUSH);
-        let state_files = ardia_fs::durable::flush(SHUTDOWN_FLUSH);
-        session && state_files
+        let waited = *self.waited_for_session_end.lock();
+        self.store.is_shut_down()
+            || saving::finish_after(&self.store, self.config.data_dir.as_deref(), waited)
+    }
+
+    pub fn save_before_the_session_ends(&self) {
+        saving::before_the_session_ends(self);
+    }
+
+    pub fn session_goes_on(&self) {
+        *self.waited_for_session_end.lock() = std::time::Duration::ZERO;
+        saving::after_the_session_goes_on(self);
     }
 }
 
@@ -569,11 +597,14 @@ impl AppCoordinator {
     }
 
     pub(crate) fn show_update_notice(&self, message: String) -> bool {
+        const NOTICE_MS_PER_CHARACTER: i64 = 60;
+        const SHORTEST_NOTICE_MS: i64 = 10_000;
         let state = self.store().snapshot();
         let Some(window) = crate::approval_notices::notice_window(&state) else {
             return false;
         };
         let now = ardia_state::store::now_ms();
+        let reading_time = message.chars().count() as i64 * NOTICE_MS_PER_CHARACTER;
         self.dispatch_quietly(ardia_state::Action::PushToast {
             window,
             toast: ardia_state::windows::Toast {
@@ -583,7 +614,7 @@ impl AppCoordinator {
                 action: None,
                 icon: None,
                 created_at: now,
-                expires_at: Some(now + ardia_ui::popovers::toast::TOAST_MS),
+                expires_at: Some(now + reading_time.max(SHORTEST_NOTICE_MS)),
             },
         });
         true

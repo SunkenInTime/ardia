@@ -107,17 +107,17 @@ fn duplicate_tabs_close_to_one_copy_and_come_back_with_undo() {
             10,
         )
         .unwrap();
-    assert_eq!(store.duplicate_tab_ids(), [first.clone(), third.clone()]);
-    let closed = store.close_duplicate_tabs(11).unwrap();
+    assert_eq!(store.duplicate_tab_ids(&[]), [first.clone(), third.clone()]);
+    let closed = store.close_duplicate_tabs(&[], 11).unwrap();
     assert_eq!(closed.delta.ended_pages, [first, third]);
     assert_eq!(closed.selected_id, Some(second));
-    assert!(store.duplicate_tab_ids().is_empty());
+    assert!(store.duplicate_tab_ids(&[]).is_empty());
     assert_eq!(store.snapshot().open.len(), 7);
     assert!(store.snapshot().open.iter().any(|t| t.id == other));
     let undone = store.apply(TabAction::ReopenLastClosed, 12).unwrap();
     assert_eq!(undone.reopened.len(), 2);
     assert_eq!(store.snapshot().open.len(), 9);
-    let nothing = store.close_duplicate_tabs(13);
+    let nothing = store.close_duplicate_tabs(&[], 13);
     assert!(nothing.is_ok());
 }
 
@@ -374,12 +374,12 @@ fn reopening_a_closed_tab_selects_its_space_in_the_deck() {
         default_id: Some("home".into()),
         known: vec!["home".into(), "work".into()],
     };
-    store.set_spaces(spaces("home")).unwrap();
+    store.set_spaces(spaces("home"), 0).unwrap();
     let home = open_tab(&store, "https://home.example/", 1);
     store
         .apply(TabAction::Close { id: home.clone() }, 2)
         .unwrap();
-    store.set_spaces(spaces("work")).unwrap();
+    store.set_spaces(spaces("work"), 2).unwrap();
     let request = OpenRequest {
         space_id: Some("work".into()),
         ..OpenRequest::new("https://work.example/", TabOrigin::Typed)

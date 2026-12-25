@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-profile/src/freeze/lazy_timer.rs",
+  "stubs": {
+    "LazyTimer::disarm_timer": "desktop-only:the-lazy-timer-expires-by-itself"
+  }
+}

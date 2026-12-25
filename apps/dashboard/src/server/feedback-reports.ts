@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { crashedVersionSql } from "../lib/crash-version";
 import { identityOf } from "../lib/identity";
+import { buildVersions } from "./build-versions";
 import { num, query, str, type QueryParams } from "./clickhouse";
 import { isDev, serverEnv } from "./env";
 import { feedbackFileBases } from "./feedback-files";
@@ -8,6 +10,7 @@ import { gh, github } from "./github";
 import { OTEL_APP_SOURCE, OTEL_VALID, otelDateSpan, otelLogs } from "./sql";
 
 const REPO = "ardia-browser/ardia";
+const REPO_ISSUE_URL = /^https:\/\/github\.com\/ardia-browser\/ardia\/issues\/(\d+)\/?$/;
 const ISSUE_TTL_MS = 10 * 60_000;
 const LIST_LIMIT = 500;
 const REPORT_CACHE = { freshMs: 60_000, keepMs: 10 * 60_000 };
@@ -71,13 +74,25 @@ const firstLine = (text: string) => {
   return line.length > 67 ? `${line.slice(0, 66)}…` : line;
 };
 
+export function safeIssueLink(rawIssueNumber: unknown, rawIssueUrl: unknown): { issueNumber: number | null; issueUrl: string } {
+  const fromNumber = num(rawIssueNumber);
+  const validNumber = Number.isSafeInteger(fromNumber) && fromNumber > 0 ? fromNumber : 0;
+  const matched = REPO_ISSUE_URL.exec(str(rawIssueUrl).trim());
+  const fromUrl = matched ? Number(matched[1]) : 0;
+  const issueNumber = validNumber || (Number.isSafeInteger(fromUrl) && fromUrl > 0 ? fromUrl : 0) || null;
+  return {
+    issueNumber,
+    issueUrl: issueNumber ? `https://github.com/${REPO}/issues/${issueNumber}` : "",
+  };
+}
+
 function toReport(uuid: string, at: number, event: string, distinctId: string, rid: string, p: Record<string, string>): Report {
   const legacy = event === "cli_feedback";
   const id = legacy ? uuid : rid;
   const attachments = jsonList<{ name?: unknown; bytes?: unknown; type?: unknown }>(p.attachments ?? "")
     .filter((a) => typeof a?.name === "string" && /^[\w.-]{1,120}$/.test(a.name as string))
     .map((a) => ({ name: a.name as string, bytes: num(a.bytes), type: str(a.type), url: `/files/feedback/${encodeURIComponent(id)}/${encodeURIComponent(a.name as string)}` }));
-  const issueNumber = num(p.issue_number) || Number(/\/issues\/(\d+)/.exec(p.issue_url ?? "")?.[1] ?? 0) || null;
+  const { issueNumber, issueUrl } = safeIssueLink(p.issue_number, p.issue_url);
   const version = legacy ? str(p.cli_version) : str(p.app_version || p.$app_version || p.cli_version);
   const text = legacy ? str(p.text) : str(p.description);
   return {
@@ -102,7 +117,7 @@ function toReport(uuid: string, at: number, event: string, distinctId: string, r
     watchUntil: parseWhen(str(p.watch_until)),
     attachments,
     issueNumber,
-    issueUrl: str(p.issue_url) || (issueNumber ? `https://github.com/${REPO}/issues/${issueNumber}` : ""),
+    issueUrl,
     agent: legacy ? str(p.agent) || "ardia" : "",
     command: str(p.about_command),
     recent: jsonList<unknown>(p.recent_commands ?? "").filter((x): x is string => typeof x === "string"),
@@ -165,11 +180,12 @@ export function issue(number: number): Promise<Issue | null> {
 
 const EXCEPTION_TYPE = `coalesce(nullIf(JSONExtractString(LogAttributes['$exception_types'], 1), ''), nullIf(JSONExtractString(LogAttributes['$exception_list'], 1, 'type'), ''), 'Error')`;
 
-async function histories(people: string[], since: number, signal?: AbortSignal): Promise<Map<string, InstallHistory>> {
+async function histories(people: string[], since: number, signal?: AbortSignal): Promise<{ history: Map<string, InstallHistory>; buildsProblem: string }> {
   const out = new Map<string, InstallHistory>();
   const ids = people.filter((p) => /^[\w-]{6,64}$/.test(p));
-  if (!ids.length) return out;
+  if (!ids.length) return { history: out, buildsProblem: "" };
   const params = { ids: ids.join(",") };
+  const { builds, problem: buildsProblem } = await buildVersions();
   const [versions, exceptions] = await Promise.all([
     query(
       `SELECT DistinctId, groupUniqArray(toString(AppVersion)) FROM ${otelLogs(since)}
@@ -180,7 +196,7 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
       params,
     ),
     query(
-      `SELECT DistinctId, toUnixTimestamp64Milli(Timestamp), if(LogAttributes['crashed_version'] != '', LogAttributes['crashed_version'], toString(AppVersion)), ${EXCEPTION_TYPE}
+      `SELECT DistinctId, toUnixTimestamp64Milli(Timestamp), ${crashedVersionSql(builds)}, ${EXCEPTION_TYPE}
        FROM ${otelLogs(since - 86_400_000)}
        WHERE Event = '$exception' AND ${OTEL_VALID} AND DistinctId IN splitByChar(',', {ids:String}) AND ${otelDateSpan(since - 86_400_000)}
        ORDER BY Timestamp
@@ -197,22 +213,23 @@ async function histories(people: string[], since: number, signal?: AbortSignal):
   };
   for (const r of versions) entry(str(r[0])).versions = ((r[1] as string[]) ?? []).map(str);
   for (const r of exceptions) entry(str(r[0])).exceptions.push({ at: num(r[1]), version: str(r[2]), type: str(r[3]) });
-  return out;
+  return { history: out, buildsProblem };
 }
 
-export async function withStatus(reports: Report[], signal?: AbortSignal): Promise<ReportWithStatus[]> {
-  if (!reports.length) return [];
+export async function withStatus(reports: Report[], signal?: AbortSignal): Promise<{ reports: ReportWithStatus[]; buildsProblem: string }> {
+  if (!reports.length) return { reports: [], buildsProblem: "" };
   const numbers = [...new Set(reports.map((r) => r.issueNumber).filter((n): n is number => n !== null))];
-  const [found, gitHub, history] = await Promise.all([
+  const [found, gitHub, { history, buildsProblem }] = await Promise.all([
     Promise.all(numbers.map(async (n) => [n, await issue(n)] as const)).then((pairs) => new Map(pairs)),
     github().catch(() => null),
     histories([...new Set(reports.map((r) => r.person))], Math.min(...reports.map((r) => r.at)), signal),
   ]);
   const releases = gitHub?.releases ?? [];
-  return reports.map((r) => {
+  const withIssues = reports.map((r) => {
     const i = r.issueNumber ? found.get(r.issueNumber) ?? null : null;
     return { ...r, issue: i, status: fixStatus(r, i, releases, history.get(r.person)) };
   });
+  return { reports: withIssues, buildsProblem };
 }
 
 export async function listFeedback(signal?: AbortSignal) {
@@ -224,8 +241,8 @@ export async function listFeedback(signal?: AbortSignal) {
 export async function getFeedbackReport(id: string, signal?: AbortSignal) {
   const fixture = fixtureReports().find((r) => r.id.toLowerCase() === id.toLowerCase() || r.uuid === id.toLowerCase());
   const rows = fixture ? [fixture] : await loadReports(`(${RID} = {id:String} OR Uuid = {id:String})`, { id }, true, signal);
-  const [report] = await withStatus(rows.slice(0, 1), signal);
-  return report ?? null;
+  const { reports: [report], buildsProblem } = await withStatus(rows.slice(0, 1), signal);
+  return report ? { report, buildsProblem } : null;
 }
 
 export function feedbackFilesBases(): string[] {

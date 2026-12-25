@@ -1,6 +1,7 @@
 package com.ardia.android.ui
 
-import android.graphics.BitmapFactory
+import android.content.ComponentCallbacks2
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,6 +12,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,22 +34,38 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ardia.android.core.CoreStore
 import com.ardia.browser.BrowserUrl
 import com.ardia.browser.ImageTrim
+import com.ardia.design.FaviconAnswer
+import com.ardia.design.FaviconPixels
+import com.ardia.design.HttpFaviconFetcher
+import com.ardia.mobile.ListedIcons
+import com.ardia.mobile.sharedAppIcon
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import okhttp3.OkHttpClient
-import okhttp3.Request
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import okhttp3.Cache
 import androidx.compose.ui.platform.LocalDensity
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import com.ardia.design.Corners
 
 object Bar {
@@ -57,6 +75,8 @@ object Bar {
     val pad = 6.dp
     val edge = 16.dp
     val gap = 4.dp
+    val pieceEdge = 4.dp
+    val pieceGap = 12.dp
     val pillHeight = 34.dp
     val pillMaxWidth = 240.dp
     val pillSideInset = 14.dp
@@ -95,7 +115,7 @@ fun BarIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    tint: Color = barIconInk(),
     size: Dp = Bar.icon,
     flipped: Boolean = false,
     width: Dp = Bar.touchTarget,
@@ -110,107 +130,159 @@ fun BarIconButton(
     }
 }
 
-object FaviconCache {
+class PageImageCache(
+    private val decode: (ByteArray, Int) -> ImageBitmap? = { bytes, side -> FaviconPixels.decode(bytes, side)?.asImageBitmap() },
+    private val newFetcher: () -> HttpFaviconFetcher,
+) {
+    private class Session(newFetcher: () -> HttpFaviconFetcher) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val fetcher by lazy(newFetcher)
+        val missing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    }
+
     private val memory = LruCache<String, ImageBitmap>(128)
     private val images = ImageTrim(memory::evictAll)
 
+    @Volatile
+    private var session = Session(newFetcher)
+
     fun trimImages(level: Int) = images.trim(level)
 
-    private val missing = HashSet<String>()
-    private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile
-    private var diskCacheDir: java.io.File? = null
-    @Volatile
-    private var httpCache: okhttp3.Cache? = null
-    private val client by lazy {
-        OkHttpClient.Builder()
-            .callTimeout(8, TimeUnit.SECONDS)
-            .apply {
-                diskCacheDir?.let { dir ->
-                    val disk = okhttp3.Cache(dir, 8L * 1024 * 1024)
-                    httpCache = disk
-                    cache(disk)
-                }
-            }
-            .build()
-    }
-    private val privateClient by lazy {
-        OkHttpClient.Builder()
-            .callTimeout(8, TimeUnit.SECONDS)
-            .build()
+    fun forget() {
+        val ended = session
+        session = Session(newFetcher)
+        ended.scope.cancel()
+        trimImages(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
-    fun install(context: android.content.Context) {
-        diskCacheDir = java.io.File(context.cacheDir, "favicons")
-    }
-
-    suspend fun clear() {
-        trimImages(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
-        synchronized(missing) { missing.clear() }
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
-            val active = httpCache
-            if (active != null) {
-                runCatching { active.evictAll() }
-            } else {
-                runCatching { diskCacheDir?.listFiles()?.forEach { it.deleteRecursively() } }
-            }
+    suspend fun followDeletes(deletes: Flow<Long>, listed: suspend () -> ListedIcons) = deletes.collect {
+        try {
+            dropUnlisted { listed().run { sites.mapNotNullTo(icons.toHashSet(), ::siteFavicon) } }
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            Log.w("ArdiaIcons", "unlisted icons stay stored: ${error.javaClass.simpleName}")
         }
     }
 
-    private fun keyOf(url: String, longestSide: Int): String = if (longestSide > 0) "$url#$longestSide" else url
+    suspend fun dropUnlisted(listed: suspend () -> Set<String>) {
+        val owner = session
+        val running = HashMap(owner.inFlight)
+        val kept = listed()
+        for ((key, load) in running) if (key.substringBeforeLast('#') !in kept) load.cancelAndJoin()
+        owner.fetcher.dropStored(kept)
+    }
 
-    fun cached(url: String, longestSide: Int = 0): ImageBitmap? = memory.get(keyOf(url, longestSide)) ?: memory.get(url)
+    private fun keyOf(url: String, longestSide: Int): String = "$url#$longestSide"
 
-    suspend fun load(url: String, longestSide: Int = 0, isPrivate: Boolean = false): ImageBitmap? {
+    fun cached(url: String, longestSide: Int): ImageBitmap? = memory.get(keyOf(url, longestSide))
+
+    suspend fun load(url: String, longestSide: Int): ImageBitmap? {
         val key = keyOf(url, longestSide)
         cached(url, longestSide)?.let { return it }
-        if (!isPrivate && synchronized(missing) { key in missing }) return null
         val started = images.generation
-        val flightKey = if (isPrivate) "private:$key" else key
-        val http = if (isPrivate) privateClient else client
-        val deferred = inFlight.computeIfAbsent(flightKey) {
-            ioScope.async {
-                try {
-                    var permanentlyMissing = false
-                    val loaded = runCatching {
-                        http.newCall(Request.Builder().url(url).build()).execute().use { response ->
-                            if (!response.isSuccessful) {
-                                if (response.code in 400..499) permanentlyMissing = true
-                                return@use null
-                            }
-                            val bytes = response.body?.bytes() ?: return@use null
-                            if (bytes.size > MOST_BYTES) return@use null
-                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, sampledFor(bytes, longestSide))?.asImageBitmap()
-                        }
-                    }.getOrNull()
-                    if (loaded != null) {
-                        images.retain(started) { memory.put(key, loaded) }
-                    } else if (permanentlyMissing && !isPrivate) {
-                        synchronized(missing) { missing.add(key) }
-                    }
-                    loaded
-                } finally {
-                    inFlight.remove(flightKey)
-                }
-            }
+        val owner = session
+        if (url in owner.missing) return null
+        val deferred = owner.inFlight.computeIfAbsent(key) {
+            owner.scope.async(start = CoroutineStart.LAZY) { fetch(owner, url, longestSide, started) }
         }
-        return deferred.await()
+        deferred.invokeOnCompletion { owner.inFlight.remove(key, deferred) }
+        val image = try {
+            deferred.await()
+        } catch (ended: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+        return image.takeIf { owner === session }
     }
 
-    private fun sampledFor(bytes: ByteArray, longestSide: Int): BitmapFactory.Options? {
-        if (longestSide <= 0) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= longestSide) sample *= 2
-        return BitmapFactory.Options().apply { inSampleSize = sample }
+    private suspend fun fetch(owner: Session, url: String, longestSide: Int, started: Long): ImageBitmap? {
+        val answer = owner.fetcher.answer(url)
+        currentCoroutineContext().ensureActive()
+        return when (answer) {
+            is FaviconAnswer.Found -> runCatching { decode(answer.bytes, longestSide) }.getOrNull()
+                ?.also { image -> images.retain(started) { memory.put(keyOf(url, longestSide), image) } }
+            FaviconAnswer.Gone -> {
+                owner.missing.add(url)
+                null
+            }
+            FaviconAnswer.Unreachable -> null
+        }
     }
-
-    private const val MOST_BYTES = 512 * 1024
 }
 
-fun fallbackFavicon(pageUrl: String?): String? {
+class ArtworkCache(newCache: () -> PageImageCache = { PageImageCache { HttpFaviconFetcher(httpsOnly = true) } }) {
+    private val regular = newCache()
+    private val privately = newCache()
+
+    private fun imagesFor(isPrivate: Boolean): PageImageCache = if (isPrivate) privately else regular
+
+    fun trimImages(level: Int) {
+        regular.trimImages(level)
+        privately.trimImages(level)
+    }
+
+    fun forget() {
+        regular.forget()
+        privately.forget()
+    }
+
+    fun privateBrowsingEnded() = privately.forget()
+
+    fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)
+
+    suspend fun load(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).load(url, longestSide)
+}
+
+object FaviconCache {
+    @Volatile
+    private var folder: (() -> File)? = null
+    private var httpCache: Cache? = null
+    private val regular = PageImageCache { HttpFaviconFetcher(cache = disk()) }
+    private val privately = PageImageCache { HttpFaviconFetcher() }
+    private val artwork = ArtworkCache()
+
+    @Synchronized
+    private fun disk(): Cache? = httpCache ?: folder?.let { Cache(it(), 8L * 1024 * 1024) }?.also { httpCache = it }
+
+    private fun imagesFor(isPrivate: Boolean): PageImageCache = if (isPrivate) privately else regular
+
+    fun install(context: android.content.Context) {
+        folder = { File(context.cacheDir, "favicons") }
+    }
+
+    fun trimImages(level: Int) {
+        regular.trimImages(level)
+        privately.trimImages(level)
+        artwork.trimImages(level)
+    }
+
+    fun privateBrowsingEnded() {
+        privately.forget()
+        artwork.privateBrowsingEnded()
+    }
+
+    suspend fun clear(): Boolean {
+        regular.forget()
+        privately.forget()
+        artwork.forget()
+        return withContext(Dispatchers.IO) { runCatching { disk()?.evictAll() }.isSuccess }
+    }
+
+    suspend fun followDeletes(store: CoreStore, listed: suspend () -> ListedIcons) = regular.followDeletes(store.unlistedIconsRevision, listed)
+
+    fun cached(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).cached(url, longestSide)
+
+    suspend fun load(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = imagesFor(isPrivate).load(url, longestSide)
+
+    fun cachedArtwork(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = artwork.cached(url, longestSide, isPrivate)
+
+    suspend fun loadArtwork(url: String, longestSide: Int, isPrivate: Boolean): ImageBitmap? = artwork.load(url, longestSide, isPrivate)
+}
+
+fun fallbackFavicon(pageUrl: String?): String? = pageUrl?.let(::sharedAppIcon) ?: siteFavicon(pageUrl)
+
+private fun siteFavicon(pageUrl: String?): String? {
     val host = pageUrl?.let(BrowserUrl::host) ?: return null
     val scheme = pageUrl.substringBefore(':', "https")
     if (scheme != "https" && scheme != "http") return null
@@ -219,11 +291,11 @@ fun fallbackFavicon(pageUrl: String?): String? {
 
 @Composable
 fun Favicon(iconUrl: String?, pageUrl: String?, size: Dp = 16.dp, live: ImageBitmap? = null, isPrivate: Boolean = false) {
-    val source = iconUrl ?: fallbackFavicon(pageUrl)
+    val source = iconUrl ?: remember(pageUrl) { fallbackFavicon(pageUrl) }
     val longestSide = with(LocalDensity.current) { size.roundToPx() * 2 }
-    var image by remember(source, longestSide) { mutableStateOf(source?.let { FaviconCache.cached(it, longestSide) }) }
+    var image by remember(source, longestSide, isPrivate) { mutableStateOf(source?.let { FaviconCache.cached(it, longestSide, isPrivate) }) }
     LaunchedEffect(source, longestSide, isPrivate) {
-        if (image == null && source != null) image = FaviconCache.load(source, longestSide, isPrivate = isPrivate)
+        if (image == null && source != null) image = FaviconCache.load(source, longestSide, isPrivate)
     }
     val shown = live ?: image
     if (shown != null) {
@@ -231,6 +303,19 @@ fun Favicon(iconUrl: String?, pageUrl: String?, size: Dp = 16.dp, live: ImageBit
     } else {
         Monogram(pageUrl, size)
     }
+}
+
+@Composable
+private fun letterStyle(circle: Dp): TextStyle {
+    val letter = with(LocalDensity.current) { (circle * 0.6f).toSp() }
+    return LocalTextStyle.current.copy(
+        fontSize = letter,
+        lineHeight = letter,
+        letterSpacing = 0.sp,
+        fontWeight = FontWeight.SemiBold,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
+    )
 }
 
 @Composable
@@ -242,7 +327,7 @@ fun Monogram(pageUrl: String?, size: Dp) {
         contentAlignment = Alignment.Center,
     ) {
         if (letter != null) {
-            Text(letter.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = (size.value * 0.6f).sp, fontWeight = FontWeight.SemiBold)
+            Text(letter.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = letterStyle(size))
         } else {
             Symbol(com.ardia.design.ArdiaSymbols.globe, size = size * 0.8f, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }

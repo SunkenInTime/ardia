@@ -17,20 +17,15 @@ pub use keys::{
     shift_alias, standard_command, standard_items,
 };
 
-pub(crate) fn share_url(app: &AppCoordinator, tab: &TabId, url: &str) -> bool {
+pub(crate) fn share_url(app: &AppCoordinator, tab: &TabId, url: &str) -> Result<(), String> {
     use ardia_engine::macos::dialogs::{ShareItem, share};
     let anchor = app
         .window_of(tab)
         .and_then(|window| app.engine_window(&window))
-        .and_then(|window| app.engine()?.window_host_view(window).ok());
-    if let Some(anchor) = anchor {
-        let rect = ardia_engine::Rect::new(0.0, 0.0, 1.0, 1.0);
-        if let Err(problem) = share(&[ShareItem::Url(url.to_owned())], &anchor, rect) {
-            log::warn!("the share sheet didn't open: {problem}");
-        }
-        return true;
-    }
-    false
+        .and_then(|window| app.engine()?.window_host_view(window).ok())
+        .ok_or("the tab has no window")?;
+    let rect = ardia_engine::Rect::new(0.0, 0.0, 1.0, 1.0);
+    share(&[ShareItem::Url(url.to_owned())], &anchor, rect).map_err(|problem| problem.to_string())
 }
 
 impl AppCoordinator {
@@ -190,7 +185,7 @@ pub fn menu_context(
         },
         bookmarks_hidden: !state.settings.show_bookmarks,
         show_onboarding: cfg!(debug_assertions),
-        video_tour: crate::app_commands::video_tour_url().is_some(),
+        video_tour: ardia_state::commands::offers_video_tour(),
     }
 }
 

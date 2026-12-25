@@ -191,19 +191,9 @@ pub fn holds_selection(c: &Chrome, tab: &TabId) -> bool {
     selection.len() > 1 && selection.contains(tab)
 }
 
-pub(crate) fn shows_another_split(c: &Chrome, tab: &TabId) -> bool {
-    c.active
-        .and_then(|active| c.state.split_of(active.id.as_str()))
-        .is_some_and(|split| !split.contains(tab.as_str()))
-}
-
 pub(crate) fn plain_press(event: &MouseDownEvent, clicks: usize) -> bool {
     let m = event.modifiers;
     clicks < 2 && !m.platform && !m.control && !m.shift && !m.alt
-}
-
-pub(crate) fn tab_press_target(tab: &TabId) -> String {
-    format!("tab-clicks:{}", tab.as_str())
 }
 
 pub(crate) fn pick_on_click(
@@ -212,11 +202,12 @@ pub(crate) fn pick_on_click(
 ) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
     let id = tab.id.clone();
+    let target = crate::click_chain::tab_target(tab);
     move |event, window, cx| {
         if let gpui::ClickEvent::Mouse(click) = event
             && !plain_press(
                 &click.down,
-                crate::click_chain::click(&tab_press_target(&id), event, window),
+                crate::click_chain::click(&target, event, window),
             )
         {
             return;
@@ -242,9 +233,10 @@ fn pick(
     let id = tab.id.clone();
     let key = c.window.id.as_str().to_owned();
     let was_active = c.is_active(&tab.id);
+    let target = crate::click_chain::tab_target(tab);
     move |event, window, cx| {
         hover_card::dismiss(&key, window, cx);
-        let clicks = crate::click_chain::down(&tab_press_target(&id), event, window);
+        let clicks = crate::click_chain::down(&target, event, window);
         let deferred = defer_pick && plain_press(event, clicks);
         let toggle = event.modifiers.platform || event.modifiers.control;
         crate::press_telemetry::note_press_started(
@@ -1052,7 +1044,7 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
         .group(ROW_GROUP)
         .relative()
         .flex_none()
-        .h(px(sidebar::row_height()))
+        .map(crate::sidebar::row_hit::row_height)
         .when(active, |row| {
             row.child(crate::onboarding::tour::probe(
                 c.window.id.clone(),
@@ -1076,8 +1068,9 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
         .flex()
         .items_center()
         .gap(px(TITLE_GAP));
-    let defer_pick =
-        c.layout.peek.is_some() || holds_selection(c, &tab.id) || shows_another_split(c, &tab.id);
+    let defer_pick = c.layout.peek.is_some()
+        || holds_selection(c, &tab.id)
+        || crate::window::active_switch::picks_on_release(c, &tab.id);
     let mut fill = row_look::row_fill(c, active, selected);
     if active
         && crate::sidebar::active_indicator::vertical_gliding_to(
@@ -1679,7 +1672,8 @@ fn split_pane(
             .into_any_element()
     };
     let pressed = fill.pressed;
-    let defer_pick = c.layout.peek.is_some() || shows_another_split(c, &tab.id);
+    let defer_pick =
+        c.layout.peek.is_some() || crate::window::active_switch::picks_on_release(c, &tab.id);
     let emit = c.emit.clone();
     let id = tab.id.clone();
     let button = TabControl::action(
@@ -2042,13 +2036,13 @@ impl gpui::Element for HeldAtFloor {
 }
 
 pub fn sliding_new_tab_row(c: &Chrome) -> AnyElement {
-    let window = c.window.id.as_str();
+    let (window, space) = crate::sidebar::slots::page_keys(c);
     HeldAtFloor {
-        page: format!("{window}:{}", c.window.profile_id),
+        page: format!("{window}:{space}"),
         child: list_motion::sliding(
             window,
-            &TabId::from(NEW_TAB_ROW_KEY),
-            c.window.profile_id.as_str(),
+            &TabId::from(format!("{NEW_TAB_ROW_KEY}:{space}").as_str()),
+            space.as_str(),
             !crate::sidebar::pager::paging(window),
             new_tab_row(c, true),
         )

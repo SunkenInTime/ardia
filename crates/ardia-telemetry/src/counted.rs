@@ -319,7 +319,7 @@ mod timer_tests {
         let (release_tx, release_rx) = mpsc::channel();
         wheel.push_at(Instant::now(), move || {
             let _ = entered_tx.send(());
-            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            let _ = release_rx.recv_timeout(Duration::from_secs(60));
         });
         entered_rx
             .recv_timeout(Duration::from_secs(5))

@@ -46,6 +46,33 @@ async fn tabs_change_in_memory_and_announce_it() {
     assert_eq!(events.next().await, None);
 }
 
+#[test]
+fn every_problem_the_store_reports_reaches_the_app_without_its_content() {
+    use ardia_mobile_store::{StoreError, StoreEvent};
+    for (error, code) in [
+        (StoreError::Full, crate::StorageCode::Full),
+        (StoreError::Sqlite(1), crate::StorageCode::Io),
+        (StoreError::Sqlite(19), crate::StorageCode::ChangeDropped),
+        (
+            StoreError::Invalid("url"),
+            crate::StorageCode::ChangeDropped,
+        ),
+        (StoreError::Panicked, crate::StorageCode::ChangeDropped),
+        (
+            StoreError::TooLarge {
+                field: "title",
+                limit: 1,
+            },
+            crate::StorageCode::ChangeDropped,
+        ),
+    ] {
+        assert_eq!(
+            CoreEvent::from_store(StoreEvent::Problem { error }),
+            CoreEvent::StorageProblem { code }
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_stream_ends_and_a_cancelled_token_stops_work() {
     let dir = tempfile::tempdir().unwrap();
@@ -149,6 +176,11 @@ async fn the_omnibox_finds_open_tabs_and_history() {
         omnibox.parse_remote(vec![b'['; 300 * 1024]).queries.len(),
         0
     );
+    let asked = omnibox.remote_request("sky".into()).unwrap();
+    omnibox.remote_answered(asked.clone(), 200);
+    assert_eq!(omnibox.remote_request("sky".into()), Some(asked.clone()));
+    omnibox.remote_answered(asked, 429);
+    assert_eq!(omnibox.remote_request("skye".into()), None);
     assert!(matches!(
         omnibox.load_bangs(vec![0xff, 0xfe]),
         Err(CoreError::InvalidInput {
@@ -193,6 +225,41 @@ async fn the_outbox_opens_shared_pages_once() {
     assert_eq!(core.tabs().snapshot().open.len(), 1);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_page_stays_in_the_outbox_until_its_tab_is_synced() {
+    let dir = tempfile::tempdir().unwrap();
+    let group = tempfile::tempdir().unwrap();
+    let id = outbox_enqueue(
+        group.path().to_string_lossy().into_owned(),
+        OutboxAction::Open {
+            url: "https://shared.example/".into(),
+        },
+        ardia_mobile_store::now_ms(),
+    )
+    .unwrap();
+    let item = outbox::outbox_dir(group.path()).join(format!("{id}.json"));
+    let core = Core::open(config(dir.path(), Some(group.path())))
+        .await
+        .unwrap();
+    crate::omnibox::refresh_index(&core.inner).unwrap();
+    let log = dir.path().join("Core").join("browser.sqlite-wal");
+    let aside = dir.path().join("wal-aside");
+    std::fs::rename(&log, &aside).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 1);
+    assert!(item.is_file());
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 0);
+    assert!(item.is_file());
+    std::fs::remove_dir(&log).unwrap();
+    std::fs::rename(&aside, &log).unwrap();
+    assert_eq!(core.ingest_outbox().await.unwrap().applied, 0);
+    assert!(!item.exists());
+    let open = core.tabs().snapshot().open;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].url, "https://shared.example/");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settings_round_trip_and_reject_bad_values() {
     let dir = tempfile::tempdir().unwrap();
@@ -200,7 +267,7 @@ async fn settings_round_trip_and_reject_bad_values() {
     let settings = core.settings();
     assert_eq!(
         settings.get(SettingKey::AutoArchiveInterval),
-        SettingValue::Text("day".into())
+        SettingValue::Text("never".into())
     );
     settings
         .set(
@@ -223,6 +290,44 @@ async fn settings_round_trip_and_reject_bad_values() {
         .unwrap();
     assert!(entry.is_explicit);
     assert_eq!(entry.name, "browsing.swipeNavigation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_setting_counts_as_saved_only_once_it_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(config(dir.path(), None)).await.unwrap();
+    core.inner
+        .store
+        .database()
+        .writer()
+        .call(|conn| Ok(conn.busy_timeout(std::time::Duration::ZERO)?))
+        .unwrap();
+    let other = rusqlite::Connection::open(database_in(dir.path())).unwrap();
+    let stored = || -> i64 {
+        other
+            .query_row(
+                "SELECT count(*) FROM settings WHERE key = 'blocking.ads' AND value = 'false'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let settings = core.settings();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    settings
+        .set(SettingKey::BlockingAds, SettingValue::Bool(false))
+        .unwrap();
+    assert_eq!(
+        settings.persist_waiting(),
+        Err(CoreError::Storage {
+            code: crate::StorageCode::Busy
+        })
+    );
+    assert_eq!(stored(), 0);
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(settings.persist_waiting(), Ok(()));
+    assert_eq!(stored(), 1);
+    core.close().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -263,8 +368,47 @@ fn external_urls_are_gated_without_leaking_them_in_errors() {
 }
 
 #[test]
+fn a_copied_or_shared_link_loses_only_its_trackers() {
+    for (link, copied) in [
+        (
+            "https://shop.example/item?id=7&utm_source=mail&fbclid=x#reviews",
+            "https://shop.example/item?id=7#reviews",
+        ),
+        (
+            "https://youtu.be/abc?si=tracker&t=42",
+            "https://youtu.be/abc?t=42",
+        ),
+        ("http://a.example/?gclid=1", "http://a.example/"),
+        (
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+            "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd",
+        ),
+        (
+            "mailto:a@b.example?utm_source=mail",
+            "mailto:a@b.example?utm_source=mail",
+        ),
+        (
+            "file:///tmp/a.pdf?utm_source=mail",
+            "file:///tmp/a.pdf?utm_source=mail",
+        ),
+        ("not a link?utm_source=mail", "not a link?utm_source=mail"),
+        ("", ""),
+    ] {
+        assert_eq!(clean_url(link.into()), copied);
+    }
+}
+
+#[test]
 fn the_core_version_is_the_crate_version() {
     assert_eq!(core_version(), env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn a_page_copied_as_markdown_puts_the_title_before_the_address() {
+    assert_eq!(
+        markdown_link("Shop".into(), "https://e.example/a?utm_source=mail".into()),
+        "[Shop](https://e.example/a)"
+    );
 }
 
 #[test]
@@ -986,6 +1130,9 @@ async fn deck_snapshot_matches_snapshot_and_deck_order_in_one_read() {
     let snapshot = tabs.snapshot();
     assert_eq!(deck.revision, snapshot.revision);
     assert_eq!(deck.order, tabs.deck_order());
+    let stack: Vec<String> = tabs.stack_order().into_iter().map(|t| t.id).collect();
+    assert_eq!(deck.stack, stack);
+    assert_eq!(deck.stack.last(), Some(&first.id));
     assert_eq!(deck.order.len(), 2);
     assert_eq!(deck.selected_id, snapshot.selected_id);
     assert_eq!(deck.can_reopen, snapshot.can_reopen);

@@ -26,6 +26,13 @@ LINUX_ONLY_TAB_HOOKS = {
     'native_view': 'the Windows host places page HWNDs itself; a handed-out handle made the app embed it too (#6646)',
     'notify_zoom_without_change': 'Linux re-sends zoomChanged when a zoom step lands on the same level',
 }
+WINDOWS_ONLY_TAB_HOOKS = {
+    'evaluate_requires_live_frame': 'Linux keeps the default and refuses a script when the page has no live frame',
+    'execute_javascript': 'Linux runs the shared fallback, a script in an isolated world with an ok answer',
+    'navigation_entries_display_urls': 'Linux keeps the default and lists the addresses a person would see',
+    'set_frozen': 'Linux runs the shared fallback, which freezes the page through its WebContents',
+    'stop_finding_clear_selection': 'Linux keeps the default and clears the selection when finding ends',
+}
 BANNED_IN_HOSTS = ('ui::ScopedClipboardWriter', 'ui::Clipboard::GetForCurrentThread',
                    'TemplateURLServiceFactory::GetForProfile')
 
@@ -118,6 +125,12 @@ class DesktopHostParityTests(unittest.TestCase):
             self.assertNotIn(op, self.shared['engine'], f'{op} moved into the shared handler; drop its gap entry')
             self.assertGreaterEqual(len(reason), 20)
 
+    def test_windows_sets_the_split_view_preference_before_it_makes_a_window(self):
+        page = body(self.win_host, r'Browser\* Host::NewPage\(')
+        self.assertLess(page.index('SetBoolean(prefs::kSplitViewDragAndDropEnabled, false)'),
+                        page.index('core_.CreateHostedBrowser('))
+        self.assertEqual(self.win_host.count('CreateHostedBrowser('), 1)
+
     def test_windows_wires_every_hook_linux_wires(self):
         self.assertIn('DispatchDesktopEngineOp(op, args, EngineOpHooks())', self.linux_dispatch('Engine'))
         linux_engine = assigned_hooks(body(self.linux, r'DesktopEngineOpHooks EngineOpHooks\(\)'))
@@ -129,6 +142,8 @@ class DesktopHostParityTests(unittest.TestCase):
         linux_tabs = assigned_hooks(body(self.linux, r'DesktopTabCallHooks TabCallHooks\(\)'))
         win_tabs = assigned_hooks(body(self.win_tabs, r'DesktopTabCallHooks BuildTabCallHooks\('))
         self.assertEqual(sorted(linux_tabs - win_tabs), sorted(LINUX_ONLY_TAB_HOOKS))
+        self.assertEqual(sorted(win_tabs - linux_tabs), sorted(WINDOWS_ONLY_TAB_HOOKS))
+        self.assertIn('kept_awake', linux_tabs & win_tabs)
         self.assertNotIn('discard', linux_tabs | win_tabs)
 
     def test_both_hosts_own_the_extension_install_prompt_for_their_lifetime(self):
@@ -165,9 +180,16 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertIn('BuildHostInfo(', body(self.win_host, r'base::DictValue Host::Info\(\)'))
         create = body(self.win_host, r'void Host::CreateTab\(')
         self.assertIn('Text(args, "container")', create)
-        self.assertIn('InPartition(existing, container)', create)
+        self.assertIn('ClaimPage(existing, container)', create)
         in_profile = body(self.win_host, r'void Host::CreateTabInProfile\(')
         self.assertIn('core_.OpenNewTab(\n      browser, key, url, container,', in_profile)
+
+    def test_the_host_says_crashes_stay_in_their_profile_only_with_the_patch_that_keeps_them_there(self):
+        info = body(self.win_host, r'base::DictValue Host::Info\(\)')
+        self.assertEqual(info.count('return'), 1)
+        self.assertRegex(info, r'result\.Set\("crashesStayInProfile", true\);\s*return result;')
+        self.assertIn('chromium-win-data-dir-picks-profile.patch', (HERE / 'accepted-patches.txt').read_text().split())
+        self.assertNotIn('crashesStayInProfile', self.host_core)
 
     def test_every_global_the_shared_layer_touches_is_built_on_windows(self):
         windows_patches = set((HERE / 'accepted-patches.txt').read_text().split())

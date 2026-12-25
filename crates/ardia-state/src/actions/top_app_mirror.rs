@@ -175,6 +175,7 @@ impl Tx<'_> {
         let authored = self.s.clone();
         self.mirror_pins(prev, moved);
         self.mirror_top_apps(prev, &authored, &restored);
+        self.record_dropped_copies(prev, &authored);
     }
 
     fn restore_shared_top_apps(&mut self, prev: &BrowserState) -> Vec<ProfileId> {

@@ -10,6 +10,7 @@ import CoreFoundation
 import Foundation
 import SwiftUI
 import UIKit
+import WebKit
 import WidgetKit
 
 public final class LiveServices {
@@ -26,18 +27,23 @@ public final class LiveServices {
   public let nightShade: NightShadeController
   public let notifications: LiveNotifications
   let rules: LiveContentRuleSource
+  let clearOnExit: ClearOnLeaving
+  public var forgetIndexedTabs: () async -> Bool = { true }
   public private(set) var deck: DeckController?
 
   private weak var model: AppModel?
   private let web: WebSession
   private let offersDefaultBrowser: Bool
   private var started = false
+  private var unlistedIconsWatch: Task<Void, Never>?
   private var widgetWrite: Task<Void, Never>?
   private var widgetSnapshot: SystemSnapshot?
   private var reloadsAllWidgets = false
   private var recentTabsWatch: Task<Void, Never>?
   private var privateBrowsingWatch: Task<Void, Never>?
   private var lookWatch: Task<Void, Never>?
+  private var tabsInUseWatch: Task<Void, Never>?
+  private var archiveIntervalWatch: Task<Void, Never>?
 
   static weak var current: LiveServices?
 
@@ -48,7 +54,7 @@ public final class LiveServices {
     self.web = web
     self.offersDefaultBrowser = offersDefaultBrowser
     let sync = SyncCoordinator(runtime: runtime, paths: paths, deviceName: deviceName)
-    let deckSource = LiveDeckSource(runtime: runtime, model: model)
+    let deckSource = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [weak web] in web?.tabIDsInUse ?? [] })
     let currentSpace: () -> String? = { [weak deckSource] in deckSource?.snapshot.currentSpaceId }
     let vault = LiveLoginVault(sync: sync, currentSpace: currentSpace)
     self.sync = sync
@@ -64,7 +70,7 @@ public final class LiveServices {
     self.settings = settings
     rules = LiveContentRuleSource(
       runtime: runtime, bundledDirectory: Bundle.main.url(forResource: "ContentRules", withExtension: nil),
-      lists: { [weak settings] in settings?.ruleInputs ?? [] },
+      lists: { [weak settings] in await settings?.prepareRuleInputs() ?? [] },
       exemptHosts: { [weak settings] in settings?.trustedHosts ?? [] })
     onboarding = LiveOnboardingSettings(runtime: runtime, sync: sync, offersDefaultBrowser: offersDefaultBrowser)
     pageMenu = LivePageMenuSource(
@@ -76,8 +82,12 @@ public final class LiveServices {
       actions: LibraryActions(
         cancelDownload: { [weak web] id in web?.downloads.cancel(activityID: id) },
         retryDownload: { [weak model] url in
-          guard let model, let validated = try? model.core.validateExternalUrl(url.absoluteString, source: .typed) else { return }
-          model.openPage(validated)
+          guard let model else { return false }
+          return LiveLibrarySource.retryDownload(url, model: model)
+        },
+        retryPrivateDownload: { [weak web, weak model] id in
+          guard let model, let downloads = web?.downloads else { return false }
+          return LiveLibrarySource.retryPrivateDownload(id, model: model, downloads: downloads)
         },
         bookmarks: { [weak sync, weak deckSource] in
           guard let profiles = sync?.view?.profiles else { return nil }
@@ -88,12 +98,23 @@ public final class LiveServices {
         spaces: { [weak sync, weak deckSource] in
           guard let sync else { return SpacesState(sync: .off) }
           return ViewMapping.spaces(view: sync.view, health: sync.health, currentSpace: deckSource?.snapshot.currentSpaceId)
+        },
+        privateDownloads: { [weak web, weak model] in
+          guard let model, let downloads = web?.downloads else { return [] }
+          return LiveLibrarySource.privateItems(from: downloads, showingPrivate: model.isShowingPrivate)
+        },
+        removePrivateDownloads: { [weak web, weak model] ids in
+          guard let model, let downloads = web?.downloads else { return [] }
+          return LiveLibrarySource.removePrivateDownloads(ids, showingPrivate: model.isShowingPrivate, from: downloads)
         }
       )
     )
     notifications = LiveNotifications(model: model, downloads: web.downloads)
     notifications.stateChanged = { [weak settings] state in settings?.notifications = state }
     settings.notifications = notifications.state
+    clearOnExit = ClearOnLeaving(
+      runtime: runtime, model: model, web: web, background: SystemBackgroundWork(),
+      forgetsStoredBrowsing: { await Self.forgetStoredBrowsing(isCurrent: $0) })
     Self.current = self
   }
 
@@ -118,7 +139,7 @@ public final class LiveServices {
     web.hiddenElements = LiveHiddenElements(runtime: runtime)
     web.sites = sites
     web.configureWebView = { [weak nightShade] webView, isPrivate in
-      nightShade?.install(in: webView, isPrivate: isPrivate)
+      nightShade?.install(in: webView, host: nil, isPrivate: isPrivate)
     }
     web.prepareNavigation = { [weak nightShade] webView, host, isPrivate in
       nightShade?.prepare(webView, host: host, isPrivate: isPrivate)
@@ -127,6 +148,7 @@ public final class LiveServices {
     web.summarizer = OnDeviceSummarizer(isEnabled: { [weak settings] in
       settings?.bool(.pageSummaries) ?? UserDefaults.standard.bool(forKey: OnDeviceSummarizer.enabledKey)
     })
+    TalkToMe.preferences = settings
     web.background = SystemBackgroundWork()
     web.prewarm()
     web.blocker.source = rules
@@ -135,6 +157,8 @@ public final class LiveServices {
     watchPrivateBrowsingEnd()
     watchRecentTabs()
     watchChosenLook()
+    watchTabsInUse()
+    watchArchiveInterval()
     web.downloads.observer = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
     web.downloads.acceptCancels(from: .shared)
     notifications.watch(web.downloads)
@@ -151,7 +175,7 @@ public final class LiveServices {
       clearNeverSaved: {},
       exportTabs: { [weak model] in
         guard let model else { return }
-        Self.share(text: model.tabs.tabs.filter { !$0.isPrivate && $0.hasPage }.map(\.url).joined(separator: "\n"))
+        Self.share(text: Self.exportedTabs(model.tabs.tabs, core: model.core))
       },
       nightShadeChanged: { [weak nightShade] in nightShade?.applyAll() },
       setNotifications: { [weak notifications] kind, on in notifications?.set(kind, on: on) }
@@ -159,6 +183,7 @@ public final class LiveServices {
     sync.onViewChanged = { [weak self] view in
       self?.writeWidgets(view)
       if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
+      self?.watchUnlistedIcons()
     }
     sync.onReceivedTabs = { [weak model, weak notifications] notices in
       model?.refreshTabs()
@@ -168,12 +193,27 @@ public final class LiveServices {
     WidgetRefresh.install()
     Task {
       guard await runtime.openedClient() != nil else { return }
+      clearOnExit.coreOpened()
       await settings.start()
       if let model, onboarding.needsOnboarding, !model.shell.isOnboarding {
-        model.send(.beginOnboarding)
+        model.send(.beginOnboarding, by: .app)
       }
+      if settings.bool(.autoOpenSearch) { model?.openSearchOnLaunch() }
       await sync.start()
+      watchUnlistedIcons()
       SyncBackground.schedule()
+    }
+  }
+
+  private func watchUnlistedIcons() {
+    guard unlistedIconsWatch == nil else { return }
+    unlistedIconsWatch = Task { [runtime, sync] in
+      for await event in runtime.events() where event == .iconsUnlisted || event == .resync {
+        await FaviconLoader.shared.dropUnlisted {
+          let listed = try? await runtime.client?.history.listedIcons(synced: sync.view?.profiles ?? [], otherPages: [])
+          return listed.map { (sites: $0.sites, icons: $0.icons) }
+        }
+      }
     }
   }
 
@@ -181,12 +221,42 @@ public final class LiveServices {
     guard let model else { return }
     let web = web
     let nightShade = nightShade
+    let notifications = notifications
     privateBrowsingWatch = Task {
       for await hasPrivate in Observations({ model.tabs.tabs.contains(where: \.isPrivate) }) where !hasPrivate {
+        notifications.dismissPrivatePreview()
         web.sync(with: model.tabs)
         nightShade.endPrivateBrowsing()
       }
     }
+  }
+
+  private func watchTabsInUse() {
+    let web = web
+    tabsInUseWatch = Task { [weak self] in
+      var known = web.tabIDsInUse
+      for await inUse in Observations({ web.tabIDsInUse }) where inUse != known {
+        known = inUse
+        if self?.model?.shell.surface == .deck { self?.deck?.deck.refresh() }
+      }
+    }
+  }
+
+  private func watchArchiveInterval() {
+    let settings = settings
+    archiveIntervalWatch = Task { [weak self] in
+      var known = TabArchiveInterval.never
+      for await interval in Observations({ settings.choice(.autoArchiveInterval, as: TabArchiveInterval.self) }) where interval != known {
+        known = interval
+        self?.archiveInactiveTabs()
+      }
+    }
+  }
+
+  private func archiveInactiveTabs() {
+    guard let model, deckSource.archiveInactiveTabs() else { return }
+    web.sync(with: model.tabs)
+    if model.shell.surface == .deck { deck?.deck.refresh() }
   }
 
   private func watchChosenLook() {
@@ -236,13 +306,19 @@ public final class LiveServices {
   public func scenePhaseChanged(_ phase: ScenePhase) {
     switch phase {
     case .active:
+      clearOnExit.becameActive()
       model?.ingestOutbox()
+      archiveInactiveTabs()
       Task { [notifications] in await notifications.refresh() }
       sync.sceneBecameActive()
       refreshDefaultBrowserStatus()
+    case .inactive:
+      notifications.dismissPrivatePreview()
     case .background:
+      notifications.dismissPrivatePreview()
       sync.sceneEnteredBackground()
       SyncBackground.schedule()
+      clearOnExit.left()
     default:
       break
     }
@@ -292,6 +368,35 @@ public final class LiveServices {
     }
   }
 
+  public static func forgetStoredBrowsing(isCurrent: () -> Bool = { true }) async -> Bool {
+    let services = current
+    guard !Task.isCancelled, isCurrent() else { return false }
+    let pages = await (services?.web ?? .shared).forgetSession()
+    guard !Task.isCancelled, isCurrent() else { return false }
+    services?.nightShade.forgetTones()
+    let icons = await FaviconLoader.shared.forget()
+    await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    guard !Task.isCancelled, isCurrent() else { return false }
+    let widgets = await services?.forgetWidgetTabs() ?? true
+    guard !Task.isCancelled, isCurrent() else { return false }
+    let indexed = await services?.forgetIndexedTabs() ?? true
+    return pages && icons && widgets && indexed
+  }
+
+  private func forgetWidgetTabs() async -> Bool {
+    guard SnapshotStore.shared != nil else { return true }
+    widgetWrite?.cancel()
+    await widgetWrite?.value
+    let stored = await Self.load()
+    var snapshot = widgetSnapshot ?? stored
+    snapshot.recentTabs = []
+    widgetSnapshot = snapshot
+    guard await Self.save(snapshot) else { return false }
+    reloadsAllWidgets = false
+    WidgetCenter.shared.reloadAllTimelines()
+    return true
+  }
+
   private func write(_ snapshot: SystemSnapshot, kinds: [String]?) {
     widgetSnapshot = snapshot
     reloadsAllWidgets = reloadsAllWidgets || kinds == nil
@@ -316,6 +421,10 @@ public final class LiveServices {
   @concurrent
   nonisolated static func save(_ snapshot: SystemSnapshot) async -> Bool {
     SnapshotStore.shared?.save(snapshot) ?? false
+  }
+
+  static func exportedTabs(_ tabs: [CoreTab], core: any CoreServices) -> String {
+    tabs.filter { !$0.isPrivate && $0.hasPage }.map { core.cleanUrl($0.url) }.joined(separator: "\n")
   }
 
   static func share(text: String) {

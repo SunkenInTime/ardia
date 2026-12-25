@@ -252,7 +252,10 @@ pub fn check_round(asked: usize, steps: &[Step]) {
         }
         let mut current = 0usize;
         let mut open = 0usize;
-        for (generation, tally) in live.iter().flatten() {
+        for slot in &live {
+            let Some((generation, tally)) = slot else {
+                continue;
+            };
             assert!(!tally.settled());
             open += 1;
             if rounds.is_current(*generation) {

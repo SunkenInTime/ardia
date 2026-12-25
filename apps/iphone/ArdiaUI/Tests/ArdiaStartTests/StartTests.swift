@@ -1,4 +1,6 @@
+import ArdiaDesign
 import CoreGraphics
+import SwiftUI
 import Testing
 @testable import ArdiaStart
 
@@ -35,6 +37,12 @@ struct StartGeometryTests {
   @Test func `the plus stretches across the span and never drops below 77`() {
     #expect(StartPlusWidth.width(span: 402 - 76, control: 48, gap: 12) == 206)
     #expect(StartPlusWidth.width(span: 200, control: 48, gap: 16) == 77)
+  }
+
+  @Test func `on the closed Duo the plus fills the same row as the address`() throws {
+    let strip = try #require(BarStrip(hinge: .closed, safeLeading: 0, safeTrailing: 84, control: 48))
+    let sides = strip.sides(edge: 16)
+    #expect(StartPlusWidth.width(span: 466 - sides.leading - sides.trailing, control: 48, gap: 16, strip: strip) == 354)
   }
 
   @Test func `the icon toy damps travel and tilts with sideways drag`() {

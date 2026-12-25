@@ -1366,6 +1366,11 @@ pub struct TaffyLayoutEngine {
 const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
 
 impl TaffyLayoutEngine {
+    pub(crate) fn children(&self, id: LayoutId) -> Vec<LayoutId> {
+        let children = self.taffy.children(id.into()).expect(EXPECT_MESSAGE);
+        children.iter().copied().map(LayoutId::from).collect()
+    }
+
     pub fn new() -> Self {
         TaffyLayoutEngine {
             taffy: LayoutArena::default(),

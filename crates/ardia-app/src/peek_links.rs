@@ -324,6 +324,31 @@ impl AppCoordinator {
         }
     }
 
+    pub(crate) fn apply_pages_peeking_other_sites(
+        &self,
+        state: &BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+    ) {
+        let mut pages: Vec<EngineTabId> = state
+            .tabs
+            .keys()
+            .filter(|tab| peeks_other_sites(state, tab))
+            .filter_map(|tab| self.engine_tab(tab))
+            .collect();
+        pages.sort_unstable_by_key(|page| page.get());
+        if self.bridge.lock().pages_peeking_other_sites == pages {
+            return;
+        }
+        match engine.set_pages_peeking_other_sites(&pages) {
+            Ok(()) | Err(EngineError::Unsupported(_)) => {
+                self.bridge.lock().pages_peeking_other_sites = pages;
+            }
+            Err(problem) => {
+                log::debug!("the engine didn't take the pages that peek other sites: {problem}");
+            }
+        }
+    }
+
     pub(crate) fn engine_link_opened(&self, payload: &Value) {
         let Some(engine_tab) = payload
             .get("tab")
@@ -332,7 +357,11 @@ impl AppCoordinator {
         else {
             return;
         };
-        let Some((open, url)) = payload.get("data").and_then(engine_link_open) else {
+        let data = payload.get("data");
+        let click = data
+            .and_then(|data| data.get("pixelPoint"))
+            .and_then(|point| click_px(point, true));
+        let Some((open, url)) = data.and_then(engine_link_open) else {
             log::debug!("{engine_tab} asked for a window this app doesn't open from a link");
             return;
         };
@@ -343,7 +372,7 @@ impl AppCoordinator {
             EngineLinkOpen::Link(LinkAction::Split) if !self.in_front(&tab) => {
                 log::debug!("{tab} isn't in front any more, so its split link is dropped");
             }
-            EngineLinkOpen::Link(action) => self.open_link(tab, action, url, None),
+            EngineLinkOpen::Link(action) => self.open_link(tab, action, url, click),
             EngineLinkOpen::Window => self.open_link_window(&tab, url),
             EngineLinkOpen::Background => self.open_link_background(&tab, url),
         }
@@ -627,17 +656,22 @@ mod tests {
         }
 
         fn engine_asks_from(&self, source: &TabId, disposition: &str, url: &str) {
+            self.engine_sends(source, json!({ "url": url, "disposition": disposition, "userGesture": true, "site": false, "point": { "x": 4.0, "y": 5.0 } }));
+        }
+
+        fn engine_sends(&self, source: &TabId, data: Value) {
             let engine_tab = self.app.engine_tab(source).expect("the source tab is live");
-            self.engine
-                .emit(ardia_engine::EngineEvent::Service(ardia_engine::ServiceEvent {
+            self.engine.emit(ardia_engine::EngineEvent::Service(
+                ardia_engine::ServiceEvent {
                     topic: ENGINE_LINK_TOPIC.into(),
                     profile: None,
                     off_the_record: false,
                     payload: json!({
                         "tab": engine_tab.get(),
-                        "data": { "url": url, "disposition": disposition, "userGesture": true, "site": false, "point": { "x": 4.0, "y": 5.0 } }
+                        "data": data
                     }),
-                }));
+                },
+            ));
             self.pump();
         }
     }
@@ -661,6 +695,29 @@ mod tests {
             Some("https://source.example/"),
             "the page itself stays where it was"
         );
+    }
+
+    #[test]
+    fn a_peek_the_desktop_engine_opens_starts_from_the_click_in_window_pixels() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let live = Live::new("engine-peek-click");
+        for (sent, kept) in [
+            (Some(json!({ "x": 240.0, "y": 96.5 })), Some([240.0, 96.5])),
+            (Some(json!({ "x": -4.0, "y": 96.5 })), None),
+            (None, None),
+        ] {
+            let mut data = json!({ "url": "https://example.com/peeked", "disposition": "peek", "userGesture": true, "point": { "x": 160.0, "y": 64.0 } });
+            if let Some(sent) = sent {
+                data["pixelPoint"] = sent;
+            }
+            live.engine_sends(&live.tab, data);
+            let state = live.app.store().snapshot();
+            let peek = state
+                .window(live.window.as_str())
+                .and_then(|w| w.chrome.peek.clone())
+                .expect("a peek");
+            assert_eq!(peek.click_px, kept);
+        }
     }
 
     #[test]
@@ -952,6 +1009,45 @@ mod tests {
             live.app.bridge.lock().link_keys_applied,
             Some(("alt", "altShift"))
         );
+    }
+
+    #[test]
+    fn the_engine_learns_which_pages_peek_other_sites_as_tabs_are_pinned_and_the_setting_changes() {
+        use ardia_engine::mock::MockCall;
+
+        let live = Live::new("engine-other-sites");
+        let page = live.app.engine_tab(&live.tab).expect("the tab is live");
+        let sent = || -> Vec<Vec<EngineTabId>> {
+            live.engine
+                .calls()
+                .into_iter()
+                .filter_map(|call| match call {
+                    MockCall::PagesPeekingOtherSites(pages) => Some(pages),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(sent().is_empty(), "an unpinned tab's links open as usual");
+        let set_pin = |pin| {
+            live.open(Action::SetPin {
+                tab: live.tab.clone(),
+                pin,
+            });
+        };
+        let set_peek = |on: bool| {
+            live.open(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("peekLinksToOtherSites", on),
+                from_sync: false,
+            });
+        };
+        set_pin(Some(ardia_state::model::TabPin::Row));
+        assert_eq!(sent(), vec![vec![page]]);
+        live.pump();
+        set_peek(false);
+        assert_eq!(sent(), vec![vec![page], vec![]]);
+        set_peek(true);
+        set_pin(None);
+        assert_eq!(sent(), vec![vec![page], vec![], vec![page], vec![]]);
     }
 
     #[test]

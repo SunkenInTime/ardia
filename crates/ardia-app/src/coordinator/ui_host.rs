@@ -7,10 +7,10 @@ use ardia_state::actions::Action;
 use ardia_state::{BrowserStore, ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
 use ardia_ui::host_data::{
-    CastPanel, ExtensionList, ExtensionPopupView, HostSignal, HostTopics, ImportProgress,
-    SyncStatus,
+    CastPanel, ExtensionList, ExtensionPopupView, HostSignal, ImportProgress, SyncStatus,
 };
-use ardia_ui::{HostCommand, HostTabView, UiHost, UtilityWindowKind};
+use ardia_ui::{Confirmation, HostCommand, HostTabView, UiHost, UtilityWindowKind};
+use futures::channel::oneshot::Receiver;
 use gpui::AnyWindowHandle;
 
 use super::{AppCoordinator, PAGE_DRAW_STATE_SCRIPT, ShellEffect, platform, top_app};
@@ -31,7 +31,11 @@ impl UiHost for AppCoordinator {
     }
 
     fn dispatch(&self, action: Action) {
-        super::new_tab::dispatch(self, action);
+        super::new_tab::dispatch_from_ui(self, action);
+    }
+
+    fn tabs_safe_to_clean_up(&self, tabs: Vec<TabId>) -> Vec<TabId> {
+        self.without_typed_text(tabs)
     }
 
     fn conditional_dispatch(&self) -> ardia_ui::host::ConditionalDispatch {
@@ -256,7 +260,7 @@ impl UiHost for AppCoordinator {
         frames: Vec<(TabId, Rect)>,
         holes: Vec<(TabId, ardia_engine::PageHole)>,
     ) {
-        if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
+        if self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
         let holes = if crate::popup_host::needs_page_holes(self.backend()) {
@@ -265,6 +269,9 @@ impl UiHost for AppCoordinator {
             Vec::new()
         };
         let mut bridge = self.bridge.lock();
+        if self.is_shutting_down() && !bridge.asks_in(&frames) {
+            return;
+        }
         let same_holes = bridge
             .page_holes
             .get(&window)
@@ -395,52 +402,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn extension_command(&self, command: ardia_ui::host::ExtensionCommand) {
-        use ardia_ui::host::ExtensionCommand;
-        match command {
-            ExtensionCommand::ExecuteAction { tab, extension_id } => {
-                self.run_extension_action(&tab, &extension_id);
-            }
-            ExtensionCommand::SetPinned {
-                window,
-                extension_id,
-                pinned,
-            } => self.pin_extension(&window, &extension_id, pinned),
-            ExtensionCommand::ClosePopup(window) => self.close_popup(&window),
-            ExtensionCommand::Remove {
-                window,
-                extension_id,
-            } => self.uninstall_extension(&window, &extension_id),
-            ExtensionCommand::Move {
-                window,
-                extension_id,
-                to,
-            } => self.reorder_extension(&window, &extension_id, to),
-            ExtensionCommand::ToggleSidePanel {
-                window,
-                extension_id,
-            } => self.flip_side_panel(&window, &extension_id),
-            ExtensionCommand::CloseSidePanel(window) => self.close_side_panel_on_tab(&window),
-            ExtensionCommand::ResolveInstall {
-                request_id,
-                accepted,
-            } => self.answer_install(&request_id, accepted),
-            ExtensionCommand::SetPinDialog { window, open } => {
-                let changed = {
-                    let mut bridge = self.bridge.lock();
-                    if open {
-                        bridge.pin_dialogs.insert(window)
-                    } else {
-                        bridge.pin_dialogs.remove(&window)
-                    }
-                };
-                if changed {
-                    self.signal.emit(HostTopics::EXTENSIONS);
-                }
-            }
-            ExtensionCommand::InstallCrx { window, path } => {
-                self.install_dropped_crx(&window, &path);
-            }
-        }
+        self.run_extension_command(command);
     }
 
     fn open_little_ardia_in_main(&self, window_id: WindowId) {
@@ -561,9 +523,9 @@ impl UiHost for AppCoordinator {
     fn search_suggestions(
         &self,
         profile_id: ProfileId,
-        url: String,
+        request: ardia_state::omnibox::SuggestRequest,
     ) -> futures::channel::oneshot::Receiver<Option<String>> {
-        self.fetch_search_suggestions(&profile_id, url)
+        self.fetch_search_suggestions(&profile_id, request)
     }
 
     fn ntp_extras(&self) -> ardia_state::ntp_extras::NtpExtras {
@@ -864,12 +826,12 @@ impl UiHost for AppCoordinator {
         self.export_bookmarks_of(&window_id, &profile_id);
     }
 
-    fn confirm_in_window(
-        &self,
-        window_id: WindowId,
-        question: ardia_ui::Confirmation,
-    ) -> futures::channel::oneshot::Receiver<bool> {
+    fn confirm_in_window(&self, window_id: WindowId, question: Confirmation) -> Receiver<bool> {
         self.ask_in_window(&window_id, question)
+    }
+
+    fn data_deleted_with(&self, profile: &ProfileId) -> ardia_ui::settings::DeletedReply {
+        self.data_deleted_with(profile)
     }
 
     fn confirm_attached(
@@ -1018,6 +980,10 @@ impl UiHost for AppCoordinator {
         platform::will_exit_page_full_screen(self);
     }
 
+    fn window_sight(&self, window: &gpui::Window) -> ardia_ui::window::lost_screen::Sighting {
+        platform::window_sight(self, window)
+    }
+
     fn window_corner(&self, window: &gpui::Window) -> Option<ardia_ui::WindowCorner> {
         crate::window_corner::corner(window)
     }
@@ -1031,13 +997,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
-        let engine_tab = self.engine_tabs.left(tab_id)?;
-        let engine = self.engine()?;
-        let side = self.side()?.borrow();
-        let view = side.views.get(&engine_tab)?;
-        engine
-            .page_view(view, ardia_engine::PageViewQuery::IsEditingText)
-            .ok()
+        self.page_editing_text_of(tab_id)
     }
 
     fn sidebar_player_tab(&self, window_id: &WindowId, profile_id: &ProfileId) -> Option<TabId> {
@@ -1171,7 +1131,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn installed_app(&self, tab_id: &TabId) -> Option<String> {
-        self.installed_app_for(tab_id).map(|app| app.name)
+        self.shown_installed_app(tab_id).map(|app| app.name)
     }
 
     fn note_system_dark(&self, dark: bool) {
@@ -1390,7 +1350,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn video_tour(&self) -> bool {
-        crate::app_commands::video_tour_url().is_some()
+        ardia_state::commands::offers_video_tour()
     }
 
     fn navigation_steps(
@@ -1449,6 +1409,7 @@ impl UiHost for AppCoordinator {
 
     fn note_usable_window(&self) {
         crate::telemetry_events::launch_mark_arrived();
+        self.window_became_visible();
     }
 
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle) {
@@ -1663,18 +1624,7 @@ impl UiHost for AppCoordinator {
             CastCommand::Start { tab, device } => self.cast_to(&tab, &device),
             CastCommand::Stop { tab, device } => self.stop_cast(&tab, &device),
             CastCommand::Source { tab, screen } => self.choose_cast_source(&tab, screen),
-            CastCommand::StopRoute(route_id) => {
-                let Some(engine) = self.engine() else {
-                    return;
-                };
-                if let Err(problem) =
-                    engine.global(ardia_engine::GlobalCommand::TerminateCastRoute {
-                        route_id: route_id.clone(),
-                    })
-                {
-                    log::warn!("casting to {route_id} didn't stop: {problem}");
-                }
-            }
+            CastCommand::StopRoute(route_id) => self.stop_cast_route(&route_id),
         }
     }
 
@@ -1839,8 +1789,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn settings_pane_shown(&self, pane: Option<&'static str>) {
-        crate::webui_pages::settings_shown(pane);
-        platform::settings_pane_shown(pane);
+        self.note_settings_pane(pane);
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {

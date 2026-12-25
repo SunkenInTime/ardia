@@ -34,6 +34,7 @@ pub mod press_telemetry;
 pub mod primitives;
 pub mod profiled;
 pub mod profiles;
+mod reorder_row;
 pub mod report;
 pub mod scale;
 pub mod settings;
@@ -83,9 +84,6 @@ pub fn trim_memory_caches(
         + sidebar::trim_page_snapshots(active_profiles)
 }
 
-#[cfg(target_os = "macos")]
-use gpui_macos as _;
-
 pub fn open_browser_window(
     host: Arc<dyn UiHost>,
     target: OpenWindowTarget,
@@ -127,7 +125,10 @@ pub fn open_browser_window(
         state.settings.window_buttons,
     ));
     if window::saved_frame::APP_SAVES_FRAMES {
-        window::saved_frame::restore(&mut options, &browser, cx);
+        let first = target.first_opening;
+        if let Some(aside) = window::saved_frame::restore(&mut options, &browser, first, cx) {
+            window::saved_frame::note(&host, &browser.id, (aside, false));
+        }
     }
     let regular = browser.kind == WindowKind::Main && !browser.profile_id.is_incognito();
     let id = target.window_id.clone();
@@ -142,7 +143,7 @@ pub fn open_browser_window(
             Some(view_host.store()),
             Surface::Browser(id.clone()),
         );
-        launch_frames::watch_first_window(window, Arc::downgrade(&view_host));
+        launch_frames::watch_for_the_first_frame(window, Arc::downgrade(&view_host));
         launch_frames::watch_journey_frames(window);
         cx.new(|cx| {
             if window::saved_frame::APP_SAVES_FRAMES {

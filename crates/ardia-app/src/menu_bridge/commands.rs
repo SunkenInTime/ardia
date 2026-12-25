@@ -85,7 +85,7 @@ impl AppCoordinator {
         };
         let ran = Ok(CommandOutcome::Ran);
         let state = self.store().snapshot();
-        let window = target_window.or_else(|| focused_window(&state));
+        let window = target_window.or_else(|| focused_window(&self.shown_state()));
         let untargeted = target_tab.is_none();
         let peek_page = window
             .as_ref()
@@ -108,6 +108,9 @@ impl AppCoordinator {
         let need_window = || window.clone().ok_or_else(|| "there's no window".to_owned());
         let need_tab = || tab.clone().ok_or_else(|| "there's no tab".to_owned());
         let act = |action| self.menu_action(action);
+        if let Some(reason) = Command::parse_id(command).and_then(|(parsed, _)| parsed.refusal()) {
+            return Err(reason.to_owned());
+        }
         let Some(parsed) = BridgeCommand::parse(command) else {
             let Some((parsed, _)) = Command::parse_id(command) else {
                 return Err(format!("{command} isn't a command"));
@@ -136,7 +139,7 @@ impl AppCoordinator {
             }
             BridgeCommand::ToggleKeepOnTop => self.toggle_keep_on_top(run_window),
             BridgeCommand::App(Command::CopyLastFreeze) => {
-                self.copy_text(crate::app_commands::NO_FREEZE_RECORDS.to_owned());
+                self.copy_text(crate::app_commands::last_freeze());
                 ran
             }
             BridgeCommand::App(Command::VideoTour) => self.open_video_tour(run_window),
@@ -176,7 +179,7 @@ impl AppCoordinator {
                 let outcome = self
                     .dispatch_action(Action::NewTab {
                         window: window.clone(),
-                        tab: NewTab::default(),
+                        tab: NewTab::by_command(),
                     })
                     .map_err(|e| e.to_string())?;
                 if let Some(created) = outcome.tab {

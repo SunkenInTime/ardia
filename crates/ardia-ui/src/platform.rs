@@ -51,6 +51,14 @@ pub const fn floating_kind_for(platform: Platform) -> WindowKind {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn set_native_titlebar_visibility(window: &gpui::Window, visible: bool) {
+    window.set_native_titlebar_visibility(visible);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_native_titlebar_visibility(_window: &gpui::Window, _visible: bool) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

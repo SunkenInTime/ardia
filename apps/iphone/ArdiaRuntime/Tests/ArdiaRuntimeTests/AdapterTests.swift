@@ -1,12 +1,15 @@
 import ArdiaCoreKit
 import ArdiaDeck
+import ArdiaDesign
 import ArdiaLibrary
 import ArdiaSettings
 import ArdiaShell
+import ArdiaTestSupport
 @testable import ArdiaWeb
 import Foundation
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 @testable import ArdiaRuntime
 
@@ -40,7 +43,7 @@ struct AdapterTests {
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
     let model = AppModel(core: runtime)
-    let source = LiveDeckSource(runtime: runtime, model: model)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
     try runtime.apply(.open(url: "https://a.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1)
     try runtime.apply(.open(url: "https://b.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2)
     try runtime.apply(.open(url: "https://c.example/", isPrivate: true, fromAnotherApp: false), nowMs: 3)
@@ -76,7 +79,7 @@ struct AdapterTests {
     let (runtime, _) = await scratch.openRuntime()
     let client = try #require(runtime.client)
     let model = AppModel(core: runtime)
-    let source = LiveDeckSource(runtime: runtime, model: model)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
     _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
     let open = { (url: String, space: String, now: Int64) throws -> String? in
       let request = OpenRequest(
@@ -98,6 +101,82 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("An archived tab comes back in one step and is the one shown")
+  func restoreAnArchivedTab() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1)
+    try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2)
+    model.refreshTabs()
+    let archived = try #require(source.snapshot.tabs.first { $0.url == "https://archived.example/" })
+    #expect(source.perform(.close(ids: [archived.id])))
+    #expect(!source.snapshot.tabs.contains { $0.id == archived.id })
+    #expect(!source.restoreClosed(id: archived.id, selecting: true))
+    #expect(await source.fetchClosed(id: archived.id.lowercased()) == archived.id)
+    #expect(source.restoreClosed(id: archived.id, selecting: true))
+    #expect(model.tabs.selectedId == archived.id)
+    #expect(source.snapshot.tabs.count == 2)
+    await runtime.close()
+  }
+
+  nonisolated struct EveryLinkSigned: LinkSigning {
+    func isSigned(_ components: URLComponents) -> Bool { true }
+  }
+
+  @Test("The same archived link twice shows the tab whichever read ends first", arguments: [[0, 1], [1, 0]])
+  func openTheSameArchivedLinkTwice(order: [Int]) async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let held = ClearOnLeavingTests.HeldWork()
+    let model = AppModel(core: runtime, signer: EveryLinkSigned(), background: held)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    model.fetchArchivedTab = { id in await source.fetchClosed(id: id) }
+    model.restoreArchivedTab = { id, selecting in source.restoreClosed(id: id, selecting: selecting) }
+    let archived = try #require(try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2)
+    model.refreshTabs()
+    #expect(source.perform(.close(ids: [archived])))
+    let link = try #require(URL(string: "ardiarust://tab/\(archived)?sig=signed"))
+    model.receive(url: link)
+    model.receive(url: link)
+    for read in order { await held.work[read]() }
+    #expect(model.tabs.selectedId == archived)
+    #expect(model.shell.surface == .browsing)
+    #expect(model.tabs.tabs.count == 2)
+    await runtime.close()
+  }
+
+  @Test("An archived tab comes back behind when the person chose another Space while it was read")
+  func chooseAnotherSpaceWhileAnArchivedTabIsRead() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let held = ClearOnLeavingTests.HeldWork()
+    let model = AppModel(core: runtime, signer: EveryLinkSigned(), background: held)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    model.fetchArchivedTab = { id in await source.fetchClosed(id: id) }
+    model.restoreArchivedTab = { id, selecting in source.restoreClosed(id: id, selecting: selecting) }
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let archived = try #require(try runtime.apply(.open(url: "https://archived.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    let shown = try #require(try runtime.apply(.open(url: "https://shown.example/", isPrivate: false, fromAnotherApp: false), nowMs: 2).selectedId)
+    model.refreshTabs()
+    #expect(source.perform(.close(ids: [archived])))
+    model.receive(url: try #require(URL(string: "ardiarust://tab/\(archived)?sig=signed")))
+    #expect(source.perform(.selectSpace(id: "work")))
+    let shell = model.shell
+    await held.finish()
+    #expect(source.snapshot.currentSpaceId == "work")
+    #expect(model.tabs.selectedId == shown)
+    #expect(model.shell == shell)
+    #expect(model.tabs.tabs.contains { $0.id == archived })
+    await runtime.close()
+  }
+
   @Test("Keyboard undo of a close across Spaces opens the selected tab in the Space the deck shows")
   func keyboardUndoAcrossSpaces() async throws {
     let scratch = try Scratch()
@@ -105,7 +184,7 @@ struct AdapterTests {
     let (runtime, _) = await scratch.openRuntime()
     let client = try #require(runtime.client)
     let model = AppModel(core: runtime)
-    let source = LiveDeckSource(runtime: runtime, model: model)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
     let keys = BrowserKeyCommands(controller: DeckController(app: model, source: source))
     _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
     let open = { (url: String, space: String, now: Int64) throws -> String? in
@@ -130,13 +209,205 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("A new tab opens in the Space being viewed and a private tab has none")
+  func newTabOpensInTheViewedSpace() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    model.refreshTabs()
+    #expect(source.perform(.selectSpace(id: "work")))
+    let id = try #require(try runtime.apply(.open(url: "https://a.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    #expect(runtime.tabsSnapshot().tabs.first { $0.id == id }?.spaceId == "work")
+    let privateId = try #require(try runtime.apply(.open(url: "https://b.example/", isPrivate: true, fromAnotherApp: false), nowMs: 2).selectedId)
+    #expect(runtime.tabsSnapshot().tabs.first { $0.id == privateId }?.spaceId == nil)
+    await runtime.close()
+  }
+
+  @Test("A link opens in the Space of the page it is on, whichever Space is being viewed")
+  func linkOpensInTheSpaceOfItsPage() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    let web = WebSession(
+      snapshots: TabSnapshotStore(directory: nil), downloads: DownloadCenter(directory: nil), sessions: SessionStateStore(directory: nil))
+    web.attach(model)
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let request = OpenRequest(
+      url: "https://work.example/", title: nil, origin: .typed, isPrivate: false, after: nil, selecting: true, spaceId: "work",
+      received: nil, pinnedKey: nil)
+    _ = try runtime.applyMobile(.open(request: request), nowMs: 1)
+    model.refreshTabs()
+    let page = web.show(try #require(model.selectedTab), owner: UUID())
+    let space = { (url: String) in runtime.tabsSnapshot().tabs.first { $0.url == url }?.spaceId }
+
+    web.openInNewTab(try #require(URL(string: "https://unviewed.example/")), from: page, background: true)
+    #expect(model.tabs.selectedId == page.id)
+    #expect(space("https://unviewed.example/") == "work")
+    #expect(source.perform(.selectSpace(id: "home")))
+    web.openInNewTab(try #require(URL(string: "https://viewed.example/")), from: page, background: true)
+    #expect(model.tabs.selectedId == page.id)
+    #expect(space("https://viewed.example/") == "work")
+    #expect(source.snapshot.currentSpaceId == "home")
+    web.peek(try #require(URL(string: "https://peek.example/")), from: page)
+    let peek = try #require(web.peek).tab
+    web.openInNewTab(try #require(URL(string: "https://peeked.example/")), from: peek, background: true)
+    #expect(model.tabs.selectedId == page.id)
+    #expect(space("https://peeked.example/") == "work")
+    web.closePeek()
+    await runtime.close()
+  }
+
+  @Test("The Space being viewed follows the page, at launch and when another tab is opened or picked")
+  func viewedSpaceFollowsThePage() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let request = OpenRequest(
+      url: "https://work.example/", title: nil, origin: .typed, isPrivate: false, after: nil, selecting: true, spaceId: "work",
+      received: nil, pinnedKey: nil)
+    let work = try #require(try runtime.applyMobile(.open(request: request), nowMs: 1).opened?.id)
+
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    #expect(source.snapshot.currentSpaceId == "work")
+    let deck = DeckController(app: model, source: source)
+    #expect(model.spaceScope.current == "work")
+    let open = { (url: String, isPrivate: Bool) throws -> CoreTab? in
+      model.openPage(try runtime.validateExternalUrl(url, source: .typed), isPrivate: isPrivate)
+      return model.selectedTab
+    }
+    #expect(try open("https://launch.example/", false)?.spaceId == "work")
+
+    #expect(source.perform(.selectSpace(id: "home")))
+    model.handle(.resync)
+    #expect(source.snapshot.currentSpaceId == "home")
+    let home = try #require(try open("https://home.example/", false))
+    #expect(home.spaceId == "home")
+    deck.deck.refresh()
+    #expect(model.spaceScope.current == "home")
+    model.selectTab(id: work)
+    #expect(source.snapshot.currentSpaceId == "work")
+    #expect(model.spaceScope.current == "work")
+    #expect(try open("https://picked.example/", false)?.spaceId == "work")
+
+    _ = try open("https://private.example/", true)
+    #expect(source.snapshot.currentSpaceId == "work")
+    #expect(source.perform(.selectSpace(id: "home")))
+    model.closeTab(id: home.id)
+    #expect(source.snapshot.currentSpaceId == "home")
+
+    #expect(source.perform(.moveToSpace(id: work, spaceId: "deleted")))
+    #expect(source.perform(.selectSpace(id: "work")))
+    model.selectTab(id: work)
+    #expect(source.currentSpaceId == "home")
+    await runtime.close()
+  }
+
+  @Test("A tab opened before sync has loaded the spaces keeps the space being viewed")
+  func newTabKeepsItsSpaceBeforeTheSpacesLoad() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    #expect(client.tabs.spaces().isEmpty)
+    runtime.setNewTabSpace("work")
+    let opened = try runtime.apply(.open(url: "https://mail.example/", isPrivate: false, fromAnotherApp: true), nowMs: 1)
+    #expect(opened.selected?.spaceId == "work")
+    await runtime.close()
+  }
+
+  @Test("Closing the page on screen shows the space of the page that takes its place, and closing it from Tabs doesn't")
+  func viewedSpaceFollowsTheReplacementPage() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    _ = try client.tabs.setSpaces(spaces: TabSpaces(current: nil, defaultId: "home", known: ["home", "work"]))
+    let model = AppModel(core: runtime)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
+    let open = { (space: String) throws -> CoreTab in
+      #expect(source.perform(.selectSpace(id: space)))
+      model.openPage(try runtime.validateExternalUrl("https://\(space).example/", source: .typed))
+      return try #require(model.selectedTab)
+    }
+    let home = try open("home")
+    var work = try open("work")
+    #expect(source.snapshot.currentSpaceId == "work")
+    model.closeTab(id: work.id)
+    #expect(model.tabs.selectedId == home.id)
+    #expect(source.snapshot.currentSpaceId == "home")
+
+    work = try open("work")
+    model.send(.openDeck)
+    model.closeTab(id: work.id)
+    #expect(source.snapshot.currentSpaceId == "work")
+    await runtime.close()
+  }
+
+  @Test("Close Duplicates keeps the copy in use and closes the others")
+  func closeDuplicatesKeepsTheCopyInUse() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let model = AppModel(core: runtime)
+    var inUse: Set<String> = []
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { inUse })
+    let open = { (url: String, now: Int64) throws -> String in
+      let request = OpenRequest(
+        url: url, title: nil, origin: .typed, isPrivate: false, after: nil, selecting: true, spaceId: nil, received: nil, pinnedKey: nil)
+      return try #require(try runtime.applyMobile(.open(request: request), nowMs: now).opened?.id)
+    }
+    let playing = try open("https://same.example/", 1)
+    let idle = try open("https://same.example/", 2)
+    _ = try open("https://other.example/", 3)
+    #expect(source.duplicateTabIDs() == [playing])
+    inUse = [playing]
+    #expect(source.duplicateTabIDs() == [idle])
+    #expect(source.closeDuplicates() == [idle])
+    await runtime.close()
+  }
+
+  @Test("Inactive tabs archive only after someone picks an interval, and a tab in use stays open")
+  func archiveInactiveTabsNeedsAChosenInterval() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let client = try #require(runtime.client)
+    let model = AppModel(core: runtime)
+    var inUse: Set<String> = []
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { inUse }, wallClockMs: { 400 * 86_400_000 })
+    let open = { (url: String, now: Int64) throws -> String in
+      try #require(try runtime.apply(.open(url: url, isPrivate: false, fromAnotherApp: false), nowMs: now).selectedId)
+    }
+    let playing = try open("https://playing.example/", 1)
+    _ = try open("https://idle.example/", 2)
+    let selected = try open("https://selected.example/", 3)
+    #expect(!source.archiveInactiveTabs())
+    #expect(runtime.tabsSnapshot().tabs.count == 3)
+    try client.settings.set(key: .autoArchiveInterval, value: .text("week"))
+    inUse = [playing]
+    #expect(source.archiveInactiveTabs())
+    #expect(Set(model.tabs.tabs.map(\.id)) == [playing, selected])
+    #expect(!source.archiveInactiveTabs())
+    await runtime.close()
+  }
+
   @Test("Moving a tab to a Space succeeds only when the tab lands there")
   func moveToSpaceReportsTheStoredOutcome() async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
     let model = AppModel(core: runtime)
-    let source = LiveDeckSource(runtime: runtime, model: model)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
     let id = try #require(try runtime.apply(.open(url: "https://a.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
     #expect(source.perform(.moveToSpace(id: id, spaceId: "work")))
     #expect(runtime.tabsSnapshot().tabs.first { $0.id == id }?.spaceId == "work")
@@ -153,7 +424,7 @@ struct AdapterTests {
     let (runtime, _) = await scratch.openRuntime()
     let client = try #require(runtime.client)
     let model = AppModel(core: runtime)
-    let source = LiveDeckSource(runtime: runtime, model: model)
+    let source = LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] })
     try runtime.apply(.open(url: "https://a.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1)
     try runtime.apply(.open(url: "https://private.example/", isPrivate: true, fromAnotherApp: false), nowMs: 2)
     let initial = source.snapshot
@@ -170,7 +441,7 @@ struct AdapterTests {
     #expect(change?.upserted.map(\.id) == [tab.id])
     let patched = source.snapshot
     #expect(source.fullReads == 1)
-    #expect(patched == LiveDeckSource(runtime: runtime, model: model).snapshot)
+    #expect(patched == LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] }).snapshot)
     let updated = try #require(patched.tabs.first { $0.id == tab.id })
     #expect(updated.title == "Next")
     #expect(updated.url == "https://next.example/page")
@@ -182,13 +453,13 @@ struct AdapterTests {
         canGoBack: true, canGoForward: false, committedMs: 4))
     let privateChange = await tabsChange(at: privateCommit.revision, in: &events)
     #expect(privateChange == .some(nil))
-    #expect(source.snapshot == LiveDeckSource(runtime: runtime, model: model).snapshot)
+    #expect(source.snapshot == LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] }).snapshot)
     #expect(source.fullReads == 2)
 
     let closed = try client.tabs.apply(action: .close(id: tab.id), nowMs: 5)
     let closeChange = await tabsChange(at: closed.revision, in: &events)
     #expect(closeChange == .some(nil))
-    #expect(source.snapshot == LiveDeckSource(runtime: runtime, model: model).snapshot)
+    #expect(source.snapshot == LiveDeckSource(runtime: runtime, model: model, tabsInUse: { [] }).snapshot)
     #expect(source.fullReads == 3)
     await runtime.close()
   }
@@ -223,6 +494,51 @@ struct AdapterTests {
     await runtime.close()
   }
 
+  @Test("Talk to Me choices saved by an older version carry over, and the old copy stays until a later launch")
+  func talkToMeCarryOver() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let settings = try #require(runtime.client?.settings)
+    let defaults = ScratchDefaults()
+    let (on, voice, speed) = ("ArdiaTalkToMeOn", "ArdiaTalkToMeVoice", "ArdiaTalkToMeSpeed")
+    let explicit = { Set(settings.all().filter(\.isExplicit).map(\.name)).intersection(["talkToMe.enabled", "talkToMe.voice", "talkToMe.speed"]) }
+
+    SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+    SettingsBridge.updateOldTalkToMe(.talkToMe, to: .bool(true), defaults: defaults)
+    #expect(settings.get(key: .talkToMe) == .bool(false))
+    #expect(explicit().isEmpty)
+    #expect(defaults.object(forKey: on) == nil)
+
+    for (oldOn, oldVoice, oldSpeed) in [("loud", "Nobody", 1.3), ("loud", 7, "fast")] as [(Any, Any, Any)] {
+      defaults.set(oldOn, forKey: on)
+      defaults.set(oldVoice, forKey: voice)
+      defaults.set(oldSpeed, forKey: speed)
+      SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+      #expect(explicit().isEmpty)
+    }
+
+    defaults.set(true, forKey: on)
+    defaults.set("Maeve", forKey: voice)
+    defaults.set(1.1, forKey: speed)
+    try settings.set(key: .talkToMeVoice, value: .text("Miles"))
+    SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+    #expect(settings.get(key: .talkToMe) == .bool(true))
+    #expect(settings.get(key: .talkToMeVoice) == .text("Miles"))
+    #expect(settings.get(key: .talkToMeSpeed) == .number(1.1))
+    #expect(defaults.object(forKey: on) as? Bool == true)
+    #expect(defaults.object(forKey: voice) == nil)
+    #expect(defaults.object(forKey: speed) as? Double == 1.1)
+
+    SettingsBridge.updateOldTalkToMe(.talkToMe, to: .bool(false), defaults: defaults)
+    #expect(defaults.object(forKey: on) as? Bool == false)
+    SettingsBridge.carryTalkToMe(settings, defaults: defaults)
+    #expect(settings.get(key: .talkToMe) == .bool(true))
+    #expect(defaults.object(forKey: on) == nil)
+    #expect(defaults.object(forKey: speed) == nil)
+    await runtime.close()
+  }
+
   @Test("Settings round trip through the core with value conversions")
   func settings() async throws {
     let scratch = try Scratch()
@@ -244,6 +560,20 @@ struct AdapterTests {
     let telemetry = try #require(keys[.telemetrySharing])
     try client.settings.set(key: telemetry, value: try #require(SettingsBridge.coreValue(.bool(true), for: .telemetrySharing)))
     #expect(SettingsBridge.appValue(client.settings.get(key: telemetry), for: .telemetrySharing) == .bool(true))
+    let tint = try #require(keys[.barTint])
+    #expect(SettingsBridge.unchosen(client.settings) == [.barTint])
+    try client.settings.set(key: tint, value: .text("none"))
+    #expect(SettingsBridge.unchosen(client.settings).isEmpty)
+    let collapse = try #require(keys[.collapseBottomBar])
+    #expect(SettingsBridge.appValue(client.settings.get(key: collapse), for: .collapseBottomBar) == .bool(true))
+    try client.settings.set(key: collapse, value: .bool(false))
+    #expect(SettingsBridge.appValue(client.settings.get(key: collapse), for: .collapseBottomBar) == .bool(false))
+    let swipe = try #require(keys[.swipeNavigation])
+    #expect(SettingsBridge.appValue(client.settings.get(key: swipe), for: .swipeNavigation) == .text("screenEdges"))
+    for value in ["anywhere", "disabled", "screenEdges"] {
+      try client.settings.set(key: swipe, value: .text(value))
+      #expect(SettingsBridge.appValue(client.settings.get(key: swipe), for: .swipeNavigation) == .text(value))
+    }
     await runtime.close()
   }
 
@@ -271,13 +601,211 @@ struct AdapterTests {
     #expect(throws: (any Error).self) { try store.setAside(file: .journal, reason: "../bad") }
 
     let pairings = SyncPairingStore(directory: scratch.root.appending(path: "pairing"))
-    #expect(pairings.load() == nil)
+    #expect(try pairings.load() == nil)
     let pairing = SyncPairing(deviceId: "dev-1", deviceName: "Phone", folderBookmark: Data([9]), folderName: "Ardia", folderIdentity: "abc")
     try pairings.save(pairing)
-    #expect(pairings.load() == pairing)
+    #expect(try pairings.load() == pairing)
     pairings.remove()
-    #expect(pairings.load() == nil)
+    #expect(try pairings.load() == nil)
   }
+
+  @Test("Private downloads stay out of the store and regular library yet remain previewable, retryable and removable in Incognito until it ends")
+  func privateDownloadsInApp() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let downloads = scratch.root.appending(path: "Downloads", directoryHint: .isDirectory)
+    let privateRoot = scratch.root.appending(path: "PrivateDownloads", directoryHint: .isDirectory)
+    let source = scratch.root.appending(path: "secret.pdf")
+    try Data(count: 2048).write(to: source)
+    let center = DownloadCenter(directory: downloads, privateRoot: privateRoot)
+    let recorder = DownloadRecorder(runtime: runtime, forwardingTo: nil)
+    center.observer = recorder
+    let model = AppModel(core: runtime)
+    let regularTabID = try #require(try runtime.apply(.open(url: "https://regular.example/", isPrivate: false, fromAnotherApp: false), nowMs: 1).selectedId)
+    let privateTabID = try #require(try runtime.apply(.open(url: "https://private.example/", isPrivate: true, fromAnotherApp: false), nowMs: 2).selectedId)
+    model.refreshTabs()
+    let library = LiveLibrarySource(
+      runtime: runtime,
+      downloadsDirectory: downloads,
+      actions: LibraryActions(
+        cancelDownload: { center.cancel(activityID: $0) },
+        retryDownload: { _ in false },
+        retryPrivateDownload: { LiveLibrarySource.retryPrivateDownload($0, model: model, downloads: center) },
+        spaces: { SpacesState(sync: .off) },
+        privateDownloads: { LiveLibrarySource.privateItems(from: center, showingPrivate: model.isShowingPrivate) },
+        removePrivateDownloads: { LiveLibrarySource.removePrivateDownloads($0, showingPrivate: model.isShowingPrivate, from: center) }
+      )
+    )
+    let persistedOnly = LiveLibrarySource(runtime: runtime, downloadsDirectory: downloads, actions: .none)
+    let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    let first = await webView.startDownload(using: URLRequest(url: source))
+    center.track(first, isPrivate: true)
+    let firstID = try #require(center.items.first?.id)
+    let response = URLResponse(url: source, mimeType: "application/pdf", expectedContentLength: 2048, textEncodingName: nil)
+    let firstTarget = try #require(await center.download(first, decideDestinationUsing: response, suggestedFilename: "secret.pdf"))
+    try Data(count: 2048).write(to: firstTarget)
+    center.downloadDidFinish(first)
+
+    model.isIncognito = false
+    #expect(model.selectTab(id: regularTabID))
+    #expect(!model.isShowingPrivate)
+    #expect(try await library.downloads().isEmpty)
+    try await library.removeDownloads(ids: [firstID.uuidString.lowercased()])
+    #expect(FileManager.default.fileExists(atPath: firstTarget.path(percentEncoded: false)))
+
+    #expect(LiveNotifications.enterPrivateContext(model))
+    #expect(model.isShowingPrivate)
+    #expect(model.selectedTab?.id == privateTabID)
+
+    let listed = try await library.downloads()
+    #expect(listed.count == 1)
+    #expect(listed.first?.id == firstID.uuidString.lowercased())
+    #expect(listed.first?.state == .finished)
+    #expect(listed.first?.fileURL == firstTarget.resolvingSymlinksInPath().standardizedFileURL)
+    #expect(try await persistedOnly.downloads().isEmpty)
+    #expect(LiveNotifications.finishedFile(for: firstID, in: center) == firstTarget.resolvingSymlinksInPath().standardizedFileURL)
+    #expect(LiveNotifications.finishedFile(for: firstID, in: center, allowPrivate: false) == nil)
+
+    try await library.removeDownloads(ids: [firstID.uuidString.lowercased()])
+    #expect(try await library.downloads().isEmpty)
+    #expect(LiveNotifications.finishedFile(for: firstID, in: center) == nil)
+    #expect(!FileManager.default.fileExists(atPath: firstTarget.path(percentEncoded: false)))
+
+    let second = await webView.startDownload(using: URLRequest(url: source))
+    center.track(second, isPrivate: true)
+    let secondID = try #require(center.items.first?.id)
+    let secondTarget = try #require(await center.download(second, decideDestinationUsing: response, suggestedFilename: "second.pdf"))
+    try Data(count: 2048).write(to: secondTarget)
+    center.downloadDidFinish(second)
+    #expect(try await library.downloads().map(\.id) == [secondID.uuidString.lowercased()])
+
+    let failed = await webView.startDownload(using: URLRequest(url: source))
+    center.track(failed, isPrivate: true)
+    let failedID = try #require(center.items.last?.id)
+    let remote = try #require(URL(string: "https://downloads.example/retry.pdf"))
+    let remoteResponse = URLResponse(url: remote, mimeType: "application/pdf", expectedContentLength: 2048, textEncodingName: nil)
+    _ = await center.download(failed, decideDestinationUsing: remoteResponse, suggestedFilename: "retry.pdf")
+    center.download(failed, didFailWithError: URLError(.notConnectedToInternet), resumeData: nil)
+
+    model.isIncognito = false
+    #expect(model.selectTab(id: regularTabID))
+    #expect(!model.isShowingPrivate)
+    #expect(try await library.downloads().isEmpty)
+    await #expect(throws: LibraryProblem.unavailable) {
+      try await library.retryDownload(id: failedID.uuidString.lowercased())
+    }
+
+    #expect(model.selectTab(id: privateTabID))
+    #expect(model.isShowingPrivate)
+    model.send(.present(.library(.downloads)))
+    let listedWithFailed = try await library.downloads()
+    #expect(listedWithFailed.first(where: { $0.id == failedID.uuidString.lowercased() })?.state == .failed)
+    try await library.retryDownload(id: failedID.uuidString.lowercased())
+    #expect(model.isIncognito)
+    #expect(model.tabs.tabs.contains { $0.isPrivate && $0.url == remote.absoluteString })
+    #expect(!model.tabs.tabs.contains { !$0.isPrivate && $0.url == remote.absoluteString })
+    #expect(model.shell.sheet == nil)
+
+    _ = try runtime.applyMobile(.closeAllPrivate, nowMs: 3)
+    model.isIncognito = false
+    model.refreshTabs()
+    #expect(!LiveNotifications.enterPrivateContext(model))
+    center.forgetPrivate()
+    #expect(try await library.downloads().isEmpty)
+    #expect(LiveNotifications.finishedFile(for: secondID, in: center) == nil)
+    #expect(!FileManager.default.fileExists(atPath: secondTarget.path(percentEncoded: false)))
+    await #expect(throws: LibraryProblem.unavailable) {
+      try await library.retryDownload(id: failedID.uuidString.lowercased())
+    }
+    await center.waitForCleanup()
+    await runtime.close()
+  }
+
+  @Test("Retry opens a failed download's address in a normal tab, and refuses one saved without an address")
+  func retryNormalDownload() async throws {
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let (runtime, _) = await scratch.openRuntime()
+    let model = AppModel(core: runtime)
+    let library = LiveLibrarySource(
+      runtime: runtime, downloadsDirectory: nil,
+      actions: LibraryActions(
+        cancelDownload: { _ in }, retryDownload: { LiveLibrarySource.retryDownload($0, model: model) }, spaces: { SpacesState(sync: .off) }))
+    let recorder = DownloadRecorder(runtime: runtime, forwardingTo: nil)
+    let remote = try #require(URL(string: "https://files.example/report.pdf?id=7"))
+    func fail(_ source: URL?) -> String {
+      let item = DownloadCenter.Item(
+        id: UUID(), name: "report.pdf", isPrivate: false, startedAt: 1, phase: .failed(.network), site: "files.example", sourceURL: source)
+      recorder.downloadChanged(item)
+      return item.id.uuidString.lowercased()
+    }
+    let addressed = fail(remote)
+    let unaddressed = fail(nil)
+    for _ in 0..<500 where try await library.downloads().count < 2 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    model.isIncognito = true
+    model.send(.present(.library(.downloads)))
+    await #expect(throws: LibraryProblem.unavailable) { try await library.retryDownload(id: unaddressed) }
+    #expect(model.tabs.tabs.isEmpty)
+    #expect(model.shell.sheet == .library(.downloads))
+    try await library.retryDownload(id: addressed)
+    #expect(model.tabs.tabs.map(\.url) == [remote.absoluteString])
+    #expect(model.tabs.tabs.allSatisfy { !$0.isPrivate })
+    #expect(!model.isIncognito)
+    #expect(model.shell.sheet == nil)
+    await runtime.close()
+  }
+
+  @Test("A download the page asked for with a form keeps no address to retry")
+  func formDownloadsAreNotRetried() async throws {
+    #expect(DownloadCenter.isRepeatable(nil))
+    let scratch = try Scratch()
+    defer { scratch.remove() }
+    let file = scratch.root.appending(path: "export.csv")
+    try Data(count: 16).write(to: file)
+    let answer = try #require(URL(string: "https://files.example/export"))
+    let response = URLResponse(url: answer, mimeType: "text/csv", expectedContentLength: 16, textEncodingName: nil)
+    let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+    let cases: [(method: String, kept: URL?)] = [("GET", answer), ("POST", nil)]
+    for (method, kept) in cases {
+      let center = DownloadCenter(directory: scratch.root, privateRoot: nil)
+      var request = URLRequest(url: file)
+      request.httpMethod = method
+      #expect(DownloadCenter.isRepeatable(request) == (kept != nil))
+      let download = await webView.startDownload(using: request)
+      center.track(download, isPrivate: false)
+      _ = await center.download(download, decideDestinationUsing: response, suggestedFilename: "export.csv")
+      #expect(center.items.first?.sourceURL == kept)
+    }
+  }
+}
+
+private final class ShownPage: PageCommands {
+  let pageInfo: PageInfo?
+  let pageHasApp = false
+
+  init(_ tab: CoreTab, url: String, title: String) {
+    pageInfo = PageInfo(
+      tabID: tab.id, url: URL(string: url), title: title, host: "", isPrivate: tab.isPrivate,
+      isNotSecure: false, isLoading: false, hasFailed: false, canGoBack: false, canGoForward: false, canFind: true, shareableURL: nil,
+      isReaderAvailable: false, isReaderShown: false, zoomPercent: 100, canZoomIn: true, canZoomOut: true, isDesktopSite: false,
+      canPrint: true, canSummarize: false)
+  }
+
+  func find() {}
+  func reload() {}
+  func stop() {}
+  func goBack() {}
+  func goForward() {}
+  func share() {}
+  func toggleReader() {}
+  func zoom(_ change: PageZoomChange) {}
+  func setDesktopSite(_ enabled: Bool) {}
+  func print() {}
+  func summarize() {}
+  func openInApp() {}
 }
 
 @Suite("Adapter rules with fakes")
@@ -343,6 +871,13 @@ struct AdapterRuleTests {
     coalescer.add(.tabsChanged(revision: 3))
     coalescer.add(.tabsChanged(revision: 5))
     #expect(coalescer.drain() == [.tabsChanged(revision: 5)])
+    coalescer.add(.iconsUnlisted)
+    coalescer.add(.iconsUnlisted)
+    #expect(coalescer.drain() == [.iconsUnlisted])
+    #expect(CoreMapping.event(.spacesChanged) == .spacesChanged)
+    coalescer.add(.spacesChanged)
+    coalescer.add(.spacesChanged)
+    #expect(coalescer.drain() == [.spacesChanged])
     coalescer.add(.tabsChanged(revision: 6))
     coalescer.add(.resync)
     #expect(coalescer.drain().first == .resync)
@@ -377,7 +912,7 @@ struct AdapterRuleTests {
   }
 
   @Test("Errors become short messages with no codes", arguments: [
-    ArdiaShell.CoreError.storage(code: .full), .storage(code: .corrupt), .sync(code: .wrongPhrase), .cancelled, .internal(code: "x9"),
+    ArdiaShell.CoreError.storage(code: .full), .storage(code: .corrupt), .storage(code: .changeDropped), .sync(code: .wrongPhrase), .cancelled, .internal(code: "x9"),
   ])
   func messages(error: ArdiaShell.CoreError) {
     let text = UserMessage.text(for: error)
@@ -392,7 +927,7 @@ struct AdapterRuleTests {
     let recorder = DownloadRecorder(runtime: CoreRuntime(), forwardingTo: nil, uptime: { uptime })
     let id = UUID()
     func record(isPrivate: Bool, phase: DownloadCenter.Item.Phase = .running) -> DownloadRecord? {
-      recorder.record(id: id, name: "../report.pdf", isPrivate: isPrivate, startedAt: 90, received: 10, expected: 100, phase: phase, site: "javascript:x")
+      recorder.record(id: id, name: "../report.pdf", isPrivate: isPrivate, startedAt: 90, received: 10, expected: 100, phase: phase, source: URL(string: "javascript:x"))
     }
     #expect(record(isPrivate: true) == nil)
     let first = record(isPrivate: false)
@@ -404,6 +939,21 @@ struct AdapterRuleTests {
     #expect(record(isPrivate: false, phase: .failed(.cancelled))?.state == .cancelled)
     uptime += 3
     #expect(record(isPrivate: false) == nil)
+  }
+
+  @Test("A download is saved with its web address, and never with an address that only its page can open")
+  func recordedAddress() {
+    func saved(_ address: String, isPrivate: Bool = false) -> String? {
+      let recorder = DownloadRecorder(runtime: CoreRuntime(), forwardingTo: nil)
+      return recorder.record(
+        for: DownloadCenter.Item(
+          id: UUID(), name: "report.pdf", isPrivate: isPrivate, startedAt: 1, phase: .failed(.network), site: "files.example",
+          sourceURL: URL(string: address)))?.sourceUrl
+    }
+    #expect(saved("https://files.example/report.pdf?id=7") == "https://files.example/report.pdf?id=7")
+    #expect(saved("https://files.example/report.pdf", isPrivate: true) == nil)
+    #expect(saved("blob:https://files.example/1f0c") == "")
+    #expect(saved("data:text/plain,hello") == "")
   }
 
   @Test("A late progress write never lands after the download finished")
@@ -496,32 +1046,70 @@ struct AdapterRuleTests {
     #expect(scrollTo(compensated - 5 + 25) == .down)
   }
 
-  @Test("Copy Link from the page menu keeps a private page on this device and confirms only in the menu")
+  @Test("Copying from the page menu keeps a private page on this device and confirms only in the menu")
   func pageMenuCopyLink() async throws {
     let scratch = try Scratch()
     defer { scratch.remove() }
     let (runtime, _) = await scratch.openRuntime()
-    let suite = "ardia-page-menu-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
+    let defaults = ScratchDefaults()
     let model = AppModel(core: runtime)
     let sites = SiteStore(defaults: defaults)
-    var copied: [(url: URL, isPrivate: Bool)] = []
+    var copied: [(text: String, isPrivate: Bool)] = []
     let source = LivePageMenuSource(
       model: model, runtime: runtime, sync: SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "iPhone"),
       currentSpace: { nil }, web: WebSession(), sites: sites,
       nightShade: NightShadeController(sites: sites, globalMode: { .disabled }, webViews: { [] }),
       translation: TranslationPreferences(runtime: nil, defaults: defaults),
-      copyLink: { copied.append(($0, $1)) })
-    for (url, isPrivate) in [("https://open.example/", false), ("https://private.example/", true)] {
+      copyLink: { copied.append(($0.text, $1)) })
+    for (url, isPrivate) in [("https://open.example/?utm_source=mail", false), ("https://private.example/?fbclid=x", true)] {
       try runtime.apply(.open(url: url, isPrivate: isPrivate, fromAnotherApp: false), nowMs: Date().unixMilliseconds)
       model.refreshTabs()
       source.perform(.copyLink)
+      source.perform(.copyLinkAsMarkdown)
     }
-    #expect(copied.map(\.url.absoluteString) == ["https://open.example/", "https://private.example/"])
-    #expect(copied.map(\.isPrivate) == [false, true])
+    let tab = try #require(model.selectedTab)
+    _ = try await runtime.commitNavigation(
+      CoreNavigationCommit(
+        tabId: tab.id, navigationId: 1, url: "https://untitled.example/", title: "Old", faviconUrl: nil, transition: .link,
+        canGoBack: false, canGoForward: false, committedMs: Date().unixMilliseconds))
+    model.refreshTabs()
+    #expect(model.selectedTab?.title == "Old")
+    for (url, title) in [("https://untitled.example/", ""), ("https://failed.example/", "Old")] {
+      let page = ShownPage(tab, url: url, title: title)
+      model.pageCommands = page
+      source.perform(.copyLinkAsMarkdown)
+    }
+    #expect(copied.map { "\($0.text) \($0.isPrivate)" } == [
+      "https://open.example/ false",
+      "[https://open.example/](https://open.example/) false",
+      "https://private.example/ true",
+      "[https://private.example/](https://private.example/) true",
+      "[https://untitled.example/](https://untitled.example/) true",
+      "[https://failed.example/](https://failed.example/) true",
+    ])
     #expect(model.toasts.current == nil)
     await runtime.close()
+  }
+
+  @Test("Copied, shared and exported links lose only their trackers", arguments: [
+    ("https://shop.example/item?id=7&utm_source=mail&fbclid=x#reviews", "https://shop.example/item?id=7#reviews"),
+    ("https://youtu.be/abc?si=tracker&t=42", "https://youtu.be/abc?t=42"),
+    ("https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd", "https://files.example/a.zip?X-Amz-Expires=60&X-Amz-Signature=ab%2Fcd"),
+    ("file:///tmp/a.pdf?utm_source=mail", "file:///tmp/a.pdf?utm_source=mail"),
+    ("mailto:a@b.example?utm_source=mail", "mailto:a@b.example?utm_source=mail"),
+  ])
+  func cleanLinks(link: String, clean: String) throws {
+    let runtime = CoreRuntime()
+    let url = try #require(URL(string: link))
+    let copied = try #require(LinkPasteboard.items(for: runtime.cleanLink(url)).first)
+    #expect((copied[UTType.url.identifier] as? URL)?.absoluteString == clean)
+    #expect(copied[UTType.utf8PlainText.identifier] as? String == clean)
+    let page = NSObject()
+    let shared = runtime.cleanShareItems([url, page])
+    #expect((shared.first as? URL)?.absoluteString == clean)
+    #expect(shared.last as? NSObject === page)
+    let tabs = [false, true].map { CoreTab(id: "\($0)", url: link, title: "", isPrivate: $0, lastActiveMs: 1) }
+    #expect(LiveServices.exportedTabs(tabs, core: runtime) == clean)
   }
 
   @Test("Transient folder unavailability maps to notConnected while a missing folder stays folderUnreadable")

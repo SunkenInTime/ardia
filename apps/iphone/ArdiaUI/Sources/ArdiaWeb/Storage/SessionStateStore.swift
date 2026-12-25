@@ -31,9 +31,11 @@ nonisolated public final class SessionStateStore: Sendable {
     return SessionStateStore(directory: base?.appending(path: "ArdiaWeb/Sessions", directoryHint: .isDirectory))
   }
 
-  public func save(_ data: Data, for tabID: String) {
-    guard data.count <= Self.longest, file(for: tabID) != nil else { return }
+  @discardableResult
+  public func save(_ data: Data, for tabID: String) -> Bool {
+    guard data.count <= Self.longest, file(for: tabID) != nil else { return false }
     enqueue(.write(data), for: tabID)
+    return true
   }
 
   public func remove(_ tabID: String) {
@@ -43,6 +45,20 @@ nonisolated public final class SessionStateStore: Sendable {
 
   public func prune(keeping tabIDs: Set<String>) {
     enqueue(.prune(tabIDs), for: Self.pruneKey)
+  }
+
+  @concurrent
+  public func removeAll() async -> Bool {
+    let start = queue.withLock { queue in
+      queue.changes = [Self.pruneKey: .prune([])]
+      queue.order = [Self.pruneKey]
+      guard !queue.draining else { return false }
+      queue.draining = true
+      return true
+    }
+    if start { Task { await drain() } }
+    await flushed()
+    return directory.map { TabFileName.noneLeft(extension: "session", in: $0) } ?? true
   }
 
   @concurrent

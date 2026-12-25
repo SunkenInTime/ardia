@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -301,7 +301,14 @@ test("groupAlive treats Linux /proc PID-namespace mismatches and inconclusive ta
   assert.equal(groupAlive(100, { platform: "darwin", signal: () => true, spawn: () => ({ status: 0, stdout: "100 Z\n100 S\n" }) }), true);
 });
 
-const otherUsersPid = process.platform !== "win32" && process.getuid?.() !== 0 ? 1 : null;
+const refusesOurSignals = (pid) => {
+  try {
+    return !process.kill(pid, 0);
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+};
+const otherUsersPid = refusesOurSignals(1) ? 1 : null;
 
 test("signalable and signalableFrom trust only a pid this process may signal, so a recycled pid isn't taken for ours", { skip: otherUsersPid === null && "needs a non-root user" }, (t) => {
   assert.equal(signalable(process.pid), true);
@@ -369,4 +376,30 @@ test("inside a macOS sandbox that forbids signals, a live process outside it sti
   const died = sandboxed([await_, "--timeout", "5", "--every", "0.2", "--quiet", "--pid", String(deadPid), "--", "false"]);
   assert.equal(died.status, 3, died.stderr);
   assert.match(died.stderr, new RegExp(`pid ${deadPid} exited`));
+});
+
+test("Mac scripts find the app's topmost process, not a child that forked without exec", { skip: process.platform === "win32" && "needs fork" }, (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "app-pid-")));
+  const [app, started] = [join(dir, "Ardia.app"), join(dir, "started")];
+  const executable = join(app, "Contents/MacOS/Ardia");
+  const pids = () => (readFileSync(started, "utf8").match(/\d+/g) ?? []).map(Number);
+  t.after(() => {
+    for (const pid of existsSync(started) ? pids().reverse() : []) trySignal(pid, "SIGKILL", () => {});
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(dirname(executable), { recursive: true });
+  writeFileSync(executable, 'for _ in {1..64}; do read -r -t 60 _ <>"$HOLD" & done\necho $$ $(jobs -p) >"$STARTED"\nread -r -t 60 _ <>"$HOLD"\n');
+  writeFileSync(join(dir, "open"), '#!/usr/bin/env bash\nmkfifo "$HOLD"\n(exec -a "$EXECUTABLE" bash <"$EXECUTABLE" >/dev/null 2>&1) &\nfor _ in {1..400}; do [ -s "$STARTED" ] && exit; sleep 0.05; done\nexit 1\n', { mode: 0o755 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOLD: join(dir, "hold"), STARTED: started, EXECUTABLE: executable };
+  const run = (command, ...args) => {
+    const { status, stdout, stderr } = spawnSync(command, args, { encoding: "utf8", env, timeout: 40_000 });
+    assert.equal(status, 0, stderr);
+    return stdout.trim();
+  };
+  const find = () => run("bash", "-c", 'set -euo pipefail; . "$1"; pid_of_executable "$2"', "find", join(repo, "scripts/lib/app-pid.sh"), executable);
+  assert.equal(find(), "");
+  const launched = run("python3", "-B", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import live; print(live.launch(sys.argv[2], {}))", join(repo, "scripts/agent/config_matrix"), app);
+  assert.equal(pids().length, 65);
+  assert.equal(Number(launched), pids()[0]);
+  assert.equal(Number(find()), pids()[0]);
 });

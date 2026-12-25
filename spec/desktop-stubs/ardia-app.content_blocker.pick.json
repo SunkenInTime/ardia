@@ -1,6 +1,6 @@
 {
   "source": "crates/ardia-app/src/content_blocker/pick/platform.rs",
   "stubs": {
-    "Observer::arm": "tracked:#5077"
+    "Observer::arm": "tracked:#13547"
   }
 }

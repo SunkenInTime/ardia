@@ -20,10 +20,11 @@ use crate::site::model::{
 use crate::site::parts::{
     Chip, Click, ExtensionCell, HIDDEN_ELEMENTS_WIDTH, PanelRow, SECTION_GAP, SECTION_TOP,
     SETTING_BADGE, SETTING_HEIGHT, SITE_PANEL_WIDTH, ZOOM_BAR, ZOOM_WIDTH, action_tile, caution,
-    chip_button, emit_click, extension_tile, grid_columns, more_button, panel_header,
+    chip_button, click, emit_click, extension_tile, grid_columns, more_button, panel_header,
     panel_separator, section_label, setting_row, tile_grid, tile_row,
 };
 use crate::site::prompts::PromptPlace;
+use crate::site::seat::PanelPlace;
 use crate::site::spec::{PanelSpec, Run, panel_spec};
 use crate::site::{PageSurface, SiteMsg, SiteUi};
 use crate::window::chrome::Chrome;
@@ -258,7 +259,16 @@ fn extensions_section(c: &Chrome, spec: &PanelSpec, columns: usize) -> Vec<AnyEl
                     dimmed: false,
                     menu: item.menu.clone(),
                 },
-                emit_click(c, item.msgs.clone()),
+                click({
+                    let emit = c.emit.clone();
+                    let msgs = item.msgs.clone();
+                    move |event, window, cx| {
+                        let anchor = crate::popovers::extensions::point_anchor(event.position());
+                        for msg in msgs.iter().cloned() {
+                            emit.send(msg.at_extension_anchor(anchor), window, cx);
+                        }
+                    }
+                }),
             )
         })
         .collect();
@@ -284,12 +294,6 @@ fn run_click(c: &Chrome, run: &Run) -> Click {
         Run::Msgs(msgs) => emit_click(c, msgs.clone()),
         Run::Menu(target) => menu_click(c, target.clone()),
     }
-}
-
-pub struct PanelPlace {
-    pub left: f32,
-    pub top: f32,
-    pub from_right: bool,
 }
 
 pub fn site_controls_panel(
@@ -484,12 +488,7 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
         .text_color(p.text)
         .child(row);
     let _ = ui;
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
-        .into_any_element()
+    place.hold(panel)
 }
 
 pub fn hidden_elements_panel(
@@ -591,12 +590,7 @@ pub fn hidden_elements_panel(
                     .render(c),
             )
         });
-    div()
-        .absolute()
-        .left(px(place.left))
-        .top(px(place.top))
-        .child(panel)
-        .into_any_element()
+    place.hold(panel)
 }
 
 pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {
@@ -604,6 +598,8 @@ pub fn site_button_place(place: &PromptPlace, width: f32) -> PanelPlace {
     PanelPlace {
         left,
         top,
+        drop: 0.0,
+        bottom: top,
         from_right: place.anchor.url_left.is_some() || place.anchor.sidebar_right,
     }
 }

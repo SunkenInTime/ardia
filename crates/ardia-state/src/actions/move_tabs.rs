@@ -1,5 +1,8 @@
+use super::pin_mirror::is_regular;
 use super::*;
 use crate::group_carry::{Carry, carry_plan, held_by};
+
+mod pins;
 
 impl Tx<'_> {
     pub(super) fn move_tabs(
@@ -95,14 +98,50 @@ impl Tx<'_> {
         index: usize,
     ) -> Result<(), ActionError> {
         let carried = self.groups_held_by(tabs);
-        for (i, tab) in tabs.iter().enumerate() {
-            self.move_tab(tab, window, index.saturating_add(i))?;
+        let before = self.landing_before(tabs, window, index);
+        let emptied = self.moves_whole_window(tabs);
+        let mut pins = Vec::new();
+        for tab in tabs {
+            if let Some(landed) = self.move_pin(tab, window)? {
+                pins.push(landed);
+                continue;
+            }
+            let at = before.as_ref().and_then(|b| {
+                let w = self.s.windows.get(window)?;
+                w.tab_ids.iter().position(|t| t == b)
+            });
+            self.move_tab(tab, window, at.unwrap_or(usize::MAX))?;
         }
+        self.place_pins(&pins, window, before.as_ref())?;
         self.land_carried_groups(window, &carried);
+        self.close_emptied(emptied);
         Ok(())
     }
 
+    fn landed_as(&self, group: &TabGroup, window: &WindowId, id: &TabId) -> TabId {
+        let swapped =
+            self.s.tabs.get(id).filter(|t| {
+                !group.pinned && t.window_id != group.window_id && t.window_id != *window
+            });
+        swapped
+            .and_then(|copy| {
+                let landed = self.s.windows.get(window)?.tab_ids.iter();
+                landed.filter_map(|t| self.s.tabs.get(t)).find(|t| {
+                    t.page.has_page()
+                        && t.profile_id == copy.profile_id
+                        && t.pin_key() == copy.pin_key()
+                })
+            })
+            .map_or_else(|| id.clone(), |t| t.id.clone())
+    }
+
     pub(super) fn land_carried_groups(&mut self, window: &WindowId, carried: &[Arc<TabGroup>]) {
+        let mirrored = is_regular(self.s.windows.get(window));
+        let carried: Vec<Arc<TabGroup>> = carried
+            .iter()
+            .filter(|g| !(g.pinned && mirrored))
+            .cloned()
+            .collect();
         if carried.is_empty() {
             return;
         }
@@ -111,8 +150,8 @@ impl Tx<'_> {
             .map(|g| {
                 g.tab_ids
                     .iter()
-                    .filter(|t| self.s.tabs.get(*t).is_some_and(|t| t.pin.is_none()))
-                    .cloned()
+                    .map(|t| self.landed_as(g, window, t))
+                    .filter(|t| self.s.tabs.get(t).is_some_and(|t| t.pin.is_none()))
                     .collect()
             })
             .collect();

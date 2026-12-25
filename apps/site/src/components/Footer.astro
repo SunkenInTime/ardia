@@ -1,183 +1,182 @@
 ---
-import { base, HEADLINE, pagePath } from "../data/site";
-import { DISCORD, NIGHTLY, REPO } from "../data/release";
+import FooterWordmark from "./FooterWordmark.astro";
+import { DISCORD_PATH, GITHUB_PATH, HEART_PATH } from "../data/icons";
+import { base, pagePath } from "../data/site";
+import { DISCORD, REPO } from "../data/release";
 ---
 
-<footer class="foot paint edge edge-b dark" data-paint="midnight" data-shot="footer">
-  <div class="wrap">
-    <p class="poster sign-off">{HEADLINE[0]} <span>{HEADLINE[1]}</span></p>
-    <div class="cols">
-      <nav class="col" aria-label="Project">
-        <p class="label h">Project</p>
-        <a class="link" href={REPO} rel="noopener" data-track="github_clicked" data-track-link="source" data-track-location="footer"
-          >Source on GitHub</a
-        >
-        <a class="link" href={`${base}/docs`}>Docs</a>
-        <a class="link" href={pagePath("notes")}>Changelog</a>
-        <a class="link" href={pagePath("cli")}>CLI for agents</a>
-        <a class="link" href={pagePath("benchmarks")}>Benchmarks</a>
-        <a class="link" href={pagePath("try")}>Try the demo</a>
-        <a class="link" href={pagePath("arc")}>Moving from Arc</a>
-        <a class="link" href={pagePath("importFromArc")}>Import from Arc guide</a>
-        <a class="link" href={pagePath("vsDia")}>Ardia vs Dia</a>
-        <a class="link" href={pagePath("vsHelium")}>Ardia vs Helium</a>
-        <a class="link" href={pagePath("downloads")}>Downloads</a>
-        <a
-          class="link"
-          href={NIGHTLY}
-          data-track="download_clicked"
-          data-track-version="nightly"
-          data-track-channel="nightly"
-          data-track-location="footer">Nightly</a
-        >
-        <a
-          class="link"
-          href={`${REPO}/issues`}
-          rel="noopener"
-          data-track="github_clicked"
-          data-track-link="issues"
-          data-track-location="footer">Report a bug</a
-        >
-        <a class="link" href={DISCORD} rel="noopener" data-track="discord_clicked" data-track-location="footer">Discord</a>
-        <a class="link" href={pagePath("donate")} data-track="donate_clicked" data-track-location="footer">Donate</a>
-        <a class="link" href={`${base}/press`} data-track="press_kit_opened" data-track-via="footer">Press kit</a>
-        <a class="link" href={pagePath("privacy")}>Privacy</a>
-        <a class="link" href={pagePath("terms")}>Terms</a>
-      </nav>
-      <div class="col">
-        <p class="label h">Site information</p>
-        <p>
-          Not affiliated with Google or The Browser Company.
-        </p>
-        <p>
-          We host our own analytics. We mask typed text, keep replays for 30 days and discard IP addresses. We look up countries with{" "}
-          <a class="link" href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a>.
-        </p>
+<footer id="footer" class="foot paint edge edge-b dark" data-paint="midnight" data-shot="footer">
+  <div class="footer-grid">
+    <FooterWordmark />
+    <nav class="groups" aria-label="Footer">
+      <div>
+        <p id="foot-get">Get started</p>
+        <ul role="list" aria-labelledby="foot-get">
+          <li><a href={pagePath("downloads")}>Download</a></li>
+          <li><a href={`${base}/docs`}>Docs</a></li>
+          <li><a href={pagePath("notes")}>Changelog</a></li>
+        </ul>
       </div>
-      <div class="col">
-        <p class="label h">Built on</p>
-        <p>Ardia runs on Chromium with privacy patches from Helium. It includes uBlock Origin and uses WebKit for sites that need it.</p>
+      <div>
+        <p id="foot-compare">Compare</p>
+        <ul role="list" aria-labelledby="foot-compare">
+          <li><a href={pagePath("arc")}>Moving from Arc</a></li>
+          <li><a href={pagePath("vsDia")}>Ardia vs Dia</a></li>
+          <li><a href={pagePath("vsHelium")}>Ardia vs Helium</a></li>
+        </ul>
       </div>
+      <div>
+        <p id="foot-community">Community</p>
+        <ul role="list" aria-labelledby="foot-community">
+          <li>
+            <a href={REPO} rel="noopener" data-track="github_clicked" data-track-link="source" data-track-location="footer">
+              <svg class="github" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d={GITHUB_PATH} /></svg>GitHub
+            </a>
+          </li>
+          <li>
+            <a href={DISCORD} rel="noopener" data-track="discord_clicked" data-track-location="footer">
+              <svg class="discord" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d={DISCORD_PATH} /></svg>Discord
+            </a>
+          </li>
+          <li>
+            <a href={pagePath("donate")} data-track="donate_clicked" data-track-location="footer">
+              <svg class="heart" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d={HEART_PATH} /></svg>Donate
+            </a>
+          </li>
+        </ul>
+      </div>
+    </nav>
+    <div class="base">
+      <p class="notes">
+        Not affiliated with Google or The Browser Company. <a class="link" href="https://db-ip.com" rel="noopener">IP Geolocation by DB-IP</a>.
+      </p>
+      <ul class="legal" role="list">
+        <li><a href={`${base}/press`} data-track="press_kit_opened" data-track-via="footer">Press kit</a></li>
+        <li><a href={pagePath("privacy")}>Privacy</a></li>
+        <li><a href={pagePath("terms")}>Terms</a></li>
+      </ul>
     </div>
-  </div>
-  <div class="fireflies" aria-hidden="true" data-fireflies>
-    {Array.from({ length: 14 }, (_, i) => <span style={`--x: ${(i * 37 + 11) % 97}%; --y: ${(i * 53 + 7) % 83}%; --d: ${6 + ((i * 7) % 9)}s; --o: ${-((i * 13) % 11)}s`} />)}
   </div>
 </footer>
 
 <style>
   .foot {
-    padding: clamp(64px, 9vw, 128px) 0 clamp(40px, 5vw, 64px);
+    --row: 30px;
+    font-size: var(--t-small);
   }
-  .fireflies {
-    position: absolute;
-    inset: 0;
-    overflow: hidden;
-    pointer-events: none;
-  }
-  .fireflies span {
-    position: absolute;
-    left: var(--x);
-    top: var(--y);
-    width: 4px;
-    height: 4px;
-    border-radius: 50%;
-    background: #f4f2a6;
-    box-shadow: 0 0 10px 3px rgb(230 240 120 / 0.45);
-    opacity: 0.55;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .fireflies span {
-      animation: drift var(--d) ease-in-out var(--o) infinite alternate;
-      animation-play-state: paused;
-    }
-    .fireflies.awake span {
-      animation-play-state: running;
-    }
-  }
-  @keyframes drift {
-    0% {
-      transform: translate(0, 0);
-      opacity: 0.1;
-    }
-    40% {
-      opacity: 0.85;
-    }
-    100% {
-      transform: translate(26px, -48px);
-      opacity: 0.2;
-    }
-  }
-  .foot .wrap {
+  .footer-grid {
     position: relative;
     z-index: 1;
-  }
-  .sign-off {
-    font-size: clamp(2.6rem, 1rem + 6vw, 7rem);
-    line-height: 0.98;
-    letter-spacing: -0.03em;
-    margin-left: -0.03em;
-  }
-  .sign-off span {
-    white-space: nowrap;
-    color: var(--figure);
-  }
-  .cols {
     display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    column-gap: var(--gutter);
-    row-gap: 36px;
-    margin-top: clamp(48px, 6vw, 88px);
-    padding-top: 24px;
-    border-top: 1px solid var(--night-rule);
-    font-size: var(--t-small);
+    grid-template-columns: minmax(0, 1fr) minmax(420px, 50%);
+    column-gap: var(--column-gap);
+  }
+  .groups {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 28px var(--column-gap);
+  }
+  .groups p {
+    margin-bottom: 4px;
     color: var(--ink-2);
   }
-  .col {
-    grid-column: span 4;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    align-items: flex-start;
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
-  .col:has(> a) {
-    gap: 4px;
-  }
-  .col p:not(.h) {
-    max-width: 30em;
-  }
-  .h {
-    color: var(--ink);
-    margin-bottom: 6px;
-  }
-  .col a {
-    color: var(--ink);
-  }
-  .col > a {
+  li a {
     display: inline-flex;
     align-items: center;
-    min-height: 26px;
+    min-height: var(--row);
+    color: var(--ink);
+    text-decoration: none;
+    text-underline-offset: 0.24em;
+    text-decoration-thickness: 1px;
+    touch-action: manipulation;
+  }
+  @media (hover: hover) {
+    li a:hover {
+      text-decoration-line: underline;
+    }
+  }
+  li svg {
+    flex: none;
+    margin-right: 8px;
+    fill: var(--ink-2);
+    transition:
+      fill var(--control-motion),
+      transform var(--control-motion);
+  }
+  a:focus-visible > svg {
+    fill: var(--logo, var(--ink));
+  }
+  @media (hover: hover) {
+    a:hover > svg {
+      fill: var(--logo, var(--ink));
+    }
+  }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    a:hover > svg {
+      transform: scale(1.12);
+    }
+  }
+  .discord {
+    --logo: #5865f2;
+  }
+  .heart {
+    --logo: var(--heart, #b4532a);
+  }
+  .base {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 16px;
+    margin-top: 28px;
+    padding-top: var(--ardia-space-page);
+    border-top: 1px solid var(--rule);
+  }
+  .notes {
+    color: var(--ink-2);
+    font-size: 0.8rem;
+    line-height: 1.5;
+  }
+  .legal {
+    --row: 20px;
+    display: flex;
+    margin-left: 48px;
+    gap: 24px;
   }
   @media (max-width: 800px) {
-    .sign-off {
-      font-size: calc((100vw - 2 * var(--gutter)) / 3.68);
+    .footer-grid {
+      display: block;
     }
-    .col {
+    .foot {
+      --row: 40px;
+    }
+    .groups {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 20px 16px;
+    }
+    .base {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 12px 24px;
+      margin-top: 16px;
+      padding-top: 8px;
+    }
+    .notes {
+      grid-row: 2;
       grid-column: 1 / -1;
     }
-    .col > a {
-      min-height: 44px;
-      display: inline-flex;
-      align-items: center;
-    }
-    .col:has(> a) {
-      gap: 0;
+    .legal {
+      --row: 44px;
+      grid-row: 1;
+      grid-column: 1;
+      margin-left: 0;
     }
   }
 </style>
-
-<script>
-  const fireflies = document.querySelector<HTMLElement>("[data-fireflies]");
-  if (fireflies)
-    new IntersectionObserver(([e]) => fireflies.classList.toggle("awake", e.isIntersecting)).observe(fireflies);
-</script>

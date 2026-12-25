@@ -108,6 +108,8 @@ pub struct Download {
         deserialize_with = "json::lenient_option"
     )]
     pub file: Option<FileIdentity>,
+    #[serde(skip)]
+    pub tab: Option<i32>,
     #[serde(flatten)]
     pub extra: Fields,
 }
@@ -171,6 +173,7 @@ impl Download {
             staging,
             start_time,
             file,
+            tab,
             extra,
         } = next;
         self.state == DownloadState::Downloading
@@ -189,6 +192,7 @@ impl Download {
             && self.staging == *staging
             && self.start_time == *start_time
             && self.file == *file
+            && self.tab == *tab
             && self.extra == *extra
     }
 
@@ -289,7 +293,7 @@ fn canonical_profile_folder(raw: &str) -> String {
     }
 }
 
-fn saved_profile_folder(profile: &str) -> Option<String> {
+pub(crate) fn saved_profile_folder(profile: &str) -> Option<String> {
     if profile == "." || profile == ".." || profile.contains(['/', '\\', '\0']) {
         return None;
     }
@@ -413,6 +417,13 @@ impl std::ops::Index<usize> for DownloadRows<'_> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct EngineListing {
+    pub profile: String,
+    pub through: Option<f64>,
+    pub heard: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct DownloadList {
     items: Vec<Arc<Download>>,
     ended: HashSet<DownloadId>,
@@ -421,7 +432,7 @@ pub struct DownloadList {
     pub(crate) engine_history_legacy: bool,
     pub(crate) loaded_at: Option<f64>,
     pub(crate) engine_removals: BTreeMap<String, String>,
-    restored_interrupted: HashSet<DownloadId>,
+    restored_unheard: HashSet<DownloadId>,
 }
 
 pub fn is_engine_download_id(id: &str) -> bool {
@@ -436,7 +447,7 @@ impl DownloadList {
     pub fn from_saved(rows: Vec<Download>) -> Self {
         let mut seen = std::collections::HashSet::new();
         let mut kept_ids = HashSet::new();
-        let mut restored_interrupted = HashSet::new();
+        let mut restored_unheard = HashSet::new();
         let items = rows
             .into_iter()
             .filter(|d| !d.is_private())
@@ -460,20 +471,24 @@ impl DownloadList {
                     d.state = DownloadState::Failed;
                     d.failure_reason = None;
                     d.staging = None;
-                    restored_interrupted.insert(d.id.clone());
                 }
+                restored_unheard.insert(d.id.clone());
                 Arc::new(d)
             })
             .collect();
         DownloadList {
             items,
-            restored_interrupted,
+            restored_unheard,
             ..DownloadList::default()
         }
     }
 
-    pub fn restored_interrupted(&self, id: &str) -> bool {
-        self.restored_interrupted.contains(id)
+    pub fn restored_unheard(&self, id: &str) -> bool {
+        self.restored_unheard.contains(id)
+    }
+
+    pub fn heard(&mut self, id: &str) {
+        self.restored_unheard.remove(id);
     }
 
     pub fn engine_listed(&self) -> &BTreeMap<String, f64> {
@@ -540,7 +555,7 @@ impl DownloadList {
     }
 
     pub fn upsert(&mut self, download: Download) {
-        self.restored_interrupted.remove(&download.id);
+        self.restored_unheard.remove(&download.id);
         if let Some(index) = self.items.iter().position(|d| d.id == download.id) {
             if finite_start(&self.items[index]) == finite_start(&download) {
                 self.items[index] = Arc::new(download);

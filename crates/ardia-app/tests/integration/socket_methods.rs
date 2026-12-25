@@ -1124,6 +1124,65 @@ fn logpoint_engine(engine: &MockBrowserEngine) {
 }
 
 #[test]
+fn an_inspection_that_lost_events_says_its_answer_is_truncated() {
+    const UNKNOWN: i64 = -1;
+    for dropped in [0, 3, UNKNOWN] {
+        let r = running();
+        let tab = r.open(&r.main_window(), "http://127.0.0.1/lossy");
+        logpoint_engine(&r.engine);
+        let engine = r.engine.clone();
+        let emitter = r.engine.clone();
+        engine.set_service_handler("ac_cli_devtools_send", move |_, args| {
+            let result = match args["method"].as_str().unwrap_or_default() {
+                "Audits.enable" | "Debugger.enable" if dropped == UNKNOWN => {
+                    emitter.emit(EngineEvent::EventsDropped {
+                        count: 1,
+                        resync: false,
+                    });
+                    json!({})
+                }
+                "Audits.enable" | "Debugger.enable" => {
+                    emitter.emit(service(
+                        "cliDevTools",
+                        json!({ "session": args["session"], "method": "Page.noise", "params": {}, "dropped": dropped }),
+                    ));
+                    json!({})
+                }
+                "Debugger.setBreakpointByUrl" => json!({ "breakpointId": "bp" }),
+                _ => json!({}),
+            };
+            Ok(json!({ "result": result }))
+        });
+        let replies = r.talk(move |c| {
+            let tab = tab.as_str();
+            [
+                c.call("devtools.issues", json!({ "tab": tab, "waitMs": 200 })),
+                c.call("devtools.logpoint", json!({ "tab": tab, "url": "http://127.0.0.1/app.js", "line": 1, "expression": "1" })),
+            ]
+        });
+        let count = match dropped {
+            0 => None,
+            UNKNOWN => Some(Value::Null),
+            counted => Some(json!(counted)),
+        };
+        let truncated = count.as_ref().map(|_| json!(true));
+        for reply in replies {
+            assert!(reply.get("error").is_none(), "{reply}");
+            assert_eq!(
+                reply["result"].get("truncated"),
+                truncated.as_ref(),
+                "{reply}"
+            );
+            assert_eq!(
+                reply["result"].get("eventsDropped"),
+                count.as_ref(),
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[test]
 fn logpoints_end_with_their_inspection_and_free_the_connections_limit() {
     let r = running();
     let tab = r.open(&r.main_window(), "http://127.0.0.1/logpoints");
@@ -2814,6 +2873,133 @@ fn a_request_that_runs_out_of_time_moves_nothing_even_when_its_reply_comes_late(
     staying.leave();
 }
 
+fn question_shows(r: &Running) -> bool {
+    r.app.held_confirmations() == 1
+}
+
+fn ask_then_hang_up(r: &Running, method: &str, params: Value) {
+    r.app.hold_confirmations();
+    let mut stream = UnixStream::connect(&r.path).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        json!({ "id": 1, "method": method, "params": params })
+    )
+    .unwrap();
+    assert!(
+        wait_pumping(r, || question_shows(r), Duration::from_secs(10)),
+        "{method} asks first"
+    );
+    drop(stream);
+    assert!(
+        wait_pumping(r, || !question_shows(r), Duration::from_secs(10)),
+        "{method}'s question closes with the program that asked it"
+    );
+    r.app.answer_held_confirmations(true);
+    for _ in 0..5 {
+        pump(&r.app);
+        r.app.poll_parked();
+    }
+}
+
+fn work_profile(r: &Running) -> ardia_state::ProfileId {
+    let work = r
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .unwrap()
+        .profile
+        .expect("a profile");
+    pump(&r.app);
+    work
+}
+
+#[test]
+fn a_profile_delete_question_closes_with_the_program_that_asked_it() {
+    let r = running();
+    let work = work_profile(&r);
+    ask_then_hang_up(
+        &r,
+        "profiles.delete",
+        json!({ "profile": work.to_string() }),
+    );
+    assert!(
+        r.app.store().snapshot().profiles.contains_key(&work),
+        "a yes for a program that left deletes nothing"
+    );
+}
+
+const REMOVABLE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+fn with_a_removable_extension() -> Running {
+    let engine = MockBrowserEngine::started();
+    engine.set_service_handler("ac_extensions_list", |_, _| {
+        Ok(json!({ "extensions": [
+            { "id": REMOVABLE, "name": "Alpha", "enabled": true, "mayModify": true }
+        ] }))
+    });
+    running_on(engine)
+}
+
+fn uninstalls(r: &Running) -> usize {
+    r.engine
+        .calls()
+        .into_iter()
+        .filter(|call| {
+            matches!(call, ardia_engine::mock::MockCall::Service { name, .. } if name.contains("uninstall"))
+        })
+        .count()
+}
+
+#[test]
+fn an_extension_uninstall_question_closes_with_the_program_that_asked_it() {
+    let r = with_a_removable_extension();
+    r.main_window();
+    ask_then_hang_up(&r, "extensions.uninstall", json!({ "id": REMOVABLE }));
+    assert_eq!(
+        uninstalls(&r),
+        0,
+        "a yes for a program that left removes nothing"
+    );
+}
+
+#[test]
+fn an_extension_uninstall_confirmed_after_its_deadline_removes_nothing() {
+    let r = with_a_removable_extension();
+    r.main_window();
+    r.app.hold_confirmations();
+    let staying = calling_and_staying(
+        r.path.clone(),
+        "extensions.uninstall",
+        json!({ "id": REMOVABLE }),
+    );
+    assert!(wait_pumping(
+        &r,
+        || question_shows(&r),
+        Duration::from_secs(10)
+    ));
+    r.advance(Duration::from_secs(600));
+    r.app.answer_held_confirmations(true);
+    let reply = staying.reply_while_pumping(&r);
+    assert_eq!(
+        error(&reply),
+        (
+            "failed".into(),
+            ardia_app::control_protocol::NO_ANSWER_IN_TIME.into()
+        ),
+        "{reply}"
+    );
+    assert_eq!(
+        uninstalls(&r),
+        0,
+        "a yes that comes after the socket gave up removes nothing"
+    );
+    staying.leave();
+}
+
 #[test]
 fn a_profile_delete_confirmed_after_its_deadline_deletes_nothing() {
     let r = running();
@@ -4467,5 +4653,90 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
             .expect("plugin refusal")
             .unwrap_err();
         assert_eq!(err.code, "refused", "{method}");
+    }
+}
+
+const EVENT_PAD: usize = 900 * 1024;
+
+fn watching(r: &Running, programs: usize) -> Vec<Client> {
+    let path = r.path.clone();
+    r.talk(move |_| {
+        (0..programs)
+            .map(|_| {
+                let mut c = Client::connect(&path);
+                let reply = c.call("subscribe", json!({ "events": ["download.changed"] }));
+                assert!(reply.get("error").is_none(), "{reply}");
+                c
+            })
+            .collect()
+    })
+}
+
+fn say(n: u64) {
+    let data = json!({ "n": n, "pad": "x".repeat(EVENT_PAD) });
+    ardia_app::control_events::emit("download.changed", data);
+}
+
+#[test]
+fn a_program_that_reads_nothing_for_hours_stays_connected_and_learns_what_it_missed() {
+    let r = running();
+    let mut programs = watching(&r, 2);
+    let mut reading = programs.pop().unwrap();
+    let mut paused = programs.pop().unwrap();
+    for n in 0..60 {
+        say(n);
+        let event = reading.next_event();
+        assert_eq!(
+            event["data"]["n"], n,
+            "the paused program costs another nothing"
+        );
+        assert!(event.get("dropped").is_none());
+    }
+    for _ in 0..20 {
+        r.advance(Duration::from_secs(3600));
+        std::thread::sleep(Duration::from_millis(100));
+        paused.writer.write_all(b"\n").expect("still connected");
+    }
+    let (mut next, mut missed) = (0, 0);
+    while next < 60 {
+        let event = paused.next_event();
+        let dropped = event["dropped"].as_u64().unwrap_or(0);
+        assert_eq!(event["data"]["n"], next + dropped, "the count is exact");
+        next += dropped + 1;
+        missed += dropped;
+    }
+    assert!(
+        missed >= 60 - 38,
+        "32 MiB and a line at most waited: {missed}"
+    );
+    say(60);
+    let event = paused.next_event();
+    assert_eq!(event["data"]["n"], 60);
+    assert!(event.get("dropped").is_none(), "each loss is told once");
+    let status = r.talk(move |_| paused.call("status", json!({})));
+    assert!(status.get("error").is_none(), "{status}");
+}
+
+#[test]
+fn a_slow_program_that_keeps_reading_gets_every_event() {
+    use std::io::Read as _;
+    let r = running();
+    let mut slow = watching(&r, 1).pop().unwrap();
+    for n in 0..12 {
+        say(n);
+    }
+    let (mut text, mut lines) = (Vec::new(), 0);
+    let mut piece = vec![0; 64 * 1024];
+    while lines < 12 {
+        let read = slow.reader.read(&mut piece).unwrap();
+        assert!(read > 0, "a program that reads slowly is not cut off");
+        lines += piece[..read].iter().filter(|b| **b == b'\n').count();
+        text.extend_from_slice(&piece[..read]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for (n, line) in String::from_utf8(text).unwrap().lines().enumerate() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(event["data"]["n"], n);
+        assert!(event.get("dropped").is_none());
     }
 }

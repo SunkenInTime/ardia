@@ -40,18 +40,18 @@ pub(crate) type PlatformScreenCaptureFrame =
 use crate::{
     Action, AnyWindowHandle, App, AsyncWindowContext, BackgroundExecutor, Bounds, Corners,
     DEFAULT_WINDOW_SIZE, DevicePixels, DispatchEventResult, Edges, ExternalDragPayload, Font,
-    FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuSpecs, Hsla, ImageSource, Keymap,
-    LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput, Point, Priority,
-    RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene, ShapedGlyph,
-    ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window, WindowControlArea,
-    hash, point, px, size,
+    FontId, FontMetrics, FontRun, ForegroundExecutor, GlyphId, GpuFrameFailures, GpuSpecs, Hsla,
+    ImageSource, Keymap, LineLayout, MissingGlyphSink, Pixels, PlatformGestures, PlatformInput,
+    Point, Priority, RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Scene,
+    ShapedGlyph, ShapedRun, SharedString, Size, SvgRenderer, SystemWindowTab, Task, Window,
+    WindowControlArea, hash, point, px, size,
 };
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use anyhow::bail;
 use anyhow::{Context as _, Result};
 use async_task::Runnable;
 use collections::FxHashMap;
-use futures::channel::oneshot;
+use futures::{channel::oneshot, future::LocalBoxFuture};
 use image::RgbaImage;
 use image::codecs::{gif::GifDecoder, webp::WebPDecoder};
 use image::{DynamicImage, Frame, Rgba};
@@ -131,6 +131,66 @@ pub struct PresentationHealth {
     pub display_link_attached: bool,
     pub drawables_parked: bool,
     pub pending_presents: u32,
+    pub renderer: Option<RendererHealth>,
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RendererHealth {
+    pub presentation: &'static str,
+    pub gesture_mode: bool,
+    pub pending_material_motion: bool,
+    pub presents_with_transaction: bool,
+    pub uses_chrome_surfaces: bool,
+    pub chrome_surfaces_bound: bool,
+    pub observing_commit: bool,
+    pub unpresented_frames: u32,
+    pub unavailable_drawables: u64,
+    pub deferred_presents_pending: u32,
+    pub deferred_presents_presented: u64,
+    pub deferred_presents_superseded: u64,
+    pub link_frames_deferred: u64,
+    pub composited_frames: u64,
+    pub composited_live: u32,
+    pub composited_placed: u32,
+    pub stall_recoveries: u64,
+    pub stalled_with: StallFlags,
+}
+
+#[allow(missing_docs)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StallFlags(pub u16);
+
+#[allow(missing_docs)]
+impl StallFlags {
+    pub const NAMES: [&'static str; 10] = [
+        "display_link_attached",
+        "display_link_paused",
+        "frame_demand_pending",
+        "gesture_mode",
+        "pending_material_motion",
+        "presents_with_transaction",
+        "uses_chrome_surfaces",
+        "chrome_surfaces_bound",
+        "observing_commit",
+        "deferred_presents_pending",
+    ];
+
+    pub fn from_set(set: [bool; 10]) -> Self {
+        Self(
+            set.iter()
+                .enumerate()
+                .fold(0, |bits, (index, on)| bits | (u16::from(*on) << index)),
+        )
+    }
+
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMES
+            .into_iter()
+            .enumerate()
+            .filter(move |(index, _)| self.0 & (1 << index) != 0)
+            .map(|(_, name)| name)
+    }
 }
 
 /// A change to the connected displays, reported through
@@ -404,6 +464,13 @@ bitflags::bitflags! {
 pub use platform_info::{OperatingSystem, PlatformInfo, PlatformTarget};
 
 #[expect(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEnd {
+    Asked,
+    Cancelled,
+}
+
+#[expect(missing_docs)]
 pub trait Platform: 'static {
     /// Returns the host OS and application target reported by this backend.
     fn platform_info(&self) -> PlatformInfo;
@@ -433,6 +500,14 @@ pub trait Platform: 'static {
     fn unhide_other_apps(&self);
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
+    /// Returns the display with the given ID as of the last display change
+    /// notification, so one unplugged since then may still be returned. Use
+    /// [`Self::displays`] to place a window.
+    fn known_display(&self, id: DisplayId) -> Option<Rc<dyn PlatformDisplay>> {
+        self.displays()
+            .into_iter()
+            .find(|display| display.id() == id)
+    }
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
     /// Registers the callback invoked when displays may have been added or
     /// removed, or a display's properties may have changed. GPUI rereads
@@ -509,6 +584,7 @@ pub trait Platform: 'static {
     fn open_with_system(&self, path: &Path);
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
+    fn on_session_end(&self, _callback: Box<dyn FnMut(SessionEnd)>) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>);
@@ -718,6 +794,11 @@ pub trait PlatformDisplay: Debug {
     /// Defaults to the full display bounds if not overridden.
     fn visible_bounds(&self) -> Bounds<Pixels> {
         self.bounds()
+    }
+
+    #[allow(missing_docs)]
+    fn monitor_bounds(&self) -> Vec<(Bounds<Pixels>, Bounds<Pixels>)> {
+        vec![(self.bounds(), self.visible_bounds())]
     }
 
     /// Get the default bounds for this display to place a window
@@ -1375,6 +1456,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn bounds(&self) -> Bounds<Pixels>;
     fn is_maximized(&self) -> bool;
     fn window_bounds(&self) -> WindowBounds;
+    #[allow(missing_docs)]
+    fn confirm_window_bounds(&self) {}
     fn content_size(&self) -> Size<Pixels>;
     /// Returns the visible viewport in logical pixels relative to the content origin.
     ///
@@ -1472,7 +1555,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// outside of any window update.
     fn on_display_changed(&self, callback: Box<dyn FnMut()>);
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>);
-    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>);
+    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    }
     fn on_close(&self, callback: Box<dyn FnOnce()>);
 
     #[allow(missing_docs)]
@@ -1503,6 +1587,15 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// Gives keyboard input to the native view, or back to the window's own
     /// content for `None`.
     fn set_focused_native_view(&self, _id: Option<crate::NativeViewId>) {}
+
+    fn leave_keys_to_pointer(&self, _leaves: bool) {}
+
+    fn keys_are_elsewhere(&self) -> bool {
+        false
+    }
+
+    fn tell_window_manager_focus_moved(&self) {}
+
     /// Registers the callback that decides whether a mouse event at a
     /// position belongs to a native view instead of the window's content.
     fn on_hit_test_native_view(
@@ -1533,6 +1626,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     }
     #[allow(missing_docs)]
     fn composites_opacity_groups(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn blurs_painted_frame(&self) -> bool {
         false
     }
     #[allow(missing_docs)]
@@ -1576,6 +1673,13 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     #[allow(missing_docs)]
+    fn supports_native_view_warp(&self) -> bool {
+        false
+    }
+    #[allow(missing_docs)]
+    fn set_native_view_warp(&self, _id: crate::NativeViewId, _warp: Option<crate::NativeViewWarp>) {
+    }
+    #[allow(missing_docs)]
     fn set_foreign_window_shades(&self, _shades: &[crate::ForeignWindowShade]) {}
     #[allow(missing_docs)]
     fn wake_native_view_behind(
@@ -1600,7 +1704,7 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw_first_frame(&self, _scene: &Scene) -> bool {
         false
     }
-    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) {
+    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) -> bool {
         crate::fast::composition::draw_uncomposed(self, scene)
     }
     fn enable_window_composition(&self) -> Result<()> {
@@ -1692,6 +1796,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn request_decorations(&self, _decorations: WindowDecorations) {}
     fn show_window_menu(&self, _position: Point<Pixels>) {}
     fn start_window_move(&self) {}
+    #[allow(missing_docs)]
+    fn recover_frame_source(&self) -> bool {
+        false
+    }
     fn start_held_window_move(&self) {
         self.start_window_move()
     }
@@ -1742,6 +1850,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         false
     }
     fn gpu_specs(&self) -> Option<GpuSpecs>;
+    #[allow(missing_docs)]
+    fn gpu_frame_failures(&self) -> Option<GpuFrameFailures> {
+        None
+    }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>);
 
@@ -1925,6 +2037,10 @@ pub trait PlatformTextSystem: Send + Sync {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()>;
     /// Installs a nonblocking sink for unresolved grapheme clusters.
     fn set_missing_glyph_sink(&self, _sink: Option<Arc<dyn MissingGlyphSink>>) {}
+    #[expect(missing_docs)]
+    fn install_late_fonts(self: Arc<Self>) -> Option<LocalBoxFuture<'static, bool>> {
+        None
+    }
     /// Get all available font names.
     fn all_font_names(&self) -> Vec<String>;
     /// Get the font ID for a font descriptor.
@@ -2073,7 +2189,7 @@ impl PlatformTextSystem for NoopTextSystem {
             font_size,
             width: position,
             ascent: font_size * (metrics.ascent / metrics.units_per_em as f32),
-            descent: font_size * (metrics.descent / metrics.units_per_em as f32),
+            descent: font_size * (-metrics.descent / metrics.units_per_em as f32),
             runs,
             len: text.len(),
         }
@@ -2539,6 +2655,7 @@ impl PlatformInputHandler {
             .update(|window, cx| {
                 self.handler
                     .replace_text_in_range(replacement_range, text, window, cx);
+                window.recover_stalled_frames(cx);
             })
             .ok();
     }
@@ -2557,7 +2674,8 @@ impl PlatformInputHandler {
                     new_selected_range,
                     window,
                     cx,
-                )
+                );
+                window.recover_stalled_frames(cx);
             })
             .ok();
     }
@@ -2565,13 +2683,19 @@ impl PlatformInputHandler {
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub fn unmark_text(&mut self) {
         self.cx
-            .update(|window, cx| self.handler.unmark_text(window, cx))
+            .update(|window, cx| {
+                self.handler.unmark_text(window, cx);
+                window.recover_stalled_frames(cx);
+            })
             .ok();
     }
 
     pub fn paste(&mut self, item: ClipboardItem) {
         self.cx
-            .update(|window, cx| self.handler.paste(item, window, cx))
+            .update(|window, cx| {
+                self.handler.paste(item, window, cx);
+                window.recover_stalled_frames(cx);
+            })
             .ok();
     }
 
@@ -3065,6 +3189,9 @@ pub struct WindowOptions {
     /// - `Some(WindowBounds)`: Open a window with corresponding state and its restore size.
     pub window_bounds: Option<WindowBounds>,
 
+    #[allow(missing_docs)]
+    pub restore_position: bool,
+
     /// The titlebar configuration of the window
     pub titlebar: Option<TitlebarOptions>,
 
@@ -3169,6 +3296,7 @@ pub struct WindowOptions {
 #[allow(missing_docs)]
 pub struct WindowParams {
     pub bounds: Bounds<Pixels>,
+    pub restore_position: bool,
 
     /// The titlebar configuration of the window
     #[cfg_attr(feature = "wayland", allow(dead_code))]
@@ -3298,6 +3426,7 @@ impl Default for WindowOptions {
     fn default() -> Self {
         Self {
             window_bounds: None,
+            restore_position: false,
             titlebar: Some(TitlebarOptions {
                 title: Default::default(),
                 appears_transparent: Default::default(),

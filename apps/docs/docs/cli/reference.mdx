@@ -11,6 +11,8 @@ order: 7
 
 This reference covers Command Line 0.11.0. Run `ardia --version` to check your installed version.
 
+On Linux, the default config folder of this version is `~/.config/ardia/config`, not `~/.config/ardia`. See [Config and themes](/config#the-config-folder).
+
 Run `ardia --help-all` or `ardia browse --help-all` for the full command lists. Use `ardia <command> --help` or `ardia browse <command> --help` for individual commands.
 
 ## ardia
@@ -1264,6 +1266,8 @@ ardia tabs unmute [--data-dir DIR] [--json] ID [ID ...]
 ### ardia tabs sleep
 
 Puts tabs to sleep: pinned ones unload, others are discarded. Never the tab a window shows.
+
+An unpinned tab that is in use stays awake, for example one you typed in, one playing sound or one with a live connection. The command still exits `0`, and prints `refused` for that tab instead of `asleep` (in `outcomes` with `--json`).
 
 ```text
 ardia tabs sleep [--data-dir DIR] [--json] ID [ID ...]

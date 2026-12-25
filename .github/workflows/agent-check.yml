@@ -22,11 +22,16 @@ on:
         type: string
         default: ""
       runner:
-        description: ubuntu (GitHub ubuntu-24.04), macos (GitHub macos-26), windows (GitHub windows-latest, x64) or windows-arm (GitHub windows-11-arm, Arm64)
+        description: ubuntu (Blacksmith Ubuntu 24.04), ubuntu-24.04 (GitHub Ubuntu 24.04, for tests that require GitHub's runner), macos (Blacksmith macOS 27), macos-26 and macos-15 (GitHub's Macs, five at a time for the whole org, so they can queue), windows (Blacksmith Windows Server 2025, x64), windows-latest (GitHub's, x64, for commands that take over the desktop) or windows-arm (GitHub windows-11-arm, Arm64)
         required: false
         type: choice
-        options: [macos, ubuntu, windows, windows-arm]
+        options: [macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows, windows-latest, windows-arm]
         default: macos
+      downloads:
+        description: Artifacts of this repository's other runs, as RUN_ID/NAME separated by single spaces, put in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -34,19 +39,24 @@ permissions:
 jobs:
   run:
     name: Command
-    runs-on: ${{ inputs.runner == 'ubuntu' && 'ubuntu-24.04' || inputs.runner == 'windows' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || 'macos-26' }}
+    runs-on: ${{ inputs.runner == 'ubuntu' && 'blacksmith-8vcpu-ubuntu-2404' || inputs.runner == 'ubuntu-24.04' && 'ubuntu-24.04' || inputs.runner == 'windows' && 'blacksmith-8vcpu-windows-2025' || inputs.runner == 'windows-latest' && 'windows-latest' || inputs.runner == 'windows-arm' && 'windows-11-arm' || inputs.runner == 'macos-26' && 'macos-26' || inputs.runner == 'macos-15' && 'macos-15' || 'blacksmith-6vcpu-macos-27' }}
     timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: ${{ inputs.runner == 'ubuntu' && '1' || '0' }}
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
+      CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS: ${{ inputs.runner == 'macos' && '-C link-arg=-Wl,-no_deduplicate' || '' }}
       AGENT_SHA: ${{ inputs.sha }}
       AGENT_NONCE: ${{ inputs.nonce }}
       AGENT_COMMAND: ${{ inputs.command }}
       AGENT_ARTIFACT: ${{ inputs.artifact }}
-      AGENT_RUST_HOST: ${{ inputs.runner == 'windows' && 'x86_64-pc-windows-msvc' || inputs.runner == 'windows-arm' && 'aarch64-pc-windows-msvc' || '' }}
+      AGENT_DOWNLOAD_LIST: ${{ inputs.downloads }}
+      AGENT_RUST_HOST: ${{ inputs.runner == 'windows' && 'x86_64-pc-windows-msvc' || inputs.runner == 'windows-latest' && 'x86_64-pc-windows-msvc' || inputs.runner == 'windows-arm' && 'aarch64-pc-windows-msvc' || '' }}
     defaults:
       run:
         shell: bash
@@ -58,6 +68,18 @@ jobs:
           if [ -n "$AGENT_ARTIFACT" ]; then
             [[ "$AGENT_ARTIFACT" != /* && "$AGENT_ARTIFACT" != *..* ]] || { echo "::error::artifact must be a path inside the repository"; exit 1; }
           fi
+          if [ -n "$AGENT_DOWNLOAD_LIST" ]; then
+            one='[0-9]{1,20}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}'
+            [[ "$AGENT_DOWNLOAD_LIST" =~ ^$one(\ $one)*$ ]] || { echo "::error::downloads must be RUN_ID/NAME separated by single spaces"; exit 1; }
+          fi
+      - name: Download artifacts of other runs
+        if: inputs.downloads != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for wanted in $AGENT_DOWNLOAD_LIST; do
+            gh run download "${wanted%%/*}" -R "$GITHUB_REPOSITORY" -n "${wanted#*/}" -D "$RUNNER_TEMP/agent-downloads/$wanted"
+          done
       - name: Line endings as committed
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -70,16 +92,49 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           path: .agent-check-tools
-          sparse-checkout: /scripts/ci/
+          sparse-checkout: |
+            /scripts/ci/
+            /scripts/linux/apt-install.sh
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - run: echo /.agent-check-tools/ >> .git/info/exclude
+      - id: sticky_reader
+        name: Mount Linux build sticky disk (read-only)
+        if: inputs.runner == 'ubuntu'
+        uses: useblacksmith/stickydisk@61dac6a8aa5927f7d3343d9dbdc8153787d08a1c
+        with:
+          key: gpui-linux-build-v1
+          path: /home/runner/.gpui-cache/linux
+          commit: "false"
+      - name: Isolate Linux sticky disk writes
+        if: inputs.runner == 'ubuntu' && steps.sticky_reader.outcome == 'success'
+        run: |
+          set -euo pipefail
+          sticky=/home/runner/.gpui-cache/linux
+          .agent-check-tools/scripts/ci/gpui-linux-sticky.sh prepare "$sticky" "${{ steps.sticky_reader.outcome }}"
+          mkdir -p "$sticky/target" "$sticky/cargo/bin" "$sticky/rustup" "$sticky/gpui-apt"
+          if [ -d "$HOME/.rustup" ] && [ ! -L "$HOME/.rustup" ] && [ -z "$(ls -A "$sticky/rustup" 2>/dev/null)" ]; then
+            cp -a "$HOME/.rustup/." "$sticky/rustup/"
+          fi
+          if [ ! -e target ]; then
+            ln -s "$sticky/target" target
+          fi
+          {
+            echo "CARGO_TARGET_DIR=$sticky/target"
+            echo "CARGO_HOME=$sticky/cargo"
+            echo "RUSTUP_HOME=$sticky/rustup"
+            echo "AGENT_APT_CACHE=$sticky/gpui-apt"
+            echo "CARGO_PROFILE_DEV_DEBUG=0"
+            echo "CARGO_PROFILE_DEV_OPT_LEVEL=0"
+          } >> "$GITHUB_ENV"
+          echo "$sticky/cargo/bin" >> "$GITHUB_PATH"
       - id: xcode
         if: runner.os == 'macOS'
         run: .agent-check-tools/scripts/ci/xcode-cache-build.sh
       - id: cargo-cache
+        if: inputs.runner == 'macos'
         env:
-          PREFIX: ${{ inputs.runner == 'ubuntu' && 'gpui-linux-v3' || 'gpui-macos-v3' }}
+          PREFIX: gpui-macos-v3
           XCODE: ${{ steps.xcode.outputs.build }}
         run: |
           channel=""
@@ -89,7 +144,7 @@ jobs:
             echo "legacy_main=$PREFIX-$XCODE-rust-${channel:-default}-main" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        if: runner.os != 'Windows'
+        if: inputs.runner == 'macos'
         with:
           path: |
             ~/.cargo/registry/index
@@ -104,7 +159,7 @@ jobs:
             ${{ steps.cargo-cache.outputs.legacy_main && format('{0}-', steps.cargo-cache.outputs.legacy_main) || '' }}
       - name: Exclude Rust and the workspace from Windows Defender
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: powershell
         run: |
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"), (Join-Path $env:USERPROFILE ".rustup")) | Where-Object { $_ } | Select-Object -Unique
           $processes = @("tar.exe", "zstd.exe", "cargo.exe", "rustc.exe", "rustup.exe", "rustdoc.exe", "clippy-driver.exe", "build-script-build.exe", "lld-link.exe", "link.exe", "cl.exe")
@@ -113,19 +168,18 @@ jobs:
           } catch {
             Write-Host "Defender exclusions unavailable: $($_.Exception.Message)"
           }
-      - id: packages
-        if: inputs.runner == 'ubuntu'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: ${{ runner.temp }}/gpui-apt/*.deb
-          key: gpui-ubuntu-2404-dev-packages-${{ runner.arch }}-${{ hashFiles('.agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh') }}-main
       - name: Linux dev packages
-        if: inputs.runner == 'ubuntu'
-        run: .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh --runtime "$RUNNER_TEMP/gpui-apt"
+        if: inputs.runner == 'ubuntu' || inputs.runner == 'ubuntu-24.04'
+        timeout-minutes: 6
+        run: |
+          if [ -n "${AGENT_APT_CACHE:-}" ]; then
+            .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh "$AGENT_APT_CACHE"
+          fi
+          .agent-check-tools/scripts/ci/gpui-linux-dev-packages.sh --runtime "$RUNNER_TEMP/gpui-apt"
       - name: Toolchain
         run: |
           RUSTUP_INIT_HOST="$AGENT_RUST_HOST" .agent-check-tools/scripts/ci/rustup.sh
-          export PATH="$HOME/.cargo/bin:$PATH"
+          export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$HOME/.cargo/bin:$PATH"
           if [ -n "$AGENT_RUST_HOST" ]; then rustup set default-host "$AGENT_RUST_HOST"; fi
           .agent-check-tools/scripts/ci/rustup.sh toolchain install
           .agent-check-tools/scripts/ci/rustup.sh component add clippy rustfmt
@@ -134,9 +188,17 @@ jobs:
             mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
             printf '[profile.test.package.%s]\nopt-level = %s\n' gpui 1 ardia-state 2 ardia-sync 2 ardia-sync-merge 2 >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
           fi
-          if [ "$(uname -s)" = Linux ] && command -v ld.lld >/dev/null; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
+          if [ "$(uname -s)" = Linux ]; then
+            linker=""
+            if command -v mold >/dev/null; then
+              linker=mold
+            elif command -v ld.lld >/dev/null; then
+              linker=lld
+            fi
+            if [ -n "$linker" ]; then
+              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=$linker" >> "$GITHUB_ENV"
+              echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=$linker" >> "$GITHUB_ENV"
+            fi
           fi
           if [ "$RUNNER_OS" = Windows ]; then
             host=$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')
@@ -163,33 +225,53 @@ jobs:
         run: |
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
-          "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" target/gpui-source-times.json
+          "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" "${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
+      - id: node
+        name: Does the command need Node
+        run: .agent-check-tools/scripts/ci/agent-check-node.sh | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: steps.node.outputs.needed != 'false'
         with:
           node-version: 24
       - name: ast-grep for the lint step
+        if: steps.node.outputs.needed != 'false'
         run: |
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
           echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Run
+        id: command
+        env:
+          AGENT_DOWNLOADS: ${{ runner.temp }}/agent-downloads
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             exec dbus-run-session -- bash -c "printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec bash -c \"\$AGENT_COMMAND\""
           fi
           exec bash -c "$AGENT_COMMAND"
       - name: Pack the artifact
-        if: inputs.artifact != ''
+        id: pack
+        if: ${{ !cancelled() && inputs.artifact != '' && steps.command.outcome != 'skipped' }}
+        env:
+          AGENT_ARTIFACT_LIMIT_MB: "1024"
         run: |
           [ -e "$AGENT_ARTIFACT" ] || { echo "::error::the command made no $AGENT_ARTIFACT"; exit 1; }
           packed="$RUNNER_TEMP/artifact.tgz"
           if [ "$RUNNER_OS" = Windows ]; then packed="$(cygpath -u "$RUNNER_TEMP")/artifact.tgz"; fi
           if [ -d "$AGENT_ARTIFACT" ]; then tar -czf "$packed" -C "$AGENT_ARTIFACT" .; else tar -czf "$packed" -C "$(dirname "$AGENT_ARTIFACT")" "$(basename "$AGENT_ARTIFACT")"; fi
+          megabytes=$(($(wc -c < "$packed") >> 20))
+          if ((megabytes >= AGENT_ARTIFACT_LIMIT_MB)); then
+            echo "::error::$AGENT_ARTIFACT packs to $megabytes MB; the limit is $AGENT_ARTIFACT_LIMIT_MB MB. Its largest parts:"
+            du -ak "$AGENT_ARTIFACT" | sort -rn | sed -n 1,10p
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: inputs.artifact != ''
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
         with:
           name: agent-check-${{ inputs.nonce }}
           path: ${{ runner.temp }}/artifact.tgz
           retention-days: 1
+      - name: Discard local sticky disk writes
+        if: always() && steps.sticky_reader.outcome == 'success'
+        run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux
 
   cleanup:
     name: Delete the scratch branch

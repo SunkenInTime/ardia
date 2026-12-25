@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cloneTree, componentDrift, copyCachedTemplate, defaultCacheDir, pruneCache, sourceChanged, storePair, entryProblems, keyId, keyProblems, lookupTemplate, storeTemplate, templateKey, uboVersion } from "./template-cache.mjs";
+import { cloneTree, componentDrift, copyCachedTemplate, defaultCacheDir, pruneCache, sourceChanged, storePair, entryProblems, keyId, keyProblems, lookupTemplate, storeTemplate, templateKey, uboSeeded, uboVersion } from "./template-cache.mjs";
 import { componentsMismatch, componentsState, jointProblems, sidesProblems, templateProblems } from "./template-state.mjs";
 import { UBO_ID } from "./ubo-cache.mjs";
 
@@ -63,6 +63,16 @@ test("an entry is refused when any key part changed, when it is too old, or when
   assert.deepEqual(entryProblems(null, key), ["no cached template"]);
 });
 
+test("a cached template of an app that ships uBO's compiled engine passes at its packed size, and just under the limits it is refused", () => {
+  const now = Date.parse("2026-11-22T12:00:00Z");
+  const problems = (uboStoreMB, uboBlobsMB, uboSeeded = true) =>
+    entryProblems({ key, made: new Date(now - HOUR).toISOString(), record: { uboSeeded, sizes: { uboStoreMB, uboBlobsMB, uboLogMB: 0 }, components } }, key, { now });
+  assert.deepEqual(problems(15.6, 9.9), []);
+  assert.match(problems(12.9, 9.9).join(), /uBO's store is 12\.9 MB, outside 13–85 MB/);
+  assert.match(problems(15.6, 7.9).join(), /uBO's IndexedDB blobs are 7\.9 MB, outside 8–40 MB/);
+  assert.equal(problems(15.6, 9.9, false).length, 2);
+});
+
 test("store then look up: a hit copies the very template back, and a new build, a stale entry or an edited file misses", withDir((dir) => {
   const cache = join(dir, "cache");
   const made = join(dir, "made");
@@ -94,6 +104,14 @@ test("uBO's version comes from the bundled extension's manifest", withDir((dir) 
   mkdirSync(join(dir, "Ardia.app/Contents/Resources/Extensions/ublock"), { recursive: true });
   writeFileSync(join(dir, "Ardia.app/Contents/Resources/Extensions/ublock/manifest.json"), JSON.stringify({ version: "1.62.0" }));
   assert.equal(uboVersion(join(dir, "Ardia.app")), "1.62.0");
+}));
+
+test("an app ships uBO's compiled engine only when the seed file is in its bundle", withDir((dir) => {
+  const seed = join(dir, "Ardia.app/Contents/Resources/Extensions/ublock/ardia-seed");
+  mkdirSync(seed, { recursive: true });
+  assert.equal(uboSeeded(join(dir, "Ardia.app")), false);
+  writeFileSync(join(seed, "storage.json"), "{}");
+  assert.equal(uboSeeded(join(dir, "Ardia.app")), true);
 }));
 
 test("the two sides' templates must carry the same startup component versions", () => {

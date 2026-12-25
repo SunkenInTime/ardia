@@ -1,8 +1,9 @@
+const { requirePackage } = require("../../scripts/lib/packages.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const YAML = require("yaml");
+const YAML = requirePackage("yaml");
 const nudge = require("./nudge.cjs");
 
 const NOW = Date.parse("2026-12-04T12:00:00Z");
@@ -153,5 +154,5 @@ test("the nudge job checks out only the default branch, reads no pull request da
 test("the nudge job uses the same action pins as the other Land jobs", () => {
   const { jobs } = land();
   const pins = (job) => job.steps.filter((step) => step.uses).map((step) => step.uses).sort();
-  assert.deepEqual(pins(jobs.nudge), pins(jobs.sweep));
+  assert.deepEqual(pins(jobs.nudge), pins(jobs.labels));
 });

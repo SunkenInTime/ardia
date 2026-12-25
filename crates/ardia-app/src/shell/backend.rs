@@ -1,54 +1,29 @@
 use super::{
-    AnyWindowHandle, App, AppCoordinator, Arc, DownloadsChoice, DownloadsQuestion, ShellMode,
-    ShownWindow, UtilityWindowKind, Window, WindowId, WindowKind,
+    AnyWindowHandle, App, AppCoordinator, Arc, DownloadsQuestion, ShellMode, UtilityWindowKind,
+    Window, WindowId, WindowKind,
 };
 
 pub(crate) trait ShellBackend {
-    const QUIT_WORDS: (&'static str, &'static str) = ("Quit", "quit");
+    const QUIT_WORDS: (&'static str, &'static str);
+    const SHOW_ONBOARDING_INTRO: bool;
 
-    const SHOW_ONBOARDING_INTRO: bool = false;
-
-    fn install_identity(_: &mut App) {}
-    fn install_controls(_: &mut App, _: ShellMode) {}
-    fn install_scripting(_: &mut App, _: &Arc<AppCoordinator>) {}
-    fn window_closed(_: &AppCoordinator, _: gpui::WindowId) {}
-    fn observe_browser(&self, _: &WindowId, _: WindowKind, _: AnyWindowHandle, _: &mut App) {}
-    fn observe_utility(&self, _: UtilityWindowKind, _: AnyWindowHandle, _: &mut App) {}
-    fn restore_minimized(_: &mut Window) {}
-    fn activate_app(_: &mut App) {}
-    fn shown_windows() -> Vec<ShownWindow> {
-        Vec::new()
-    }
-    fn shown_on_this_space(_: &mut Window) -> bool {
-        true
-    }
-    fn dismiss_quit_question(_: u64) {}
-
-    fn utility_placement(_: UtilityWindowKind) -> Option<ardia_ui::UtilityPlacement> {
-        None
-    }
-
+    fn install_identity(cx: &mut App);
+    fn install_controls(cx: &mut App, mode: ShellMode, coordinator: &Arc<AppCoordinator>);
+    fn observe_browser(
+        &self,
+        window: &WindowId,
+        kind: WindowKind,
+        handle: AnyWindowHandle,
+        cx: &mut App,
+    );
+    fn observe_utility(&self, kind: UtilityWindowKind, handle: AnyWindowHandle, cx: &mut App);
+    fn restore_minimized(window: &mut Window);
+    fn activate_app(cx: &mut App);
+    fn dismiss_quit_question(attempt: u64);
+    fn utility_placement(kind: UtilityWindowKind) -> Option<ardia_ui::UtilityPlacement>;
     fn show_downloads(
         question: &DownloadsQuestion,
         window: &mut Window,
         cx: &mut App,
-    ) -> futures::channel::oneshot::Receiver<usize> {
-        window.prompt(
-            gpui::PromptLevel::Warning,
-            &question.title,
-            Some(&question.detail),
-            &[question.leave.as_str(), question.keep.as_str()],
-            cx,
-        )
-    }
-
-    fn ask_without_a_window(
-        _: &AppCoordinator,
-        _: DownloadsQuestion,
-        unanswerable: bool,
-        answer: impl FnOnce(DownloadsChoice) + 'static,
-    ) {
-        log::warn!("there's no window to ask about the downloads in");
-        answer(DownloadsChoice::unchosen(unanswerable));
-    }
+    ) -> futures::channel::oneshot::Receiver<usize>;
 }

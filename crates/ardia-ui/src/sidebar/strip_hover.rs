@@ -438,8 +438,10 @@ impl RenderOnce for FadingStripCard {
         if running {
             window.request_animation_frame();
         }
-        self.panel
-            .when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
+        let panel = self.panel;
+        #[cfg(test)]
+        let panel = super::hover_card::text_probe::trace(panel, cx);
+        panel.when(alpha < 1.0, |el| el.opacity_group().opacity(alpha))
     }
 }
 
@@ -472,7 +474,8 @@ pub fn overlay(c: &Chrome, strip_bottom: f32) -> Option<AnyElement> {
         c.favicon(tab),
         crate::sidebar::strip_layout::FAVICON,
         c.state.settings.show_full_url_in_tab_hover_menu,
-        c.p,
+        &super::peek_backdrop::hover_card_look(c.look).p,
+        c.state,
     )
     .body();
     let panel_frame = crate::sidebar::peek_backdrop::measured_panel(

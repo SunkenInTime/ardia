@@ -1,25 +1,27 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { testFolder } from "../lib/test-folder.mjs";
 
 process.env.ARDIA_LSREGISTER = "/nonexistent/ardia-test-lsregister";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const scripts = join(root, ".agents/skills/release/scripts");
-const { PHASES, SEED_PAGES, MARKS, carried, cookieWrite, seedSession, sessionMissing, unwritten } = await import(join(scripts, "gpui-update-carryover.mjs"));
+const { LOGIN_PAGES, PHASES, SEED_PAGES, MARKS, carried, cookieWrite, seedSession, sessionMissing, unwritten } = await import(join(scripts, "gpui-update-carryover.mjs"));
 
-test("the previous build starts on a session of two tabs, each build but the last adds its own mark, and the last only reads them back", () => {
+test("the previous build starts on two tabs and a second profile's tab with a login form, each build but the last adds its own mark, and the last only reads them back", () => {
   assert.deepEqual(PHASES, ["create", "read", "back"]);
   assert.deepEqual(SEED_PAGES, ["page1", "page2"]);
   assert.deepEqual(MARKS, { create: "c", read: "n" });
   const seeded = seedSession("http://127.0.0.1:9");
-  assert.deepEqual(seeded.tabs.map((tab) => tab.url), ["http://127.0.0.1:9/page1.html", "http://127.0.0.1:9/page2.html"]);
+  assert.deepEqual(seeded.tabs.map((tab) => tab.url), ["http://127.0.0.1:9/page1.html", "http://127.0.0.1:9/page2.html", "http://127.0.0.1:9/work.html"]);
   assert.deepEqual(seeded.windows[0].tabIds, ["carry-1", "carry-2"]);
   assert.equal(seeded.windows[0].activeTabIds.default, "carry-1");
+  assert.deepEqual(LOGIN_PAGES, { Personal: "page1", Work: "work" });
+  assert.deepEqual([seeded.windows[1].profileId, seeded.windows[1].activeTabIds.work, seeded.tabs[2].profileId], ["work", "carry-work", "work"]);
   assert.match(cookieWrite("n"), /document\.cookie = "n_persist=yes; max-age=31536000; path=\/"; document\.cookie = "n_session=yes; path=\/"; localStorage\.setItem\("n_ls", "yes"\)/);
 });
 
@@ -65,7 +67,7 @@ test("carryover.sh --gpui-update runs create on the previous build, read on the 
 });
 
 function stubbedCarryover(fail = "") {
-  const dir = mkdtempSync(join(tmpdir(), "gpui-update-wiring-"));
+  const dir = testFolder("gpui-update-wiring-");
   const app = (name, version) => {
     const contents = join(dir, name, "Ardia.app", "Contents");
     mkdirSync(contents, { recursive: true });

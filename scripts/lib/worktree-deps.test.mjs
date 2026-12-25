@@ -15,6 +15,7 @@ import {
   dependencyKey,
   installInputs,
   linkIfMissing,
+  linkLock,
   normalizeLockfile,
   planLinks,
   pruneCaches,
@@ -32,6 +33,7 @@ import {
   worktreeStatus,
   ownInstallBases,
 } from "./worktree-deps.mjs";
+import { SCRATCH_GIT_CONFIG } from "./scratch-git.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "worktree-deps-")));
@@ -695,7 +697,7 @@ test("worktree-setup gives a linked worktree same-name pushes and drops a main u
   fs.chmodSync(path.join(bin, "pnpm"), 0o755);
   fs.mkdirSync(path.join(dir, "locks"));
   fs.mkdirSync(path.join(dir, "home"));
-  const env = { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}${path.delimiter}${process.env.PATH}`, AC_LOCK_ROOT: path.join(dir, "locks"), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const env = { ...process.env, HOME: path.join(dir, "home"), PATH: `${bin}${path.delimiter}${process.env.PATH}`, AC_LOCK_ROOT: path.join(dir, "locks"), GIT_CONFIG_GLOBAL: SCRATCH_GIT_CONFIG, GIT_CONFIG_NOSYSTEM: "1" };
   for (const name of ["GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE", "ARDIA_AGENT_GUARDS"]) delete env[name];
   const git = (cwd, ...args) => {
     const result = spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", ...args], { encoding: "utf8", env });
@@ -1177,6 +1179,62 @@ test("--if-missing links a worktree without node_modules from the main checkout'
   assert.equal(fs.existsSync(path.join(worktree, "node_modules")), false);
   assert.equal(fs.existsSync(path.join(path.dirname(main), ".registry.lock")), false, "undo takes no cache lock beside the main checkout");
   assert.equal(snapshot(path.join(main, "node_modules")), before);
+});
+
+test("--if-missing finishes a link that was cut short, from the main checkout or the cache", (t) => {
+  for (const source of ["main", "cache"]) {
+    const { worktree } = mainWithWorktree();
+    const { cacheRoot, setup } = harness();
+    if (source === "cache") setup(makeWorktree());
+    const options = { cacheRoot, runtime: RUNTIME, log: quiet, home: fresh("home") };
+    const link = fs.symlinkSync;
+    let links = 0;
+    const cut = t.mock.method(fs, "symlinkSync", (...args) => {
+      if (++links > 2) throw new Error("cut short");
+      return link(...args);
+    });
+    assert.throws(() => linkIfMissing(worktree, options), /cut short/);
+    cut.mock.restore();
+    assert.equal(JSON.parse(fs.readFileSync(path.join(worktree, "node_modules", MARKER), "utf8")).state, "linking");
+    const finished = linkIfMissing(worktree, options);
+    assert.deepEqual([finished.linked, finished.source], [true, source], finished.reason);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(worktree, "node_modules", MARKER), "utf8")).state, "linked");
+    assert.deepEqual(worktreeStatus(worktree, { runtime: RUNTIME, ownInstalls: [] }).problems, []);
+    assert.equal(linkIfMissing(worktree, options).reason, "node_modules is already there");
+  }
+});
+
+test("--if-missing redoes a link cut short before its marker, and leaves any other node_modules alone", () => {
+  const { worktree } = mainWithWorktree();
+  const options = { cacheRoot: fresh("empty"), runtime: RUNTIME, log: quiet };
+  write(path.join(worktree, "node_modules", "own", "index.js"), "");
+  assert.equal(linkIfMissing(worktree, options).reason, "node_modules is already there");
+  fs.rmSync(path.join(worktree, "node_modules", "own"), { recursive: true });
+  write(path.join(worktree, "node_modules", `${MARKER}.4242.partial`), "{");
+  assert.equal(linkIfMissing(worktree, options).linked, true);
+});
+
+test("outside git the link lock is named for the user and the folder; in a worktree it lives in its git dir", () => {
+  const [one, two] = [makeWorktree(), makeWorktree()].map((dir) => fs.realpathSync(dir));
+  assert.equal(linkLock(one), linkLock(one));
+  assert.notEqual(linkLock(one), linkLock(two));
+  assert.match(path.basename(linkLock(one)), new RegExp(`^ardia-link-deps-${process.getuid?.() ?? ".+"}-[0-9a-f]{16}\\.lock$`));
+  const { main, worktree } = mainWithWorktree();
+  assert.ok(linkLock(worktree).startsWith(path.join(main, ".git", "worktrees")));
+});
+
+test("--if-missing --install builds the cached tree when nothing matches, only in a linked worktree", () => {
+  const { main, worktree } = mainWithWorktree();
+  const cacheRoot = fresh("installed-cache");
+  const builds = [];
+  const options = { cacheRoot, runtime: RUNTIME, log: quiet, mainInstall: () => null, ownInstalls: [], home: fresh("home"), build: ({ worktree: from, cacheRoot: cache, runtime }) => builds.push(from) && buildCache({ worktree: from, cacheRoot: cache, runtime, install: fakeInstall }) };
+  assert.match(linkIfMissing(worktree, options).reason, /no cached install/);
+  fs.rmSync(path.join(main, "node_modules"), { recursive: true });
+  assert.match(linkIfMissing(main, { ...options, install: true }).reason, /no cached install/);
+  assert.deepEqual(builds, []);
+  assert.equal(linkIfMissing(worktree, { ...options, install: true }).source, "install");
+  assert.deepEqual(builds, [worktree]);
+  assert.equal(fs.readFileSync(path.join(worktree, "node_modules", "react", "index.js"), "utf8"), "module.exports = 'react from the tree';\n");
 });
 
 test("--if-missing prefers the read-only cache, refuses a main install whose inputs differ, and plain setup moves a main-linked worktree onto the cache", () => {

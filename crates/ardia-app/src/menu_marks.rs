@@ -31,6 +31,8 @@ const PRIVATE_WINDOW_OFF: &[&str] = &[
     "setBookmarksBar",
     "toggleBookmarksBar",
     "toggleAdaptiveDarkModeForSite",
+    "togglePin",
+    "togglePinnedRow",
 ];
 
 const SPLIT_PANE_MOVES: &[(&str, PaneDirection)] = &[
@@ -172,10 +174,8 @@ fn has_collapsible_pinned(
             }
             tab.pin.is_none()
                 && tab.live_item.is_none()
-                && state
-                    .group_of(tab.id.as_str())
-                    .is_some_and(|g| g.pinned && g.parent_id.is_none())
-                && !state.is_empty_card_tab(tab)
+                && ardia_state::groups::in_pinned_group(&state.groups, tab.id.as_str())
+                && !state.hidden_empty_card(tab)
         })
 }
 
@@ -209,6 +209,12 @@ pub fn menu_marks(
     live_folders_in: &dyn Fn(&ProfileId) -> bool,
 ) -> MenuMarks {
     let mut marks = MenuMarks::default();
+    marks.disable(
+        COMMANDS
+            .iter()
+            .filter(|spec| spec.command.refusal().is_some())
+            .map(|spec| spec.command.id()),
+    );
     let w = window.and_then(|id| state.window(id.as_str()));
     let window = w.map(|w| w.id.clone());
     let tab = window

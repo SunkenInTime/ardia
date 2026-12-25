@@ -1,4 +1,5 @@
 use ardia_ui::UiHost as _;
+use futures::future::{Either, select};
 use gpui::ClipboardItem;
 
 use super::{
@@ -117,46 +118,37 @@ impl Shell {
                         .spawn_under(crate::counted::token(), async move {
                             let picked = picked.await;
                             if let Err(problem) = &picked {
-                                log::error!("the {picker} picker {problem}");
+                                log::error!("the {picker} picker failed: {problem}");
                             }
                             coordinator.answer_path_picker(id, picked);
                         });
                 }
             }
+            ShellEffect::ChooseFilesToOpen { window, private } => {
+                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: None,
+                });
+                let coordinator = self.coordinator.clone();
+                self.coordinator
+                    .spawn_under(crate::counted::token(), async move {
+                        match ardia_ui::file_prompt::picked_paths(paths).await {
+                            Ok(paths) => {
+                                coordinator.open_chosen_files(window.as_ref(), private, paths);
+                            }
+                            Err(problem) => {
+                                coordinator.say_the_file_picker_failed(window.as_ref(), &problem);
+                            }
+                        }
+                    });
+            }
             ShellEffect::OpenPluginSettings(name) => {
                 ardia_ui::settings::request_plugin_page(&name, cx);
                 self.open_utility(UtilityWindowKind::Settings, cx);
             }
-            ShellEffect::Confirm(request) => {
-                let coordinator = self.coordinator.clone();
-                let shown = request
-                    .window
-                    .as_ref()
-                    .and_then(|window| self.coordinator.gpui_window(window))
-                    .or_else(|| cx.active_window());
-                let prompt = shown.and_then(|handle| {
-                    handle
-                        .update(cx, |_, window, cx| {
-                            request.prompt().show(window, cx, &request.title)
-                        })
-                        .ok()
-                });
-                let id = request.id;
-                let carried = crate::counted::carried();
-                match prompt {
-                    Some(prompt) => cx
-                        .spawn(async move |_| {
-                            let answered = prompt.await;
-                            let _counting = carried.enter();
-                            match answered {
-                                Ok(choice) => coordinator.answer_confirm(id, choice == 0),
-                                Err(_) => coordinator.unanswered_confirm(id),
-                            }
-                        })
-                        .detach(),
-                    None => coordinator.unanswered_confirm(id),
-                }
-            }
+            ShellEffect::Confirm(request) => self.ask_confirm(request, cx),
             ShellEffect::ConfirmCloseWithDownloads {
                 window,
                 request,
@@ -195,6 +187,10 @@ impl Shell {
             }
             ShellEffect::InstallMenu => self.menus.invalidate(),
             ShellEffect::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            ShellEffect::CopyDiagnostics(text) => {
+                let graphics = crate::graphics_report::lines(cx);
+                cx.write_to_clipboard(ClipboardItem::new_string(format!("{text}\n{graphics}")));
+            }
             ShellEffect::CopyImage(png) => cx.write_to_clipboard(ClipboardItem::new_image(
                 &gpui::Image::from_bytes(gpui::ImageFormat::Png, png),
             )),
@@ -365,6 +361,14 @@ impl Shell {
             ShellEffect::DismissOverlay { window, generation } => {
                 crate::popup_host::dismiss_overlay(&self.coordinator, &window, generation, cx)
             }
+            ShellEffect::InterruptHoverCards { window } => {
+                if let Some(handle) = self.coordinator.gpui_window(&window) {
+                    let _ = handle.update(cx, |_, native, cx| {
+                        ardia_ui::sidebar::hover_card::interrupt(window.as_str(), native, cx);
+                        ardia_ui::sidebar::strip_hover::interrupt(window.as_str(), native);
+                    });
+                }
+            }
             ShellEffect::RunPageShortcut {
                 window,
                 command,
@@ -425,18 +429,15 @@ impl Shell {
                     .values()
                     .map(|window| window.profile_id.clone())
                     .collect();
-                let aggressive = crate::system_state::current_for(
-                    self.coordinator.config().force_low_power,
-                )
-                .memory_pressure
-                    == crate::system_state::MemoryPressure::Critical;
+                let aggressive =
+                    crate::system_state::current_for(self.coordinator.config().force_low_power)
+                        .memory_pressure
+                        == crate::system_state::MemoryPressure::Critical;
                 cx.trim_memory();
                 ardia_ui::trim_memory_caches(aggressive, &active_tabs, &active_profiles);
                 self.coordinator.trim_cold_caches(aggressive);
             }
-            ShellEffect::ShowAbout => {
-                crate::app_commands::show_about_panel(self.coordinator.config().background)
-            }
+            ShellEffect::ShowAbout => crate::app_commands::show_about_panel(&self.coordinator),
             ShellEffect::Quit => match self.mode {
                 ShellMode::Hosted => match self.coordinator.engine() {
                     Some(engine) => {
@@ -450,5 +451,49 @@ impl Shell {
                 ShellMode::Standalone => cx.quit(),
             },
         }
+    }
+}
+
+impl Shell {
+    fn ask_confirm(&self, request: crate::webkit::tabs::ConfirmRequest, cx: &mut App) {
+        let id = request.id;
+        let coordinator = self.coordinator.clone();
+        if !coordinator.confirm_wanted(id) {
+            return coordinator.unanswered_confirm(id);
+        }
+        let shown = request
+            .window
+            .as_ref()
+            .and_then(|window| coordinator.gpui_window(window))
+            .or_else(|| cx.active_window());
+        let prompt = shown.and_then(|handle| {
+            handle
+                .update(cx, |_, window, cx| {
+                    let answer = request.prompt().show(window, cx, &request.title);
+                    (handle, answer, window.active_prompt_id())
+                })
+                .ok()
+        });
+        let Some((handle, prompt, drawn)) = prompt else {
+            return coordinator.unanswered_confirm(id);
+        };
+        let carried = crate::counted::carried();
+        cx.spawn(async move |cx| {
+            let unwanted = coordinator.confirm_unwanted(id);
+            let answered = select(prompt, unwanted).await;
+            let _counting = carried.enter();
+            match answered {
+                Either::Left((Ok(choice), _)) => coordinator.answer_confirm(id, choice == 0),
+                Either::Left((Err(_), _)) => coordinator.unanswered_confirm(id),
+                Either::Right(((), prompt)) => {
+                    drop(prompt);
+                    if let Some(drawn) = drawn {
+                        let _ = handle.update(cx, |_, window, cx| window.dismiss_prompt(drawn, cx));
+                    }
+                    coordinator.unanswered_confirm(id);
+                }
+            }
+        })
+        .detach();
     }
 }

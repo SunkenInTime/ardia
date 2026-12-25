@@ -614,16 +614,13 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
         Some(stored) => {
             let card_key = TabId::new(format!("live|{folder}|{}", item.id));
             let width = crate::live::card::card_width(&stored);
-            let host = std::sync::Arc::clone(c.host);
-            let emit = c.emit.clone();
-            let window_id = c.window.id.clone();
             crate::sidebar::hover_card::attach_card(row, c, &card_key, width, hover, move || {
                 crate::live::card::live_item_card(
                     &crate::live::card::CardContext {
-                        host: host.as_ref(),
-                        p: &p,
-                        emit: &emit,
-                        window: &window_id,
+                        host: c.host.as_ref(),
+                        p: &super::peek_backdrop::hover_card_look(c.look).p,
+                        emit: c.emit,
+                        window: &c.window.id,
                         now: now_millis(),
                     },
                     &folder,
@@ -1332,33 +1329,7 @@ pub fn pinned_list(
                 })
             } else {
                 let (folder, data) = &folders[usize::MAX - slot];
-                let folder = folder.clone();
-                let data = data.clone();
-                let sink = Rc::clone(&sink);
-                let members: Vec<_> = c
-                    .window
-                    .tab_ids
-                    .iter()
-                    .filter_map(|id| c.state.tabs.get(id))
-                    .filter(|tab| {
-                        tab.live_item
-                            .as_ref()
-                            .is_some_and(|item| item.folder_id == folder.id)
-                    })
-                    .collect();
-                let block = crate::window::parts::sidebar_part(
-                    c,
-                    SharedString::from(format!("live-folder:{}", folder.id)),
-                    (now_millis() / 1000) as u64
-                        ^ crate::window::parts::tab_deps(members.iter().copied())
-                        ^ crate::window::active_switch::row_bits(
-                            c,
-                            members.iter().map(|tab| &tab.id),
-                        )
-                        .rotate_left(47),
-                    crate::sidebar::tab_row::list_in_motion(c),
-                    move |c| live_folder_block(c, &folder, &data, &sink),
-                );
+                let block = live_folder_block(&c.ink(), folder, data, &sink);
                 if pinned_end_at == Some(ix) {
                     div()
                         .flex()
@@ -1557,6 +1528,68 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn rows_below_a_live_folder_follow_each_fold_frame(cx: &mut TestAppContext) {
+        use crate::sidebar::group_list::motion::{FOLD, FOLD_CURVE};
+        use crate::tests::support::SteppedClock;
+        use gpui::AppContext as _;
+
+        let _clock = SteppedClock::start();
+        let mut folder = folder(FolderKind::PullRequests);
+        folder.after = Some(None);
+        folder.collapsed = true;
+        let data = FolderData {
+            items: vec![pr("1", Section::Authored, None)],
+            ..FolderData::default()
+        };
+        let browser = Browser::open_with(cx, |host| {
+            host.set_live_folder(folder.clone(), data.clone());
+        });
+        let draw = |cx: &mut TestAppContext| {
+            cx.update_window(browser.handle.into(), |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.draw(cx).clear(cx);
+                window.debug_bounds("clear-divider").unwrap().top()
+                    - window.debug_bounds("live-folder-header").unwrap().bottom()
+            })
+            .unwrap()
+        };
+        let closed = draw(cx);
+        folder.collapsed = false;
+        browser.host.set_live_folder(folder.clone(), data.clone());
+        cx.run_until_parked();
+        draw(cx);
+        motion_clock::advance(FOLD / 4);
+        let opening = draw(cx);
+        motion_clock::advance(FOLD);
+        draw(cx);
+        let open = draw(cx);
+        assert!(open > closed);
+
+        folder.collapsed = true;
+        browser.host.set_live_folder(folder, data);
+        cx.run_until_parked();
+        draw(cx);
+        motion_clock::advance(FOLD / 4);
+        let closing = draw(cx);
+        motion_clock::advance(FOLD);
+        let settled = draw(cx);
+
+        let share = FOLD_CURVE.ease(0.25) as f32;
+        let travel = open - closed;
+        let expected_opening = closed + travel * share;
+        let expected_closing = open - travel * share;
+        assert!(
+            (opening - expected_opening).abs() <= px(1.0),
+            "divider during opening: {opening:?}, expected {expected_opening:?}"
+        );
+        assert!(
+            (closing - expected_closing).abs() <= px(1.0),
+            "divider during closing: {closing:?}, expected {expected_closing:?}"
+        );
+        assert_eq!(settled, closed);
+    }
+
+    #[gpui::test]
     fn two_windows_share_one_live_feed_and_each_click_acts_in_its_own_window(
         cx: &mut TestAppContext,
     ) {
@@ -1655,6 +1688,111 @@ mod ui_tests {
             opened,
             vec![first.window.clone()],
             "a click in the first window opens the item in the first window"
+        );
+    }
+
+    #[gpui::test]
+    fn hovering_completed_pushes_pinned_rows_below_instead_of_overlapping(cx: &mut TestAppContext) {
+        use crate::sidebar::completed_footer::{CompletedRow, HEADER_HEIGHT, ROW_HEIGHT};
+        use crate::tests::support::SteppedClock;
+        use ardia_state::{Action, model::TabPin};
+        use gpui::Modifiers;
+
+        let _clock = SteppedClock::start();
+        let now = now_millis();
+        let mut f = folder(FolderKind::PullRequests);
+        f.after = Some(None);
+        let data = FolderData {
+            items: (1..=6)
+                .map(|i| pr(&i.to_string(), Section::Authored, None))
+                .collect(),
+            completed: (1..=6)
+                .map(|i| CompletedRow {
+                    item: format!("done-{i}"),
+                    title: format!("done PR {i}"),
+                    state: Completion::Merged,
+                    at: now - 1_000,
+                })
+                .collect(),
+            status: Some(Status {
+                state: FetchState::Idle,
+                last_fetch: Some(now),
+                error: None,
+            }),
+            ..FolderData::default()
+        };
+        let browser = Browser::open_with(cx, |host| host.set_live_folder(f, data));
+        let pinned_tab = browser.new_tab(cx, "https://hackathons.test/");
+        browser.set_pin(cx, &pinned_tab, Some(TabPin::Row));
+        browser.act(
+            cx,
+            Action::CreateGroup {
+                tabs: vec![pinned_tab],
+                name: "hackathons".into(),
+            },
+        );
+        browser.redraw(cx);
+        browser.redraw(cx);
+
+        let footer_before = browser.drawn(cx, "completed-footer");
+        let group_before = browser.drawn(cx, "group-header");
+        assert!(
+            footer_before.bottom() <= group_before.top(),
+            "initially clear: footer={footer_before:?} group={group_before:?}"
+        );
+
+        let mut visual = browser.visual(cx);
+        for _ in 0..30 {
+            motion_clock::advance(Duration::from_millis(16));
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        }
+        visual.simulate_mouse_move(footer_before.center(), None, Modifiers::none());
+        visual.run_until_parked();
+        for frame in 0..20 {
+            motion_clock::advance(Duration::from_millis(16));
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+            let footer_now = visual
+                .debug_bounds("completed-footer")
+                .expect("completed-footer bounds");
+            let group_now = visual
+                .debug_bounds("group-header")
+                .expect("group-header bounds");
+            assert!(
+                footer_now.bottom() <= group_now.top(),
+                "frame {frame}: completed footer overlapped the group below: footer={footer_now:?} group={group_now:?}"
+            );
+        }
+
+        let footer_after = visual
+            .debug_bounds("completed-footer")
+            .expect("completed-footer bounds");
+        let group_after = visual
+            .debug_bounds("group-header")
+            .expect("group-header bounds");
+        assert!(
+            footer_after.size.height > px(HEADER_HEIGHT + 3.0 * ROW_HEIGHT),
+            "completed footer should have expanded: before={footer_before:?} after={footer_after:?}"
+        );
+        assert!(
+            group_after.top() > group_before.top() + px(3.0 * ROW_HEIGHT),
+            "group below should be pushed down when completed expands: before={group_before:?} after={group_after:?}"
+        );
+
+        visual.simulate_mouse_move(gpui::point(px(0.0), px(0.0)), None, Modifiers::none());
+        visual.run_until_parked();
+        for _ in 0..30 {
+            motion_clock::advance(Duration::from_millis(25));
+            visual.update(|window, cx| window.simulate_next_frame(cx));
+            visual.run_until_parked();
+        }
+        let group_restored = visual
+            .debug_bounds("group-header")
+            .expect("group-header bounds");
+        assert!(
+            (f32::from(group_restored.top() - group_before.top())).abs() < 4.0,
+            "group below should pull back up after completed closes: before={group_before:?} restored={group_restored:?}"
         );
     }
 }

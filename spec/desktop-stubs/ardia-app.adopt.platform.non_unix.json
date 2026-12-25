@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/adopt/platform/non_unix.rs",
+  "stubs": {
+    "engine_lock_holder": "desktop-only:chromium-locks-its-own-folder-on-windows",
+    "this_host": "desktop-only:chromium-locks-its-own-folder-on-windows"
+  }
+}

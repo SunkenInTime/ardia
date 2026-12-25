@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{AppCoordinator, PLUGIN_START_MS, ShellEffect};
+use super::{AppCoordinator, PLUGIN_START_MS, ShellEffect, platform};
+use crate::launch_open::LaunchWindow;
 use crate::plugins::v3::Launch;
 
 impl AppCoordinator {
@@ -63,6 +64,7 @@ impl AppCoordinator {
         Launch { manager, active }: Launch,
     ) {
         manager.start_journal_watch();
+        manager.hold_until_launch_is_saved();
         let previous = self.plugins_v3.lock().replace(Arc::clone(&manager));
         if let Some(previous) = previous {
             previous.shutdown();
@@ -73,6 +75,16 @@ impl AppCoordinator {
 
     pub fn plugins_v3(&self) -> Option<Arc<crate::plugins::v3::Manager>> {
         self.plugins_v3.lock().clone()
+    }
+
+    pub(super) fn note_settings_pane(&self, pane: Option<&'static str>) {
+        crate::webui_pages::settings_shown(pane);
+        platform::settings_pane_shown(pane);
+        if pane.is_some()
+            && let Some(manager) = self.plugins_v3()
+        {
+            manager.recheck_officials();
+        }
     }
 
     pub(crate) fn retire_plugins_v3(&self) {
@@ -107,6 +119,9 @@ impl AppCoordinator {
     }
 
     pub(crate) fn boot_session(&self) {
+        if !ardia_fs::durable::start_saving() {
+            log::warn!("the thread that saves files couldn't start yet");
+        }
         self.sync_control_server();
         self.load_last_tab_policy();
         self.report_cli_active_tab();
@@ -142,7 +157,8 @@ impl AppCoordinator {
         self.install_page_swipes();
         let state = self.store.snapshot();
         let has_browser = state.windows.values().any(|w| w.kind.has_tabs());
-        if !has_browser {
+        let private_launch = self.config.launch_window == Some(LaunchWindow::Private);
+        if !has_browser && !private_launch {
             self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
         }
         self.effect(ShellEffect::InstallMenu);
@@ -163,6 +179,7 @@ impl AppCoordinator {
             self.effect(ShellEffect::OpenUtility(kind));
         }
         self.schedule_release_notes_after_update();
+        self.finish_profile_deletions();
         self.mark_dirty();
     }
 }

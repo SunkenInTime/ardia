@@ -1,0 +1,98 @@
+#!/usr/bin/env node
+// Fetch an artifact of a CI run straight to another Mac, without writing it to this one.
+//
+//   scripts/agent/fetch-ci RUN_ID/NAME [--host HOST]   prints HOST:FOLDER with the unpacked files
+//   scripts/agent/fetch-ci --clean [--host HOST]       only removes what is over the limits
+//   scripts/agent/fetch-ci -h | --help
+//
+// The other Mac downloads it from a short-lived signed address that this Mac asks GitHub for. If that fails, the download
+// streams from GitHub through this Mac and ssh. Either way this disk stays free and the other Mac needs no GitHub login.
+// The address and your GitHub token only travel over standard input, never in an argument, a message or a file.
+// HOST is an ssh name, by default the first of AC_RUN_HOSTS. The other Mac checks the download against the digest GitHub
+// publishes and keeps one copy for everyone in ~/.cache/ardia-ci-artifacts/<run>-<name>-<artifact id>/files. The record
+// .ardia-ci-artifact.json beside it holds the artifact's real name, run, digest and size. Asking again prints the same
+// folder. Don't change files in it: copy them (cp -c takes no extra space on APFS).
+//
+// Limits: 30 GiB in all and 3 days since somebody last asked for it. What is over them goes before a download, oldest
+// first, but nothing asked for in the last hour and nothing with open files. Only folders directly in that cache whose
+// record names their own path, device and inode are ever removed; anything else there is left alone and named. A
+// download that would leave less than 35 GiB free is refused.
+import { spawn, spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { isAddress } from "./fetch-ci-store.mjs";
+
+const ROOT = "~/.cache/ardia-ci-artifacts";
+const fail = (message, code = 1) => {
+  console.error(`fetch-ci: ${message}`);
+  process.exit(code);
+};
+
+const args = process.argv.slice(2);
+if (args.includes("-h") || args.includes("--help")) {
+  const lines = readFileSync(fileURLToPath(import.meta.url), "utf8").split("\n").slice(1);
+  console.log(lines.slice(0, lines.findIndex((line) => !line.startsWith("//"))).map((line) => line.replace(/^\/\/ ?/, "")).join("\n"));
+  process.exit(0);
+}
+const hostAt = args.indexOf("--host");
+const host = hostAt >= 0 ? args.splice(hostAt, 2)[1] : (process.env.AC_RUN_HOSTS ?? "").trim().split(/\s+/)[0];
+if (!host || !/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(host)) fail("name the other Mac with --host or AC_RUN_HOSTS; see --help", 64);
+const wanted = /^(\d+)\/(.+)$/.exec(args[0] ?? "");
+if (args.length !== 1 || (args[0] !== "--clean" && !wanted)) fail("needs RUN_ID/NAME or --clean; see --help", 64);
+
+function lookUp(run, name) {
+  const found = spawnSync("gh", ["api", `repos/{owner}/{repo}/actions/runs/${run}/artifacts?per_page=100&name=${encodeURIComponent(name)}`], { encoding: "utf8" });
+  if (found.status !== 0) fail(`GitHub didn't answer: ${(found.stderr || found.error?.message || "").trim()}`);
+  const newest = JSON.parse(found.stdout).artifacts.filter((item) => item.name === name).sort((a, b) => b.id - a.id)[0];
+  if (!newest) fail(`run ${run} has no artifact named ${name}`);
+  if (newest.expired) fail(`${name} of run ${run} has expired on GitHub`);
+  if (!/^sha256:[0-9a-f]{64}$/.test(newest.digest ?? "")) fail(`GitHub publishes no digest for ${name}, so it can't be checked`);
+  return { run, name, id: newest.id, digest: newest.digest, bytes: newest.size_in_bytes, expires: newest.expires_at, zip: newest.archive_download_url };
+}
+
+function signedAddress(zip) {
+  if (!/^https:\/\/api\.github\.com\/repos\/[\w.-]+\/[\w.-]+\/actions\/artifacts\/\d+\/zip$/.test(zip ?? "")) return "";
+  const token = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { encoding: "utf8" }).stdout?.trim();
+  if (!/^[\w.-]+$/.test(token ?? "")) return "";
+  const input = `url = "${zip}"\nheader = "Authorization: Bearer ${token}"\n`;
+  const asked = spawnSync("curl", ["--disable", "--silent", "--max-time", "20", "--output", "/dev/null", "--write-out", "%{redirect_url}", "--config", "-"], { encoding: "utf8", input });
+  return asked.status === 0 && isAddress(asked.stdout) ? asked.stdout : "";
+}
+
+const { zip, ...artifact } = wanted ? lookUp(wanted[1], wanted[2]) : {};
+const base64 = (text) => Buffer.from(text).toString("base64");
+const store = readFileSync(fileURLToPath(new URL("./fetch-ci-store.mjs", import.meta.url)), "utf8");
+const program = `${store}\nawait main(process.argv[1]);\n`;
+const request = base64(JSON.stringify({ root: ROOT, artifact: wanted ? artifact : null }));
+const remote = `PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin"
+mkdir -p ${ROOT} || exit 1
+if command -v lockf >/dev/null; then set -- lockf -k -t 3600; else set -- flock -w 3600; fi
+exec "$@" ${ROOT}/.lock node --no-warnings --input-type=module -e "$(printf %s ${base64(program)} | base64 --decode)" ${request}`;
+const ssh = spawn("ssh", ["-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", host, remote], { stdio: ["pipe", "pipe", "inherit"] });
+ssh.stdin.on("error", () => {});
+let folder = "";
+let text = "";
+ssh.stdout.setEncoding("utf8").on("data", (chunk) => {
+  text += chunk;
+  for (let end = text.indexOf("\n"); end >= 0; end = text.indexOf("\n")) {
+    const line = text.slice(0, end);
+    text = text.slice(end + 1);
+    if (line === "ADDRESS") {
+      const address = signedAddress(zip);
+      if (address) console.error(`fetch-ci: ${host} downloads ${artifact.name} (${(artifact.bytes / 1e6).toFixed(0)} MB) from GitHub`);
+      ssh.stdin.write(`${address}\n`);
+    } else if (line === "SEND") {
+      console.error(`fetch-ci: sending ${artifact.name} (${(artifact.bytes / 1e6).toFixed(0)} MB) from GitHub to ${host}`);
+      const download = spawn("gh", ["api", `repos/{owner}/{repo}/actions/artifacts/${artifact.id}/zip`], { stdio: ["ignore", "pipe", "inherit"] });
+      download.stdout.pipe(ssh.stdin);
+    } else if (line.startsWith("HAVE ")) {
+      folder = line.slice(5);
+      ssh.stdin.end();
+    } else console.log(line);
+  }
+});
+ssh.on("close", (code) => {
+  if (code !== 0) fail(code === 255 ? `${host} doesn't answer over ssh` : `nothing was stored on ${host}`);
+  if (wanted && !folder) fail(`${host} stopped without naming a folder`);
+  if (wanted) console.log(`${host}:${folder}`);
+});

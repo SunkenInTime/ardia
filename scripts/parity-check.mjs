@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { checkDesktopStubs } from "./desktop-stubs.mjs";
+import { checkDesktopStubs, scanDesktopStubs } from "./desktop-stubs.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const VALID_SIMPLE_STATUSES = new Set(["shared", "implemented"]);
@@ -11,9 +11,12 @@ const DESKTOP_ONLY_PATTERN = /^desktop-only:([a-z0-9][a-z0-9-]*)$/;
 const TRACKED_PATTERN = /^tracked:#([1-9][0-9]*)$/;
 const MOBILE_BASIS_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 const CRATE_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
-const PLATFORMS = ["desktop", "iphone", "android"];
+const NOT_APPLICABLE_PATTERN = /^not-applicable:([a-z0-9][a-z0-9-]*)$/;
+const NEED_PATTERN = /^(?:op:[a-z]+\.[A-Za-z]+|stub:[a-z0-9_.-]+#[A-Za-z0-9_:]+)$/;
+const DESKTOP_OSES = ["macos", "windows", "linux"];
 const MOBILE_PLATFORMS = ["iphone", "android"];
-const DESKTOP_OSES = ["macos", "linux", "windows"];
+const PLATFORMS = [...DESKTOP_OSES, ...MOBILE_PLATFORMS];
+const GENERAL_MOBILE_ACTIONS = new Set(["Open", "Update"]);
 const WORKSPACE_CRATE_DIRS = ["crates", "packages/core-rs/crates"];
 
 export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
@@ -33,9 +36,23 @@ export const ALLOWED_DESKTOP_ONLY_REASONS = new Set([
   "desktop-windowing",
   "desktop-windowing-and-splits",
   "desktop-workflow-command",
+  "iphone-bars-are-always-liquid-glass",
   "liquid-glass-apple-only",
   "macos-picture-in-picture-overlay",
   "macos-standard-responder",
+  "phones-pause-a-closed-picture-in-picture",
+]);
+
+export const NOT_APPLICABLE_REASONS = new Map([
+  ["app-hiding-is-a-macos-concept", ["windows", "linux"]],
+  ["apple-events-exist-only-on-macos", ["windows", "linux"]],
+  ["chromium-always-autoscrolls-on-windows", ["windows"]],
+  ["force-touch-trackpads-are-mac-hardware", ["windows", "linux"]],
+  ["liquid-glass-is-an-apple-material", ["windows", "linux"]],
+  ["macos-draws-its-own-window-buttons", ["macos"]],
+  ["metalfx-is-an-apple-framework", ["windows", "linux"]],
+  ["no-share-dialog-every-linux-desktop-supports", ["linux"]],
+  ["webkit-engine-is-macos-only", ["windows", "linux"]],
 ]);
 
 export const DESKTOP_ONLY_CATCHALL_CEILINGS = {
@@ -76,6 +93,103 @@ export function extractDesktopCommands(source) {
     }
   }
   return ids;
+}
+
+const REFUSED_ON = { MacOnly: ["windows", "linux"], NotOnLinux: ["linux"], Nowhere: DESKTOP_OSES };
+
+export function extractCommandRefusals(commandsSource, availabilitySource) {
+  const enumBlock = commandsSource.match(/string_enum!\(Command\s*\{([\s\S]*?)\}\s*default/);
+  const table = availabilitySource.match(/const fn of\(command: Command\) -> Self \{\s*use Command::\*;\s*match command \{([\s\S]*?)\n {8}\}/);
+  const tour = availabilitySource.match(/const VIDEO_TOUR_URL: Option<&str> = (None|Some\()/);
+  if (!enumBlock || !table || !tour) {
+    throw new Error("Could not find the Command enum, Availability::of or VIDEO_TOUR_URL");
+  }
+  const ids = new Map([...enumBlock[1].matchAll(/^\s*(\w+)\s*=\s*"([^"]+)"/gm)].map(([, name, id]) => [name, id]));
+  const arm =
+    /\s*([A-Z]\w*(?:\s*\|\s*[A-Z]\w*)*)(\s+if\s+VIDEO_TOUR_URL\.is_none\(\))?\s*=>\s*(?:\{\s*)?Self::(MacOnly|NotOnLinux|Nowhere)\(\s*"(?:[^"\\]|\\.)*",?\s*\)\s*\}?,?/y;
+  const refusals = new Map();
+  let at = 0;
+  for (let match = arm.exec(table[1]); match; match = arm.exec(table[1])) {
+    at = arm.lastIndex;
+    if (match[2] && tour[1] !== "None") {
+      continue;
+    }
+    for (const name of match[1].split("|").map((part) => part.trim())) {
+      if (!ids.has(name)) {
+        throw new Error(`Availability::of names ${name}, which isn't a Command`);
+      }
+      refusals.set(ids.get(name), REFUSED_ON[match[3]]);
+    }
+  }
+  if (!/^\s*_ => Self::Everywhere,\s*$/.test(table[1].slice(at))) {
+    throw new Error(`Availability::of has an arm this check can't read: ${table[1].slice(at).trim().split("\n")[0]}`);
+  }
+  return refusals;
+}
+
+export function refusalErrors(commands, refusals) {
+  const errors = [];
+  for (const [id, entry] of Object.entries(commands ?? {})) {
+    for (const os of DESKTOP_OSES) {
+      const status = entry?.[os];
+      const refused = refusals.get(id)?.includes(os) ?? false;
+      if (refused && VALID_SIMPLE_STATUSES.has(status)) {
+        errors.push(`command "${id}" claims "${status}" on ${os}, but Availability::of refuses it there; drop it from crates/ardia-state/src/commands/availability.rs or track the gap`);
+      }
+      if (!refused && NOT_APPLICABLE_PATTERN.test(status)) {
+        errors.push(`command "${id}" is "${status}" on ${os}, but Availability::of still offers it there`);
+      }
+    }
+  }
+  return errors;
+}
+
+export function extractUnreadPhoneSettings(testSource) {
+  const list = testSource.match(/static let unreadSettings: Set<SettingsKey> = \[([^\]]*)\]/);
+  if (!list) {
+    throw new Error("Could not find unreadSettings in SettingsItemTests.swift");
+  }
+  return [...list[1].matchAll(/\.(\w+)/g)].map(([, name]) => name);
+}
+
+export function unreadSettingErrors(settings, unread) {
+  return Object.entries(settings).flatMap(([key, entry]) => {
+    const name = String(entry.mobileKey ?? "").split(".").at(-1);
+    const claimed = entry.iphone === "implemented" || entry.iphone === "shared";
+    return claimed && unread.includes(name)
+      ? [`Setting "${key}" claims "${entry.iphone}" on iphone, but the app never reads ${entry.mobileKey} (unreadSettings in SettingsItemTests.swift); set iphone to tracked:#N`]
+      : [];
+  });
+}
+
+const PHONE_ACTION_CALLS = {
+  iphone: {
+    folder: "apps/iphone/ArdiaRuntime/Sources",
+    extension: ".swift",
+    call: (action) => new RegExp(`\\b(?:run|apply|applyMobile)\\(\\s*\\.${action[0].toLowerCase()}${action.slice(1)}\\b`),
+  },
+  android: {
+    folder: "apps/android/app/src/main",
+    extension: ".kt",
+    call: (action) => new RegExp(`\\bapply\\(.*\\bTabAction\\.${action}\\b`),
+  },
+};
+
+export function uncalledActionErrors(commands, sources) {
+  return Object.entries(commands ?? {}).flatMap(([id, entry]) =>
+    Object.entries(PHONE_ACTION_CALLS)
+      .filter(([phone, { call }]) => entry.mobileAction && entry[phone] === "shared" && !call(entry.mobileAction).test(sources[phone]))
+      .map(([phone]) => `Command "${id}" is shared on ${phone}, but no ${phone} code calls ${entry.mobileAction}`),
+  );
+}
+
+function readPhoneSources(repoRoot) {
+  return Object.fromEntries(
+    Object.entries(PHONE_ACTION_CALLS).map(([phone, { folder, extension }]) => {
+      const files = readdirSync(resolve(repoRoot, folder), { recursive: true }).filter((file) => file.endsWith(extension));
+      return [phone, files.map((file) => readFileSync(resolve(repoRoot, folder, file), "utf8")).join("\n")];
+    }),
+  );
 }
 
 export function extractMobileSettings(source) {
@@ -410,7 +524,11 @@ export function isValidStatus(status, platform, forbiddenTrackedIssue = null) {
     }
     return true;
   }
-  const desktopOnly = platform !== "desktop" ? status.match(DESKTOP_ONLY_PATTERN) : null;
+  if (DESKTOP_OSES.includes(platform)) {
+    const reason = status.match(NOT_APPLICABLE_PATTERN)?.[1];
+    return NOT_APPLICABLE_REASONS.get(reason)?.includes(platform) ?? false;
+  }
+  const desktopOnly = status.match(DESKTOP_ONLY_PATTERN);
   if (desktopOnly && ALLOWED_DESKTOP_ONLY_REASONS.has(desktopOnly[1])) {
     return true;
   }
@@ -429,32 +547,56 @@ function checkSortedKeys(sectionName, keys, errors) {
   }
 }
 
-export function desktopGapErrors(id, entry, forbiddenTrackedIssue = null) {
-  const gaps = entry?.desktopGaps;
-  if (gaps === undefined) {
+export function needErrors(label, entry, unmetNeeds) {
+  if (entry?.needs === undefined) {
     return [];
   }
-  if (gaps === null || typeof gaps !== "object" || Array.isArray(gaps) || Object.keys(gaps).length === 0) {
-    return [`desktopGaps for feature "${id}" must be a non-empty object keyed by ${DESKTOP_OSES.join(", ")}`];
-  }
-  if (entry.desktop !== "shared" && entry.desktop !== "implemented") {
-    return [`desktopGaps for feature "${id}" only qualifies a shared or implemented desktop status`];
+  if (!Array.isArray(entry.needs) || entry.needs.length === 0) {
+    return [`needs for ${label} must be a non-empty array of op:<scope.op> or stub:<module>#<symbol>`];
   }
   const errors = [];
-  for (const [os, status] of Object.entries(gaps)) {
-    if (!DESKTOP_OSES.includes(os)) {
-      errors.push(`desktopGaps for feature "${id}" names unknown OS "${os}"`);
+  for (const need of entry.needs) {
+    if (typeof need !== "string" || !NEED_PATTERN.test(need)) {
+      errors.push(`needs for ${label} has an invalid entry ${JSON.stringify(need)}`);
       continue;
     }
-    const tracked = typeof status === "string" && status.match(TRACKED_PATTERN);
-    if (!tracked || (forbiddenTrackedIssue !== null && Number(tracked[1]) === forbiddenTrackedIssue)) {
-      errors.push(`desktopGaps.${os} for feature "${id}" must be tracked:#N, got ${JSON.stringify(status)}`);
+    if (unmetNeeds === null) {
+      continue;
+    }
+    if (!unmetNeeds.known.has(need)) {
+      errors.push(
+        `needs for ${label} names ${need}, which no desktop OS refuses or stubs any more; drop it and set the real status on each OS`,
+      );
+      continue;
+    }
+    for (const os of DESKTOP_OSES) {
+      if (VALID_SIMPLE_STATUSES.has(entry[os]) && unmetNeeds[os].has(need)) {
+        errors.push(
+          `Silent no-op: ${label} claims "${entry[os]}" on ${os}, but ${need} is refused or stubbed there; set ${os} to tracked:#N or not-applicable:<reason>`,
+        );
+      }
     }
   }
-  if (Object.keys(gaps).length === DESKTOP_OSES.length) {
-    errors.push(`desktopGaps for feature "${id}" covers every desktop OS; set desktop itself to tracked:#N instead`);
-  }
   return errors;
+}
+
+export function collectUnmetNeeds({ unsupportedOps, stubModules }) {
+  const known = new Set();
+  const unmet = { macos: new Set(), windows: new Set(), linux: new Set() };
+  for (const os of ["windows", "linux"]) {
+    for (const op of Object.keys(unsupportedOps[os])) {
+      known.add(`op:${op}`);
+      unmet[os].add(`op:${op}`);
+    }
+    for (const [key, { stubs, stubbedOn }] of stubModules) {
+      for (const symbol of stubs.keys()) {
+        if (stubbedOn && !stubbedOn.get(symbol).has(os)) continue;
+        known.add(`stub:${key}#${symbol}`);
+        unmet[os].add(`stub:${key}#${symbol}`);
+      }
+    }
+  }
+  return { ...unmet, known };
 }
 
 export function validateParity({
@@ -466,6 +608,7 @@ export function validateParity({
   workspaceCrates = null,
   desktopCrateDeps = null,
   mobileCrateDeps = null,
+  unmetNeeds = null,
   catchallCeilings = DESKTOP_ONLY_CATCHALL_CEILINGS,
   enforceTightRatchet = false,
 }) {
@@ -474,8 +617,8 @@ export function validateParity({
   if (!matrix || typeof matrix !== "object") {
     return ["spec/feature-matrix.json must be a JSON object"];
   }
-  if (matrix.version !== 1) {
-    errors.push(`spec/feature-matrix.json version must be 1, got ${matrix.version}`);
+  if (matrix.version !== 2) {
+    errors.push(`spec/feature-matrix.json version must be 2, got ${matrix.version}`);
   }
   if (!Number.isInteger(matrix.trackingIssue) || matrix.trackingIssue <= 0) {
     errors.push(`spec/feature-matrix.json trackingIssue must be a positive integer, got ${JSON.stringify(matrix.trackingIssue)}`);
@@ -488,6 +631,15 @@ export function validateParity({
   const mobileSettingSet = new Set(mobileSettings);
   const mobileActionSet = new Set(mobileActions);
   const catchallCounts = new Map();
+
+  const checkEntryShape = (label, entry) => {
+    for (const retired of ["desktop", "desktopGaps"]) {
+      if (entry?.[retired] !== undefined) {
+        errors.push(`${label} still uses "${retired}"; give macos, windows and linux their own status`);
+      }
+    }
+    errors.push(...needErrors(label, entry, unmetNeeds));
+  };
 
   const recordCatchall = (status) => {
     if (typeof status !== "string") {
@@ -523,11 +675,12 @@ export function validateParity({
       errors.push(`Stale desktop setting "${key}" in spec/feature-matrix.json is not in crates/ardia-state/src/settings.rs`);
     }
     const entry = settingsEntries[key];
+    checkEntryShape(`setting "${key}"`, entry);
     for (const platform of PLATFORMS) {
       if (!isValidStatus(entry?.[platform], platform, forbiddenTrackedIssue)) {
         errors.push(`Invalid ${platform} status for setting "${key}": ${JSON.stringify(entry?.[platform])}`);
       }
-      if (platform !== "desktop") {
+      if (MOBILE_PLATFORMS.includes(platform)) {
         recordCatchall(entry?.[platform]);
       }
     }
@@ -566,20 +719,27 @@ export function validateParity({
       errors.push(`Stale desktop command "${id}" in spec/feature-matrix.json is not in crates/ardia-state/src/commands.rs`);
     }
     const entry = commandEntries[id];
+    checkEntryShape(`command "${id}"`, entry);
     for (const platform of PLATFORMS) {
       if (!isValidStatus(entry?.[platform], platform, forbiddenTrackedIssue)) {
         errors.push(`Invalid ${platform} status for command "${id}": ${JSON.stringify(entry?.[platform])}`);
       }
-      if (platform !== "desktop") {
+      if (MOBILE_PLATFORMS.includes(platform)) {
         recordCatchall(entry?.[platform]);
       }
     }
     const hasMobileAction = entry?.mobileAction !== undefined;
     const hasMobileBasis = entry?.mobileBasis !== undefined;
+    const mobileClaimed =
+      VALID_SIMPLE_STATUSES.has(entry?.iphone) || VALID_SIMPLE_STATUSES.has(entry?.android);
     if (hasMobileAction) {
       if (typeof entry.mobileAction !== "string" || !mobileActionSet.has(entry.mobileAction)) {
         errors.push(
           `Command "${id}" references unknown mobileAction "${entry.mobileAction}" (not in crates/ardia-mobile-store/src/lib.rs TabAction)`,
+        );
+      } else if (mobileClaimed && !hasMobileBasis && GENERAL_MOBILE_ACTIONS.has(entry.mobileAction)) {
+        errors.push(
+          `Command "${id}" claims mobile parity with only mobileAction "${entry.mobileAction}", which is too general to prove it; name the feature's own action or add a mobileBasis`,
         );
       }
     }
@@ -601,6 +761,7 @@ export function validateParity({
   }
   for (const id of featureKeys) {
     const entry = featureEntries[id];
+    checkEntryShape(`feature "${id}"`, entry);
     if (typeof entry?.title !== "string" || entry.title.trim().length === 0) {
       errors.push(`Feature "${id}" must have a non-empty title`);
     }
@@ -612,7 +773,7 @@ export function validateParity({
       if (!isValidStatus(entry?.[platform], platform, forbiddenTrackedIssue)) {
         errors.push(`Invalid ${platform} status for feature "${id}": ${JSON.stringify(entry?.[platform])}`);
       }
-      if (platform !== "desktop") {
+      if (MOBILE_PLATFORMS.includes(platform)) {
         recordCatchall(entry?.[platform]);
       }
     }
@@ -644,7 +805,7 @@ export function validateParity({
             }
           }
         }
-        const desktopShared = entry?.desktop === "shared";
+        const desktopShared = DESKTOP_OSES.some((os) => entry?.[os] === "shared");
         const mobileShared = entry?.iphone === "shared" || entry?.android === "shared";
         const desktopHasCore =
           desktopCrateDeps !== null && validCoreCrates.some((crateName) => desktopCrateDeps.has(crateName));
@@ -676,7 +837,6 @@ export function validateParity({
         }
       }
     }
-    errors.push(...desktopGapErrors(id, entry, forbiddenTrackedIssue));
   }
 
   for (const [reason, ceiling] of Object.entries(catchallCeilings)) {
@@ -695,20 +855,34 @@ export function validateParity({
   return errors;
 }
 
+export function repositoryUnmetNeeds(repoRoot = REPO_ROOT) {
+  return collectUnmetNeeds({
+    unsupportedOps: JSON.parse(readFileSync(resolve(repoRoot, "engine/desktop-unsupported-ops.json"), "utf8")),
+    stubModules: scanDesktopStubs(repoRoot).modules,
+  });
+}
+
+export function readMatrix(repoRoot = REPO_ROOT) {
+  return JSON.parse(readFileSync(resolve(repoRoot, "spec/feature-matrix.json"), "utf8"));
+}
+
 export function checkRepositoryParity(repoRoot = REPO_ROOT) {
-  const matrixPath = resolve(repoRoot, "spec/feature-matrix.json");
   const desktopSettingsPath = resolve(repoRoot, "crates/ardia-state/src/settings.rs");
   const desktopCommandsPath = resolve(repoRoot, "crates/ardia-state/src/commands.rs");
   const mobileSettingsPath = resolve(repoRoot, "crates/ardia-browsing-core/src/settings/mod.rs");
+  const unreadSettingsPath = resolve(repoRoot, "apps/iphone/ArdiaUI/Tests/ArdiaSettingsTests/SettingsItemTests.swift");
   const mobileStoreLibPath = resolve(repoRoot, "crates/ardia-mobile-store/src/lib.rs");
 
-  const matrix = JSON.parse(readFileSync(matrixPath, "utf8"));
+  const matrix = readMatrix(repoRoot);
   const desktopSettings = extractDesktopSettings(readFileSync(desktopSettingsPath, "utf8"));
-  const desktopCommands = extractDesktopCommands(readFileSync(desktopCommandsPath, "utf8"));
+  const desktopCommandsSource = readFileSync(desktopCommandsPath, "utf8");
+  const desktopCommands = extractDesktopCommands(desktopCommandsSource);
+  const availabilitySource = readFileSync(resolve(repoRoot, "crates/ardia-state/src/commands/availability.rs"), "utf8");
   const mobileSettings = extractMobileSettings(readFileSync(mobileSettingsPath, "utf8"));
   const mobileActions = extractMobileActions(readFileSync(mobileStoreLibPath, "utf8"));
   const { workspaceCrates, desktopCrateDeps, mobileCrateDeps } = resolveWorkspaceCrates(repoRoot);
   const desktopStubs = checkDesktopStubs(repoRoot);
+  const unmetNeeds = repositoryUnmetNeeds(repoRoot);
 
   return {
     errors: [
@@ -721,8 +895,12 @@ export function checkRepositoryParity(repoRoot = REPO_ROOT) {
         workspaceCrates,
         desktopCrateDeps,
         mobileCrateDeps,
+        unmetNeeds,
         enforceTightRatchet: true,
       }),
+      ...refusalErrors(matrix.commands, extractCommandRefusals(desktopCommandsSource, availabilitySource)),
+      ...unreadSettingErrors(matrix.settings, extractUnreadPhoneSettings(readFileSync(unreadSettingsPath, "utf8"))),
+      ...uncalledActionErrors(matrix.commands, readPhoneSources(repoRoot)),
       ...desktopStubs.errors,
     ],
     counts: {

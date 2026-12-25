@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use gpui::Context;
 
-use super::{InputEvent, TextInput};
+use super::{Edit, InputEvent, TextInput};
 
 impl TextInput {
     pub fn accepting(mut self, accepts: fn(&str) -> bool) -> Self {
@@ -30,7 +30,12 @@ impl TextInput {
         });
         self.refused_long = refused;
         if refused {
-            cx.emit(InputEvent::Changed { deleting });
+            cx.emit(InputEvent::Changed {
+                edit: Edit {
+                    deleting,
+                    inserted: 0,
+                },
+            });
             cx.notify();
         }
         refused

@@ -535,6 +535,7 @@ impl SearchCache {
 
 struct Search {
     input: Entity<TextInput>,
+    _blur: gpui::Subscription,
     query: String,
     selected: usize,
     needs_scroll: bool,
@@ -605,6 +606,11 @@ thread_local! {
 
 pub fn is_open(window: &str) -> bool {
     OPEN.with(|o| o.borrow().contains_key(window))
+}
+
+#[cfg(test)]
+pub(crate) fn query(window: &str) -> Option<String> {
+    OPEN.with(|o| o.borrow().get(window).map(|search| search.query.clone()))
 }
 
 pub fn close(window: &str) {
@@ -748,17 +754,24 @@ pub fn open(view: &BrowserWindowView, window: &mut Window, cx: &mut Context<Brow
     )
     .detach();
     let blur_key = key.clone();
+    let blur_input = input.clone();
     let focus = gpui::Focusable::focus_handle(input.read(cx), cx);
-    cx.on_blur(&focus, window, move |_, _, cx| {
-        close(&blur_key);
-        cx.notify();
-    })
-    .detach();
+    let blur = cx.on_blur(&focus, window, move |_, _, cx| {
+        if OPEN.with(|o| {
+            o.borrow()
+                .get(&blur_key)
+                .is_some_and(|search| search.input == blur_input)
+        }) {
+            close(&blur_key);
+            cx.notify();
+        }
+    });
     OPEN.with(|o| {
         o.borrow_mut().insert(
             key,
             Search {
                 input: input.clone(),
+                _blur: blur,
                 query: String::new(),
                 selected: first,
                 needs_scroll: initial_scroll > 0.0,

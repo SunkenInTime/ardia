@@ -29,7 +29,7 @@ struct DeckGridTile: View {
     let accent = RGBA(SpaceInk.accent(for: app.spaceLook, dark: scheme == .dark).glyph).color
     VStack(alignment: .leading, spacing: DeckGridLayout.belowHeader) {
       HStack(spacing: DeckHeaderLayout.iconSpacing) {
-        Favicon(image: nil, pageURL: tab.url, size: DeckHeaderLayout.icon)
+        Favicon(image: nil, pageURL: tab.url, isPrivate: tab.isPrivate, size: DeckHeaderLayout.icon)
         Text(tab.isPrivate ? DeckCopy.incognito : tab.displayTitle)
           .fixedFont(.deckCardHeader)
           .lineLimit(1)
@@ -116,10 +116,10 @@ struct DeckGridTile: View {
     .accessibilityLabel("Close Tab")
   }
 
-  static func provider(for tab: DeckTab) -> NSItemProvider {
+  static func provider(for tab: DeckTab, cleanLink: (URL) -> URL) -> NSItemProvider {
     let provider = NSItemProvider()
     if let url = tab.webURL, !tab.isPrivate {
-      provider.registerObject(url as NSURL, visibility: .all)
+      provider.registerObject(cleanLink(url) as NSURL, visibility: .all)
     } else if let url = URL(string: "ardia-tab:" + tab.id) {
       provider.registerObject(url as NSURL, visibility: .ownProcess)
     }

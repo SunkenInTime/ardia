@@ -88,8 +88,7 @@ pub(super) fn target_of(
             .and_then(|request| url_text(&request, c"URL"));
     }
     unsafe {
-        target.page = web
-            .URL()
+        target.page = crate::page::shown_address(web)
             .and_then(|u| u.absoluteString())
             .map(|u| u.to_string());
         target.page_title = web.title().map(|t| t.to_string()).unwrap_or_default();

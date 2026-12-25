@@ -52,12 +52,12 @@ public final class DownloadRecorder: DownloadObserving {
   func record(for item: DownloadCenter.Item) -> DownloadRecord? {
     record(
       id: item.id, name: item.name, isPrivate: item.isPrivate, startedAt: item.startedAt, received: item.received, expected: item.expected,
-      phase: item.phase, site: item.site)
+      phase: item.phase, source: item.sourceURL)
   }
 
   func record(
     id: UUID, name: String, isPrivate: Bool, startedAt: TimeInterval, received: Int64, expected: Int64?, phase: DownloadCenter.Item.Phase,
-    site: String?
+    source: URL?
   ) -> DownloadRecord? {
     guard !isPrivate, !settled.contains(id) else { return nil }
     let now = uptime()
@@ -83,13 +83,9 @@ public final class DownloadRecorder: DownloadObserving {
       failure = reason == .cancelled ? nil : reason.detail
       finished = wallClock().unixMilliseconds
     }
-    let source = site.flatMap { site -> String? in
-      let lower = site.lowercased()
-      return (lower.hasPrefix("https://") || lower.hasPrefix("http://")) && site.utf8.count <= 8192 ? site : nil
-    }
     return DownloadRecord(
       id: id.uuidString.lowercased(),
-      sourceUrl: source ?? "",
+      sourceUrl: DownloadCenter.retryableURL(source)?.absoluteString ?? "",
       fileName: cleanFileName(name: name),
       mimeType: nil,
       expectedBytes: expected,

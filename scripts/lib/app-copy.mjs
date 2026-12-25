@@ -25,13 +25,6 @@ process.on("exit", () => {
 
 export const CODESIGN_TIMEOUT_MS = 120000;
 export const COPY_TIMEOUT_MS = 600000;
-export function identityFromCodesign(result, app = "the app") {
-  if (result.error) throw new Error(`codesign could not read ${app}'s signature: ${result.error.code ?? result.error.message}`);
-  if (result.status !== 0) throw new Error(`codesign -dvv ${app} exited ${result.status ?? result.signal}: ${String(result.stderr ?? "").trim()}`);
-  return String(result.stderr ?? "").match(/^Authority=(.+)$/m)?.[1] ?? "-";
-}
-export const signingIdentity = (app) => identityFromCodesign(spawnSync("codesign", ["-dvv", app], { encoding: "utf8", timeout: CODESIGN_TIMEOUT_MS }), app);
-
 const DEBUG_ENTITLEMENT = "com.apple.security.get-task-allow";
 
 export function untouchedCopy({ source, bundle, granted, missing }) {
@@ -97,7 +90,7 @@ export function prepareApp(app, dir, { bundle = null, entitlements: extra = [], 
   if (bundle) writeFileSync(join(copy, "Contents/Resources/ip.txt"), `${NO_METRO}\n`);
   const plist = join(dir, "entitlements.plist");
   const wanted = granted.replace(/<\/dict>\s*<\/plist>\s*$/, `${missing.map((key) => `<key>${key}</key><true/>`).join("")}</dict></plist>`);
-  writeFileSync(plist, adhoc ? adhocEntitlements(wanted) : wanted);
-  execFileSync("codesign", ["--force", "--sign", adhoc ? "-" : signingIdentity(source), "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { stdio: "inherit", timeout: CODESIGN_TIMEOUT_MS });
+  writeFileSync(plist, adhocEntitlements(wanted));
+  execFileSync("codesign", ["--force", "--sign", "-", "--timestamp=none", "--options", "runtime", "--entitlements", plist, copy], { stdio: "inherit", timeout: CODESIGN_TIMEOUT_MS });
   return copy;
 }

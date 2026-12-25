@@ -76,6 +76,10 @@ fi
 profile_env=$(printf '%s' "$profile" | tr 'a-z-' 'A-Z_')
 export "CARGO_PROFILE_${profile_env}_STRIP=none"
 split_symbols() {
+  if [ "${ARDIA_SKIP_SYMBOLS:-0}" = 1 ]; then
+    printf '%s\n' "$1"
+    return 0
+  fi
   python3 -I "$root/scripts/linux/app_symbols.py" split "$1" "$(dirname "$1")/shipped" || die "couldn't split the symbols out of $1"
 }
 build_app() {

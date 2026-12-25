@@ -1,6 +1,7 @@
 use ardia_state::WindowId;
 use ardia_ui::Confirmation;
 use futures::channel::oneshot;
+use futures::future::{Either, select};
 
 use crate::coordinator::AppCoordinator;
 use crate::path_picker::{PathRequest, Picked};
@@ -19,6 +20,18 @@ impl AppCoordinator {
         let (id, reply) = self.bridge.lock().path_pickers.ask();
         self.effect(crate::coordinator::ShellEffect::ChoosePath { id, request });
         reply
+    }
+
+    pub(crate) fn ask_for_files_to_open(
+        &self,
+        window: Option<WindowId>,
+        private: bool,
+    ) -> Result<(), String> {
+        if self.config.background || self.is_shutting_down() {
+            return Err("a hidden or closing instance doesn't show the file picker".into());
+        }
+        self.effect(crate::coordinator::ShellEffect::ChooseFilesToOpen { window, private });
+        Ok(())
     }
 
     pub(crate) fn show_text_prompt(
@@ -70,14 +83,18 @@ impl AppCoordinator {
         &self,
         window: &WindowId,
         question: Confirmation,
-        answer: oneshot::Sender<Option<bool>>,
+        mut answer: oneshot::Sender<Option<bool>>,
     ) {
         let Some(shown) = self.window_prompt(window, question, "Cancel") else {
             let _ = answer.send(None);
             return;
         };
         self.spawn_under(crate::counted::token(), async move {
-            let _ = answer.send(shown.await.ok());
+            let given = match select(shown, answer.cancellation()).await {
+                Either::Left((given, _)) => given,
+                Either::Right(_) => return,
+            };
+            let _ = answer.send(given.ok());
         });
     }
 
@@ -93,8 +110,4 @@ impl AppCoordinator {
         }
         Some(self.ask_confirmation(Some(window.clone()), question, cancel))
     }
-}
-
-pub(crate) fn ask_extension_link() -> Option<impl Future<Output = Option<String>> + Send> {
-    None::<std::future::Ready<Option<String>>>
 }

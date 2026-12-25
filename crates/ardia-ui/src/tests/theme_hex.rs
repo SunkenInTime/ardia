@@ -6,8 +6,8 @@ use ardia_state::actions::ProfilePatch;
 use ardia_theme::ProfileTheme;
 use ardia_theme::profile_theme::{PAD_LIGHTNESS, ThemeStop, pad_color, pad_position};
 use gpui::{
-    ClipboardItem, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
-    px,
+    Bounds, ClipboardItem, Modifiers, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, point, px, size,
 };
 
 use super::support::settings_window;
@@ -421,24 +421,95 @@ fn a_hex_draft_never_lands_on_another_profile_with_the_same_colour(cx: &mut Test
     );
 }
 
+fn personalize_rects(visual: &mut VisualTestContext) -> [Bounds<Pixels>; 5] {
+    [
+        "personalize-panel",
+        "theme-pad",
+        "personalize-layout-sidebar",
+        "personalize-layout-top",
+        "personalize-side",
+    ]
+    .map(|name| visual.debug_bounds(name).expect(name))
+}
+
+fn assert_same_edge(what: &str, a: Pixels, b: Pixels) {
+    assert!(
+        (f32::from(a) - f32::from(b)).abs() < 1.0,
+        "{what} ({a:?} vs {b:?})"
+    );
+}
+
 #[gpui::test]
-fn personalize_side_row_shares_the_panel_content_edges(cx: &mut TestAppContext) {
+fn personalize_puts_the_layout_beside_the_color_editor(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let mut visual = open_personalize(&browser, cx);
-    let side = visual
-        .debug_bounds("personalize-side")
-        .expect("the sidebar side control");
-    let sidebar_card = visual
-        .debug_bounds("personalize-layout-sidebar")
-        .expect("the sidebar layout card");
-    let top_card = visual
-        .debug_bounds("personalize-layout-top")
-        .expect("the classic layout card");
-    assert!(
-        (f32::from(side.right()) - f32::from(top_card.right())).abs() < 0.5,
-        "the Left/Right control ends on the cards' right edge ({:?} vs {:?})",
-        side.right(),
-        top_card.right()
+    let [panel, pad, sidebar, top, side] = personalize_rects(&mut visual);
+    let pad_inset = px(crate::theme_editor::KNOB * 1.5);
+    let panel_pad = px(crate::ntp::personalize::PANEL_PAD);
+    assert!(panel.size.width > panel.size.height, "{panel:?}");
+    assert_same_edge(
+        "the color pad starts on the panel's inset",
+        pad.left() - pad_inset,
+        panel.left() + panel_pad,
     );
-    assert!(sidebar_card.left() <= side.left());
+    assert_same_edge(
+        "the cards start one gap after the color pad",
+        sidebar.left(),
+        pad.right() + pad_inset + panel_pad,
+    );
+    assert_same_edge(
+        "the first card starts level with the color pad",
+        sidebar.top(),
+        pad.top() - pad_inset,
+    );
+    assert_same_edge("the cards share a left edge", sidebar.left(), top.left());
+    assert_same_edge("the cards share a right edge", sidebar.right(), top.right());
+    assert_same_edge(
+        "the cards are the same height",
+        sidebar.size.height,
+        top.size.height,
+    );
+    assert!(sidebar.bottom() < top.top() && top.bottom() < side.top());
+    assert_same_edge(
+        "the Left/Right control ends on the cards' right edge",
+        side.right(),
+        top.right(),
+    );
+    for (what, right) in [("cards", top.right()), ("side control", side.right())] {
+        assert_same_edge(what, right, panel.right() - panel_pad);
+    }
+    assert_same_edge(
+        "the side row ends on the panel's inset",
+        side.bottom(),
+        panel.bottom() - panel_pad,
+    );
+}
+
+#[gpui::test]
+fn personalize_stacks_in_one_column_on_a_narrow_page(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let mut visual = open_personalize(&browser, cx);
+    visual.simulate_resize(size(px(620.0), px(900.0)));
+    browser.redraw(cx);
+    let page = visual.debug_bounds("new-tab-page").expect("the page");
+    let [panel, pad, sidebar, top, side] = personalize_rects(&mut visual);
+    let pad_inset = px(crate::theme_editor::KNOB * 1.5);
+    assert!(panel.left() >= page.left(), "{panel:?} in {page:?}");
+    assert!(pad.bottom() < sidebar.top());
+    assert_same_edge("the cards share a row", sidebar.top(), top.top());
+    assert_same_edge(
+        "the color pad and the cards share a left edge",
+        pad.left() - pad_inset,
+        sidebar.left(),
+    );
+    assert_same_edge(
+        "the color pad and the cards share a right edge",
+        pad.right() + pad_inset,
+        top.right(),
+    );
+    assert_same_edge(
+        "the Left/Right control ends on the cards' right edge",
+        side.right(),
+        top.right(),
+    );
 }

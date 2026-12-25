@@ -1,6 +1,9 @@
 use std::time::Duration;
 
-use ardia_profile::expect::{self, Kind, PlatformFocus, Presenting, Surface, Token};
+use ardia_profile::expect::{
+    self, Handoff, Kind, PlatformFocus, PresentPath, Presenting, Renderer, StalledWith, Surface,
+    Token,
+};
 use gpui::{AnyWindowHandle, App, Window};
 
 const REFRESH_AHEAD_OF_DEADLINE: Duration = Duration::from_millis(50);
@@ -17,6 +20,31 @@ pub fn watch_frames(window: &Window) {
         .detach();
 }
 
+fn renderer(health: gpui::RendererHealth) -> Renderer {
+    Renderer {
+        presentation: health.presentation,
+        path: PresentPath {
+            gesture_mode: health.gesture_mode,
+            pending_material_motion: health.pending_material_motion,
+            presents_with_transaction: health.presents_with_transaction,
+        },
+        handoff: Handoff {
+            uses_chrome_surfaces: health.uses_chrome_surfaces,
+            chrome_surfaces_bound: health.chrome_surfaces_bound,
+            observing_commit: health.observing_commit,
+        },
+        unpresented_frames: health.unpresented_frames,
+        unavailable_drawables: health.unavailable_drawables,
+        deferred_presents_pending: health.deferred_presents_pending,
+        deferred_presents_presented: health.deferred_presents_presented,
+        deferred_presents_superseded: health.deferred_presents_superseded,
+        link_frames_deferred: health.link_frames_deferred,
+        composited_frames: health.composited_frames,
+        composited_live: health.composited_live,
+        composited_placed: health.composited_placed,
+    }
+}
+
 pub fn refresh(window: &Window) {
     let platform = window.presentation_health();
     let active = window.is_window_active();
@@ -30,6 +58,15 @@ pub fn refresh(window: &Window) {
             display_link_attached: platform.display_link_attached,
             drawables_parked: platform.drawables_parked,
             pending_presents: platform.pending_presents,
+            renderer: platform.renderer.map(renderer),
+            stall_recoveries: platform
+                .renderer
+                .map_or(0, |renderer| renderer.stall_recoveries),
+            stalled_with: StalledWith::from_bits(
+                platform
+                    .renderer
+                    .map_or(0, |renderer| renderer.stalled_with.0),
+            ),
         };
         health.focus.gpui_active = active;
     });
@@ -64,6 +101,14 @@ pub fn refresh_before_deadline(handle: AnyWindowHandle, kind: Kind, cx: &mut App
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stall_flag_names_match_gpuis() {
+        assert_eq!(
+            gpui::StallFlags::NAMES,
+            ardia_profile::expect::STALL_FLAG_NAMES
+        );
+    }
     use ardia_profile::expect::Category;
     use gpui::{IntoElement, Render, TestAppContext, div};
 

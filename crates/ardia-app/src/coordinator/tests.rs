@@ -22,25 +22,40 @@ fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) 
     unstarted_app_with(launch, CoordinatorConfig::default())
 }
 
+pub(crate) fn plain_app_on(
+    backend: ardia_engine::EngineBackend,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    let mock = MockBrowserEngine::started().reporting(backend);
+    let (app, mock) = unstarted_app_on("unit", CoordinatorConfig::default(), mock);
+    app.start();
+    app.pump();
+    app.take_effects();
+    (app, mock)
+}
+
 pub(crate) fn unstarted_app_with(
     launch: &str,
     config: CoordinatorConfig,
 ) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    unstarted_app_on(launch, config, MockBrowserEngine::started())
+}
+
+fn unstarted_app_on(
+    launch: &str,
+    config: CoordinatorConfig,
+    mock: MockBrowserEngine,
+) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     let store = Arc::new(crate::test_fixtures::fresh_store(
         ardia_state::ids::IdGen::with_launch(launch),
     ));
-    let mock = Arc::new(MockBrowserEngine::started());
+    let mock = Arc::new(mock);
     let engine: Arc<dyn BrowserEngine> = mock.clone();
     let app = AppCoordinator::new(store, engine, config);
     (app, mock)
 }
 
-fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
-    let (app, mock) = unstarted_app("unit");
-    app.start();
-    app.pump();
-    app.take_effects();
-    (app, mock)
+pub(crate) fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+    plain_app_on(ardia_engine::EngineBackend::Mock)
 }
 
 #[test]
@@ -122,6 +137,220 @@ fn host_commands_route_find_to_the_bound_page_and_reset_the_tab() {
     );
 }
 
+fn page_work(mock: &MockBrowserEngine) -> Vec<String> {
+    mock.take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            MockCall::DevTools(_, method, params) if method == "Runtime.evaluate" => {
+                let script = params?["expression"].as_str()?.to_owned();
+                Some(script.rsplit_once("})()).")?.1.to_owned())
+            }
+            MockCall::Tab(_, ardia_engine::TabCommand::Find { text, forward }) => {
+                Some(format!("find {text}{}", if forward { "" } else { " back" }))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn show_find(host: &dyn UiHost, tab: &TabId, query: &str, open: bool, replace: bool) {
+    host.dispatch(Action::SetFind {
+        tab: tab.clone(),
+        find: FindState {
+            open,
+            replace,
+            query: query.into(),
+            ..FindState::default()
+        },
+    });
+}
+
+fn search(host: &dyn UiHost, tab: &TabId, query: &str, replace: bool) {
+    show_find(host, tab, query, true, replace);
+    host.send(HostCommand::FindInPage {
+        tab: tab.clone(),
+        query: query.into(),
+        forward: true,
+    });
+}
+
+#[test]
+fn a_search_remembers_the_text_field_before_it_takes_the_focus_away() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let host: &dyn UiHost = app.as_ref();
+    let searched = |query: &str, replace: bool| {
+        search(host, &tab, query, replace);
+        page_work(&mock)
+    };
+    mock.take_calls();
+    assert_eq!(searched("a", false), ["remember()", "find a"]);
+    assert_eq!(searched("aw", true), ["remember()", "find aw"]);
+    host.send(HostCommand::ReplaceInPage {
+        tab: tab.clone(),
+        query: "aw".into(),
+        replacement: "here".into(),
+        all: true,
+    });
+    let replaced = ["remember()", r#"replace("aw", "here", true)"#, "find aw"];
+    assert_eq!(page_work(&mock), replaced);
+    host.send(HostCommand::StopFinding(tab.clone()));
+    show_find(host, &tab, "", true, true);
+    let cleared = searched("a", true);
+    assert_eq!(cleared, ["remember()", "find a"], "clearing keeps it");
+    host.send(HostCommand::StopFinding(tab.clone()));
+    show_find(host, &tab, "a", false, true);
+    assert_eq!(page_work(&mock), ["forget()"], "closing forgets it");
+    assert_eq!(searched("a", true), ["remember()", "find a"]);
+    let window = app.window_of(&tab).expect("the tab's window");
+    assert!(app.handle_unclaimed_escape_in_window(window));
+    app.pump();
+    assert_eq!(page_work(&mock), ["forget()"], "so does Escape");
+}
+
+#[test]
+fn find_work_waits_for_the_page_and_runs_in_the_order_it_was_asked() {
+    use ardia_engine::mock_gate::HeldKind;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let host: &dyn UiHost = app.as_ref();
+    let while_the_page_is_slow = |ask: &dyn Fn()| {
+        mock.take_calls();
+        let others = app.poll_parked();
+        mock.gate()
+            .hold(|kind| matches!(kind, HeldKind::DevTools { .. }));
+        ask();
+        let early = mock.take_calls().into_iter().any(|call| {
+            matches!(
+                call,
+                MockCall::Tab(_, ardia_engine::TabCommand::Find { .. })
+            )
+        });
+        assert!(!early, "nothing is searched before the page answers");
+        mock.gate().stop_holding();
+        mock.gate().release_all();
+        assert!(app.poll_parked() <= others, "nothing is left waiting");
+        let mut work = page_work(&mock);
+        work.retain(|step| step != "remember()");
+        work
+    };
+    let typed = while_the_page_is_slow(&|| {
+        for query in ["a", "aw", "away"] {
+            search(host, &tab, query, false);
+        }
+    });
+    assert_eq!(typed, ["find away"], "only the newest text is searched");
+    let retyped = while_the_page_is_slow(&|| {
+        for query in ["a", "ab", "a"] {
+            search(host, &tab, query, false);
+        }
+    });
+    assert_eq!(retyped, ["find a"], "going back to a text searches it once");
+    let stepped = while_the_page_is_slow(&|| {
+        search(host, &tab, "away", true);
+        for forward in [true, false] {
+            host.send(HostCommand::FindInPage {
+                tab: tab.clone(),
+                query: "away".into(),
+                forward,
+            });
+        }
+    });
+    let steps = ["find away", "find away", "find away back"];
+    assert_eq!(stepped, steps, "each Next and Previous counts");
+    let reopened = while_the_page_is_slow(&|| {
+        search(host, &tab, "away", true);
+        show_find(host, &tab, "away", false, true);
+        search(host, &tab, "away", true);
+    });
+    assert_eq!(
+        reopened,
+        ["forget()", "find away"],
+        "a reopened bar starts over"
+    );
+}
+
+#[test]
+fn a_search_never_lands_on_a_page_that_was_not_asked_about_its_field() {
+    use ardia_engine::OpenTab;
+    use ardia_engine::mock_gate::HeldKind;
+
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let (app, mock) = plain_app();
+    let tab = app.active_tab().expect("active tab");
+    let window = app.window_of(&tab).expect("the tab's window");
+    let host: &dyn UiHost = app.as_ref();
+    let move_to_a_new_page = || {
+        let engine_window = app.engine_window(&window).expect("an engine window");
+        let profile = app
+            .engine_profile(&ProfileId::default_profile())
+            .expect("a profile");
+        let request = OpenTab {
+            url: "https://moved.test/".into(),
+            profile,
+            foreground: false,
+            container: None,
+        };
+        let fresh = mock.open_tab(engine_window, request).expect("a new page");
+        app.bind_tab_in(&tab, fresh, &window, Some(profile));
+        fresh
+    };
+    let searched = |calls: &[MockCall]| {
+        calls
+            .iter()
+            .filter(|call| {
+                matches!(
+                    call,
+                    MockCall::Tab(_, ardia_engine::TabCommand::Find { .. })
+                )
+            })
+            .count()
+    };
+    search(host, &tab, "away", true);
+    assert_eq!(searched(&mock.take_calls()), 1, "a tab that stays searches");
+
+    let replace = || {
+        host.send(HostCommand::ReplaceInPage {
+            tab: tab.clone(),
+            query: "away".into(),
+            replacement: "here".into(),
+            all: true,
+        });
+    };
+    let find = || search(host, &tab, "away", true);
+    for (what, ask) in [("Find", &find as &dyn Fn()), ("Replace", &replace)] {
+        mock.gate()
+            .hold(|kind| matches!(kind, HeldKind::DevTools { .. }));
+        ask();
+        let fresh = move_to_a_new_page();
+        mock.gate().stop_holding();
+        mock.gate().release_all();
+        app.poll_parked();
+        assert_eq!(searched(&mock.take_calls()), 0, "{what} on the new page");
+
+        find();
+        let calls = mock.take_calls();
+        assert_eq!(searched(&calls), 1, "the next search after {what} runs");
+        let worlds: Vec<u64> = calls
+            .iter()
+            .filter_map(|call| match call {
+                MockCall::DevTools(_, method, params) if method == "Runtime.evaluate" => {
+                    params.as_ref()?["contextId"].as_u64()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            worlds,
+            [fresh.get() + 1000],
+            "only the new page's own world"
+        );
+    }
+}
+
 fn open_window(
     app: &AppCoordinator,
     kind: WindowKind,
@@ -193,6 +422,27 @@ fn quitting_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
     downloading(&app, &format!("{}1", crate::webkit::downloads::ID_PREFIX));
     app.take_effects();
     (app, mock)
+}
+
+#[test]
+fn an_engine_dialog_belongs_to_the_front_window_and_the_engine_hears_when_it_closes() {
+    let (app, mock) = plain_app();
+    let parent = || crate::policy::AppPolicy::new(Arc::downgrade(&app), Vec::new()).dialog_parent();
+    let settings = gpui::WindowId::from(7);
+    assert_eq!(parent(), None);
+    app.front_windows.lock().came_forward(settings, 0x7000);
+    assert_eq!(parent(), Some(0x7000));
+    app.front_window_closed(gpui::WindowId::from(8));
+    assert_eq!(parent(), Some(0x7000));
+    app.front_window_closed(settings);
+    app.front_window_closed(settings);
+    assert_eq!(parent(), None);
+    let closed: Vec<_> = mock
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, MockCall::AppWindowClosed(_)))
+        .collect();
+    assert_eq!(closed, [MockCall::AppWindowClosed(0x7000)]);
 }
 
 fn system_quit() -> EngineEvent {

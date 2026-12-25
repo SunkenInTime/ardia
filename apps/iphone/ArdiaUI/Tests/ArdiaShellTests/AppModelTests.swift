@@ -25,6 +25,19 @@ struct AppModelTests {
     #expect(model.tabs.tabs.count == 3)
   }
 
+  @Test func `forgetting the session shows the start page with nothing over it`() throws {
+    let model = model()
+    model.receive(url: try #require(URL(string: "https://example.com")))
+    model.isIncognito = true
+    model.send(.present(.settings(page: "privacy")))
+    _ = try core.apply(.closeAll, nowMs: 5)
+    model.forgetSession()
+    #expect(model.tabs.tabs.isEmpty)
+    #expect(model.shell.surface == .start)
+    #expect(!model.shell.isPresenting)
+    #expect(!model.isIncognito)
+  }
+
   @Test func `a repeated open within ten seconds is dropped`() throws {
     let model = model()
     let url = try #require(URL(string: "https://example.com"))
@@ -54,7 +67,7 @@ struct AppModelTests {
 
   @Test func `signed voice opens the voice cover`() throws {
     let model = model()
-    model.receive(url: try #require(URL(string: "ardiarust://voice?key=secret")))
+    model.receive(url: try #require(URL(string: "ardiarust://voice?sig=secret")))
     #expect(model.shell.cover == .voiceSearch)
   }
 
@@ -141,6 +154,8 @@ struct AppModelTests {
     #expect(model.selectedTab?.id == "demo-2")
     model.handle(.storageProblem(code: .full))
     #expect(model.toasts.current?.key == "unsaved")
+    model.handle(.storageProblem(code: .changeDropped))
+    #expect(model.toasts.current?.key == "storage-dropped")
   }
 
   @Test func `launch options drive the demo states`() {

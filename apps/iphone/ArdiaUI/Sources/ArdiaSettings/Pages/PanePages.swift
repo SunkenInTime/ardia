@@ -171,6 +171,18 @@ struct SearchPage: View {
         Text(SiteSearchCopy.footer)
           .textRole(.tiny)
       }
+      Section {
+        SettingToggle(.switchToOpenTab, isOn: services.binding(.switchToOpenTab))
+      } footer: {
+        Text("Prioritize matching open tabs as the default search result.")
+          .textRole(.tiny)
+      }
+      Section {
+        SettingToggle(.autoOpenSearch, isOn: services.binding(.autoOpenSearch))
+      } footer: {
+        Text("Start typing in a new tab as soon as Ardia opens.")
+          .textRole(.tiny)
+      }
     }
     .onAppear(perform: countSiteSearches)
     .task {

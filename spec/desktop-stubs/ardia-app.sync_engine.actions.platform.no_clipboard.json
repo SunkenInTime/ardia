@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/sync_engine/actions/platform/no_clipboard.rs",
+  "stubs": {
+    "copy_concealed": "tracked:#13836",
+    "copy_file": "tracked:#13836"
+  }
+}

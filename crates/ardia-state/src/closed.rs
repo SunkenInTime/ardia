@@ -6,6 +6,13 @@ use crate::splits::{SplitSlot, SplitView};
 use crate::tabs::TabSnapshot;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+mod cleared;
+mod deleted_profile;
+mod forgotten;
+mod whole_closes;
+
+pub use cleared::ClearedTabs;
+pub use forgotten::{Removed, forget_removed_pages};
 
 pub const MAX_CLOSED_TABS: usize = 50;
 pub const MAX_CLOSED_WINDOWS: usize = 10;
@@ -289,9 +296,9 @@ pub struct ClosedWindow {
 }
 
 impl ClosedWindow {
-    pub fn without_profile(&self, profile: &crate::ids::ProfileId) -> Option<ClosedWindow> {
+    fn keeping(&self, keep: impl Fn(&TabSnapshot) -> bool) -> Option<ClosedWindow> {
         let kept: Vec<usize> = (0..self.tabs.len())
-            .filter(|i| self.tabs[*i].snapshot.profile_id != *profile)
+            .filter(|i| keep(&self.tabs[*i].snapshot))
             .collect();
         if kept.is_empty() {
             return None;
@@ -304,8 +311,7 @@ impl ClosedWindow {
             .groups
             .iter()
             .filter_map(|g| {
-                let tab_indexes: Vec<usize> =
-                    g.tab_indexes.iter().filter_map(|i| moved(*i)).collect();
+                let tab_indexes = forgotten::moved(&g.tab_indexes, &kept);
                 (!tab_indexes.is_empty()).then(|| ClosedWindowGroup {
                     tab_indexes,
                     ..g.clone()
@@ -333,12 +339,7 @@ impl ClosedWindow {
             })
             .collect();
         let tabs: Vec<ClosedWindowTab> = kept.iter().map(|i| self.tabs[*i].clone()).collect();
-        let mut window = self.window.clone();
-        if window.profile_id.as_ref() == Some(profile) {
-            window.profile_id = Some(tabs[0].snapshot.profile_id.clone());
-        }
         Some(ClosedWindow {
-            window,
             tabs,
             groups,
             splits: (!splits.is_empty()).then_some(splits),
@@ -524,8 +525,7 @@ impl ClosedLists {
 
     pub fn push_tabs(&mut self, entries: impl IntoIterator<Item = ClosedTab>) {
         self.tabs.extend(entries);
-        let over = self.tabs.len().saturating_sub(MAX_CLOSED_TABS);
-        self.tabs.drain(..over);
+        whole_closes::trim(&mut self.tabs);
     }
 
     pub fn push_cleaned_batch(
@@ -724,20 +724,6 @@ impl ParkedPins {
                     })
         })
     }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ClearedTabs {
-    pub window_id: WindowId,
-    pub profile_id: ProfileId,
-    pub entries: Vec<ClosedTab>,
-    pub closed_entry_ids: Vec<EntryId>,
-    pub tab_order: Vec<TabId>,
-    pub groups: Vec<TabGroup>,
-    pub splits: Vec<SplitView>,
-    pub selected: Option<TabId>,
-    pub fingerprint: u64,
-    pub cleared_at: Millis,
 }
 
 pub fn window_fingerprint(

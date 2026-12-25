@@ -1,0 +1,34 @@
+---
+import { bench } from "../../data/bench";
+import { cpu, mac, memory, powerNote } from "../../data/speed";
+import { pagePath } from "../../data/site";
+
+const manyTabs = [memory.holds && "Memory", cpu.holds && "CPU"].filter(Boolean).join(" and ");
+---
+
+<p class="method">
+  <span>Medians on one {mac}. {bench?.dated ?? bench?.versions}. {manyTabs && `${manyTabs} with 20 copies of one test page open. `}Power is the browser alone, on an {powerNote.mac} in {powerNote.month} with {powerNote.versions}.</span>
+  <a class="link" href={pagePath("benchmarks")}>Every result, even the ones we lose</a>
+</p>
+
+<style>
+  .method {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px 24px;
+    margin: 18px 0 0;
+    color: var(--ink-3);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+  }
+  span {
+    flex: 1 1 20rem;
+    text-wrap: pretty;
+  }
+  .link {
+    align-self: start;
+    color: var(--ink);
+    font-weight: 500;
+  }
+</style>

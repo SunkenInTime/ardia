@@ -18,7 +18,23 @@ class SearchMorphTest {
         val results = SearchRows("exam", listOf("local"), listOf("local", "remote"))
         assertEquals(listOf("local", "remote"), results.shown("exam", incognito = false))
         assertEquals(listOf("local"), results.shown("exam", incognito = true))
-        assertEquals(emptyList<String>(), results.shown("example", incognito = false))
+        assertEquals(emptyList<String>(), results.shown("", incognito = false))
+    }
+
+    @Test
+    fun rowsStayWhileTheNextLettersRowsAreOnTheirWay() {
+        val hel = SearchRows("hel", listOf("hel"), listOf("hel", "hello", "help", "helm"))
+        assertEquals(listOf("hel", "hello", "help", "helm"), hel.shown("hell", incognito = false))
+        assertEquals(listOf("hel"), hel.shown("hell", incognito = true))
+
+        val hell = hel.followedBy("hell", listOf("hell")) { it }
+        assertEquals(listOf("hell", "hello", "help", "helm"), hell.shown("hell", incognito = false))
+        assertEquals(listOf("hell"), hell.shown("hell", incognito = true))
+
+        val hello = hell.followedBy("hello", listOf("hello")) { it }
+        assertEquals(listOf("hello", "help", "helm", "hell"), hello.shown("hello", incognito = false))
+        assertEquals(listOf("hell"), SearchRows("hel", listOf("hel", "helm")).followedBy("hell", listOf("hell")) { it }.shown("hell", incognito = false))
+        assertEquals(listOf("hello", "hello kitty"), hello.copy(merged = listOf("hello", "hello kitty")).shown("hello", incognito = false))
     }
 
     @Test
@@ -43,6 +59,33 @@ class SearchMorphTest {
         assertEquals((pill.top + field.top) / 2f, half.top, 0.01f)
         assertEquals((pill.width + field.width) / 2f, half.width, 0.01f)
         assertEquals((pill.height + field.height) / 2f, half.height, 0.01f)
+    }
+
+    @Test
+    fun onlyOneSearchFieldIsSeenWhileTheKeyboardCarriesThePanelUp() {
+        val opening = TargetBasedAnimation(SearchMorph.openSpec(reduceMotion = false), Float.VectorConverter, 0f, 1f)
+        val atStart = Rect(48f, 2190f, 1032f, 2300f)
+        for (keyboardMs in listOf(0, 150, 285, 600)) for (ms in 0..700) {
+            val progress = opening.getValueFromNanos(ms * 1_000_000L)
+            val raised = if (keyboardMs == 0) 0f else 900f * (ms.toFloat() / keyboardMs).coerceAtMost(1f)
+            val field = atStart.translate(0f, -raised)
+            val shape = SearchMorph.openingFrame(pill, atStart, field, progress)
+            if (ms == 0) assertEquals(pill, shape)
+            if (SearchMorph.fieldAlpha(anchored = true, progress) == 0f) continue
+            val apart = kotlin.math.abs(shape.center.y - field.center.y)
+            assertTrue("keyboard $keyboardMs ms, after $ms ms: $apart px apart", apart <= field.height * 0.05f)
+        }
+    }
+
+    @Test
+    fun thePageNeverShowsThroughThePanelOnceItsFieldIsSeen() {
+        assertEquals(0f, SearchMorph.panelAlpha(0f), 0f)
+        for (step in 0..100) {
+            val progress = step / 100f
+            if (SearchMorph.fieldAlpha(anchored = true, progress) > 0f) assertEquals(1f, SearchMorph.panelAlpha(progress), 0f)
+        }
+        val opening = TargetBasedAnimation(SearchMorph.openSpec(reduceMotion = false), Float.VectorConverter, 0f, 1f)
+        assertEquals("the panel is solid after 60 ms", 1f, SearchMorph.panelAlpha(opening.getValueFromNanos(60_000_000L)), 0f)
     }
 
     @Test
@@ -106,8 +149,5 @@ class SearchMorphTest {
         assertNull(SearchScopeRules.keywordBeforeSpace("yt foo", "yt foo "))
         assertNull(SearchScopeRules.keywordBeforeSpace("yt", "ytx"))
         assertNull(SearchScopeRules.keywordBeforeSpace("yt", "yt  "))
-        assertEquals(true, SearchScopeRules.exitsOnBackspace("", scoped = true))
-        assertEquals(false, SearchScopeRules.exitsOnBackspace("a", scoped = true))
-        assertEquals(false, SearchScopeRules.exitsOnBackspace("", scoped = false))
     }
 }

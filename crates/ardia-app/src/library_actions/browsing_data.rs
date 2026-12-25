@@ -1,6 +1,8 @@
 use ardia_engine::{BrowsingDataKind, Services};
 use ardia_state::ProfileId;
 use ardia_state::actions::Action;
+use ardia_state::closed::{Removed, forget_removed_pages};
+use ardia_state::history::History;
 use ardia_ui::ClearBrowsingData;
 use futures::channel::oneshot;
 
@@ -23,16 +25,23 @@ impl AppCoordinator {
         if urls.is_empty() || profile.is_incognito() {
             return;
         }
-        let (Some(engine), Some(profile_dir)) = (self.engine(), self.service_profile_dir(profile))
-        else {
-            return;
-        };
-        let reply = Services::new(engine.as_ref(), &profile_dir)
-            .history()
-            .delete_urls(urls);
+        let target = self.engine().zip(self.service_profile_dir(profile));
+        let reply = target.map(|(engine, profile_dir)| {
+            Services::new(engine.as_ref(), &profile_dir)
+                .history()
+                .delete_urls(urls)
+        });
+        let me = self.weak();
         self.spawn_under(crate::counted::token(), async move {
-            if let Err(problem) = reply.await {
+            if let Some(reply) = reply
+                && let Err(problem) = reply.await
+            {
                 log::warn!("history pages weren't removed from the engine: {problem}");
+            }
+            if let Some(me) = me.upgrade() {
+                me.post_effect_under(crate::counted::token(), |after_delete| {
+                    drop(after_delete.clear_unlisted_icons());
+                });
             }
         });
     }
@@ -47,17 +56,61 @@ impl AppCoordinator {
             .profiles
             .get(&profile)
             .is_some_and(|owner| owner.container(&container).is_some());
+        let (answer, reply) = oneshot::channel();
         if !owned {
-            let (answer, reply) = oneshot::channel();
             let _ = answer.send(false);
             return reply;
         }
-        self.container_work(
+        let cleared = self.container_work(
             crate::idle_profiles::ContainerWork::Clear,
             crate::reconcile::canonical_profile_folder(&state, &profile),
             self.engine_profile(&profile),
             container,
-        )
+        );
+        let me = self.weak();
+        self.spawn(async move {
+            let data_cleared = matches!(cleared.await, Ok(Ok(())));
+            let icons_cleared = Self::unlisted_icons_cleared(me).await;
+            let _ = answer.send(data_cleared && icons_cleared);
+        });
+        reply
+    }
+
+    pub(crate) fn forget_closed_pages(&self, profile: &ProfileId, removed: Removed<'_>) {
+        let syncs = crate::sync_engine::ui_bridge::open_tabs_sync(self);
+        self.store().edit(|state| {
+            let mut next = state.clone();
+            forget_removed_pages(&mut next, profile, removed, &syncs).then_some((next, ()))
+        });
+    }
+
+    pub(crate) fn forget_closed_pages_deleted_by(&self, action: &Action) {
+        match action {
+            Action::RemoveHistory { profile, url } => {
+                self.forget_closed_pages(profile, Removed::Pages(std::slice::from_ref(url)));
+            }
+            Action::RemoveHistoryPages { profile, urls } => {
+                self.forget_closed_pages(profile, Removed::Pages(urls));
+            }
+            _ => {}
+        }
+    }
+
+    fn forget_cleared_closed_pages(
+        &self,
+        profile: &ProfileId,
+        request: &ClearBrowsingData,
+        before: Option<&History>,
+    ) {
+        if request.history {
+            let removed = Removed::Visited {
+                since: request.since,
+                until: request.started_at,
+                before,
+            };
+            self.forget_closed_pages(profile, removed);
+            self.store().flush_soon();
+        }
     }
 
     pub fn clear_browsing_data_for(
@@ -113,6 +166,8 @@ impl AppCoordinator {
             site_data: false,
             history: false,
         });
+        let visits = self.store().snapshot().history_of(&profile).cloned();
+        self.forget_cleared_closed_pages(&profile, &request, visits.as_deref());
         let since = request.since.map(|ms| ms as f64);
         let me = self.weak();
         let consent = crate::counted::token();
@@ -153,38 +208,49 @@ impl AppCoordinator {
                     1,
                 );
             }
-            if let Some(cleared) = cleared {
-                let ok = cleared.await;
-                if let Some(guard) = clear_guard.as_mut() {
-                    guard.finish(request.site_data, request.history);
-                }
+            let engine_cleared = match cleared {
+                Some(cleared) => Some(
+                    cleared
+                        .await
+                        .inspect_err(|problem| {
+                            log::warn!("browsing data wasn't cleared: {problem}")
+                        })
+                        .is_ok(),
+                ),
+                None => None,
+            };
+            if let Some(guard) = clear_guard.as_mut() {
+                guard.finish(request.site_data, request.history);
+            }
+            if request.history
+                && engine_cleared != Some(false)
+                && let Some(me) = me.upgrade()
+            {
+                me.forget_cleared_closed_pages(&profile, &request, visits.as_deref());
+                me.dispatch_quietly(Action::ClearHistory {
+                    profile,
+                    since: request.since,
+                    until: request.started_at,
+                });
+                me.store().flush_soon();
+            }
+            let icons_cleared = match me.upgrade().map(|me| me.clear_stored_icons()) {
+                Some(cleared) => cleared.await.unwrap_or(false),
+                None => false,
+            };
+            let complete = engine_cleared != Some(false) && !held_back && icons_cleared;
+            if engine_cleared.is_some() {
                 ardia_telemetry::counts::add_for(
                     consent.as_ref(),
-                    if ok.is_ok() && !held_back {
+                    if complete {
                         "browsing_data_clears"
                     } else {
                         "browsing_data_clear_failures"
                     },
                     1,
                 );
-                if let Err(problem) = ok {
-                    log::warn!("browsing data wasn't cleared: {problem}");
-                    let _ = answer.send(false);
-                    return;
-                }
-            } else if let Some(guard) = clear_guard.as_mut() {
-                guard.finish(request.site_data, request.history);
             }
-            if request.history
-                && let Some(me) = me.upgrade()
-            {
-                me.dispatch_quietly(Action::ClearHistory {
-                    profile,
-                    since: request.since,
-                    until: request.started_at,
-                });
-            }
-            let _ = answer.send(!held_back);
+            let _ = answer.send(complete);
         });
         reply
     }

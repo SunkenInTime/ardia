@@ -304,12 +304,53 @@ class ExpoSyncMigrationTest {
     }
 
     @Test
+    fun aFileThatCannotBeReadIsNotMissingAndTheExpoPairingWaitsForItsKey() {
+        val vault = SyncKeyVault(File(native, "keys"))
+        val pairings = SyncPairingStore(native)
+        assertEquals(SyncKeyRead.Missing, vault.read(deviceId))
+        assertEquals(SyncPairingRead.None, pairings.load())
+        assertTrue(File(native, "keys/key-$deviceId.sealed").mkdirs())
+        assertTrue(pairings.file.mkdirs())
+        assertEquals(SyncKeyRead.Unavailable, vault.read(deviceId))
+        assertEquals(SyncPairingRead.Unavailable, pairings.load())
+
+        writeExpo(keyFor = null)
+        val key = File(expoDir, "Keys/sync-key-$deviceId")
+        assertTrue(key.mkdirs())
+        assertEquals(
+            ExpoSyncOutcome.Held(ExpoSyncMigration.KEY_UNAVAILABLE_PROBLEM),
+            migration.run(legacy(), ExpoBrowsingImport.READY, "Android"),
+        )
+        assertFalse(File(native, ExpoSyncMigration.MARKER_FILE).exists())
+        assertTrue(records.ghosts.isEmpty())
+        assertTrue(key.delete())
+        key.writeBytes(box)
+        assertTrue(migration.run(legacy(), ExpoBrowsingImport.READY, "Android") is ExpoSyncOutcome.Migrated)
+    }
+
+    @Test
     fun choosingTheSameFolderAgainKeepsTheExpoIdentity() {
         val pairing = SyncPairing(deviceId, "Pixel 9", tree, "Ardia Sync", "Ardia Sync", ExpoSyncMigration.expoTreeIdentity(tree, "Ardia Sync"))
         val same = pairing.at(SyncLocation.Folder(SyncFolderPlace(tree, "Ardia Sync", "Ardia Sync")))
         assertEquals(pairing.folderIdentity, same.folderIdentity)
         val moved = pairing.at(SyncLocation.Folder(SyncFolderPlace("$tree%2Fother", null, "other")))
         assertEquals(SyncPairing.identity("$tree%2Fother", null), moved.folderIdentity)
+    }
+
+    @Test
+    fun aFullListDropsTheOldestDevicesNeverTheReplacedPairingOrAnUnfinishedStop() {
+        fun pairing(id: String, ghosts: List<String> = emptyList()) = SyncPairing(id, "Phone", tree, null, "Docs", "x", ghosts = ghosts)
+        val full = (0 until SyncPairing.MOST_GHOSTS).map { "ghost$it" }
+        assertTrue(SyncStopping.record(pairing("stopped", full), native))
+        assertTrue(SyncStopping.ghost(listOf(deviceId, oldId), native))
+        val stopped = SyncStopping.load(native)
+        assertEquals(listOf("stopped", deviceId, oldId) + full.take(14), stopped?.deviceIds)
+        assertEquals(
+            listOf("replaced", "stopped") + full.take(14),
+            SyncPairing.replacedIds(pairing("replaced", full), stopped, excluding = "new"),
+        )
+        assertTrue(SyncStopping.record(pairing("later", listOf("newer")), native))
+        assertEquals(listOf("later", "stopped", "newer", deviceId, oldId) + full.take(12), SyncStopping.load(native)?.deviceIds)
     }
 
     @Test

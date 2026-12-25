@@ -14,6 +14,7 @@ mod tests {
         "control_signals.rs APP_ACTIVE",
         "control_signals.rs ASLEEP",
         "control_workspace.rs LAST_USAGE_READ",
+        "drag_sessions/macos.rs GUARDED",
         "import.rs FOLDER_SAVES",
         "library_actions.rs DOWNLOAD_FLOWS",
         "link_sources.rs SENDERS",

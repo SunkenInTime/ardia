@@ -9,13 +9,14 @@ struct LinkRow<Subtitle: View>: View {
   var image: Image? = nil
   @ViewBuilder let subtitle: Subtitle
 
+  @Environment(AppModel.self) private var app: AppModel?
   @Environment(\.dynamicTypeSize) private var typeSize
   @ScaledMetric(relativeTo: .body) private var icon: CGFloat = FaviconSize.row
 
   var body: some View {
     let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: Spacing.tight)) : AnyLayout(HStackLayout(spacing: Spacing.small))
     layout {
-      Favicon(image: image, pageURL: url, size: min(icon, 40))
+      Favicon(image: image, pageURL: url, isPrivate: app?.isShowingPrivate ?? false, size: min(icon, 40))
       VStack(alignment: .leading, spacing: Spacing.scale[2]) {
         Text(title)
           .textRole(.body)
@@ -38,10 +39,11 @@ struct LinkPreviewCard: View {
   let title: String
   let url: String
   let host: String
+  let isPrivate: Bool
 
   var body: some View {
     VStack(alignment: .leading, spacing: Spacing.tight) {
-      Favicon(image: nil, pageURL: url, size: 32)
+      Favicon(image: nil, pageURL: url, isPrivate: isPrivate, size: 32)
       Text(title)
         .textRole(.label)
         .foregroundStyle(SemanticColor.text.scheme.style)
@@ -69,18 +71,18 @@ struct LinkMenu<Extra: View>: ViewModifier {
   func body(content: Content) -> some View {
     let link = URL(string: url)
     content
-      .draggableLink(link)
+      .draggableLink(link) { app.core.cleanLink($0).url }
       .contextMenu {
         if let open {
           Button("Open", systemImage: "arrow.up.forward.square", action: open)
         }
         Button("Copy Link", systemImage: "link") { LibraryPasteboard.copy(url, app: app) }
         if let link {
-          ShareLink(item: link) { Label("Share", systemImage: "square.and.arrow.up") }
+          ShareLink(item: app.core.cleanLink(link).url) { Label("Share", systemImage: "square.and.arrow.up") }
         }
         extra
       } preview: {
-        LinkPreviewCard(title: title, url: url, host: host)
+        LinkPreviewCard(title: title, url: url, host: host, isPrivate: app.isShowingPrivate)
       }
   }
 }
@@ -95,8 +97,8 @@ extension View {
   }
 
   @ViewBuilder
-  func draggableLink(_ url: URL?) -> some View {
-    if let url { draggable(url) } else { self }
+  func draggableLink(_ url: URL?, cleanLink: @escaping (URL) -> URL = { $0 }) -> some View {
+    if let url { draggable(cleanLink(url)) } else { self }
   }
 }
 #endif

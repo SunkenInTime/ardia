@@ -1,5 +1,6 @@
 ---
 import { base, homeUrl, pagePath } from "../../data/site";
+import "../../styles/guides.css";
 import Base from "../../layouts/Base.astro";
 import Header from "../../components/Header.astro";
 import DownloadButton from "../../components/DownloadButton.astro";
@@ -25,7 +26,7 @@ const description =
 
 const highlights = [
   { figure: launchWin?.deltaText ?? "1.6× faster", label: `Cold launch to window (${launchWin?.ardiaText} vs ${launchWin?.rivalText})` },
-  { figure: mem1?.deltaText ?? "27% less memory", label: `1 tab open (${mem1?.ardiaText} vs ${mem1?.rivalText})` },
+  ...(mem1 ? [{ figure: mem1.deltaText, label: `1 tab open (${mem1.ardiaText} vs ${mem1.rivalText})` }] : []),
   { figure: powerScroll?.deltaText ?? "46% less power", label: `Active scrolling (${powerScroll?.ardiaText} vs ${powerScroll?.rivalText})` },
   { figure: powerSwitch?.deltaText ?? "21% less power", label: `Tab switching (${powerSwitch?.ardiaText} vs ${powerSwitch?.rivalText})` },
 ];
@@ -49,7 +50,7 @@ const faq = [
   },
   {
     question: "How does Ardia perform against Helium?",
-    answer: `On ${cmp.machine} (${cmp.date}), Ardia beat Helium in ${cmp.wins} of ${cmp.total} interleaved tests — including ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText}), ${mem1?.deltaText} at 1 tab (${mem1?.ardiaText} vs ${mem1?.rivalText}) and ${powerScroll?.deltaText} while scrolling.`,
+    answer: `On ${cmp.machine} (${cmp.date}), Ardia beat Helium in ${cmp.wins} of ${cmp.total} interleaved tests — including ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText})${mem1 ? `, ${mem1.deltaText} at 1 tab (${mem1.ardiaText} vs ${mem1.rivalText})` : ""} and ${powerScroll?.deltaText} while scrolling.`,
   },
   {
     question: "What does Ardia add to Helium’s foundation?",
@@ -68,7 +69,7 @@ const jsonLd = [
 <Base title={title} description={description} jsonLd={jsonLd}>
   <Header home={`${base}/`} current="benchmarks" />
   <main id="main">
-    <section class="intro" aria-labelledby="vs-helium-title">
+    <section class="guide-intro" aria-labelledby="vs-helium-title">
       <div class="wrap">
         <h1 class="poster" id="vs-helium-title">Ardia vs Helium.</h1>
         <p class="lede">
@@ -92,16 +93,11 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="features-title">
+    <section class="guide-block" aria-labelledby="features-title">
       <div class="wrap">
         <h2 class="poster" id="features-title">How the browsers differ</h2>
         <div class="table-wrap">
-          <table class="cmp">
-            <colgroup>
-              <col style="width: 26%" />
-              <col style="width: 46%" />
-              <col style="width: 28%" />
-            </colgroup>
+          <table class="cmp feature-table">
             <thead>
               <tr>
                 <th scope="col">Area</th>
@@ -125,7 +121,7 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block" aria-labelledby="bench-title">
+    <section class="guide-block" aria-labelledby="bench-title">
       <div class="wrap">
         <h2 class="poster" id="bench-title">Results from {cmp.total} tests</h2>
         <p class="note">
@@ -138,12 +134,6 @@ const jsonLd = [
         </p>
         <div class="table-wrap">
           <table class="cmp num-table">
-            <colgroup>
-              <col style="width: 40%" />
-              <col style="width: 18%" />
-              <col style="width: 18%" />
-              <col style="width: 24%" />
-            </colgroup>
             <thead>
               <tr>
                 <th scope="col">Benchmark</th>
@@ -169,7 +159,7 @@ const jsonLd = [
       </div>
     </section>
 
-    <section class="block last" aria-labelledby="faq-title">
+    <section class="guide-block" aria-labelledby="faq-title">
       <div class="wrap">
         <h2 class="poster" id="faq-title">Common questions</h2>
         <dl class="rows">
@@ -189,162 +179,3 @@ const jsonLd = [
   </main>
   <Footer />
 </Base>
-
-<style>
-  .intro {
-    padding: clamp(36px, 5vw, 80px) 0 clamp(20px, 2.5vw, 40px);
-  }
-  .intro h1 {
-    font-size: var(--t-mega);
-    margin-left: -0.04em;
-  }
-  .lede {
-    margin-top: clamp(20px, 2.4vw, 32px);
-    max-width: 36em;
-    font-size: var(--t-lede);
-    color: var(--ink-2);
-  }
-  code {
-    font-family: var(--mono);
-    font-size: 0.88em;
-  }
-  .cta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 16px 28px;
-    margin-top: 32px;
-  }
-  .cta .link {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-  }
-  .highlights {
-    list-style: none;
-    margin: clamp(36px, 4vw, 56px) 0 0;
-    padding: 24px 0 0;
-    border-top: 2px solid var(--ink);
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 20px var(--gutter);
-  }
-  .highlights li {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .fig {
-    font-size: clamp(1.6rem, 1.1rem + 1.4vw, 2.3rem);
-    color: var(--forest-deep);
-    font-variant-numeric: tabular-nums;
-  }
-  .sub {
-    font-size: var(--t-small);
-    color: var(--ink-2);
-  }
-  .block {
-    margin-top: clamp(56px, 7vw, 104px);
-  }
-  .block h2 {
-    font-size: var(--t-h3);
-  }
-  .note {
-    margin-top: 16px;
-    max-width: 48rem;
-    color: var(--ink-2);
-  }
-  .table-wrap {
-    margin-top: 24px;
-    overflow-x: auto;
-    border-top: 2px solid var(--ink);
-  }
-  .cmp {
-    width: 100%;
-    table-layout: fixed;
-    border-collapse: collapse;
-    min-width: 560px;
-    font-size: var(--t-small);
-  }
-  .cmp thead th:first-child {
-    width: 26%;
-  }
-  .cmp thead th:nth-child(2) {
-    width: 46%;
-  }
-  .cmp thead th:nth-child(3) {
-    width: 28%;
-  }
-  .cmp.num-table thead th:first-child {
-    width: 40%;
-  }
-  .cmp.num-table thead th:nth-child(2),
-  .cmp.num-table thead th:nth-child(3) {
-    width: 18%;
-  }
-  .cmp.num-table thead th:nth-child(4) {
-    width: 24%;
-  }
-  .cmp th,
-  .cmp td {
-    text-align: left;
-    padding: 12px 16px 12px 0;
-    border-bottom: 1px solid var(--rule);
-    vertical-align: top;
-  }
-  .cmp thead th {
-    font-family: var(--mono);
-    font-size: var(--t-label);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--ink-3);
-  }
-  .cmp tbody th {
-    font-weight: 620;
-    color: var(--ink);
-  }
-  .cmp td {
-    color: var(--ink-2);
-    font-variant-numeric: tabular-nums;
-  }
-  .cmp .us,
-  .cmp .win {
-    color: var(--forest-deep);
-    font-weight: 640;
-  }
-  .rows {
-    margin: clamp(20px, 2.4vw, 32px) 0 0;
-    border-top: 2px solid var(--ink);
-    max-width: 60rem;
-  }
-  .row {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    gap: 8px var(--gutter);
-    padding: 16px 0;
-    border-bottom: 1px solid var(--rule);
-  }
-  .row dt {
-    font-weight: 620;
-  }
-  .row dd {
-    margin: 0;
-    color: var(--ink-2);
-  }
-  .block.last {
-    margin-bottom: var(--section);
-  }
-  @media (max-width: 900px) {
-    .highlights {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .row {
-      grid-template-columns: 1fr;
-    }
-  }
-  @media (max-width: 560px) {
-    .highlights {
-      grid-template-columns: 1fr;
-    }
-  }
-</style>

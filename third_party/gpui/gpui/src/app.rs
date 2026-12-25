@@ -67,6 +67,7 @@ mod context;
 mod entity_map;
 #[cfg(any(test, feature = "test-support"))]
 mod headless_app_context;
+mod private_clipboard;
 #[cfg(any(test, feature = "test-support"))]
 mod test_app;
 #[cfg(any(test, feature = "test-support"))]
@@ -1215,6 +1216,7 @@ pub struct App {
     #[cfg(any(test, feature = "test-support", debug_assertions))]
     pub(crate) name: Option<&'static str>,
     pub(crate) text_rendering_mode: Rc<Cell<TextRenderingMode>>,
+    private_clipboard: Option<private_clipboard::PrivateClipboard>,
 
     pub(crate) window_update_stack: Vec<WindowUpdateEntry>,
     pub(crate) mode: GpuiMode,
@@ -1339,6 +1341,7 @@ impl App {
                 platform: platform.clone(),
                 text_system,
                 text_rendering_mode: Rc::new(Cell::new(TextRenderingMode::default())),
+                private_clipboard: None,
                 mode: GpuiMode::Production,
                 actions: Rc::new(ActionRegistry::default()),
                 pending_updates: 0,
@@ -1435,6 +1438,7 @@ impl App {
 
         init_app_menus(platform.as_ref(), &app.borrow());
         SystemWindowTabController::init(&mut app.borrow_mut());
+        app.borrow().install_late_fonts();
         #[cfg(feature = "profiler")]
         crate::profiler::journal::observe_power(&app.borrow());
 
@@ -2331,9 +2335,17 @@ impl App {
         self.platform.text_scale_factor()
     }
 
+    #[allow(missing_docs)]
+    pub fn isolate_clipboard(&mut self) {
+        self.private_clipboard.get_or_insert_default();
+    }
+
     /// Reads data from the platform clipboard.
     pub fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        self.platform.read_from_clipboard()
+        match &self.private_clipboard {
+            Some(private) => private.clipboard.read(),
+            None => self.platform.read_from_clipboard(),
+        }
     }
 
     /// Reads data from the platform clipboard, resolving once the contents
@@ -2346,7 +2358,10 @@ impl App {
     pub fn read_from_clipboard_async(
         &self,
     ) -> Task<Result<Option<ClipboardItem>, ClipboardReadError>> {
-        self.platform.read_from_clipboard_async()
+        match &self.private_clipboard {
+            Some(private) => Task::ready(Ok(private.clipboard.read())),
+            None => self.platform.read_from_clipboard_async(),
+        }
     }
 
     /// Sets the text rendering mode for the application.
@@ -2372,21 +2387,30 @@ impl App {
 
     /// Writes data to the platform clipboard.
     pub fn write_to_clipboard(&self, item: ClipboardItem) {
-        self.platform.write_to_clipboard(item)
+        match &self.private_clipboard {
+            Some(private) => private.clipboard.write(item),
+            None => self.platform.write_to_clipboard(item),
+        }
     }
 
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub fn read_from_primary(&self) -> Option<ClipboardItem> {
-        self.platform.read_from_primary()
+        match &self.private_clipboard {
+            Some(private) => private.primary.read(),
+            None => self.platform.read_from_primary(),
+        }
     }
 
     /// Writes data to the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub fn write_to_primary(&self, item: ClipboardItem) {
-        self.platform.write_to_primary(item)
+        match &self.private_clipboard {
+            Some(private) => private.primary.write(item),
+            None => self.platform.write_to_primary(item),
+        }
     }
 
     /// Reads data from macOS's "Find" pasteboard.
@@ -2698,10 +2722,14 @@ impl App {
                 if matches!(self.mode, GpuiMode::Test { .. }) {
                     let dirty_windows: SmallVec<[AnyWindowHandle; 2]> = self
                         .windows
-                        .values()
+                        .values_mut()
                         .filter_map(|window| {
-                            let window = window.as_deref()?;
-                            window.invalidator.is_dirty().then_some(window.handle)
+                            let window = window.as_deref_mut()?;
+                            let loses_draws = window
+                                .platform_window
+                                .as_test()
+                                .is_some_and(|window| window.loses_draws());
+                            (window.invalidator.is_dirty() && !loses_draws).then_some(window.handle)
                         })
                         .collect();
                     if !dirty_windows.is_empty() {
@@ -3059,6 +3087,21 @@ impl App {
     /// Accessor for the text system.
     pub fn text_system(&self) -> &Arc<TextSystem> {
         &self.text_system
+    }
+
+    fn install_late_fonts(&self) {
+        let platform_text_system = self.text_system.platform_text_system.clone();
+        if let Some(installed) = platform_text_system.install_late_fonts() {
+            self.spawn(async move |cx| {
+                if installed.await && cx.app.upgrade().is_some() {
+                    cx.update(|cx| {
+                        cx.text_system.fonts_changed();
+                        cx.refresh_windows();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     /// Invokes a callback with grapheme clusters that exhausted font fallback.
@@ -3440,6 +3483,11 @@ impl App {
         }))
     }
 
+    #[expect(missing_docs)]
+    pub fn on_session_end(&self, callback: impl FnMut(crate::SessionEnd) + 'static) {
+        self.platform.on_session_end(Box::new(callback));
+    }
+
     /// Register a callback to be invoked when the application is about to restart.
     ///
     /// These callbacks are called before any `on_app_quit` callbacks.
@@ -3520,6 +3568,13 @@ impl App {
         entries: Vec<SmallVec<[PathBuf; 2]>>,
     ) -> Task<Vec<SmallVec<[PathBuf; 2]>>> {
         self.platform.update_jump_list(menus, entries)
+    }
+
+    pub(crate) fn dispatch_menu_action(&mut self, action: &dyn Action) {
+        self.dispatch_action(action);
+        for window in self.windows() {
+            let _ = window.update(self, |_, window, cx| window.recover_stalled_frames(cx));
+        }
     }
 
     /// Dispatch an action to the currently active window or global action handler
@@ -3980,6 +4035,11 @@ impl App {
                 invalidator.invalidate_view(entity_id, self);
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_window_invalidator_entry(&self, entity_id: EntityId) -> bool {
+        self.window_invalidators_by_entity.contains_key(&entity_id)
     }
 
     /// Returns the name for this [`App`].
@@ -4571,9 +4631,50 @@ mod test {
     use std::os::unix::ffi::OsStringExt;
 
     use crate::{
-        AppContext, Context, Empty, FallbackFontClass, IntoElement, MissingGlyph, Render,
-        TestAppContext, Window,
+        AppContext, ClipboardItem, Context, Empty, FallbackFontClass, IntoElement, MissingGlyph,
+        Render, TestAppContext, Window,
     };
+
+    #[gpui::test]
+    fn an_isolated_clipboard_never_reaches_the_platform(cx: &mut TestAppContext) {
+        let item = |text: &str| ClipboardItem::new_string(text.into());
+        cx.update(|cx| cx.write_to_clipboard(item("shared")));
+        assert_eq!(cx.read_from_clipboard(), Some(item("shared")));
+
+        cx.update(|cx| cx.isolate_clipboard());
+        assert_eq!(cx.update(|cx| cx.read_from_clipboard()), None);
+        cx.update(|cx| cx.write_to_clipboard(item("private")));
+        cx.update(|cx| cx.isolate_clipboard());
+        assert_eq!(
+            cx.update(|cx| cx.read_from_clipboard()),
+            Some(item("private"))
+        );
+        let read = cx.update(|cx| cx.read_from_clipboard_async());
+        assert_eq!(
+            cx.foreground_executor().block_test(read).ok().flatten(),
+            Some(item("private"))
+        );
+        assert_eq!(cx.read_from_clipboard(), Some(item("shared")));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[gpui::test]
+    fn an_isolated_primary_selection_never_reaches_the_platform(cx: &mut TestAppContext) {
+        let item = |text: &str| ClipboardItem::new_string(text.into());
+        let platform = cx.update(|cx| cx.platform.clone());
+        cx.update(|cx| cx.write_to_primary(item("shared")));
+        assert_eq!(platform.read_from_primary(), Some(item("shared")));
+
+        cx.update(|cx| cx.isolate_clipboard());
+        assert_eq!(cx.update(|cx| cx.read_from_primary()), None);
+        cx.update(|cx| cx.write_to_primary(item("private")));
+        assert_eq!(
+            cx.update(|cx| cx.read_from_primary()),
+            Some(item("private"))
+        );
+        assert_eq!(cx.update(|cx| cx.read_from_clipboard()), None);
+        assert_eq!(platform.read_from_primary(), Some(item("shared")));
+    }
 
     #[gpui::test]
     fn reserved_entities_use_the_insertion_window(cx: &mut TestAppContext) {

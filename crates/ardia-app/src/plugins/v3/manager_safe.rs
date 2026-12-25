@@ -1,12 +1,28 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use parking_lot::Mutex;
+
+use super::super::crash_guard::{self, UnsavedLaunch};
 use super::super::host::PluginCtx;
 use super::super::hot_reload::Tracked;
 use super::super::manifest::ManifestV3;
 use super::super::safe_mode::{SafeModeReason, SafeModeWish};
 use super::super::ui::UiOp;
 use super::Manager;
+
+#[derive(Default)]
+pub(super) struct LaunchGate {
+    file: Mutex<()>,
+    waiting: AtomicBool,
+}
+
+impl LaunchGate {
+    pub(super) fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::Acquire)
+    }
+}
 
 pub struct Inspected {
     pub id: String,
@@ -28,6 +44,45 @@ fn counted(reason: SafeModeReason) -> &'static str {
 impl Manager {
     pub fn safe_mode(&self) -> Option<SafeModeReason> {
         *self.safe_mode.lock()
+    }
+
+    pub fn hold_until_launch_is_saved(&self) {
+        self.launch.waiting.store(true, Ordering::Release);
+    }
+
+    pub fn release_launch(&self) {
+        self.launch.waiting.store(false, Ordering::Release);
+    }
+
+    pub fn save_launch(&self, launch: &UnsavedLaunch) -> bool {
+        let _serial = self.launch.file.lock();
+        if self.closing() {
+            return false;
+        }
+        launch.save();
+        self.release_launch();
+        true
+    }
+
+    pub fn mark_launch_healthy(&self, launch: &UnsavedLaunch) {
+        let _serial = self.launch.file.lock();
+        launch.mark_healthy();
+    }
+
+    pub(super) fn clear_launches_by(&self, deadline: Instant) {
+        let Some(_serial) = self.launch.file.try_lock_until(deadline) else {
+            log::warn!(target: "ardia_app::plugins::v3", "the crash guard was still saving when Ardia closed");
+            return;
+        };
+        crash_guard::mark_healthy(
+            &crash_guard::path(&self.config.data_dir),
+            ardia_shell::diagnostics::now_ms(),
+        );
+    }
+
+    #[cfg(test)]
+    pub fn hold_launch_file(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.launch.file.lock()
     }
 
     pub(super) fn refuses_in_safe_mode(&self) -> bool {

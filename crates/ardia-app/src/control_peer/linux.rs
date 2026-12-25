@@ -57,6 +57,38 @@ pub fn launched_from_own_install(own_executable: &str, peer: &str) -> bool {
                 .is_some_and(|name| BROWSER_EXECUTABLES.contains(&name)))
 }
 
+fn appimage_browser(path: &str) -> bool {
+    path.starts_with('/')
+        && path
+            .strip_suffix("/lib/ardia/ardia")
+            .and_then(|mount| mount.rsplit('/').next())
+            .is_some_and(|name| {
+                name.starts_with(".mount_") || name.starts_with("appimage_extracted_")
+            })
+}
+
+pub(crate) fn same_appimage_browser(own: &str, peer: &ControlPeer, token: &PeerToken) -> bool {
+    matches_appimage(own, peer, "/proc/self/exe") && alive(token)
+}
+
+fn matches_appimage(
+    own: &str,
+    peer: &ControlPeer,
+    executable: impl AsRef<std::path::Path>,
+) -> bool {
+    let (Some(path), Some(hash)) = (peer.path.as_deref(), peer.cdhash.as_deref()) else {
+        return false;
+    };
+    if !appimage_browser(own) || !appimage_browser(path) {
+        return false;
+    }
+    std::fs::File::open(executable)
+        .ok()
+        .and_then(|mut file| executable_digest(&mut file, EXECUTABLE_HASH_LIMIT))
+        .as_deref()
+        == Some(hash)
+}
+
 pub(super) fn start_time(pid: i32) -> Option<u64> {
     let stat = crate::posix::read_lossy(format!("/proc/{pid}/stat"))?;
     start_time_in_stat(&stat)
@@ -123,6 +155,7 @@ const DIGEST_CACHE_LIMIT: usize = 256;
 static DIGEST_CACHE: PerScope<HashMap<FileVersion, String>> = PerScope::new();
 
 pub(super) fn executable_digest(file: &mut std::fs::File, limit: u64) -> Option<String> {
+    let asked_at = ardia_fs::settled_times::AskedAt::now();
     let before = file.metadata().ok()?;
     if !before.file_type().is_file() || before.nlink() == 0 || before.len() > limit {
         return None;
@@ -150,12 +183,14 @@ pub(super) fn executable_digest(file: &mut std::fs::File, limit: u64) -> Option<
     let after = file.metadata().ok()?;
     let digest = (read == before.len() && after.nlink() > 0 && FileVersion::of(&after) == version)
         .then(|| format!("{:x}", hasher.finalize()))?;
-    DIGEST_CACHE.with(|cache| {
-        if cache.len() >= DIGEST_CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(version, digest.clone());
-    });
+    if asked_at.sees_every_later_change_to(&before) {
+        DIGEST_CACHE.with(|cache| {
+            if cache.len() >= DIGEST_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(version, digest.clone());
+        });
+    }
     Some(digest)
 }
 

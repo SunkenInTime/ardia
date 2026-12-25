@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     env,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
@@ -7,7 +7,6 @@ use std::{
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use std::{
-    ffi::OsString,
     fs::File,
     io::Read as _,
     os::fd::{AsFd, AsRawFd},
@@ -33,7 +32,9 @@ use xkbcommon::xkb::{self, Keycode, Keysym, State};
 
 use crate::linux::{
     ATTACHED_NEEDS_X11, Backend, DisplayConnection, FdInterest, HeadlessConnection, HostLoop,
-    HostWatch, LinuxDispatcher, PriorityQueueCalloopReceiver, select_backend,
+    HostWatch, LinuxDispatcher, PriorityQueueCalloopReceiver,
+    host_turn::{HOST_SHARE, HostTurn, HostTurnEnd, TurnLimit, is_readable},
+    select_backend,
 };
 use gpui::{
     Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
@@ -57,8 +58,37 @@ pub(crate) const DOUBLE_CLICK_DISTANCE: Pixels = px(5.0);
 pub(crate) const KEYRING_LABEL: &str = "zed-github-account";
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-const FILE_PICKER_PORTAL_MISSING: &str =
-    "Couldn't open file picker due to missing xdg-desktop-portal implementation.";
+const FILE_PICKER_PORTAL_MISSING: &str = "Your system has no file picker for apps. Install xdg-desktop-portal and the version for your desktop, then try again.";
+
+#[cfg(any(feature = "wayland", feature = "x11"))]
+fn file_picker_problem(error: ashpd::Error) -> anyhow::Error {
+    use ashpd::zbus;
+
+    let nobody_answers = |error: &zbus::Error| match error {
+        zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        ),
+        zbus::Error::FDO(error) => matches!(
+            **error,
+            zbus::fdo::Error::ServiceUnknown(_) | zbus::fdo::Error::NameHasNoOwner(_)
+        ),
+        _ => false,
+    };
+    let missing = match &error {
+        ashpd::Error::PortalNotFound(_) => true,
+        ashpd::Error::Zbus(error) | ashpd::Error::Portal(ashpd::PortalError::ZBus(error)) => {
+            nobody_answers(error)
+        }
+        _ => false,
+    };
+    if missing {
+        anyhow!(FILE_PICKER_PORTAL_MISSING)
+    } else {
+        error.into()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PlatformHandlers {
@@ -99,6 +129,7 @@ pub(crate) struct LinuxCommon {
     pub(crate) callbacks: PlatformHandlers,
     pub(crate) signal: LoopSignal,
     pub(crate) menus: Vec<OwnedMenu>,
+    app_id: Option<String>,
     app_name: Option<String>,
     system_notifications: crate::linux::system_notifications::SystemNotificationState,
     #[cfg_attr(
@@ -130,9 +161,14 @@ impl LinuxCommon {
         let (power_sender, power_receiver) = calloop::channel::channel();
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let text_system = Arc::new(crate::linux::CosmicTextSystem::new(
-            &crate::linux::desktop_font::desktop_ui_family(),
-        ));
+        let text_system = {
+            let ui_family = crate::linux::desktop_font::desktop_ui_family();
+            let (fonts, late_fonts) = crate::linux::font_index::font_system(&ui_family);
+            Arc::new(
+                crate::linux::CosmicTextSystem::with_font_system(fonts, &ui_family)
+                    .with_late_fonts(late_fonts),
+            )
+        };
         #[cfg(not(any(feature = "wayland", feature = "x11")))]
         let text_system = Arc::new(gpui::NoopTextSystem::new());
 
@@ -153,6 +189,7 @@ impl LinuxCommon {
             callbacks,
             signal,
             menus: Vec::new(),
+            app_id: None,
             app_name: None,
             system_notifications: crate::linux::system_notifications::SystemNotificationState::new(
             ),
@@ -325,6 +362,9 @@ struct AttachedLoop {
     watch: Cell<Option<HostWatch>>,
     launched: Cell<bool>,
     suspended: Cell<bool>,
+    host_turn: OnceCell<HostTurn>,
+    host_turn_failed: Cell<bool>,
+    clock: Cell<fn() -> std::time::Instant>,
     quit: Cell<AttachedQuit>,
 }
 
@@ -449,6 +489,9 @@ impl LinuxPlatform {
                 watch: Cell::new(None),
                 launched: Cell::new(false),
                 suspended: Cell::new(false),
+                host_turn: OnceCell::new(),
+                host_turn_failed: Cell::new(false),
+                clock: Cell::new(std::time::Instant::now),
                 quit: Cell::new(AttachedQuit::Idle),
             });
             platform
@@ -490,6 +533,8 @@ impl LinuxPlatform {
             return;
         };
         let _turn = gpui::main_loop::main_loop_turn();
+        let clock = attached.clock.get();
+        let began = clock();
         match attached.event_loop.try_borrow_mut() {
             Ok(mut event_loop) => {
                 let Some(event_loop) = event_loop.as_mut() else {
@@ -520,6 +565,77 @@ impl LinuxPlatform {
         self.apply_pending_mode();
         if attached.suspended.get() {
             self.resume_host_watch();
+        } else if attached.watch.get().is_some()
+            && clock().saturating_duration_since(began) >= HOST_SHARE
+            && is_readable(attached.fd)
+        {
+            self.begin_host_turn(attached);
+        }
+    }
+
+    fn begin_host_turn(&self, attached: &AttachedLoop) {
+        let begun = Self::host_turn(attached).and_then(|host_turn| Ok(host_turn.begin()?));
+        let turn = match begun {
+            Ok(turn) => turn,
+            Err(error) => {
+                if !attached.host_turn_failed.replace(true) {
+                    log::error!("{error:#}; trying again after the next long turn");
+                }
+                return;
+            }
+        };
+        attached.host_turn_failed.set(false);
+        if let Some(watch) = attached.watch.take() {
+            attached.host.unwatch(watch);
+        }
+        let this = attached.this.clone();
+        attached.host.post_task(
+            std::time::Duration::ZERO,
+            Box::new(move || {
+                if let Some(platform) = this.upgrade() {
+                    platform.end_host_turn(HostTurnEnd::Task(turn));
+                }
+            }),
+        );
+    }
+
+    fn host_turn(attached: &AttachedLoop) -> anyhow::Result<&HostTurn> {
+        if let Some(host_turn) = attached.host_turn.get() {
+            return Ok(host_turn);
+        }
+        let host_turn = Self::new_host_turn(attached)?;
+        Ok(attached.host_turn.get_or_init(|| host_turn))
+    }
+
+    fn new_host_turn(attached: &AttachedLoop) -> anyhow::Result<HostTurn> {
+        let limit = TurnLimit::new().context("no timer for the host's turns")?;
+        let this = attached.this.clone();
+        let watch = attached
+            .host
+            .watch_fd(
+                limit.fd(),
+                FdInterest::READABLE,
+                Box::new(move || {
+                    if let Some(platform) = this.upgrade() {
+                        platform.end_host_turn(HostTurnEnd::Limit);
+                    }
+                }),
+            )
+            .context("the host loop can't watch the limit of its turns")?;
+        Ok(HostTurn::new(limit, watch))
+    }
+
+    fn end_host_turn(&self, by: HostTurnEnd) {
+        let Some(attached) = self.attached.as_ref() else {
+            return;
+        };
+        if !attached.host_turn.get().is_some_and(|turn| turn.end(by)) {
+            return;
+        }
+        match self.watch_host_loop() {
+            Ok(()) if is_readable(attached.fd) => {}
+            Ok(()) => self.common.borrow().signal.wakeup(),
+            Err(error) => Self::retry_host_watch(attached, error),
         }
     }
 
@@ -544,18 +660,21 @@ impl LinuxPlatform {
                     }),
                 );
             }
-            Err(error) => {
-                log::error!("{error:#}; trying again");
-                attached.host.post_task(
-                    HOST_WATCH_RETRY,
-                    Box::new(move || {
-                        if let Some(platform) = this.upgrade() {
-                            platform.resume_host_watch();
-                        }
-                    }),
-                );
-            }
+            Err(error) => Self::retry_host_watch(attached, error),
         }
+    }
+
+    fn retry_host_watch(attached: &AttachedLoop, error: anyhow::Error) {
+        log::error!("{error:#}; trying again");
+        let this = attached.this.clone();
+        attached.host.post_task(
+            HOST_WATCH_RETRY,
+            Box::new(move || {
+                if let Some(platform) = this.upgrade() {
+                    platform.resume_host_watch();
+                }
+            }),
+        );
     }
 
     fn try_quit_attached(&self) {
@@ -830,6 +949,9 @@ impl Drop for LinuxPlatform {
         if let Some(attached) = self.attached.as_ref() {
             if let Some(watch) = attached.watch.take() {
                 attached.host.unwatch(watch);
+            }
+            if let Some(turn) = attached.host_turn.get() {
+                attached.host.unwatch(turn.limit_watch);
             }
             attached.event_loop.borrow_mut().take();
         }
@@ -1141,11 +1263,7 @@ impl Platform for LinuxPlatform {
                 {
                     Ok(request) => request,
                     Err(err) => {
-                        let result = match err {
-                            ashpd::Error::PortalNotFound(_) => anyhow!(FILE_PICKER_PORTAL_MISSING),
-                            err => err.into(),
-                        };
-                        let _ = done_tx.send(Err(result));
+                        let _ = done_tx.send(Err(file_picker_problem(err)));
                         return;
                     }
                 };
@@ -1203,13 +1321,7 @@ impl Platform for LinuxPlatform {
                     let request = match request_builder.send().await {
                         Ok(request) => request,
                         Err(err) => {
-                            let result = match err {
-                                ashpd::Error::PortalNotFound(_) => {
-                                    anyhow!(FILE_PICKER_PORTAL_MISSING)
-                                }
-                                err => err.into(),
-                            };
-                            let _ = done_tx.send(Err(result));
+                            let _ = done_tx.send(Err(file_picker_problem(err)));
                             return;
                         }
                     };
@@ -1285,15 +1397,20 @@ impl Platform for LinuxPlatform {
         });
     }
 
-    fn set_app_identity(&self, _identifier: &str, name: &str) {
-        self.with_common(|common| common.app_name = Some(name.to_string()));
+    fn set_app_identity(&self, identifier: &str, name: &str) {
+        self.with_common(|common| {
+            common.app_id = (!identifier.is_empty()).then(|| identifier.to_string());
+            common.app_name = (!name.is_empty()).then(|| name.to_string());
+        });
     }
 
     fn show_system_notification(&self, notification: gpui::SystemNotification) {
         self.with_common(|common| {
-            common
-                .system_notifications
-                .show(common.app_name.as_deref(), notification)
+            common.system_notifications.show(
+                common.app_id.as_deref(),
+                common.app_name.as_deref(),
+                notification,
+            )
         });
     }
 
@@ -1597,28 +1714,6 @@ fn validate_xkb_context(context: xkb::Context) -> anyhow::Result<xkb::Context> {
 }
 
 #[cfg(any(feature = "wayland", feature = "x11"))]
-pub(super) fn get_xkb_compose_state(cx: &xkb::Context) -> Option<xkb::compose::State> {
-    let mut locales = Vec::default();
-    if let Some(locale) = env::var_os("LC_CTYPE") {
-        locales.push(locale);
-    }
-    locales.push(OsString::from("C"));
-    let mut state: Option<xkb::compose::State> = None;
-    for locale in locales {
-        if let Ok(table) =
-            xkb::compose::Table::new_from_locale(cx, &locale, xkb::compose::COMPILE_NO_FLAGS)
-        {
-            state = Some(xkb::compose::State::new(
-                &table,
-                xkb::compose::STATE_NO_FLAGS,
-            ));
-            break;
-        }
-    }
-    state
-}
-
-#[cfg(any(feature = "wayland", feature = "x11"))]
 pub(super) fn clipboard_image(item: &ClipboardItem) -> Option<&gpui::Image> {
     item.entries().iter().find_map(|entry| match entry {
         gpui::ClipboardEntry::Image(image) => Some(image),
@@ -1754,9 +1849,9 @@ fn guess_ascii(keycode: Keycode, shift: bool) -> Option<char> {
         (57, _) => 'n',
         (58, _) => 'm',
         (59, false) => ',',
-        (59, true) => '>',
+        (59, true) => '<',
         (60, false) => '.',
-        (60, true) => '<',
+        (60, true) => '>',
         (61, false) => '/',
         (61, true) => '?',
 
@@ -2068,6 +2163,40 @@ mod tests {
     use super::*;
     use gpui::{Point, px};
 
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_desktop_without_a_file_picker_is_told_what_to_install() {
+        use ashpd::zbus::{self, fdo, message::Message};
+
+        let answered_with = |name: &str| {
+            let asked = Message::method_call("/org/freedesktop/portal/desktop", "OpenFile")
+                .unwrap()
+                .build(&())
+                .unwrap();
+            let answer = Message::error(&asked.header(), name)
+                .unwrap()
+                .build(&"not provided by any .service files")
+                .unwrap();
+            zbus::Error::from(answer)
+        };
+        let told = |error: ashpd::Error| file_picker_problem(error).to_string();
+        let unknown = "org.freedesktop.DBus.Error.ServiceUnknown";
+        for missing in [
+            ashpd::Error::Portal(ashpd::PortalError::ZBus(answered_with(unknown))),
+            ashpd::Error::Zbus(answered_with(unknown)),
+            fdo::Error::ServiceUnknown("no portal".into()).into(),
+            fdo::Error::NameHasNoOwner("no portal".into()).into(),
+        ] {
+            assert_eq!(told(missing), FILE_PICKER_PORTAL_MISSING);
+        }
+        for other in [
+            ashpd::Error::Zbus(answered_with("org.freedesktop.DBus.Error.AccessDenied")),
+            ashpd::Error::Portal(ashpd::PortalError::Failed("the disk is full".into())),
+        ] {
+            assert_ne!(told(other), FILE_PICKER_PORTAL_MISSING);
+        }
+    }
+
     struct QuietHost;
 
     impl crate::linux::HostLoop for QuietHost {
@@ -2095,6 +2224,395 @@ mod tests {
         assert_eq!(turns.since(), (1, 1));
         platform.dispatch_attached();
         assert_eq!(turns.since(), (2, 2));
+    }
+
+    type LoopWatch = (u64, std::os::fd::RawFd, Rc<RefCell<Box<dyn FnMut()>>>);
+    type HostTask = Box<dyn FnOnce()>;
+
+    #[derive(Default)]
+    struct TurnHost {
+        minted: Cell<u64>,
+        watches: RefCell<Vec<LoopWatch>>,
+        tasks: RefCell<std::collections::VecDeque<HostTask>>,
+        refusals: Cell<usize>,
+        stopped: Cell<bool>,
+    }
+
+    impl crate::linux::HostLoop for TurnHost {
+        fn watch_fd(
+            &self,
+            fd: std::os::fd::RawFd,
+            _: crate::linux::FdInterest,
+            callback: Box<dyn FnMut()>,
+        ) -> anyhow::Result<crate::linux::HostWatch> {
+            anyhow::ensure!(!self.stopped.get(), "stopping");
+            if self.refusals.get() > 0 {
+                self.refusals.set(self.refusals.get() - 1);
+                anyhow::bail!("refused");
+            }
+            self.minted.set(self.minted.get() + 1);
+            self.watches.borrow_mut().push((
+                self.minted.get(),
+                fd,
+                Rc::new(RefCell::new(callback)),
+            ));
+            Ok(crate::linux::HostWatch(self.minted.get()))
+        }
+
+        fn unwatch(&self, watch: crate::linux::HostWatch) {
+            self.watches
+                .borrow_mut()
+                .retain(|(id, _, _)| *id != watch.0);
+        }
+
+        fn post_task(&self, _: std::time::Duration, task: Box<dyn FnOnce()>) {
+            if !self.stopped.get() {
+                self.tasks.borrow_mut().push_back(task);
+            }
+        }
+
+        fn request_quit(&self) {}
+    }
+
+    impl TurnHost {
+        fn watches_of(&self, fd: std::os::fd::RawFd) -> usize {
+            self.watches
+                .borrow()
+                .iter()
+                .filter(|(_, watched, _)| *watched == fd)
+                .count()
+        }
+
+        fn run_watch_of(&self, wanted: impl Fn(std::os::fd::RawFd) -> bool) {
+            let callback = self
+                .watches
+                .borrow()
+                .iter()
+                .find(|(_, fd, _)| wanted(*fd) && is_readable(*fd))
+                .map(|(_, _, callback)| callback.clone());
+            if let Some(callback) = callback
+                && let Ok(mut callback) = callback.try_borrow_mut()
+            {
+                callback();
+            }
+        }
+
+        fn run_task(&self) {
+            let task = self.tasks.borrow_mut().pop_front();
+            if let Some(task) = task {
+                task();
+            }
+        }
+    }
+
+    thread_local! {
+        static NOW: Cell<std::time::Instant> = Cell::new(std::time::Instant::now());
+    }
+
+    const LATE: std::time::Duration = std::time::Duration::from_millis(20);
+
+    struct LateFrames {
+        takes: Rc<Cell<std::time::Duration>>,
+        host: Rc<TurnHost>,
+        platform: Rc<LinuxPlatform>,
+        due: Rc<Cell<bool>>,
+        frames: Rc<Cell<usize>>,
+        during_frame: Rc<RefCell<Option<HostTask>>>,
+        next_frame: calloop::ping::Ping,
+    }
+
+    impl LateFrames {
+        fn new() -> Self {
+            let host = Rc::new(TurnHost::default());
+            let platform = LinuxPlatform::attached_shell(host.clone(), WindowingModes::HEADLESS);
+            let (next_frame, frame_due) = calloop::ping::make_ping().unwrap();
+            platform.attached.as_ref().unwrap().clock.set(|| NOW.get());
+            let takes = Rc::new(Cell::new(LATE));
+            let due = Rc::new(Cell::new(false));
+            let frames = Rc::new(Cell::new(0));
+            let during_frame = Rc::new(RefCell::new(None::<HostTask>));
+            platform
+                .loop_handle
+                .insert_source(frame_due, {
+                    let (due, frames, takes) = (due.clone(), frames.clone(), takes.clone());
+                    let (during_frame, next_frame) = (during_frame.clone(), next_frame.clone());
+                    move |_, _, _| {
+                        frames.set(frames.get() + 1);
+                        NOW.set(NOW.get() + takes.get());
+                        let during_frame = during_frame.borrow_mut().take();
+                        if let Some(during_frame) = during_frame {
+                            during_frame();
+                        }
+                        if due.get() {
+                            next_frame.ping();
+                        }
+                    }
+                })
+                .unwrap();
+            platform.watch_host_loop().unwrap();
+            Self {
+                takes,
+                host,
+                platform,
+                due,
+                frames,
+                during_frame,
+                next_frame,
+            }
+        }
+
+        fn loop_fd(&self) -> std::os::fd::RawFd {
+            self.platform.attached.as_ref().unwrap().fd
+        }
+
+        fn host_turn(&self) -> Option<&HostTurn> {
+            self.platform.attached.as_ref().unwrap().host_turn.get()
+        }
+
+        fn is_paused(&self) -> bool {
+            self.host_turn().is_some_and(HostTurn::is_running)
+        }
+
+        fn start(&self) {
+            self.due.set(true);
+            self.next_frame.ping();
+        }
+
+        fn run_loop(&self) {
+            let fd = self.loop_fd();
+            self.host.run_watch_of(|watched| watched == fd);
+        }
+
+        fn run_limit(&self) {
+            if self.is_paused() {
+                self.host_turn().unwrap().run_out();
+            }
+            let fd = self.loop_fd();
+            self.host.run_watch_of(|watched| watched != fd);
+        }
+
+        fn assert_comes_back(&self, after: &str) {
+            let watched = self.host.watches_of(self.loop_fd());
+            assert!(watched <= 1, "{after}: the loop is watched twice");
+            assert!(
+                watched == 1 || self.is_paused() || !self.host.tasks.borrow().is_empty(),
+                "{after}: nothing brings the loop back"
+            );
+        }
+
+        fn settle(&self, after: &str) {
+            self.host.refusals.set(0);
+            let frames = self.frames.get();
+            for _ in 0..12 {
+                self.run_loop();
+                self.host.run_task();
+            }
+            assert!(self.frames.get() > frames, "{after}: frames stopped");
+            self.due.set(false);
+            for _ in 0..12 {
+                self.run_loop();
+                self.host.run_task();
+            }
+            assert_eq!(self.host.watches_of(self.loop_fd()), 1, "{after}");
+            assert!(!self.is_paused(), "{after}: still paused with nothing due");
+            assert!(self.host.tasks.borrow().is_empty(), "{after}: tasks left");
+        }
+    }
+
+    #[test]
+    fn a_late_frame_lets_the_hosts_waiting_work_run_before_the_next_one() {
+        let late = LateFrames::new();
+        late.start();
+        let frames_when_it_ran = Rc::new(Cell::new(None));
+        for expected in 1..=20 {
+            for _ in 0..3 {
+                crate::linux::HostLoop::post_task(
+                    &*late.host,
+                    std::time::Duration::ZERO,
+                    Box::new({
+                        let (ran, frames) = (frames_when_it_ran.clone(), late.frames.clone());
+                        move || ran.set(Some(frames.get()))
+                    }),
+                );
+            }
+            late.run_loop();
+            assert_eq!(late.frames.get(), expected);
+            assert_eq!(late.host.watches_of(late.loop_fd()), 0);
+            for _ in 0..3 {
+                frames_when_it_ran.set(None);
+                late.run_loop();
+                late.host.run_task();
+                assert_eq!(frames_when_it_ran.get(), Some(expected));
+            }
+            late.host.run_task();
+            assert_eq!(late.host.watches_of(late.loop_fd()), 1);
+        }
+    }
+
+    #[test]
+    fn a_frame_that_is_on_time_changes_nothing_for_the_host() {
+        let late = LateFrames::new();
+        for _ in 0..5 {
+            late.next_frame.ping();
+            late.run_loop();
+        }
+        assert_eq!(late.frames.get(), 5);
+        assert!(late.host_turn().is_none());
+        assert_eq!(late.host.watches.borrow().len(), 1);
+        assert_eq!(late.host.minted.get(), 1);
+        assert!(late.host.tasks.borrow().is_empty());
+    }
+
+    #[test]
+    fn short_turns_never_step_back_however_often_they_are_due_again() {
+        let late = LateFrames::new();
+        late.takes.set(std::time::Duration::from_millis(1));
+        late.start();
+        for expected in 1..=200 {
+            late.run_loop();
+            assert_eq!(late.frames.get(), expected);
+        }
+        assert!(late.host_turn().is_none());
+        assert_eq!(late.host.minted.get(), 1);
+        assert!(late.host.tasks.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_turn_steps_back_from_the_hosts_share_on() {
+        for (takes, steps_back) in [
+            (HOST_SHARE - std::time::Duration::from_nanos(1), false),
+            (HOST_SHARE, true),
+        ] {
+            let late = LateFrames::new();
+            late.takes.set(takes);
+            late.start();
+            late.run_loop();
+            assert_eq!(late.is_paused(), steps_back, "{takes:?}");
+            assert_eq!(
+                late.host.watches_of(late.loop_fd()),
+                usize::from(!steps_back)
+            );
+        }
+    }
+
+    #[test]
+    fn a_timer_set_for_later_doesnt_count_as_due_again() {
+        let late = LateFrames::new();
+        late.platform
+            .loop_handle
+            .insert_source(
+                calloop::timer::Timer::from_duration(std::time::Duration::from_secs(3600)),
+                |_, _, _| calloop::timer::TimeoutAction::Drop,
+            )
+            .unwrap();
+        late.next_frame.ping();
+        late.run_loop();
+        assert_eq!(late.frames.get(), 1);
+        assert!(late.host_turn().is_none());
+        assert_eq!(late.host.watches_of(late.loop_fd()), 1);
+    }
+
+    #[test]
+    fn a_refused_limit_is_tried_again_after_the_next_late_turn() {
+        let late = LateFrames::new();
+        let failed = || {
+            let attached = late.platform.attached.as_ref().unwrap();
+            attached.host_turn_failed.get()
+        };
+        late.host.refusals.set(3);
+        late.start();
+        for expected in 1..=3 {
+            late.run_loop();
+            assert_eq!(late.frames.get(), expected);
+            assert_eq!(late.host.refusals.get(), 3 - expected);
+            assert_eq!(late.host.watches_of(late.loop_fd()), 1);
+            assert!(late.host_turn().is_none());
+            assert!(late.host.tasks.borrow().is_empty());
+            assert!(failed());
+        }
+        late.run_loop();
+        assert_eq!(late.frames.get(), 4);
+        assert!(late.is_paused());
+        assert!(!failed());
+        assert_eq!(late.host.watches_of(late.loop_fd()), 0);
+        late.host.run_task();
+        assert_eq!(late.host.watches_of(late.loop_fd()), 1);
+    }
+
+    #[test]
+    fn a_loop_that_steps_back_always_comes_back() {
+        const STEPS: [&str; 7] = [
+            "loop",
+            "task",
+            "limit",
+            "a refused watch",
+            "a frame that runs the loop again",
+            "a frame that runs a task",
+            "a frame that runs into the limit",
+        ];
+        const DEPTH: u32 = 5;
+        let late = Rc::new(LateFrames::new());
+        late.start();
+        late.run_loop();
+        assert!(late.is_paused());
+        for sequence in 0..STEPS.len().pow(DEPTH) {
+            late.start();
+            let mut taken = Vec::new();
+            for place in 0..DEPTH {
+                let step = sequence / STEPS.len().pow(place) % STEPS.len();
+                taken.push(STEPS[step]);
+                let after = taken.join(", ");
+                let frames = late.frames.get();
+                match step {
+                    0 => late.run_loop(),
+                    1 => late.host.run_task(),
+                    2 => late.run_limit(),
+                    3 => late.host.refusals.set(1),
+                    nested => {
+                        let inner = Rc::downgrade(&late);
+                        late.during_frame.replace(Some(Box::new(move || {
+                            let inner = inner.upgrade().unwrap();
+                            match nested {
+                                4 => inner.run_loop(),
+                                5 => inner.host.run_task(),
+                                _ => inner.run_limit(),
+                            }
+                        })));
+                        late.run_loop();
+                    }
+                }
+                assert!(late.frames.get() <= frames + 1, "{after}: a double turn");
+                late.assert_comes_back(&after);
+            }
+            late.during_frame.replace(None);
+            late.settle(&taken.join(", "));
+        }
+        assert!(late.host_turn().is_some());
+    }
+
+    #[test]
+    fn quitting_while_the_loop_steps_back_leaves_no_watch_and_no_turn() {
+        for end in ["task", "limit", "neither"] {
+            let late = LateFrames::new();
+            late.start();
+            late.run_loop();
+            assert!(late.is_paused());
+            late.host.stopped.set(true);
+            let frames = late.frames.get();
+            match end {
+                "task" => late.host.run_task(),
+                "limit" => late.run_limit(),
+                _ => {}
+            }
+            late.host.run_task();
+            assert_eq!(late.frames.get(), frames, "{end}");
+            let LateFrames { host, platform, .. } = late;
+            drop(platform);
+            assert!(host.watches.borrow().is_empty(), "{end}");
+            while !host.tasks.borrow().is_empty() {
+                host.run_task();
+            }
+        }
     }
 
     #[test]
@@ -2149,6 +2667,53 @@ mod tests {
             error.to_string(),
             "libxkbcommon failed to create an XKB context"
         );
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn xkb_state(layout: &str, shift: bool) -> State {
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "pc105",
+            layout,
+            "",
+            None,
+            xkb::COMPILE_NO_FLAGS,
+        )
+        .expect("test keymap should compile");
+        let mut state = State::new(&keymap);
+        if shift {
+            let shift = keymap.mod_get_index(xkb::MOD_NAME_SHIFT);
+            state.update_mask(1 << shift, 0, 0, 0, 0, 0);
+        }
+        state
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn a_non_latin_layout_maps_shifted_comma_and_period_to_angle_brackets() {
+        let state = xkb_state("ru", true);
+        for (key_name, key, key_char) in [("AB08", "<", "Б"), ("AB09", ">", "Ю")] {
+            let keycode = state.get_keymap().key_by_name(key_name).unwrap();
+            let keystroke = keystroke_from_xkb(&state, modifiers_from_xkb(&state), keycode);
+            assert_eq!(keystroke.key, key);
+            assert_eq!(keystroke.key_char.as_deref(), Some(key_char));
+        }
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    #[test]
+    fn guess_ascii_matches_the_us_layout() {
+        for shift in [false, true] {
+            let state = xkb_state("us", shift);
+            for keycode in (0..=255).map(Keycode::new) {
+                if let Some(guess) = guess_ascii(keycode, shift) {
+                    let keystroke = keystroke_from_xkb(&state, modifiers_from_xkb(&state), keycode);
+                    assert_eq!(keystroke.key, guess.to_string(), "{keycode:?} {shift}");
+                }
+            }
+        }
     }
 
     #[test]

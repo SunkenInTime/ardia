@@ -1517,7 +1517,7 @@ mod platform {
     }
 
     fn owned(status: i32, object: *const c_void) -> Option<CfRef> {
-        (status == ERR_SEC_SUCCESS && !object.is_null()).then_some(CfRef(object))
+        (status == ERR_SEC_SUCCESS && !object.is_null()).then(|| CfRef(object))
     }
 
     fn cdhash_of(code: &CfRef, flags: u32) -> Option<Vec<u8>> {

@@ -12,9 +12,10 @@ import java.io.IOException
 import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
 import java.util.zip.CheckedOutputStream
+import kotlinx.coroutines.CancellationException
 
 internal object CompiledListFile {
-    const val FORMAT = 9
+    const val FORMAT = 10
     private const val MAGIC = 0x41524442
     private const val MAX_FILE_BYTES = 96L * 1024 * 1024
     private const val MAX_TEXT_BYTES = 1 shl 20
@@ -49,13 +50,9 @@ internal object CompiledListFile {
             DataInputStream(BufferedInputStream(FileInputStream(file), 64 * 1024)).use { input ->
                 Reader(input, length - 8, budget).list(expectedId, sourceSize, sourceModified, regexPolicy)
             }
-        } catch (error: IOException) {
-            null
-        } catch (error: IllegalArgumentException) {
-            null
-        } catch (error: IndexOutOfBoundsException) {
-            null
-        } catch (error: OutOfMemoryError) {
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
             null
         }
     }

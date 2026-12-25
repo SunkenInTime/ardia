@@ -14,7 +14,8 @@ mod windows_host {
         Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
         NativeView, NativeViewId, PaintNativeView, ParentElement as _, Platform, PlatformInput,
         PlatformWindow, Render, ScaledPixels, Scene, Styled as _, Window, WindowBounds,
-        WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div, point, px, size,
+        WindowControlArea, WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div,
+        point, px, size,
     };
     use gpui_platform::windows_pre_translate_message;
     use gpui_windows::WindowsPlatform;
@@ -157,6 +158,7 @@ mod windows_host {
         page_follows_the_scene_and_takes_routed_input(&platform, page, 1);
         page_survives_its_window(&platform, page);
         closing_a_window_hands_its_page_and_host_popups_back(&platform);
+        a_closed_window_reports_no_pointer_before_it_is_destroyed(&platform);
         gpui_draws_over_pages(&platform);
         quit_asks_the_host(&platform, &quit_requested);
         drop(platform);
@@ -544,6 +546,7 @@ mod windows_host {
             kind: WindowKind::Normal,
             is_movable: true,
             app_owns_titlebar_drag: false,
+            restore_position: false,
             is_resizable: true,
             is_minimizable: true,
             focus: true,
@@ -1246,6 +1249,82 @@ mod windows_host {
         }
     }
 
+    fn a_closed_window_reports_no_pointer_before_it_is_destroyed(platform: &Rc<dyn Platform>) {
+        let (window, hwnd) = open_window(platform, 5);
+        pump_until(
+            || unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            "the GPUI window to show",
+        );
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                -4000,
+                -4000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        }
+        .expect("the window moves away from the pointer");
+        pump_for(Duration::from_millis(50));
+
+        let hovers = Rc::new(Cell::new(0));
+        let hit_tests = Rc::new(Cell::new(0));
+        let inputs = Rc::new(RefCell::new(Vec::new()));
+        window.on_hover_status_change(Box::new({
+            let hovers = hovers.clone();
+            move |_| hovers.set(hovers.get() + 1)
+        }));
+        window.on_hit_test_window_control(Box::new({
+            let hit_tests = hit_tests.clone();
+            move || {
+                hit_tests.set(hit_tests.get() + 1);
+                Some(WindowControlArea::Close)
+            }
+        }));
+        window.on_input(Box::new({
+            let inputs = inputs.clone();
+            move |input| {
+                inputs.borrow_mut().push(input);
+                DispatchEventResult::default()
+            }
+        }));
+        let arrive = || unsafe {
+            SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam([20, 20])));
+            hovers.set(0);
+            hit_tests.set(0);
+            inputs.borrow_mut().clear();
+        };
+        let leave = || unsafe {
+            SendMessageW(hwnd, WM_NCHITTEST, None, Some(LPARAM(0)));
+            SendMessageW(hwnd, WM_MOUSELEAVE, None, None);
+            (hovers.get(), hit_tests.get(), exits(&inputs))
+        };
+
+        arrive();
+        assert_eq!(
+            leave(),
+            (1, 1, 1),
+            "an open window reports the hit test and the leave"
+        );
+        arrive();
+        drop(window);
+        assert!(
+            unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "a closed window waits for its queued destruction"
+        );
+        assert_eq!(
+            leave(),
+            (0, 0, 0),
+            "a closed window reports neither to the app that dropped it"
+        );
+        pump_until(
+            || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "the closed window to be destroyed",
+        );
+    }
+
     fn page_survives_its_window(platform: &Rc<dyn Platform>, page: HWND) {
         let (window, hwnd) = open_window(platform, 2);
         let page_id = NativeViewId::for_test(1);
@@ -1306,6 +1385,7 @@ mod windows_host {
         geometry_scale: f32,
         background: Option<[u8; 3]>,
         popover: [u8; 3],
+        composition_page_style: WINDOW_EX_STYLE,
     }
 
     #[derive(Clone, Copy)]
@@ -1320,36 +1400,42 @@ mod windows_host {
             geometry_scale: 1.,
             background: Some([246, 246, 246]),
             popover: [200, 40, 200],
+            composition_page_style: WS_EX_NOREDIRECTIONBITMAP,
         },
         Look {
             name: "dark-100",
             geometry_scale: 1.,
             background: Some([28, 28, 32]),
             popover: [120, 90, 250],
+            composition_page_style: WINDOW_EX_STYLE(0),
         },
         Look {
             name: "light-150",
             geometry_scale: 1.5,
             background: Some([246, 246, 246]),
             popover: [200, 40, 200],
+            composition_page_style: WINDOW_EX_STYLE(0),
         },
         Look {
             name: "dark-150",
             geometry_scale: 1.5,
             background: Some([28, 28, 32]),
             popover: [120, 90, 250],
+            composition_page_style: WS_EX_NOREDIRECTIONBITMAP,
         },
         Look {
             name: "light-137",
             geometry_scale: 1.37,
             background: Some([246, 246, 246]),
             popover: [200, 40, 200],
+            composition_page_style: WINDOW_EX_STYLE(0),
         },
         Look {
             name: "clear-100",
             geometry_scale: 1.,
             background: None,
             popover: [200, 40, 200],
+            composition_page_style: WS_EX_NOREDIRECTIONBITMAP,
         },
     ];
 
@@ -1397,7 +1483,7 @@ mod windows_host {
         unsafe { CreateSolidBrush(colorref) }
     }
 
-    fn create_colored_page(kind: PageKind) -> HWND {
+    fn create_colored_page(kind: PageKind, style: WINDOW_EX_STYLE) -> HWND {
         let instance = unsafe { GetModuleHandleW(None) }.expect("the test's module");
         let (class_name, color) = match kind {
             PageKind::Gdi => (w!("GpuiAttachedTestGdiPage"), PAGE_COLOR),
@@ -1416,7 +1502,7 @@ mod windows_host {
         }
         unsafe {
             CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                style,
                 class_name,
                 w!("colored page"),
                 WS_POPUP,
@@ -1739,7 +1825,11 @@ mod windows_host {
         let page_bottom = edge(PAGE[1] + PAGE[3]);
         let page_middle_y = edge(PAGE[1] + PAGE[3] / 2.);
         let page_middle_x = edge(PAGE[0] + PAGE[2] / 2.);
-        let page = create_colored_page(kind);
+        let page_style = match kind {
+            PageKind::Gdi => WINDOW_EX_STYLE(0),
+            PageKind::Composition => look.composition_page_style,
+        };
+        let page = create_colored_page(kind, page_style);
         let composition = (kind == PageKind::Composition).then(|| {
             let size = [
                 edge(PAGE[0] + PAGE[2]) - edge(PAGE[0]),
@@ -1751,6 +1841,14 @@ mod windows_host {
         let attachment =
             unsafe { window.attach_native_view(page_id, NonNull::new(page.0).unwrap()) }
                 .expect("a colored page attaches");
+        let container = unsafe { GetParent(page) }.expect("the colored page has a host window");
+        let host_style =
+            WINDOW_EX_STYLE(unsafe { GetWindowLongPtrW(container, GWL_EXSTYLE) } as u32);
+        assert_eq!(
+            host_style.contains(WS_EX_LAYERED),
+            !page_style.contains(WS_EX_NOREDIRECTIONBITMAP),
+            "{name}: a page's host is layered exactly when the page has a redirection bitmap"
+        );
         let client = client_size(hwnd);
         let scene = overlay_scene(page_id, look, scale, client);
         window.draw(&scene);
@@ -1781,10 +1879,6 @@ mod windows_host {
             (&screen, "screen")
         };
 
-        let page_shows = match kind {
-            PageKind::Composition => PAGE_COLOR,
-            PageKind::Gdi => PAGE_BACKGROUND,
-        };
         let outside = match look.background {
             Some(background) => Expect::Is(background),
             None => Expect::IsNot(PAGE_BACKGROUND),
@@ -1793,12 +1887,12 @@ mod windows_host {
             (
                 "uncovered page",
                 at_device(center([320., 300., 120., 60.], 1.), scale),
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "GPUI drawn under the page",
                 at_device(center(UNDER_PAGE, 1.), scale),
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "popover over the page",
@@ -1819,7 +1913,7 @@ mod windows_host {
             (
                 "page's first column",
                 [page_left, page_middle_y],
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "column left of the page",
@@ -1829,13 +1923,13 @@ mod windows_host {
             (
                 "page's last row",
                 [page_middle_x, page_bottom - 1],
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             ("row below the page", [page_middle_x, page_bottom], outside),
             (
                 "page corner inside",
                 [page_device[0] + 2, page_bottom - 3],
-                Expect::Is(page_shows),
+                Expect::Is(PAGE_COLOR),
             ),
             (
                 "page corner outside",

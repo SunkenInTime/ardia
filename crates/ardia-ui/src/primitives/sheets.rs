@@ -479,6 +479,21 @@ pub fn sheet_note(color: Hsla) -> gpui::Div {
         .text_color(color)
 }
 
+pub fn sheet_message(
+    color: Hsla,
+    id: &'static str,
+    text: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    sheet_note(color)
+        .id(id)
+        .debug_selector(move || id.into())
+        .role(gpui::accesskit::Role::Label)
+        .aria_value(text.clone())
+        .aria_live(gpui::accesskit::Live::Assertive)
+        .child(text)
+}
+
 pub fn dialog_actions(
     leading: Option<AnyElement>,
     note: Option<SharedString>,

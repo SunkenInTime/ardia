@@ -11,6 +11,7 @@
 #include "ardia/desktop/ac_desktop_memory_policy.h"
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_cast_core.h"
+#include "ardia/linux/ac_linux_core_dump_policy.h"
 #include "ardia/linux/ac_linux_hand_off_launch.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "ardia/linux/ac_linux_open_urls.h"
@@ -40,6 +41,8 @@ constexpr char kV8HighPriorityFeatures[] =
     "V8ConcurrentMaglevHighPriorityThreads,"
     "V8ConcurrentMarkingHighPriorityThreads";
 constexpr char kCanvasDeferredFlushFeature[] = "Canvas2dDeferredFlush";
+constexpr char kRustParserFeatures[] =
+    "UseRustCborParser,UseRustCborWriter,HttpChunkedDecoderInRust";
 constexpr char kProfileDiskCacheBytes[] = "536870912";
 constexpr size_t kVersionLimit = 64;
 
@@ -459,6 +462,11 @@ void InitializeLinuxLaunchConfig() {
   }
   const auto original_args = std::exchange(OriginalLaunchArgs(), {});
   if (CommandLine().HasSwitch(switches::kProcessType)) {
+    linux_core_dumps::KeepMemoryOutOfCoreDumps(
+        linux_core_dumps::kFilterOfThisProcess,
+        base::Environment::Create()
+            ->GetVar(linux_core_dumps::kWantedVariable)
+            .value_or(""));
     return;
   }
   auto* command = base::CommandLine::ForCurrentProcess();
@@ -542,6 +550,8 @@ void InitializeLinuxLaunchConfig() {
   MergeLinuxFeaturesUnlessListed(command, kEnableFeaturesSwitch,
                                  kCanvasDeferredFlushFeature,
                                  kDisableFeaturesSwitch);
+  MergeLinuxFeaturesUnlessListed(command, kEnableFeaturesSwitch,
+                                 kRustParserFeatures, kDisableFeaturesSwitch);
   MergeLinuxFeatures(command, kDisableFeaturesSwitch, kApprovalDebuggingFeature);
   MergeLinuxFeaturesUnlessListed(command, kDisableFeaturesSwitch,
                                  kFrozenTabMemoryPollFeature,

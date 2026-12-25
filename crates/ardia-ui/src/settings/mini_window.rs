@@ -1,6 +1,7 @@
 mod new_tab_command_bar;
 pub use new_tab_command_bar::new_tab_command_bar;
 
+use super::theme_section::fill_or_marker;
 use crate::primitives::theme_bridge::hsla;
 use crate::primitives::tokens::radius;
 use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Styled, div, prelude::*, relative};
@@ -105,7 +106,7 @@ const LIT_BORDER: f32 = 1.5;
 const LIT_ALPHA: f32 = 0x33 as f32 / 255.;
 const FAINT_ALPHA: f32 = 0x59 as f32 / 255.;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
     pub window: Hsla,
     pub bar: Hsla,
@@ -119,13 +120,13 @@ pub struct Look {
 impl Look {
     pub fn settings(p: &Palette) -> Look {
         Look {
-            window: p.canvas().blend(p.control),
-            bar: p.row_selected,
-            page: p.control,
+            window: super::theme_section::preview_window_fill(p.dark),
+            bar: hsla(ardia_theme::tokens::roles(p.dark).row_selected),
+            page: super::theme_section::preview_page_fill(p.dark),
             field: None,
             accent: Some(p.form_accent),
             edge: None,
-            closed: Some(p.icon_disabled),
+            closed: Some(hsla(ardia_theme::tokens::roles(p.dark).icon_disabled)),
         }
     }
 
@@ -329,7 +330,7 @@ impl MiniWindow {
                         .w(px(g.nav.0))
                         .h(px(g.nav.1))
                         .rounded(px(g.nav.1 / 2.))
-                        .bg(look.bar),
+                        .bg(look.field.unwrap_or(look.bar)),
                 )
                 .child(self.field_box(g.toolbar_field).flex_1())
         });
@@ -565,32 +566,34 @@ pub fn tab_layout(p: &Palette, top: bool, right: bool) -> AnyElement {
     .render()
 }
 
+pub fn mode_look(theme: &ardia_theme::Theme) -> Look {
+    let window = theme.window_tint[0].opaque();
+    let selected = theme.sidebar_ink().roles.row_selected;
+    Look {
+        window: hsla(window),
+        bar: fill_or_marker(selected, ardia_theme::RgbaColor::TRANSPARENT, window),
+        page: super::theme_section::preview_page_fill(theme.dark()),
+        ..Default::default()
+    }
+}
+
 pub fn mode(theme: &ardia_theme::Theme, corners: (f32, f32)) -> AnyElement {
-    let page = super::theme_section::preview_page_fill(theme.dark());
-    let window = hsla(theme.window_tint[0]);
-    let line = hsla(theme.sidebar_ink().roles.row_selected);
-    MiniWindow::new(
-        Layout::Side,
-        Look {
-            window,
-            bar: line,
-            page,
-            field: None,
-            accent: None,
-            edge: None,
-            closed: None,
-        },
-        MEDIUM,
-    )
-    .corners(corners.0, corners.1)
-    .render()
+    MiniWindow::new(Layout::Side, mode_look(theme), MEDIUM)
+        .corners(corners.0, corners.1)
+        .render()
+}
+
+pub fn style_tile(look: &crate::look::Look) -> Hsla {
+    let roles = &look.ink().theme.roles;
+    let window = look.theme.window_tint[0].opaque();
+    fill_or_marker(roles.toolbar_hover, roles.popover_border, window)
 }
 
 pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
     let p = &look.ink().p;
     let tint = look.profile_accent();
     let backdrop = hsla(look.theme.window_tint[0]);
-    let tile = p.toolbar_hover;
+    let tile = style_tile(look);
     let stroke = p.popover_border;
     let tiles = div()
         .flex_1()
@@ -624,7 +627,7 @@ pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
                 } else {
                     crate::primitives::glass::GlassState::Rest
                 };
-                tile_div.child(crate::primitives::glass::control_glass_on_surface(
+                tile_div.child(crate::primitives::glass::visible_control_glass_on_surface(
                     look,
                     TILE_RADIUS,
                     state,
@@ -640,10 +643,7 @@ pub fn style(look: &crate::look::Look, glass: bool) -> AnyElement {
             window: backdrop,
             bar: tile,
             page: tile,
-            field: None,
-            accent: None,
-            edge: None,
-            closed: None,
+            ..Default::default()
         },
         MEDIUM,
     )

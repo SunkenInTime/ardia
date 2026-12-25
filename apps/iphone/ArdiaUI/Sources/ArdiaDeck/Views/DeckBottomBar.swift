@@ -6,6 +6,8 @@ import SwiftUI
 struct DeckBottomBar: View {
   let deck: DeckModel
   let gap: CGFloat
+  let strip: BarStrip?
+  let raisedHandedOff: Bool
   let onIncognito: () -> Void
   let onNewTab: (Bool) -> Void
 
@@ -15,13 +17,14 @@ struct DeckBottomBar: View {
   private var incognito: Bool { deck.side.isIncognito }
 
   var body: some View {
-    GlassEffectContainer(spacing: gap) {
-      HStack(spacing: gap) {
+    let layout = AnyLayout.bar(strip: strip, gap: gap)
+    GlassEffectContainer(spacing: GlassTokens.barMergeSpacing) {
+      layout {
         if deck.snapshot.syncOn {
           Button {
             app.present(.spaces, from: .spaces)
           } label: {
-            DeckGlassCircle(size: BarInsets.control, incognito: incognito, tint: nil) {
+            DeckGlassCircle(size: BarInsets.control, incognito: incognito, tint: nil, handedOff: raisedHandedOff) {
               Image(systemName: "laptopcomputer")
                 .fixedFont(.init(size: 18, weight: .medium))
                 .dynamicTypeSize(.large)
@@ -33,10 +36,13 @@ struct DeckBottomBar: View {
           .buttonStyle(.ardiaGlyphOnGlass)
           .accessibilityLabel("Spaces")
           .accessibilityHint("Shows your Mac’s spaces.")
+          .raisedInBarStrip(strip)
         } else {
-          DeckIncognitoSwitch(deck: deck, size: BarInsets.control, action: onIncognito)
+          DeckIncognitoSwitch(deck: deck, size: BarInsets.control, handedOff: raisedHandedOff, action: onIncognito)
+            .raisedInBarStrip(strip)
         }
         DeckSearchField(deck: deck)
+          .besideBarStrip(strip)
         DeckPlusButton(deck: deck, onNewTab: onNewTab)
       }
     }
@@ -95,11 +101,14 @@ struct DeckPlusButton: View {
   @Environment(\.searchMorphNamespace) private var morph
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.glassClarity) private var clarity
+  @Environment(\.barPreferences) private var barPreferences
 
   private var incognito: Bool { deck.side.isIncognito }
+  private var tint: RGBA? { barPreferences.glassTint(for: app.spaceLook, incognito: incognito) }
 
   var body: some View {
     Button {
+      app.haptics.play(.snap)
       onNewTab(incognito)
     } label: {
       Image(systemName: "plus")
@@ -113,16 +122,16 @@ struct DeckPlusButton: View {
     .buttonStyle(.ardiaGlyphOnGlass)
     .materializedGlass(
       true,
-      GlassTokens.glass(clarity: clarity, interactive: true, tint: SpaceInk.glassTint(for: app.spaceLook, incognito: incognito), incognito: incognito),
+      GlassTokens.glass(clarity: clarity, interactive: true, tint: tint, incognito: incognito),
       in: .circle,
       handedOff: app.shell.search?.anchor == .deckPlus,
       clarity: clarity
     )
     .modifier(MorphID(id: SearchAnchorID.deckPlus.rawValue, namespace: morph))
-    .searchAnchor(.deckPlus, shape: .circle, glyph: .symbol("plus"), tint: SpaceInk.glassTint(for: app.spaceLook, incognito: incognito))
+    .searchAnchor(.deckPlus, shape: .circle, glyph: .symbol("plus"), tint: tint)
     .contextMenu { menu }
     .roundMenuPreview()
-    .accessibilityLabel("New Tab")
+    .accessibilityLabel(incognito ? "New Incognito Tab" : "New Tab")
     .confirmationDialog(
       deck.confirmation?.title ?? "",
       isPresented: confirmationShown,

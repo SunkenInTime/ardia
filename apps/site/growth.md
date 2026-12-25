@@ -201,7 +201,8 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     process, read from macOS's `Chromium Helper*.ips` reports of this copy's helpers; the process type comes from the
     crashed process's main thread name, `CrRendererMain`, `CrGpuMain`, `CrUtilityMain`). New fields: `crash_process`
     (`browser`, `renderer`, `gpu`, `utility`, `alerts`, `plugin`), `crashed_version` and `crashed_build` (the app version
-    that crashed, which is the previous one when the report is found after an update; empty for helpers),
+    that crashed, which is the previous one when the report is found after an update; on a Mac from the note Ardia
+    keeps at launch, since macOS's report can name a newer one; `crashed_build` is empty for helpers),
     `crashed_engine_version` (helpers), `crash_termination` (`SIGNAL`, `CODESIGNING`…), and since #2371
     `crash_termination_code` (the report's termination code: the signal number for `SIGNAL`),
     `crash_termination_indicator` (the system's indicator as a fixed kind, its trailing code dropped: `trace_trap`,
@@ -354,8 +355,9 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     prebuilt release binary: `react-native-artifacts-<hermes-engine version in Podfile.lock>-hermes-ios-release.tar.gz`
     on Maven Central holds it unstripped (`destroot/Library/Frameworks/macosx`), and `atos -o … -l 0 <offset>` resolves
     a `hermes + 0x…` frame once `dwarfdump --uuid` matches the report's `crash_images` uuid.
-  - The dashboard's health table credits app crashes to `crashed_version` and lists a version that has crashes but no
-    usage in the window, with no rate.
+  - The dashboard's health table credits app crashes to the version their `Ardia` build ID was published with, or to
+    `crashed_version` when no published ID matches, and lists a version that has crashes but no usage in the window,
+    with no rate.
 - **Checks of the pipeline:** send with service `ardia-selftest` (or version `0.0.0-selftest`); the views
   leave those out.
 - **History and old versions:** `posthog_events` (`source = 'posthog-cloud'` in the view) is the history from

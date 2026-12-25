@@ -1,0 +1,708 @@
+---
+import { Image } from "astro:assets";
+import maui from "../../assets/agents/maui.webp";
+import { MAUI_DAYS } from "../../data/maui";
+import { SUPPORTED } from "../../data/agents";
+import AgentChat from "./AgentChat.astro";
+import AgentMark from "./AgentMark.astro";
+
+const dates = ["Friday", "Saturday", "Sunday"];
+const tabs = [
+  { title: "Three days on Maui", icon: "trip" },
+  { title: "Flight to Kahului", icon: "F" },
+  { title: "Hāmoa Beach - Wikipedia", icon: "wiki" },
+  { title: "Packing list", icon: "P" },
+];
+const beats = [1300, 1500, 1100, 1000, 2900, 2900, 3100];
+const reached = Array.from({ length: beats.length + 1 }, (_, index) => index + 1).join(" ");
+---
+
+<div class="demo" data-agent-demo data-beats={beats.join(" ")} data-step={beats.length + 1} data-state="done" data-reached={reached}>
+  <div class="stage" data-agent-start>
+  <div class="window">
+    <div class="sidebar" aria-hidden="true">
+      <div class="toolbar">
+        <i></i><i></i><i></i>
+        <svg class="toggle" viewBox="0 0 18 14" width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x=".65" y=".65" width="16.7" height="12.7" rx="2.6" /><path d="M6.6.8v12.4M2.8 3.6h1.7M2.8 5.7h1.7M2.8 7.8h1.7" /></svg>
+        <svg class="back" viewBox="0 0 9 14" width="9" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 1 1.5 7l6 6" /></svg>
+        <svg class="reload" viewBox="0 0 14 16" width="14" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.8 9A5.8 5.8 0 1 1 7 3.2h1.6M6.6 1l2.2 2.2-2.2 2.2" /></svg>
+      </div>
+      <div class="address">trips.example</div>
+      <div class="divider"></div>
+      {tabs.map(({ title, icon }, index) => (
+        <div class:list={["row", { current: index === 0 }]}>
+          <span class:list={["favicon", icon.length > 1 && icon]}>{icon === "wiki" ? "W" : icon === "trip" ? "" : icon}</span>
+          <span class="name">{title}</span>
+        </div>
+      ))}
+      <div class="row new">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M8 3v10M3 8h10" /></svg>
+        <span class="name">New Tab</span>
+        <svg viewBox="0 0 10 6" width="9" height="6" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="m1 1 4 4 4-4" /></svg>
+      </div>
+    </div>
+    <div class="page" aria-hidden="true">
+      <div class="map">
+        <div class="camera">
+          <Image src={maui} alt="" widths={[1200, 2000, 3000]} sizes="(max-width: 1000px) 330vw, 2200px" loading="lazy" decoding="async" />
+          <svg viewBox="0 180 1000 700" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            {MAUI_DAYS.map(({ route }, index) => (
+              <g data-day={index + 1}>
+                <path class="casing" d={route} pathLength="1" />
+                <path class="route" d={route} pathLength="1" />
+              </g>
+            ))}
+          </svg>
+          {MAUI_DAYS.map(({ stops }, index) => stops.map(({ name, x, y }, order) => (
+            <div class="place" data-day={index + 1} style={`left: ${x}%; top: ${y}%; --order: ${order}`}>
+              <i class="saved"></i>
+              <i class="pin">{order + 1}</i>
+              <span class:list={["place-name", { left: x > 80 || (index === 0 && order < 2) }]}>{name}</span>
+            </div>
+          )))}
+        </div>
+        <p class="credit">Terrain: Mapzen, USGS, NOAA</p>
+      </div>
+      <div class="plan">
+        <div class="trip">
+          <div><b>Maui</b><span>9 to 11 April</span></div>
+          <i class="avatar">A</i>
+        </div>
+        {MAUI_DAYS.map(({ miles, stops }, index) => (
+          <div class="day" data-day={index + 1}>
+            <div class="date"><b>{dates[index]}</b><span class="miles">{miles} mi</span></div>
+            <p class="empty">Nothing planned</p>
+            <ol>{stops.map(({ name }, order) => <li style={`--order: ${order}`}><i>{order + 1}</i>{name}</li>)}</ol>
+          </div>
+        ))}
+      </div>
+    </div>
+    <div class="pill" role="group" aria-label="Agent controls">
+      {SUPPORTED.map(({ id, name }, index) => <span class="mark" data-for={id} hidden={index > 0} title={`${name} is controlling Ardia`}><AgentMark agent={id} size={18} /></span>)}
+      <button class="stop" type="button" data-agent-stop>Stop</button>
+      <button class="hide" type="button" data-agent-hide aria-label="Hide control pill"><svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" aria-hidden="true"><path d="m1.5 1.5 9 9M10.5 1.5l-9 9" /></svg></button>
+    </div>
+  </div>
+    <div class="chats">
+      {SUPPORTED.map(({ id }, index) => <div data-for={id} hidden={index > 0}><AgentChat agent={id} /></div>)}
+    </div>
+  </div>
+  <button class="replay" type="button" data-agent-replay>
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.2v2.9h-2.9" /></svg>
+    Replay
+  </button>
+</div>
+
+<style>
+  .demo {
+    container-type: inline-size;
+    position: relative;
+    --ring: rgb(99 149 252 / 0.45);
+    --system: "Inter", "Inter Fallback", sans-serif;
+  }
+  .demo [hidden] {
+    display: none;
+  }
+  .stage {
+    position: relative;
+    height: clamp(484px, 100svh - 346px, min(560px, 60cqw - 156px));
+  }
+  .chats {
+    position: absolute;
+    top: 54px;
+    right: 0;
+    bottom: 22px;
+    width: 322px;
+  }
+  .chats > div {
+    height: 100%;
+  }
+  .replay {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 14px);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    background: none;
+    color: var(--ink-3);
+    font: 600 0.875rem var(--sans);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .window {
+    position: relative;
+    isolation: isolate;
+    width: calc(100% - 254px);
+    height: 100%;
+    overflow: hidden;
+    border-radius: 16px;
+    background: linear-gradient(#c3d5e9, #d5e1ef);
+    box-shadow: 0 0 0 0.5px rgb(15 24 44 / 0.22), 0 18px 44px -14px rgb(15 24 44 / 0.24);
+    color: #000;
+    font-family: var(--system);
+    font-size: 13px;
+    line-height: 1.3;
+    letter-spacing: 0;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .sidebar {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 190px;
+    padding: 46px 9px 0;
+  }
+  .toolbar > * {
+    position: absolute;
+    top: 24px;
+    translate: -50% -50%;
+    opacity: 0.8;
+  }
+  .toolbar i {
+    left: 25px;
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: #ec6b60;
+    box-shadow: inset 0 0 0 0.5px rgb(0 0 0 / 0.18);
+    opacity: 1;
+  }
+  .toolbar i:nth-child(2) {
+    left: 48px;
+    background: #f4bf4f;
+  }
+  .toolbar i:nth-child(3) {
+    left: 71px;
+    background: #61c554;
+  }
+  .toolbar .toggle {
+    left: 102px;
+  }
+  .toolbar .back {
+    left: 133px;
+    opacity: 0.3;
+  }
+  .toolbar .reload {
+    left: 164px;
+  }
+  .address {
+    display: flex;
+    align-items: center;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: 10px;
+    background: #dae5f2;
+    box-shadow: inset 0 0 0 0.5px rgb(15 24 44 / 0.14), inset 0 -1px 0 rgb(255 255 255 / 0.5);
+    font-weight: 500;
+  }
+  .divider {
+    height: 1px;
+    margin: 13px 9px 12px;
+    background: repeating-linear-gradient(90deg, rgb(0 0 0 / 0.13) 0 3px, transparent 3px 6px);
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 34px;
+    margin-bottom: 3px;
+    padding: 0 9px;
+    border-radius: 10px;
+    color: rgb(0 0 0 / 0.68);
+  }
+  .row.current {
+    background: rgb(255 255 255 / 0.7);
+    box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.9), 0 1px 5px rgb(15 24 44 / 0.12);
+    color: #000;
+  }
+  .name {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    mask-image: linear-gradient(90deg, #000 calc(100% - 26px), transparent);
+  }
+  .favicon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    background: rgb(0 0 0 / 0.14);
+    font-size: 9px;
+    font-weight: 600;
+  }
+  .favicon.wiki {
+    background: #fff;
+    color: #000;
+    font: 400 12px Georgia, serif;
+  }
+  .favicon.trip {
+    background: linear-gradient(135deg, #ffd24a 50%, #1c6b86 50%);
+  }
+  .row.new {
+    background: rgb(15 24 44 / 0.07);
+    color: rgb(0 0 0 / 0.5);
+  }
+  .page {
+    position: absolute;
+    inset: 9px 9px 9px 190px;
+    overflow: hidden;
+    border-radius: 8px;
+    background: #fff;
+  }
+  .page::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    border: 2px solid var(--ring);
+    border-radius: inherit;
+    opacity: 0;
+  }
+
+
+  .map {
+    --cx: calc(50cqw + 62px);
+    --cy: 50cqh;
+    --size: max(115cqw, 146cqh);
+    --fx: 0.623;
+    --fy: 0.494;
+    --zoom: 1;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    background: #1c5876;
+    container-type: size;
+  }
+  .camera {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: var(--size);
+    aspect-ratio: 10 / 7;
+    transform-origin: 0 0;
+    transform: translate(calc(var(--cx) - var(--fx) * var(--zoom) * var(--size)), calc(var(--cy) - var(--fy) * var(--zoom) * var(--size) * 0.7)) scale(var(--zoom));
+  }
+  .camera > :is(img, svg) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  [data-day="1"] { --day: #ffd24a; }
+  [data-day="2"] { --day: #ff9364; }
+  [data-day="3"] { --day: #ffb3dc; }
+  .casing,
+  .route {
+    stroke: rgb(20 34 36 / 0.55);
+    stroke-width: calc(6px / var(--zoom));
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  .route {
+    stroke: var(--day);
+    stroke-width: calc(3.4px / var(--zoom));
+  }
+  .place {
+    position: absolute;
+    width: 0;
+    height: 0;
+    transform: scale(calc(1 / var(--zoom)));
+  }
+  .saved,
+  .pin {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    font-style: normal;
+  }
+  .saved {
+    inset: -5px;
+    background: #fff;
+    box-shadow: 0 0 0 3px rgb(20 34 36 / 0.35);
+  }
+  .pin {
+    inset: -11px;
+    background: var(--day);
+    box-shadow: 0 0 0 2px #fff, 0 3px 8px rgb(20 34 36 / 0.4);
+    color: #241a20;
+    font-size: 12px;
+    font-weight: 700;
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  .place-name {
+    position: absolute;
+    top: 0;
+    left: 19px;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    text-shadow: 0 0 3px rgb(16 32 38 / 0.9), 0 1px 8px rgb(16 32 38 / 0.8);
+    translate: 0 -50%;
+    opacity: 0;
+  }
+  .place-name.left {
+    right: 19px;
+    left: auto;
+  }
+  .credit {
+    position: absolute;
+    left: 10px;
+    bottom: 7px;
+    color: rgb(255 255 255 / 0.65);
+    font-size: 10px;
+  }
+
+  .plan {
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    width: 174px;
+    padding: 12px 10px;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 10px 30px rgb(12 40 52 / 0.26);
+  }
+  .trip,
+  .date {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .trip b {
+    display: block;
+    font-size: 22px;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+  }
+  .trip span,
+  .miles,
+  .empty {
+    color: rgb(0 0 0 / 0.55);
+  }
+  .avatar {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: #1c6b86;
+    color: #fff;
+    font-style: normal;
+    font-weight: 600;
+  }
+  .day {
+    position: relative;
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgb(0 0 0 / 0.09);
+  }
+  .date {
+    font-size: 14px;
+  }
+  .miles {
+    font-size: 12px;
+  }
+  .empty {
+    position: absolute;
+    margin-top: 8px;
+  }
+  ol {
+    display: grid;
+    gap: 5px;
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  li i {
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--day);
+    font-size: 10px;
+    font-style: normal;
+    font-weight: 700;
+  }
+
+  .pill {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    height: 32px;
+    border-radius: 16px;
+    background: rgb(255 255 255 / 0.8);
+    box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.07), 0 2px 12px rgb(0 0 0 / 0.1);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+  .pill {
+    bottom: 21px;
+    left: calc(50% - 40px);
+    width: 80px;
+    padding: 0 4px 0 6px;
+    overflow: hidden;
+    opacity: 0;
+    visibility: hidden;
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 20px;
+    margin-right: 6px;
+  }
+  .pill button {
+    flex: none;
+    padding: 0;
+    border: 0;
+    color: #000;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .stop {
+    width: 44px;
+    height: 24px;
+    border-radius: 12px;
+    background: rgb(0 0 0 / 0.055);
+    font: 500 12px var(--system);
+  }
+  .stop::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    right: auto;
+    width: 80px;
+  }
+  .hide {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 32px;
+    margin-left: 4px;
+    background: none;
+    opacity: 0.5;
+  }
+  .pill:has(.hide:focus-visible) {
+    width: 110px;
+  }
+
+
+  .demo[data-state="running"][data-reached~="3"] .pill {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 150ms cubic-bezier(0.33, 1, 0.68, 1), transform 150ms cubic-bezier(0.33, 1, 0.68, 1), width 150ms cubic-bezier(0.33, 1, 0.68, 1);
+  }
+  .demo:is([data-state="stopped"], [data-state="done"]) .pill {
+    transition: opacity 150ms cubic-bezier(0.11, 0, 0.5, 0) 3s, transform 150ms cubic-bezier(0.11, 0, 0.5, 0) 3s, visibility 0s 3150ms;
+  }
+  .demo[data-pill-hidden][data-state][data-step] .pill {
+    visibility: hidden;
+    transition: none;
+  }
+  .demo[data-state="running"][data-reached~="4"] {
+    & .current {
+      box-shadow: inset 0 0 0 1.5px var(--ring);
+    }
+    & .page::after {
+      opacity: 1;
+    }
+  }
+  .demo[data-reached~="5"] [data-day="1"],
+  .demo[data-reached~="6"] [data-day="2"],
+  .demo[data-reached~="7"] [data-day="3"] {
+    & .pin {
+      opacity: 1;
+      transform: none;
+      transition: opacity 160ms ease calc(500ms + var(--order) * 550ms), transform 260ms var(--ease-out) calc(500ms + var(--order) * 550ms);
+    }
+    & :is(.casing, .route) {
+      stroke-dashoffset: 0;
+      opacity: 1;
+    }
+    & .empty {
+      opacity: 0;
+    }
+  }
+  .demo:not([data-reached~="5"]) [data-day="1"],
+  .demo:not([data-reached~="6"]) [data-day="2"],
+  .demo:not([data-reached~="7"]) [data-day="3"] {
+    & :is(li, .miles) {
+      opacity: 0;
+    }
+  }
+  .demo[data-step="5"] [data-day="1"] .place-name,
+  .demo[data-step="6"] [data-day="2"] .place-name,
+  .demo[data-step="7"] [data-day="3"] .place-name {
+    opacity: 1;
+    transition: opacity 200ms ease calc(560ms + var(--order) * 550ms);
+  }
+  .demo:not([data-step="0"]) :is(li, .miles) {
+    transition: opacity 200ms ease calc(var(--order, 0) * 550ms);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .replay:hover {
+      color: var(--ink);
+    }
+    .pill:hover {
+      width: 110px;
+    }
+    .stop:hover {
+      background: rgb(0 0 0 / 0.1);
+    }
+    .hide:hover {
+      opacity: 0.8;
+    }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .demo[data-step="5"] .map {
+      --fx: 0.437;
+      --fy: 0.36;
+      --zoom: 2;
+    }
+    .demo[data-step="6"] .map {
+      --fx: 0.634;
+      --fy: 0.45;
+      --zoom: 1.9;
+    }
+    .demo[data-step="7"] .map {
+      --fx: 0.734;
+      --fy: 0.44;
+      --zoom: 1.6;
+    }
+    .demo:not([data-step="0"]) :is(.camera, .place) {
+      transition: transform 1300ms var(--ease-in-out);
+    }
+    .demo:not([data-step="0"]) :is(.casing, .route) {
+      transition: stroke-dashoffset 1500ms var(--ease-in-out) 600ms, stroke-width 1300ms var(--ease-in-out);
+    }
+    .pill {
+      transform: translateY(6px);
+    }
+    .demo[data-state="running"][data-reached~="3"] .pill {
+      transform: none;
+    }
+  }
+
+  @media (1000px < width <= 1270px) {
+    .stage {
+      height: clamp(484px, 100svh - 346px, min(560px, 60cqw - 40px));
+    }
+    .sidebar {
+      width: 100%;
+    }
+    .sidebar .row,
+    .divider {
+      display: none;
+    }
+    .address {
+      position: absolute;
+      inset: 8px 12px auto 190px;
+      height: 30px;
+    }
+    .page {
+      top: 46px;
+      left: 9px;
+    }
+    .plan {
+      width: 158px;
+      padding-inline: 8px;
+    }
+    .map {
+      --cx: calc(50cqw + 54px);
+    }
+  }
+
+  @media (max-width: 1000px) {
+    .replay {
+      position: static;
+      margin: 8px auto 0;
+    }
+    .stage {
+      height: auto;
+    }
+    .chats {
+      position: relative;
+      inset: auto;
+      width: auto;
+      margin: -12px 10px 0;
+    }
+    .chats > div {
+      height: 236px;
+    }
+    .window {
+      width: auto;
+      height: 480px;
+    }
+    .sidebar {
+      display: none;
+    }
+    .page {
+      left: 9px;
+    }
+    .plan {
+      inset: 0 0 auto;
+      width: auto;
+      height: 222px;
+      padding: 12px 14px;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    .map {
+      --cx: 50cqw;
+      --fx: 0.624;
+      --size: max(176cqw, 150cqh);
+      inset: 222px 0 0;
+    }
+    .saved {
+      inset: -4px;
+    }
+    .pin {
+      inset: -8px;
+      font-size: 10px;
+    }
+    .trip span {
+      display: none;
+    }
+    .day {
+      margin-top: 8px;
+      padding-top: 8px;
+    }
+    .empty {
+      margin-top: 3px;
+    }
+    ol {
+      display: flex;
+      gap: 10px;
+      margin-top: 4px;
+      font-size: 11px;
+    }
+    li {
+      gap: 0;
+    }
+    li i {
+      display: none;
+    }
+    .credit {
+      display: none;
+    }
+  }
+</style>

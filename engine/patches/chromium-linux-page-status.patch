@@ -59,3 +59,103 @@
    content::RenderWidgetHostView* view = render_widget_host->GetView();
    if (view && !render_widget_host->GetView()->IsHTMLFormPopup()) {
      TabDialogs::FromWebContents(source)->HideHungRendererDialog(
+--- a/chrome/browser/ui/views/hung_renderer_view.cc
++++ b/chrome/browser/ui/views/hung_renderer_view.cc
+@@ -49,6 +49,17 @@
+ #include "ui/views/layout/box_layout.h"
+ #include "ui/views/widget/widget.h"
+ 
++#if BUILDFLAG(IS_LINUX)
++#include <signal.h>
++
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/strings/string_split.h"
++#include "base/task/thread_pool.h"
++#include "base/time/time.h"
++#endif
++
+ using content::WebContents;
+ 
+ namespace {
+@@ -63,7 +74,64 @@
+   kClose = 2,
+   kMaxValue = kClose,
+ };
++
++#if BUILDFLAG(IS_LINUX)
++constexpr base::TimeDelta kArdiaExitCheckInterval = base::Milliseconds(250);
++constexpr base::TimeDelta kArdiaExitLimit = base::Seconds(8);
++constexpr base::TimeDelta kArdiaExitLimitWhileTraced = base::Seconds(30);
++
++std::string ArdiaReadProcess(base::ProcessId pid, const char* name) {
++  std::string text;
++  if (!base::ReadFileToString(base::FilePath("/proc")
++                                  .Append(base::NumberToString(pid))
++                                  .Append(name),
++                              &text)) {
++    text.clear();
++  }
++  return text;
++}
++
++std::string ArdiaProcessStart(base::ProcessId pid) {
++  const std::string stat = ArdiaReadProcess(pid, "stat");
++  const size_t name_end = stat.rfind(") ");
++  if (name_end == std::string::npos) {
++    return std::string();
++  }
++  const std::vector<std::string> fields =
++      base::SplitString(stat.substr(name_end + 2), " ", base::KEEP_WHITESPACE,
++                        base::SPLIT_WANT_ALL);
++  return fields.size() > 19 ? fields[19] : std::string();
++}
+ 
++void ArdiaEndExitedPage(base::ProcessId pid,
++                        std::string start,
++                        base::TimeTicks chosen) {
++  const std::string status = ArdiaReadProcess(pid, "status");
++  const bool dumping =
++      status.find("\nCoreDumping:\t1\n") != std::string::npos;
++  const bool traced = status.find("\nTracerPid:\t0\n") == std::string::npos;
++  const base::TimeDelta waited = base::TimeTicks::Now() - chosen;
++  const bool due =
++      dumping ||
++      waited >= (traced ? kArdiaExitLimitWhileTraced : kArdiaExitLimit);
++  if (start.empty() || ArdiaProcessStart(pid) != start) {
++    return;
++  }
++  if (due) {
++    kill(pid, SIGKILL);
++    return;
++  }
++  base::ThreadPool::PostDelayedTask(
++      FROM_HERE, {base::MayBlock()},
++      base::BindOnce(&ArdiaEndExitedPage, pid, std::move(start), chosen),
++      kArdiaExitCheckInterval);
++}
++
++void ArdiaWatchExitedPage(base::ProcessId pid, base::TimeTicks chosen) {
++  ArdiaEndExitedPage(pid, ArdiaProcessStart(pid), chosen);
++}
++#endif
++
+ }  // namespace
+ 
+ ///////////////////////////////////////////////////////////////////////////////
+@@ -457,6 +525,14 @@
+     // A generic |CrashDumpHungChildProcess()| is not implemented for Linux.
+     // Instead we send an explicit IPC to crash on the renderer's IO thread.
+     rph->CrashHungProcess();
++#if BUILDFLAG(IS_LINUX)
++    if (rph->GetProcess().IsValid()) {
++      base::ThreadPool::PostTask(
++          FROM_HERE, {base::MayBlock()},
++          base::BindOnce(&ArdiaWatchExitedPage, rph->GetProcess().Pid(),
++                         base::TimeTicks::Now()));
++    }
++#endif
+ #else
+     // Try to generate a crash report for the hung process.
+     CrashDumpHungChildProcess(rph->GetProcess().Handle());

@@ -14,9 +14,9 @@ pub use platform::{
     focus_fullscreen_window, forget_external_asks, generation, go_back, go_forward, has,
     held_count, held_in_store, history_save_scheduled, history_saved_by, hold_retiring, holds,
     is_held_in_fullscreen, is_in_fullscreen, keep_copied_history, live_tab_for, load, open,
-    open_blocked, picture, popup_decisions_waiting, profile_of, recolor_backdrop, release_retiring,
-    reload, resolve_external, retiring_tabs, retiring_view, set_history_dir, set_muted,
-    set_visible, set_zoom, shown_in_window, stop, stop_capture, stop_finding, view,
+    open_blocked, pages_before, picture, popup_decisions_waiting, profile_of, recolor_backdrop,
+    release_retiring, reload, resolve_external, retiring_tabs, retiring_view, set_history_dir,
+    set_muted, set_visible, set_zoom, shown_in_window, stop, stop_capture, stop_finding, view,
     view_has_fullscreen_window, when_fullscreen_exits, zoom_step,
 };
 
@@ -64,6 +64,12 @@ pub fn without_default_zooms<K>(zooms: &mut std::collections::HashMap<K, f64>, d
     zooms.retain(|_, kept| (*kept - default).abs() >= 0.001);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningHistory {
+    Saved,
+    Fresh,
+}
+
 #[derive(Clone)]
 pub struct PageSpec {
     pub tab: TabId,
@@ -76,6 +82,7 @@ pub struct PageSpec {
     pub hidden_until_painted: bool,
     pub backdrop: Option<Rgba>,
     pub generation: u64,
+    pub history: OpeningHistory,
     pub sink: WebKitSink,
 }
 

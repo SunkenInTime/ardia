@@ -22,9 +22,22 @@ extern const char kHandOffSentinel[] __attribute__((used, retain)) = "Ardia hand
 
 namespace {
 
+constexpr char kWebLinksOnly[] __attribute__((used, retain)) = "--ardia-hand-off-only";
 constexpr size_t kMessageLimit = 512;
 constexpr uint32_t kReplacement = 0xfffd;
 constexpr std::string_view kDeleted = " (deleted)";
+constexpr std::pair<uint32_t, uint32_t> kUnsafeRanges[] = {
+    {0x0000, 0x0020},
+    {0x007f, 0x00a0},
+    {0x00ad, 0x00ad},
+    {0x1680, 0x1680},
+    {0x180e, 0x180e},
+    {0x2000, 0x200f},
+    {0x2028, 0x202f},
+    {0x205f, 0x2064},
+    {0x3000, 0x3000},
+    {0xfeff, 0xfeff},
+};
 
 class SystemClock final : public Pacer {
  public:
@@ -269,6 +282,71 @@ void AppendJsonString(std::string& out, std::string_view text) {
     }
   }
   out.push_back('"');
+}
+
+struct Utf8Character {
+  uint32_t code = kReplacement;
+  size_t length = 1;
+};
+
+Utf8Character Utf8CharacterAt(std::string_view text, size_t at) {
+  const unsigned char lead = static_cast<unsigned char>(text[at]);
+  if (lead < 0x80) return {lead, 1};
+  size_t length = 0;
+  uint32_t code = 0;
+  if (lead >= 0xc2 && lead <= 0xdf) {
+    length = 2;
+    code = lead & 0x1f;
+  } else if (lead >= 0xe0 && lead <= 0xef) {
+    length = 3;
+    code = lead & 0x0f;
+  } else if (lead >= 0xf0 && lead <= 0xf4) {
+    length = 4;
+    code = lead & 0x07;
+  }
+  if (length == 0 || at + length > text.size()) return {};
+  for (size_t next = 1; next < length; ++next) {
+    const unsigned char byte = static_cast<unsigned char>(text[at + next]);
+    if ((byte & 0xc0) != 0x80) return {};
+    code = (code << 6) | (byte & 0x3f);
+  }
+  if ((length == 3 && code < 0x800) || (length == 4 && (code < 0x10000 || code > 0x10ffff)) ||
+      (code >= 0xd800 && code < 0xe000)) {
+    return {};
+  }
+  return {code, length};
+}
+
+std::optional<std::string> EncodedWebLink(std::string_view url) {
+  static constexpr char kHex[] = "0123456789ABCDEF";
+  if (!ardia::linux_open_urls::ShellTakesUrl(url, ardia::linux_open_urls::LinkScope::kWebOnly)) return std::nullopt;
+  const size_t authority = url.find("://") + 3;
+  const size_t authority_end = std::min(url.find_first_of("/?#\\", authority), url.size());
+  if (authority_end == authority) return std::nullopt;
+  std::string out;
+  for (size_t at = 0; at < url.size();) {
+    const Utf8Character character = Utf8CharacterAt(url, at);
+    const bool invalid = character.code == kReplacement && character.length == 1;
+    const std::string_view bytes = invalid ? std::string_view("\xef\xbf\xbd") : url.substr(at, character.length);
+    const bool unsafe = invalid || std::ranges::any_of(kUnsafeRanges, [&](const std::pair<uint32_t, uint32_t>& range) {
+      return character.code >= range.first && character.code <= range.second;
+    });
+    if (!unsafe) {
+      out.append(bytes);
+    } else if (at < authority_end) {
+      return std::nullopt;
+    } else {
+      for (const char c : bytes) {
+        const unsigned char byte = static_cast<unsigned char>(c);
+        out.push_back('%');
+        out.push_back(kHex[byte >> 4]);
+        out.push_back(kHex[byte & 0xf]);
+      }
+    }
+    at += character.length;
+  }
+  if (out.size() > ardia::linux_open_urls::kUrlBytes) return std::nullopt;
+  return out;
 }
 
 std::string Seconds(int64_t milliseconds = kWaitMilliseconds) {
@@ -810,15 +888,15 @@ Outcome Hand(const Launch& launch,
   if (sent.opened < takeable.asked) {
     const std::string why = sent.problem.empty() ? Shortfall(takeable) : sent.problem;
     if (sent.opened == 0) return refuse(why);
-    return Failed(who + " is running with " + folder + ", but it opened only " + std::to_string(sent.opened) + " of " +
+    return Failed(who + " is running with " + folder + ", but it accepted only " + std::to_string(sent.opened) + " of " +
                   std::to_string(takeable.asked) + " links, because " + why + ".");
   }
   Outcome outcome;
   outcome.verdict = Verdict::kHandedOff;
   if (takeable.asked == 1) {
-    outcome.out = Line(who + " is running with " + folder + ", so it opened the link.");
+    outcome.out = Line(who + " is running with " + folder + ", so it accepted the link.");
   } else {
-    outcome.out = Line(who + " is running with " + folder + ", so it opened the " + std::to_string(takeable.asked) +
+    outcome.out = Line(who + " is running with " + folder + ", so it accepted the " + std::to_string(takeable.asked) +
                        " links.");
   }
   return outcome;
@@ -915,42 +993,15 @@ std::string Printable(std::string_view text) {
       ++at;
       continue;
     }
-    size_t length = 0;
-    uint32_t code = 0;
-    if (lead >= 0xc2 && lead <= 0xdf) {
-      length = 2;
-      code = lead & 0x1f;
-    } else if (lead >= 0xe0 && lead <= 0xef) {
-      length = 3;
-      code = lead & 0x0f;
-    } else if (lead >= 0xf0 && lead <= 0xf4) {
-      length = 4;
-      code = lead & 0x07;
-    }
-    bool valid = length != 0 && at + length <= text.size();
-    for (size_t next = 1; valid && next < length; ++next) {
-      const unsigned char byte = static_cast<unsigned char>(text[at + next]);
-      if ((byte & 0xc0) != 0x80) {
-        valid = false;
-      } else {
-        code = (code << 6) | (byte & 0x3f);
-      }
-    }
-    if (valid && ((length == 3 && code < 0x800) || (length == 4 && (code < 0x10000 || code > 0x10ffff)) ||
-                  (code >= 0xd800 && code < 0xe000))) {
-      valid = false;
-    }
-    if (!valid) {
+    const Utf8Character character = Utf8CharacterAt(text, at);
+    if (character.code == kReplacement) {
       out.append("\xef\xbf\xbd");
-      ++at;
-      continue;
-    }
-    if (code < 0xa0) {
-      escape(out, "\\u00", code);
+    } else if (character.code < 0xa0) {
+      escape(out, "\\u00", character.code);
     } else {
-      out.append(text.substr(at, length));
+      out.append(text.substr(at, character.length));
     }
-    at += length;
+    at += character.length;
   }
   return out;
 }
@@ -1615,6 +1666,35 @@ Outcome HandOffAfterSingleton(const Launch& launch,
     return Failed("The Ardia that was using " + launch.data_dir + " quit before it took this launch. Open Ardia again.");
   }
   return outcome;
+}
+
+Outcome HandOffWebLinksOnly(const std::string& data_dir,
+                            const std::vector<std::string>& argv,
+                            ardia::linux_open_urls::Activation activation,
+                            Pacer& pacer) {
+  if (argv.size() < 3 || argv[1] != kWebLinksOnly) {
+    return Failed("Expected only web links for the running Ardia.");
+  }
+  if (argv.size() - 2 > ardia::linux_open_urls::kLaunchUrls) {
+    return Failed("Ardia takes at most " + std::to_string(ardia::linux_open_urls::kLaunchUrls) + " links at once.");
+  }
+  std::vector<std::string> urls;
+  for (size_t index = 2; index < argv.size(); ++index) {
+    std::optional<std::string> url = EncodedWebLink(argv[index]);
+    if (!url) {
+      return Failed("No links sent. Each link must be an HTTP or HTTPS URL with a host, at most " +
+                    std::to_string(ardia::linux_open_urls::kUrlBytes) +
+                    " bytes once encoded, without ASCII spaces or control characters. "
+                    "The part before its path can't have Unicode spaces, invisible characters or invalid UTF-8.");
+    }
+    urls.push_back(std::move(*url));
+  }
+  const Launch launch{data_dir, argv, [&urls] { return urls; }, std::move(activation)};
+  Outcome result = HandOffToEarlier(launch, pacer, [] {}, false);
+  if (result.verdict == Verdict::kContinue) {
+    return Failed("No running Ardia took the links. Open Ardia first and try again.");
+  }
+  return result;
 }
 
 Outcome HandOffToEarlier(const Launch& launch,

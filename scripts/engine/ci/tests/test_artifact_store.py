@@ -492,22 +492,100 @@ class GitHubApiTest(ArtifactStoreTestBase):
         request = self.urlopen.call_args.args[0]
         self.assertEqual(request.get_header("User-agent"), f"ardia-engine-ci ({artifact_store.REPO})")
 
-    def test_api_waits_for_primary_limit_reset_with_a_cap(self):
-        for reset, delay in (("1012", 12), ("9000", artifact_store.BACKOFF_CAP), ("invalid", 0.5)):
-            with self.subTest(reset=reset), mock.patch.object(artifact_store, "NOW", return_value=1000, create=True):
+    def test_api_waits_for_primary_limit_reset_within_budget(self):
+        for reset, delay in (("1012", 13.0), ("1829", 830.0), ("invalid", 0.5)):
+            with self.subTest(reset=reset), mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True):
                 self.sleeps.clear()
                 error = http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset})
                 self.assertEqual(self.request(error, io.BytesIO(b'{"id":1}')), {"id": 1})
                 self.assertEqual(self.sleeps, [delay])
                 self.assertTrue(error.closed)
 
-    def test_api_retries_secondary_limits_by_header_or_body(self):
-        for headers, body, delay in (({"Retry-After": "4"}, b"", 4),
-                                     ({}, b'{"message":"Secondary RATE LIMIT"}', 0.5)):
-            with self.subTest(headers=headers):
+    def test_api_fails_fast_when_primary_limit_reset_exceeds_budget(self):
+        with mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            error = http_error(
+                403,
+                {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "9000"},
+                artifact_store.API + self.PATH,
+                b'{"message":"API rate limit exceeded for installation."}',
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.request(error)
+            self.assertIs(ctx.exception, error)
+            self.assertEqual(self.sleeps, [])
+            self.assertTrue(error.closed)
+            log = stderr.getvalue()
+            self.assertIn("X-RateLimit-Remaining=0", log)
+            self.assertIn("X-RateLimit-Reset=9000", log)
+            self.assertIn("exceeds budget", log)
+            self.assertIn("API rate limit exceeded for installation.", log)
+
+    def test_api_retries_secondary_limits_and_429_headers_case_insensitively(self):
+        http_date = "Thu, 01 Jan 1970 00:17:40 GMT"
+        for code, headers, body, delay in (
+            (403, {"Retry-After": "4"}, b"", 4.0),
+            (403, {"retry-after": "60"}, b"", 60.0),
+            (429, {"Retry-After": http_date}, b"", 60.0),
+            (429, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1090"}, b"", 91.0),
+            (403, {}, b'{"message":"Secondary RATE LIMIT"}', 0.5),
+        ):
+            with self.subTest(code=code, headers=headers), \
+                    mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True):
                 self.sleeps.clear()
-                self.assertEqual(self.request(http_error(403, headers, body=body), io.BytesIO(b"{}")), {})
+                self.assertEqual(self.request(http_error(code, headers, body=body), io.BytesIO(b"{}")), {})
                 self.assertEqual(self.sleeps, [delay])
+
+    def test_api_enforces_cumulative_rate_limit_budget(self):
+        with mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr:
+            first = http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700"})
+            second = http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1700"},
+                                artifact_store.API + self.PATH, b'{"message":"API rate limit exceeded"}')
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                self.request(first, second)
+            self.assertIs(ctx.exception, second)
+            self.assertEqual(self.sleeps, [701.0])
+            self.assertIn("exceeds budget", stderr.getvalue())
+
+    def test_redirect_location_waits_for_rate_limit_reset_beyond_backoff_cap(self):
+        class RateLimitedRedirectOpener:
+            def __init__(self):
+                self.calls = 0
+
+            def open(self, request, timeout=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1120"})
+                raise http_error(302, {"Location": "https://blob.example/signed"})
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
+                mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                mock.patch.object(artifact_store.urllib.request, "build_opener", return_value=RateLimitedRedirectOpener()):
+            location = artifact_store.redirect_location(
+                {"id": 7, "name": "engine-part"},
+                sleep=self.sleeps.append,
+                uniform=self.uniform,
+            )
+        self.assertEqual(location, "https://blob.example/signed")
+        self.assertEqual(self.sleeps, [121.0])
+
+    def test_trusted_run_fails_closed_and_never_caches_api_errors(self):
+        artifact_store._runs.clear()
+        for error in (
+            http_error(403, {"X-RateLimit-Remaining": "10"}, artifact_store.API + self.PATH,
+                       b'{"message":"Resource not accessible by integration"}'),
+            http_error(403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "9000"},
+                       artifact_store.API + self.PATH, b'{"message":"API rate limit exceeded"}'),
+        ):
+            with self.subTest(remaining=error.headers.get("X-RateLimit-Remaining")), \
+                    mock.patch.dict(os.environ, {"GH_TOKEN": "test-token"}), \
+                    mock.patch.object(artifact_store, "NOW", return_value=1000.0, create=True), \
+                    mock.patch.object(artifact_store, "SLEEP", self.sleeps.append), \
+                    mock.patch.object(artifact_store.urllib.request, "urlopen", side_effect=error):
+                with self.assertRaises(urllib.error.HTTPError):
+                    artifact_store.trusted_run(99, "main")
+                self.assertNotIn(99, artifact_store._runs)
 
     def test_exhausted_body_only_limit_is_recoverable_after_close(self):
         errors = [http_error(403, url=artifact_store.API + self.PATH, body=b"API rate limit exceeded")
@@ -1690,6 +1768,212 @@ class KeepAliveAndInlineDigestsTest(ArtifactStoreTestBase):
             with mock.patch.object(snapshot_index.tree_scan, "digest", side_effect=AssertionError("should not re-read disk")):
                 verified = snapshot_index.verify_parts(index, str(parts))
             self.assertEqual(verified["pieces"], [base_sha])
+
+    @unittest.skipUnless(shutil.which("zstd") and (shutil.which("bsdtar") or shutil.which("tar")), "zstd and tar")
+    def test_fetch_tree_streaming_unpack_handles_out_of_order_parts_fallback_and_corrupt_digest(self):
+        import hashlib
+        import subprocess
+        import tarfile
+
+        def make_tar_zst(files):
+            tar_buf = io.BytesIO()
+            with tarfile.open(fileobj=tar_buf, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for rel, content in files.items():
+                    data = content.encode()
+                    info = tarfile.TarInfo(rel)
+                    info.size = len(data)
+                    info.mode = 0o644
+                    tf.addfile(info, io.BytesIO(data))
+            return subprocess.run(["zstd", "-1", "-q", "-c"], input=tar_buf.getvalue(), check=True, capture_output=True).stdout
+
+        def make_zst(text):
+            return subprocess.run(["zstd", "-1", "-q", "-c"], input=text.encode(), check=True, capture_output=True).stdout
+
+        base_archive = make_tar_zst({"src/a.txt": "from-base", "src/keep.txt": "keep"})
+        split_at = len(base_archive) // 2
+        base_1, base_2 = base_archive[:split_at], base_archive[split_at:]
+        overlay_archive = make_tar_zst({"src/a.txt": "from-overlay"})
+        out_archive = make_tar_zst({"out/app.bin": "built"})
+        listing_bytes = make_zst("src/a.txt\n")
+
+        prefix = "engine-mac-gen-x-27"
+        key = "k" * 32
+        base_sha = hashlib.sha256(base_archive).hexdigest()
+        b1_sha = hashlib.sha256(base_1).hexdigest()
+        b2_sha = hashlib.sha256(base_2).hexdigest()
+        index = {
+            "format": 1,
+            "prefix": prefix,
+            "run": "300-1",
+            "commit": "abcdef",
+            "complete": True,
+            "base": {
+                "sha256": base_sha,
+                "count": 2,
+                "keys": [f"{prefix}-base-{base_sha[:16]}-1", f"{prefix}-base-{base_sha[:16]}-2"],
+                "pieces": [b1_sha, b2_sha],
+            },
+            "overlay": {"sha256": hashlib.sha256(overlay_archive).hexdigest(), "key": f"{prefix}-overlay-300-1"},
+            "out": {"sha256": hashlib.sha256(out_archive).hexdigest(), "key": f"{prefix}-out-300-1"},
+            "listing": {"sha256": hashlib.sha256(listing_bytes).hexdigest(), "key": f"{prefix}-listing-300-1"},
+            "base_new": False,
+        }
+        with mock.patch.dict(os.environ, {"TRIPWIRE_KEY": key}):
+            index["mac"] = snapshot_index.signature(index)
+
+        streaming_order = [folder for folder, _, _ in artifact_store.part_jobs(index, self.tmp / "p", streaming=True)]
+        self.assertEqual(streaming_order, ["listing", "overlay", "base-1", "out", "base-2"])
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "secret-gh", "TRIPWIRE_KEY": "secret-tripwire", "KEEP_ME": "yes"}):
+            clean = artifact_store.sanitized_unpack_env()
+            self.assertNotIn("GH_TOKEN", clean)
+            self.assertNotIn("TRIPWIRE_KEY", clean)
+            self.assertEqual(clean["KEEP_ME"], "yes")
+
+        part_map = {
+            index["base"]["keys"][0]: ("piece", base_1),
+            index["base"]["keys"][1]: ("piece", base_2),
+            index["overlay"]["key"]: ("part.tar.zst", overlay_archive),
+            index["out"]["key"]: ("part.tar.zst", out_archive),
+            index["listing"]["key"]: ("listing.zst", listing_bytes),
+        }
+        base2_done = threading.Event()
+
+        def fake_fetch_artifact(name, dest, branch):
+            if name == index["base"]["keys"][0]:
+                base2_done.wait(timeout=5)
+            fname, body = part_map[name]
+            dest = pathlib.Path(dest)
+            dest.mkdir(parents=True, exist_ok=True)
+            target = dest / fname
+            target.write_bytes(body)
+            st = os.lstat(target)
+            digests = getattr(artifact_store._stream_ctx, "digests", None)
+            if digests is not None:
+                digests[fname] = {
+                    "sha256": hashlib.sha256(body).hexdigest(),
+                    "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns,
+                    "ino": st.st_ino,
+                    "dev": st.st_dev,
+                }
+            if name == index["base"]["keys"][1]:
+                base2_done.set()
+
+        good_idx_art = {"id": 30, "name": f"{prefix}-index", "workflow_run": {"id": 300}}
+        bad_index = json.loads(json.dumps(index))
+        bad_index["run"] = "301-1"
+        bad_index["out"] = {"sha256": index["out"]["sha256"], "key": f"{prefix}-out-301-missing"}
+        with mock.patch.dict(os.environ, {"TRIPWIRE_KEY": key}):
+            bad_index["mac"] = snapshot_index.signature(bad_index)
+        bad_idx_art = {"id": 31, "name": f"{prefix}-index", "workflow_run": {"id": 301}}
+
+        def fake_download(art, dest):
+            dest = pathlib.Path(dest)
+            dest.mkdir(parents=True, exist_ok=True)
+            payload = bad_index if art["id"] == 31 else index
+            (dest / "index.json").write_text(json.dumps(payload))
+
+        def fake_fetch_with_fallback(name, dest, branch):
+            if name == bad_index["out"]["key"]:
+                raise artifact_store.ArtifactUnavailableError("missing out")
+            fake_fetch_artifact(name, dest, branch)
+
+        parts = self.tmp / "stream-parts"
+        unpack_root = self.tmp / "stream-root"
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t", "TRIPWIRE_KEY": key}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch.object(artifact_store, "iter_index_candidates", return_value=iter([bad_idx_art, good_idx_art])), \
+                mock.patch.object(artifact_store, "download", side_effect=fake_download), \
+                mock.patch.object(artifact_store, "fetch_artifact", side_effect=fake_fetch_with_fallback):
+            artifact_store.fetch_tree(
+                prefix, parts, "main", check_signature=True, require_complete=True, unpack_root=unpack_root
+            )
+        self.assertEqual((unpack_root / "src/a.txt").read_text(), "from-overlay")
+        self.assertEqual((unpack_root / "src/keep.txt").read_text(), "keep")
+        self.assertEqual((unpack_root / "out/app.bin").read_text(), "built")
+        self.assertEqual((parts / "listing.tsv").read_text(), "src/a.txt\n")
+
+        corrupt_root = self.tmp / "corrupt-root"
+        corrupt_parts = self.tmp / "corrupt-parts"
+        corrupt_map = dict(part_map)
+        corrupt_map[index["out"]["key"]] = ("part.tar.zst", out_archive + b"corrupt")
+
+        def fake_corrupt_fetch(name, dest, branch):
+            fname, body = corrupt_map[name]
+            dest = pathlib.Path(dest)
+            dest.mkdir(parents=True, exist_ok=True)
+            target = dest / fname
+            target.write_bytes(body)
+            st = os.lstat(target)
+            digests = getattr(artifact_store._stream_ctx, "digests", None)
+            if digests is not None:
+                digests[fname] = {
+                    "sha256": hashlib.sha256(body).hexdigest(),
+                    "size": st.st_size,
+                    "mtime_ns": st.st_mtime_ns,
+                    "ino": st.st_ino,
+                    "dev": st.st_dev,
+                }
+
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t", "TRIPWIRE_KEY": key}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch.object(artifact_store, "iter_index_candidates", return_value=iter([good_idx_art])), \
+                mock.patch.object(artifact_store, "download", side_effect=fake_download), \
+                mock.patch.object(artifact_store, "fetch_artifact", side_effect=fake_corrupt_fetch):
+            with self.assertRaisesRegex(artifact_store.PartIntegrityError, "out doesn't match"):
+                artifact_store.fetch_tree(
+                    prefix, corrupt_parts, "main", check_signature=True, require_complete=True, unpack_root=corrupt_root
+                )
+        self.assertEqual(list(corrupt_root.iterdir()), [])
+        self.assertFalse((corrupt_parts / "listing.tsv").exists())
+
+        pub_fail_root = self.tmp / "pub-fail-root"
+        pub_fail_parts = self.tmp / "pub-fail-parts"
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "t", "TRIPWIRE_KEY": key}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), \
+                mock.patch.object(artifact_store, "iter_index_candidates", return_value=iter([good_idx_art])), \
+                mock.patch.object(artifact_store, "download", side_effect=fake_download), \
+                mock.patch.object(artifact_store, "fetch_artifact", side_effect=fake_fetch_artifact), \
+                mock.patch.object(artifact_store, "publish_index_copies", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                artifact_store.fetch_tree(
+                    prefix, pub_fail_parts, "main", check_signature=True, require_complete=True, unpack_root=pub_fail_root
+                )
+        self.assertEqual(list(pub_fail_root.iterdir()), [])
+        self.assertFalse((pub_fail_parts / "listing.tsv").exists())
+
+    def test_engine_ci_wires_shallow_pr_checkout_and_streaming_mac_unpack(self):
+        import subprocess
+        repo_root = pathlib.Path(__file__).resolve().parents[4]
+        workflow = (repo_root / ".github/workflows/engine-ci.yml").read_text()
+        pr_tree = workflow.split("  pr-tree:\n", 1)[1].split("  pr-mac:\n", 1)[0]
+        pr_mac = workflow.split("  pr-mac:\n", 1)[1].split("  keepalive:\n", 1)[0]
+        main_mac = workflow.split("  main-mac:\n", 1)[1].split("  tables:\n", 1)[0]
+        self.assertIn("fetch-depth: 1", pr_tree)
+        self.assertNotIn("fetch-depth: 0", pr_tree)
+        self.assertIn("fetch-depth: 1", pr_mac)
+        self.assertNotIn("fetch-depth: 0", pr_mac)
+        for section in (pr_mac, main_mac):
+            self.assertIn('--unpack-root "$TREE_ROOT_MAC"', section)
+            self.assertIn("--finish-preunpacked", section)
+        self.assertIn("grep -- --unpack-root >/dev/null", pr_mac)
+        self.assertIn("mac_tree.sh unpack --help 2>&1 | grep -- --finish-preunpacked >/dev/null", pr_mac)
+        self.assertIn("elif python3 -I scripts/engine/ci/artifact_store.py --help", pr_mac)
+        probe = subprocess.run(
+            [
+                "bash",
+                "-eo",
+                "pipefail",
+                "-c",
+                f'python3 -I "{repo_root / "scripts/engine/ci/artifact_store.py"}" --help 2>&1 | grep -- --unpack-root >/dev/null && '
+                f'"{repo_root / "scripts/engine/ci/mac_tree.sh"}" unpack --help 2>&1 | grep -- --finish-preunpacked >/dev/null && '
+                f'"{repo_root / "scripts/engine/ci/mac_tree.sh"}" --help 2>&1 | grep -- --finish-preunpacked >/dev/null',
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(probe.returncode, 0, probe.stdout + probe.stderr)
 
 
 if __name__ == "__main__":

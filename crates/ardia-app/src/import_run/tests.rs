@@ -3,6 +3,8 @@ use super::read::{arc_folder_of_plan, if_present};
 use super::*;
 use crate::import_readers::fixture;
 
+pub(crate) mod patience;
+
 fn chrome_plan(kinds: &[&str]) -> ImportPlan {
     ImportPlan {
         source_id: "chrome".into(),
@@ -1219,7 +1221,7 @@ const EVERY_CHROMIUM_FILE_KIND: [&str; 7] = [
     "extensions",
 ];
 
-fn chrome_fixture_key() -> crate::import_readers::chromium_secrets::Key {
+pub(super) fn chrome_fixture_key() -> crate::import_readers::chromium_secrets::Key {
     let secrets: Value =
         serde_json::from_slice(&std::fs::read(fixture("secrets.json")).unwrap()).unwrap();
     crate::import_readers::chromium_secrets::derive_key(
@@ -1484,20 +1486,24 @@ fn arc_rules_that_cant_be_inspected_fail_instead_of_being_skipped() {
     let mut plan = arc_plan(&[]);
     plan.profiles[0].path = arc.join("User Data/Default").display().to_string();
     plan.kinds = vec!["linkRules".into()];
+    let cancel = AtomicBool::new(false);
+    let patience = Patience::unheard(&cancel);
+    let extras =
+        |read: &mut ReadProfile| read::read_arc_extras(&plan, None, &arc, None, read, &patience);
     let mut found = ReadProfile::default();
-    read::read_arc_extras(&plan, None, None, &mut found);
+    extras(&mut found);
     assert!(found.arc_routing.as_ref().is_some_and(Result::is_ok));
     if !locked(&arc) {
         unlock(&arc);
         return;
     }
     let mut locked_out = ReadProfile::default();
-    read::read_arc_extras(&plan, None, None, &mut locked_out);
+    extras(&mut locked_out);
     unlock(&arc);
     assert!(locked_out.arc_routing.as_ref().is_some_and(Result::is_err));
     std::fs::remove_file(arc.join(ROUTING_FILE)).unwrap();
     let mut gone = ReadProfile::default();
-    read::read_arc_extras(&plan, None, None, &mut gone);
+    extras(&mut gone);
     assert!(gone.arc_routing.is_none());
 }
 
@@ -1557,10 +1563,14 @@ fn an_unreadable_firefox_session_store_fails_tabs_instead_of_skipping_them() {
     }
     let has = crate::import::firefox_has(profile.path(), "tabs");
     let loaded = crate::import_readers::firefox::load_session(profile.path());
+    let zen = crate::import_readers::zen::load(profile.path(), "zen")
+        .err()
+        .and_then(|problem| zen_session_failure(profile.path(), problem));
     unlock(&backups);
     assert!(has);
     let problem = loaded.err().unwrap();
     assert!(problem.contains("sessionstore-backups"), "{problem}");
+    assert_eq!(zen, Some(Err(problem)));
 }
 
 #[test]
@@ -1590,23 +1600,26 @@ fn a_zen_session_replaced_mid_read_is_no_session_but_a_corrupt_one_fails() {
     );
     let gone = profile.path().join("gone");
     assert_eq!(zen_session_failure(&gone, problem()), Some(Err(problem())));
+    let no_session = || crate::import_readers::zen::NO_SESSION.to_owned();
     assert_eq!(
-        zen_session_failure(
-            profile.path(),
-            crate::import_readers::zen::NO_SESSION.to_owned()
-        ),
-        None
+        zen_session_failure(&gone, no_session()),
+        Some(Err(no_session()))
     );
+    assert_eq!(zen_session_failure(profile.path(), no_session()), None);
 }
 
-#[test]
-fn a_corrupt_zen_session_fails_tabs_when_firefox_has_none() {
+fn zen_stages(
+    zen_session: Option<&[u8]>,
+    firefox_session: Option<&[u8]>,
+    kinds: &[&str],
+) -> Vec<ardia_ui::host_data::ImportStage> {
     let profile = tempfile::tempdir().unwrap();
-    std::fs::write(
-        profile.path().join("zen-sessions.jsonlz4"),
-        b"not a session",
-    )
-    .unwrap();
+    if let Some(session) = zen_session {
+        std::fs::write(profile.path().join("zen-sessions.jsonlz4"), session).unwrap();
+    }
+    if let Some(session) = firefox_session {
+        std::fs::write(profile.path().join("sessionstore.jsonlz4"), session).unwrap();
+    }
     let plan = ImportPlan {
         source_id: "zen".into(),
         source_name: "Zen".into(),
@@ -1616,14 +1629,74 @@ fn a_corrupt_zen_session_fails_tabs_when_firefox_has_none() {
             path: profile.path().display().to_string(),
             ..ImportBrowserProfile::default()
         }],
-        kinds: vec!["tabs".into(), "spaces".into(), "pinnedTabs".into()],
+        kinds: kinds.iter().map(|k| (*k).to_owned()).collect(),
         ..Default::default()
     };
     let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
-    assert!(read[0].tabs.as_ref().is_some_and(Result::is_err));
-    std::fs::remove_file(profile.path().join("zen-sessions.jsonlz4")).unwrap();
-    let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
-    assert!(read[0].tabs.is_none());
+    let app = coordinator(|_| {});
+    apply(&app, plan, read);
+    app.import_progress().unwrap().stages
+}
+
+#[test]
+fn an_unreadable_zen_session_fails_its_kinds_while_a_missing_one_has_nothing_to_import() {
+    let profiles = fixture("home/Library/Application Support/zen/Profiles");
+    let saved = profiles.join("zen12345.Default (release)");
+    let recovery = "sessionstore-backups/recovery.jsonlz4";
+    let zen = std::fs::read(saved.join("zen-sessions.jsonlz4")).unwrap();
+    let firefox = std::fs::read(saved.join(recovery)).unwrap();
+    let no_essentials = std::fs::read(profiles.join("old00000.Legacy").join(recovery)).unwrap();
+    let corrupt = b"not a session".as_slice();
+    let unreadable = StageState::Failed("Not a mozlz4 file".to_owned());
+    for kinds in [
+        ["favorites"].as_slice(),
+        &["spaces", "pinnedTabs"],
+        &["favorites", "tabs", "spaces", "pinnedTabs"],
+    ] {
+        let from_firefox = |stage: &ardia_ui::host_data::ImportStage| {
+            usize::from(kinds.contains(&"tabs") && stage.key != "favorites")
+        };
+        for stage in zen_stages(None, None, kinds) {
+            assert_eq!((&stage.state, stage.done), (&StageState::Done, 0));
+        }
+        for stage in zen_stages(None, Some(&firefox), kinds) {
+            let expected = (&StageState::Done, from_firefox(&stage));
+            assert_eq!((&stage.state, stage.done), expected, "{}", stage.key);
+        }
+        for firefox_session in [None, Some(corrupt)] {
+            for stage in zen_stages(Some(corrupt), firefox_session, kinds) {
+                let found = (&stage.state, stage.done);
+                assert_eq!(found, (&unreadable, 0), "{}", stage.key);
+            }
+        }
+        for stage in zen_stages(Some(corrupt), Some(&firefox), kinds) {
+            let expected = (&unreadable, from_firefox(&stage));
+            assert_eq!((&stage.state, stage.done), expected, "{}", stage.key);
+        }
+        for (zen_session, firefox_session) in [
+            (zen.as_slice(), None),
+            (zen.as_slice(), Some(firefox.as_slice())),
+            (corrupt, Some(zen.as_slice())),
+        ] {
+            for stage in zen_stages(Some(zen_session), firefox_session, kinds) {
+                assert_eq!(stage.state, StageState::Done, "{}", stage.key);
+                assert!(stage.done > 0, "{} came over", stage.key);
+            }
+        }
+        for (zen_session, firefox_session, favorites) in [
+            (corrupt, no_essentials.as_slice(), &unreadable),
+            (no_essentials.as_slice(), corrupt, &StageState::Done),
+        ] {
+            for stage in zen_stages(Some(zen_session), Some(firefox_session), kinds) {
+                if stage.key == "favorites" {
+                    assert_eq!((&stage.state, stage.done), (favorites, 0));
+                } else {
+                    assert_eq!(stage.state, StageState::Done, "{}", stage.key);
+                    assert!(stage.done > 0, "{} came over", stage.key);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1681,4 +1754,71 @@ fn a_firefox_profile_without_places_cookies_or_a_session_is_skipped_for_them() {
             assert_eq!(found, Some(true), "the default profile reads {kind}");
         }
     }
+}
+
+#[test]
+fn tabs_opened_while_bookmarks_are_imported_are_all_kept() {
+    let app = coordinator(|engine| {
+        engine.set_service_handler("ac_bookmarks_apply", |_, _| Ok(json!({ "skipped": 0 })));
+    });
+    let links: String = (0..4000)
+        .map(|i| format!("<DT><A HREF=\"https://b{i}.example/\">B{i}</A>"))
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bookmarks.html");
+    std::fs::write(
+        &file,
+        format!("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p>{links}</DL><p>"),
+    )
+    .unwrap();
+    let tree = read_source(&ImportSource::BookmarksFile { path: file }).unwrap();
+    let profile = app.store().snapshot().last_active_profile();
+    let window = app
+        .dispatch_action(ardia_state::Action::OpenWindow {
+            kind: ardia_state::windows::WindowKind::Main,
+            profile: Some(profile.clone()),
+            url: None,
+            frame: None,
+        })
+        .unwrap()
+        .window
+        .unwrap();
+    let store = app.store().clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&done);
+    let (first, opening) = std::sync::mpsc::channel();
+    let opener = std::thread::spawn(move || {
+        let mut opened = Vec::new();
+        while !stop.load(Ordering::SeqCst) {
+            let tab = store
+                .dispatch(ardia_state::Action::NewTab {
+                    window: window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some(format!("https://t{}.example/", opened.len())),
+                        background: true,
+                        ..Default::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            opened.push(tab);
+            let _ = first.send(());
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        opened
+    });
+    opening.recv().unwrap();
+    let imported = app.merge_import(&profile, "Chrome", &tree);
+    done.store(true, Ordering::SeqCst);
+    let opened = opener.join().unwrap();
+    assert_eq!(imported, Some(4000));
+    let state = app.store().snapshot();
+    let lost = opened
+        .iter()
+        .filter(|tab| !state.tabs.contains_key(*tab))
+        .count();
+    assert_eq!(lost, 0, "of {} tabs opened meanwhile", opened.len());
+    let kept = &state.bookmarks[&state.engine_profile(&profile)];
+    assert!(kept.find_url("https://b3999.example/").is_some());
 }

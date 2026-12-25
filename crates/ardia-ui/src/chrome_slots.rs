@@ -727,7 +727,7 @@ fn tell_safe_mode(on: bool, cx: &mut App) {
 fn latch(cx: &mut App) {
     inspection::reset(cx);
     edit(cx, SlotTable::latch);
-    crate::keybindings::plugins::cancel_pending(cx);
+    crate::keybindings::plugins::cancel_pending(None, cx);
 }
 
 fn unlatch(cx: &mut App) -> bool {
@@ -1261,6 +1261,14 @@ impl Portal {
         self
     }
 
+    fn holding(view: AnyView, inner: Option<AnyElement>) -> Self {
+        if inner.is_some() {
+            Portal::new(view.built_with_parent()).inner(inner)
+        } else {
+            Portal::new(view)
+        }
+    }
+
     pub fn named(mut self, name: impl Into<SharedString>, element: impl IntoElement) -> Self {
         if let Some(frame) = self.frame.as_mut() {
             frame.named.push((name.into(), element.into_any_element()));
@@ -1509,8 +1517,7 @@ pub fn view_contribution(
         if failed.get() {
             return inner.unwrap_or_else(|| div().into_any_element());
         }
-        Portal::new(view.clone())
-            .inner(inner)
+        Portal::holding(view.clone(), inner)
             .failing(Rc::clone(&failed))
             .into_any_element()
     })

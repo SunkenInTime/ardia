@@ -3,17 +3,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launch, listenerPids, session, sleep } from "../../../../scripts/lib/instance.mjs";
+import { judgeLogin, keychainProblem, loginSteps, madeUpLogin, resultLine, scrubbed, signatureOf, signatureProblem, storedUsernames, tryLogin } from "./lib/saved-login.mjs";
 
 export const PHASES = ["create", "read", "back"];
 export const SEED_PAGES = ["page1", "page2"];
 export const MARKS = { create: "c", read: "n" };
+export const LOGIN_PAGES = { Personal: "page1", Work: "work" };
 
 export const cookieRead = `document.cookie + "; localStorage " + JSON.stringify({ c: localStorage.getItem("c_ls"), n: localStorage.getItem("n_ls") })`;
 export const cookieWrite = (mark) =>
   `document.cookie = "${mark}_persist=yes; max-age=31536000; path=/"; document.cookie = "${mark}_session=yes; path=/"; localStorage.setItem("${mark}_ls", "yes"); ${cookieRead}`;
 
 export function seedSession(origin) {
-  return session({ tabs: SEED_PAGES.map((page, index) => ({ id: `carry-${index + 1}`, url: `${origin}/${page}.html`, title: page })) });
+  const tabs = SEED_PAGES.map((page, index) => ({ id: `carry-${index + 1}`, url: `${origin}/${page}.html`, title: page }));
+  return session({
+    profiles: ["Personal", "Work"], windows: [{}, { profileId: "work" }],
+    tabs: [...tabs, { id: "carry-work", windowId: "w2", url: `${origin}/${LOGIN_PAGES.Work}.html`, title: LOGIN_PAGES.Work }],
+  });
 }
 
 export function carried(value, marks) {
@@ -52,11 +58,18 @@ async function main() {
   if (listenerPids(port).length) { console.error(`gpui-update-carryover: port ${port} is taken`); process.exit(4); }
   fs.mkdirSync(docs, { recursive: true });
 
+  const logins = phase === "create" ? Object.entries(LOGIN_PAGES).map(([profile, page]) => ({ profile, url: `${origin}/${page}.html`, ...madeUpLogin() })) : before.logins ?? [];
+  const secrets = logins.map((login) => login.password);
   let failed = false;
   const line = (ok, name, detail) => {
-    console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${String(detail).slice(0, 220)})` : ""}`);
+    console.log(resultLine(ok, name, detail, secrets));
     if (!ok) failed = true;
   };
+  const unsafe = signatureProblem(signatureOf(app));
+  if (unsafe) {
+    line(false, `${who} uses the mock keychain`, unsafe);
+    process.exit(1);
+  }
 
   const seed = phase === "create" ? seedSession(origin) : undefined;
   const tabs = seed ? seed.tabs.map((tab) => tab.url) : before.tabs;
@@ -71,11 +84,17 @@ async function main() {
     line(false, `${who} starts on the installed copy's folder, without ARDIA_DATA_DIR`, e.message);
     try {
       const tail = fs.readFileSync(logPath, "utf8").trim().split("\n").slice(-40).join("\n");
-      if (tail) console.error(`--- gpui-${phase}.app.log (tail) ---\n${tail}\n--- end gpui-${phase}.app.log ---`);
+      if (tail) console.error(`--- gpui-${phase}.app.log (tail) ---\n${scrubbed(tail, secrets)}\n--- end gpui-${phase}.app.log ---`);
     } catch {}
     process.exit(1);
   }
   line(true, `${who} starts on the installed copy's folder, without ARDIA_DATA_DIR`, `pid ${instance.pid}`);
+  const unconfirmed = await keychainProblem(instance);
+  line(!unconfirmed, `${who} uses the mock keychain`, unconfirmed);
+  if (unconfirmed) {
+    instance.kill("SIGKILL");
+    process.exit(1);
+  }
   await sleep(8000);
 
   const pageTargets = async () => (await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json(), () => [])).filter((t) => t.type === "page").map((t) => t.url);
@@ -118,6 +137,8 @@ async function main() {
     report.pages.written = value;
     report.marks.push(mark);
   }
+  const tried = {};
+  if (phase !== "back") for (const login of logins) tried[login.profile] = await tryLogin(instance, login, { save: phase === "create" });
   await sleep(4000);
 
   execFileSync(process.env.CARRYOVER_QUIT, [String(instance.pid)]);
@@ -136,7 +157,17 @@ async function main() {
   const names = profiles.flatMap((dir) => sqlite(path.join(engine, dir, "Cookies"), "select name from cookies"));
   const unsaved = report.marks.filter((m) => !names.includes(`${m}_persist`));
   line(profiles.length > 0 && !unsaved.length, "the engine profile holds every persistent cookie", unsaved.length ? `no ${unsaved.map((m) => `${m}_persist`).join(", ")} in ${profiles.join(", ") || "no profile"}` : names.filter((n) => n.endsWith("_persist")).join(", "));
-  fs.writeFileSync(out, JSON.stringify(report, null, 2));
+  if (phase !== "back") {
+    const stored = storedUsernames(engine, profiles, origin);
+    for (const profile of Object.keys(LOGIN_PAGES)) {
+      const login = logins.find((saved) => saved.profile === profile);
+      const problem = judgeLogin({ stored: stored.includes(login?.username), ...tried[profile] }, login);
+      line(!problem, phase === "create" ? `${who} saved a login in the ${profile} profile and fills it in` : `${who} fills in the password the previous build saved in the ${profile} profile`, problem);
+      console.log(`INFO  ${who}, ${profile} login: ${loginSteps(tried[profile])}`);
+    }
+  }
+  report.logins = logins;
+  fs.writeFileSync(out, JSON.stringify(report, null, 2), { mode: 0o600 });
   process.exit(failed ? 1 : 0);
 }
 

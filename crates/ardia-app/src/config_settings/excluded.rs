@@ -7,7 +7,6 @@ pub(super) const EXCLUDED: &[&str] = &[
     "allowJavaScriptFromAppleEvents",
     "cliControl",
     "cliPrivateWindows",
-    "cliRemoteControl",
     "defaultProfileId",
     "engineMode",
     "pageEngine",

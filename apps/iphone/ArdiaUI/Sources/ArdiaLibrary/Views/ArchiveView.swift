@@ -148,7 +148,7 @@ struct ArchiveRow: View {
 enum LibraryPasteboard {
   static func copy(_ url: String, app: AppModel) {
     guard let link = URL(string: url) else { return }
-    UIPasteboard.general.url = link
+    LinkPasteboard.copy(app.core.cleanLink(link), isPrivate: false)
     app.toasts.show(.copiedLink())
   }
 }

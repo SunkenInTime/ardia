@@ -23,6 +23,9 @@ use crate::primitives::tokens::{
 
 use super::*;
 
+#[cfg_attr(target_os = "macos", path = "forms/macos.rs")]
+mod platform;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToggleLook {
     Form,
@@ -45,12 +48,8 @@ impl SwitchMetrics {
 }
 
 impl ToggleLook {
-    #[cfg(target_os = "macos")]
-    pub(crate) fn glass_switch(self) -> gpui_macos::GlassSwitch {
-        match self {
-            Self::Form => gpui_macos::GlassSwitch::Small,
-            Self::NativeForm | Self::Panel => gpui_macos::GlassSwitch::Mini,
-        }
+    pub(crate) fn shown_dimensions(self, glass: bool) -> (f32, f32) {
+        platform::dimensions(self, glass)
     }
 
     pub const fn metrics(self) -> SwitchMetrics {
@@ -230,26 +229,8 @@ impl Toggle {
 
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        #[cfg(target_os = "macos")]
-        if self.p.glass
-            && let Some(handler) = self.on_toggle.clone()
-        {
-            let spec = gpui_macos::SwitchState {
-                id: self.id.clone(),
-                backing: self.p.panel.into(),
-                label: self.label.clone().map(crate::i18n::shared),
-                on: self.on,
-                enabled: !self.disabled,
-                asks_first: self.asks_first,
-                appearance: if self.p.dark {
-                    gpui::BackdropAppearance::Dark
-                } else {
-                    gpui::BackdropAppearance::Light
-                },
-            };
-            if let Some(native) = self.look.glass_switch().element(spec, handler, window, cx) {
-                return native.into_any_element();
-            }
+        if let Some(native) = platform::native_switch(&self, window, cx) {
+            return native;
         }
         let now = motion_clock::now();
         let on = self.on;

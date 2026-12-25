@@ -15,7 +15,6 @@ struct PagePlaceholder: View {
         }
       }
       .clipped()
-      .ignoresSafeArea()
       .allowsHitTesting(false)
       .accessibilityElement(children: .ignore)
       .accessibilityLabel(String(localized: "Loading \(page.title.isEmpty ? page.barHost : page.title)"))
@@ -30,6 +29,8 @@ struct PagePlaceholder: View {
     Group {
       if let themed {
         Color(rgb: themed)
+      } else if let background = page.backgroundColor {
+        Color(rgb: background)
       } else {
         ColorRoles.canvasSurface.color
       }

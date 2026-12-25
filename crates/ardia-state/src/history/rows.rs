@@ -48,8 +48,12 @@ pub(super) struct Rows {
     len: usize,
 }
 
-fn key(url: &str) -> (&str, &str) {
+pub(crate) fn key(url: &str) -> (&str, &str) {
     (document_key(url), route_of(url))
+}
+
+pub fn same_entry(a: &str, b: &str) -> bool {
+    key(a) == key(b)
 }
 
 fn key_at(blocks: &[Block], at: usize) -> (&str, &str) {

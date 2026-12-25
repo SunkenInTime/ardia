@@ -1239,16 +1239,14 @@ fn cached_font_id(
     font_error: &mut Option<Arc<anyhow::Error>>,
 ) -> Option<crate::FontId> {
     use crate::text_system::CachedFont;
-    let cached = text_system.font_ids_by_font.read().get(candidate).cloned();
+    let mut font_ids = text_system.font_ids_by_font.upgradable_read();
+    let cached = font_ids.get(candidate).cloned();
     let cached = cached.unwrap_or_else(|| {
         let cached = match text_system.platform_text_system.font_id(candidate) {
             Ok(font_id) => CachedFont::Direct(font_id),
             Err(error) => CachedFont::Missing(Arc::new(error)),
         };
-        text_system
-            .font_ids_by_font
-            .write()
-            .insert(candidate.clone(), cached.clone());
+        font_ids.with_upgraded(|font_ids| font_ids.insert(candidate.clone(), cached.clone()));
         cached
     });
     match cached {

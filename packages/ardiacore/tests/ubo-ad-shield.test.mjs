@@ -1,19 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 
-import { OfflineError, pinnedUblock, verifiedZip } from "../../../scripts/lib/ublock-pinned.mjs";
+import { CHROMIUM, CHROMIUM_MISSING } from "../../../scripts/lib/test-chromium.mjs";
+import { OfflineError, patchedUblock, pinnedUblock } from "../../../scripts/lib/ublock-pinned.mjs";
 import { dumpDom, dumpEnd, QUIET_CHROME_FLAGS } from "./headless-dom.mjs";
 
 const SCRIPTS = {
   ardiacore: new URL("../scripts/ubo.sh", import.meta.url),
   gpui: new URL("../../../crates/ardia-app/resources/ubo.sh", import.meta.url),
 };
-const UBO_PATCHES = { ardiacore: "46", gpui: "46" };
+const UBO_PATCHES = { ardiacore: "53", gpui: "53" };
 const BAIT_CLASSES = ["advert-sidebar", "adrectangle"];
 const BAIT_STYLE = "display:block;position:absolute;left:-9999px;top:-9999px;width:300px;height:250px;visibility:visible";
 
@@ -27,24 +29,6 @@ function loadListFixes(script) {
   return { withFixes: context.µb.ardiaWithListFixes, fixes: context.fixes };
 }
 
-function findChromium() {
-  const candidates = [process.env.ARDIA_TEST_CHROMIUM];
-  const playwright = join(homedir(), "Library/Caches/ms-playwright");
-  if (existsSync(playwright))
-    for (const dir of readdirSync(playwright).filter((d) => d.startsWith("chromium_headless_shell-")).sort().reverse())
-      candidates.push(join(playwright, dir, "chrome-headless-shell-mac-arm64/chrome-headless-shell"), join(playwright, dir, "chrome-headless-shell-mac-x64/chrome-headless-shell"));
-  candidates.push(
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-    "/Applications/Chromium.app/Contents/MacOS/Chromium",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  );
-  return candidates.find((path) => path && existsSync(path)) ?? null;
-}
-
-const chromium = findChromium();
-const NO_CHROMIUM = !chromium && "no Chromium to run the bait check in (set ARDIA_TEST_CHROMIUM)";
 
 async function baitSeenAsBlocked(userCss) {
   const dir = mkdtempSync(join(tmpdir(), "ubo-ad-shield-"));
@@ -75,7 +59,7 @@ setTimeout(() => {
 </script>`,
     );
     const dom = await dumpDom(
-      chromium,
+      CHROMIUM,
       ["--headless", "--disable-gpu", ...QUIET_CHROME_FLAGS, `--user-data-dir=${join(dir, "profile")}`, "--virtual-time-budget=2000", "--dump-dom", `file://${page}`],
       { marker: end.marker, profile: join(dir, "profile") },
     );
@@ -142,7 +126,7 @@ test("uBlock Origin's own parser takes every fix, and the bait fix ships as plai
   }
 });
 
-test("Ad-Shield's bait check sees blocking under the generic hides and passes with the fix", { skip: NO_CHROMIUM, timeout: 120_000 }, async (t) => {
+test("Ad-Shield's bait check sees blocking under the generic hides and passes with the fix", { skip: CHROMIUM_MISSING, timeout: 120_000 }, async (t) => {
   let ublock;
   try {
     ublock = await pinnedUblock();
@@ -191,32 +175,120 @@ test("both ubo.sh copies wait out the launch delay before the first update and r
   }
 });
 
-test("both ubo.sh copies patch the pinned uBlock Origin into valid scripts", { timeout: 240_000 }, async (t) => {
-  let zip;
-  try {
-    zip = await verifiedZip();
-  } catch (error) {
-    if (error instanceof OfflineError) return t.skip(error.message);
-    throw error;
+const FILTER_DATA_PAGE_SIZE = 65536;
+const PLAIN_UNIT_SLOTS = 4;
+const BUCKET_SLOTS = 4;
+const LINK_SLOTS = 2;
+const BUCKETED_PAIR_SLOTS = 2 * PLAIN_UNIT_SLOTS + BUCKET_SLOTS + 3 * LINK_SLOTS;
+const PACKED_FILTERS = ["/abcdefg/a", "/abcdefg/b", "/abcdefg/c", "/qqaaa/x", "/qqbaa/x", "/rrbaa[0-9]/", "/abcdefg[0-9]x/$~image,removeparam=zz", "/abcdefg[0-9]x/$~image"];
+const PACKED_PATHS = ["/abcdefg/a", "/abcdefg/b", "/abcdefg/c", "/qqaaa/x", "/rrbaa7/", "/abcdefg5x?zz=1&k=2", "/zyxwvut/y", "/abcdefg/d"];
+
+const typedViews = (value) =>
+  ArrayBuffer.isView(value) ? [value] : value instanceof Map ? [...value.values()].flatMap(typedViews) : value instanceof Object ? Object.values(value).flatMap(typedViews) : [];
+
+async function assertPackedSelfie(js, name) {
+  const load = (file) => import(pathToFileURL(join(js, `${file}.js`)).href);
+  const { default: engine } = await load("static-net-filtering");
+  const { FilteringContext } = await load("filtering-context");
+  const { CompiledListReader, CompiledListWriter } = await load("static-filtering-io");
+  const { AstFilterParser } = await load("static-filtering-parser");
+  const { serialize, deserialize } = await load("s14e-serializer");
+  const context = new FilteringContext();
+  const add = (lines) => {
+    const writer = new CompiledListWriter();
+    const parser = new AstFilterParser({ maxTokenLength: engine.MAX_TOKEN_LENGTH, trustedSource: true, canFilterResponseBody: true });
+    const compiler = engine.createCompiler(parser);
+    compiler.start(writer);
+    for (const line of lines) {
+      parser.parse(line);
+      assert.ok(compiler.compile(parser, writer), line);
+    }
+    compiler.finish(writer);
+    parser.finish();
+    engine.fromCompiled(new CompiledListReader(writer.toString()));
+    engine.freeze();
+  };
+  const observe = (paths) =>
+    paths.map((path) => {
+      context.setURL(`https://reader.example${path}`).setType("script").setDocOriginFromURL("https://first.example").setTabOriginFromURL("https://first.example");
+      const decision = engine.matchRequest(context);
+      const log = decision === 0 ? null : engine.toLogData();
+      const modifiers = (engine.matchAndFetchModifiers(context, "removeparam") ?? []).map((modifier) => [modifier.result, modifier.value, modifier.logData()]);
+      return [decision, log, modifiers];
+    });
+
+  for (const wasm of [false, true]) {
+    const label = `${name} ${wasm ? "WASM" : "JS"}`;
+    if (wasm) assert.ok(await engine.enableWASM((path) => WebAssembly.compile(readFileSync(`${path}.wasm`)), `${js}/wasm/`), label);
+    engine.reset();
+    add(PACKED_FILTERS);
+    const before = observe(PACKED_PATHS);
+    assert.deepEqual(before.map(([decision]) => decision), [1, 1, 1, 1, 1, 1, 0, 0], label);
+    assert.deepEqual(before[5][2].map(([, value]) => value), ["zz"], label);
+
+    const saved = engine.toSelfie();
+    assert.deepEqual(typedViews(saved).filter((view) => view.byteLength !== view.buffer.byteLength), [], `${label}: the selfie carries no spare buffer`);
+    assert.equal(saved.filterData[1], 0, label);
+    assert.ok(saved.filterData.length < 4096, label);
+    const legacy = structuredClone(saved);
+    legacy.filterData[1] = 1;
+    assert.equal(engine.fromSelfie(legacy), false, `${label}: a selfie with a lost bucket write is rejected`);
+    assert.ok(engine.fromSelfie(deserialize(serialize(saved))), label);
+    assert.deepEqual(observe(PACKED_PATHS), before, `${label}: a stored selfie decides and logs the same`);
+
+    const bucketed = ["/zyxwvut/a", "/zyxwvut/b"];
+    engine.reset();
+    add(bucketed);
+    const broken = engine.toSelfie();
+    const [bucket] = broken.bitsToBucket.get(0).values();
+    assert.equal(broken.filterData[bucket + 2], 2, label);
+    const collection = broken.filterData[bucket + 1];
+    const head = broken.filterData[collection + 1];
+    broken.filterData[collection + 1] = broken.filterData[head + 1];
+    assert.equal(engine.fromSelfie(broken), false, `${label}: reject a lost link even when the bucket count survived`);
+
+    for (const [growth, firstLostGap] of [["FilterBucket.create", BUCKET_SLOTS], ["FilterCollection.unshift", BUCKET_SLOTS + LINK_SLOTS]]) {
+      const grows = `${label}: filter data growing inside ${growth}`;
+      const room = FILTER_DATA_PAGE_SIZE - saved.filterData.length - 2 * PLAIN_UNIT_SLOTS;
+      const gap = firstLostGap + ((room - firstLostGap) % 2);
+      const pads = (room - gap) % PLAIN_UNIT_SLOTS === 0 ? [] : ["/tuvwxzz/a", "/tuvwxzz/b"];
+      const fillCount = (room - gap - (pads.length ? BUCKETED_PAIR_SLOTS : 0)) / PLAIN_UNIT_SLOTS;
+      const fills = Array.from({ length: fillCount }, (_, i) => `/qt${String(i).padStart(5, "0")}/x`);
+      assert.ok(engine.fromSelfie(structuredClone(saved)), grows);
+      const accepted = engine.acceptedCount;
+      add([...pads, ...fills, ...bucketed]);
+      assert.equal(engine.acceptedCount, accepted + pads.length + fills.length + bucketed.length, grows);
+      const appended = [...pads, fills[0], fills.at(-1), ...bucketed];
+      const after = observe(appended);
+      assert.deepEqual(after.map(([decision]) => decision), appended.map(() => 1), `${grows} keeps every appended filter`);
+      assert.deepEqual(observe(PACKED_PATHS), before, grows);
+
+      const grown = structuredClone(engine.toSelfie());
+      assert.equal(grown.filterData[1], 0, `${grows} saves no lost bucket write`);
+      assert.ok(engine.fromSelfie(grown), grows);
+      assert.deepEqual([observe(PACKED_PATHS), observe(appended)], [before, after], `${grows} reloads the same`);
+    }
   }
-  const dir = mkdtempSync(join(tmpdir(), "ubo-patch-"));
-  try {
-    for (const [name, url] of Object.entries(SCRIPTS)) {
-      const vendor = join(dir, name, "vendor");
-      const script = join(dir, name, "scripts/ubo.sh");
-      mkdirSync(join(vendor, "ubo"), { recursive: true });
-      mkdirSync(join(dir, name, "scripts"));
-      copyFileSync(zip, join(vendor, "ubo", `uBlock0_${/^UBO_VERSION="([^"]+)"/m.exec(scripts[name])[1]}.chromium.zip`));
-      copyFileSync(url, script);
-      execFileSync("bash", [script], { env: { ...process.env, PYTHONUTF8: "1", UBO_LOCKED: "1", UBO_VENDOR_DIR: vendor }, stdio: ["ignore", "ignore", "pipe"] });
-      const js = join(vendor, "ubo/ext/js");
-      for (const file of ["start.js", "storage.js"]) execFileSync(process.execPath, ["--check", join(js, file)]);
-      const start = readFileSync(join(js, "start.js"), "utf8");
+}
+
+test("both ubo.sh copies patch the pinned uBlock Origin into valid scripts", { timeout: 240_000 }, async (t) => {
+  for (const [name, url] of Object.entries(SCRIPTS)) {
+    let built;
+    try {
+      built = await patchedUblock(url);
+    } catch (error) {
+      if (error instanceof OfflineError) return t.skip(error.message);
+      throw error;
+    }
+    try {
+      for (const file of ["start.js", "storage.js", "biditrie.js", "hntrie.js", "static-net-filtering.js", "s14e-serializer.js"]) execFileSync(process.execPath, ["--check", fileURLToPath(new URL(`js/${file}`, built.ext))]);
+      const start = readFileSync(new URL("js/start.js", built.ext), "utf8");
       assert.ok(!start.includes("needEmergencyUpdate") && !start.includes("updateDelay: 2000") && !start.includes("fetchDelay"), `${name}: no 2s update at launch`);
       assert.equal(start.split("updateDelay: µb.hiddenSettings.autoUpdateDelayAfterLaunch * 1000").length, 3, name);
-      assert.match(readFileSync(join(js, "storage.js"), "utf8"), /io\.get\('ublock-badlists', \{ favorLocal: true \}\)/, name);
+      assert.match(readFileSync(new URL("js/storage.js", built.ext), "utf8"), /io\.get\('ublock-badlists', \{ favorLocal: true \}\)/, name);
+      await assertPackedSelfie(fileURLToPath(new URL("js", built.ext)), name);
+    } finally {
+      built.remove();
     }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
 });

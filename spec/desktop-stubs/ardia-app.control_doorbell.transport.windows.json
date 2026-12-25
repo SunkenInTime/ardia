@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/control_doorbell/transport/windows.rs",
+  "stubs": {
+    "PeerHandle::hung_up": "desktop-only:the-pipe-reader-ends-the-connection"
+  }
+}

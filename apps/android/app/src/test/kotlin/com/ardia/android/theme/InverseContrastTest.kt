@@ -44,6 +44,18 @@ class InverseContrastTest {
     }
 
     @Test
+    fun aGreyThemeIsGreyInClassic() {
+        val look = ProfileLook.forApp("neutral", syncEnabled = false)
+        listOf(false, true).forEach { dark ->
+            val scheme = classicScheme("#8E8E93", look, dark)
+            listOf(scheme.surface, scheme.surfaceContainerLow, scheme.surfaceContainer, scheme.surfaceContainerHigh, scheme.surfaceVariant).forEach {
+                assertEquals("red and blue, dark=$dark", it.red, it.blue, 0.005f)
+                assertEquals("red and green, dark=$dark", it.red, it.green, 0.005f)
+            }
+        }
+    }
+
+    @Test
     fun alreadyLegibleActionsAreLeftAlone() {
         val fine = lightColorScheme(inversePrimary = Color(0xFF9CD49F), inverseSurface = Color(0xFF2D322C))
         assertEquals(fine.inversePrimary, fine.withLegibleInverse().inversePrimary)

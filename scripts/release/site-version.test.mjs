@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import YAML from "yaml";
+import { requirePackage } from "../lib/packages.cjs";
+
+const YAML = requirePackage("yaml");
 
 const script = fileURLToPath(new URL("../../.agents/skills/release/scripts/site-version.mjs", import.meta.url));
 const digest = "sha256:fa6aefa51ff6bab3ed9955c96435d95367622e8c0c9746675f9e15fbf7658a48";
@@ -19,13 +21,14 @@ function checkout(t) {
   const site = join(cwd, "apps/site/src/data/release.json");
   const pin = (channel) => join(cwd, "nix", `${channel}.json`);
   writeFileSync(site, '{"version":"0.2.9","linux":"0.2.9","windows":"0.2.9"}\n');
-  writeFileSync(pin("stable"), '{"version":"0.2.9","hash":"previous"}\n');
-  writeFileSync(pin("nightly"), '{"version":"0.2.10-nightly.9","hash":"previous"}\n');
+  writeFileSync(pin("stable"), '{"version":"0.2.9","hash":"previous","arm64":{"version":"0.2.8","hash":"previous"}}\n');
+  writeFileSync(pin("nightly"), '{"version":"0.2.10-nightly.9","hash":"previous","arm64":{"version":"0.2.10-nightly.8","hash":"previous"}}\n');
   writeFileSync(join(cwd, "README.md"), "Download Ardia 0.2.9");
   writeFileSync(join(cwd, "gh"), '#!/bin/sh\nprintf "%s" "$RELEASE"\n', { mode: 0o755 });
-  const run = (version, tarball, overrides = {}) => {
+  const run = (version, tarball, overrides = {}, armTarball) => {
     const assets = [{ name: `Ardia-${version}.dmg`, size: 42000000 }];
     if (tarball) assets.push({ name: `Ardia-${version}-linux-x64.tar.xz`, state: "uploaded", ...tarball });
+    if (armTarball) assets.push({ name: `Ardia-${version}-linux-arm64.tar.xz`, state: "uploaded", ...armTarball });
     const RELEASE = JSON.stringify({ assets, isDraft: false, isPrerelease: version.includes("-"), ...overrides });
     return spawnSync(process.execPath, [script, version], {
       cwd, encoding: "utf8", env: { PATH: `${cwd}:${process.env.PATH}`, RELEASE },
@@ -40,7 +43,24 @@ test("stable Linux releases pin the tarball digest in Nix format, including on a
     const result = run("0.2.10", { digest });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(site().linux, "0.2.10");
-    assert.deepEqual(pin("stable"), { version: "0.2.10", hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=" });
+    assert.deepEqual(pin("stable"), { version: "0.2.10", hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=", arm64: { version: "0.2.8", hash: "previous" } });
+  }
+});
+
+test("each Linux processor gets its own tarball's digest, and ARM64 keeps its release when a new one lacks it", (t) => {
+  const { run, pin } = checkout(t);
+  const armDigest = `sha256:${"0".repeat(64)}`;
+  const hash = "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=";
+  const arm64 = { version: "0.2.10", hash: `sha256-${"A".repeat(43)}=` };
+  assert.equal(run("0.2.10", { digest }, {}, { digest: armDigest }).status, 0);
+  assert.deepEqual(pin("stable"), { version: "0.2.10", hash, arm64 });
+  const later = run("0.2.11", { digest });
+  assert.equal(later.status, 0, later.stderr);
+  assert.match(later.stdout, /v0\.2\.11 has no Ardia-0\.2\.11-linux-arm64\.tar\.xz.* stays on 0\.2\.10/);
+  assert.deepEqual(pin("stable"), { version: "0.2.11", hash, arm64 });
+  for (const unfinished of [{}, { digest: armDigest, state: "starter" }]) {
+    assert.equal(run("0.2.12", { digest }, {}, unfinished).status, 1);
+    assert.deepEqual(pin("stable"), { version: "0.2.11", hash, arm64 });
   }
 });
 
@@ -52,7 +72,7 @@ test("nightly bumps only its own pin and compares build numbers numerically", (t
   assert.equal(site().linux, version);
   assert.equal(site().version, "0.2.9");
   assert.equal(pin("stable").version, "0.2.9");
-  const nightly = { version, hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=" };
+  const nightly = { version, hash: "sha256-+mrvpR/2urPtmVXJZDXZU2diLowMl0ZnX54V+/dlikg=", arm64: { version: "0.2.10-nightly.8", hash: "previous" } };
   assert.deepEqual(pin("nightly"), nightly);
   assert.equal(run("0.2.10-nightly.9", { digest }).status, 1);
   assert.equal(site().linux, version);
@@ -135,16 +155,50 @@ test("site builds pick each platform's latest published assets, skipping pending
   assert.equal(pin("stable").version, "0.2.9");
 });
 
+test("site builds link the newest published stable Android APK, never a draft, a nightly or a missing upload", (t) => {
+  const { cwd, run, site } = checkout(t);
+  writeFileSync(join(cwd, "gh"), '#!/bin/sh\n[ "$1 $2 $4" = "api --paginate --jq" ] || exit 1\nprintf "%s" "$RELEASES" | jq -c "$5"\n', { mode: 0o755 });
+  mkdirSync(join(cwd, "apps/site/src/content/release-notes"), { recursive: true });
+  const data = join(cwd, "apps/site/src/data/release.json");
+  const android = (version, { draft = false, state = "uploaded", name = `Ardia-${version}.apk` } = {}) =>
+    ({ tag_name: `android-v${version}`, draft, assets: [{ name, state }] });
+  const skipped = [
+    { ...android("1.3.0"), tag_name: "v1.3.0" },
+    android("1.2.0", { draft: true }),
+    android("1.1.3", { state: "starter" }),
+    android("1.1.2", { name: "Ardia-1.1.2.apk.sha256" }),
+    android("1.1.1-nightly.1"),
+  ];
+  for (const [current, releases, expected] of [
+    ["1.0.2", [...skipped, android("1.0.3"), android("1.0.2")], "1.0.3"],
+    ["1.0.9", [android("1.0.9"), android("1.0.10"), android("0.2.47")], "1.0.10"],
+    ["1.0.3", [android("1.0.2"), android("1.0.3")], "1.0.3"],
+    ["1.2.0", [...skipped, android("1.0.3")], "1.0.3"],
+    ["1.0.3", skipped, "1.0.3"],
+  ]) {
+    writeFileSync(data, JSON.stringify({ ...site(), android: current }));
+    const result = spawnSync(process.execPath, [script, "--published"], {
+      cwd, encoding: "utf8", env: { PATH: `${cwd}:${process.env.PATH}`, RELEASES: JSON.stringify(releases) },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "");
+    assert.equal(site().android, expected);
+  }
+  assert.equal(site().version, "0.2.9");
+});
+
 test("GitHub errors warn during discovery but fail an explicit release update", (t) => {
   const { cwd, run, site } = checkout(t);
   const notes = join(cwd, "apps/site/src/content/release-notes");
   mkdirSync(notes, { recursive: true });
   writeFileSync(join(notes, "0.2.10.md"), "");
   writeFileSync(join(cwd, "gh"), '#!/bin/sh\necho "HTTP 503" >&2\nexit 1\n');
+  writeFileSync(join(cwd, "apps/site/src/data/release.json"), JSON.stringify({ ...site(), android: "1.0.2" }));
   const before = site();
   const discovery = run("--published");
   assert.equal(discovery.status, 0, discovery.stderr);
   assert.match(discovery.stderr, /warning.*v0\.2\.10.*HTTP 503/i);
+  assert.match(discovery.stderr, /warning.*Android 1\.0\.2.*HTTP 503/i);
   assert.deepEqual(site(), before);
   assert.equal(run("0.2.10").status, 1);
   assert.deepEqual(site(), before);
@@ -165,4 +219,14 @@ test("one site lock covers pin resolution through deployment on separate runners
   assert.doesNotMatch(JSON.stringify(build), /HEXCLAVE_SECRET_SERVER_KEY/);
   assert.equal(deploy.needs, "build");
   assert.ok(deploy.steps.some((step) => step.run === "infra/site/deploy.sh deploy"));
+});
+
+test("publishing an Android release, and no other, deploys only the site from main", () => {
+  const { on, jobs } = YAML.parse(readFileSync(new URL("../../.github/workflows/android-site.yml", import.meta.url), "utf8"));
+  assert.deepEqual(on, { release: { types: ["published"] } });
+  const [job, ...others] = Object.values(jobs);
+  assert.deepEqual(others, []);
+  assert.equal(job.if, "startsWith(github.event.release.tag_name, 'android-v')");
+  assert.deepEqual(job.permissions, { actions: "write" });
+  assert.deepEqual(job.steps.map((step) => step.run), ["gh workflow run deploy.yml --ref main -f service=site"]);
 });

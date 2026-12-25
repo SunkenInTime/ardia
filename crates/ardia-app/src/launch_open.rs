@@ -260,7 +260,7 @@ impl LaunchProgress {
                 }),
             };
             let profile = ask.profile.clone();
-            app.decide_opening_then(ask, move |_, verdict| {
+            app.decide_outside_opening_then(ask, move |_, verdict| {
                 let _ = send.send(verdict);
             });
             profile
@@ -780,10 +780,10 @@ mod tests {
             crate::ipc::wire::answer_line(request.to_string().as_bytes(), &weak)
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while app.queued_jobs() == 0 && std::time::Instant::now() < deadline {
-            std::thread::yield_now();
+        while !app.links_wait_on_hooks() && std::time::Instant::now() < deadline {
+            settle(&app);
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        settle(&app);
         assert!(app.links_wait_on_hooks());
         runner.answer(&app, "https://a.test/", json!({"cancel":true}));
         assert_eq!(
@@ -1245,6 +1245,18 @@ mod tests {
         settle(&app);
         assert_eq!(incognito_urls(&app), [vec!["https://c.test/".to_owned()]]);
         assert_eq!(regular_urls(&app), regular_before);
+    }
+
+    #[test]
+    fn a_private_launch_handed_to_a_running_ardia_leaves_its_windows_alone() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let app = app(links_first());
+        let main_before = windows(&app, WindowKind::Main);
+        assert!(!main_before.is_empty());
+        app.open_relaunch_window(true, &[], ardia_engine::LinkActivation::Normal);
+        settle(&app);
+        assert_eq!(windows(&app, WindowKind::Main), main_before);
+        assert_eq!(windows(&app, WindowKind::Incognito).len(), 1);
     }
 
     #[test]

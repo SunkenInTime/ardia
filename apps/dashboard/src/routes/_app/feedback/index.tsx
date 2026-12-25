@@ -49,7 +49,7 @@ function FeedbackPage() {
     return () => clearTimeout(id);
   }, [draft, search.q, navigate]);
   const rows = useMemo(() => {
-    const all = query.data ?? [];
+    const all = query.data?.reports ?? [];
     const needle = (search.q ?? "").toLowerCase();
     return all.filter((r) => {
       if (needle && ![r.title, r.description, r.name, r.id, r.person].some((t) => t.toLowerCase().includes(needle))) return false;
@@ -67,10 +67,11 @@ function FeedbackPage() {
         title="Feedback"
         description="Reports sent with Report a Problem in the app and ardia feedback in the CLI, plus older agent notes. Status follows the linked GitHub issue and whether the reporter's errors came back after the fix shipped."
       />
+      {query.data?.buildsProblem ? <p className="text-xs text-muted-foreground">{query.data.buildsProblem}</p> : null}
 
       <Card className="grid grid-cols-2 gap-x-4 gap-y-5 px-4 py-4 shadow-none sm:grid-cols-4 sm:px-5">
         <Loaded query={query} skeleton={<StatsSkeleton count={4} />} className="contents">
-          {(all) => (
+          {({ reports: all }) => (
             <>
               <Stat label="Reports" value={formatExact(all.filter((r) => !r.legacy).length)} sub={`${formatExact(all.filter((r) => r.legacy).length)} agent notes`} />
               <Stat label="Open" value={formatExact(all.filter((r) => ["open", "no-issue", "unreleased"].includes(r.status.state) && !r.legacy).length)} sub="issue open or fix unreleased" />

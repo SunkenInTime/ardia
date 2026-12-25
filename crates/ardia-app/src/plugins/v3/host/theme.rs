@@ -60,8 +60,9 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
         .doc("Ardia's active theme tokens, light or dark mode, and this plugin's live theme overrides.")
         .sync_fn(
             "current",
-            Signature::new()
-                .returns("{ dark: boolean; tokens: Record<string, string>; revision: number }"),
+            Signature::new().returns(
+                "{ dark: boolean; glass: boolean; tokens: Record<string, string>; revision: number }",
+            ),
             move |_| Ok(theme.read().to_json()),
         )
         .sync_fn("isDark", Signature::new().returns("boolean"), move |_| {
@@ -124,7 +125,7 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
         )
         .event(
             CHANGED,
-            "{ dark: boolean; tokens: Record<string, string>; revision: number }",
+            "{ dark: boolean; glass: boolean; tokens: Record<string, string>; revision: number }",
         )
         .event(OVERRIDES, "{ active: boolean; layered: boolean }")
 }

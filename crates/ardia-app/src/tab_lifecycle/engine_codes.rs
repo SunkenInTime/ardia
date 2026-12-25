@@ -1,8 +1,15 @@
 use std::collections::HashSet;
 
-use super::SleepVeto;
+use super::{KeptAwake, SleepVeto};
 
-const OVERRIDDEN_BY_ASKING: [i32; 10] = [6, 7, 13, 14, 23, 25, 100, 101, 102, 103];
+pub(super) const DEVTOOLS_CLIENT_ATTACHED: i32 = 24;
+
+const EARLIER_DISCARD_FAILED: i32 = 2;
+
+const PAGE_REASONS: std::ops::Range<i32> = 100..ardia_engine::KEPT_SLEPT_PAST_SOFT_KEEPS;
+
+const OVERRIDDEN_BY_ASKING: [i32; 14] =
+    [6, 7, 13, 14, 23, 25, 100, 101, 102, 103, 106, 107, 108, 109];
 
 pub fn slept_past_soft_keeps(kept_by: &[i32]) -> bool {
     kept_by == [ardia_engine::KEPT_SLEPT_PAST_SOFT_KEEPS]
@@ -45,9 +52,23 @@ fn engine_code_veto(code: i32) -> SleepVeto {
         101 => SleepVeto::BeforeUnload,
         102 => SleepVeto::Download,
         103 => SleepVeto::CliSession,
-        104 => SleepVeto::LiveConnection,
+        104 | 106 => SleepVeto::LiveConnection,
         _ => SleepVeto::Other,
     }
+}
+
+pub(super) fn may_hold_typed_text(kept_by: &[i32]) -> bool {
+    let typed_text_unchecked =
+        !kept_by.is_empty() && kept_by.iter().all(|code| PAGE_REASONS.contains(code));
+    typed_text_unchecked
+        || kept_by
+            .iter()
+            .any(|code| engine_code_veto(*code) == SleepVeto::TypedInput)
+}
+
+pub(super) fn page_went_unchecked(kept_by: &[i32]) -> bool {
+    kept_by.contains(&ardia_engine::KEPT_ALREADY_ASLEEP)
+        || kept_by.contains(&EARLIER_DISCARD_FAILED)
 }
 
 pub fn engine_veto(kept_by: &[i32]) -> Option<SleepVeto> {
@@ -78,26 +99,23 @@ pub fn engine_veto(kept_by: &[i32]) -> Option<SleepVeto> {
     )
 }
 
-pub fn kept_awake_reason(kept_by: &[i32]) -> &'static str {
+pub fn kept_awake_reason(kept_by: &[i32]) -> KeptAwake {
     let Some(code) = kept_by
         .iter()
         .find(|code| !OVERRIDDEN_BY_ASKING.contains(code))
     else {
-        return "other";
+        return KeptAwake::Other;
     };
-    match code {
-        -1 => "noPage",
-        5 => "audio",
-        8 => "pictureInPicture",
-        15..=19 => "capturing",
-        20 | 21 => "device",
-        24 => "devTools",
-        26 | 27 => "typedInput",
-        100 => "postedDocument",
-        101 => "beforeUnload",
-        102 => "download",
-        104 => "liveConnection",
-        _ => "other",
+    match *code {
+        -1 => KeptAwake::NoPage,
+        5 => KeptAwake::Audio,
+        8 => KeptAwake::PictureInPicture,
+        15..=19 => KeptAwake::Capturing,
+        20 | 21 => KeptAwake::Device,
+        DEVTOOLS_CLIENT_ATTACHED => KeptAwake::DevTools,
+        26 | 27 => KeptAwake::TypedInput,
+        104 => KeptAwake::LiveConnection,
+        _ => KeptAwake::Other,
     }
 }
 

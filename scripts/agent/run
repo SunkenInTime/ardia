@@ -2,7 +2,8 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|ubuntu|windows|windows-arm] [--timeout SECS] -- <command> [args…]
+#                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|windows|windows-latest|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
 # Local first: the command runs under `scripts/agent/locked cargo` (--check for fmt, clippy and test runs before a push)
@@ -10,23 +11,33 @@
 # (default 30) free beside the checkout. Otherwise a macos run first tries the least loaded other Mac that
 # scripts/agent/pick-host finds (from AC_RUN_HOSTS, default PICK_HOSTS or mbp1 mini2 mini, this Mac left out; set it
 # empty to skip), exactly as --host does with the same --wait, and goes to CI when no Mac qualifies, the one picked is
-# unreachable, or its slots stay busy. With the opt-in push guard on, a gpui-checks.sh run skips the other Macs, whose
-# runs it can't record. With --local, on another Mac, or when it waits here because gh isn't signed in, the command runs
+# unreachable, or its slots stay busy. With --local, on another Mac, or when it waits here because gh isn't signed in, the command runs
 # with GPUI_CHECKS_HERE=1, so a gpui-checks.sh in it checks in that slot instead of handing itself back to
 # scripts/agent/run. For another Mac or CI the working tree (tracked changes and new files that aren't ignored,
 # secrets-like names and files over 5 MB left out) is committed as a snapshot. For CI it is pushed to
 # agent-check/<nonce>, and the Agent check workflow (.github/workflows/agent-check.yml, dispatched on main so the
-# workflow is main's) runs the command from the repository root on GitHub's macos-26. That run restores the Cargo cache
+# workflow is main's) runs the command from the repository root on Blacksmith's macOS 27. That run restores the Cargo cache
 # the GPUI workflow saved on main for the same runner, never writes one, and deletes the branch when it ends. To reuse
 # that cache it builds tests with the GPUI jobs' test profile: no debug info, so backtraces carry no line numbers.
 #   --local          never go to CI or another Mac: wait for a slot here up to --wait (default 500 with --local), even
 #                    on battery or a short disk.
-#   --ci             go straight to CI.
-#   --runner ubuntu  run it on GitHub's ubuntu-24.04 instead; this always goes to CI and can't take --local.
-#   --runner windows|windows-arm  run it under Git Bash on GitHub's windows-latest (x64) or windows-11-arm (Arm64) with
-#                    the MSVC Rust toolchain; these always go to CI. Windows clippy and tests, then attached-window captures:
+#   --ci             go straight to CI. Without --runner it picks Ubuntu, unless the command, or a script it runs, needs a
+#                    Mac: Xcode, Swift, Metal, clang, Homebrew, codesign, lldb, an .app or .dmg, the iPhone app, a macos
+#                    path or test, the ardia-webkit or ardia-hotpatch crate, a gpui-checks.sh bundle, a cargo build whose
+#                    --artifact comes back here, or an encoded script it can't read. It prints the runner and why. Ubuntu
+#                    never compiles cfg(target_os = "macos") code: use --runner macos to check that.
+#   --runner macos   run it on Blacksmith's macOS 27, or in a free slot here without --ci.
+#   --runner ubuntu  run it on Blacksmith's Ubuntu 24.04 instead; this always goes to CI and can't take --local.
+#   --runner ubuntu-24.04  run it on GitHub's Ubuntu 24.04 instead (for tests that require GitHub's runner); always on CI.
+#   --runner macos-26|macos-15  run it on GitHub's Mac with that macOS, to try something on an older one; always on CI,
+#                    without the Cargo cache, which was built on macOS 27. GitHub runs five Macs at a time for the whole
+#                    org, so these can queue.
+#   --runner windows|windows-latest|windows-arm  run it under Git Bash with the MSVC Rust toolchain on Blacksmith's Windows
+#                    Server 2025 (x64), GitHub's windows-latest (x64) or windows-11-arm (Arm64); these always go to CI.
+#                    Use windows-latest for what needs the desktop, such as film-flow. Windows clippy and tests, then
+#                    attached-window captures:
 #                    scripts/agent/run --runner windows -- scripts/gpui-checks.sh --touched clippy test
-#                    scripts/agent/run --runner windows --artifact target/captures -- bash -c \
+#                    scripts/agent/run --runner windows-latest --artifact target/captures -- bash -c \
 #                      'GPUI_ATTACHED_CAPTURE_DIR="$(cygpath -w "$PWD/target/captures")" scripts/gpui-checks.sh attached'
 #   --host HOST      run it on that Mac over SSH (mini2, mini), with no GitHub calls or Actions minutes: the snapshot is
 #                    pushed straight to refs/agent-check/<nonce> in HOST:~/ardia (AC_RUN_REMOTE_REPO), checked out in a
@@ -35,18 +46,26 @@
 #                    ~/ardia/target/agent-run-<slot>, seeded from that Mac's warm origin/main snapshot when it is
 #                    still empty (scripts/agent/warm-main --seed). Its stdout and stderr stream back, and the worktree and ref are
 #                    removed when it ends; a run left behind by a dropped connection keeps going and is swept after a day.
-#                    Its gpui-checks.sh runs aren't recorded for the push guard.
 #   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path
 #                    when it passes, a --host run (rsync) whatever its status if the command made or changed it;
 #                    target/… is read from that slot's CARGO_TARGET_DIR only when the command passes and wrote it.
+#   --download RUN_ID/NAME  an artifact of another run in this repository, such as 50951110938/linux-ci-bins-x64, that
+#                    CI puts in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts; give it once per artifact. It
+#                    always goes to CI, and the command itself never gets a GitHub token.
 #   --timeout SECS   how long to wait for the CI or --host run (default 5400). Run this with run_in_background.
+# agent-check/<nonce> is public, so before anything is pushed there a run stops with 65 when a file named PRIVATE is
+# anywhere in the worktree (ignored or not) or in a folder above it up to the main checkout, or when a commit that isn't
+# on origin has a message line starting with "Private:". It names the file or commit, and no option skips this: use a
+# clean worktree, or --host. Otherwise it first lists the uncommitted files it is about to publish.
+# Before a CI run it waits while a release holds the machines (scripts/agent/ci-lane).
 # The wait reads this Mac's shared CI status cache (scripts/agent/ci-status), so it costs no GitHub calls of its own;
-# only when the cache can't answer does it ask GitHub, after 60 s and then every 30 s (AC_RUN_FIRST_POLL, AC_RUN_POLL):
+# only when the cache can't answer does it ask GitHub, once, and then goes back to the cache after a pause that grows
+# from 60 s (AC_RUN_FIRST_POLL) to 5 minutes:
 # every agent shares one GitHub API budget of 5,000 calls an hour.
-# A passing `scripts/gpui-checks.sh` run on a macos or ubuntu CI runner that includes fmt and clippy is recorded in the git dir's
-# gpui-checks-ci with the base its Rust changes were measured against; scripts/agent/guard-git checks that record against
-# GitHub (the run, its workflow, its commit's Rust files) before it lets a Rust push through. `--touched` is resolved
-# here into the crate list, so the record names the crates it tested. Exits with the command's status; 75 when neither a slot, another Mac nor CI could take it.
+# A CI run ends with its last 120 lines, after a failed run's earlier failure lines (scripts/agent/ci-log-digest.mjs);
+# the whole output stays in $TMPDIR/ardia-agent-run-logs for a week.
+# `--touched` is resolved here into the crate list, so CI tests the crates this branch changed. Exits with the
+# command's status; 75 when neither a slot, another Mac nor CI could take it, 65 when private work kept it from CI.
 set -uo pipefail
 
 help() {
@@ -62,14 +81,14 @@ say() { printf 'run: %s\n' "$*" >&2; }
 here="$(cd "$(dirname "$0")" && pwd -P)"
 . "$here/../lib/current-copy.sh"
 refuse_old_copy "$0"
-check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos timeout=5400 host=""
+check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads=""
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
     -h | --help) help ;;
     --check) check=1; shift ;;
     --local) mode=local; shift ;;
     --ci) mode=ci; shift ;;
-    --wait | --as | --artifact | --runner | --timeout | --host)
+    --wait | --as | --artifact | --runner | --timeout | --host | --download)
       [[ $# -ge 2 ]] || { say "$1 needs a value"; usage; }
       case "$1" in
         --host)
@@ -79,8 +98,12 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
         --wait) wait=$2 ;;
         --as) as=$2 ;;
         --artifact) artifact=$2 ;;
-        --runner) runner=$2 ;;
+        --runner) runner=$2 runner_given=1 ;;
         --timeout) timeout=$2 ;;
+        --download)
+          [[ "$2" =~ ^[0-9]{1,20}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { say "--download takes RUN_ID/NAME, like 50951110938/linux-ci-bins-x64"; usage; }
+          downloads="${downloads:+$downloads }$2"
+          ;;
       esac
       shift 2
       ;;
@@ -89,6 +112,10 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
 done
 [[ "${1:-}" == "--" ]] && shift
 [[ $# -gt 0 ]] || usage
+if [[ -n "$downloads" ]]; then
+  [[ $mode != local && -z "$host" ]] || { say "--download works only on CI, so it can't take --local or --host"; usage; }
+  mode=ci
+fi
 if [[ -n "$host" ]]; then
   [[ $mode == auto ]] || { say "--host can't go with --local or --ci"; usage; }
   mode=host
@@ -97,11 +124,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  ubuntu | windows | windows-arm)
+  macos-26 | macos-15 | ubuntu | ubuntu-24.04 | windows | windows-latest | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, ubuntu, windows or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows, windows-latest or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"
@@ -144,13 +171,12 @@ fi
 
 start_dir=$PWD
 original_args=("$@")
-guards_on() { [[ "${ARDIA_AGENT_GUARDS:-}" == 1 || "$(git config --bool --get ardia.agentGuards 2>/dev/null)" == true ]]; }
 try_macs=0
 if [[ $mode == auto && $runner == macos && -n "${AC_RUN_HOSTS-${PICK_HOSTS:-mbp1 mini2 mini}}" && -x "$here/pick-host" ]]; then
-  if [[ "$(basename "$1")" != gpui-checks.sh ]] || ! guards_on; then try_macs=1; fi
+  try_macs=1
 fi
 ci_or_wait_here() {
-  gh auth status >/dev/null 2>&1 && return 0
+  gh auth token >/dev/null 2>&1 && return 0
   if [[ $mode == ci ]]; then
     say "gh isn't signed in here, so CI can't take it; run it from a Mac where gh works"
     exit 75
@@ -188,14 +214,7 @@ validate_crates_list() {
 }
 
 [[ "$1" == "$top/"* ]] && set -- "${1#"$top/"}" "${@:2}"
-measured_base=""
 if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
-  scope_touched=""
-  scope_pattern=$'^([0-9a-f]{40}|[0-9a-f]{64})\n([A-Za-z0-9_,-]+)$'
-  if scope=$(GPUI_CHECKS_HERE=1 "$top/scripts/gpui-checks.sh" --print-scope) && [[ "$scope" =~ $scope_pattern ]]; then
-    measured_base=${BASH_REMATCH[1]}
-    scope_touched=${BASH_REMATCH[2]}
-  fi
   args=()
   skip_next=0
   for ((i = 1; i <= $#; i++)); do
@@ -205,18 +224,14 @@ if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
       continue
     fi
     if [[ "$arg" == --touched ]]; then
-      if [[ -n "$scope_touched" ]]; then
-        touched=$scope_touched
-      else
-        touched_status=0
-        touched_raw=$(GPUI_CHECKS_HERE=1 "$top/scripts/gpui-checks.sh" --print-touched; rc=$?; printf x; exit "$rc") || touched_status=$?
-        if ((touched_status != 0)); then
-          say "couldn't resolve --touched crates via scripts/gpui-checks.sh --print-touched"
-          exit 1
-        fi
-        touched="${touched_raw%x}"
-        touched="${touched%$'\n'}"
+      touched_status=0
+      touched_raw=$(GPUI_CHECKS_HERE=1 "$top/scripts/gpui-checks.sh" --print-touched; rc=$?; printf x; exit "$rc") || touched_status=$?
+      if ((touched_status != 0)); then
+        say "couldn't resolve --touched crates via scripts/gpui-checks.sh --print-touched"
+        exit 1
       fi
+      touched="${touched_raw%x}"
+      touched="${touched%$'\n'}"
       if ! validate_crates_list "$touched"; then
         say "scripts/gpui-checks.sh --print-touched returned an invalid crate list: '$touched'"
         exit 1
@@ -260,6 +275,66 @@ if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
 fi
 command_line=$(printf '%q ' "$@")
 command_line=${command_line% }
+
+gpui_checks_bundles() {
+  local rest="$1" part word skip steps
+  while [[ "$rest" == *gpui-checks.sh* ]]; do
+    rest=${rest#*gpui-checks.sh}
+    part=${rest%%[;&|$'\n']*}
+    skip=0 steps=0
+    for word in $part; do
+      if ((skip == 1)); then skip=0; continue; fi
+      case "$word" in
+        --crates) skip=1 ;;
+        -*) ;;
+        bundle) steps=0; break ;;
+        fmt | lint | check | clippy | test | attached | dialogs | apphost) steps=1 ;;
+      esac
+    done
+    if ((steps == 0)); then return 0; fi
+  done
+  return 1
+}
+
+why_a_mac() {
+  set -f
+  shopt -s nocasematch
+  local text="$* $artifact" rest part word
+  local tools='(^|[^a-z0-9_])(xcodebuild|xcrun|xcframework|simctl|swiftc?|codesign|hdiutil|osascript|sw_vers|caffeinate|brew|clang|lldb|verify-ui|film-flow)([^a-z0-9_]|$)'
+  local places='(apps/iphone|gpui_apple|gpui_macos|macos_harnesses|build-gpui-macos|apple-darwin|\.app/Contents|\.dmg|AppKit|WebKit\.framework|/System/Library)'
+  local names='(ardia-webkit|ardia-hotpatch|macos|darwin|iphone|(^|[^a-z0-9])mac([^a-z0-9]|$)|\.app([^a-z0-9_]|$)|(^|[^a-z0-9_-])open[[:space:]]|(^|[^a-z0-9_])metal([^a-z0-9_]|$))'
+  local builds='cargo[[:space:]]+(build|rustc)([[:space:]]|$)'
+  local explicit_target='(^|[[:space:]])--target([[:space:]=]|$)'
+  if [[ "$text" =~ $tools ]]; then echo "the command names ${BASH_REMATCH[2]}"; return; fi
+  if [[ "$text" =~ $places || "$text" =~ $names ]]; then echo "the command names" ${BASH_REMATCH[1]}; return; fi
+  if [[ "$text" =~ H4sI[a-z0-9+/]{40} || "$text" =~ (^|[^a-z0-9_])base64([^a-z0-9_]|$) ]]; then echo "the command carries an encoded script this can't read"; return; fi
+  if [[ -n "$artifact" && "$text" =~ $builds && ! "$text" =~ $explicit_target ]]; then echo "--artifact brings back a program built for this Mac"; return; fi
+  if gpui_checks_bundles "$text"; then echo "gpui-checks.sh builds the app bundle"; return; fi
+  local queue=(${text//[\"\'\;\(\)\&\|]/ }) seen=" " i=0
+  while ((i < ${#queue[@]} && i < 400)); do
+    word=${queue[$i]#./}
+    i=$((i + 1))
+    case "$word" in *gpui-checks.sh | scripts/ci/*.py | scripts/ci/*.mjs | scripts/ci/*.cjs | scripts/ci/core-smoke.sh | scripts/ci/free-disk.sh | scripts/lint-* | scripts/parity-* | *.test.*) continue ;; esac
+    [[ "$seen" != *" $word "* && -f "$word" && $(wc -c <"$word") -lt 262144 ]] && LC_ALL=C grep -Iq . "$word" || continue
+    seen="$seen$word "
+    part=$(<"$word")
+    if [[ "$part" =~ $tools ]]; then echo "$word uses ${BASH_REMATCH[2]}"; return; fi
+    if [[ "$part" =~ $places ]]; then echo "$word uses ${BASH_REMATCH[1]}"; return; fi
+    if gpui_checks_bundles "$part"; then echo "$word runs gpui-checks.sh bundle"; return; fi
+    for rest in $(LC_ALL=C grep -oE '[A-Za-z0-9_./-]+\.sh' "$word" | sort -u); do
+      queue+=("$rest" "$(dirname "$word")/${rest##*/}")
+    done
+  done
+}
+if [[ $mode == ci && $runner_given == 0 ]]; then
+  mac_reason=$(why_a_mac "$@")
+  if [[ -n "$mac_reason" ]]; then
+    say "runner macos, because $mac_reason (--runner ubuntu overrides it)"
+  else
+    runner=ubuntu
+    say "runner ubuntu, because nothing in the command needs a Mac; it doesn't compile cfg(target_os = \"macos\") code (--runner macos does)"
+  fi
+fi
 
 index=$(mktemp "${TMPDIR:-/tmp}/agent-run-index.XXXXXX") || exit 1
 cleanup_index() { rm -f "$index"; }
@@ -438,7 +513,13 @@ echo "$status" >"$run/status.part" && mv "$run/status.part" "$run/status"
 JOB
   cat >"$run/in-slot" <<'SLOT'
 export CARGO_TARGET_DIR="$repo/target/agent-run-${AC_LOCKED_CARGO_SLOT:-slot}"
+if ! (set -o pipefail && git ls-files -z | xargs -0 touch -h); then
+  echo "run: couldn't mark this checkout's sources as new, so cargo could reuse another run's build from $CARGO_TARGET_DIR; stopping" >&2
+  exit 70
+fi
 [ "$warm_seed" != 0 ] && [ -f scripts/lib/warm-seed.sh ] && . scripts/lib/warm-seed.sh && ARDIA_WARM_SEED=1 ardia_warm_prepare "$CARGO_TARGET_DIR"
+[ -x scripts/agent/build-folders ] && scripts/agent/build-folders --prune "$CARGO_TARGET_DIR"
+[ -f scripts/lib/warm-seed.sh ] && . scripts/lib/warm-seed.sh && ardia_mark_disposable "$CARGO_TARGET_DIR"
 : >"$run/began"
 case $artifact in
   target/?*)
@@ -451,6 +532,7 @@ case $artifact in
 esac
 "$@"
 status=$?
+declare -F ardia_mark_disposable >/dev/null && ardia_mark_disposable "$CARGO_TARGET_DIR"
 case $artifact in
   target/?*)
     built="$CARGO_TARGET_DIR/${artifact#target/}"
@@ -484,10 +566,16 @@ SLOT
     rm -f "$run/chunk"
   }
   end=$((SECONDS + timeout))
+  ticks=0
   while [ ! -e "$run/status" ] && [ "$SECONDS" -lt "$end" ]; do
     pump
     [ "$(ps -o ppid= -p $$ | tr -d ' ')" = 1 ] && exit 0
-    sleep 1
+    if [ "$ticks" -lt 20 ]; then
+      sleep 0.05
+      ticks=$((ticks + 1))
+    else
+      sleep 1
+    fi
   done
   if [ -e "$run/status" ]; then
     pump
@@ -548,9 +636,17 @@ REMOTE
   } | ssh "${ssh_options[@]}" "$1" bash -s
   exit "$2"
 }
+host_refuses() {
+  local answer asker
+  printf -v asker %q "${as:-agent}"
+  answer=$(ssh "${ssh_options[@]}" "$1" "gate=\$HOME/.config/ardia/build-gate; [ ! -x \"\$gate\" ] || \"\$gate\" ask $asker" 2>&1 </dev/null)
+  (($? == 75)) || return 1
+  host_why="$1 takes no new runs now, and nothing was copied there: ${answer:-it gave no reason}"
+}
 run_on_host() {
   local target=$1 push_error reply state code started fetch
   host_status=75
+  host_refuses "$target" && return 1
   if ! push_error=$(GIT_SSH_COMMAND="ssh ${ssh_options[*]}" git push -q --no-verify "$target:$remote_repo" "$commit:refs/agent-check/$nonce" 2>&1); then
     host_why="couldn't push the snapshot to $target:$remote_repo (${push_error%%$'\n'*})"
     return 1
@@ -617,7 +713,6 @@ run_on_host() {
   elif ((keep == 1)); then
     say "the connection to $target dropped before all of its output came back; it is in $target:$remote_run/out and err"
   fi
-  [[ "$(basename "${2:-}")" == gpui-checks.sh ]] && say "a run on another Mac isn't recorded for the push guard"
   exit "$code"
 }
 if [[ $mode == host ]]; then
@@ -630,8 +725,47 @@ if ((try_macs == 1)); then
   fi
   ci_or_wait_here
 fi
-say "$blocked; sending it to CI"
+files_marked_private() {
+  local folder=$top main
+  git ls-files -c -o -- ':(glob)**/PRIVATE' || return 1
+  main=$(git rev-parse --path-format=absolute --git-common-dir) || return 1
+  main=${main%/*}
+  while [[ "$folder" == "$main"/* ]]; do
+    folder=${folder%/*}
+    find "$folder" -maxdepth 1 -name PRIVATE ! -type d || return 1
+  done
+}
+commits_marked_private() {
+  git rev-list --abbrev-commit -i -E --grep='^[[:space:]]*Private:' "$commit" --not --remotes=origin
+}
+refuse_private_work() {
+  local files commits line
+  if ! files=$(files_marked_private) || ! commits=$(commits_marked_private); then
+    say "not sent to CI: couldn't check this worktree for private work, and CI runs from a public branch. Nothing was pushed"
+    exit 65
+  fi
+  [[ -z "$files$commits" ]] && return 0
+  say "not sent to CI: that pushes this worktree to a public branch, and it holds work marked as private. Nothing was pushed"
+  while IFS= read -r line; do [[ -z "$line" ]] || say "  file $line"; done <<<"$files"
+  while IFS= read -r line; do [[ -z "$line" ]] || say "  commit $line has a message line starting with \"Private:\""; done <<<"$commits"
+  say "run it from a clean worktree that holds only what may be public, or with --host on one of our Macs"
+  exit 65
+}
+list_what_goes_public() {
+  local files count commits
+  files=$(git diff-tree -r --name-status "$head" "$tree")
+  commits=$(git rev-list --count "$head" --not --remotes=origin)
+  [[ -z "$files" && "$commits" == 0 ]] && return 0
+  count=$(printf '%s' "$files" | grep -c '')
+  say "about to publish on $branch (uncommitted files: $count, commits that aren't on origin: $commits)"
+  [[ -z "$files" ]] || printf '%s\n' "$files" | sed -n '1,20s/^/run:   /p' >&2
+  ((count <= 20)) || say "  and $((count - 20)) more"
+}
+refuse_private_work
 branch="agent-check/$nonce"
+say "$blocked; sending it to CI"
+list_what_goes_public
+[[ ! -x "$here/ci-lane" ]] || "$here/ci-lane" wait || say "couldn't check whether a release holds CI; going on"
 push_snapshot() { git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1; }
 if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
   say "couldn't push $branch to origin after two tries; CI can't take it. git said: ${push_error:-nothing}"
@@ -639,11 +773,38 @@ if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
 fi
 delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2>&1 || true; }
 
-dispatch=$(gh api -X POST "repos/{owner}/{repo}/actions/workflows/agent-check.yml/dispatches" \
-  -f ref=main -f "inputs[sha]=$commit" -f "inputs[nonce]=$nonce" -f "inputs[command]=$command_line" \
-  -f "inputs[artifact]=$artifact" -f "inputs[runner]=$runner" -F return_run_details=true 2>&1)
+dispatch_downloads=()
+[[ -n "$downloads" ]] && dispatch_downloads=(-f "inputs[downloads]=$downloads")
+start_run() {
+  gh api -i -X POST "repos/{owner}/{repo}/actions/workflows/agent-check.yml/dispatches" \
+    -f ref=main -f "inputs[sha]=$commit" -f "inputs[nonce]=$nonce" -f "inputs[command]=$command_line" \
+    -f "inputs[artifact]=$artifact" -f "inputs[runner]=$runner" ${dispatch_downloads[@]+"${dispatch_downloads[@]}"} -F return_run_details=true 2>&1
+}
+limited_until() {
+  printf '%s\n' "$1" | tr -d '\r' | awk -v now="$(date +%s)" -F ': ' '
+    /^HTTP\/[0-9.]+ (403|429)/ { refused = 1 }
+    tolower($1) == "x-ratelimit-remaining" { left = $2 }
+    tolower($1) == "x-ratelimit-reset" { reset = $2 }
+    tolower($1) == "retry-after" { retry = now + $2 }
+    END { if (refused && retry) print retry; else if (refused && left == "0") print reset }'
+}
+clock() { date -r "$1" +%H:%M 2>/dev/null || date -d "@$1" +%H:%M; }
+limit_deadline=$(($(date +%s) + timeout))
+shortest=1
+while :; do
+  dispatch=$(start_run)
+  until_s=$(limited_until "$dispatch")
+  [[ "$until_s" =~ ^[0-9]+$ ]] || break
+  soonest=$(($(date +%s) + shortest))
+  shortest=$((shortest * 2))
+  ((until_s >= soonest)) || until_s=$soonest
+  ((until_s < limit_deadline)) || break
+  say "GitHub's rate limit is used up until $(clock "$until_s"); the CI run starts then"
+  while (($(date +%s) <= until_s)); do sleep 1; done
+done
+dispatch=$(printf '%s\n' "$dispatch" | tr -d '\r' | awk '/^HTTP\// { head = 1 } !head { print } /^$/ { head = 0 }')
 run_id=$(printf '%s' "$dispatch" | sed -n 's/.*"workflow_run_id":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | awk 'NR == 1')
-if [[ -z "$run_id" ]]; then
+if [[ -z "$run_id" && -z "$until_s" ]]; then
   for _ in $(seq 1 20); do
     run_id=$(gh api "repos/{owner}/{repo}/actions/workflows/agent-check.yml/runs?event=workflow_dispatch&per_page=30" \
       --jq ".workflow_runs[] | select(.display_title | contains(\"$nonce\")) | .id" 2>/dev/null | awk 'NR == 1')
@@ -662,50 +823,40 @@ say "CI run $url (commit ${commit:0:12}, $command_line)"
 
 deadline=$(($(date +%s) + timeout))
 conclusion=""
-if [[ -x "$here/ci-status" ]]; then
-  waited=$(mktemp "${TMPDIR:-/tmp}/agent-run-wait.XXXXXX") || exit 1
-  "$here/ci-status" --run "$run_id" --wait --deadline "$timeout" --json >"$waited" 2>/dev/null
-  case $? in
-    0 | 1) conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("conclusion") or "")' "$waited" 2>/dev/null) ;;
-    124)
-      rm -f "$waited"
-      say "the CI run is still going after ${timeout}s; it keeps going at $url"
-      exit 75
-      ;;
-  esac
-  rm -f "$waited"
-fi
-limit_pause() {
-  local reset now_s
-  reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql] | map(select(.remaining == 0) | .reset) | max // 0' 2>/dev/null)
-  now_s=$(date +%s)
-  if [[ "$reset" =~ ^[0-9]+$ ]] && ((reset > now_s)); then echo $((reset - now_s + 5)); else echo 60; fi
+pause=${AC_RUN_FIRST_POLL:-60}
+still_going() {
+  say "the CI run is still going after ${timeout}s; it keeps going at $url"
+  exit 75
 }
-if [[ -z "$conclusion" ]]; then
-  state=""
-  pause=${AC_RUN_FIRST_POLL:-60}
-  while :; do
-    sleep "$pause"
-    pause=${AC_RUN_POLL:-30}
-    state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null) || { state=""; pause=$(limit_pause); }
-    left=$((deadline - $(date +%s)))
-    ((pause > left)) && pause=$((left > 1 ? left : 1))
-    [[ "$state" == completed* ]] && break
-    if (($(date +%s) >= deadline)); then
-      say "the CI run is still ${state%% *} after ${timeout}s; it keeps going at $url"
-      exit 75
-    fi
-  done
-  conclusion=${state#completed }
-fi
+while :; do
+  left=$((deadline - $(date +%s)))
+  waited=$(mktemp "${TMPDIR:-/tmp}/agent-run-wait.XXXXXX") || exit 1
+  "$here/ci-status" --run "$run_id" --wait --deadline "$((left > 0 ? left : 0))" --json >"$waited" 2>/dev/null
+  answered=$?
+  ((answered > 1)) || conclusion=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("conclusion") or "")' "$waited" 2>/dev/null)
+  rm -f "$waited"
+  [[ -z "$conclusion" ]] || break
+  ((answered != 124)) || still_going
+  state=$(gh api "repos/{owner}/{repo}/actions/runs/$run_id" --jq '.status + " " + (.conclusion // "")' 2>/dev/null)
+  if [[ "$state" == completed* ]]; then
+    conclusion=${state#completed }
+    break
+  fi
+  left=$((deadline - $(date +%s)))
+  ((left > 0)) || still_going
+  sleep "$((pause < left ? pause : left))"
+  pause=$((pause * 2 < 300 ? pause * 2 : 300))
+done
 delete_branch
 
-gh run view "$run_id" --log 2>/dev/null |
-  awk -F '\t' '$1 == "Command" && $2 == "Run" { sub(/^[0-9T:.Z-]+ /, "", $3); print $3 }' | tail -n 120
-
-if [[ "$conclusion" != success ]]; then
-  say "CI run failed ($conclusion): $url"
-  exit 1
+logs="${TMPDIR:-/tmp}/ardia-agent-run-logs"
+[[ ! -d "$logs" ]] || find "$logs" -name '*.log' -mtime +7 -delete 2>/dev/null
+digest_flags=()
+[[ "$conclusion" == success ]] || digest_flags=(--failed)
+if gh run view "$run_id" --log 2>/dev/null | "$here/ci-log-digest.mjs" --save "$logs/$run_id.log" ${digest_flags[@]+"${digest_flags[@]}"}; then
+  say "whole output in $logs/$run_id.log"
+else
+  say "GitHub gave no output for this run; try later: gh run view $run_id --log"
 fi
 
 if [[ -n "$artifact" ]]; then
@@ -717,21 +868,16 @@ if [[ -n "$artifact" ]]; then
       mkdir -p "$(dirname "$top/$artifact")" && tar -xzf "$fetched/artifact.tgz" -C "$(dirname "$top/$artifact")"
     fi
     say "artifact in $top/$artifact"
-  else
+  elif [[ "$conclusion" == success ]]; then
     say "the run passed but its artifact didn't download: gh run download $run_id -n agent-check-$nonce"
+  else
+    say "the failed run sent no artifact back"
   fi
   rm -rf "$fetched"
 fi
 
-if [[ "$(basename "$1")" == gpui-checks.sh ]]; then
-  steps=" $* "
-  named=0
-  for arg in "$@"; do case "$arg" in fmt | check | lint | clippy | test | bundle) named=1 ;; esac; done
-  if [[ $runner == windows* ]]; then
-    say "a --runner $runner run isn't recorded for the push guard, which takes a macos or ubuntu run"
-  elif [[ "$steps" == *" fmt "* && "$steps" == *" clippy "* ]] || [[ $named == 0 ]]; then
-    echo "run $run_id${measured_base:+ base $measured_base}" >>"$(git rev-parse --path-format=absolute --git-dir)/gpui-checks-ci"
-    say "recorded CI run $run_id for the push guard"
-  fi
+if [[ "$conclusion" != success ]]; then
+  say "CI run failed ($conclusion): $url"
+  exit 1
 fi
 say "CI run passed: $url"

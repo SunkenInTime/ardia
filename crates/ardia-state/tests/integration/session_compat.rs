@@ -5,6 +5,7 @@ use ardia_state::ids::SplitId;
 use ardia_state::persistence::DataDir;
 use ardia_state::persistence::migrations::WRITTEN_SESSION_VERSION;
 use ardia_state::persistence::session::{LoadOptions, SESSION, SessionSource};
+use ardia_state::settings::{RETIRED_DEFAULTS, Settings, SettingsMeta};
 use ardia_state::store::load_state;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -16,6 +17,27 @@ const REAL_PROFILE: &str = "/tmp/webui-real-profile-copy";
 
 fn fixture() -> Value {
     serde_json::from_str(FIXTURE).expect("the fixture is JSON")
+}
+
+fn retire_unchosen_defaults(doc: &mut Value) {
+    let defaults = Settings::default();
+    let mut meta = SettingsMeta::from_value(doc.get("settingsMeta"));
+    for retired in RETIRED_DEFAULTS {
+        if meta.inferred.iter().any(|k| k == retired.applied) {
+            continue;
+        }
+        let old = doc["settings"]
+            .get(retired.key)
+            .is_some_and(|value| retired.old.matches(value));
+        if old && !meta.chosen_here(retired.key) {
+            doc["settings"][retired.key] = json!(defaults.get(retired.key));
+            meta.chosen.retain(|k| k != retired.key);
+            meta.inferred.retain(|k| k != retired.key);
+        }
+        meta.inferred.push(retired.applied.to_owned());
+    }
+    doc["settingsMeta"]["chosen"] = json!(meta.chosen);
+    doc["settingsMeta"]["inferred"] = json!(meta.inferred);
 }
 
 fn launch_stamped(doc: &Value, state: &ardia_state::state::BrowserState) -> Value {
@@ -49,6 +71,7 @@ fn launch_stamped(doc: &Value, state: &ardia_state::state::BrowserState) -> Valu
             .entry("tabStripMode")
             .or_insert_with(|| json!("classic"));
     }
+    retire_unchosen_defaults(&mut out);
     let stamp = |row: &mut Value| {
         let listed = row.get("id").and_then(Value::as_str).map(str::to_owned);
         if listed.is_some_and(|id| shown.contains(&id)) {
@@ -98,6 +121,49 @@ fn a_real_shaped_session_loads_whole_and_saves_back_unchanged() {
     );
     check_invariants(&state);
     assert_same_document(&launch_stamped(&doc, &state), &state.to_session_value());
+}
+
+#[test]
+fn a_session_with_chosen_system_scroll_bars_saves_back_with_them() {
+    let mut doc = fixture();
+    doc["settingsMeta"]["chosen"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pageScrollBars"));
+    let (state, _report, _dir) = load(&doc);
+    let saved = state.to_session_value();
+    assert_eq!(saved["settings"]["pageScrollBars"], json!("system"));
+    assert_same_document(&launch_stamped(&doc, &state), &saved);
+}
+
+#[test]
+fn a_session_without_an_inferred_list_saves_back_with_every_retired_default_marked() {
+    let mut missing = fixture();
+    missing["settings"]["unloadProfilesAfter"] = json!("never");
+    let mut empty = missing.clone();
+    missing["settingsMeta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("inferred");
+    empty["settingsMeta"]["inferred"] = json!(null);
+    for doc in [missing, empty] {
+        let (state, _report, _dir) = load(&doc);
+        let saved = state.to_session_value();
+        assert_eq!(saved["settings"]["pageScrollBars"], json!("thin"));
+        assert_eq!(saved["settings"]["unloadProfilesAfter"], json!("15m"));
+        for retired in RETIRED_DEFAULTS {
+            assert!(
+                state
+                    .settings_meta
+                    .inferred
+                    .iter()
+                    .any(|k| k == retired.applied),
+                "{} is marked",
+                retired.key
+            );
+        }
+        assert_same_document(&launch_stamped(&doc, &state), &saved);
+    }
 }
 
 #[test]
@@ -469,7 +535,7 @@ fn an_active_tab_dropped_as_an_orphan_falls_back_to_a_surviving_tab() {
         "id": "tab-orphan",
         "windowId": window,
         "profileId": profile,
-        "url": "https://example.com/",
+        "url": "",
     }));
     doc["windows"][0]["activeTabIds"][&profile] = json!("tab-orphan");
     doc["windows"][0]["activeTabIds"]["default"] = json!("tab-orphan");

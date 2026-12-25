@@ -1,0 +1,10 @@
+id: page-opened-without-blocker-check
+valid:
+  - 'fn materialize(&self) { if !self.blocker_ready_for_page(&listed.profile_id) { return None; } match engine.open_tab(window, page) { Ok(tab) => tab, Err(_) => return None } }'
+  - 'fn take_tab_offer(&self) { if engine.adopt_offer(window, &offer.id).is_ok() { self.bring_back_blocker(known.owner.original()); } }'
+  - '#[cfg(test)] mod tests { fn page() { engine.open_tab(window, page); } }'
+invalid:
+  - 'fn take_tab_offer(&self) { self.blocker_ready_for_page(known.owner.original()); engine.adopt_offer(window, &offer.id); }'
+  - 'fn take_tab_offer(&self) { match engine.adopt_offer(window, &offer.id) { Ok(tab) => self.note(tab), Err(problem) => refuse("adoption failed") } }'
+  - 'fn finish_restore(&self) { let tab = engine.restore_tab(window, Some(text), profile, false, None); }'
+  - 'async fn run(app: Arc<AppCoordinator>) { let tab = engine.open_tab(window, OpenTab { url, profile, foreground: false, container: None }); }'

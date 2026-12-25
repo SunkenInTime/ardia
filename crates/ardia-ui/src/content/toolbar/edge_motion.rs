@@ -14,6 +14,7 @@ use crate::window::chrome::Chrome;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeTargets {
     pub reserve: f32,
+    pub docks: usize,
     pub update: bool,
     pub incognito: bool,
 }
@@ -39,6 +40,7 @@ impl FieldEdge {
 
 struct Edge {
     tab: Option<TabId>,
+    docks: usize,
     reserve: Tween,
     update: Tween,
     incognito: Tween,
@@ -71,12 +73,14 @@ pub fn field_edge(c: &Chrome, tab: Option<&TabId>, targets: EdgeTargets) -> Fiel
         let rest = FieldEdge::at_rest(targets);
         let edge = edges.entry(c.window.id.clone()).or_insert_with(|| Edge {
             tab: tab.cloned(),
+            docks: targets.docks,
             reserve: Tween::at(rest.reserve),
             update: Tween::at(rest.update),
             incognito: Tween::at(rest.incognito),
         });
-        let switched = edge.tab.as_ref() != tab;
+        let switched = edge.tab.as_ref() != tab || edge.docks != targets.docks;
         edge.tab = tab.cloned();
+        edge.docks = targets.docks;
         follow(&mut edge.reserve, rest.reserve, still || switched, now);
         follow(&mut edge.update, rest.update, still, now);
         follow(&mut edge.incognito, rest.incognito, still, now);

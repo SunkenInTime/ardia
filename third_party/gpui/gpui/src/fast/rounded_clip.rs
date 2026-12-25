@@ -18,6 +18,7 @@ use crate::{
 pub(crate) struct Shape {
     pub(crate) bounds: Bounds<ScaledPixels>,
     pub(crate) radii: Corners<Size<ScaledPixels>>,
+    pub(crate) force_with_effects: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -57,6 +58,7 @@ impl ClipOperation {
                 ] {
                     hasher.write_u32(value.0.to_bits());
                 }
+                hasher.write_u8(u8::from(shape.force_with_effects));
             }
             Self::End => hasher.write_u8(4),
         }
@@ -64,6 +66,34 @@ impl ClipOperation {
 }
 
 impl Shape {
+    pub(crate) fn from_corners(
+        bounds: Bounds<Pixels>,
+        radii: Corners<Pixels>,
+        scale: f32,
+    ) -> Option<Self> {
+        let clamped = radii.clamp_radii_for_quad_size(bounds.size);
+        if clamped.max() <= Pixels::ZERO
+            || bounds.size.width <= Pixels::ZERO
+            || bounds.size.height <= Pixels::ZERO
+        {
+            return None;
+        }
+        let corner = |radius: Pixels| {
+            let scaled = ScaledPixels(f32::from(radius.max(Pixels::ZERO)) * scale);
+            size(scaled, scaled)
+        };
+        Some(Self {
+            bounds: bounds.scale(scale),
+            radii: Corners {
+                top_left: corner(clamped.top_left),
+                top_right: corner(clamped.top_right),
+                bottom_right: corner(clamped.bottom_right),
+                bottom_left: corner(clamped.bottom_left),
+            },
+            force_with_effects: true,
+        })
+    }
+
     fn for_style(style: &Style, bounds: Bounds<Pixels>, rem: Pixels, scale: f32) -> Option<Self> {
         // CSS curves overflow's padding edge only when both axes clip.
         if style.overflow.x == Overflow::Visible || style.overflow.y == Overflow::Visible {
@@ -99,6 +129,7 @@ impl Shape {
                 bottom_right: inner(radii.bottom_right, widths.right, widths.bottom),
                 bottom_left: inner(radii.bottom_left, widths.left, widths.bottom),
             },
+            force_with_effects: false,
         })
     }
 
@@ -203,6 +234,7 @@ pub(crate) struct SceneClips {
     pub(crate) scopes: Vec<Scope>,
     active: Vec<usize>,
     pub(crate) compiled: bool,
+    pub(crate) has_forced: bool,
     pub(crate) native_batches: Option<Box<super::rounded_clip_scene::NativeBatches>>,
     /// The bounds trees `compile` orders the clip scenes with, kept from one
     /// frame to the next so each is replayed rather than built from scratch.
@@ -212,6 +244,7 @@ pub(crate) struct SceneClips {
 impl SceneClips {
     fn begin(&mut self, operation: usize, shape: Shape) -> usize {
         let index = self.scopes.len();
+        self.has_forced |= shape.force_with_effects;
         self.scopes.push(Scope {
             operations: operation..operation,
             shape,
@@ -233,6 +266,7 @@ pub(crate) fn clear(scene: &mut Scene) {
     scene.fast_rounded_clip.scopes.clear();
     scene.fast_rounded_clip.active.clear();
     scene.fast_rounded_clip.compiled = false;
+    scene.fast_rounded_clip.has_forced = false;
 }
 
 /// The continuation paints descendants; the element's own border and drop
@@ -264,6 +298,26 @@ pub(crate) fn paint_children(
 /// Explicit operation markers distinguish scope ownership even when a parent
 /// and its only child paint exactly the same primitive range. Markers change
 /// neither the bounds tree nor the primitive draw orders.
+pub(crate) fn paint_isolated<R>(
+    bounds: Bounds<Pixels>,
+    corner_radii: Corners<Pixels>,
+    window: &mut Window,
+    paint: impl FnOnce(&mut Window) -> R,
+) -> R {
+    let mask = Some(crate::ContentMask { bounds });
+    let scale = window.scale_factor();
+    if window.next_frame.scene.effects_active() {
+        return window.with_content_mask(mask, paint);
+    }
+    let Some(shape) = Shape::from_corners(bounds, corner_radii, scale) else {
+        return window.with_content_mask(mask, paint);
+    };
+    record(&mut window.next_frame.scene, ClipOperation::Begin(shape));
+    let result = window.with_content_mask(mask, paint);
+    record(&mut window.next_frame.scene, ClipOperation::End);
+    result
+}
+
 pub(crate) fn record(scene: &mut Scene, operation: ClipOperation) {
     scene.fast_rounded_clip.compiled = false;
     let index = scene.len();
@@ -589,6 +643,48 @@ mod tests {
     }
 
     #[test]
+    fn compiling_again_reuses_the_last_compiles_storage() {
+        fn paint(scene: &mut Scene) {
+            scene.insert_primitive(quad());
+            record(scene, ClipOperation::Begin(shape()));
+            scene.insert_primitive(quad());
+            record(scene, ClipOperation::End);
+            scene.finish();
+        }
+        let mut scene = Scene::default();
+        paint(&mut scene);
+        let quads = scene.quads.as_ptr();
+        let replayed = scene.fast_rounded_clip.trees.operations.as_ptr();
+        assert!(scene.fast_rounded_clip.trees.operations.capacity() > 0);
+
+        scene.clear();
+        paint(&mut scene);
+        assert_eq!(scene.quads.as_ptr(), quads);
+        assert_eq!(scene.fast_rounded_clip.trees.operations.as_ptr(), replayed);
+
+        let mut fresh = Scene::default();
+        paint(&mut fresh);
+        let bounds = |scene: &Scene| -> Vec<_> {
+            scene
+                .quads
+                .iter()
+                .map(|quad| (quad.order, quad.bounds))
+                .collect()
+        };
+        assert_eq!(bounds(&scene), bounds(&fresh));
+        assert_eq!(scene.paint_operations.len(), fresh.paint_operations.len());
+        let frames = |scene: &Scene| -> Vec<_> {
+            scene
+                .layers
+                .frames
+                .iter()
+                .map(|frame| (frame.key, frame.tile_size))
+                .collect()
+        };
+        assert_eq!(frames(&scene), frames(&fresh));
+    }
+
+    #[test]
     fn rectangular_replay_does_not_allocate_clip_state() {
         let mut source = Scene::default();
         source.insert_primitive(quad());
@@ -597,5 +693,90 @@ mod tests {
         assert_eq!(target.fast_rounded_clip.scopes.capacity(), 0);
         assert_eq!(target.fast_rounded_clip.active.capacity(), 0);
         assert_eq!(SceneClips::default().scopes.capacity(), 0);
+    }
+
+    #[test]
+    fn isolated_rounded_clip_preserves_clip_group_with_liquid_glass_in_parent_scene() {
+        let glass = crate::LiquidGlassRegion {
+            id: 42,
+            order: 0,
+            bounds: shape().bounds,
+            content_mask: shape().bounds,
+            corner_radius: ScaledPixels(12.),
+            alpha: 1.0,
+            style: crate::LiquidGlassStyle::Regular,
+            tint: None,
+            group_id: None,
+            triangle: None,
+        };
+        let mut parent = Scene::default();
+        parent.insert_liquid_glass(glass);
+        let forced = Shape {
+            force_with_effects: true,
+            ..shape()
+        };
+        record(&mut parent, ClipOperation::Begin(forced));
+        let child_start = parent.len();
+        parent.insert_primitive(quad());
+        let child_end = parent.len();
+        record(&mut parent, ClipOperation::End);
+        parent.insert_primitive(quad());
+        parent.finish();
+
+        assert_eq!(parent.liquid_glass_regions.len(), 1);
+        let clip_order = parent
+            .polychrome_sprites
+            .iter()
+            .find(|sprite| sprite.tile.texture_id.index >= 0xF100_0000)
+            .expect("rounded clip sprite survives finish alongside liquid glass")
+            .order;
+        let border_order = parent.quads.last().expect("border quad").order;
+        assert!(
+            border_order > clip_order,
+            "border painted after clip group stays above clipped children"
+        );
+
+        let mut replayed = Scene::default();
+        replayed.insert_liquid_glass(glass);
+        record(&mut replayed, ClipOperation::Begin(forced));
+        replayed.replay(child_start..child_end, &parent);
+        record(&mut replayed, ClipOperation::End);
+        replayed.finish();
+
+        assert_eq!(replayed.liquid_glass_regions.len(), 1);
+        assert!(
+            replayed
+                .polychrome_sprites
+                .iter()
+                .any(|sprite| sprite.tile.texture_id.index >= 0xF100_0000),
+            "replaying a retained child range inside a forced rounded clip keeps the clip group intact"
+        );
+        assert_eq!(
+            replayed.layers.frames[0]
+                .content
+                .scene()
+                .expect("clip child scene")
+                .quads
+                .len(),
+            1
+        );
+
+        let mut grouped = Scene::default();
+        grouped.insert_liquid_glass(glass);
+        record(&mut grouped, ClipOperation::Begin(forced));
+        grouped.push_group(0.5);
+        grouped.insert_primitive(quad());
+        grouped.pop_group();
+        record(&mut grouped, ClipOperation::End);
+        grouped.finish();
+        let grouped_child = grouped.layers.frames[0]
+            .content
+            .scene()
+            .expect("clip child scene with only a group");
+        assert_eq!(
+            grouped_child.groups.len(),
+            1,
+            "a forced clip containing only a composited group keeps it once without duplicating"
+        );
     }
 }

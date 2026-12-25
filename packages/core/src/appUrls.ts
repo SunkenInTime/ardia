@@ -1,9 +1,4 @@
-const APP_SCHEME = "ardia";
-
 const APP_PREFIX = /^(view-source:)?ardia:(?:\/\/)?/i;
-const ENGINE_PREFIX = /^(view-source:)?chrome:(?:\/\/)?/i;
-const ABOUT_PAGE = /^about:(blank|srcdoc)([?#]|$)/i;
-const ABOUT_ALIAS = /^about:([a-z][a-z0-9-]*)/i;
 
 const APP_PAGE_HOSTS = ["history", "bookmarks", "downloads", "plugin"] as const;
 export type AppPageHost = (typeof APP_PAGE_HOSTS)[number];
@@ -14,14 +9,6 @@ function split(url: string, prefix: RegExp): { viewSource: string; host: string;
   const after = url.slice(m[0].length);
   const host = /^[^/?#]*/.exec(after)![0];
   return { viewSource: m[1] ? "view-source:" : "", host: host.toLowerCase(), rest: after.slice(host.length) };
-}
-
-export function toAppUrl(url: string): string {
-  const parts = split(url, APP_PREFIX) ?? split(url, ENGINE_PREFIX);
-  if (parts) return parts.host ? `${parts.viewSource}${APP_SCHEME}://${parts.host}${parts.rest}` : url;
-  if (ABOUT_PAGE.test(url)) return url;
-  const about = ABOUT_ALIAS.exec(url);
-  return about ? `${APP_SCHEME}://${about[1]!.toLowerCase()}${url.slice(about[0].length)}` : url;
 }
 
 export function toEngineUrl(url: string): string {
@@ -36,11 +23,6 @@ function appUrlParts(url: string): { host: string; path: string; query: string; 
   const parts = split(url, APP_PREFIX)!;
   const m = /^([^?#]*)(\?[^#]*)?(#.*)?$/.exec(parts.rest)!;
   return { host: parts.host, path: m[1] ?? "", query: m[2] ?? "", hash: m[3] ?? "" };
-}
-
-export function appUrlOrigin(url: string): string | null {
-  const parts = appUrlParts(toAppUrl(url));
-  return parts ? `${APP_SCHEME}://${parts.host}` : null;
 }
 
 type AppUrlRoute =

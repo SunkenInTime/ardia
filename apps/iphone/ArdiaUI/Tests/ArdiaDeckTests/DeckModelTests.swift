@@ -2,6 +2,7 @@ import ArdiaDesign
 import ArdiaShell
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import ArdiaDeck
@@ -748,6 +749,41 @@ struct DeckModelTests {
     #expect(leftAt < 0.4)
   }
 
+  @Test func `a card on its own sits in the middle, and glides there when the other card closes`() throws {
+    let clock = TestClock()
+    let geometry = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
+    let deck = lettered(["a", "b"], clock: clock)
+    deck.enter(focusing: "b")
+    func middle() throws -> CGFloat { try #require(deck.cardFrame(of: "b", geometry: geometry)).midX }
+    let stacked = try middle()
+    #expect(abs(stacked - geometry.cardFrame(0).midX) < 0.01 && stacked > 210)
+
+    deck.throwAway("a", geometry: geometry, reduceMotion: false)
+    var places = try [stacked, middle()]
+    for step in 1...120 {
+      clock.now.withLock { $0 = Double(step) / 60 }
+      [deck.scroll, deck.gapClosing, deck.centring].forEach { $0.tick() }
+      try places.append(middle())
+    }
+    #expect(abs(places[1] - stacked) < 0.01)
+    #expect(zip(places, places.dropFirst()).allSatisfy { abs($0 - $1) < 3 })
+    #expect(abs((places.last ?? 0) - 201) < 0.01)
+
+    let lone = lettered(["a"], clock: clock)
+    lone.enter(focusing: "a")
+    let alone = try #require(lone.cardFrame(of: "a", geometry: geometry))
+    #expect(abs(alone.midX - 201) < 0.01)
+    lone.throwAway("a", geometry: geometry, reduceMotion: false)
+    #expect(lone.flights.first?.centring == 1)
+
+    let gliding = lettered(["a", "b"], clock: clock)
+    gliding.enter(focusing: "b")
+    gliding.throwAway("a", geometry: geometry, reduceMotion: false)
+    #expect(gliding.centring.isAnimating && gliding.centring.value < 1)
+    gliding.setQuery("b")
+    #expect(!gliding.centring.isAnimating && gliding.centring.value == 1)
+  }
+
   @Test func `the last card's title and close button leave with it from where they were drawn`() throws {
     let clock = TestClock()
     let deck = lettered(["a", "b", "c"], clock: clock)
@@ -887,6 +923,33 @@ struct DeckModelTests {
       [transition.animator, transition.rise, transition.reveal, transition.drift, transition.hold, transition.press].forEach { $0.tick() }
     }
     #expect(transition.phase == .idle)
+  }
+
+  @Test func `pulling into grid layout targets the tab's grid tile frame instead of the centered stack card`() throws {
+    let clock = TestClock()
+    let deck = lettered(["a", "b"], clock: clock)
+    deck.layout = .grid
+    let geometry = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
+    let grid = DeckGridLayout(geometry: geometry)
+    let transition = DeckPullTransition { clock.now.withLock { $0 } }
+    transition.screen = CGSize(width: 402, height: 874)
+    transition.slotFor = { deck.cardFrame(of: $0, geometry: geometry) }
+    transition.cardFrameFor = { id in
+      deck.enter(focusing: id)
+      return deck.cardFrame(of: id, geometry: geometry)
+    }
+    transition.coversFor = { deck.covers(over: $0, geometry: geometry) }
+    transition.beginPull(tabID: "a", pageFrame: CGRect(x: 0, y: 0, width: 402, height: 874), pageCorner: 62)
+    let expected = grid.faceFrame(at: 0, contentTop: grid.top, width: geometry.width)
+    let aimed = try #require(transition.pose?.cardFrame)
+    #expect(aimed == expected)
+    #expect(aimed != geometry.cardFrame(0))
+    #expect(transition.covers.isEmpty)
+
+    deck.gridContentTop = grid.top - 40
+    deck.gridScrollReady = true
+    let scrolled = try #require(deck.cardFrame(of: "b", geometry: geometry))
+    #expect(scrolled == grid.faceFrame(at: 1, contentTop: grid.top - 40, width: geometry.width))
   }
 
   @Test func `the cards on screen keep their identity by tab when a close shifts their places`() {
@@ -1040,6 +1103,21 @@ struct DeckModelTests {
     #expect(deck.spaceShift.target == 0)
   }
 
+  @Test func `the app switcher hides Incognito cards after the mode is cleared, until their page has slid out`() {
+    let (deck, clock) = clockedDeck()
+    app.send(.openDeck)
+    #expect(!app.hidesPrivateContent(in: .inactive))
+    deck.slideSide(reduceMotion: false)
+    app.isIncognito = false
+    #expect(app.hidesPrivateContent(in: .inactive))
+    deck.slideSide(reduceMotion: false)
+    #expect(deck.side == .normal)
+    #expect(app.hidesPrivateContent(in: .inactive))
+    advance(clock, to: 3, deck)
+    #expect(deck.leaving == nil)
+    #expect(!app.hidesPrivateContent(in: .inactive))
+  }
+
   @Test func `a finger catches a slide to the neighbouring space without the cards jumping`() {
     let (deck, clock) = clockedDeck()
     deck.slideToSpace(Self.work, reduceMotion: false)
@@ -1124,6 +1202,54 @@ struct DeckModelTests {
     #expect(app.spaceScope.current == "work")
     #expect(app.spaceScope.contains(t2))
     #expect(!app.spaceScope.contains(try! #require(app.tabs.tabs.first { $0.id == "t1" })))
+  }
+
+  @Test(arguments: [CoreEvent.spacesChanged, .resync])
+  func `Spaces that load after the deck reach the tab count without opening the deck`(event: CoreEvent) throws {
+    let t2 = try #require(app.tabs.tabs.first { $0.id == "t2" })
+    let t4 = try #require(app.tabs.tabs.first { $0.id == "t4" })
+    let source = ShellDeckSource(model: app)
+    let deck = DeckModel(source: source, app: app)
+    #expect(app.spaceScope == .unsplit)
+    source.setSpaces([Self.home, Self.work])
+    source.assign("t2", to: "work")
+    app.handle(event)
+    #expect(app.spaceScope.current == "home")
+    #expect(!app.spaceScope.contains(t2))
+    #expect(app.spaceScope.contains(t4))
+    withExtendedLifetime(deck) {}
+  }
+
+  @Test func `a tab opened after the scope was shared counts in the default Space, even when another Space is listed first`() {
+    let later = CoreTab(id: "later", url: "https://later.example", title: "", isPrivate: false, lastActiveMs: 1)
+    let snapshot = DeckSnapshot(spaces: [Self.work, Self.home], currentSpaceId: "home", defaultSpaceId: "home")
+    #expect(snapshot.spaceScope(core: []).contains(later))
+  }
+
+  @Test func `the background returns to the selected card, and cards, headers and searches do not`() throws {
+    let geometry = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62)
+    let current = try #require(deck.currentCard(geometry: geometry))
+    #expect(current.tab.id == "t3")
+    let scroll = CGFloat(deck.scroll.value)
+    let count = deck.tabs.count
+    #expect(geometry.isBackground(CGPoint(x: 201, y: 90), count: count, scroll: scroll))
+    #expect(!geometry.isBackground(CGPoint(x: current.frame.midX, y: current.frame.midY), count: count, scroll: scroll))
+    #expect(!geometry.isBackground(CGPoint(x: current.frame.midX, y: current.frame.minY - 14), count: count, scroll: scroll))
+    #expect(!geometry.isBackground(CGPoint(x: 201, y: geometry.barCenterY), count: count, scroll: scroll))
+    let grid = DeckGridLayout(geometry: geometry)
+    let face = grid.faceFrame(at: 0, contentTop: 0, width: 402)
+    #expect(!grid.isBackground(CGPoint(x: face.midX, y: face.midY), count: count, contentTop: grid.top, geometry: geometry))
+    #expect(!grid.isBackground(CGPoint(x: face.midX, y: face.minY - 20), count: count, contentTop: grid.top, geometry: geometry))
+    #expect(grid.isBackground(CGPoint(x: 201, y: face.midY), count: count, contentTop: grid.top, geometry: geometry))
+    let gutter = CGPoint(x: 201, y: face.midY)
+    #expect(!grid.isBackground(gutter, count: count, contentTop: geometry.barCenterY - gutter.y, geometry: geometry))
+    let raised = CGPoint(x: current.frame.midX, y: current.frame.minY - 60)
+    #expect(geometry.isBackground(raised, count: count, scroll: scroll))
+    #expect(!geometry.isBackground(raised, count: count, scroll: scroll, lift: { _ in -50 }))
+    let typing = DeckGeometry(screen: CGSize(width: 402, height: 874), safeTop: 62, keyboardBottom: 336)
+    #expect(deck.currentCard(geometry: typing) == nil)
+    deck.setQuery("Tab")
+    #expect(deck.currentCard(geometry: geometry) == nil)
   }
 
   @Test func `one Space or none leaves every tab in scope`() {

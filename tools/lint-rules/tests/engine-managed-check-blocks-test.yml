@@ -1,0 +1,7 @@
+id: engine-managed-check-blocks
+valid:
+  - 'policy::PlatformManagementService::GetInstance()->HasManagementAuthority(policy::CLOUD);'
+invalid:
+  - 'base::IsManagedDevice();'
+  - 'base::IsManagedOrEnterpriseDevice();'
+  - 'if (base::IsDeviceRegisteredWithManagement() == state) {}'

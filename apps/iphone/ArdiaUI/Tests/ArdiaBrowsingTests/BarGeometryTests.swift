@@ -6,25 +6,25 @@ import Testing
 @testable import ArdiaWeb
 
 @Suite struct BarGeometryTests {
-  let geometry = BarGeometry(screen: CGSize(width: 402, height: 874))
+  let geometry = BarGeometry(screen: CGSize(width: 402, height: 874), hinge: .none)
 
   @Test func `the bar sits at a 15 point bottom margin on a 402 by 874 iPhone`() {
     #expect(geometry.insets.edge == 20)
-    #expect(geometry.gap == 8)
+    #expect(geometry.gap == 12)
     #expect(geometry.row == CGRect(x: 20, y: 874 - 63, width: 402 - 40, height: 48))
     #expect(geometry.navButton(forward: false) == CGRect(x: 20, y: 811, width: 48, height: 48))
     #expect(geometry.plusButton == CGRect(x: 334, y: 811, width: 48, height: 48))
-    #expect(geometry.address == CGRect(x: 76, y: 811, width: 250, height: 48))
+    #expect(geometry.address == CGRect(x: 80, y: 811, width: 242, height: 48))
     #expect(geometry.centerY == 835)
-    #expect(geometry.sideSlide == 56)
+    #expect(geometry.sideSlide == 60)
   }
 
   @Test func `forward history widens the back button into a two slot capsule and narrows the address`() {
     #expect(geometry.navSlot == 44)
     #expect(geometry.navButton(forward: true) == CGRect(x: 20, y: 811, width: 88, height: 48))
-    #expect(geometry.address(forward: true) == CGRect(x: 116, y: 811, width: 210, height: 48))
+    #expect(geometry.address(forward: true) == CGRect(x: 120, y: 811, width: 202, height: 48))
     #expect(geometry.address(forward: false) == geometry.address)
-    let largest = BarGeometry(screen: CGSize(width: 402, height: 874), fontScale: 3.1)
+    let largest = BarGeometry(screen: CGSize(width: 402, height: 874), hinge: .none, fontScale: 3.1)
     #expect(largest.navSlot == 54)
     #expect(largest.navButton(forward: true).minX == largest.row.minX)
   }
@@ -32,7 +32,7 @@ import Testing
   @Test func `accessibility text grows the bar by part of the text growth and stops at the chrome cap`() {
     #expect(BarGeometry.control(fontScale: 1) == 48)
     #expect(BarGeometry.control(fontScale: 0.8) == 48)
-    let largest = BarGeometry(screen: CGSize(width: 402, height: 874), fontScale: 3.1)
+    let largest = BarGeometry(screen: CGSize(width: 402, height: 874), hinge: .none, fontScale: 3.1)
     #expect(largest.control == 58)
     #expect(abs(largest.row.maxY - (874 - 15)) < 0.001)
     #expect(largest.toastAnchorBottom == 73)
@@ -58,16 +58,83 @@ import Testing
   }
 
   @Test func `landscape safe areas push the row inward`() {
-    let wide = BarGeometry(screen: CGSize(width: 874, height: 402), safeLeading: 62, safeTrailing: 62)
+    let wide = BarGeometry(screen: CGSize(width: 874, height: 402), hinge: .none, safeLeading: 62, safeTrailing: 62)
     #expect(wide.row.minX == 62 + wide.insets.edge)
     #expect(wide.row.maxX == 874 - 62 - wide.insets.edge)
   }
 
   @Test func `a square screen falls back to 16 point insets and never loses its controls`() {
-    let square = BarGeometry(screen: CGSize(width: 120, height: 400))
+    let square = BarGeometry(screen: CGSize(width: 120, height: 400), hinge: .none)
     #expect(square.insets.edge == 16)
     #expect(square.address.width >= 0)
     #expect(square.row.width >= square.control * 3 + square.gap * 2)
+  }
+
+  private func cover(_ hinge: ScreenSpace.Hinge = .closed, leading: CGFloat = 0, trailing: CGFloat = 0, fontScale: CGFloat = 1) -> BarGeometry {
+    BarGeometry(screen: CGSize(width: 466, height: 678), hinge: hinge, safeLeading: leading, safeTrailing: trailing, safeBottom: 34, fontScale: fontScale)
+  }
+
+  @Test func `the closed Duo gives the address the whole row and stacks Back over Tabs in the strip`() {
+    let closed = cover(trailing: 84)
+    #expect(closed.row == CGRect(x: 16, y: 602, width: 354, height: 48))
+    #expect(closed.address == closed.row)
+    #expect(closed.tabsButton == CGRect(x: 394, y: 602, width: 48, height: 48))
+    #expect(closed.navButton(forward: false) == CGRect(x: 394, y: 547, width: 48, height: 48))
+    #expect(closed.pill(width: 120).midX == 233)
+  }
+
+  @Test func `Forward grows the strip's capsule upward and moves nothing else`() {
+    let closed = cover(trailing: 84)
+    let back = closed.navButton(forward: false)
+    let both = closed.navButton(forward: true)
+    #expect(both == CGRect(x: 394, y: 503, width: 48, height: 92))
+    #expect(both.maxY == back.maxY)
+    #expect(both.height - closed.navSlot == back.height)
+    #expect(closed.address(forward: true) == closed.address)
+  }
+
+  @Test func `a strip on the leading side mirrors the bar`() {
+    let closed = cover(leading: 84)
+    #expect(closed.address == CGRect(x: 96, y: 602, width: 354, height: 48))
+    #expect(closed.tabsButton == CGRect(x: 24, y: 602, width: 48, height: 48))
+    #expect(closed.navButton(forward: false) == CGRect(x: 24, y: 547, width: 48, height: 48))
+  }
+
+  @Test func `the save password banner stays out of the closed Duo's strip on either side`() {
+    #expect(cover(trailing: 84).bannerSides == EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 84))
+    #expect(cover(leading: 84).bannerSides == EdgeInsets(top: 0, leading: 84, bottom: 0, trailing: 0))
+    #expect(cover(.fullyOpen, trailing: 84).bannerSides == EdgeInsets())
+  }
+
+  @Test func `the largest text keeps the strip's buttons below the status area and clear of the row`() {
+    let closed = cover(trailing: 84, fontScale: 3.1)
+    let nav = closed.navButton(forward: true)
+    #expect(closed.control == 58)
+    #expect(nav == CGRect(x: 389, y: 473, width: 58, height: 112))
+    #expect(nav.minY > 264)
+    #expect(nav.minX > closed.row.maxX)
+  }
+
+  @Test(arguments: [(CGFloat(1), CGFloat(0)), (3.1, 15)])
+  func `the ghost over Back sits where the deck's raised button will be at every text size`(fontScale: CGFloat, drop: CGFloat) {
+    let closed = cover(trailing: 84, fontScale: fontScale)
+    let deckRow = closed.screen.height - closed.insets.barTopFromBottom
+    let deckButton = deckRow - BarStrip.buttonGap - BarInsets.control / 2
+    #expect(closed.pullGhostDrop == drop)
+    #expect(closed.deckRaisedButton == CGRect(x: 394, y: deckButton - 24, width: 48, height: 48))
+    #expect(closed.navButton(forward: false).midY + closed.pullGhostDrop == deckButton)
+    #expect(closed.navButton(forward: true).maxY - closed.control / 2 + closed.pullGhostDrop == deckButton)
+    #expect(cover(.none, trailing: 84, fontScale: fontScale).pullGhostDrop == 0)
+    #expect(cover(.none, trailing: 84, fontScale: fontScale).deckRaisedButton == nil)
+  }
+
+  @Test(arguments: [ScreenSpace.Hinge.partiallyOpen, .fullyOpen])
+  func `an open Duo keeps the single row`(hinge: ScreenSpace.Hinge) {
+    let open = cover(hinge, trailing: 84)
+    #expect(open == cover(.none, trailing: 84))
+    #expect(open.navButton(forward: false) == CGRect(x: 16, y: 602, width: 48, height: 48))
+    #expect(open.tabsButton == CGRect(x: 318, y: 602, width: 48, height: 48))
+    #expect(open.address == CGRect(x: 80, y: 602, width: 222, height: 48))
   }
 }
 
@@ -94,9 +161,10 @@ import Testing
     #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: true, fullscreen: true) == nil)
   }
 
-  @Test func `night shade replaces a light page band with dark grey`() {
-    #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: true, fullscreen: false, nightShade: true) == PageStatusColor.nightShadeSurface)
-    #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: false, fullscreen: false, nightShade: true) == nil)
+  @Test func `night shade gives the band the shaded page color, not the theme color`() {
+    let shaded = RGB(hex: 0x392F27)
+    #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: true, fullscreen: false, nightShade: shaded) == shaded)
+    #expect(PageStatusColor.color(themeColor: theme, backgroundColor: under, failed: false, painted: false, fullscreen: false, nightShade: shaded) == nil)
   }
 }
 
@@ -106,12 +174,18 @@ import Testing
     (BarFoldInput(scrollDirection: .up), .expanded),
     (BarFoldInput(scrollDirection: .down, pillTapped: true), .expanded),
     (BarFoldInput(collapseEnabled: false, scrollDirection: .down), .expanded),
+    (BarFoldInput(collapseEnabled: false, scrollDirection: .down, findOpen: true), .hidden),
+    (BarFoldInput(collapseEnabled: false, scrollDirection: .down, fullscreen: true), .hidden),
     (BarFoldInput(scrollDirection: .down, failed: true), .expanded),
     (BarFoldInput(scrollDirection: .down, findOpen: true), .hidden),
     (BarFoldInput(fullscreen: true), .hidden),
   ])
   func `scrolling folds the bar unless something needs it, and find or fullscreen hide it`(input: BarFoldInput, expected: BarPresentation) {
     #expect(input.presentation == expected)
+  }
+
+  @Test func `collapseBottomBar environment defaults to enabled`() {
+    #expect(EnvironmentValues().collapseBottomBar == true)
   }
 }
 

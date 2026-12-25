@@ -52,6 +52,26 @@ impl AppCoordinator {
         });
     }
 
+    fn take_lost_tabs(&self, plan: &ImportPlan) -> Vec<(&'static str, usize)> {
+        let (tabs, favorites) = {
+            let mut bridge = self.bridge.lock();
+            (
+                std::mem::take(&mut bridge.import_tabs_lost),
+                std::mem::take(&mut bridge.import_favorites_lost),
+            )
+        };
+        let picked_tabs = ["tabs", "pinnedTabs"].iter().any(|k| wants(plan, k));
+        let favorites_step = if wants(plan, "favorites") || !picked_tabs {
+            "favorites"
+        } else {
+            "tabs"
+        };
+        [("tabs", tabs), (favorites_step, favorites)]
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .collect()
+    }
+
     fn apply_import_under(
         &self,
         run: u64,
@@ -71,6 +91,7 @@ impl AppCoordinator {
             .target
             .clone()
             .unwrap_or_else(|| self.store.snapshot().last_active_profile());
+        let _ = self.take_lost_tabs(&plan);
         let mut batch = ImportBatch::default();
         let mut engines: Vec<(bool, Option<ImportedSearchEngine>)> = Vec::new();
         let mut destinations = 0usize;
@@ -90,13 +111,15 @@ impl AppCoordinator {
                 return;
             }
             notes.append(&mut profile.notes);
-            for kind in profile.refused.drain(..) {
+            let refused = profile.refused.drain(..).map(|kind| (kind, "refused"));
+            let unanswered = profile.unanswered.drain(..).map(|kind| (kind, "no answer"));
+            for (kind, why) in refused.chain(unanswered) {
                 batch
                     .tallies
                     .entry(kind)
                     .or_default()
                     .problems
-                    .push(format!("{}: refused", profile.name));
+                    .push(format!("{}: {why}", profile.name));
             }
             if arc_routing.is_none() {
                 arc_routing = profile.arc_routing.take();
@@ -423,6 +446,23 @@ impl AppCoordinator {
             );
             ardia_telemetry::counts::add("import_arc_glyph_icons", arc_glyphs as u64);
             ardia_telemetry::counts::add("import_arc_cached_icons", arc_cached as u64);
+        }
+        let lost = self.take_lost_tabs(&plan);
+        for &(step, count) in &lost {
+            let problem = format!("{} couldn't be added.", plural(count, "tab"));
+            batch
+                .tallies
+                .entry(step)
+                .or_default()
+                .problems
+                .push(problem);
+        }
+        if !lost.is_empty() {
+            let count: usize = lost.iter().map(|(_, count)| count).sum();
+            notes.push(format!(
+                "{} couldn't be added. Import again to add what's missing: tabs you already have are skipped.",
+                plural(count, "tab")
+            ));
         }
         let mut seen_notes = HashSet::new();
         notes.retain(|n| seen_notes.insert(n.clone()));

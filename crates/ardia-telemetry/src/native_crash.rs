@@ -1,6 +1,14 @@
+pub mod dump_folder;
+mod dump_scan;
 mod layout;
+pub mod minidump;
+mod runs;
+mod sending;
 
+pub use dump_scan::{report_new_dumps, trust_dumps_from_now_on};
 pub use layout::{LayoutWrites, layout_writes_note, save_layout_exception};
+pub use runs::{Ran, note_run, note_still_running};
+pub use sending::report_new;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -25,7 +33,6 @@ pub struct Owner {
     pub executable: String,
     pub bundle: String,
     pub bundle_id: String,
-    pub version: Option<String>,
     pub executable_uuid: Option<String>,
     pub helpers: Vec<(String, Option<String>)>,
 }
@@ -43,7 +50,10 @@ pub const THIRD_PARTY_IMAGE: &str = "third party";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
+    pub file_name: String,
     pub pid: Option<u64>,
+    pub parent: Option<u64>,
+    pub launched: Option<f64>,
     pub time: f64,
     pub file_time: f64,
     pub process: String,
@@ -89,11 +99,15 @@ macro_rules! pattern {
 
 pattern!(
     our_images,
-    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
+    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|chrome(?:[_ ]elf)?\.dll$|libardia[_ ]app\.so$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
 );
 pattern!(
     system_path,
     r"^/(?:System/(?:Library|iOSSupport|DriverKit|Cryptexes)/|System/Volumes/Preboot/Cryptexes/|usr/lib/|usr/lib64/|usr/libexec/|Library/Apple/|lib/|lib64/)"
+);
+pattern!(
+    linux_system_library,
+    r"^(?:linux-(?:vdso|gate)|ld-linux[a-z0-9_-]*|lib(?:c|m|dl|rt|pthread|util|resolv|gcc_s|stdc\+\+|glib-2|gobject-2|gio-2|gmodule-2|gtk-[34]|gdk-3|gdk_pixbuf-2|cairo|pango[a-z0-9-]*|harfbuzz|fontconfig|freetype|dbus-1|atk[a-z0-9-]*|atspi|nss3|nssutil3|nspr4|smime3|softokn3|freebl3|X[A-Za-z0-9-]*|xcb[a-z0-9-]*|xkbcommon[a-z0-9-]*|wayland-[a-z]+|drm[a-z_]*|gbm|GL[A-Za-z0-9]*|EGL[A-Za-z0-9_]*|vulkan[a-z0-9_]*|gallium[a-z0-9.-]*|nvidia-[a-z0-9-]+|asound|pulse[a-z-]*|pipewire-[0-9.]+|udev|systemd|cups|expat|z|ffi))[.-][a-zA-Z0-9.+-]*$"
 );
 pattern!(
     stripped_export,
@@ -732,14 +746,6 @@ pub fn process_kind(
         return None;
     }
     if candidate == owner.executable {
-        if let (Some(slice), Some(running)) = (
-            header["slice_uuid"].as_str(),
-            owner.executable_uuid.as_deref(),
-        ) && slice.to_lowercase() != running
-            && header["app_version"].as_str() == owner.version.as_deref()
-        {
-            return None;
-        }
         return Some("browser");
     }
     if !inside.contains("/Helpers/") {
@@ -866,6 +872,13 @@ fn thrown_exception_name(body: &Value) -> Option<String> {
     None
 }
 
+fn from_another_build(header: &Value, owner: &Owner) -> bool {
+    header["slice_uuid"]
+        .as_str()
+        .zip(owner.executable_uuid.as_deref())
+        .is_some_and(|(crashed, running)| crashed.to_lowercase() != running)
+}
+
 pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report> {
     let newline = contents.iter().position(|b| *b == b'\n')?;
     let header: Value = serde_json::from_slice(&contents[..newline]).ok()?;
@@ -895,6 +908,7 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     let exception = &body["exception"];
     let termination = &body["termination"];
     let browser = process == "browser";
+    let labelled = browser && !from_another_build(&header, owner);
     let note = if browser {
         engine_fatal_note(&body)
     } else {
@@ -911,7 +925,10 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
     let launched = report_time(body.get("procLaunch"));
     let captured = report_time(body.get("captureTime"));
     Some(Report {
+        file_name: String::new(),
         pid: body["pid"].as_u64(),
+        parent: body["parentPid"].as_u64(),
+        launched: report_time_exact(body.get("procLaunch")),
         time: report_time_exact(body.get("captureTime")).unwrap_or(modified_ms),
         file_time: modified_ms,
         process: process.to_owned(),
@@ -925,8 +942,10 @@ pub fn parse(contents: &[u8], owner: &Owner, modified_ms: f64) -> Option<Report>
             .map(str::to_owned),
         exception_type: text(exception.get("type")),
         signal: text(exception.get("signal")),
-        app_version: browser.then(|| text(header.get("app_version"))).flatten(),
-        build: browser.then(|| text(header.get("build_version"))).flatten(),
+        app_version: labelled.then(|| text(header.get("app_version"))).flatten(),
+        build: labelled
+            .then(|| text(header.get("build_version")))
+            .flatten(),
         engine_version: (!browser)
             .then(|| text(header.get("app_version")))
             .flatten(),
@@ -953,7 +972,7 @@ pub fn reports_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/DiagnosticReports"))
 }
 
-pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
+fn read_since(dir: &Path, since: f64, owner: &Owner, runs: &runs::Runs) -> Vec<Report> {
     let executable_name = owner.executable.rsplit('/').next().unwrap_or("").to_owned();
     let prefixes: Vec<String> = std::iter::once(executable_name)
         .chain(owner.helpers.iter().map(|(n, _)| n.clone()))
@@ -982,7 +1001,14 @@ pub fn read_since(dir: &Path, since: f64, owner: &Owner) -> Vec<Report> {
             if modified <= since {
                 return None;
             }
-            parse(&std::fs::read(entry.path()).ok()?, owner, modified)
+            let mut report = parse(&std::fs::read(entry.path()).ok()?, owner, modified)?;
+            report.file_name = name;
+            let ran = runs.that_crashed(&report)?.clone();
+            if ran.version.is_some() {
+                report.app_version = ran.version;
+                report.build = ran.build;
+            }
+            Some(report)
         })
         .collect();
     reports.sort_by(|a, b| a.file_time.total_cmp(&b.file_time));
@@ -1028,11 +1054,7 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     );
     props.insert(
         "crashed_version".into(),
-        json!(
-            browser
-                .then(|| checked(report.app_version.as_deref(), version()))
-                .flatten()
-        ),
+        json!(checked(report.app_version.as_deref(), version())),
     );
     props.insert(
         "crashed_build".into(),
@@ -1095,47 +1117,6 @@ pub fn properties(report: &Report, now: i64) -> (Map<String, Value>, Map<String,
     (props, raw)
 }
 
-pub fn report_new(
-    client: &Client,
-    owner: &Owner,
-    dir: &Path,
-    consent: Option<&Consent>,
-    context: &dyn Fn(&Report) -> Map<String, Value>,
-) -> usize {
-    let since = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    let mut reports = read_since(dir, since, owner);
-    layout::restore(client, &mut reports, consent);
-    let now = now_ms();
-    let mut latest = since;
-    let mut sent = 0;
-    for report in &reports {
-        latest = latest.max(report.file_time);
-        let (mut props, raw) = properties(report, now);
-        props.extend(context(report));
-        if client.capture(
-            "$exception",
-            &props,
-            consent,
-            CaptureOptions {
-                urgent: true,
-                persist: true,
-                raw: Some(raw),
-                ..CaptureOptions::default()
-            },
-        ) {
-            sent += 1;
-        }
-    }
-    let floor = client.saved_number("crashCursor").unwrap_or(0) as f64;
-    if latest > floor {
-        client.save_fields(Map::from_iter([(
-            "crashCursor".to_owned(),
-            json!(latest as i64),
-        )]));
-    }
-    sent
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1145,7 +1126,6 @@ mod tests {
             executable: "/Applications/Ardia.app/Contents/MacOS/Ardia".into(),
             bundle: "/Applications/Ardia.app".into(),
             bundle_id: "dev.ardia".into(),
-            version: Some("0.3.0".into()),
             executable_uuid: None,
             helpers: vec![(
                 "Ardia Helper (Renderer)".into(),

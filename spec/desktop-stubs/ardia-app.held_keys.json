@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-app/src/held_keys.rs",
+  "stubs": {
+    "install": "desktop-only:appkit-event-path"
+  }
+}

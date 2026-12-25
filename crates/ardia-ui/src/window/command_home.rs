@@ -74,6 +74,7 @@ pub fn home_on(platform: ardia_state::platform::Platform, command: Command) -> C
         | SetTabLayout
         | ToggleSidebarSide
         | ToggleSidebar
+        | ToggleSidePanel
         | ToggleCompactToolbar
         | TogglePinnedFold
         | OpenSplitPane

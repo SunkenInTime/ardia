@@ -109,7 +109,7 @@ fn outline_of(pane: Bounds<Pixels>, block: CaptureRect) -> Bounds<Pixels> {
 
 #[gpui::test]
 fn leaving_the_window_in_keyboard_mode_does_not_restore_hover_on_refresh(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+    let browser = Browser::open_on(cx, ardia_state::platform::Platform::Mac);
     let position = point(px(400.0), px(200.0));
     visual(&browser, cx).simulate_mouse_move(position, None, Modifiers::none());
     browser.keys(cx, "shift-cmd-2");
@@ -134,7 +134,7 @@ fn leaving_the_window_in_keyboard_mode_does_not_restore_hover_on_refresh(cx: &mu
 
 #[gpui::test]
 fn leaving_the_window_before_capture_opens_does_not_hover_its_first_frame(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+    let browser = Browser::open_on(cx, ardia_state::platform::Platform::Mac);
     let position = point(px(400.0), px(200.0));
     visual(&browser, cx).simulate_mouse_move(position, None, Modifiers::none());
     visual(&browser, cx).simulate_event(gpui::MouseExitEvent {

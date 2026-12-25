@@ -1,73 +1,28 @@
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ardia_ui::host::{OfficialPlugin, OfficialPluginState};
 
+pub(super) use super::command_line_fixtures_tests::{CLI_URL, Shelf, pinned};
 use super::fake_engine::WAIT;
 use super::hot_reload::HotReloader;
 use super::manager::Manager;
 use super::official::read_receipts;
-use super::official::tests::{archive, entry, saved};
+use super::official::tests::{archive, saved};
 use super::programs::LinkState;
 use super::programs_tests::{Bench, bench, enable, launcher};
 use crate::plugins::folders::PinEntry;
 use crate::plugins::official::tests::{Entry, file, gz, tar};
-use crate::plugins::official::{FetchCause, FetchCode, FetchFailure, Limits};
-
-pub(super) struct Shelf {
-    archives: BTreeMap<String, Vec<u8>>,
-    asked: AtomicUsize,
-}
+use crate::plugins::official::{FetchFailure, Limits};
 
 impl Shelf {
-    pub(super) fn holding(archives: &[(&str, &[u8])]) -> Arc<Shelf> {
-        Arc::new(Shelf {
-            archives: archives
-                .iter()
-                .map(|(url, bytes)| ((*url).to_owned(), bytes.to_vec()))
-                .collect(),
-            asked: AtomicUsize::new(0),
-        })
-    }
-
     pub(super) fn asked(&self) -> usize {
         self.asked.load(Ordering::Acquire)
     }
 }
 
-impl crate::plugins::official::Download for Shelf {
-    fn download(
-        &self,
-        url: &str,
-        to: &Path,
-        _cancel: &Arc<AtomicBool>,
-        _progress: &mut dyn FnMut(u64, u64),
-        _limits: &Limits,
-    ) -> Result<(), FetchFailure> {
-        self.asked.fetch_add(1, Ordering::AcqRel);
-        let Some(bytes) = self.archives.get(url) else {
-            return Err(FetchFailure {
-                code: FetchCode::Offline,
-                cause: FetchCause::Network,
-                detail: "you're offline".into(),
-            });
-        };
-        std::fs::write(to, bytes).unwrap();
-        Ok(())
-    }
-}
-
-pub(super) const CLI_URL: &str = "https://example.invalid/cli.tar.gz";
 pub(super) const NOTES_URL: &str = "https://example.invalid/notes.tar.gz";
-
-pub(super) fn pinned(bytes: &[u8], version: &str) -> PinEntry {
-    PinEntry {
-        version: version.into(),
-        ..entry(bytes, None)
-    }
-}
 
 pub(super) fn notes_archive(version: &str) -> Vec<u8> {
     let manifest = format!(

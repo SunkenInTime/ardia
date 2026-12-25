@@ -7,7 +7,9 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod container_id;
 mod tab_offer;
+pub use container_id::{MAX_CONTAINER_ID_BYTES, valid_container_id};
 pub use tab_offer::TabOffer;
 
 macro_rules! engine_id {
@@ -604,6 +606,7 @@ pub struct TabInfo {
     pub preferred_size: Size,
     pub media_capture_source_id: Option<String>,
     pub has_dev_tools: bool,
+    pub fullscreen: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -616,21 +619,13 @@ pub struct OpenTab {
     pub container: Option<String>,
 }
 
-pub const MAX_CONTAINER_ID_BYTES: usize = 128;
-
-pub fn valid_container_id(container: &str) -> bool {
-    !container.is_empty()
-        && container.len() <= MAX_CONTAINER_ID_BYTES
-        && !container.chars().any(char::is_control)
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct NavigationEntry {
     pub url: String,
     pub title: String,
-    #[serde(deserialize_with = "lenient_bool")]
-    pub committed: bool,
+    #[serde(rename = "committed", deserialize_with = "lenient_bool")]
+    pub last_committed: bool,
     #[serde(deserialize_with = "lenient_bool")]
     pub current: bool,
 }
@@ -953,6 +948,7 @@ pub struct DownloadItem {
     pub off_the_record: bool,
     pub start_time: f64,
     pub sha256: Option<String>,
+    pub tab: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

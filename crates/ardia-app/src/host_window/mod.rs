@@ -49,10 +49,7 @@ pub trait HostWindowBridge: Send + Sync {
 
     fn geometry(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<WindowGeometry>;
 
-    fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool {
-        self.geometry(coordinator, window)
-            .is_some_and(|geometry| geometry.is_visible_on_screen())
-    }
+    fn is_visible(&self, coordinator: &AppCoordinator, window: &WindowId) -> bool;
 
     fn set_frame(
         &self,
@@ -68,10 +65,7 @@ pub trait HostWindowBridge: Send + Sync {
         on: bool,
     ) -> Result<WindowGeometry, FrameOpError>;
 
-    fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
-        self.geometry(coordinator, window)
-            .map(|geometry| geometry.is_key())
-    }
+    fn is_key_window(&self, coordinator: &AppCoordinator, window: &WindowId) -> Option<bool>;
 
     fn key_window_occlusion(&self) -> Option<KeyWindowOcclusion>;
 

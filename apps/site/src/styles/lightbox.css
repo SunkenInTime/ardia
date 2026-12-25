@@ -1,0 +1,48 @@
+html:has(> body > .lightbox[open]) {
+  overflow: hidden;
+}
+
+.lightbox {
+  max-width: none;
+  max-height: none;
+  width: 100vw;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--day-ink) 88%, transparent);
+  overflow: auto;
+  cursor: zoom-out;
+}
+
+.lightbox-images {
+  --top: max(var(--ardia-space-page), env(safe-area-inset-top));
+  --bottom: max(var(--ardia-space-page), env(safe-area-inset-bottom));
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--ardia-space-large);
+  padding: var(--top) var(--ardia-space-page) var(--bottom);
+}
+
+.lightbox-images img {
+  width: auto;
+  max-width: min(100%, var(--shot-width));
+  max-height: calc(100dvh - var(--top) - var(--bottom));
+  object-fit: contain;
+}
+
+@media (width < 640px) {
+  .lightbox-images {
+    width: max-content;
+    align-items: flex-start;
+  }
+
+  .lightbox-images img {
+    width: min(900px, var(--shot-width));
+    max-width: none;
+    max-height: none;
+  }
+}
