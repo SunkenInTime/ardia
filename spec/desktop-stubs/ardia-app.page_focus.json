@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/page_focus/platform.rs",
+  "stubs": {
+    "install": "desktop-only:only-windows-pages-have-their-own-active-window",
+    "window_behind_page": "desktop-only:only-windows-pages-have-their-own-active-window"
+  }
+}
