@@ -213,8 +213,13 @@ impl AppCoordinator {
         self.sync_extension_windows(&state, &engine);
     }
 
+    fn window_in_front(&self) -> Option<WindowId> {
+        self.platform_focus_window()
+            .or_else(|| crate::platform::page_focus::window_behind_page(self))
+    }
+
     fn extension_focused_window(&self, state: &BrowserState) -> Option<WindowId> {
-        let platform = self.platform_focus_window();
+        let platform = self.window_in_front();
         if platform.is_none() && !self.has_key_utility() {
             return None;
         }
@@ -236,7 +241,7 @@ impl AppCoordinator {
             return;
         }
         let focused = self.extension_focused_window(state);
-        let platform_focused = self.platform_focus_window();
+        let platform_focused = self.window_in_front();
         let mut orphaned: Vec<String> = Vec::new();
         let mut changed: Vec<(WindowId, ExtensionWindow, Vec<String>)> = {
             let mut bridge = self.bridge.lock();

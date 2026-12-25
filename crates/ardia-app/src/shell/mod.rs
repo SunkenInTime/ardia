@@ -480,6 +480,7 @@ pub fn install(
     crate::link_activation::install(&coordinator);
     crate::little_handoff::install(&coordinator);
     crate::updater::start_for(&coordinator);
+    crate::platform::page_focus::install(&coordinator);
     crate::popup_host::install(&coordinator);
     {
         let coordinator = coordinator.clone();

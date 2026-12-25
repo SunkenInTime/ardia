@@ -105,6 +105,9 @@ pub(crate) mod native_shell;
 pub(crate) mod native_ui;
 #[path = "../control_ops/offscreen/host.rs"]
 pub(crate) mod offscreen;
+#[cfg_attr(windows, path = "../page_focus/windows.rs")]
+#[cfg_attr(not(windows), path = "../page_focus/platform.rs")]
+pub(crate) mod page_focus;
 #[path = "../page_swipe/platform.rs"]
 pub(crate) mod page_swipe;
 #[path = "../page_window_drag/platform.rs"]

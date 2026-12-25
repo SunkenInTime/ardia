@@ -1829,19 +1829,6 @@ fn video_pip_caption_menu_and_settings_share_a_live_style() {
             })
             .collect::<Vec<_>>()
     };
-    if !ardia_platform::OsKind::current().is_mac() {
-        pip(true);
-        menu(json!({"size": 130}));
-        menu(json!({"action": "customize"}));
-        assert!(styles().is_empty());
-        assert_eq!(h.state().settings.pip_caption_size, 100);
-        assert!(
-            !h.effects()
-                .iter()
-                .any(|effect| matches!(effect, ShellEffect::OpenSettings { .. }))
-        );
-        return;
-    }
     let defaults = json!([100, 76, "medium", "bottom", 2]);
     menu(json!({"size": 130}));
     assert_eq!(styles(), vec![defaults.clone()]);

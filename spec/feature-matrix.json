@@ -966,50 +966,35 @@
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
-      "android": "desktop-only:macos-picture-in-picture-overlay",
-      "needs": [
-        "op:engine.setPipCaptionStyle"
-      ]
+      "android": "desktop-only:macos-picture-in-picture-overlay"
     },
     "pipCaptionOpacity": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
-      "android": "desktop-only:macos-picture-in-picture-overlay",
-      "needs": [
-        "op:engine.setPipCaptionStyle"
-      ]
+      "android": "desktop-only:macos-picture-in-picture-overlay"
     },
     "pipCaptionPosition": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
-      "android": "desktop-only:macos-picture-in-picture-overlay",
-      "needs": [
-        "op:engine.setPipCaptionStyle"
-      ]
+      "android": "desktop-only:macos-picture-in-picture-overlay"
     },
     "pipCaptionSize": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
-      "android": "desktop-only:macos-picture-in-picture-overlay",
-      "needs": [
-        "op:engine.setPipCaptionStyle"
-      ]
+      "android": "desktop-only:macos-picture-in-picture-overlay"
     },
     "pipCaptionWeight": {
       "macos": "implemented",
       "windows": "implemented",
       "linux": "implemented",
       "iphone": "desktop-only:macos-picture-in-picture-overlay",
-      "android": "desktop-only:macos-picture-in-picture-overlay",
-      "needs": [
-        "op:engine.setPipCaptionStyle"
-      ]
+      "android": "desktop-only:macos-picture-in-picture-overlay"
     },
     "pipClosePausesVideo": {
       "macos": "implemented",
