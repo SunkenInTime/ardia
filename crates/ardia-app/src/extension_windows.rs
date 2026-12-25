@@ -20,18 +20,26 @@ struct ExtensionWindow {
 }
 
 const PENDING_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5);
+const FIRST_PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct PendingDone {
     request: String,
     awaits: Option<ExtensionWindowState>,
     from: Option<ExtensionWindowState>,
     awaits_focus: bool,
+    awaits_page: bool,
     noted: std::time::Instant,
 }
 
 impl PendingDone {
     fn expired(&self, now: std::time::Instant) -> bool {
         now.saturating_duration_since(self.noted) >= PENDING_LIFETIME
+    }
+
+    fn awaits_a_page(&self, pages: usize, now: std::time::Instant) -> bool {
+        self.awaits_page
+            && pages == 0
+            && now.saturating_duration_since(self.noted) < FIRST_PAGE_WAIT
     }
 
     fn settled_by(&self, look: ExtensionWindowState, focused: bool) -> bool {
@@ -140,8 +148,29 @@ impl AppCoordinator {
                 awaits,
                 from,
                 awaits_focus,
+                awaits_page: false,
                 noted: std::time::Instant::now(),
             });
+    }
+
+    pub(crate) fn await_the_first_page(&self, window: &WindowId, request: &str) {
+        for pending in self
+            .bridge
+            .lock()
+            .extension_windows
+            .done
+            .get_mut(window)
+            .into_iter()
+            .flatten()
+        {
+            pending.awaits_page |= pending.request == request;
+        }
+        self.later_under(
+            "ardia-extension-window-timer",
+            crate::counted::token(),
+            FIRST_PAGE_WAIT,
+            AppCoordinator::sync_extension_windows_now,
+        );
     }
 
     pub(crate) fn want_window_look(&self, window: &WindowId, look: ExtensionWindowState) {
@@ -213,7 +242,7 @@ impl AppCoordinator {
         self.sync_extension_windows(&state, &engine);
     }
 
-    fn window_in_front(&self) -> Option<WindowId> {
+    pub(crate) fn window_in_front(&self) -> Option<WindowId> {
         self.platform_focus_window()
             .or_else(|| crate::platform::page_focus::window_behind_page(self))
     }
@@ -299,6 +328,7 @@ impl AppCoordinator {
                         .flatten()
                         .filter(|pending| {
                             pending.settled_by(wanted.state, platform_focused.as_ref() == Some(id))
+                                && !pending.awaits_a_page(wanted.tabs.len(), now)
                         })
                         .map(|pending| pending.request.clone())
                         .collect();

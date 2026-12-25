@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -100,6 +101,7 @@ class DesktopExtensionWindows : public extensions::ardia_app_windows::Host {
 
   raw_ref<DesktopExtensionWindowsDelegate> delegate_;
   std::map<uint64_t, Report> reports_;
+  std::set<uint64_t> internal_;
 };
 
 }

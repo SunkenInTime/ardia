@@ -238,7 +238,7 @@ impl AppCoordinator {
         let tabs = self.extension_tabs(&wanted.tabs)?;
         let before = self.store().snapshot();
         refuse_tabs_that_stay(&before, &tabs)?;
-        let focused_before = self.platform_focus_window();
+        let focused_before = self.window_in_front();
         let (kind, profile) = self.extension_window_profile(&wanted, &tabs);
         let kind = if wanted.popup
             && tabs.is_empty()
@@ -322,6 +322,9 @@ impl AppCoordinator {
         }
         let awaits = awaits.filter(|look| *look != ExtensionWindowState::Minimized);
         self.note_extension_request_done(&window, request, awaits, wanted.focused);
+        if tabs.is_empty() && !wanted.urls.is_empty() {
+            self.await_the_first_page(&window, request);
+        }
         Ok(())
     }
 

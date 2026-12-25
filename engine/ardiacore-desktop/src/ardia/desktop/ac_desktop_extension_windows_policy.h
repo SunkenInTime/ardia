@@ -71,6 +71,7 @@ class Membership {
   void ForgetTab(int tab) { listed_in_.erase(tab); }
 
   bool Listed(uint64_t app_window) const { return lists_.contains(app_window); }
+  bool Names(int tab) const { return listed_in_.contains(tab); }
 
   std::map<WindowKey, std::vector<int>> Place(std::vector<HostedTab> tabs) {
     std::sort(tabs.begin(), tabs.end(),
@@ -112,6 +113,17 @@ class Membership {
   std::map<int, uint64_t> listed_in_;
   std::set<WindowKey> reserved_;
 };
+
+template <typename IsListed>
+int Follower(const std::vector<int>& tabs, int index, IsListed is_listed) {
+  for (size_t next = static_cast<size_t>(index + 1);
+       index >= 0 && next < tabs.size(); ++next) {
+    if (is_listed(tabs[next])) {
+      return tabs[next];
+    }
+  }
+  return kNoTab;
+}
 
 inline bool OpenerHostsTheNewTab(int opener_window, int wanted_window) {
   return opener_window != kNoWindow && opener_window == wanted_window;

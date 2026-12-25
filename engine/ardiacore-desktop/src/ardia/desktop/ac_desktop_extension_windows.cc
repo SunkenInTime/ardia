@@ -53,6 +53,15 @@ std::optional<base::DictValue> DesktopExtensionWindows::HandleWindowOp(
     const std::string& op,
     const base::DictValue& args,
     uint64_t app_window) {
+  if (op == "setInternal") {
+    if (args.FindBool("on").value_or(false)) {
+      internal_.insert(app_window);
+    } else {
+      internal_.erase(app_window);
+    }
+    app_windows::MembershipChanged();
+    return std::nullopt;
+  }
   if (op == "extensionRequestFailed") {
     const std::string* request = args.FindString("request");
     const std::string* error = args.FindString("error");
@@ -152,6 +161,7 @@ void DesktopExtensionWindows::KeyBound(const std::string& key) {
 
 void DesktopExtensionWindows::WindowDetached(uint64_t app_window) {
   reports_.erase(app_window);
+  internal_.erase(app_window);
   app_windows::ForgetAppWindow(app_window);
 }
 
@@ -165,7 +175,8 @@ bool DesktopExtensionWindows::Hosts(const BrowserWindowInterface* browser) const
 
 uint64_t DesktopExtensionWindows::ParentOf(
     const BrowserWindowInterface* browser) const {
-  return delegate_->ParentOfBrowser(browser);
+  const uint64_t parent = delegate_->ParentOfBrowser(browser);
+  return internal_.contains(parent) ? 0 : parent;
 }
 
 gfx::Rect DesktopExtensionWindows::BoundsOf(uint64_t app_window) const {

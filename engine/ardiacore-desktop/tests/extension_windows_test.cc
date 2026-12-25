@@ -435,6 +435,27 @@ void ABackgroundOpenerHostsANewTabOnlyInItsOwnWindow() {
   EXPECT(OpenerHostsTheNewTab(4, 4));
   EXPECT(!OpenerHostsTheNewTab(4, 5));
   EXPECT(!OpenerHostsTheNewTab(kNoWindow, kNoWindow));
+
+void AClosingTabKeepsItsPlaceUntilItGoes() {
+  windows::Membership membership;
+  membership.SetList(1, {10, 11, 12, 13});
+  EXPECT(membership.Names(11));
+  membership.SetList(1, {10, 12, 13});
+  EXPECT(!membership.Names(11));
+  const auto listed = [&membership](int tab) { return membership.Names(tab); };
+  const std::vector<int> before = {10, 11, 12, 13};
+  EXPECT(windows::Follower(before, 1, listed) == 12);
+  EXPECT(windows::Follower(before, 3, listed) == windows::kNoTab);
+  EXPECT(windows::Follower(before, -1, listed) == windows::kNoTab);
+  membership.SetList(1, {10, 13});
+  EXPECT(windows::Follower(before, 1, listed) == 13);
+  std::vector<windows::HostedTab> hosted;
+  for (int tab : before) {
+    hosted.push_back({.tab = tab, .parent = 1, .before = tab == 11 || tab == 12 ? 13 : windows::kNoTab});
+  }
+  EXPECT((membership.Place(hosted) == Placed{{{1, 0}, before}}));
+}
+
 }
 
 int main() {
@@ -467,6 +488,7 @@ int main() {
   AMoveToTheCurrentWindowResolvesItBeforeGrouping();
   ANewUnpinnedTabAtAPinnedIndexLandsAfterThePinnedTabs();
   FocusOnANativeWindowSaysNothingUntilAnArdiaWindowTakesItBack();
+  AClosingTabKeepsItsPlaceUntilItGoes();
   if (failures) {
     std::cerr << failures << " of " << checks << " checks failed\n";
     return EXIT_FAILURE;
