@@ -1,6 +1,7 @@
 mod added;
 mod after_events;
 pub(crate) mod deferred;
+mod end_note;
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,7 @@ const PERSIST_DELAY: Duration = Duration::from_secs(2);
 const CHANNEL_CAPACITY: usize = 4096;
 const QUIT_SAVE_DEADLINE: Duration = Duration::from_secs(1);
 const LONGEST_STOP: Duration = Duration::from_secs(60);
+const USUAL_STOP: Duration = Duration::from_secs(3);
 pub const LOCAL_KEEP_DAYS: i64 = 7;
 pub use crate::local::COUNT_EVENTS;
 
@@ -268,9 +270,7 @@ fn set_current(client: Option<Arc<Client>>) -> Option<Arc<Client>> {
 }
 
 pub fn start(config: Config) -> (Arc<Client>, ClientSession) {
-    if let Some(old) = set_current(None) {
-        old.shutdown();
-    }
+    stop();
     let (client, rx) = build(config);
     let ended = client.end_lapsed_watch(now_ms());
     client.publish_initial();
@@ -335,13 +335,26 @@ fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
 }
 
 pub fn stop() {
-    if let Some(client) = set_current(None) {
-        client.shutdown();
-    }
+    stop_within(USUAL_STOP);
 }
 
 pub fn stop_within(wait: Duration) -> bool {
-    set_current(None).is_none_or(|client| client.shutdown_within(wait))
+    let Some(client) = set_current(None) else {
+        return true;
+    };
+    let ended = client.shutdown_within(wait);
+    if !ended {
+        crate::scope::here(|scope| scope.unfinished.lock().push(Arc::downgrade(&client)));
+    }
+    ended
+}
+
+pub(crate) fn stopped_ones_ended() -> bool {
+    crate::scope::here(|scope| {
+        let mut unfinished = scope.unfinished.lock();
+        unfinished.retain(|client| client.strong_count() > 0);
+        unfinished.is_empty()
+    })
 }
 
 struct Job {
@@ -1074,11 +1087,15 @@ impl Client {
             };
         }
         let last_version = saved.text("lastVersion");
-        let previous = match (&last_version, saved.flag("sessionOpen")) {
+        let ended = self.noted_end_of(saved.number("lastLaunchAt"));
+        let previous = match (&last_version, saved.flag("sessionOpen") && ended.is_none()) {
             (None, _) => PreviousSession::None,
             (Some(_), true) => PreviousSession::Unclean,
             (Some(_), false) => PreviousSession::Clean,
         };
+        if ended.is_some() && saved.flag("sessionOpen") {
+            self.forget_noted_end();
+        }
         let updated_from = last_version
             .clone()
             .filter(|last| *last != info.app_version);
@@ -1120,7 +1137,7 @@ impl Client {
             previous,
             updated_from,
             last_launch_at: saved.number("lastLaunchAt"),
-            last_quit_at: saved.number("lastQuitAt"),
+            last_quit_at: ended.or_else(|| saved.number("lastQuitAt")),
             first_of_version,
             cold_nth: cohort.cold_nth,
             version_since: cohort.version_since,
@@ -1141,10 +1158,12 @@ impl Client {
     }
 
     pub fn end_session_by(&self, deadline: std::time::Instant) -> bool {
+        let now = now_ms();
+        self.note_end(now);
         self.save(Map::from_iter([
             ("sessionOpen".to_owned(), json!(false)),
             ("sessionId".to_owned(), Value::Null),
-            ("lastQuitAt".to_owned(), json!(now_ms())),
+            ("lastQuitAt".to_owned(), json!(now)),
         ]));
         self.shutdown_by(deadline)
     }
@@ -1155,6 +1174,10 @@ impl Client {
 
     pub fn seal_by(&self, deadline: std::time::Instant) -> bool {
         self.gate.seal_by(deadline)
+    }
+
+    pub fn writes_ended(&self) -> bool {
+        self.gate.ended()
     }
 
     pub fn sealed(&self) -> bool {
@@ -1216,10 +1239,6 @@ impl Client {
     fn shutdown_by(&self, deadline: Instant) -> bool {
         self.added.close();
         self.ask_by(Msg::Shutdown, deadline).unwrap_or(false)
-    }
-
-    fn shutdown(&self) {
-        self.shutdown_within(Duration::from_secs(3));
     }
 
     fn shutdown_within(&self, wait: Duration) -> bool {
@@ -2547,6 +2566,96 @@ pub(crate) mod tests {
             assert!(!h.worker.handle(Msg::Shutdown(ack)));
             assert_eq!(local_lines(&mut h), newer);
         }
+    }
+
+    #[test]
+    fn a_quit_whose_counts_never_reach_the_disk_is_no_crash_at_the_next_start() {
+        for (ends, counts_saved) in [(true, false), (true, true), (false, false)] {
+            let _scope = crate::scope::isolated();
+            let h = harness(true);
+            h.client.begin_session(false);
+            assert!(h.client.write_saved(), "the running session is on disk");
+            if ends {
+                assert!(
+                    !h.client.end_session_by(Instant::now()),
+                    "nobody saves the counts"
+                );
+            }
+            assert!(!counts_saved || h.client.write_saved());
+            let (next, _messages) = build(Config {
+                data_dir: h._dir.path().to_path_buf(),
+                info: AppInfo {
+                    process_start: Some(now_ms() + 1_000),
+                    ..h.client.info()
+                },
+                url: None,
+                poster: None,
+                continuing: false,
+                launch_props: Map::new(),
+            });
+            let session = next.begin_session(false);
+            let expected = if ends {
+                PreviousSession::Clean
+            } else {
+                PreviousSession::Unclean
+            };
+            assert_eq!(session.previous, expected, "ends: {ends}");
+            assert_eq!(session.last_quit_at.is_some(), ends);
+            assert!(next.write_saved());
+            let (after, _messages) = build(Config {
+                data_dir: h._dir.path().to_path_buf(),
+                info: h.client.info(),
+                url: None,
+                poster: None,
+                continuing: false,
+                launch_props: Map::new(),
+            });
+            assert_eq!(
+                after.begin_session(false).previous,
+                PreviousSession::Unclean,
+                "a note about an earlier session doesn't cover a crash of the next one"
+            );
+        }
+    }
+
+    #[test]
+    fn an_end_note_covers_one_start_even_if_that_start_never_saves() {
+        let _scope = crate::scope::isolated();
+        let h = harness(true);
+        h.client.begin_session(false);
+        assert!(h.client.write_saved(), "the running session is on disk");
+        assert!(
+            !h.client.end_session_by(Instant::now()),
+            "nobody saves the counts"
+        );
+        for expected in [PreviousSession::Clean, PreviousSession::Unclean] {
+            let (next, _messages) = build(Config {
+                data_dir: h._dir.path().to_path_buf(),
+                info: h.client.info(),
+                url: None,
+                poster: None,
+                continuing: false,
+                launch_props: Map::new(),
+            });
+            assert_eq!(next.begin_session(false).previous, expected);
+        }
+    }
+
+    #[test]
+    fn writes_go_on_until_the_worker_of_a_client_stopped_too_early_is_gone() {
+        let _serial = consent::TEST_PERIOD.lock();
+        let _scope = crate::scope::isolated();
+        assert!(crate::writes_ended(), "nothing ever wrote");
+        let h = harness(false);
+        set_current(Some(h.client.clone()));
+        assert!(!stop_within(Duration::ZERO), "nobody answered the stop");
+        assert!(client().is_none());
+        assert!(
+            !crate::writes_ended(),
+            "the stopped worker can still write in the data folder"
+        );
+        drop(h);
+        assert!(crate::writes_ended());
     }
 
     #[test]

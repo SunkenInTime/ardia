@@ -114,6 +114,7 @@ raw-state-file-write crates/ardia-app/src/report_local.rs::export_for_report wri
 raw-state-file-write crates/ardia-app/src/report.rs::gzip_file compresses a throwaway report attachment
 raw-state-file-write crates/ardia-app/src/recorder/macos.rs::frame writes a recording's thumbnail, a media output rebuilt from the recording
 raw-state-file-write crates/ardia-app/src/favicons.rs::write_cached stages a favicon cache entry that is fetched again when missing or unreadable
+raw-state-file-write crates/ardia-telemetry/src/client/end_note.rs::note_end a mark that must not wait for a slow disk (#16693); a torn one reads as no mark, and telemetry.json still says the same once it is saved
 raw-state-file-write crates/ardia-app/src/meadow/mod.rs::write_page writes a constant page that is compared and rewritten on every launch
 raw-state-file-write crates/ardia-app/src/middle_click_autoscroll.rs::remember creates an empty marker whose presence is the whole state
 raw-state-file-write crates/ardia-app/src/instance/windows.rs::write_pid_beside writes the running instance's pid, rewritten at each launch

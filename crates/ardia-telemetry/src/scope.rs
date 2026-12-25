@@ -20,6 +20,7 @@ pub struct Scope {
     pub(crate) period: RwLock<Option<Consent>>,
     pub(crate) period_since_ms: AtomicI64,
     pub(crate) client: RwLock<Option<Arc<Client>>>,
+    pub(crate) unfinished: Mutex<Vec<Weak<Client>>>,
     pub(crate) journeys: Mutex<Option<crate::journeys::Book>>,
 }
 
@@ -30,6 +31,7 @@ impl Scope {
             period: RwLock::new(None),
             period_since_ms: AtomicI64::new(0),
             client: RwLock::new(None),
+            unfinished: Mutex::new(Vec::new()),
             journeys: Mutex::new(None),
         }
     }
