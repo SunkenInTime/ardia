@@ -1,16 +1,16 @@
 mod element;
+mod pieces;
 
 use crate::icon_picker::symbols::SymbolWeight;
 pub use crate::primitives::symbol_glyphs::symbol_fit;
 use crate::primitives::symbol_glyphs::{
-    InkGained, SymbolGlyph, SymbolMask, SymbolRaster, cached_symbol_mask, fitted_symbol_glyph,
-    glyph_bounds, ink_gained_for, symbol_name as drawn_symbol_name,
+    SymbolGlyph, SymbolRaster, cached_symbol_mask, fitted_symbol_glyph, glyph_bounds,
+    ink_gained_for, symbol_name as drawn_symbol_name,
 };
 use crate::primitives::theme_bridge::hsla;
 use crate::scale::px;
 use ardia_theme::tokens::system::SYMBOL_MASK;
-use std::rc::Rc;
-use std::sync::Arc;
+pub use pieces::{GlyphPiece, GlyphPieces, PlacedGlyph};
 use std::time::Duration;
 
 use gpui::{Bounds, ContentMask, Hsla, Pixels, SharedString, TransformationMatrix, Window};
@@ -86,6 +86,7 @@ icons! {
     Eye => "eye", "<path d=\"M1.5 8s2.4-4.75 6.5-4.75S14.5 8 14.5 8s-2.4 4.75-6.5 4.75S1.5 8 1.5 8Z\"/><circle cx=\"8\" cy=\"8\" r=\"2\"/>";
     Sparkles => "sparkles", "<path d=\"M7 2.5l1.1 3.4 3.4 1.1-3.4 1.1L7 11.5 5.9 8.1 2.5 7l3.4-1.1ZM12.5 10.5l.5 1.5 1.5.5-1.5.5-.5 1.5-.5-1.5-1.5-.5 1.5-.5Z\"/>";
     Undo => "arrow.uturn.backward", "<path d=\"M5.5 3.25 2.75 6l2.75 2.75M2.75 6h7a3.5 3.5 0 0 1 0 7H7\"/>";
+    Redo => "arrow.uturn.forward", "<path d=\"M10.5 3.25 13.25 6l-2.75 2.75M13.25 6h-7a3.5 3.5 0 0 0 0 7H9\"/>";
     Download => "arrow.down.to.line", "<path d=\"M8 2v8.25M4.75 7 8 10.25 11.25 7M3 13.75h10\"/>";
     Import => "arrow.up.to.line", "<path d=\"M8 14V5.75M4.75 9 8 5.75 11.25 9M3 2.25h10\"/>";
     Key => "key", "<circle cx=\"5.25\" cy=\"10.75\" r=\"3\"/><path d=\"M7.4 8.6 13.5 2.5M11.25 4.75l1.75 1.75M9.75 6.25 11 7.5\"/>";
@@ -324,6 +325,47 @@ icons! {
     MapPin => "mappin.and.ellipse", "<circle cx=\"8\" cy=\"4\" r=\"2.5\"/><path d=\"M8 6.5v5M4.75 9.25C.25 10 0 14.5 8 14.5S15.75 10 11.25 9.25\"/>";
     PersonKey => "person.badge.key", "<circle cx=\"6\" cy=\"5\" r=\"2.75\"/><path d=\"M1.5 13.5a4.5 4.5 0 0 1 6.75-3.9M13 10l-4.25 4.25M10.25 12.75l1 1\"/><circle cx=\"13\" cy=\"8.25\" r=\"1.85\"/>";
     PersonClock => "person.crop.circle.badge.clock", "<path d=\"M7.75 13.75A6 6 0 1 1 13.5 7M3 11.25q1.75-2.5 5-2.25M12 10.5v1.75h1.25\"/><circle cx=\"7.25\" cy=\"5.75\" r=\"1.75\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/>";
+    Diamond => "diamond", "<path d=\"M8 1.75 14.25 8 8 14.25 1.75 8Z\"/>";
+    Rectangle => "rectangle", "<rect x=\"1.75\" y=\"3.25\" width=\"12.5\" height=\"9.5\" rx=\"1.75\"/>";
+    LineDiagonal => "line.diagonal", "<path d=\"M3 13 13 3\"/>";
+    Eraser => "eraser", "<path d=\"M9.25 2.5 13.5 6.75 7 13.25H4.5L2.25 11a1 1 0 0 1 0-1.5ZM5.75 6l4.25 4.25M7 13.25h6.5\"/>";
+    Highlighter => "highlighter", "<path d=\"M10.5 2.25 13.75 5.5 8 11.25H4.75V8ZM4.75 11.25 3 13H1.75L3.5 9.75M7.5 13.75h6.75\"/>";
+    Underline => "underline", "<path d=\"M4.5 2.5v5a3.5 3.5 0 0 0 7 0v-5M3.5 13.5h9\"/>";
+    Strikethrough => "strikethrough", "<path d=\"M11.25 4.5Q10.5 2.75 8 2.75 5 2.75 5 5q0 1.75 3 2.5M2.5 8h11M10.5 9.25Q11.25 10 11.25 11q0 2.25-3.25 2.25-2.75 0-3.5-2\"/>";
+    NoteText => "note.text", "<rect x=\"2\" y=\"2.5\" width=\"12\" height=\"11\" rx=\"2\"/><path d=\"M2 5.25h12M4.75 8h6.5M4.75 10.5h4\"/>";
+    Signature => "signature", "<path d=\"M1.75 10.5Q5.5 7.5 6 4.25 6.25 2 5 2.25 3.5 2.75 4 7t2.25 4.5Q7.5 11.25 8 8.75q.75 2.75 2 2.5t1.5-1.5q.5 1.5 2.75 1.25M1.75 14h12.5\"/>";
+    Scribble => "scribble", "<path d=\"M2 9.5Q5 2 6.75 3.25T5 11Q3.75 14.5 7 10.5T11.25 6Q12 7 10 10.5T14 11.5\"/>";
+    TextBox => "character.textbox", "<rect x=\"1.5\" y=\"3\" width=\"13\" height=\"10\" rx=\"1.75\"/><path d=\"M5.25 6V5.5h5.5V6M8 5.5v5M6.75 10.5h2.5\"/>";
+    Scissors => "scissors", "<circle cx=\"4\" cy=\"4\" r=\"2\"/><circle cx=\"4\" cy=\"12\" r=\"2\"/><path d=\"M5.5 5.25 14 12M5.5 10.75 14 4\"/>";
+    LockOpen => "lock.open", "<rect x=\"3.25\" y=\"7\" width=\"9.5\" height=\"7\" rx=\"1.75\"/><path d=\"M5.25 7V4.5a2.75 2.75 0 0 1 5.25-1.1\"/>";
+    ArrowLeft => "arrow.left", "<path d=\"M13.25 8H2.75M7 3.75 2.75 8 7 12.25\"/>";
+    Collapse => "arrow.down.right.and.arrow.up.left", "<path d=\"M14 2 9.5 6.5M9.5 3v3.5H13M2 14l4.5-4.5M3 9.5h3.5V13\"/>";
+    BookClosed => "book.closed", "<path d=\"M13 2H5a2 2 0 0 0-2 2v8.25A1.75 1.75 0 0 0 4.75 14H13V2ZM3 12.25A1.75 1.75 0 0 1 4.75 10.5H13\"/>";
+    Crop => "crop", "<path d=\"M4.25 1.5v10.25H14.5M1.5 4.25h10.25V14.5\"/>";
+    DocPlus => "doc.badge.plus", "<path d=\"M7 14H4.5a1.75 1.75 0 0 1-1.75-1.75v-8.5A1.75 1.75 0 0 1 4.5 2H8l3.75 3.75v1.5M8 2v3.75h3.75M12 9.5v5M9.5 12h5\"/>";
+    DocRich => "doc.richtext", "<rect x=\"3\" y=\"1.5\" width=\"10\" height=\"13\" rx=\"1.75\"/><rect x=\"5.5\" y=\"4\" width=\"5\" height=\"3.5\" rx=\"0.5\"/><path d=\"M5.5 9.75h5M5.5 12h3\"/>";
+    Drop => "drop", "<path d=\"M8 1.75Q12.5 6.5 12.5 9.75a4.5 4.5 0 0 1-9 0Q3.5 6.5 8 1.75Z\"/>";
+    Hourglass => "hourglass", "<path d=\"M3.5 1.75h9M3.5 14.25h9M4.75 1.75V4.5L8 8l3.25-3.5V1.75M4.75 14.25V11.5L8 8l3.25 3.5v2.75\"/>";
+    ListNumber => "list.number", "<path d=\"M2.25 3 3 2.5V5.5M2 10.5h1.75L2 13h1.75M6.5 4H14M6.5 8H14M6.5 12H14\"/>";
+    NumberSign => "number", "<path d=\"M6.25 2 4.75 14M11.25 2 9.75 14M2.5 5.75h11.5M2 10.25h11.5\"/>";
+    PhotoOnRectangle => "photo.on.rectangle", "<rect x=\"4\" y=\"5\" width=\"10.5\" height=\"8.5\" rx=\"1.5\"/><path d=\"M1.5 10.5V4A1.5 1.5 0 0 1 3 2.5h8.5M4 11.75l2.75-2.5 2.5 2 1.75-1.5 3.5 2.5\"/>";
+    PhotoStack => "photo.stack", "<rect x=\"1.75\" y=\"5.75\" width=\"12.5\" height=\"8\" rx=\"1.5\"/><path d=\"M3.25 3.75h9.5M4.75 1.75h6.5M2 12l3.25-3 3 2.5L10.5 9.75 14 12.5\"/>";
+    SwapRectangles => "rectangle.2.swap", "<rect x=\"1.5\" y=\"5\" width=\"5\" height=\"8\" rx=\"1.25\"/><rect x=\"9.5\" y=\"5\" width=\"5\" height=\"8\" rx=\"1.25\"/><path d=\"M4 2.5h8M10.5 1 12 2.5 10.5 4M5.5 1 4 2.5 5.5 4\"/>";
+    RotateLeft => "rotate.left", "<rect x=\"2\" y=\"6.5\" width=\"8\" height=\"7.5\" rx=\"1.25\"/><path d=\"M13.5 9.5A5.5 5.5 0 0 0 7 3.25M9 1.25l-2.25 2L9 5.25\"/>";
+    RotateRight => "rotate.right", "<rect x=\"6\" y=\"6.5\" width=\"8\" height=\"7.5\" rx=\"1.25\"/><path d=\"M2.5 9.5A5.5 5.5 0 0 1 9 3.25M7 1.25l2.25 2L7 5.25\"/>";
+    SquarePencil => "square.and.pencil", "<path d=\"M8.5 2.75H4A1.75 1.75 0 0 0 2.25 4.5V12A1.75 1.75 0 0 0 4 13.75h7.5A1.75 1.75 0 0 0 13.25 12V7.5M6.25 9.75l.5-2L12.5 2 14 3.5 8.25 9.25Z\"/>";
+    SquareOnCircle => "square.on.circle", "<rect x=\"6.5\" y=\"6.5\" width=\"7.75\" height=\"7.75\" rx=\"1.25\"/><path d=\"M4.5 10.75A5 5 0 1 1 10.75 4.5\"/>";
+    TableCells => "tablecells", "<rect x=\"1.75\" y=\"2.75\" width=\"12.5\" height=\"10.5\" rx=\"1.75\"/><path d=\"M1.75 6.25h12.5M1.75 9.75h12.5M6 2.75v10.5M10 2.75v10.5\"/>";
+    TextAlignLeft => "text.alignleft", "<path d=\"M2.5 3.5h11M2.5 6.5h7M2.5 9.5h11M2.5 12.5h7\"/>";
+    TextViewfinder => "text.viewfinder", "<path d=\"M2 5V3.5A1.5 1.5 0 0 1 3.5 2H5M11 2h1.5A1.5 1.5 0 0 1 14 3.5V5M14 11v1.5a1.5 1.5 0 0 1-1.5 1.5H11M5 14H3.5A1.5 1.5 0 0 1 2 12.5V11M4.75 5.75h6.5M4.75 8h6.5M4.75 10.25h4\"/>";
+    TextLarger => "textformat.size.larger", "<path d=\"M2 13 6.5 2.75 11 13M3.75 9.5h5.5M13 3v4M11 5h4\"/>";
+    TextSmaller => "textformat.size.smaller", "<path d=\"M3 13 6.5 5 10 13M4.25 10.25h4.5M11 5h4\"/>";
+    Pentagon => "pentagon", "<path d=\"M8 1.75 14.25 6.5 11.9 13.75H4.1L1.75 6.5Z\"/>";
+    PaintbrushPointed => "paintbrush.pointed", "<path d=\"M14 2 8.25 9.25 6.75 7.75ZM6.25 8.5Q3.25 8.75 3.5 11.5 3.5 13 1.75 13.75 7.5 14.75 7.75 10\"/>";
+    RectanglePortrait => "rectangle.portrait", "<rect x=\"3.25\" y=\"1.75\" width=\"9.5\" height=\"12.5\" rx=\"1.75\"/>";
+    PlusRectanglePortrait => "plus.rectangle.portrait", "<rect x=\"3.25\" y=\"1.75\" width=\"9.5\" height=\"12.5\" rx=\"1.75\"/><path d=\"M8 5.5v5M5.5 8h5\"/>";
+    LayerToFront => "square.2.layers.3d.top.filled", "<path d=\"M8 2 14 5.75 8 9.5 2 5.75Z\" fill=\"#000\"/><path d=\"M2 9.75 8 13.5l6-3.75\"/>";
+    LayerToBack => "square.2.layers.3d.bottom.filled", "<path d=\"M4.25 8.1 2 9.5l6 3.75 6-3.75-2.25-1.4L8 10.45Z\" fill=\"#000\"/><path d=\"M8 2 14 5.75 8 9.5 2 5.75Z\"/>";
 }
 
 pub struct IconElement {
@@ -338,37 +380,6 @@ pub struct IconElement {
     pieces: Option<GlyphPieces>,
     under: Option<&'static str>,
 }
-
-pub struct PlacedGlyph {
-    pub bounds: Bounds<Pixels>,
-    pub scale_factor: f32,
-    pub point: f32,
-    pub mask: Option<Arc<SymbolMask>>,
-    pub gained: Option<Arc<InkGained>>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GlyphPiece {
-    pub clip: Bounds<Pixels>,
-    pub opacity: f32,
-    pub scale: f32,
-    pub glyph: Option<&'static str>,
-    pub over: Option<f32>,
-}
-
-impl GlyphPiece {
-    pub fn of_own(clip: Bounds<Pixels>, opacity: f32, scale: f32) -> Self {
-        GlyphPiece {
-            clip,
-            opacity,
-            scale,
-            glyph: None,
-            over: None,
-        }
-    }
-}
-
-pub type GlyphPieces = Rc<dyn Fn(&PlacedGlyph) -> Vec<GlyphPiece>>;
 
 impl Icon {
     pub fn from_symbol(name: &str) -> Option<Icon> {
