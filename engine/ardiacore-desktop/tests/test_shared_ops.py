@@ -2487,6 +2487,7 @@ TEST_MAIN = r'''
 #include <vector>
 
 #include "ardia/core/ac_hooks.h"
+#include "ardia/desktop/ac_desktop_app_links.h"
 #include "ardia/desktop/ac_desktop_pip_captions.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
