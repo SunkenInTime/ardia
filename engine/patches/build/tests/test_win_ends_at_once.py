@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -139,6 +140,29 @@ int main() {
 '''
 
 
+def live(text):
+    code = re.sub(r'"(?:\\.|[^"\\\n])*"|//[^\n]*|/\*.*?\*/',
+                  lambda found: found[0] if found[0].startswith('"') else '', text, flags=re.S)
+    return re.sub(r'^\s*#if 0\b.*?^\s*#endif', '', code, flags=re.S | re.M)
+
+
+def before(function, call):
+    code = ' '.join(function.split())
+    found = re.search(rf'(?<=[;{{}}] ){re.escape(call)}', code)
+    return code[:found.start()] if found else None
+
+
+def always_reached(function, call):
+    ahead = before(function, call)
+    return ahead is not None and ahead.count('{') - ahead.count('}') == 1
+
+
+def ways_out(function, call):
+    ahead = before(function, call)
+    guarded = re.findall(r'if \(((?:(?!if \()[^{}])*)\) \{(?: [^{};]+;)* return; \}', ahead)
+    return guarded, len(re.findall(r'\breturn\b', ahead))
+
+
 def body(text, start):
     text = text[text.index(start):]
     return text[:text.index('\n}\n')]
@@ -157,23 +181,49 @@ class EndsAtOnceTests(unittest.TestCase):
         self.assertIn('"shutdown_threads.cc"', (APP / 'BUILD.gn').read_text())
 
     def test_every_hosted_shell_registers_it(self):
-        main = (APP / 'main.cc').read_text()
+        main = live((APP / 'main.cc').read_text())
         register = 'g_ardia_win_raise_low_threads = &RaiseLowThreadsForShutdown;'
-        self.assertEqual(main.count(register), 1)
-        self.assertIn(register, body(main, 'void InstallWinAgentHooks() {'))
-        for shell in ('void BeforeWebUIChromeMain(base::CommandLine* command_line) {', 'void BeforeChromeMain() {'):
-            start = body(main, shell)
-            self.assertIn('InstallWinAgentHooks();', start[start.index('g_ardia_win_relaunched = &' if 'WebUI' in shell else 'g_ardia_win_add_main_parts = &'):])
+        install = 'InstallWinAgentHooks();'
+        self.assertEqual(main.count('g_ardia_win_raise_low_threads ='), 1)
+        for start, call, allowed in (
+            ('void InstallWinAgentHooks() {', register, []),
+            ('void BeforeWebUIChromeMain(base::CommandLine* command_line) {', install, []),
+            ('void BeforeChromeMain() {', 'BeforeWebUIChromeMain(command_line);', ['!BrowserProcess(*command_line)']),
+            ('void BeforeChromeMain() {', install, [
+                '!BrowserProcess(*command_line)', 'webui',
+                'command_line->HasSwitch(kHeadlessSwitch) || !install_static::ReactNativeAppLibraryBesideExe()']),
+        ):
+            with self.subTest(start=start, call=call):
+                function = body(main, start)
+                self.assertEqual(always_reached(function, call), not call.startswith('BeforeWebUI'))
+                self.assertEqual(ways_out(function, call), (allowed, len(allowed)))
+
+    def test_only_live_code_counts(self):
+        call = 'Install();'
+        for reached, code in (
+            (True, 'void F() {\n  A("http://a");\n  Install();\n}'),
+            (False, 'void F() {\n  // Install();\n}'),
+            (False, 'void F() {\n  /* Install();\n  */ A();\n}'),
+            (False, 'void F() {\n#if 0\n  Install();\n#endif\n}'),
+            (False, 'void F() {\n  if (a) {\n    Install();\n  }\n}'),
+            (False, 'void F() {\n  NotInstall();\n}'),
+        ):
+            with self.subTest(code):
+                self.assertEqual(always_reached(live(code), call), reached)
+        early = 'void F() {\n  if (a) {\n    B();\n    return;\n  }\n  return;\n  Install();\n}'
+        self.assertEqual(ways_out(early, call), (['a'], 2))
 
     def test_every_way_out_raises_the_threads_first(self):
         call = 'g_ardia_win_raise_low_threads();'
+        for path in ('application_lifetime_desktop.cc', 'browser_shutdown.cc'):
+            self.assertEqual(live(new_text(f'chrome/browser/lifetime/{path}')).count(call), 1)
         sign_out = new_text('chrome/browser/lifetime/application_lifetime_desktop.cc')
         self.assertLess(sign_out.index('SetShouldCrashOnProcessDetach(false);'), sign_out.index(call))
         self.assertLess(sign_out.index(call), sign_out.index('On Windows 7 and later'))
         start = new_text('chrome/browser/lifetime/browser_shutdown.cc')
         self.assertLess(start.index('g_shutdown_started = new'), start.index(call))
         self.assertLess(start.index(call), start.index('Start flushing cookies'))
-        main = (APP / 'main.cc').read_text()
+        main = live((APP / 'main.cc').read_text())
         quit_end = body(main, 'void AfterChromeMain(')
         self.assertLess(quit_end.index('RaiseLowThreadsForShutdown();'), quit_end.index('TerminateCurrentProcessImmediately('))
 
