@@ -203,6 +203,45 @@ pub fn refuse_writes_to(target: &Path) -> Refusal {
 }
 
 #[cfg(any(test, feature = "test-hooks"))]
+type Held = (
+    PathBuf,
+    std::sync::mpsc::Sender<()>,
+    std::sync::mpsc::Receiver<()>,
+);
+
+#[cfg(any(test, feature = "test-hooks"))]
+static HELD: std::sync::Mutex<Vec<Held>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(test, feature = "test-hooks"))]
+#[must_use = "the write goes on once the sender is dropped"]
+pub fn hold_next_write_to(
+    target: &Path,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (reached, reaching) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((target.to_path_buf(), reached, released));
+    (reaching, release)
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+fn wait_while_held(target: &Path) {
+    let held = {
+        let mut held = HELD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.iter()
+            .position(|(path, ..)| path == target)
+            .map(|at| held.swap_remove(at))
+    };
+    if let Some((_, reached, released)) = held {
+        let _ = reached.send(());
+        let _ = released.recv();
+    }
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn refuse_folder_sync_after_writing(target: &Path) -> Refusal {
     refuse(target, Refused::FolderSync)
 }
@@ -302,7 +341,10 @@ fn execute(
     strictness: Strictness,
 ) -> io::Result<()> {
     #[cfg(any(test, feature = "test-hooks"))]
-    refused(target, Refused::Writes)?;
+    {
+        refused(target, Refused::Writes)?;
+        wait_while_held(target);
+    }
     let folder = folder_of(target);
     create_folders(target, folder)?;
     let new_temp = temp_path(target, "new").ok_or_else(no_name)?;

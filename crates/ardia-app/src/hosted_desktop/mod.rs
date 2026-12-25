@@ -366,11 +366,11 @@ fn let_go_then(
     });
     let settings_ended = settings_ended && std::time::Instant::now() < deadline;
     next.start_if_saved(drained);
-    if settings_ended {
+    if settings_ended && ardia_telemetry::writes_ended() {
         drop(instance);
     } else {
         log::warn!(
-            "the quit ran past its limit or a settings write may still run; the data folder stays locked until the process ends"
+            "the quit ran past its limit, or a settings or usage counts write may still run; the data folder stays locked until the process ends"
         );
         std::mem::forget(instance);
     }
@@ -389,6 +389,7 @@ mod tests {
     const BEFORE_THE_QUIT: &str = "session-before-the-quit.json";
     const LATE_TAB: &str = "https://opened-just-before-the-quit.example/";
     const SAVED_FIRST: &str = "started after saving: true";
+    const COUNTS_HELD: &str = "counts held";
 
     #[test]
     fn quitting_saves_the_session_before_it_waits_for_the_update_settings() {
@@ -510,6 +511,11 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(10))
                 .expect("the session save reached its rename");
         }
+        let _counts_held = quit.contains(COUNTS_HELD).then(|| {
+            let telemetry = ardia_telemetry::test_client::start_shared(true);
+            let queue = telemetry.folder().join(ardia_telemetry::client::QUEUE_DOC);
+            (ardia_fs::durable::hold_next_write_to(&queue), telemetry)
+        });
         let session = dir.join("session.json");
         let start: Start = Box::new(move || {
             let saved =
@@ -529,6 +535,11 @@ mod tests {
                 |_| Some(start),
             );
             assert!(drained, "a quit that couldn't save went on");
+            let locked = matches!(
+                crate::instance::claim(&dir),
+                Ok(crate::instance::Claim::Taken { .. })
+            );
+            println!("the data folder is locked: {locked}");
         }
         println!("the quit is over");
         std::process::exit(0);
@@ -559,6 +570,19 @@ mod tests {
             assert_eq!(code, Some(0), "{quit}: {said}");
             assert_eq!(said.matches(SAVED_FIRST).count(), 1, "{quit}: {said}");
             assert!(said.contains("the quit is over"), "{quit}: {said}");
+        }
+    }
+
+    #[test]
+    fn the_data_folder_stays_locked_while_usage_counts_are_still_being_saved() {
+        for (quit, locked) in [("app", false), ("app, counts held", true)] {
+            let (_dir, code, said) = quit_with_a_start_chosen(quit);
+            assert_eq!(code, Some(0), "{quit}: {said}");
+            assert_eq!(said.matches(SAVED_FIRST).count(), 1, "{quit}: {said}");
+            assert!(
+                said.contains(&format!("the data folder is locked: {locked}")),
+                "{quit}: {said}"
+            );
         }
     }
 
