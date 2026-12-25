@@ -36,6 +36,10 @@ impl PlatformCapabilities {
         self.0.is_mac()
     }
 
+    pub const fn unpacks_archives_unseen(self) -> bool {
+        self.0.is_mac()
+    }
+
     pub const fn shared_folder_menus(self) -> bool {
         self.0.is_mac()
     }
@@ -166,6 +170,7 @@ mod tests {
         assert!(mac.capabilities.tab_containers());
         assert!(mac.capabilities.webkit_engine_option());
         assert!(mac.capabilities.copy_screenshot());
+        assert!(mac.capabilities.unpacks_archives_unseen());
         assert!(mac.capabilities.shared_folder_menus());
         assert!(mac.capabilities.safari_import_tile());
         assert!(!mac.capabilities.async_import_refresh());
@@ -184,6 +189,7 @@ mod tests {
         assert!(!windows.capabilities.tab_containers());
         assert!(!windows.capabilities.webkit_engine_option());
         assert!(!windows.capabilities.copy_screenshot());
+        assert!(!windows.capabilities.unpacks_archives_unseen());
         assert!(!windows.capabilities.shared_folder_menus());
         assert!(!windows.capabilities.safari_import_tile());
         assert!(windows.capabilities.async_import_refresh());
@@ -203,6 +209,7 @@ mod tests {
         assert!(linux.capabilities.tab_containers());
         assert!(!linux.capabilities.webkit_engine_option());
         assert!(!linux.capabilities.copy_screenshot());
+        assert!(!linux.capabilities.unpacks_archives_unseen());
         assert!(!linux.capabilities.shared_folder_menus());
         assert!(!linux.capabilities.safari_import_tile());
         assert!(linux.capabilities.async_import_refresh());
