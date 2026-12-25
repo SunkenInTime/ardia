@@ -2,7 +2,7 @@ use ardia_engine::{EngineTabId, EngineWindowId, PopupBounds, TabInfo};
 use ardia_platform::LogicalRect;
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::model::Frame;
-use ardia_state::windows::WindowKind;
+use ardia_state::windows::{CommandBarState, WindowKind};
 use ardia_theme::layout::{
     LITTLE_ARDIA_BAR_HEIGHT, LITTLE_ARDIA_DEFAULT_SIZE, LITTLE_ARDIA_MIN_SIZE,
 };
@@ -81,6 +81,10 @@ impl AppCoordinator {
         else {
             return false;
         };
+        self.dispatch_quietly(Action::SetCommandBar {
+            window: popup.clone(),
+            state: CommandBarState::default(),
+        });
         self.give_opener_container(&placeholder, opener.as_ref());
         {
             let mut bridge = self.bridge.lock();
@@ -109,6 +113,99 @@ impl AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::extension_windows::tests::{engine_tab, new_tab, settle, world_on};
+    use ardia_engine::{BrowserEngine as _, EngineBackend, TabOffer};
+    use ardia_state::TabId;
+
+    const SIGN_IN: &str = "https://sign-in.test/";
+
+    fn offered_popup(as_tabs: bool, backend: EngineBackend) {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, engine, first) = world_on(true, backend);
+        app.dispatch_quietly(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("popupsOpenAsTabs", as_tabs),
+            from_sync: false,
+        });
+        let opener = new_tab(&app, &first, "https://page.test/");
+        settle(&app);
+        let profile = app
+            .store()
+            .snapshot()
+            .tab(opener.as_str())
+            .unwrap()
+            .profile_id
+            .clone();
+        let engine_profile = app.engine_profile(&profile).unwrap();
+        let windows = || app.store().snapshot().window_order.to_vec();
+        let before = windows();
+        engine.offer_tab(
+            TabOffer {
+                id: "offered:9".into(),
+                foreground: true,
+                profile_id: Some(engine_profile),
+                opener: Some(engine_tab(&app, &opener)),
+                window: app.engine_window(&first),
+                wants_window: true,
+                popup: Some(asked(None, None, Some([500.0, 600.0]))),
+                ..TabOffer::default()
+            },
+            engine_profile,
+        );
+        let known = |tab: &TabId| tab != &opener;
+        let on_its_way = || {
+            let bridge = app.bridge.lock();
+            let waiting = bridge.popup_offers.keys().chain(bridge.strays.values());
+            waiting.copied().next()
+        };
+        let listed = || {
+            let state = app.store().snapshot();
+            let newest = state.tabs.keys().filter(|tab| known(tab));
+            let mut pages: Vec<_> = newest.filter_map(|tab| app.engine_tab(tab)).collect();
+            pages.sort();
+            pages.pop()
+        };
+        let mut popup = None;
+        for _ in 0..50 {
+            app.pump();
+            popup = on_its_way();
+            if popup.is_some() {
+                break;
+            }
+        }
+        let popup = popup.or_else(listed).expect("the pop-up was offered");
+        engine.load_url(popup, SIGN_IN, false).unwrap();
+        settle(&app);
+        let state = app.store().snapshot();
+        let tab: TabId = app.state_tab(popup).expect("the pop-up is listed");
+        let shown = state.tab(tab.as_str()).unwrap();
+        assert_eq!(shown.url, SIGN_IN, "{backend:?} {as_tabs}");
+        let window = state.window(shown.window_id.as_str()).unwrap();
+        assert!(!window.chrome.command_bar.open, "nothing covers the page");
+        assert_eq!(state.active_tab(window.id.as_str()).unwrap().id, tab);
+        if as_tabs {
+            assert_eq!((windows(), &window.id), (before, &first));
+        } else {
+            assert_eq!(window.kind, WindowKind::LittleArdia);
+            assert_eq!(windows().len(), before.len() + 1);
+            assert!(window.frame.is_some_and(|frame| frame.width >= 500.0));
+        }
+        assert!(app.bridge.lock().popup_offers.is_empty());
+    }
+
+    #[test]
+    fn a_pages_popup_opens_in_its_own_window_with_its_address_and_no_search_bar() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            offered_popup(false, backend);
+        }
+    }
+
+    #[test]
+    fn a_popup_opens_as_the_selected_tab_where_the_person_wants_tabs() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            offered_popup(true, backend);
+        }
+    }
 
     fn asked(x: Option<f64>, y: Option<f64>, size: Option<[f64; 2]>) -> PopupBounds {
         PopupBounds {

@@ -116,7 +116,10 @@ fn weighted_small_button(
         .into_any_element()
 }
 
-pub fn page_label(c: &Chrome, tab: &Tab, hovered: bool) -> AnyElement {
+const ROOM_FOR_A_TITLE: f32 = 200.0;
+
+pub fn page_label(c: &Chrome, tab: &Tab, hovered: bool, room: Option<f32>) -> AnyElement {
+    let titled = room.is_none_or(|room| room >= ROOM_FOR_A_TITLE);
     let p: &Palette = c.p;
     let insecure = !tab.url.is_empty()
         && matches!(
@@ -172,12 +175,13 @@ pub fn page_label(c: &Chrome, tab: &Tab, hovered: bool) -> AnyElement {
                 TextRole::BodyEmphasis
                     .apply(div())
                     .flex_none()
-                    .max_w(gpui::relative(HOST_MAX_SHARE))
+                    .max_w(gpui::relative(if titled { HOST_MAX_SHARE } else { 1.0 }))
+                    .debug_selector(|| "small-page-host".into())
                     .truncate()
                     .text_color(p.text)
                     .child(SharedString::from(host.clone())),
             )
-            .when(!title.is_empty() && title != host, |this| {
+            .when(titled && !title.is_empty() && title != host, |this| {
                 this.child(
                     div()
                         .flex_1()

@@ -711,7 +711,15 @@ impl AppCoordinator {
             };
             match (adoption, placeholder) {
                 (Ok(Adoption::Adopted), Some(placeholder)) => {
-                    self.bind_tab(&placeholder, stray, &window);
+                    let seen = engine.tab_info(stray).unwrap_or_default();
+                    let unnamed = state
+                        .tab(placeholder.as_str())
+                        .is_some_and(|tab| tab.url.is_empty());
+                    if unnamed && !seen.url.is_empty() {
+                        self.bind_listed_tab(&placeholder, stray, &window, seen);
+                    } else {
+                        self.bind_tab(&placeholder, stray, &window);
+                    }
                     self.private_page_has_its_window(stray, Some(&placeholder));
                     self.apply_stray_rewrite(stray, Some(&placeholder));
                 }
