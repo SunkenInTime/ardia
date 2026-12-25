@@ -161,6 +161,7 @@ mod windows_host {
         a_closed_window_still_reports_its_last_place(&platform);
         a_closed_window_reports_no_pointer_before_it_is_destroyed(&platform);
         gpui_draws_over_pages(&platform);
+        a_window_opened_without_focus_stays_behind(&platform);
         quit_asks_the_host(&platform, &quit_requested);
         drop(platform);
         let next = WindowsPlatform::new_attached(|| {});
@@ -560,10 +561,116 @@ mod windows_host {
         }
     }
 
+    fn a_window_opened_without_focus_stays_behind(platform: &Rc<dyn Platform>) {
+        let unfocused = || WindowParams {
+            focus: false,
+            ..window_params()
+        };
+        let (front, front_hwnd) = open_window(platform, 9202);
+        pump_for(Duration::from_millis(100));
+        let (behind, behind_hwnd) = open_window_with(platform, 9203, unfocused());
+        pump_for(Duration::from_millis(100));
+        assert_eq!(unsafe { GetActiveWindow() }, front_hwnd, "it takes no keys");
+        assert!(
+            is_above(front_hwnd, behind_hwnd),
+            "the active window stays in front"
+        );
+
+        let floating = WindowParams {
+            kind: WindowKind::Floating,
+            ..unfocused()
+        };
+        let (floating, floating_hwnd) = open_window_with(platform, 9204, floating);
+        pump_for(Duration::from_millis(100));
+        assert!(
+            is_above(floating_hwnd, front_hwnd),
+            "a floating window opens above the active one"
+        );
+
+        let (maximized, maximized_hwnd) = open_window_with(platform, 9206, unfocused());
+        maximized.zoom();
+        let resized = Rc::new(Cell::new(None));
+        maximized.on_resize(Box::new({
+            let resized = resized.clone();
+            move |size, _| resized.set(Some(size))
+        }));
+        pump_for(Duration::from_millis(100));
+        assert!(maximized.is_maximized());
+        assert_eq!(
+            resized.get(),
+            Some(maximized.content_size()),
+            "GPUI hears the new size, though it listens only after asking for it"
+        );
+        assert_eq!(
+            unsafe { GetActiveWindow() },
+            front_hwnd,
+            "opening it maximized takes no keys"
+        );
+        assert!(is_above(front_hwnd, maximized_hwnd));
+        let filled = window_rect(maximized_hwnd);
+        maximized.zoom();
+        pump_until(|| !maximized.is_maximized(), "the window to be restored");
+        maximized.zoom();
+        pump_until(|| maximized.is_maximized(), "the window to be maximized");
+        assert_eq!(
+            window_rect(maximized_hwnd),
+            filled,
+            "it filled what Windows fills"
+        );
+
+        let (minimized, minimized_hwnd) = open_window_with(platform, 9207, unfocused());
+        let is_minimized = || unsafe { IsIconic(minimized_hwnd) }.as_bool();
+        minimized.minimize();
+        pump_until(is_minimized, "the window to be minimized");
+        minimized.zoom();
+        pump_until(
+            || !is_minimized() && minimized.is_maximized(),
+            "a minimized window to come back maximized",
+        );
+        unsafe { SetForegroundWindow(front_hwnd).ok().ok() };
+        pump_until(
+            || unsafe { GetActiveWindow() } == front_hwnd,
+            "the front window to be active again",
+        );
+
+        assert!(front.set_keep_on_top(true));
+        let (ordinary, ordinary_hwnd) = open_window_with(platform, 9205, unfocused());
+        pump_for(Duration::from_millis(100));
+        assert!(
+            !ordinary.is_kept_on_top(),
+            "it doesn't join the windows kept on top"
+        );
+        assert!(is_above(front_hwnd, ordinary_hwnd));
+        drop((front, behind, floating, maximized, minimized, ordinary));
+        pump_for(Duration::from_millis(50));
+    }
+
+    fn window_rect(hwnd: HWND) -> RECT {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.expect("a live window has a rect");
+        rect
+    }
+
+    fn is_above(upper: HWND, lower: HWND) -> bool {
+        std::iter::successors(Some(lower), |hwnd| {
+            unsafe { GetWindow(*hwnd, GW_HWNDPREV) }.ok()
+        })
+        .skip(1)
+        .any(|hwnd| hwnd == upper)
+    }
+
     fn open_window(platform: &Rc<dyn Platform>, id: u64) -> (Box<dyn PlatformWindow>, HWND) {
+        open_window_with(platform, id, window_params())
+    }
+
+    fn open_window_with(
+        platform: &Rc<dyn Platform>,
+        id: u64,
+        params: WindowParams,
+    ) -> (Box<dyn PlatformWindow>, HWND) {
         let handle = WindowHandle::<Blank>::new(WindowId::from(id)).into();
         let window = platform
-            .open_window(handle, window_params())
+            .open_window(handle, params)
             .expect("an attached platform opens windows");
         let hwnd = match window.window_handle().map(|handle| handle.as_raw()) {
             Ok(RawWindowHandle::Win32(handle)) => HWND(handle.hwnd.get() as *mut c_void),
