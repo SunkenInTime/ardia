@@ -1468,7 +1468,7 @@ impl UiHost for MockUiHost {
             CaptureCommand::End(window) => {
                 self.close_capture(HostCall::EndCapture(window));
             }
-            CaptureCommand::Scrolled(window) => {
+            CaptureCommand::Scrolled(window, _) => {
                 if let Some(shown) = self.recorded.lock().capture_shown.as_mut() {
                     shown.current = false;
                 }

@@ -2,10 +2,11 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use objc2_foundation::NSPoint;
 
-use ardia_engine::{BrowserEngine, CapturedImage, EngineTabId, Reply};
+use ardia_engine::{BrowserEngine, CaptureArea, CapturedImage, EngineTabId, Reply};
 use ardia_state::TabId;
+use ardia_ui::host::CaptureWheel;
 
-use crate::capture::PageCapture;
+use crate::capture::{FrameReply, PageCapture};
 use crate::coordinator::AppCoordinator;
 
 pub(crate) static PAGES: EngineCopies = EngineCopies;
@@ -46,9 +47,34 @@ impl PageCapture for EngineCopies {
         true
     }
 
-    fn forward_current_scroll(&self, app: &AppCoordinator, tab: &TabId) {
+    fn scroll_page(&self, app: &AppCoordinator, tab: &TabId, _: CaptureWheel) {
         forward_current_scroll(app, tab);
     }
+
+    fn take_frame(
+        &'static self,
+        engine: std::sync::Arc<dyn BrowserEngine>,
+        tab: EngineTabId,
+        _: f64,
+    ) -> FrameReply {
+        let reply = engine.capture_frame(tab);
+        Box::pin(async move { reply.await.ok().flatten() })
+    }
+
+    fn copy_frame(
+        &self,
+        engine: &dyn BrowserEngine,
+        frame: u64,
+        area: CaptureArea,
+    ) -> Reply<CapturedImage> {
+        engine.copy_capture(frame, area)
+    }
+
+    fn release_frame(&self, engine: &dyn BrowserEngine, frame: u64) {
+        engine.release_capture(frame);
+    }
+
+    fn put_on_clipboard(&self, _: &AppCoordinator, _: &CapturedImage) {}
 }
 
 fn forward_current_scroll(app: &AppCoordinator, tab: &TabId) {

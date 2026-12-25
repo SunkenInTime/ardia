@@ -18,9 +18,6 @@ impl Availability {
             Hide | HideOthers | ShowAll => Self::MacOnly("Hiding apps works only on macOS"),
             TogglePageEngine => Self::NotOnLinux("Linux has no second engine to open pages in"),
             ToggleJavaScriptFromAppleEvents => Self::MacOnly("Apple Events exist only on macOS"),
-            Capture | CaptureVisiblePage => {
-                Self::MacOnly("Capturing what a page shows works only on macOS for now")
-            }
             Share => Self::NotOnLinux("Linux has no share dialog that every desktop supports"),
             VideoTour if VIDEO_TOUR_URL.is_none() => Self::Nowhere("There's no video tour yet"),
             _ => Self::Everywhere,
@@ -72,14 +69,7 @@ mod tests {
     #[test]
     fn each_platform_refuses_exactly_the_commands_it_cannot_run() {
         use Command::*;
-        let mac_only = [
-            Capture,
-            CaptureVisiblePage,
-            ToggleJavaScriptFromAppleEvents,
-            Hide,
-            HideOthers,
-            ShowAll,
-        ];
+        let mac_only = [ToggleJavaScriptFromAppleEvents, Hide, HideOthers, ShowAll];
         for platform in Platform::ALL {
             let refused: Vec<Command> = Command::ALL
                 .iter()

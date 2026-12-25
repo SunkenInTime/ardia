@@ -21,6 +21,8 @@ use gpui::{
 use crate::window::browser_window::BrowserWindowView;
 use crate::window::layout::Rect;
 
+const POINTS_PER_LINE: f32 = 100.0 / 3.0;
+
 struct Painted {
     frame: u64,
     picture: Arc<RenderImage>,
@@ -84,6 +86,13 @@ fn page_point(pane: Rect, position: Point<Pixels>) -> (f32, f32) {
         f32::from(position.x) - pane.x * scale,
         f32::from(position.y) - pane.y * scale,
     )
+}
+
+fn scrolled_points(delta: ScrollDelta) -> (f32, f32) {
+    match delta {
+        ScrollDelta::Pixels(delta) => (-f32::from(delta.x), -f32::from(delta.y)),
+        ScrollDelta::Lines(delta) => (-delta.x * POINTS_PER_LINE, -delta.y * POINTS_PER_LINE),
+    }
 }
 
 impl BrowserWindowView {
@@ -302,7 +311,12 @@ impl BrowserWindowView {
         cx.notify();
     }
 
-    pub(crate) fn capture_scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+    pub(crate) fn capture_scrolled(
+        &mut self,
+        pane: Rect,
+        event: &ScrollEvent,
+        cx: &mut Context<Self>,
+    ) {
         cx.stop_propagation();
         if crate::keybindings::primary_held(&event.modifiers) {
             if self.capture.press.is_some() || event.momentum_phase != ScrollPhase::None {
@@ -330,6 +344,10 @@ impl BrowserWindowView {
         self.host
             .capture_command(crate::host::CaptureCommand::Scrolled(
                 self.window_id.clone(),
+                crate::host::CaptureWheel {
+                    point: page_point(pane, event.position),
+                    scrolls: scrolled_points(event.delta),
+                },
             ));
         cx.notify();
     }

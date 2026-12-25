@@ -1,6 +1,7 @@
 use ardia_engine::{CaptureArea, CaptureFrame};
 use ardia_state::TabId;
 
+use super::{PAGES, PageCapture as _};
 use crate::coordinator::AppCoordinator;
 
 const OF_VISIBLE_PAGES: &str = "captures_of_visible_pages";
@@ -46,10 +47,10 @@ impl AppCoordinator {
             profile: listed.profile_id.clone(),
             url: listed.url.clone(),
         });
-        let reply = engine.capture_frame(engine_tab);
+        let reply = PAGES.take_frame(engine, engine_tab, listed.zoom);
         let me = self.weak();
         self.spawn(async move {
-            let frame = reply.await.ok().flatten();
+            let frame = reply.await;
             let Some(me) = me.upgrade() else {
                 return;
             };

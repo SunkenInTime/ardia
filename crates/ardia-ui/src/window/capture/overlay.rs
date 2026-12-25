@@ -100,12 +100,13 @@ impl BrowserWindowView {
                     view.capture(CaptureMsg::Cancel, window, cx)
                 }),
             )
-            .on_scroll(
-                cx.listener(|view, event: &ScrollEvent, _, cx| view.capture_scrolled(event, cx)),
-            )
+            .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
+                view.capture_scrolled(pane, event, cx)
+            }))
             .on_key_down(
                 cx.listener(|view, event: &KeyDownEvent, _, cx| view.capture_key(event, cx)),
             )
+            .child(crate::content::web_slot::page_cover())
             .child(pane_corners(
                 img(ImageSource::Render(Arc::clone(&scene.picture)))
                     .absolute()
