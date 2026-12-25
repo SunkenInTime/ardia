@@ -1,4 +1,4 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use crate::control_peer::ControlPeer;
 use crate::control_peer::PeerToken;
 
@@ -46,6 +46,9 @@ impl IpcTransport for PeerHandle {
 pub trait PeerSource: Send + Sync {
     #[cfg(unix)]
     fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)>;
+    #[cfg(windows)]
+    fn identify(&self, handle: std::os::windows::io::RawHandle)
+    -> Option<(ControlPeer, PeerToken)>;
     fn alive(&self, token: &PeerToken) -> bool;
 }
 
@@ -55,6 +58,15 @@ impl PeerSource for SystemPeers {
     #[cfg(unix)]
     fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)> {
         let token = crate::control_peer::peer_token(fd)?;
+        Some((crate::control_peer::resolve(&token), token))
+    }
+
+    #[cfg(windows)]
+    fn identify(
+        &self,
+        handle: std::os::windows::io::RawHandle,
+    ) -> Option<(ControlPeer, PeerToken)> {
+        let token = crate::control_peer::peer_token(handle)?;
         Some((crate::control_peer::resolve(&token), token))
     }
 

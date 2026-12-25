@@ -892,7 +892,7 @@ generation it was given and asks again when a connection is refused.
   that stops just after the read leaves a token that opens nothing; the next connection fails and the client asks
   again.
 - **Errors.** `failed` when the token connection isn't running, the token can't be read, or the server restarted
-  while Ardia read it (ask again). Where the socket has no doorbell (Linux and Windows today) the method isn't listed
+  while Ardia read it (ask again). On any build whose socket has no doorbell the method isn't listed
   and answers `unknown_method`, as an Ardia older than it does. A command that reads the token from here should fall
   back to the file only on an `unknown_method` reply carrying its own request's `id`; a `refused` line with `id: null`
   is the doorbell turning the program away, and the file isn't a way around that.

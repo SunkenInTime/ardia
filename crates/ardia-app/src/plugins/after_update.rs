@@ -12,7 +12,7 @@ use super::os_fs::{holder_still_running, holder_text, parse_holder};
 use super::programs::{self, LEASES, Places};
 use crate::fs_modes::{NO_FOLLOW, OpenFlags, UnixMode};
 
-mod os;
+pub(crate) mod os;
 
 use os::Group;
 

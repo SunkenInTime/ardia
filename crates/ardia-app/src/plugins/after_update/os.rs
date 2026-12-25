@@ -13,6 +13,10 @@ mod imp {
         command.process_group(0);
     }
 
+    pub fn prepare_with_low_priority(command: &mut Command) {
+        prepare(command);
+    }
+
     pub struct Group {
         leader: i32,
     }
@@ -100,6 +104,14 @@ mod imp {
 
     pub fn prepare(command: &mut Command) {
         command.creation_flags(threading::CREATE_SUSPENDED | threading::CREATE_NO_WINDOW);
+    }
+
+    pub fn prepare_with_low_priority(command: &mut Command) {
+        command.creation_flags(
+            threading::CREATE_SUSPENDED
+                | threading::CREATE_NO_WINDOW
+                | threading::BELOW_NORMAL_PRIORITY_CLASS,
+        );
     }
 
     pub struct Group {

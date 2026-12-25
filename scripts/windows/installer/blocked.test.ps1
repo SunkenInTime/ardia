@@ -63,7 +63,7 @@ end;
     [System.IO.File]::WriteAllText((Join-Path $folder "ArdiaApp.dll"), "old")
     Remove-Item -LiteralPath "$setup.blocked" -Force -ErrorAction SilentlyContinue
     $run = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1" -Wait -PassThru
-    if ($run.ExitCode -ne 7) { throw "$($case.Name): setup exited with $($run.ExitCode), not 7" }
+    if ($run.ExitCode -ne 4) { throw "$($case.Name): setup exited with $($run.ExitCode), not 4" }
     $note = [System.IO.File]::ReadAllText("$setup.blocked")
     if ($note -ne "$($case.Code)") { throw "$($case.Name): the note says '$note'" }
     $reopened = Join-Path $folder "reopened.txt"
@@ -82,6 +82,11 @@ end;
       }
     }
     Write-Host "blocked installer: $($case.Name) leaves the old version as it was"
+    $run = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+    if ($run.ExitCode -ne 4) { throw "$($case.Name), first install: setup exited with $($run.ExitCode), not 4" }
+    if (Test-Path -LiteralPath $folder) { throw "$($case.Name), first install: $folder still has $((Get-ChildItem -LiteralPath $folder -Recurse -Force | ForEach-Object { $_.Name }) -join ', ')" }
+    if (Test-Path -LiteralPath $entry) { throw "$($case.Name), first install: setup registered an install" }
+    Write-Host "blocked installer: $($case.Name) leaves nothing of a first install"
   }
 } finally {
   $uninstaller = Join-Path $folder "unins000.exe"

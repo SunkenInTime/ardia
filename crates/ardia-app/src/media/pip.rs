@@ -37,6 +37,7 @@ impl AppCoordinator {
             } else {
                 bridge.media.pip_kinds.remove(&tab);
             }
+            bridge.media.pop_outs.reported(&tab, state.active);
             bridge.media.pip_reported(&tab, state.active)
         };
         if !changed {

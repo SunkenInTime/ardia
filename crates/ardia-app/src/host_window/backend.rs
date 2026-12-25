@@ -163,6 +163,10 @@ pub fn set_zoomed(
     Err(FrameOpError::Unsupported)
 }
 
+pub fn window_in_sight(_: &AppCoordinator, _: &WindowId) -> bool {
+    true
+}
+
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
     geometry(coordinator, window).map(|geometry| geometry.is_key())
 }

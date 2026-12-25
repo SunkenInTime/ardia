@@ -104,6 +104,7 @@ unsafe fn listen(page: &Rc<Page>, live: &Live) -> windows::core::Result<()> {
             &ContentLoadingEventHandler::create(Box::new(move |_, _| {
                 with(&me, |page| {
                     page.committed_document();
+                    page.stay_quiet();
                     page.arrived();
                 })
             })),

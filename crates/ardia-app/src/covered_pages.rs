@@ -14,11 +14,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CWPSTRUCT, CallNextHookEx, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, GA_ROOTOWNER, GetAncestor, GetClientRect, GetForegroundWindow,
-    HC_ACTION, HHOOK, IsWindow, KillTimer, OBJID_WINDOW, SIZE_MINIMIZED, SIZE_RESTORED,
-    SendMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC,
+    HC_ACTION, HHOOK, IsIconic, IsWindow, IsWindowVisible, KillTimer, OBJID_WINDOW, SIZE_MINIMIZED,
+    SIZE_RESTORED, SendMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC,
     WINEVENT_OUTOFCONTEXT, WM_ACTIVATE, WM_NCACTIVATE, WM_SIZE,
 };
 
+mod capturing;
 mod cover;
 mod listening;
 mod picture;
@@ -44,6 +45,8 @@ struct Covered {
     reveal: usize,
     hooks: Vec<isize>,
     before_messages: isize,
+    out_of_sight: HashSet<isize>,
+    hidden_last_time: HashSet<isize>,
     followed: BTreeSet<u32>,
 }
 
@@ -136,6 +139,64 @@ fn reveal_now(page: isize) {
     drop(picture);
 }
 
+type WhenSightChanges = std::rc::Rc<dyn Fn()>;
+
+thread_local! {
+    static WHEN_SIGHT_CHANGES: RefCell<Option<WhenSightChanges>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn when_sight_changes(changed: impl Fn() + 'static) {
+    WHEN_SIGHT_CHANGES.with_borrow_mut(|when| *when = Some(std::rc::Rc::new(changed)));
+}
+
+fn shows_nothing(owner: isize) -> bool {
+    let window = owner as HWND;
+    unsafe { IsWindowVisible(window) == 0 || IsIconic(window) != 0 }
+}
+
+pub(crate) fn in_sight(owner: isize) -> bool {
+    !shows_nothing(owner) && COVERED.with_borrow(|covered| !covered.out_of_sight.contains(&owner))
+}
+
+fn settled_out_of_sight(
+    hidden: &HashSet<isize>,
+    gone: impl Fn(isize) -> bool,
+    before: &HashSet<isize>,
+    last: &HashSet<isize>,
+) -> HashSet<isize> {
+    hidden
+        .iter()
+        .copied()
+        .filter(|owner| gone(*owner) || before.contains(owner) || last.contains(owner))
+        .collect()
+}
+
+fn note_sight(a_look: bool) {
+    let hidden: HashSet<isize> = crate::page_mirror::owners()
+        .into_iter()
+        .filter(|owner| shows_nothing(*owner) || covers_of(*owner, *owner).is_some())
+        .collect();
+    let changed = COVERED.with_borrow_mut(|covered| {
+        let now = settled_out_of_sight(
+            &hidden,
+            shows_nothing,
+            &covered.hidden_last_time,
+            &covered.out_of_sight,
+        );
+        if a_look {
+            covered.hidden_last_time = hidden;
+        } else {
+            covered
+                .hidden_last_time
+                .retain(|owner| hidden.contains(owner));
+        }
+        std::mem::replace(&mut covered.out_of_sight, now.clone()) != now
+    });
+    if changed && let Some(told) = WHEN_SIGHT_CHANGES.with_borrow(Clone::clone) {
+        told();
+    }
+}
+
 type Tick = unsafe extern "system" fn(HWND, u32, usize, u32);
 
 fn arm(slot: fn(&mut Covered) -> &mut usize, after: u32, tick: Tick) {
@@ -195,6 +256,7 @@ fn covers_of(page: isize, owner: isize) -> Option<BTreeSet<u32>> {
 }
 
 unsafe extern "system" fn look(_: HWND, _: u32, _: usize, _: u32) {
+    note_sight(true);
     let copied = crate::page_mirror::copied();
     if copied.is_empty() {
         disarm(|covered| &mut covered.looks);
@@ -236,6 +298,7 @@ unsafe extern "system" fn look(_: HWND, _: u32, _: usize, _: u32) {
 
 unsafe extern "system" fn glance(_: HWND, _: u32, _: usize, _: u32) {
     disarm(|covered| &mut covered.glance);
+    note_sight(false);
     for (page, owner) in resting() {
         if covers_of(page, owner).is_none() {
             wake(page);
@@ -362,10 +425,12 @@ fn follow_covers(by: Option<BTreeSet<u32>>) {
 }
 
 pub(crate) fn page_shown() {
+    arm(|covered| &mut covered.glance, GLANCE_MS, glance);
     arm(|covered| &mut covered.looks, LOOK_MS, look);
 }
 
 pub(crate) fn page_gone(page: isize) {
+    arm(|covered| &mut covered.glance, GLANCE_MS, glance);
     let rest = COVERED.with_borrow_mut(|covered| {
         covered.covered_last_time.remove(&page);
         covered.pages.remove(&page).map(|(_, rest)| rest)
@@ -491,6 +556,19 @@ mod tests {
             assert_eq!(covered.before_messages, 0);
         });
         unsafe { DestroyWindow(owner) };
+    }
+
+    #[test]
+    fn a_window_counts_as_hidden_after_two_looks_or_at_once_when_it_is_gone() {
+        let set = |windows: &[isize]| windows.iter().copied().collect::<HashSet<isize>>();
+        let none = set(&[]);
+        let settle = |hidden: &[isize], before: &HashSet<isize>, last: &HashSet<isize>| {
+            settled_out_of_sight(&set(hidden), |window| window == 9, before, last)
+        };
+        assert_eq!(settle(&[1, 9], &none, &none), set(&[9]));
+        assert_eq!(settle(&[1], &set(&[1]), &none), set(&[1]));
+        assert_eq!(settle(&[1], &none, &set(&[1])), set(&[1]));
+        assert_eq!(settle(&[], &set(&[1]), &set(&[1])), none);
     }
 
     #[test]

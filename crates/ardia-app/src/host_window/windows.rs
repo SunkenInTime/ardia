@@ -296,6 +296,12 @@ pub fn set_zoomed(
     geometry(coordinator, window).ok_or(FrameOpError::NotOnScreen)
 }
 
+pub fn window_in_sight(coordinator: &AppCoordinator, window: &WindowId) -> bool {
+    coordinator
+        .registered_app_window(window)
+        .is_none_or(|handle| crate::covered_pages::in_sight(handle.raw() as isize))
+}
+
 pub fn is_key_window(coordinator: &AppCoordinator, window: &WindowId) -> Option<bool> {
     geometry(coordinator, window).map(|geometry| geometry.is_key())
 }

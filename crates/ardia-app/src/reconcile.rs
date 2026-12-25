@@ -320,6 +320,7 @@ impl AppCoordinator {
         self.close_vanished_tabs(&state, &engine);
         self.close_vanished_windows(&state, &engine);
         self.settle_popup_shares_of_closed_tabs(&state);
+        crate::webkit::page::set_autoplay_blocked(state.settings.block_autoplay_everywhere);
         if crate::webkit::page::set_fraud_warnings(state.settings.webkit_fraud_warnings) {
             log::info!(
                 "WebKit fraud warnings are {}",
@@ -372,6 +373,7 @@ impl AppCoordinator {
         let state = self.shown_state();
         self.sync_extension_windows(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
+        self.reconsider_pop_outs();
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
         self.apply_adaptive_dark(&state, &engine);
         self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
@@ -5666,7 +5668,10 @@ mod tests {
                 h.app.page_slots(h.window.clone(), frames, Vec::new());
                 h.pump_all();
             };
-            let last_shown = || h.show_calls().last().cloned().unwrap();
+            let last_shown = || {
+                let shown = |args: &Value| args["visible"] != json!(false);
+                h.show_calls().into_iter().rfind(shown).unwrap()
+            };
             frame(&h.tab);
             let key = last_shown()["key"].clone();
             let other = h

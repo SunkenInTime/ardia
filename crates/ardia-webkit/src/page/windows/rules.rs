@@ -6,7 +6,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::WebResourceRequestedEventHandler;
 use windows::core::{HSTRING, Interface as _};
 
-use super::{Live, Page};
+use super::{Live, PAGES, Page};
 use crate::site_settings::{SitePolicy, is_private, origin_of, policy};
 
 const LONGEST_WAIT_MS: u32 = 1500;
@@ -49,10 +49,12 @@ impl Page {
 
     pub(super) fn follow_rules(self: &Rc<Self>, url: &str) {
         let Some(origin) = origin_of(url) else {
+            self.apply_autoplay(&SitePolicy::default());
             return self.apply_rules(&SitePolicy::default());
         };
         let applied = policy(&self.profile, &origin);
         self.apply_rules(&applied);
+        self.apply_autoplay(&applied);
         let me = Rc::downgrade(self);
         when_known(&self.profile, url, move || {
             let Some(page) = me.upgrade().filter(|page| !page.closed.get()) else {
@@ -60,6 +62,10 @@ impl Page {
             };
             let now = policy(&page.profile, &origin);
             let still_there = origin_of(&page.source()).as_deref() == Some(origin.as_str());
+            if still_there {
+                page.apply_autoplay(&now);
+                page.stay_quiet();
+            }
             if still_there && (now.javascript, now.images) != (applied.javascript, applied.images) {
                 page.apply_rules(&now);
                 if let Some(live) = page.live() {
@@ -87,6 +93,39 @@ impl Page {
             }
             _ => {}
         }
+    }
+}
+
+impl Page {
+    fn apply_autoplay(self: &Rc<Self>, rules: &SitePolicy) {
+        if let Some(live) = self.live() {
+            super::bridge::keep_quiet(self, &live.web, rules.blocks_autoplay());
+        }
+    }
+
+    pub(super) fn follow_autoplay_rule(self: &Rc<Self>, url: &str) {
+        if let Some(origin) = origin_of(url) {
+            self.apply_autoplay(&policy(&self.profile, &origin));
+        }
+    }
+
+    pub(super) fn stay_quiet(&self) {
+        if self.quiet.get()
+            && let Some(tab) = self.tab.borrow().clone()
+        {
+            super::bridge::quiet_now(&tab);
+        }
+    }
+}
+
+pub fn follow_autoplay_rules() {
+    let pages: Vec<Rc<Page>> = PAGES.with_borrow(|pages| pages.values().cloned().collect());
+    for page in pages {
+        let Some(origin) = origin_of(&page.source()) else {
+            continue;
+        };
+        page.apply_autoplay(&policy(&page.profile, &origin));
+        page.stay_quiet();
     }
 }
 

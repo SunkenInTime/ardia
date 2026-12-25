@@ -603,6 +603,8 @@ pub fn count() -> usize {
     PAGES.with(|pages| pages.borrow().len())
 }
 
+pub fn follow_autoplay_rules() {}
+
 pub fn apply_fraud_warnings(on: bool) {
     PAGES.with(|pages| {
         for page in pages.borrow().values() {

@@ -19,6 +19,7 @@ use crate::desktop_update_worker::{SignedAsset, download_signed, prune_entries};
 use crate::net::{NetError, Transport};
 use crate::updater::lifecycle::{self, DesktopBackend, UpdateInstaller};
 
+mod ahead;
 mod at_quit;
 mod blocks;
 mod settings;
@@ -550,7 +551,7 @@ impl Held {
     }
 }
 
-pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
+fn open_verified(ready: &Ready) -> Result<(File, File, PathBuf), Failure> {
     let parent = ready.path.parent().ok_or(Failure::Checksum)?;
     let folder = open_folder_held(parent).map_err(|_| Failure::Checksum)?;
     if !plain_folder(&folder) {
@@ -561,6 +562,11 @@ pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
         return Err(Failure::Checksum);
     }
     let run_path = child_of(&folder, &file, &ready.path).ok_or(Failure::Checksum)?;
+    Ok((folder, file, run_path))
+}
+
+pub fn hold(ready: &Ready, channel: UpdateChannel) -> Result<Held, Failure> {
+    let (folder, file, run_path) = open_verified(ready)?;
     Ok(Held {
         folder,
         file,
@@ -716,7 +722,9 @@ impl UpdateInstaller for WindowsInstaller {
         downloads: &Path,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Ready, Failure> {
-        download_with_progress(transport, &self.feed, offer, downloads, progress)
+        let ready = download_with_progress(transport, &self.feed, offer, downloads, progress)?;
+        ahead::unpack_or_note(&self.install, &ready);
+        Ok(ready)
     }
 
     fn version(offer: &Offer) -> &str {

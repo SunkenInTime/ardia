@@ -540,20 +540,19 @@ fn serve(pipe: Pipe, shared: &PipeServer) {
     let connection = CONNECTIONS.fetch_add(1, Ordering::Relaxed);
     let closer = pipe.clone();
     shared.streams.lock().peers.insert(connection);
-    let ardia = identity::client_is_ardia(&pipe);
     let admitted = match (
         shared.stop.load(Ordering::Acquire),
         shared.coordinator.upgrade(),
     ) {
         (false, Some(coordinator)) => coordinator
-            .admit_same_user_peer(connection, ardia, closer.clone())
-            .map_err(Some),
+            .admit_control_peer(connection, &closer, &shared.stop)
+            .map(|_| ()),
         _ => Err(None),
     };
     if let Err(outcome) = admitted {
         if let Some(outcome) = outcome {
             log::info!("control: refused pipe connection {connection}: {outcome:?}");
-            write_refusal(pipe, crate::control_doorbell::refusal_line(outcome));
+            write_refusal(pipe, outcome.line());
         }
         shared.streams.lock().peers.remove(&connection);
         return;

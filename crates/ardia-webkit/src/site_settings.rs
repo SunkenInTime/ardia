@@ -53,6 +53,12 @@ pub enum Autoplay {
     Deny = 3,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoplayRule {
+    Default,
+    Chosen,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SitePolicy {
     pub javascript: bool,
@@ -60,6 +66,7 @@ pub struct SitePolicy {
     pub cookies: bool,
     pub clipboard: String,
     pub autoplay: Option<Autoplay>,
+    pub autoplay_rule: AutoplayRule,
 }
 
 impl Default for SitePolicy {
@@ -70,11 +77,25 @@ impl Default for SitePolicy {
             cookies: true,
             clipboard: "ask".into(),
             autoplay: None,
+            autoplay_rule: AutoplayRule::Default,
         }
     }
 }
 
+static BLOCK_AUTOPLAY_EVERYWHERE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+pub fn block_autoplay_everywhere(on: bool) -> bool {
+    BLOCK_AUTOPLAY_EVERYWHERE.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
 impl SitePolicy {
+    pub fn blocks_autoplay(&self) -> bool {
+        let everywhere = BLOCK_AUTOPLAY_EVERYWHERE.load(std::sync::atomic::Ordering::Relaxed);
+        self.autoplay == Some(Autoplay::Deny)
+            || (everywhere && self.autoplay_rule == AutoplayRule::Default)
+    }
+
     pub fn from_rules(rules: &Value) -> SitePolicy {
         let rules = rules
             .get("settings")
@@ -101,6 +122,11 @@ impl SitePolicy {
             cookies: value("cookies").as_deref() != Some("block"),
             clipboard: value("clipboard").unwrap_or_else(|| "ask".into()),
             autoplay,
+            autoplay_rule: if chosen("autoplay") {
+                AutoplayRule::Chosen
+            } else {
+                AutoplayRule::Default
+            },
         }
     }
 
@@ -289,6 +315,21 @@ pub fn origins_from(value: &Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autoplay_is_blocked_by_a_site_or_everywhere_unless_the_site_was_allowed() {
+        let rule = |value: &str, default: bool| {
+            SitePolicy::from_rules(&json!({ "autoplay": { "value": value, "isDefault": default } }))
+        };
+        assert!(rule("block", false).blocks_autoplay());
+        assert!(!rule("allow", true).blocks_autoplay());
+        block_autoplay_everywhere(true);
+        assert!(rule("allow", true).blocks_autoplay());
+        assert!(SitePolicy::default().blocks_autoplay());
+        assert!(!rule("allow", false).blocks_autoplay());
+        block_autoplay_everywhere(false);
+        assert!(!SitePolicy::default().blocks_autoplay());
+    }
 
     #[test]
     fn policies_follow_the_old_rules() {

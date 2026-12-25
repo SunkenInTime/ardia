@@ -188,7 +188,7 @@
       "title": "Automatic Picture in Picture on tab switch",
       "core": "platform-native",
       "macos": "implemented",
-      "windows": "tracked:#8567",
+      "windows": "implemented",
       "linux": "tracked:#8567",
       "iphone": "implemented",
       "android": "tracked:#13902"
@@ -353,7 +353,7 @@
     },
     "autoPictureInPicture": {
       "macos": "implemented",
-      "windows": "tracked:#8567",
+      "windows": "implemented",
       "linux": "tracked:#8567",
       "iphone": "implemented",
       "android": "tracked:#13902",

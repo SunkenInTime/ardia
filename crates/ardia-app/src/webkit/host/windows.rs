@@ -17,6 +17,12 @@ const COOKIES_BLOCKED: &str = "Opened in Chromium, because this site’s cookies
 impl AppCoordinator {
     pub(crate) fn install_webkit_site_rules(&self) {
         let me = self.weak();
+        crate::covered_pages::when_sight_changes(move || {
+            if let Some(app) = me.upgrade() {
+                app.post(AppCoordinator::reconsider_pop_outs);
+            }
+        });
+        let me = self.weak();
         load_site_rules_with(move |profile, origin, done| {
             let Some(app) = me.upgrade() else {
                 return done();

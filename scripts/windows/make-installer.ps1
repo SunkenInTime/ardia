@@ -58,8 +58,15 @@ try {
   Write-KeptFileList $kept
   $manifest = Join-Path $scratch $GpuiLayout.Manifest
   Write-GpuiManifest $sourceRoot $manifest
+  $absent = @(Get-Content -LiteralPath $manifest | Where-Object { $_ -and -not (Test-Path -LiteralPath (Join-Path $sourceRoot $_) -PathType Leaf) })
+  if ($absent.Count) { throw "$($GpuiLayout.Manifest) names $($absent.Count) files that '$sourceRoot' doesn't have, such as '$($absent[0])', and setup would remove the real ones" }
   Write-Host "make-installer: GPUI ships $(@(Get-Content -LiteralPath $manifest | Where-Object { $_ }).Count) files of its own, listed in $($GpuiLayout.Manifest)"
-  $isccArgs = @("/Q", "/DSource=$sourceRoot", "/DOut=$outRoot", "/DCpu=$Cpu", "/DAllowed=$($allowed[$Cpu])", "/DVersion=$Version", "/DIcon=$icon", "/DRetiredList=$retired", "/DKeptList=$kept", "/DShellManifest=$manifest")
+  $uninstall = Join-Path $scratch "uninstall-files.iss"
+  Write-UninstallList $sourceRoot $uninstall
+  $bytes = [long](Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum
+  $needed = [Math]::Ceiling($bytes / 1MB) + 50
+  Write-Host "make-installer: an update asks for $needed MB of free disk space"
+  $isccArgs = @("/Q", "/DUninstallList=$uninstall", "/DNeededMB=$needed", "/DInstalledBytes=$bytes", "/DSource=$sourceRoot", "/DOut=$outRoot", "/DCpu=$Cpu", "/DAllowed=$($allowed[$Cpu])", "/DVersion=$Version", "/DIcon=$icon", "/DRetiredList=$retired", "/DKeptList=$kept", "/DShellManifest=$manifest")
   if ($FastCompression) { $isccArgs += @("/DCompressionLevel=none", "/DSolidCompressionMode=no", "/DNoLzmaThreads") }
   $isccArgs += $script
   & $iscc @isccArgs

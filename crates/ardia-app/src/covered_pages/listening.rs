@@ -43,6 +43,16 @@ fn told_by_a_test() -> bool {
 }
 
 fn look() -> u8 {
+    match super::capturing::another_program() {
+        Ok(true) => return SOMEONE,
+        Ok(false) => {}
+        Err(problem) => {
+            log::debug!(
+                "who captures windows can't be read, so covered pages keep drawing: {problem}"
+            );
+            return UNKNOWN;
+        }
+    }
     if told_by_a_test() {
         return NOBODY;
     }

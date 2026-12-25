@@ -31,6 +31,12 @@ pub fn set_fraud_warnings(on: bool) -> bool {
     changed
 }
 
+pub fn set_autoplay_blocked(everywhere: bool) {
+    if crate::site_settings::block_autoplay_everywhere(everywhere) {
+        platform::follow_autoplay_rules();
+    }
+}
+
 static DEFAULT_ZOOM: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(1.0f64.to_bits());
 
