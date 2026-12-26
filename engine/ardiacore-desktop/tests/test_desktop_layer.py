@@ -1989,9 +1989,9 @@ class LetGoInAppWindowTests(unittest.TestCase):
         moved = moved[:moved.index('\n}\n\n}') + 3]
         program = LET_GO_STUBS + moved + LET_GO_CASES
         with tempfile.TemporaryDirectory(prefix='ardia-let-go-') as directory:
-            source = Path(directory) / 'let_go.cc'
+            source = pathlib.Path(directory) / 'let_go.cc'
             source.write_text(program)
-            binary = Path(directory) / 'let_go'
+            binary = pathlib.Path(directory) / 'let_go'
             built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', str(source), '-o', str(binary)],
                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(built.returncode, 0, built.stderr)
