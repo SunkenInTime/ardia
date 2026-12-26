@@ -145,16 +145,10 @@ pub enum SyncCommand {
     SetProfileTabs { profile: ProfileId, on: bool },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CaptureWheel {
-    pub point: (f32, f32),
-    pub scrolls: (f32, f32),
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum CaptureCommand {
     End(WindowId),
-    Scrolled(WindowId, CaptureWheel),
+    Scrolled(WindowId),
     Refresh(WindowId),
     Lookup {
         window: WindowId,

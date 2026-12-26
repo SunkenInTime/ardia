@@ -1354,7 +1354,7 @@ impl UiHost for AppCoordinator {
         use ardia_ui::host::CaptureCommand;
         match command {
             CaptureCommand::End(window) => self.end_capture_in(&window),
-            CaptureCommand::Scrolled(window, wheel) => self.capture_scrolled_in(&window, wheel),
+            CaptureCommand::Scrolled(window) => self.capture_scrolled_in(&window),
             CaptureCommand::Refresh(window) => self.refresh_capture_in(&window),
             CaptureCommand::Lookup { window, ask, point } => {
                 self.capture_lookup_in(&window, ask, point);
