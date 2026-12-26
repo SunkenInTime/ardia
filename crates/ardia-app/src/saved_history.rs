@@ -624,9 +624,8 @@ mod tests {
             let work = made.unwrap().profile.unwrap();
             let state = app.store().snapshot();
             let folder = crate::reconcile::canonical_profile_folder(&state, &work);
-            let path = dir.path().join(folder);
+            let path = format!("{}/{folder}", dir.path().display());
             std::fs::create_dir_all(&path).unwrap();
-            let path = path.to_string_lossy().into_owned();
             assert!(!engine.profile_loaded_at(&path), "the profile is asleep");
             let waiting = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
             let queue = waiting.clone();
