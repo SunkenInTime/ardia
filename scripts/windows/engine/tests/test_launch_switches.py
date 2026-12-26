@@ -311,6 +311,31 @@ def launch_helpers(main):
                       function(main, 'void AddDiskCacheSizeSwitch(')])
 
 
+WEB_APP_SCENARIOS = r"""
+}
+
+int main() {
+  using namespace ardia_win;
+  struct Case { std::vector<std::string_view> args; bool background; bool chromium_opens; };
+  for (const Case& c : std::vector<Case>{
+           {{}, false, false},
+           {{"--new-window"}, false, false},
+           {{"--profile-directory=Default", "--app-id=notes"}, false, true},
+           {{"--profile-directory=Default", "--app-id=notes", "--no-startup-window"}, false, true},
+           {{"--profile-directory=Default", "--uninstall-app-id=notes"}, false, true},
+           {{"--profile-directory=Default", "--app-id=notes"}, true, false},
+       }) {
+    g_background = c.background;
+    base::CommandLine command_line;
+    command_line.InitFromArguments(c.args);
+    assert(ChromiumOpensWebApp(command_line) == c.chromium_opens);
+    ChooseStartupWindow(&command_line);
+    assert(command_line.HasSwitch(switches::kNoStartupWindow) == !c.chromium_opens);
+  }
+}
+"""
+
+
 def build_memory_fixture(directory):
     main = (WIN / 'main.cc').read_text()
     desktop = ROOT.parents[2] / 'engine/ardiacore-desktop/src'
@@ -359,6 +384,30 @@ class LaunchSwitches(unittest.TestCase):
         self.assertIn('payload.Set("private", command_line.HasSwitch("incognito"));', relaunched)
         self.assertIn('payload.Set("newWindow", command_line.HasSwitch("new-window"));', relaunched)
         self.assertLess(relaunched.index('payload.Set("newWindow"'), relaunched.index('Emit("relaunch", std::move(payload));'))
+
+    @unittest.skipUnless(shutil.which('clang++') or shutil.which('c++'), 'no C++ compiler')
+    def test_only_a_launch_that_opens_or_removes_a_web_app_goes_to_chromium(self):
+        main = (WIN / 'main.cc').read_text()
+        startup = function(main, 'void AddLaunchSwitches(')
+        choice = startup[startup.index('  if (ChromiumOpensWebApp(*command_line))'):startup.index('  command_line->AppendSwitch(switches::kNoFirstRun);')]
+        relaunched = function(main, 'bool Relaunched(')
+        self.assertLess(relaunched.index('if (ChromiumOpensWebApp(command_line)) {\n    return false;'), relaunched.index('Emit("relaunch"'))
+        fixture = FIXTURE.replace('namespace switches {', """bool g_background = false;
+namespace switches {
+inline constexpr char kAppId[] = "app-id";
+inline constexpr char kUninstallAppId[] = "uninstall-app-id";
+inline constexpr char kNoStartupWindow[] = "no-startup-window";""")
+        source = (fixture + 'bool IsBackgroundLaunch() { return g_background; }\n' + function(main, 'bool ChromiumOpensWebApp(')
+                  + '\nvoid ChooseStartupWindow(base::CommandLine* command_line) {\n' + choice + '}\n' + WEB_APP_SCENARIOS)
+        with tempfile.TemporaryDirectory(prefix='ardia-windows-web-app-launch-') as directory:
+            cpp = Path(directory) / 'fixture.cc'
+            binary = Path(directory) / 'fixture'
+            cpp.write_text(source)
+            built = subprocess.run([shutil.which('clang++') or 'c++', '-std=c++20', '-I', str(ROOT / 'src'), str(cpp), '-o', str(binary)],
+                                   capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
 
     def test_disk_cache_size_and_feature_switches_preserve_explicit_overrides(self):
         compiler = shutil.which('clang++') or shutil.which('c++')
