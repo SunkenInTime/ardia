@@ -2906,6 +2906,13 @@ void TestTabOps() {
     assert(browser.GetTabStripModel()->active_index() == 1);
     assert(ardia::g_executed_tab_commands == std::vector<int>{IDC_INSTALL_PWA});
 
+    browser.GetTabStripModel()->ActivateTabAt(0);
+    args.Set("command", IDC_OPEN_IN_PWA_WINDOW);
+    DesktopTabCallReply open_reply = base::BindOnce([&](base::Value v) { reply_val = std::move(v); });
+    assert(DispatchDesktopTabOp(tab1, "executeChromeCommand", args, open_reply, hooks));
+    assert(reply_val.is_bool() && reply_val.GetBool());
+    assert(browser.GetTabStripModel()->active_index() == 1);
+
     base::Value missing_reply;
     DesktopTabCallReply r2 = base::BindOnce([&](base::Value v) { missing_reply = std::move(v); });
     assert(DispatchDesktopTabOp(tab1, "executeChromeCommand", base::DictValue(), r2, hooks));

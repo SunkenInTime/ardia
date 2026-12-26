@@ -903,12 +903,12 @@ void DesktopHostCore::LetGoOnceInAppWindow(
     return;
   }
   const std::string key = observer->key();
+  if (hide_if_shown) {
+    hide_if_shown.Run(static_cast<Browser*>(left.get()), key);
+  }
   auto tab = tabs_.find(key);
   if (tab != tabs_.end() && tab->second == contents.get()) {
     tabs_.erase(tab);
-  }
-  if (left && hide_if_shown) {
-    hide_if_shown.Run(static_cast<Browser*>(left.get()), key);
   }
   ardiacore::NoteTabShownByHost(contents.get(), true);
   observer->ReleaseKey(true);

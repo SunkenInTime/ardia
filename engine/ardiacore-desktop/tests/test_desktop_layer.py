@@ -2145,6 +2145,149 @@ class CommittedQuitStallTests(unittest.TestCase):
         self.assertLess(quit_app.index('WatchQuitCancelled();'), quit_app.index('chrome::CloseAllBrowsersAndQuit();'))
 
 
+class LetGoInAppWindowTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
+    def test_a_page_that_moves_into_an_app_window_leaves_its_tab_and_no_other_move_does(self):
+        core = (DESKTOP / 'ac_desktop_host_core.cc').read_text()
+        moved = core[core.index('void DesktopHostCore::LetGoOnceInAppWindow('):]
+        moved = moved[:moved.index('\n}\n\n}') + 3]
+        program = LET_GO_STUBS + moved + LET_GO_CASES
+        with tempfile.TemporaryDirectory(prefix='ardia-let-go-') as directory:
+            source = pathlib.Path(directory) / 'let_go.cc'
+            source.write_text(program)
+            binary = pathlib.Path(directory) / 'let_go'
+            built = subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', str(source), '-o', str(binary)],
+                                   capture_output=True, text=True, timeout=120)
+            self.assertEqual(built.returncode, 0, built.stderr)
+            ran = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+
+LET_GO_STUBS = r"""
+#include <cassert>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+#define FROM_HERE 0
+std::vector<std::function<void()>> g_tasks;
+namespace base {
+template <class T> struct WeakPtr {
+  std::shared_ptr<T*> held;
+  T* get() const { return held ? *held : nullptr; }
+  explicit operator bool() const { return get(); }
+  T* operator->() const { return get(); }
+};
+template <class T> struct Weak {
+  std::shared_ptr<T*> held;
+  explicit Weak(T* owner) : held(std::make_shared<T*>(owner)) {}
+  ~Weak() { *held = nullptr; }
+  WeakPtr<T> GetWeakPtr() { return {held}; }
+};
+template <class F> struct RepeatingCallback;
+template <class R, class... A> struct RepeatingCallback<R(A...)> {
+  std::function<R(A...)> run;
+  explicit operator bool() const { return bool(run); }
+  R Run(A... a) const { return run(a...); }
+};
+template <class M, class S, class... A> std::function<void()> BindOnce(M method, WeakPtr<S> self, A... a) {
+  return [=] { if (S* on = self.get()) (on->*method)(a...); };
+}
+struct SingleThreadTaskRunner {
+  static SingleThreadTaskRunner* GetCurrentDefault() { static SingleThreadTaskRunner runner; return &runner; }
+  void PostTask(int, std::function<void()> task) { g_tasks.push_back(std::move(task)); }
+};
+}
+void RunTasks() { for (auto& task : std::exchange(g_tasks, {})) task(); }
+struct BrowserWindowInterface {
+  enum Type { TYPE_NORMAL, TYPE_POPUP, TYPE_APP };
+  Type type = TYPE_NORMAL;
+  base::Weak<BrowserWindowInterface> weak{this};
+  Type GetType() const { return type; }
+  base::WeakPtr<BrowserWindowInterface> GetWeakPtr() { return weak.GetWeakPtr(); }
+};
+struct Browser : BrowserWindowInterface {};
+namespace content {
+struct WebContents {
+  Browser* in = nullptr;
+  base::Weak<WebContents> weak{this};
+  base::WeakPtr<WebContents> GetWeakPtr() { return weak.GetWeakPtr(); }
+};
+}
+std::vector<content::WebContents*> g_shown;
+namespace ardiacore { void NoteTabShownByHost(content::WebContents* contents, bool shown) { if (shown) g_shown.push_back(contents); } }
+struct DesktopTabObserver {
+  std::string key_;
+  bool closed = false;
+  std::vector<std::pair<std::string, bool>> released;
+  static std::map<content::WebContents*, DesktopTabObserver*>& All() { static std::map<content::WebContents*, DesktopTabObserver*> all; return all; }
+  static DesktopTabObserver* FromWebContents(content::WebContents* c) { auto it = All().find(c); return it == All().end() ? nullptr : it->second; }
+  static int TabIdOf(content::WebContents*) { return 0; }
+  const std::string& key() const { return key_; }
+  bool closed_by_host() const { return closed; }
+  void set_closed_by_host() { closed = true; }
+  void ReleaseKey(bool notify = false) { released.push_back({key_, notify}); key_.clear(); }
+};
+enum class TabRemovedReason { kDeleted, kInsertedIntoOtherTabStrip };
+struct TabStripModelChange { struct Remove { struct One { content::WebContents* contents; TabRemovedReason remove_reason; }; std::vector<One> contents; }; };
+struct DesktopHostCore {
+  using HideIfShown = base::RepeatingCallback<void(Browser*, const std::string&)>;
+  std::map<std::string, content::WebContents*> tabs_;
+  std::map<int, int> offers_;
+  content::WebContents* closing_tab_by_host_ = nullptr;
+  bool moving_tab_ = false;
+  base::Weak<DesktopHostCore> weak_factory_{this};
+  static Browser* BrowserOf(content::WebContents* c) { return c->in; }
+  void LetGoOnceInAppWindow(base::WeakPtr<content::WebContents>, base::WeakPtr<BrowserWindowInterface>, HideIfShown);
+  void HandleTabRemoved(Browser*, const TabStripModelChange::Remove&, base::RepeatingCallback<void(Browser*, const std::string&)>);
+};
+"""
+
+
+LET_GO_CASES = r"""
+int main() {
+  DesktopHostCore core;
+  std::vector<std::tuple<Browser*, std::string, bool>> hidden;
+  DesktopHostCore::HideIfShown hide{[&](Browser* from, const std::string& key) { hidden.push_back({from, key, core.tabs_.contains(key)}); }};
+  Browser page, other;
+  Browser app;
+  app.type = BrowserWindowInterface::TYPE_APP;
+  const auto move = [&](Browser* into, bool by_host) {
+    auto contents = std::make_unique<content::WebContents>();
+    DesktopTabObserver observer{.key_ = "k"};
+    DesktopTabObserver::All()[contents.get()] = &observer;
+    core.tabs_ = {{"k", contents.get()}};
+    hidden.clear();
+    g_shown.clear();
+    core.moving_tab_ = by_host;
+    contents->in = nullptr;
+    core.HandleTabRemoved(&page, {{{contents.get(), TabRemovedReason::kInsertedIntoOtherTabStrip}}}, hide);
+    core.moving_tab_ = false;
+    assert(core.tabs_.contains("k") && observer.released.empty());
+    if (!into) {
+      contents.reset();
+      RunTasks();
+      return observer;
+    }
+    contents->in = into;
+    RunTasks();
+    DesktopTabObserver::All().clear();
+    return observer;
+  };
+  DesktopTabObserver gone = move(&app, false);
+  assert((gone.released == std::vector<std::pair<std::string, bool>>{{"k", true}}));
+  assert(core.tabs_.empty() && g_shown.size() == 1);
+  assert((hidden == std::vector<std::tuple<Browser*, std::string, bool>>{{&page, "k", true}}));
+  assert(move(&other, false).released.empty() && core.tabs_.size() == 1 && hidden.empty());
+  assert(move(&app, true).released.empty() && core.tabs_.size() == 1 && hidden.empty());
+  assert(move(nullptr, false).released.empty() && hidden.empty());
+}
+"""
+
+
 class DesktopProfileOpsTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
     def test_profile_info_set_flag_warm_spare_load_and_fetch_icon_policy(self):
