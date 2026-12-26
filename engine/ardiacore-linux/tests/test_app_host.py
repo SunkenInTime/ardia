@@ -1216,7 +1216,9 @@ struct DesktopHostCoreStub {
     else { tabs.erase(key); }
     if (sync) std::move(sync).Run(n, shown);
   }
+  std::function<void(Browser*, const std::string&)> let_go;
   void HandleTabRemoved(Browser* b, const TabStripModelChange::Remove& r, base::RepeatingCallback<void(Browser*, const std::string&)> hide) {
+    let_go = [hide](Browser* left, const std::string& key) mutable { hide.Run(left, key); };
     for (const auto& e : r.contents) {
       if (e.remove_reason != TabRemovedReason::kDeleted) continue;
       AppTabObserver* obs = AppTabObserver::FromWebContents(e.contents);
@@ -1391,6 +1393,14 @@ static void TestRemoveMoveDetachReattachAndTeardown() {
   host.AttachPageChannel(&tab);
   SendMsg(tab, "peek", "{\"url\":\"https://example.com/replayed\",\"key\":\"alt\"}");
   assert(host.sent_events.size() == 1);
+  content::WebContents app_page(&profile);
+  host.RegisterTab(&b2, &app_page, "k-app", true);
+  TabStripModelChange into_app; into_app.kind = TabStripModelChange::kRemoved;
+  into_app.remove_data.contents.push_back({&app_page, TabRemovedReason::kInsertedIntoOtherTabStrip});
+  host.OnTabStripModelChanged(&b2.strip, into_app, {});
+  assert(LinuxPageChannel::FromWebContents(&app_page)->has_hooks() && host.hosted_[&b2].shown == "k-app");
+  host.core_.let_go(&b2, "k-app");
+  assert(!LinuxPageChannel::FromWebContents(&app_page)->has_hooks() && host.hosted_[&b2].shown.empty());
   content::WebContents reentrant_tab(&profile);
   host.RegisterTab(&b3, &reentrant_tab, "k3", true);
   host.on_event_hook = [&](const SentTabEvent&) { host.DetachPageChannel(&reentrant_tab); reentrant_tab.InvalidateWeakPtrsForTest(); };

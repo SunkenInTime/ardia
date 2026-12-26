@@ -1072,7 +1072,7 @@ class Image {
 }
 #endif
 ''',
-    'chrome/app/chrome_command_ids.h': '#pragma once\n#define IDC_INSTALL_PWA 35022\n#define IDC_PRINT 35003\n',
+    'chrome/app/chrome_command_ids.h': '#pragma once\n#define IDC_INSTALL_PWA 35022\n#define IDC_OPEN_IN_PWA_WINDOW 35023\n#define IDC_PRINT 35003\n',
     'chrome/common/chrome_isolated_world_ids.h': '#pragma once\n#define ISOLATED_WORLD_ID_CHROME_INTERNAL 1\n',
     'chrome/browser/ardia/ac_sensitive_args.h': '#pragma once\n#include <string>\nnamespace ardia { struct Secret { std::string v; const std::string& value() const { return v; } }; }\n',
     'chrome/browser/ardia/ac_engine.h': '#ifndef AC_ENGINE_H_\n#define AC_ENGINE_H_\n#endif\n',
@@ -2699,6 +2699,13 @@ void TestTabOps() {
     assert(reply_val.is_bool() && reply_val.GetBool());
     assert(browser.GetTabStripModel()->active_index() == 1);
     assert(ardia::g_executed_tab_commands == std::vector<int>{IDC_INSTALL_PWA});
+
+    browser.GetTabStripModel()->ActivateTabAt(0);
+    args.Set("command", IDC_OPEN_IN_PWA_WINDOW);
+    DesktopTabCallReply open_reply = base::BindOnce([&](base::Value v) { reply_val = std::move(v); });
+    assert(DispatchDesktopTabOp(tab1, "executeChromeCommand", args, open_reply, hooks));
+    assert(reply_val.is_bool() && reply_val.GetBool());
+    assert(browser.GetTabStripModel()->active_index() == 1);
 
     base::Value missing_reply;
     DesktopTabCallReply r2 = base::BindOnce([&](base::Value v) { missing_reply = std::move(v); });
