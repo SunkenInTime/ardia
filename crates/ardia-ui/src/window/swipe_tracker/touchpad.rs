@@ -54,6 +54,7 @@ fn accept(open: &mut bool, phase: SwipePhase) {
             *open = false;
         }
         SwipePhase::Swipe => assert!(!*open),
+        SwipePhase::Done => panic!("only the engine says that a swipe is done"),
     }
 }
 

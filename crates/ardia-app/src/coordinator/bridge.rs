@@ -255,6 +255,7 @@ impl Bridge {
         placed.all(|(page, slot)| {
             let slot = match slot {
                 crate::reconcile::SlotPlacement::Hidden => return true,
+                crate::reconcile::SlotPlacement::Refresh => return false,
                 crate::reconcile::SlotPlacement::Pending { attempts, .. } => return *attempts == 0,
                 crate::reconcile::SlotPlacement::Placed(slot) => slot,
             };

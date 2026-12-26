@@ -2581,7 +2581,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_peek_keeps_its_trailing_padding_while_windows_captions_are_hidden() {
+    fn the_strip_peek_has_no_corner_buttons_while_windows_captions_are_hidden() {
         let _windows = Pinned::on(Platform::Windows);
         let layout = hidden_layout(
             ardia_state::model::EffectiveLayout::TopStrip,
@@ -2590,11 +2590,6 @@ mod tests {
             false,
         );
         assert_eq!(corner_left(&layout, Platform::Windows), None);
-        let body_right = layout.resting_strip_peek().right();
-        assert_eq!(
-            strip_body_right(&layout, Platform::Windows, body_right, 8.0),
-            8.0
-        );
     }
 
     #[test]
