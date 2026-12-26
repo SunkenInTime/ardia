@@ -89,7 +89,7 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
   key shortcut (setting one never takes the other), runs only on the Mac for now, and is what Settings › Shortcuts
   records when you press the middle or a side button over a shortcut field.
 - `dragWindowFromAnySite` (`false`) lets a drag on a blank part of the top 54 pt of any http or https page move the
-  window on the Mac, whatever the page frame is. Off, that works only on borderless pages and plain layout elements.
+  window on the Mac and Windows, whatever the page frame is. Off, that works only on borderless pages and plain layout elements.
   Links, buttons, text, images and anything the page drags or listens to for the mouse keep the press.
 - `littleArdiaStaysOnTop` (`true`, not synced) is Settings › Tabs › Links › Keep Little Ardia on top of other
   windows, shown on the Mac, Windows and Linux with X11. Set it to `false` to open new Little Ardia windows at the
