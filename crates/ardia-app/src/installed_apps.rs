@@ -5,15 +5,19 @@ use ardia_state::ids::TabId;
 
 use crate::coordinator::AppCoordinator;
 
+mod from_engine;
 mod shims;
+
+pub(crate) use from_engine::LinkApps;
 
 use shims::installed_app_matching;
 
 pub const SHIMS_SUBPATH: &str = "Applications/Chromium Apps.localized";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledApp {
     pub name: String,
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
     pub app_id: Option<String>,
     pub profile_folder: Option<String>,
 }
@@ -29,8 +33,8 @@ impl AppCoordinator {
     pub fn installed_app_for(&self, tab: &TabId) -> Option<InstalledApp> {
         let state = self.store.snapshot();
         let page = state.tab(tab.as_str())?;
-        if Self::SUPPORTS_APP_SHIMS && !page.profile_id.is_incognito() {
-            self.refresh_shims(&state, &page.profile_id);
+        if !page.profile_id.is_incognito() && !self.runs_in_webkit(tab) {
+            self.refresh_installed_apps(&state, &page.profile_id, &page.url);
         }
         self.shown_installed_app(tab)
     }
@@ -40,19 +44,56 @@ impl AppCoordinator {
         let page = state
             .tab(tab.as_str())
             .filter(|page| !page.profile_id.is_incognito())?;
-        if !Self::SUPPORTS_APP_SHIMS || self.runs_in_webkit(tab) {
+        if self.runs_in_webkit(tab) {
             return None;
         }
-        self.match_app_shim(&state, &page.profile_id, &page.url)
+        self.known_installed_app(&state, &page.profile_id, &page.url)
+    }
+
+    fn refresh_installed_apps(
+        &self,
+        state: &ardia_state::BrowserState,
+        profile: &ardia_state::ProfileId,
+        url: &str,
+    ) {
+        if Self::SUPPORTS_APP_SHIMS {
+            self.refresh_shims(state, profile);
+        } else {
+            self.ask_engine_for_app_now(profile, url);
+        }
+    }
+
+    fn known_installed_app(
+        &self,
+        state: &ardia_state::BrowserState,
+        profile: &ardia_state::ProfileId,
+        url: &str,
+    ) -> Option<InstalledApp> {
+        if Self::SUPPORTS_APP_SHIMS {
+            self.match_app_shim(state, profile, url)
+        } else {
+            self.app_known_to_engine(profile, url)
+        }
     }
 
     pub(crate) fn open_installed_app(
         &self,
         app: &InstalledApp,
-        failed: impl FnOnce(&AppCoordinator) + 'static,
+        profile: &ardia_state::ProfileId,
+        url: &str,
+        failed: impl FnOnce(&AppCoordinator) + Send + 'static,
     ) -> bool {
-        let path = app.path.to_string_lossy().to_string();
-        self.open_file_path_or(&path, failed)
+        let Some(path) = &app.path else {
+            return self.open_link_in_installed_app(
+                url,
+                app,
+                profile,
+                "pages_opened_in_apps",
+                |_| {},
+                failed,
+            );
+        };
+        self.open_file_path_or(&path.to_string_lossy(), failed)
     }
 
     pub(crate) fn installed_app_for_profile(
@@ -60,15 +101,15 @@ impl AppCoordinator {
         profile: &ardia_state::ProfileId,
         url: &str,
     ) -> Option<InstalledApp> {
-        if !Self::SUPPORTS_APP_SHIMS || self.config.background {
+        if self.config.background {
             return None;
         }
         let state = self.store.snapshot();
         if profile.is_incognito() {
             return None;
         }
-        self.refresh_shims(&state, profile);
-        self.match_app_shim(&state, profile, url)
+        self.refresh_installed_apps(&state, profile, url);
+        self.known_installed_app(&state, profile, url)
     }
 
     fn shims_folder(

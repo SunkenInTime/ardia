@@ -81,7 +81,7 @@ pub(super) fn installed_app_matching(
             .find(|app| app.origin == origin && matches_profile(app, folder, &cache.shim_profiles))
             .map(|app| InstalledApp {
                 name: app.name.clone(),
-                path: app.path.clone(),
+                path: Some(app.path.clone()),
                 app_id: app
                     .shortcut_id
                     .clone()
@@ -1165,7 +1165,7 @@ mod tests {
     fn links_are_captured_only_for_a_matching_app_outside_private_and_webkit() {
         let app = InstalledApp {
             name: "YouTube".into(),
-            path: PathBuf::from("/Applications/YouTube.app"),
+            path: Some(PathBuf::from("/Applications/YouTube.app")),
             app_id: Some("ytapp".into()),
             profile_folder: Some("Default".into()),
         };
@@ -1277,7 +1277,7 @@ mod tests {
         let profile = app.store().snapshot().profile_order[0].clone();
         let idless = InstalledApp {
             name: "Notes".into(),
-            path: PathBuf::from("/Applications/Notes.app"),
+            path: Some(PathBuf::from("/Applications/Notes.app")),
             app_id: None,
             profile_folder: None,
         };
