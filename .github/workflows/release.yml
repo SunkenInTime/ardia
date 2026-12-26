@@ -626,7 +626,7 @@ jobs:
             /scripts/ci/metal-toolchain.sh
             /scripts/ci/metal-fallback/
             /Cargo.toml
-            /crates/*/Cargo.toml
+            /crates/**/Cargo.toml
             /crates/*/build.rs
             /crates/*/src/lib.rs
             /crates/*/src/main.rs

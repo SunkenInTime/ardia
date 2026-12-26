@@ -1159,7 +1159,7 @@ jobs:
             /apps/site/public/rpm/
             /apps/site/src/content/release-notes/
             /apps/**/*.sh
-            /crates/*/Cargo.toml
+            /crates/**/Cargo.toml
             /crates/*/src/lib.rs
             /crates/*/src/main.rs
             /crates/*/src/bin/

@@ -773,7 +773,7 @@ jobs:
             /scripts/linux/package.py
             /scripts/linux/linux_formats.py
             /scripts/security/hostile-inputs.mjs
-            /crates/*/Cargo.toml
+            /crates/**/Cargo.toml
             /crates/*/src/
             /crates/ardia-app/tests/
             /crates/ardia-app/assets/
