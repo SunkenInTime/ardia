@@ -81,7 +81,7 @@ pub(super) fn installed_app_matching(
             .find(|app| app.origin == origin && matches_profile(app, folder, &cache.shim_profiles))
             .map(|app| InstalledApp {
                 name: app.name.clone(),
-                path: app.path.clone(),
+                path: Some(app.path.clone()),
                 app_id: app.id().map(str::to_owned),
                 profile_folder: profile_folder_of(app, folder),
             });
@@ -90,7 +90,10 @@ pub(super) fn installed_app_matching(
 }
 
 pub(super) fn is_still(app: &InstalledApp, url: &str) -> bool {
-    let Ok(Some(found)) = read_shim(app.path.clone()) else {
+    let Some(path) = &app.path else {
+        return false;
+    };
+    let Ok(Some(found)) = read_shim(path.clone()) else {
         return false;
     };
     found.id() == app.app_id.as_deref()
@@ -1215,7 +1218,7 @@ mod tests {
             assert_eq!(answer, handed.is_some());
             handed
         };
-        assert_eq!(opened(page).as_ref(), Some(&app.path));
+        assert_eq!(opened(page).as_ref(), app.path.as_ref());
         assert_eq!(opened("https://other.test/"), None);
         write("https://other.test/", "_crx_notes");
         assert_eq!(opened(page), None, "another site's app");
@@ -1271,7 +1274,7 @@ mod tests {
     fn links_are_captured_only_for_a_matching_app_outside_private_and_webkit() {
         let app = InstalledApp {
             name: "YouTube".into(),
-            path: PathBuf::from("/Applications/YouTube.app"),
+            path: Some(PathBuf::from("/Applications/YouTube.app")),
             app_id: Some("ytapp".into()),
             profile_folder: Some("Default".into()),
         };
@@ -1383,7 +1386,7 @@ mod tests {
         let profile = app.store().snapshot().profile_order[0].clone();
         let idless = InstalledApp {
             name: "Notes".into(),
-            path: PathBuf::from("/Applications/Notes.app"),
+            path: Some(PathBuf::from("/Applications/Notes.app")),
             app_id: None,
             profile_folder: None,
         };

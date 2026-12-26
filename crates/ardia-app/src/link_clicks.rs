@@ -341,12 +341,18 @@ impl AppCoordinator {
         let Some(opener) = offer.opener.filter(|_| clicked) else {
             return;
         };
+        let mouse = offer.click == OfferClick::PlainMouse
+            || crate::new_tab_links::click_keys(
+                &crate::peek_links::last_mouse_up(),
+                self.clock_now(),
+                false,
+            ) == Some(0);
         self.bridge
             .lock()
             .link_notes
             .entry(opener)
             .or_default()
-            .note(&offer.url, false, Instant::now());
+            .note_click(&offer.url, false, mouse, Instant::now());
     }
 
     pub(crate) fn shelve_blocked_link_peek(&self, event: &ardia_engine::EngineEvent) {
@@ -461,7 +467,7 @@ impl AppCoordinator {
         &self,
         pending: &crate::events_pump::PendingLink,
     ) -> bool {
-        if !Self::SUPPORTS_APP_SHIMS || pending.disposition != "window" || self.config.background {
+        if pending.disposition != "window" || self.config.background {
             return false;
         }
         let state = self.store.snapshot();
