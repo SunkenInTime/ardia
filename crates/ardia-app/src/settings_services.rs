@@ -223,7 +223,6 @@ impl AppCoordinator {
                     .extension_generation(&profile)
             });
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
-            let files = crate::idle_profiles::on_disk(&dir, engine.backend());
             let asked_at = Instant::now();
             let reply = match &query {
                 SettingsQuery::Passwords(_) => services.passwords().list().await,
@@ -235,7 +234,10 @@ impl AppCoordinator {
                 SettingsQuery::Zooms(_) => services.sites().zoom_levels().await,
                 SettingsQuery::Extensions(_) => match services.extensions().list().await {
                     Ok(listed) => {
-                        let listed = crate::extension_package::localized_listing(listed, &files);
+                        let listed = crate::extension_package::localized_listing(
+                            listed,
+                            &crate::idle_profiles::profile_dir_on_disk(engine.as_ref(), &dir),
+                        );
                         let ids = enabled_extension_ids(&listed);
                         let grants = if ids.is_empty() {
                             None

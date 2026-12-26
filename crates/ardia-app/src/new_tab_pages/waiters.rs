@@ -12,6 +12,7 @@ use super::{
 };
 use crate::control_decide::{Opening, OpeningAsk, passing_gate};
 use crate::coordinator::{AppCoordinator, HomeOverNewTab};
+use crate::idle_profiles::profile_dir_on_disk;
 
 impl NewTabPages {
     pub(crate) fn arm_auto_home_cancel(&mut self, tab: &TabId) -> Arc<AtomicBool> {
@@ -296,9 +297,11 @@ impl AppCoordinator {
         let expected_folder =
             crate::reconcile::canonical_profile_folder(&self.store().snapshot(), profile);
         let expected_gen = self.bridge.lock().profile_generation(profile);
-        let profile_dir = crate::idle_profiles::on_disk(&profile_dir, self.backend());
         let me = self.weak();
         let profile = profile.clone();
+        let profile_dir = (self.engine())
+            .filter(|_| !profile_dir.is_empty())
+            .map(|engine| profile_dir_on_disk(engine.as_ref(), &profile_dir));
         self.spawn(async move {
             let list = read_new_tab_candidates(listed, profile_dir).await;
             let Some(me) = me.upgrade() else {
