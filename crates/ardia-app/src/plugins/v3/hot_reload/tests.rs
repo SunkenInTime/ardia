@@ -159,6 +159,29 @@ fn a_plan_waiting_to_run_cannot_restart_a_replacement_at_the_same_path() {
 }
 
 #[test]
+fn a_plan_waiting_to_run_never_restarts_a_plugin_that_was_reloaded_meanwhile() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    started(&manager, PLUGIN);
+    let hot = HotReloader::new(&manager);
+    hot.track(manager.hot_targets());
+    assert!(hot.idle(WAIT));
+    let dir = manager.running(PLUGIN).unwrap().dir.clone();
+    std::fs::write(dir.join("main.ts"), "export const v = 2;\n").unwrap();
+    let (ticket, plan) = hot.rescan_with_epoch(PLUGIN).unwrap();
+
+    manager.reload(PLUGIN).unwrap();
+    hot.track(manager.hot_targets());
+    let reloaded = manager.running(PLUGIN).unwrap();
+    hot.dispatch(PLUGIN, ticket, &plan);
+    assert!(Arc::ptr_eq(&reloaded, &manager.running(PLUGIN).unwrap()));
+    manager.shutdown();
+}
+
+#[test]
 fn a_css_edit_reapplies_page_styles_without_restarting_the_plugin() {
     let data = tempfile::tempdir().unwrap();
     let config = tempfile::tempdir().unwrap();
@@ -204,6 +227,7 @@ fn a_bundled_extension_edit_restages_it_and_reloads_it_in_the_engine() {
     let hot = HotReloader::new(&manager);
     hot.track(vec![tracked(&manager, PLUGIN)]);
     assert!(hot.idle(WAIT));
+    assert!(manager.settle_extensions(WAIT));
     let before = manager.running(PLUGIN).unwrap();
     let reloaded = reloads(&engine);
 

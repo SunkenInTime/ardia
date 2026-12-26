@@ -56,6 +56,7 @@ pub enum HostCapability {
     CanHandoffCallerApp = 1 << 7,
     SupportsIcloudSync = 1 << 8,
     SupportsFolderSync = 1 << 9,
+    AnnouncesSystemWake = 1 << 10,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,7 +76,8 @@ impl HostCapabilities {
                 .with(HostCapability::CanJoinFullscreenSpaces, true)
                 .with(HostCapability::CanHandoffCallerApp, true)
                 .with(HostCapability::SupportsIcloudSync, true)
-                .with(HostCapability::SupportsFolderSync, true),
+                .with(HostCapability::SupportsFolderSync, true)
+                .with(HostCapability::AnnouncesSystemWake, true),
             OsKind::Windows => Self::EMPTY
                 .with(HostCapability::AppOwnsWindows, true)
                 .with(HostCapability::QuitsWithLastWindow, true)
@@ -148,6 +150,10 @@ impl HostCapabilities {
 
     pub const fn supports_folder_sync(self) -> bool {
         self.contains(HostCapability::SupportsFolderSync)
+    }
+
+    pub const fn announces_system_wake(self) -> bool {
+        self.contains(HostCapability::AnnouncesSystemWake)
     }
 }
 

@@ -581,6 +581,13 @@ impl AppCoordinator {
             return;
         };
         self.person_pressed_page(&tab);
+        if payload
+            .pointer("/data/key")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            return;
+        }
         self.select_pressed_half(&window, tab);
         self.page_pressed_in(window);
     }

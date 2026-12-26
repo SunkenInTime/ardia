@@ -102,7 +102,8 @@ node apps/browser/src/conventions.test.mjs
 - Tests keep their store in memory with `ScratchDefaults` (`ArdiaTestSupport`), because every `UserDefaults(suiteName:)` name leaves a plist in
   the Mac's `~/Library/Preferences`.
 - `ArdiaRuntime` and `ArdiaCoreKit` link the static library, so their tests run only on an iOS simulator.
-- Sync changes must keep `packages/sync` (the TypeScript side, still used by Android) in step. Regenerate vectors with
+- Both phone apps sync through `crates/ardia-mobile-sync`. No app runs `packages/sync/src` any more: it is the reference
+  for the file format. When the format changes, change it there too, regenerate the vectors with
   `node scripts/mobile/sync-vectors.mjs` and run the `packages/sync` tests.
 
 ## Decisions

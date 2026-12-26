@@ -161,14 +161,17 @@ fn remove_path(path: &Path, recursive: bool) -> Result<(), String> {
 }
 
 pub fn list(path: &Path) -> Result<Value, String> {
+    std::fs::read_dir(path)
+        .and_then(listing)
+        .map_err(|error| io_error(path, error))
+}
+
+fn listing(
+    entries: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
+) -> std::io::Result<Value> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(path).map_err(|error| io_error(path, error))? {
-        if out.len() >= MAX_LISTED {
-            break;
-        }
-        let Ok(entry) = entry else {
-            continue;
-        };
+    for entry in entries.into_iter().take(MAX_LISTED) {
+        let entry = entry?;
         let kind = match entry.file_type() {
             Ok(kind) if kind.is_symlink() => "symlink",
             Ok(kind) if kind.is_dir() => "directory",
@@ -643,6 +646,17 @@ mod tests {
         assert_eq!(listed[0]["name"], "a.txt");
         assert_eq!(stat(&file).unwrap()["kind"], "file");
         assert!(stat(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_folder_that_cant_be_read_to_the_end_is_an_error_not_a_short_list() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        let whole = || std::fs::read_dir(dir.path()).unwrap();
+        let broken = || Err(std::io::Error::other("read failed"));
+        assert_eq!(listing(whole()).unwrap()[0]["name"], "a.txt");
+        assert!(listing(whole().chain([broken()])).is_err());
+        assert!(listing([broken()].into_iter().chain(whole())).is_err());
     }
 
     #[test]

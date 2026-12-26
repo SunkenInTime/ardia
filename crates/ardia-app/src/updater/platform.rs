@@ -1,4 +1,5 @@
 pub const STARTS_ON_LAUNCH: bool = false;
+pub const ASK_SETTINGS: Option<fn()> = None;
 pub(crate) fn prepare_install() {}
 pub fn reject_prewarm() {}
 pub fn stop_prewarm() {}

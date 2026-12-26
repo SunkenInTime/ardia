@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
@@ -225,13 +225,24 @@ fn merge_delta(
     Some(built)
 }
 
+#[cfg(test)]
+thread_local! {
+    static HELD_WORK: std::cell::Cell<Option<std::sync::mpsc::Receiver<()>>> = const { std::cell::Cell::new(None) };
+}
+
 pub(crate) async fn history_worker<T: Send + 'static>(
-    app: &AppCoordinator,
+    app: &Weak<AppCoordinator>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> EngineResult<T> {
     let (send, receive) = futures::channel::oneshot::channel();
-    let wake = app.weak();
+    let wake = app.clone();
+    #[cfg(test)]
+    let held = HELD_WORK.take();
     crate::counted::utility_under("ardia-history", crate::counted::token(), move || {
+        #[cfg(test)]
+        if let Some(held) = held {
+            let _ = held.recv();
+        }
         let _ = send.send(work());
         if let Some(app) = wake.upgrade() {
             app.wake();
@@ -239,7 +250,7 @@ pub(crate) async fn history_worker<T: Send + 'static>(
     })
     .map_err(|error| EngineError::failed(error.to_string()))?;
     #[cfg(test)]
-    if !app.has_spawner() {
+    if app.upgrade().is_some_and(|app| !app.has_spawner()) {
         return futures::executor::block_on(receive).map_err(|_| EngineError::Cancelled);
     }
     receive.await.map_err(|_| EngineError::Cancelled)
@@ -331,7 +342,7 @@ impl HistoryLoad {
 
     async fn apply(
         &self,
-        app: &AppCoordinator,
+        app: &Weak<AppCoordinator>,
         prepare: impl FnOnce(Option<&History>) -> EngineResult<Arc<History>> + Send + 'static,
         expected: Option<Arc<History>>,
     ) -> EngineResult<ReplaceLibraryOutcome> {
@@ -342,24 +353,26 @@ impl HistoryLoad {
 
     async fn publish(
         &self,
-        app: &AppCoordinator,
+        app: &Weak<AppCoordinator>,
         mut built: Arc<History>,
         mut expected: Option<Arc<History>>,
     ) -> EngineResult<ReplaceLibraryOutcome> {
         for attempt in 0..=1 {
-            if !self.current(app) {
-                return Ok(ReplaceLibraryOutcome::MissingProfile);
-            }
-            let outcome = app.store.replace_history_if_current(
-                &self.profile,
-                &self.engine,
-                expected.as_ref(),
-                Arc::clone(&built),
-            );
-            if outcome != ReplaceLibraryOutcome::Stale {
-                return Ok(outcome);
-            }
-            let current = app.store.snapshot().history.get(&self.engine).cloned();
+            let current = {
+                let Some(app) = app.upgrade().filter(|app| self.current(app)) else {
+                    return Ok(ReplaceLibraryOutcome::MissingProfile);
+                };
+                let outcome = app.store.replace_history_if_current(
+                    &self.profile,
+                    &self.engine,
+                    expected.as_ref(),
+                    Arc::clone(&built),
+                );
+                if outcome != ReplaceLibraryOutcome::Stale {
+                    return Ok(outcome);
+                }
+                app.store.snapshot().history.get(&self.engine).cloned()
+            };
             if attempt == 1 || current.is_none() {
                 break;
             }
@@ -379,7 +392,7 @@ impl HistoryLoad {
 
     async fn carry(
         &self,
-        app: &AppCoordinator,
+        app: &Weak<AppCoordinator>,
         mut previous: Arc<History>,
         mut expected: Option<Arc<History>>,
     ) -> EngineResult<()> {
@@ -403,6 +416,9 @@ impl HistoryLoad {
             if self.publish(app, built, expected).await? == ReplaceLibraryOutcome::Applied {
                 return Ok(());
             }
+            let Some(app) = app.upgrade() else {
+                return Ok(());
+            };
             deleted = {
                 let mut bridge = app.bridge.lock();
                 let Some(batch) = bridge
@@ -441,12 +457,12 @@ impl AppCoordinator {
         let expected = state.history_of(profile).cloned();
         let weak = self.weak();
         self.spawn(async move {
+            if let Err(problem) = load.carry(&weak, previous, expected).await {
+                log::warn!("couldn't carry shared history: {problem}");
+            }
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            if let Err(problem) = load.carry(&app, previous, expected).await {
-                log::warn!("couldn't carry shared history: {problem}");
-            }
             let mut bridge = app.bridge.lock();
             if load.owns_ticket(&bridge) {
                 bridge.history_loaded.remove(&load.profile);
@@ -489,10 +505,7 @@ impl AppCoordinator {
             self.spawn(async move {
                 let _ = watch.await;
                 let answer = query.await;
-                let Some(me) = me.upgrade() else {
-                    return;
-                };
-                if !load.current(&me) {
+                if !me.upgrade().is_some_and(|me| load.current(&me)) {
                     return;
                 }
                 let result = match answer {
@@ -502,7 +515,9 @@ impl AppCoordinator {
                     }
                     Err(problem) => Err(problem),
                 };
-                load.finish(&me, result);
+                if let Some(me) = me.upgrade() {
+                    load.finish(&me, result);
+                }
             });
         }
     }
@@ -736,6 +751,47 @@ mod tests {
         assert!(HistoryLoad::begin(&app, &state, &profile).is_some());
     }
 
+    fn lets_go_while_a_worker_is_late(start: impl FnOnce(&AppCoordinator, &ProfileId)) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let (app, profile, _) = history_app();
+        let tasks = Rc::new(RefCell::new(Vec::new()));
+        let spawned = tasks.clone();
+        app.attach_spawner(move |task| spawned.borrow_mut().push(task));
+        let engine_profile = app.engine().unwrap().default_profile().unwrap();
+        app.bridge
+            .lock()
+            .profiles
+            .insert(profile.clone(), engine_profile);
+        let (resume, held) = std::sync::mpsc::channel();
+        HELD_WORK.set(Some(held));
+        start(&app, &profile);
+        let mut tasks = std::mem::take(&mut *tasks.borrow_mut());
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        for task in &mut tasks {
+            assert!(task.as_mut().poll(&mut cx).is_pending());
+        }
+        assert!(HELD_WORK.take().is_none(), "a worker has the job");
+        assert_eq!(Arc::strong_count(&app), 1, "only the test holds the app");
+        drop(app);
+        resume.send(()).unwrap();
+        for task in tasks {
+            block_on(task);
+        }
+    }
+
+    #[test]
+    fn a_late_history_worker_never_keeps_the_app_alive() {
+        lets_go_while_a_worker_is_late(|app, _| app.load_engine_history());
+        lets_go_while_a_worker_is_late(|app, profile| {
+            let mut previous = History::default();
+            previous.record_visit("https://kept.example/", "", None, 10);
+            app.carry_alias_history(&app.store.snapshot(), profile, Arc::new(previous));
+        });
+    }
+
     #[test]
     fn engine_deletions_publish_once_per_batch() {
         let (app, profile, _) = history_app();
@@ -830,7 +886,8 @@ mod tests {
         app.set_clock(move || now);
         let begin = || HistoryLoad::begin(&app, &app.store.snapshot(), &profile);
         let load = begin().unwrap();
-        let failed = block_on(load.apply(&app, |_| build_history(b"{".to_vec(), None), None));
+        let failed =
+            block_on(load.apply(&app.weak(), |_| build_history(b"{".to_vec(), None), None));
         assert!(matches!(failed, Err(EngineError::BadReply(_))));
         load.finish(&app, failed);
         assert!(!app.history_ready(&profile));
@@ -840,7 +897,7 @@ mod tests {
         let retry = begin().unwrap();
         load.finish(&app, Err(EngineError::Cancelled));
         assert!(retry.current(&app));
-        let published = block_on(retry.apply(&app, |_| Ok(Arc::default()), None));
+        let published = block_on(retry.apply(&app.weak(), |_| Ok(Arc::default()), None));
         retry.finish(&app, published);
         assert!(app.history_ready(&profile));
         assert!(begin().is_none());
@@ -941,10 +998,11 @@ mod tests {
         let second = load(&other);
         let expected = store.snapshot().history_of(&first).cloned();
         let raw = json!({"entries":[{"u":"https://a.example/", "t":"old", "v":[10]}, {"u":"https://b.example/","v":[5]}]}).to_string().into_bytes();
+        let weak = app.weak();
         let (started, building) = futures::channel::oneshot::channel();
         let (resume, paused) = std::sync::mpsc::channel();
         let pending = initial.apply(
-            &app,
+            &weak,
             move |base| {
                 started.send(std::thread::current().id()).unwrap();
                 paused.recv().unwrap();
@@ -969,7 +1027,7 @@ mod tests {
             assert!(HistoryLoad::begin(&app, &store.snapshot(), &first).is_none());
             let result = second
                 .apply(
-                    &app,
+                    &weak,
                     |base| {
                         build_history(
                             json!({"entries":[{"u":"https://work.example/","v":[7]}]})
@@ -1001,7 +1059,7 @@ mod tests {
         let before = store.revision();
         app.bridge.lock().history_loaded.remove(&first);
         let replacement = load(&first);
-        let stale = block_on(initial.apply(&app, |_| Ok(Arc::default()), Some(personal.clone())));
+        let stale = block_on(initial.apply(&weak, |_| Ok(Arc::default()), Some(personal.clone())));
         initial.finish(&app, stale);
         assert!(replacement.current(&app));
         assert!(!app.history_ready(&first));

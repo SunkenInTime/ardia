@@ -84,24 +84,29 @@ mod macos {
         fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
     }
 
-    fn window_server_layer(window: &AnyObject) -> Option<i64> {
+    fn window_server_layer(window: &AnyObject) -> Result<i64, String> {
         unsafe {
             let number: isize = msg_send![window, windowNumber];
-            let list = CGWindowListCopyWindowInfo(1 << 3, u32::try_from(number).ok()?);
+            let id = u32::try_from(number).map_err(|_| format!("its number is {number}"))?;
+            let list = CGWindowListCopyWindowInfo(1 << 3, id);
             if list.is_null() {
-                return None;
+                return Err("the window server gave no list".into());
             }
             let count: usize = msg_send![list, count];
             let layer = if count == 0 {
-                None
+                Err(format!("the window server doesn't list window {number}"))
             } else {
                 let info: *mut AnyObject = msg_send![list, objectAtIndex: 0usize];
                 let key = ns_string(c"kCGWindowLayer");
                 let value: *mut AnyObject = msg_send![info, objectForKey: &*key];
-                (!value.is_null()).then(|| {
+                if value.is_null() {
+                    Err(format!(
+                        "the window server lists window {number} without a layer"
+                    ))
+                } else {
                     let layer: i64 = msg_send![value, longLongValue];
-                    layer
-                })
+                    Ok(layer)
+                }
             };
             let _: () = msg_send![list, release];
             layer
@@ -245,7 +250,40 @@ mod macos {
         Ok((hooks, counts))
     }
 
-    fn host_window(class: &AnyClass) -> Retained<AnyObject> {
+    struct HostWindow(Retained<AnyObject>);
+
+    impl std::ops::Deref for HostWindow {
+        type Target = AnyObject;
+
+        fn deref(&self) -> &AnyObject {
+            &self.0
+        }
+    }
+
+    impl Drop for HostWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _: () = msg_send![&*self.0, orderOut: ptr::null_mut::<AnyObject>()];
+            }
+        }
+    }
+
+    fn shown_windows() -> usize {
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let windows: Retained<AnyObject> = msg_send![app, windows];
+            let count: usize = msg_send![&*windows, count];
+            (0..count)
+                .filter(|at| {
+                    let window: *mut AnyObject = msg_send![&*windows, objectAtIndex: *at];
+                    let shown: Bool = msg_send![window, isVisible];
+                    shown.as_bool()
+                })
+                .count()
+        }
+    }
+
+    fn host_window(class: &AnyClass) -> HostWindow {
         let frame = Rect {
             x: 0.,
             y: 0.,
@@ -263,7 +301,7 @@ mod macos {
             ];
             let window = Retained::from_raw(window).expect("an NSWindow");
             let _: () = msg_send![&*window, setReleasedWhenClosed: Bool::NO];
-            window
+            HostWindow(window)
         }
     }
 
@@ -1435,8 +1473,11 @@ mod macos {
         ensure(visible, "activating the hosted window ordered it in")?;
         let layer = window_server_layer(&host);
         ensure(
-            layer.is_some_and(|layer| layer < 0),
-            format!("the window sits at layer {layer:?}, below every normal window"),
+            layer.as_ref().is_ok_and(|layer| *layer < 0),
+            match &layer {
+                Ok(layer) => format!("the window sits at layer {layer}, not below normal windows"),
+                Err(problem) => format!("the shown window has no layer: {problem}"),
+            },
         )?;
         let app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
         let policy: isize = unsafe { msg_send![app, activationPolicy] };
@@ -1446,12 +1487,30 @@ mod macos {
         )?;
         let active: Bool = unsafe { msg_send![app, isActive] };
         ensure(!active.as_bool(), "the app never took focus")?;
-        unsafe {
-            let _: () = msg_send![&*host, orderOut: ptr::null_mut::<AnyObject>()];
-        }
         drop(window);
         drain_main_queue();
         Ok(())
+    }
+
+    fn a_check_that_fails_leaves_no_window_behind() -> Result<(), String> {
+        ensure(shown_windows() == 0, "the earlier checks hid their windows")?;
+        let fails = || -> Result<(), String> {
+            let host = host_window(class!(NSWindow));
+            unsafe {
+                let _: () = msg_send![&*host, orderBack: ptr::null_mut::<AnyObject>()];
+            }
+            ensure(shown_windows() == 1, "the window is shown")?;
+            Err("on purpose".into())
+        };
+        let failed = fails();
+        ensure(
+            failed == Err("on purpose".into()),
+            format!("the check fails where it should: {failed:?}"),
+        )?;
+        ensure(
+            shown_windows() == 0,
+            "a window left shown would be the next one a later check cycles to",
+        )
     }
 
     fn focused_page_leaves_window_cycling_to_the_host() -> Result<(), String> {
@@ -1506,11 +1565,6 @@ mod macos {
                 msg_send![&*last, setCollectionBehavior: NSWindowCollectionBehavior::IgnoresCycle];
         }
         let fallback = cycle(&host, c"`", cmd) && offers.get() == 1;
-        for w in [&host, &next, &last] {
-            unsafe {
-                let _: () = msg_send![&**w, orderOut: ptr::null_mut::<AnyObject>()];
-            }
-        }
         ensure(
             forward && reverse && alternate && fallback,
             format!(
@@ -1521,7 +1575,7 @@ mod macos {
 
     pub fn run() -> i32 {
         let _app: *mut AnyObject = unsafe { msg_send![class!(NSApplication), sharedApplication] };
-        let checks: [(&str, Check); 13] = [
+        let checks: [(&str, Check); 14] = [
             (
                 "hooks install once and track windows",
                 hooks_install_once_and_track_windows,
@@ -1561,6 +1615,10 @@ mod macos {
             (
                 "in the background an activated hosted window stays lowered",
                 in_the_background_an_activated_hosted_window_stays_lowered,
+            ),
+            (
+                "a check that fails leaves no window behind",
+                a_check_that_fails_leaves_no_window_behind,
             ),
             (
                 "a focused page leaves window cycling to the host",

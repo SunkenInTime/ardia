@@ -347,6 +347,7 @@ impl Tx<'_> {
         self.settle_peeks(&HashSet::from([id.clone()]));
         let loses_page = self.close_loses_page(&tab);
         let recorded = loses_page || (tab.page.has_page() && !tab.url.is_empty());
+        let now = self.now;
         let entry = recorded.then(|| ClosedTab {
             pinned_tile: true,
             group: None,
@@ -383,6 +384,7 @@ impl Tx<'_> {
             };
             if let Some(home) = home {
                 t.url = home;
+                t.went_home_at = Some(now);
             }
             if let Some((title, favicon)) = seen {
                 t.title = title;

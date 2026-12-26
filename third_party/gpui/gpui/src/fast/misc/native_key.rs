@@ -2,15 +2,13 @@ use std::cell::Cell;
 
 use crate::Modifiers;
 
-/// The key as the operating system reported it: a virtual key code on Windows, an XKB key code on Linux.
+#[allow(missing_docs)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeKey {
-    /// The system's code for the key, which doesn't depend on what the key types.
     pub code: u32,
-    /// Every modifier held, also a Shift that only changed the typed character.
     pub modifiers: Modifiers,
-    /// Which of the keyboard layouts set up in X11 was active, 0 elsewhere.
     pub layout: u8,
+    pub repeat: bool,
 }
 
 thread_local! {
@@ -25,13 +23,13 @@ impl Drop for Restore {
     }
 }
 
-/// Runs `handle` for the key press `key`, which [`native_key`] returns meanwhile.
+#[allow(missing_docs)]
 pub fn with_native_key<R>(key: NativeKey, handle: impl FnOnce() -> R) -> R {
     let _restore = Restore(PRESSED.replace(Some(key)));
     handle()
 }
 
-/// The key press being handled right now, on Windows and Linux.
+#[allow(missing_docs)]
 pub fn native_key() -> Option<NativeKey> {
     PRESSED.get()
 }
@@ -46,6 +44,7 @@ mod tests {
             code,
             modifiers: Modifiers::control_shift(),
             layout: 0,
+            repeat: false,
         };
         assert_eq!(native_key(), None);
         with_native_key(key(1), || {

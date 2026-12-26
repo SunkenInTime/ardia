@@ -300,7 +300,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         false
     }
     fn extension_command(&self, _command: ExtensionCommand) {}
-    fn run_extension_shortcut(&self, _tab: &TabId, _key: gpui::NativeKey, _held: bool) -> bool {
+    fn run_extension_shortcut(&self, _tab: &TabId, _key: gpui::NativeKey) -> bool {
         false
     }
     fn open_little_ardia_in_main(&self, window_id: WindowId);
@@ -1395,9 +1395,12 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         Vec::new()
     }
 
-    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+    fn relink_programs(
+        &self,
+        plugin: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         let _ = plugin;
-        Err("This plugin has no programs.".to_owned())
+        None
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<DownloadSettings> {

@@ -87,8 +87,10 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.ardia.android.browse.Browser
@@ -125,6 +127,21 @@ import androidx.compose.ui.input.pointer.positionChange
 import com.ardia.design.LocalReduceMotion
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+
+internal fun deckPlace(tab: Tab, size: IntSize, statusPx: Float, navigationPx: Float, density: Density, grid: Boolean): DeckPlace = with(density) {
+    val page = DeckRect(0f, 0f, size.width.toFloat(), size.height.toFloat())
+    if (grid) {
+        val g = TabGridGeometry.of(size.width.toDp().value, size.height.toDp().value, statusPx.toDp().value)
+        val width = g.columnWidth.dp.toPx()
+        val height = g.faceHeight.dp.toPx()
+        DeckPlace(tab, page, DeckRect((size.width - width) / 2f, (size.height - height) / 2f, width, height), g.corner, 6f)
+    } else {
+        val top = statusPx + (Bar.touchTarget + 8.dp + 20.dp).toPx()
+        val bottom = size.height - (navigationPx + (Bar.inset + Bar.height + 16.dp).toPx())
+        val g = DeckGeometry.of(page.width, page.height, top, bottom, statusPx, this.density)
+        DeckPlace(tab, page, DeckRect(g.focusLeading, g.cardTop, g.cardWidth, g.cardHeight), Radius.field.value, 10f)
+    }
+}
 
 data class DeckGeometry(
     val width: Float,
@@ -295,12 +312,13 @@ fun TabDeck(
     val transitionProgress = transition.currentProgress()
     val hiddenTabId = transition.hiddenTabId
     val chromeAlpha = when (activeTransition?.phase) {
-        DeckTransitionPhase.EnteringDeck, DeckTransitionPhase.OpeningTab -> activeTransition.pose.chromeAlpha(transitionProgress)
+        DeckTransitionPhase.PullingDeck, DeckTransitionPhase.ReturningToPage, DeckTransitionPhase.EnteringDeck, DeckTransitionPhase.OpeningTab ->
+            activeTransition.pose.chromeAlpha(transitionProgress)
         DeckTransitionPhase.SettlingTab -> 0f
         null -> 1f
     }
     val cardsAlpha = when (activeTransition?.phase) {
-        DeckTransitionPhase.EnteringDeck -> activeTransition.pose.backdropAlpha(transitionProgress)
+        DeckTransitionPhase.PullingDeck, DeckTransitionPhase.ReturningToPage, DeckTransitionPhase.EnteringDeck -> activeTransition.pose.backdropAlpha(transitionProgress)
         DeckTransitionPhase.OpeningTab -> 0.4f + 0.6f * transitionProgress.coerceIn(0f, 1f)
         DeckTransitionPhase.SettlingTab -> 0f
         null -> 1f
@@ -308,7 +326,7 @@ fun TabDeck(
     val density = LocalDensity.current
     val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navigation = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    Box(Modifier.fillMaxSize().background(scheme.surface)) {
+    Box(Modifier.fillMaxSize().outOfReachWhilePulled(transition).background(scheme.surface)) {
         if (!LocalMaterialDesign.current && !incognito) ClassicDeckBackdrop(LocalProfileLook.current, LocalAppDark.current, LocalShownTheme.current, Modifier.fillMaxSize())
         BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = cardsAlpha }) {
             val width = with(density) { maxWidth.toPx() }
@@ -391,6 +409,10 @@ fun TabDeck(
                 modifier = if (exiting) Modifier.clearAndSetSemantics {} else Modifier.graphicsLayer { alpha = deckBarAlpha },
             )
         }
+    }
+    if (transition.isPulled) {
+        val pull = rememberDeckPull(browser, transition)
+        Box(Modifier.fillMaxSize().catchesReturningPage(transition, pull, navigation + Bar.inset + Bar.height))
     }
     naming?.let { GroupNameDialog(browser, it, incognito) { naming = null } }
 }

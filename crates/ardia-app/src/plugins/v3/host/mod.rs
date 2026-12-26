@@ -29,6 +29,7 @@ use serde_json::{Map, Value};
 
 use super::env::V3Env;
 use super::grants::Effective;
+use super::hot_reload::loaded::Loaded;
 use super::manifest::ManifestV3;
 use super::ui::UiSink;
 
@@ -124,6 +125,7 @@ pub struct PluginCtx {
     pub journal: Arc<super::event_journal::EventJournal>,
     pub stores: Arc<storage::ScopedStores>,
     pub clearing: Arc<crate::plugins::secrets::Clearing>,
+    pub loaded: Loaded,
     emitters: Mutex<HashMap<(String, String), HostEmitter>>,
     runtime: Mutex<Option<ShellRuntime>>,
     io_threads: Arc<AtomicUsize>,
@@ -144,6 +146,7 @@ pub struct CtxParts {
     pub journal: Arc<super::event_journal::EventJournal>,
     pub profile_gate: Arc<storage::ProfileStoreGate>,
     pub clearing: Arc<crate::plugins::secrets::Clearing>,
+    pub loaded: Loaded,
 }
 
 impl PluginCtx {
@@ -175,6 +178,7 @@ impl PluginCtx {
             journal: parts.journal,
             stores,
             clearing: parts.clearing,
+            loaded: parts.loaded,
             emitters: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             io_threads: Arc::new(AtomicUsize::new(0)),
@@ -205,6 +209,7 @@ impl PluginCtx {
             journal: Arc::clone(&self.journal),
             stores: Arc::clone(&self.stores),
             clearing: Arc::clone(&self.clearing),
+            loaded: self.loaded.clone(),
             emitters: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             io_threads: Arc::new(AtomicUsize::new(0)),

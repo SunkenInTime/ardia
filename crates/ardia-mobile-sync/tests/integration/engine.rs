@@ -24,7 +24,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 const MAC: &str = "macaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -1280,4 +1280,119 @@ fn a_trimmed_send_batch_is_journaled_before_it_goes_out_and_only_its_sends_count
         engine.send_state(trimmed, Some(&profile)).unwrap(),
         ardia_mobile_sync::companion::SendState::Published
     );
+}
+
+struct TitledPhone {
+    engine: SyncEngine,
+    folder: Arc<MemoryFolder>,
+    store: Arc<MemoryStore>,
+    keys: SyncKeys,
+    clock: Arc<AtomicI64>,
+}
+
+impl TitledPhone {
+    fn new(device: &str, seed: u8) -> TitledPhone {
+        let (folder, entropy) = mac_world(seed);
+        let store = Arc::new(MemoryStore::new());
+        let clock = Arc::new(AtomicI64::new(START));
+        let at = Arc::clone(&clock);
+        SyncEngine::prepare_fresh(store.as_ref(), device, &[]).unwrap();
+        let options = EngineOptions {
+            now: Arc::new(move || at.load(Ordering::SeqCst)),
+            file_ids: counter_ids('t'),
+            ..EngineOptions::default()
+        };
+        let shared = (Arc::clone(&folder), Arc::clone(&store));
+        TitledPhone {
+            engine: SyncEngine::new(
+                device,
+                &entropy,
+                shared.0,
+                "file:///sync/",
+                shared.1,
+                options,
+            )
+            .unwrap(),
+            keys: SyncKeys::from_entropy(&entropy).unwrap(),
+            folder,
+            store,
+            clock,
+        }
+    }
+
+    fn syncs(&mut self, seconds: i64, page: &str, title: &str) -> bool {
+        self.clock.store(START + seconds * 1000, Ordering::SeqCst);
+        let mut local = browsing("Phone");
+        let tabs = local.tabs.as_mut().unwrap();
+        tabs[0].url = format!("https://example.com/{page}");
+        title.clone_into(&mut tabs[0].title);
+        self.engine.cycle(&local, false, None).is_ok()
+    }
+
+    fn sent_titles(&self) -> Vec<String> {
+        let cancel = CancelToken::new();
+        let vault = Vault {
+            folder: self.folder.as_ref(),
+            keys: &self.keys,
+            cancel: &cancel,
+            limits: Limits::default(),
+            now: START,
+        };
+        let listing = vault
+            .read("p:personalaaaaaaaaaaaaaaaa", &[])
+            .unwrap()
+            .listing;
+        let mut sent = Vec::new();
+        for (_, payload) in &listing.files {
+            let log: Value = serde_json::from_str(payload).unwrap();
+            for op in log["ops"].as_array().into_iter().flatten() {
+                if op["k"].as_str().is_some_and(|k| k.starts_with("tabs:")) {
+                    let title = op["v"]["tabs"][0]["t"].as_str().unwrap().to_owned();
+                    sent.push((log["seq"].as_u64().unwrap(), title));
+                }
+            }
+        }
+        sent.sort();
+        sent.into_iter().map(|(_, title)| title).collect()
+    }
+}
+
+#[test]
+fn a_page_that_keeps_changing_its_title_does_not_make_every_phone_sync_write() {
+    let mut phone = TitledPhone::new("titlesaaaaaaaaaaaaaaaaaaaa", 41);
+    for n in 0..40 {
+        assert!(phone.syncs(n * 15, "a", &format!("{n} new")));
+        let expected: &[&str] = if n == 0 {
+            &["0 new"]
+        } else {
+            &["0 new", "1 new"]
+        };
+        assert_eq!(phone.sent_titles(), expected, "sync {n}");
+    }
+    assert!(phone.syncs(614, "a", "39 new"));
+    assert_eq!(phone.sent_titles().len(), 2);
+    assert!(phone.syncs(615, "a", "39 new"));
+    assert_eq!(phone.sent_titles()[2..], ["39 new"], "nothing else changed");
+    assert!(phone.syncs(616, "a", "resting"));
+    assert_eq!(phone.sent_titles().len(), 3);
+    assert!(phone.syncs(617, "b", "Loading"));
+    assert_eq!(phone.sent_titles()[3..], ["Loading"], "a page goes at once");
+    assert!(phone.syncs(618, "b", "B"));
+    assert_eq!(phone.sent_titles()[4..], ["B"], "and so does its title");
+}
+
+#[test]
+fn a_title_that_keeps_changing_still_rests_when_saving_it_failed_first() {
+    let mut phone = TitledPhone::new("retitlesaaaaaaaaaaaaaaaaaa", 42);
+    assert!(phone.syncs(0, "a", "0"));
+    phone.store.fail_writes(&[LocalFile::Journal]);
+    assert!(!phone.syncs(15, "a", "1"), "the disk is full");
+    assert_eq!(phone.sent_titles(), ["0"]);
+    phone.store.fail_writes(&[]);
+    assert!(phone.syncs(30, "a", "1"));
+    assert_eq!(phone.sent_titles(), ["0", "1"], "it goes out later");
+    assert!(phone.syncs(45, "a", "2"));
+    assert_eq!(phone.sent_titles(), ["0", "1"], "and the next one rests");
+    assert!(phone.syncs(630, "a", "3"));
+    assert_eq!(phone.sent_titles(), ["0", "1", "3"]);
 }

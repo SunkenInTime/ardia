@@ -208,8 +208,10 @@ pub(super) fn apply_mute(web: &WKWebView, on: bool) {
 pub fn end_private_session(base_profile: &str) {
     let base = private_base(base_profile);
     let ended = PRIVATE.with(|p| p.borrow_mut().remove(base));
-    crate::certs::forget_store(&format!("private@{base}"));
-    crate::content_rules::forget_strict_passes(&format!("private@{base}"));
+    let session = private_lists::session(base);
+    private_lists::clear(base, None);
+    crate::certs::forget_store(&session);
+    crate::content_rules::forget_strict_passes(&session);
     crate::downloads::release_private_hosts(base);
     if let Some(store) = ended {
         remove_store_data(&store, &all_data_types(), None, Box::new(|| {}));
@@ -315,13 +317,16 @@ pub fn clear_browsing_data(
         done: Some(done),
     }));
     let since_ms = since_ms.filter(|ms| ms.is_finite() && *ms > 0.0);
-    if history && !profile.contains('@') {
+    let private = profile.contains('@');
+    if history {
+        private_lists::clear(profile, since_ms);
+    }
+    if history && !private {
         clear_history(profile, since_ms, clear_part(&join));
     }
-    if site_data && !profile.contains('@') {
+    if site_data && !private {
         crate::certs::forget_transport(profile, since_ms.map(|ms| ms / 1000.0), clear_part(&join));
     }
-    let private = profile.contains('@');
     let types = clear_types(&all_data_types(), site_data, cache);
     let store = if private {
         PRIVATE.with(|p| p.borrow().get(private_base(profile)).cloned())

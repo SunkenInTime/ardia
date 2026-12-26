@@ -28,6 +28,10 @@
   },
   "customEvents": {
     "ardia:media-element": "Page-world shim names a media element for the isolated world to track; only an HTMLMediaElement is taken, and only its own playback state is read",
+    "ardia:shadow-line": "Page-world shim, on sites with autoplay blocked, hands over a private element that never enters the page. Sent once at document start, before any page script runs, and not again once the isolated world has it",
+    "ardia:shadow-probe": "Dispatched on that private element, never on the document. Names the element about to be put into one new shadow root; each root gets its own, so a page that sees one can't use it to reach another root",
+    "ardia:shadow-ask": "The isolated world asks for the private element at document start, in case its own script ran second. The page-world shim answers one time and carries nothing back but the element",
+    "ardia:shadow-root": "Dispatched on a root's own element while it is inside that root, never on the document. The isolated world adds media and press listeners to the root, which act only on trusted events",
     "ardia:media-fault": "Page-world shim relays a media error on the listed media sites only; a string of at most 64 characters, at most 200 per page, classified natively by WebKitMediaFaults.event",
     "ardia:media-session": "Page-world shim relays the page's own Media Session: actions filtered to a fixed list, positions must be finite numbers; it describes only the page's own media",
     "ardia:app-badge": "Page-world shim relays the Badging API from the top frame; native requires the main frame and takes the origin from frameInfo, as for the badge API itself",

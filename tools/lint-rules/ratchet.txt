@@ -1,7 +1,6 @@
 clone-to-compare crates/ardia-state/src/actions/tab_ops.rs 1 only_progress_changed clones a Tab per progress tick; compare fields in place under #12505
 clone-to-compare crates/ardia-ui/src/window/active_switch.rs 2 active_tab_only and same_apart_from_active clone state to skip a field; compare fields in place under #12505
 hand-rolled-file-url crates/ardia-omnibox/src/url.rs 1 the omnibox's typed /path input keeps a typed # or ? as the URL's fragment or query, so only its spaces are encoded
-os-split-outside-adapter crates/ardia-app/src/auto_clean_up.rs 2 history: Linux and Windows wake every minute because their timers may stop in sleep; one shared wait would do
 os-split-outside-adapter crates/ardia-app/src/boot.rs 1 native: the engine names profile folders differently on Windows
 os-split-outside-adapter crates/ardia-app/src/child_cpu/counters.rs 1 native: reads Windows memory counters
 os-split-outside-adapter crates/ardia-app/src/cli/mod.rs 2 native: the engine's profile folder and the macOS bundle id
@@ -59,12 +58,10 @@ os-split-outside-adapter crates/ardia-mobile-store/src/outbox.rs 4 native: open 
 os-split-outside-adapter crates/ardia-shell/src/materialize.rs 1 native: file addresses carry a drive letter on Windows
 os-split-outside-adapter crates/ardia-state/src/commands/availability.rs 2 history: the table of commands each OS can't run; new per-OS commands go here
 os-split-outside-adapter crates/ardia-state/src/shortcuts.rs 6 history: the shared table of keys and key names per OS; new per-OS keys go here
-os-split-outside-adapter crates/ardia-state/src/shortcuts/shipped_keys.rs 1 history: a shortcut's wording per OS; Shortcut::format could add Fn itself
 os-split-outside-adapter crates/ardia-state/src/shortcuts/text_fields.rs 1 native: Option types characters on macOS
 os-split-outside-adapter crates/ardia-state/src/sync_api.rs 2 history: Google Drive and the old iCloud folder are macOS only by choice
 os-split-outside-adapter crates/ardia-sync/src/cloud_folders.rs 4 native: finds cloud folders in the Windows registry and known folders
 os-split-outside-adapter crates/ardia-sync/src/policy.rs 1 history: sync defaults per OS in one table
-os-split-outside-adapter crates/ardia-sync/src/vault/mod.rs 1 history: a record id check from ardia_sync_core
 os-split-outside-adapter crates/ardia-sync/src/vault_cloud.rs 1 native: Windows needs a folder without a cloud provider
 os-split-outside-adapter crates/ardia-theme/src/theme_look.rs 2 native: the installed monospace font per OS
 os-split-outside-adapter crates/ardia-ui/preview.rs 1 native: the preview tool's macOS menus and background guard

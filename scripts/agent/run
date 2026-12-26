@@ -2,7 +2,7 @@
 # Runs a build, test, check or lint now: in a free cargo slot on this Mac, or else on the least loaded other Mac or CI.
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
-#                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|windows|windows-latest|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
+#                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|ubuntu-24.04-arm|windows|windows-latest|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
 #                     [--fail-on-revert PATH]… -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
@@ -29,6 +29,8 @@
 #   --runner macos   run it on Blacksmith's macOS 27, or in a free slot here without --ci.
 #   --runner ubuntu  run it on Blacksmith's Ubuntu 24.04 instead; this always goes to CI and can't take --local.
 #   --runner ubuntu-24.04  run it on GitHub's Ubuntu 24.04 instead (for tests that require GitHub's runner); always on CI.
+#   --runner ubuntu-24.04-arm  run it on GitHub's Arm64 Ubuntu 24.04, to try the Arm64 Linux app; always on CI, without
+#                    a Cargo cache. It can test the app main's CI built (--download RUN_ID/linux-ci-bins-arm64).
 #   --runner macos-26|macos-15  run it on GitHub's Mac with that macOS, to try something on an older one; always on CI,
 #                    without the Cargo cache, which was built on macOS 27. GitHub runs five Macs at a time for the whole
 #                    org, so these can queue. A command that builds Rust there gets a warning, since it compiles cold.
@@ -145,11 +147,11 @@ fi
 [[ "$wait$timeout" =~ ^[0-9]+$ ]] || { say "--wait and --timeout take whole numbers"; usage; }
 case $runner in
   macos) ;;
-  macos-26 | macos-15 | ubuntu | ubuntu-24.04 | windows | windows-latest | windows-arm)
+  macos-26 | macos-15 | ubuntu | ubuntu-24.04 | ubuntu-24.04-arm | windows | windows-latest | windows-arm)
     [[ $mode == local ]] && { say "--runner $runner runs only on CI, so it can't take --local"; usage; }
     mode=ci
     ;;
-  *) say "--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24.04, windows, windows-latest or windows-arm"; usage ;;
+  *) say "--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24.04, ubuntu-24.04-arm, windows, windows-latest or windows-arm"; usage ;;
 esac
 if [[ -n "$artifact" && ( "$artifact" == /* || "$artifact" == *..* ) ]]; then
   say "--artifact takes a path inside the repository"

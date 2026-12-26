@@ -79,10 +79,10 @@ test("every placed panel lies inside one page at the wide and the narrow size of
         if (kind !== "panel" || !at) continue;
         for (const whole of [620, 1200]) {
           const width = length(at.width ?? "min(560px, 100% - 296px)", whole);
-          const right = at.right ? whole - length(at.right, whole) : length(at.left ?? "calc(50% + 124px)", whole) + width / 2;
-          const left = right - width;
+          const right: number = at.right ? whole - length(at.right, whole) : length(at.left ?? "calc(50% + 124px)", whole) + width / 2;
+          const left: number = right - width;
           const middle = (SIDEBAR + whole - FRAME) / 2;
-          const where = `${version}: "${points?.[0]}" ${when} at ${whole}: ${left} to ${right}`;
+          const where: string = `${version}: "${points?.[0]}" ${when} at ${whole}: ${left} to ${right}`;
           assert.ok(left >= SIDEBAR && right <= whole - FRAME, `${where} leaves the page`);
           if (split) assert.ok(right <= middle || left >= middle, `${where} covers both pages`);
         }

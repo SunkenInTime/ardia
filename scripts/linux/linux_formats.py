@@ -945,8 +945,7 @@ def run_flatpak_builder(command):
         wait_for_exit(builder)
     except BaseException:
         stop_flatpak_builder(builder)
-        sys.stderr.write(''.join(lines))
-        sys.stderr.flush()
+        interruptible.write(sys.stderr, ''.join(lines))
         raise
     output = ''.join(lines)
     if builder.returncode != 0:

@@ -98,6 +98,11 @@ after a call is over, because WebView doesn't report when a page stops capturing
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
 
+## Pictures of tabs
+
+A tab's picture is a file in `files/pictures`. Pictures of Incognito tabs stay in memory (`PictureShelf`), and every
+start deletes picture files that no open or archived tab owns.
+
 ## Retrying a download
 
 Retry opens the address in a background tab. `DownloadRetries` remembers which failed download the tab is for. Once the

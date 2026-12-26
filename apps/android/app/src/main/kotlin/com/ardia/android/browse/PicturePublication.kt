@@ -19,6 +19,12 @@ internal class PicturePublication(private val images: ImageTrim) {
         changes.value += 1
     }
 
+    fun show(started: Long, isNewest: () -> Boolean, cache: () -> Unit) {
+        images.retain(started) {
+            if (isNewest()) publish(cache)
+        }
+    }
+
     suspend fun save(started: Long, cache: () -> Unit, invalidate: () -> Unit, write: suspend () -> String?): String? {
         images.retain(started) { publish(cache) }
         val file = write() ?: return null

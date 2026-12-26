@@ -40,6 +40,7 @@ mod hot_path_scale;
 mod last_profile_tab;
 mod launch_unloaded;
 mod layout_restore;
+mod left_pin_histories;
 mod lifecycle;
 mod load_keeps_tabs;
 mod lost_page_check;

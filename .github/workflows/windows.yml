@@ -333,6 +333,7 @@ jobs:
     runs-on: ${{ needs.identity.outputs.package_build == 'true' && 'blacksmith-16vcpu-windows-2025' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
+      actions: read
       contents: read
     env:
       SLUG: x64
@@ -563,6 +564,7 @@ jobs:
           target: ${{ env.TARGET }}
           use_lld: "true"
           restore_times: "false"
+          fallback_artifact: ${{ inputs.version == '' && format('windows-{0}-cargo-{1}.tar.zst', env.SLUG, steps.windows-rust.outputs.channel) || '' }}
       - &restore-windows-crates
         id: crates-cache
         if: env.PACKAGE_BUILD == 'true'
@@ -771,6 +773,26 @@ jobs:
           path: ${{ runner.temp }}/windows-app-cache-saved.txt
           overwrite: true
           retention-days: 1
+      - &name-cache-copy
+        name: Name main's copy of the Cargo cache
+        id: cache-copy
+        if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.env.outputs.save == 'true' && inputs.version == '' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+        continue-on-error: true
+        shell: bash
+        env:
+          COPY: windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+        run: mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"
+      - &share-cache-copy
+        if: steps.cache-copy.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          path: ${{ runner.temp }}/windows-${{ env.SLUG }}-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 3
       - &save-windows-crates
         if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.crates-cache.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1546,7 +1568,7 @@ jobs:
           target: aarch64-pc-windows-msvc
           use_lld: "true"
           restore_times: "false"
-          fallback_artifact: ${{ inputs.version == '' && format('windows-arm64-cargo-{0}.tar.zst', steps.windows-rust.outputs.channel) || '' }}
+          fallback_artifact: ${{ inputs.version == '' && format('windows-{0}-cargo-{1}.tar.zst', env.SLUG, steps.windows-rust.outputs.channel) || '' }}
       - *restore-windows-crates
       - *probe-windows-python
       - *windows-python
@@ -1606,24 +1628,8 @@ jobs:
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
           cache_path: *windows-cargo-paths
-      - name: Name main's copy of the Cargo cache
-        id: cache-copy
-        if: ${{ success() && env.PACKAGE_BUILD == 'true' && steps.env.outputs.save == 'true' && inputs.version == '' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-        continue-on-error: true
-        shell: bash
-        env:
-          COPY: windows-arm64-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
-        run: mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"
-      - if: steps.cache-copy.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: windows-arm64-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
-          path: ${{ runner.temp }}/windows-arm64-cargo-${{ steps.windows-rust.outputs.channel }}.tar.zst
-          archive: false
-          overwrite: true
-          if-no-files-found: error
-          retention-days: 3
+      - *name-cache-copy
+      - *share-cache-copy
       - *save-windows-crates
       - *save-verifier
       - *save-verifier-target

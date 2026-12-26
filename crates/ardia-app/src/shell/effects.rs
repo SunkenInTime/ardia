@@ -549,7 +549,7 @@ impl Shell {
                 named.is_some_and(|window| crate::host_window::is_visible(&coordinator, window))
             })
         } else {
-            named_handle.or_else(|| cx.active_window())
+            Self::window_to_ask(&coordinator, named, cx)
         };
         let prompt = shown.and_then(|handle| {
             handle

@@ -110,13 +110,15 @@ class Host : public TabStripModelObserver,
   void OnBrowserCreated(BrowserWindowInterface* browser) override;
   void OnBrowserClosed(BrowserWindowInterface* browser) override;
 
+  void OnKeyEvent(ui::KeyEvent* event) override;
   void OnMouseEvent(ui::MouseEvent* event) override;
   void OnTouchEvent(ui::TouchEvent* event) override;
 
   bool HostsBrowser(const BrowserWindowInterface* browser) const override;
   uint64_t ParentOfBrowser(
       const BrowserWindowInterface* browser) const override;
-  gfx::Rect BoundsOfWindow(uint64_t app_window) const override;
+  gfx::Rect BoundsOfWindow(uint64_t app_window,
+                           const gfx::Size& reported) const override;
   content::WebContents* TabWithKey(const std::string& key) const override;
   std::string KeyOfTab(int tab_id) const override;
   std::optional<std::string> DesktopNameOf(Profile* profile) const override;
@@ -225,6 +227,7 @@ class Host : public TabStripModelObserver,
   void WatchParent(HWND parent);
   void UnwatchParent(HWND parent);
   void FocusFor(ui::Event* event);
+  void NoteKeyIn(ui::KeyEvent* event);
   std::string PageKeyFor(ui::Event* event) const;
   void EmitOpened(base::DictValue payload,
                   base::WeakPtr<content::WebContents> contents,

@@ -2246,6 +2246,7 @@ mod tests {
         weak_after_rename: Option<(PathBuf, AtomicBool)>,
         budget: Option<AtomicI64>,
         log: Option<parking_lot::Mutex<Vec<String>>>,
+        lists_break_off: bool,
     }
 
     impl TestFs {
@@ -2301,6 +2302,10 @@ mod tests {
             self.note(path, self.base().read_regular(path))
         }
         fn list(&self, dir: &Path) -> io::Result<Vec<String>> {
+            if self.lists_break_off {
+                let failed = [Err(io::Error::other("read failed"))];
+                return ardia_fs::listing::sorted_names(fs::read_dir(dir)?.take(1).chain(failed));
+            }
             self.base().list(dir)
         }
         fn exists(&self, path: &Path) -> bool {
@@ -3645,6 +3650,26 @@ mod tests {
         }
         discard_held_legacy(&h, &d, &RealFs).unwrap();
         assert!(held(&d).is_empty());
+    }
+
+    #[test]
+    fn a_folder_that_lists_only_some_of_the_old_files_stops_the_move() {
+        let _quiet = quiet();
+        let (d, plain) = (with_device(), with_device());
+        let before = (legacy_names(&d), doc_bytes(&d));
+        assert!(before.0.len() > 1);
+        let broken = TestFs {
+            lists_break_off: true,
+            ..Default::default()
+        };
+        let mut s = open_real(&d);
+        assert_damaged(settle(&mut s, &d, &broken, &key_for_dev));
+        assert!(!s.initialized());
+        assert_eq!((legacy_names(&d), doc_bytes(&d)), before);
+        let moved = settle(&mut s, &d, &RealFs, &key_for_dev).unwrap();
+        assert_eq!(moved, migrate(&plain));
+        assert_eq!(legacy_names(&d), legacy_names(&plain));
+        assert_stub(&d);
     }
 
     #[test]

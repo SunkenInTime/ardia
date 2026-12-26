@@ -350,6 +350,7 @@ impl Tx<'_> {
             return handed_over;
         };
         let focused = self.s.focus_order.first() == Some(window);
+        let pins = self.pins_with_a_history(&w, &left);
         match w.kind {
             WindowKind::Main => {
                 let last = self.is_last_main_window(window);
@@ -437,6 +438,7 @@ impl Tx<'_> {
             self.hand_over_pins(heir);
         }
         self.record_left_pages(left);
+        self.keep_left_histories(&pins);
         handed_over
     }
 
@@ -592,7 +594,7 @@ impl Tx<'_> {
                         history_lookup.as_mut(),
                         t,
                         group_id,
-                        true,
+                        !left_histories::has_only_left_histories(t),
                     )
                 })
                 .collect();

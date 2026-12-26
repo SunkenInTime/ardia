@@ -208,8 +208,13 @@
       press.choice = { m, source };
       return true;
     };
+    const sourceOf = (m) => m.srcObject || m.currentSrc;
+    const loaded = (m) => {
+      const grant = grants.get(m);
+      if (grant) grant.source = sourceOf(m);
+    };
     const play = (m) => {
-      const source = m.srcObject || m.currentSrc;
+      const source = sourceOf(m);
       const grant = grants.get(m);
       const kept = grant && source && grant.source === source && (grant.chosen || grant.visit === visit) ? grant : null;
       if (!asked && !kept) return m.pause();
@@ -223,8 +228,16 @@
       const link = e.composedPath().find((el) => el instanceof HTMLAnchorElement && el.href);
       return !!link && /^https?:/.test(link.href) && addressOf(link.href) !== addressOf(location.href);
     };
+    let lastPress = null;
+    let pressRequest = null;
     const pressed = (e) => {
-      if (e.isTrusted && !(e.type === "keydown" && (e.key === "Escape" || e.metaKey))) ask(leadsAway(e));
+      if (!e.isTrusted || (e.type === "keydown" && (e.key === "Escape" || e.metaKey))) return;
+      lastPress = e;
+      ask(leadsAway(e));
+      pressRequest = press;
+    };
+    const pressedInShadow = (e) => {
+      if (e.isTrusted && e === lastPress && leadsAway(e)) pressRequest.link = true;
     };
     for (const type of ["pointerdown", "keydown"]) addEventListener(type, pressed, true);
     if (told) told.addEventListener("currententrychange", (e) => moved(e.navigationType === "replace"));
@@ -233,16 +246,39 @@
       document.addEventListener("ardia:address-pushed", () => moved(false), true);
       addEventListener("popstate", () => moved(false));
     }
-    return {
-      ask: () => ask(false),
-      heard: (e) => {
-        if (!e.isTrusted) return;
-        look();
-        if (e.type === "play") return play(e.target);
-        if (e.type === "pause" || e.type === "ended" || e.type === "emptied") started.delete(e.target);
-        if (e.type === "ended" || e.type === "emptied") grants.delete(e.target);
-      },
+    const heard = (e) => {
+      if (!e.isTrusted) return;
+      if (e.target.ownerDocument !== document) {
+        started.delete(e.target);
+        grants.delete(e.target);
+        return;
+      }
+      look();
+      if (e.type === "play") return play(e.target);
+      if (e.type === "loadedmetadata") return loaded(e.target);
+      if (e.type === "pause" || e.type === "ended" || e.type === "emptied") started.delete(e.target);
+      if (e.type === "ended" || e.type === "emptied") grants.delete(e.target);
     };
+    const shadowEvents = ["play", "loadedmetadata", "pause", "ended", "emptied"];
+    const heardInShadow = (e) => {
+      const m = e.target;
+      if (!(m instanceof HTMLMediaElement)) return;
+      if (e.type === "play") for (const type of shadowEvents) m.addEventListener(type, heardInShadow);
+      heard(e);
+    };
+    const takeProbe = ({ relatedTarget: probe }) =>
+      probe.addEventListener("ardia:shadow-root", () => {
+        const root = probe.getRootNode();
+        for (const type of shadowEvents) root.addEventListener(type, heardInShadow, true);
+        for (const type of ["pointerdown", "keydown"]) root.addEventListener(type, pressedInShadow, true);
+      });
+    const takeLine = (e) => {
+      e.preventDefault();
+      e.relatedTarget.addEventListener("ardia:shadow-probe", takeProbe);
+    };
+    document.addEventListener("ardia:shadow-line", takeLine, { capture: true, once: true });
+    document.dispatchEvent(new Event("ardia:shadow-ask"));
+    return { ask: () => ask(false), heard };
   };
   let askedPlay = null;
   const listen = (m) => {

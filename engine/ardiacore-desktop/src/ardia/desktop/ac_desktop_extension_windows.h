@@ -14,6 +14,7 @@
 #include "base/values.h"
 #include "chrome/browser/extensions/ardia_app_windows.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 
 class BrowserWindowInterface;
 class Profile;
@@ -32,7 +33,8 @@ class DesktopExtensionWindowsDelegate {
   virtual bool HostsBrowser(const BrowserWindowInterface* browser) const = 0;
   virtual uint64_t ParentOfBrowser(
       const BrowserWindowInterface* browser) const = 0;
-  virtual gfx::Rect BoundsOfWindow(uint64_t app_window) const = 0;
+  virtual gfx::Rect BoundsOfWindow(uint64_t app_window,
+                                   const gfx::Size& reported) const = 0;
   virtual content::WebContents* TabWithKey(const std::string& key) const = 0;
   virtual std::string KeyOfTab(int tab_id) const = 0;
   virtual std::optional<std::string> DesktopNameOf(Profile* profile) const = 0;
@@ -93,6 +95,7 @@ class DesktopExtensionWindows : public extensions::ardia_app_windows::Host {
     std::string state;
     std::string active;
     size_t pinned = 0;
+    gfx::Size size;
   };
 
   base::DictValue Describe(const base::DictValue& args, uint64_t app_window);

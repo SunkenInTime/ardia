@@ -607,12 +607,6 @@ impl Manager {
             .collect()
     }
 
-    pub fn relink_programs(&self, id: &str) -> Result<(), String> {
-        let result = self.programs.relink(id).map(|_| ());
-        self.env.changed();
-        result
-    }
-
     pub(super) fn unlink_programs(&self, id: &str, uninstalled: bool) {
         self.programs.unlink(id, uninstalled);
     }

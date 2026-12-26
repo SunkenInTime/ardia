@@ -31,6 +31,7 @@ struct WaylandHooks {
 
 bool IsRunningOnWayland();
 void* EngineWaylandDisplay();
+gfx::Size WaylandSizeInDip(const gfx::Size& logical_size);
 std::optional<WaylandHostWindow> WaylandHostFromSurface(
     const ArdiaEngineWindowSurface* surface);
 void RememberWaylandHost(uint64_t handle, const WaylandHostWindow& host);

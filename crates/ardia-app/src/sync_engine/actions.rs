@@ -344,6 +344,6 @@ mod tests {
             run(&engine, SyncAction::Stop { delete_data: true }),
             SyncAnswer::Done
         ));
-        assert!(!crate::sync_engine::vault::has_sync_data(&sync));
+        assert!(!crate::sync_engine::vault::has_sync_data(&sync).unwrap());
     }
 }

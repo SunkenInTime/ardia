@@ -8,7 +8,7 @@ use parking_lot::{Condvar, Mutex};
 use serde_json::json;
 
 use super::super::fake_engine::{FakeEngine, PLUGIN, WAIT, manager, plugin};
-use super::tests::{started, tracked};
+use super::tests::{reloads, started, tracked};
 use super::*;
 
 fn approved(manager: &Arc<Manager>, id: &str) {
@@ -159,4 +159,223 @@ fn scans_run_on_the_worker_and_stopping_never_waits_for_one() {
     }
     assert!(!hot.working(), "the worker lets go once its scan ends");
     assert!(hot.tracked().is_empty());
+}
+
+const WHOLE: &str = "whole";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Saved {
+    Nothing,
+    Main,
+    Import,
+    Bare,
+    Style,
+    Manifest,
+    Extension,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moment {
+    BeforeTheStart,
+    BeforeTheFirstLook,
+    AfterTheFirstLook,
+}
+
+fn whole_manifest(version: &str) -> String {
+    json!({
+        "manifest": 3, "id": WHOLE, "name": "Whole", "version": version, "main": "main.ts",
+        "capabilities": { "extensions": true, "scripts": ["https://example.com/*"] },
+        "contributes": {
+            "extensions": [{ "name": "companion", "path": "ext" }],
+            "styles": [{ "id": "page", "matches": ["https://example.com/*"], "css": ["page.css"] }],
+        },
+    })
+    .to_string()
+}
+
+fn whole_plugin(data: &Path) -> std::path::PathBuf {
+    let dir = data.join("Plugins").join(WHOLE);
+    std::fs::create_dir_all(dir.join("ext")).unwrap();
+    for (file, text) in [
+        ("plugin.json", whole_manifest("1.0.0").as_str()),
+        (
+            "main.ts",
+            "import { lib } from './lib';\nimport { bare } from './bare';\nexport const main = lib + bare;\n",
+        ),
+        ("lib.ts", "export const lib = 1;\n"),
+        ("bare", "export const bare = 1;\n"),
+        ("page.css", "body { color: red; }"),
+        ("ext/bg.js", "self.saved = 'first';\n"),
+        (
+            "ext/manifest.json",
+            r#"{"manifest_version":3,"name":"E","version":"1","background":{"service_worker":"bg.js"}}"#,
+        ),
+    ] {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+    dir
+}
+
+fn save(dir: &Path, saved: Saved) {
+    let manifest = whole_manifest("1.0.1");
+    let (file, text) = match saved {
+        Saved::Nothing => return,
+        Saved::Main => ("main.ts", "export const main = 2;\n"),
+        Saved::Import => ("lib.ts", "export const lib = 2;\n"),
+        Saved::Bare => ("bare", "export const bare = 2;\n"),
+        Saved::Style => ("page.css", "body { color: teal; }"),
+        Saved::Manifest => ("plugin.json", manifest.as_str()),
+        Saved::Extension => ("ext/bg.js", "self.saved = 'second';\n"),
+    };
+    std::fs::write(dir.join(file), text).unwrap();
+}
+
+fn runs_what_was_saved(saved: Saved, moment: Moment) {
+    let case = format!("{saved:?} {moment:?}");
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let dir = whole_plugin(data.path());
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    if moment == Moment::BeforeTheStart {
+        save(&dir, saved);
+    }
+    started(&manager, WHOLE);
+    let first = manager.running(WHOLE).unwrap();
+    let reloaded = reloads(&engine);
+    if moment == Moment::BeforeTheFirstLook {
+        save(&dir, saved);
+    }
+    let hot = watched(&manager);
+    if moment == Moment::AfterTheFirstLook {
+        save(&dir, saved);
+        if let Some(plan) = hot.rescan(WHOLE) {
+            assert_eq!(apply(&manager, WHOLE, &plan), Ok(()), "{case}");
+        }
+    }
+    assert!(manager.settle_extensions(WAIT), "{case}");
+    let running = manager.running(WHOLE).unwrap();
+    let late = moment != Moment::BeforeTheStart;
+    let restarts = matches!(
+        saved,
+        Saved::Main | Saved::Import | Saved::Bare | Saved::Manifest
+    );
+    assert_eq!(!Arc::ptr_eq(&first, &running), late && restarts, "{case}");
+    let version = if saved == Saved::Manifest {
+        "1.0.1"
+    } else {
+        "1.0.0"
+    };
+    assert_eq!(running.manifest.version, version, "{case}");
+    let css = manager.pillars(WHOLE).unwrap().scripts.lock().styles[0]
+        .css
+        .clone();
+    let teal = saved == Saved::Style;
+    assert_eq!(css.contains("teal"), teal, "{case}");
+    if !restarts {
+        let expected = usize::from(late && saved == Saved::Extension);
+        let companion = |engine: &FakeEngine| reloads(engine) - reloaded;
+        assert!(companion(&engine) >= expected, "{case}");
+        let idle = saved == Saved::Nothing || !late;
+        assert!(
+            !idle || companion(&engine) == 0,
+            "{case} reloaded for nothing"
+        );
+    }
+    let staged = super::super::staging::staged_dir(data.path(), WHOLE, "companion").unwrap();
+    let bg = std::fs::read_to_string(staged.join("bg.js")).unwrap();
+    let newer = saved == Saved::Extension;
+    assert_eq!(bg.contains("second"), newer, "{case}: {bg}");
+    manager.shutdown();
+}
+
+#[test]
+fn a_save_at_any_moment_around_the_start_ends_up_running() {
+    for saved in [
+        Saved::Nothing,
+        Saved::Main,
+        Saved::Import,
+        Saved::Bare,
+        Saved::Style,
+        Saved::Manifest,
+        Saved::Extension,
+    ] {
+        for moment in [
+            Moment::BeforeTheStart,
+            Moment::BeforeTheFirstLook,
+            Moment::AfterTheFirstLook,
+        ] {
+            runs_what_was_saved(saved, moment);
+        }
+    }
+}
+
+#[test]
+fn a_fix_saved_before_the_first_look_starts_a_plugin_that_failed() {
+    for (broken, fixed) in [
+        ("main.ts", "export const main = 2;\n"),
+        ("lib.ts", "export const lib = 2;\n"),
+    ] {
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let dir = whole_plugin(data.path());
+        match broken {
+            "main.ts" => std::fs::write(dir.join(broken), "throw new Error('typo');\n").unwrap(),
+            _ => std::fs::remove_file(dir.join(broken)).unwrap(),
+        }
+        let engine = FakeEngine::with_profiles(&["Default"]);
+        let manager = manager(data.path(), config.path(), &engine, false);
+        approved(&manager, WHOLE);
+        assert!(manager.enable(WHOLE).is_err(), "{broken}");
+        std::fs::write(dir.join(broken), fixed).unwrap();
+        let _hot = watched(&manager);
+        assert!(manager.is_running(WHOLE), "the fix in {broken} was missed");
+        assert!(manager.settle_extensions(WAIT));
+        manager.shutdown();
+    }
+}
+
+#[test]
+fn an_edited_official_plugin_goes_back_through_its_check_at_any_moment() {
+    for first_look_done in [false, true] {
+        for saved in [Saved::Main, Saved::Style, Saved::Extension] {
+            let case = format!("{saved:?}, first look done: {first_look_done}");
+            let data = tempfile::tempdir().unwrap();
+            let config = tempfile::tempdir().unwrap();
+            let engine = FakeEngine::with_profiles(&["Default"]);
+            let manager = manager(data.path(), config.path(), &engine, false);
+            let dir = manager.official_root().join(WHOLE);
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::fs::rename(whole_plugin(data.path()), &dir).unwrap();
+            started(&manager, WHOLE);
+            let staged = super::super::staging::staged_dir(data.path(), WHOLE, "companion");
+            let staged = staged.unwrap().join("bg.js");
+            let receipts = super::super::official::receipts_path(data.path());
+            std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
+            let receipt = json!({ "sha256": "a".repeat(64), "version": "1.0.0", "digest": "d" });
+            let stored = json!({ "version": 1, "plugins": { WHOLE: receipt } });
+            std::fs::write(receipts, stored.to_string()).unwrap();
+            let hot = if first_look_done {
+                let hot = watched(&manager);
+                save(&dir, saved);
+                let plan = hot.rescan(WHOLE).expect("the edit is seen");
+                assert!(plan.restarts_runtime(), "{case}");
+                assert!(apply(&manager, WHOLE, &plan).is_err(), "{case}");
+                hot
+            } else {
+                save(&dir, saved);
+                watched(&manager)
+            };
+            assert!(manager.settle_extensions(WAIT), "{case}");
+            let unseen = saved == Saved::Extension && !first_look_done;
+            assert_eq!(manager.is_running(WHOLE), unseen, "{case}");
+            let bg = std::fs::read_to_string(&staged).unwrap_or_default();
+            assert!(
+                !bg.contains("second"),
+                "{case}: unchecked files reached the engine"
+            );
+            drop(hot);
+            manager.shutdown();
+        }
+    }
 }

@@ -778,12 +778,34 @@ fn waiting_to_ask_a_page_again_never_keeps_the_app_alive() {
     let tab = h.open("https://lemonde.fr/");
     h.shows("fr", &[]);
     h.loaded(&tab);
+    lets_go_of_the_app(h);
+}
+
+fn lets_go_of_the_app(h: Harness) {
     let app = Arc::downgrade(&h.app);
     drop(h);
     let deadline = Instant::now() + Duration::from_secs(10);
     while app.upgrade().is_some() {
         assert!(Instant::now() < deadline, "the wait still holds the app");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn keeping_a_page_translated_never_keeps_the_app_alive() {
+    for reloading in [false, true] {
+        let h = Harness::new(false);
+        let tab = h.open("https://lemonde.fr/");
+        h.loaded(&tab);
+        h.app
+            .send(HostCommand::SiteAnswer(tab.clone(), SiteAnswer::Translate));
+        h.pump();
+        assert!(h.app.translate_view(&tab).translated);
+        if reloading {
+            h.loading(&tab, true);
+            assert!(h.app.translate_view(&tab).translated);
+        }
+        lets_go_of_the_app(h);
     }
 }
 

@@ -6387,18 +6387,7 @@ impl BrowserWindowView {
                     }
                 },
             ))
-            .capture_key_down(cx.listener(|view, event: &gpui::KeyDownEvent, window, cx| {
-                let active = view
-                    .state
-                    .active_tab(view.window_id.as_str())
-                    .map(|tab| tab.id.clone());
-                if let Some(tab) = active
-                    && crate::media::share::picker_key(&view.host, &tab, &event.keystroke.key)
-                {
-                    cx.stop_propagation();
-                    window.refresh();
-                }
-            }))
+            .capture_key_down(cx.listener(Self::share_picker_takes_key))
             .on_key_down(cx.listener(Self::tab_into_toast))
             .on_key_down(cx.listener(Self::unused_key_runs_extension))
             .on_key_down(cx.listener(Self::key_opens_extension_bar))

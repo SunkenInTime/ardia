@@ -572,16 +572,19 @@ impl Tx<'_> {
         let restore_taken = tab.page.pending_restore().is_some()
             && (update.history_taken || matches!(update.engine_tab_id, Some(Some(_))));
         let gains_page = update.url.is_some() && !tab.page.has_page();
+        let forgets_home = update.url.is_some() && tab.went_home_at.is_some();
         let page_made = update
             .opened_by_page
             .is_some_and(|by_page| by_page != tab.live.opened_by_page);
-        let topics = if persisted || cosmetic || restore_taken || gains_page || page_made {
-            Topics::TABS | Topics::LIVE
-        } else {
-            Topics::LIVE
-        };
+        let topics =
+            if persisted || cosmetic || restore_taken || gains_page || forgets_home || page_made {
+                Topics::TABS | Topics::LIVE
+            } else {
+                Topics::LIVE
+            };
         let now = self.now;
-        self.edit_tab(id, topics, !persisted && !restore_taken, |t| {
+        let cosmetic_only = !persisted && !restore_taken && !forgets_home;
+        self.edit_tab(id, topics, cosmetic_only, |t| {
             t.note_link_navigation(&update, now);
             t.update_new_tab_home(&update);
             if restore_taken || persisted {
@@ -596,6 +599,7 @@ impl Tx<'_> {
                     t.page.request(requested);
                 }
                 t.url = url;
+                t.went_home_at = None;
                 t.live.navigation = None;
             }
             if let Some(title) = update.title {

@@ -162,7 +162,10 @@ class ArdiaRustApp : Application(), SyncOwner {
         scope.launch {
             sync.received.collect { notices -> browser.notice(if (notices.size == 1) "Tab from ${notices[0].device}" else "${notices.size} tabs from your devices") }
         }
-        scope.launch { store.maintain() }
+        scope.launch {
+            store.maintain()
+            browser.pictures.deleteUnowned(store.tabs)
+        }
         browser.runAutoArchive()
         browser.engine.prepareNewWebView()
         AppUpdates.start(this, scope, browser::openSettings)
@@ -197,6 +200,7 @@ class ArdiaRustApp : Application(), SyncOwner {
         FaviconCache.trimImages(level)
         val ready = launchState.value as? Launch.Ready ?: return
         ready.browser.pictures.trimImages(level)
+        ready.browser.pictures.trimPrivate(level)
         scope.launch(Dispatchers.IO) { ready.browser.store.core.trimMemory() }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) ready.browser.engine.discardBackgroundPages()
     }

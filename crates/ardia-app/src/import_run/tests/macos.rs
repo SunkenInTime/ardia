@@ -37,6 +37,53 @@ fn the_safari_export_brings_bookmarks_history_and_passwords() {
 }
 
 #[test]
+fn a_safari_export_says_which_of_its_files_couldnt_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bookmarks = b"<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<DL><p><DT><A HREF=\"https://a.example/\">A</A></DL><p>";
+    let files =
+        ["Bookmarks.html", "History.json", "Passwords.csv"].map(|name| dir.path().join(name));
+    std::fs::write(&files[0], bookmarks).unwrap();
+    std::fs::write(&files[1], r#"{"history":[]}"#).unwrap();
+    std::fs::write(&files[2], "Title,URL,Username,Password,Notes,OTPAuth\n").unwrap();
+    let plan = ImportPlan {
+        source_id: SAFARI_EXPORT.into(),
+        source_name: "Safari".into(),
+        kinds: vec!["bookmarks".into(), "history".into(), "passwords".into()],
+        file: Some(dir.path().display().to_string()),
+        ..Default::default()
+    };
+    let notes = || {
+        let read = read_plan(&plan, None, &AtomicBool::new(false)).unwrap();
+        (
+            read[0].notes.join(" "),
+            read[0].bookmarks.as_ref().is_some_and(Result::is_ok),
+        )
+    };
+    assert_eq!(notes(), (String::new(), true));
+    let lock = |file: &std::path::Path| {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    };
+    lock(&files[2]);
+    let (note, bookmarks_read) = notes();
+    assert!(bookmarks_read && note.starts_with("Some of the Safari export wasn't imported."));
+    assert!(note.contains("Couldn't read Passwords.csv: ") && !note.contains("more problem"));
+    lock(&files[1]);
+    assert!(notes().0.contains("(and 1 more problem)"));
+    lock(&files[0]);
+    std::fs::write(
+        dir.path().join("Passwords 2.csv"),
+        "Title,URL,Username,Password,Notes,OTPAuth\n",
+    )
+    .unwrap();
+    let (note, bookmarks_read) = notes();
+    assert!(
+        !bookmarks_read && !note.contains("Bookmarks.html"),
+        "bookmarks fail by themselves"
+    );
+}
+
+#[test]
 fn safari_direct_reads_the_library_folder() {
     let plan = ImportPlan {
         source_id: SAFARI.into(),

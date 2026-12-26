@@ -37,7 +37,7 @@ workflows don't obey it yet (#13659). The switch is a file on the `ci-lane` bran
 
 | Label | Machine | Used for |
 | - | - | - |
-| `ubuntu-24.04-arm` | Native arm64 | reserved for lightweight native ARM64 checks |
+| `ubuntu-24.04-arm` | Native arm64 | `scripts/agent/run --runner ubuntu-24.04-arm`; otherwise reserved for lightweight native ARM64 checks |
 | `ubuntu-24.04` | 4 vCPU, 16 GB | the Land gate, vouch, CLA, stale, the PR shepherd, caches, every `gate`, `changes`, `plan`, `identity`, `coverage`, `tables` and verdict job, `checks.yml`, conventions, the site and telemetry deploys, symbolication, the engine bots, `gpui.yml`'s `GPUI Linux shards` check, the `linux.yml` and `windows.yml` GPUI jobs of a pull request that skips the package build, the Windows source pack, the release's `preflight`, `checks`, `checks-macos`, `linux-sign`, `linux-rpm-sign`, `windows-sign`, `publish` and `aur`, the iPhone release's App Store Connect jobs |
 | `macos-26` | M1, 3 vCPU, 7 GB | `release.yml` `sign-package` and `intel-sign-package` (signing, notarization, packaging and symbols), `appcast-deltas` and `intel-appcast-deltas` (Sparkle deltas and feed generation), `gpui-invariants`, `gpui-smoke` and `gpui-update-smoke`, `ios-release.yml` `upload` (App Store Connect TestFlight `.ipa` upload via `xcrun altool`), `macos-tests (signed)`, `macos-scripts.yml` `test`, `scripts/agent/run --runner macos-26` on CI |
 | `macos-15` | M1, 3 vCPU, 7 GB | only `scripts/agent/run --runner macos-15`, by hand, to try something on the oldest macOS GitHub still has (Ardia supports 14 and later); no Cargo cache |
@@ -258,10 +258,18 @@ execution environment.
   (#16874). The PR shepherd starts `windows.yml` on `main` with `build=x64-app` when neither the last `windows-app-cache-saved`
   artifact, its own last start nor the last manual run of `windows.yml` on `main` is under 45 minutes old. A cron can't do this: GitHub ran `caches.yml`'s 15-minute schedule
   every 4 to 8 hours. Main pushes alone left the cache over an hour old 31% of the time.
-- Blacksmith also drops the Arm64 app cache, within minutes to hours of a save. `main`'s Arm64 builds upload the archive they
-  just packed as the unzipped artifact `windows-arm64-cargo-<toolchain>.tar.zst`, kept 3 days, after their binaries and cache.
+- The 45 minutes don't cover every drop. On 2026-12-26 Blacksmith twice dropped every Windows x64 cache, the engine's included,
+  within 29 and 35 minutes of `main`'s last save, and builds took 179 to 216 seconds instead of 10 to 75 (#17575). It drops the Arm64 app
+  cache too. So `main`'s x64 and Arm64 builds upload the archive they just packed as the unzipped artifact
+  `windows-<cpu>-cargo-<toolchain>.tar.zst`, kept 3 days, after their binaries and cache.
   `rust-env`'s `fallback_artifact` restores the newest one from `main` in 16 parallel parts, only when no cache matched, while Rust installs (#17246).
   Join the parts into a file before unpacking: piping them through Git Bash's `cat` into Windows `tar` took 135 seconds, a file 17.
+- `GPUI Windows (x64)` does the same for its test cache, which Blacksmith dropped 22 minutes after a save (#17583). `main` uploads
+  `gpui-windows-cargo-cache-x64-<toolchain>.tar.zst`, kept 2 days, after the `gpui-windows-cache-saved` marker. At 3.7 to 3.9 GB it adds
+  about 33 seconds to a `main` run that saves. A 3.5 GB copy restored in 49 to 60 seconds on a fresh runner, and a cold build took 268. 40 parts were no faster than 16.
+  `fallback_workflow` names the one workflow whose `main` runs may supply a copy, so `gpui.yml` and `windows.yml` never restore
+  each other's. The cache carries its lockfile hash in `target/gpui-lock-hash`: a copy has no cache key to show it, and a focused build
+  must turn on `UNIFY_CRATES` when it matches, or Cargo rebuilds dependencies with other features.
 - On a warm macOS or Windows test build, select `ardia-test-features` alongside the requested packages.
   Focused Windows pushes also need it on a lockfile miss so the next full PR can reuse the saved dependency
   features. Keep fresh tests for packages used only for feature unification when pruning a scoped cache.

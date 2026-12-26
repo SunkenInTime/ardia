@@ -17,9 +17,11 @@ mod extraction;
 mod interrupted;
 mod parts;
 mod superseded;
+mod turns;
 pub use apply_records::ApplyRecords;
 pub use drops::drop_keys;
 pub use parts::{Outline, Overview, PART_BYTES};
+pub use turns::put_back;
 
 pub type Origin = (String, u64);
 
@@ -143,6 +145,7 @@ pub struct ScopeRuntime {
     replaced: Option<interrupted::Replaced>,
     lost: HashMap<String, interrupted::Lost>,
     interruptions: u32,
+    snapshot_wait: Option<turns::Wait>,
 }
 
 impl std::fmt::Debug for ScopeRuntime {
@@ -849,6 +852,7 @@ pub struct ScopeOptions<'a> {
     pub compact_after_logs: usize,
     pub compact_log_share: f64,
     pub compact_interval: Millis,
+    pub snapshot_turn: Millis,
     pub prune_grace: Millis,
     pub damaged_give_up: Millis,
     pub persist: Option<Box<Persist<'a>>>,
@@ -888,6 +892,7 @@ impl Default for ScopeOptions<'_> {
             compact_after_logs: 400,
             compact_log_share: 0.25,
             compact_interval: 10 * 60_000,
+            snapshot_turn: turns::TURN,
             prune_grace: 60 * 60_000,
             damaged_give_up: 86_400_000,
             persist: None,
@@ -1690,7 +1695,7 @@ pub fn compact(
     options: &mut ScopeOptions,
     force: bool,
 ) -> Result<bool, TransportError> {
-    if !force && !compaction_due(state, now, options) {
+    if !force && !state.may_write_snapshot(device, now, options) {
         let wait = transport.removal_wait(options.prune_grace);
         let ids = superseded::files(&state.files, now, wait);
         let _ = prune(state, transport, scope, ids);

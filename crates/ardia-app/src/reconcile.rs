@@ -584,6 +584,7 @@ impl AppCoordinator {
                     window,
                     ardia_platform::HostWindowHandle::from_ptr(native.as_ptr()),
                 );
+                self.sync_extension_windows_now();
                 self.hold_wanted_pages();
                 self.mark_dirty();
             }
@@ -5524,6 +5525,9 @@ mod tests {
                 "tab.op" if args["op"] == "nativeView" => json!({
                     "handle": (self.0.next_view.fetch_add(1, Ordering::Relaxed) + 4096).to_string()
                 }),
+                "host.info" if self.0.backend == EngineBackend::Linux => {
+                    json!({ "capabilities": ["ArdiaShell.extensionWindows"] })
+                }
                 _ => json!({ "ok": true }),
             };
             done(Ok(reply));
@@ -8816,6 +8820,41 @@ mod tests {
             .unwrap()
             .window
             .expect("a window")
+    }
+
+    #[test]
+    fn a_new_linux_window_is_described_to_extensions_before_its_first_tab() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let window = h
+            .app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://described-first.test/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("a second window");
+        attach_window(&h, &window, 0x80);
+        h.pump_all();
+        let calls = h.transport.calls.lock();
+        let windows = h.transport.call_windows.lock();
+        let first = |wanted: &dyn Fn(&str, &Value) -> bool| {
+            calls
+                .iter()
+                .zip(windows.iter())
+                .position(|((verb, args), window)| *window == 0x80 && wanted(verb, args))
+        };
+        let described = first(&|verb, args| verb == "window.op" && args["op"] == "extensionWindow");
+        let created = first(&|verb, _| verb == "tab.create");
+        assert!(
+            described.is_some() && created.is_some() && described < created,
+            "described {described:?}, first tab {created:?}: {calls:?} {windows:?}"
+        );
     }
 
     fn attach_window(h: &SlotApp, window: &WindowId, handle: usize) -> EngineWindowId {

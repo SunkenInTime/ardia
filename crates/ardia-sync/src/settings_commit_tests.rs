@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
-use ardia_state::sync_engine::scope::{ScopeState, SyncRecord};
+use ardia_state::sync_engine::scope::{
+    FileKind, FileMeta, Listing, ScopeOptions, ScopeState, SyncRecord, Transport, TransportError,
+    compact,
+};
 use ardia_state::{BrowserState, BrowserStore};
 use serde_json::Value;
 
@@ -617,4 +620,66 @@ fn a_step_that_fails_after_its_compaction_keeps_the_unsaved_change_for_the_next_
     );
     assert!(!landed.scopes.contains_key("bulk2"));
     assert!(on.inner.lock().scopes.contains_key("bulk3"));
+}
+
+struct AnyFolder;
+
+impl Transport for AnyFolder {
+    fn write(&self, _: &str, _: &str) -> Result<String, TransportError> {
+        Ok("written here".to_owned())
+    }
+    fn read(&self, _: &str, _: &[String]) -> Result<Listing, TransportError> {
+        unreachable!()
+    }
+    fn remove(&self, _: &str, _: &[String]) -> Result<(), TransportError> {
+        Ok(())
+    }
+}
+
+fn due_for_a_snapshot_after_another_computer() -> ScopeState {
+    let mut state = ScopeState::default();
+    let file = |k: FileKind, s: Option<u64>| FileMeta {
+        d: "A".to_owned(),
+        vv: (k == FileKind::Snapshot).then(Default::default),
+        k,
+        s,
+        at: 1_790_000_000_000,
+        b: Some(100),
+    };
+    state.vv.extend([("A".to_owned(), 41), ("B".to_owned(), 1)]);
+    let old = file(FileKind::Snapshot, None);
+    state.files.insert("old snapshot".to_owned(), old);
+    for s in 1..=41 {
+        let log = file(FileKind::Log, Some(s));
+        state.files.insert(format!("log {s}"), log);
+    }
+    state
+}
+
+#[test]
+fn going_back_to_the_saved_state_keeps_a_computers_wait_for_its_turn() {
+    let _quiet = ardia_telemetry::test_client::quiet_unless_counting();
+    for reloads in [0, 1, 3] {
+        let (_data, _folder, _fs, on) = set_up(RealFs.read_cap());
+        let state = due_for_a_snapshot_after_another_computer();
+        on.inner.lock().scopes.insert("turns".to_owned(), state);
+        on.save();
+        let writes = |through_sleep: fn() -> i64| {
+            let mut options = ScopeOptions {
+                through_sleep,
+                ..ScopeOptions::default()
+            };
+            let now = 1_790_010_000_000;
+            let mut inner = on.inner.lock();
+            let state = inner.scopes.get_mut("turns").unwrap();
+            assert_eq!(state.files.len(), 42);
+            compact(state, &AnyFolder, "turns", "B", now, &mut options, false).unwrap()
+        };
+        assert!(!writes(|| 0), "it's the other computer's turn first");
+        for _ in 0..reloads {
+            on.reload_from_head();
+        }
+        assert!(!writes(|| 119_999));
+        assert!(writes(|| 120_000), "{reloads} reloads");
+    }
 }

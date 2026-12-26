@@ -2016,8 +2016,8 @@ impl SettingsWindowView {
             "settings:keySearch" => self.search_by_keys(window, cx),
             other if other.starts_with("settings:relinkPrograms:") => {
                 let plugin = &other["settings:relinkPrograms:".len()..];
-                if let Err(problem) = self.host.relink_programs(plugin) {
-                    log::debug!("programs for {plugin} weren't relinked: {problem}");
+                if self.host.relink_programs(plugin).is_none() {
+                    log::debug!("programs for {plugin} have nothing to link, or are being linked");
                 }
                 cx.notify();
             }

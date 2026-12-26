@@ -1379,7 +1379,109 @@ fn a_link_in_the_lease_folder_is_no_lease() {
     let lease = folder.join(LEASES).join(std::process::id().to_string());
     std::os::unix::fs::symlink("elsewhere", &lease).unwrap();
     assert!(!is_leased(&folder));
-    assert!(std::fs::symlink_metadata(&lease).is_err(), "it is swept");
+    assert!(std::fs::symlink_metadata(&lease).is_ok(), "it stays");
+}
+
+#[test]
+fn a_lease_taken_at_any_point_of_a_look_is_never_deleted() {
+    const PIDS: [u32; 3] = [101, 102, 103];
+    for replaces_the_file in [false, true] {
+        for checks_before in 0..PIDS.len() {
+            for taken in PIDS {
+                let s = scratch();
+                let leases = s.root.join(LEASES);
+                crate::test_folders::create_dir_all(&leases).unwrap();
+                for pid in PIDS {
+                    std::fs::write(leases.join(pid.to_string()), format!("{pid} old\n")).unwrap();
+                }
+                let lease = leases.join(taken.to_string());
+                let new = format!("{taken} new\n");
+                let checked = std::cell::Cell::new(0);
+                leases::any_lease_held(std::fs::read_dir(&leases).unwrap(), |_, token| {
+                    if checked.replace(checked.get() + 1) == checks_before {
+                        if replaces_the_file {
+                            let fresh = leases.join(".fresh.tmp");
+                            std::fs::write(&fresh, &new).unwrap();
+                            std::fs::rename(&fresh, &lease).unwrap();
+                        } else {
+                            std::fs::write(&lease, &new).unwrap();
+                        }
+                    }
+                    token == Some("new")
+                });
+                assert!(checked.get() > checks_before, "the lease was taken");
+                assert_eq!(
+                    std::fs::read_to_string(&lease).ok().as_ref(),
+                    Some(&new),
+                    "pid {taken} after {checks_before} checks, replacing: {replaces_the_file}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn looking_for_a_live_lease_never_changes_the_lease_folder() {
+    let me = std::process::id();
+    let mine = crate::plugins::os_fs::holder_text(me);
+    let leases_of_mine = [
+        (None, false),
+        (Some(mine), true),
+        (Some(String::new()), true),
+        (Some(format!("{me} 1.000000\n")), false),
+        (Some("1\n".to_owned()), false),
+        (Some("9".repeat(200)), false),
+    ];
+    let others = [
+        (format!("{}", u32::MAX - 7), "4294967288\n"),
+        ("0".to_owned(), ""),
+        ("notes".to_owned(), "kept"),
+        (format!(".{me}.1-2.tmp"), "half"),
+    ];
+    let listed = |leases: &Path| {
+        let mut all: Vec<_> = std::fs::read_dir(leases)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+            .collect();
+        all.sort();
+        all
+    };
+    for (text, live) in &leases_of_mine {
+        for chosen in 0..1 << others.len() {
+            let s = scratch();
+            let folder = s.root.join("version");
+            let leases = folder.join(LEASES);
+            crate::test_folders::create_dir_all(&leases).unwrap();
+            if let Some(text) = text {
+                std::fs::write(leases.join(me.to_string()), text).unwrap();
+            }
+            for (at, (name, text)) in others.iter().enumerate() {
+                if chosen >> at & 1 == 1 {
+                    std::fs::write(leases.join(name), text).unwrap();
+                }
+            }
+            let before = listed(&leases);
+            assert_eq!(is_leased(&folder), *live, "{text:?} with {chosen:b}");
+            assert_eq!(listed(&leases), before, "{text:?} with {chosen:b}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_whose_folder_cant_be_read_to_the_end_never_passes() {
+    let s = scratch();
+    let copy = s.root.join("copy");
+    crate::test_folders::create_dir_all(&copy).unwrap();
+    let program = copy.join("kit");
+    std::fs::write(&program, b"kit").unwrap();
+    crate::fs_modes::set_mode(&program, 0o644).unwrap();
+    let whole = || std::fs::read_dir(&copy).unwrap();
+    let cut_short = || whole().chain([Err(std::io::Error::other("read failed"))]);
+    assert!(tree::are_plain(whole(), true));
+    assert!(!tree::are_plain(cut_short(), true));
+    assert!(tree::seal_all(whole()));
+    assert!(!tree::seal_all(cut_short()));
 }
 
 #[test]

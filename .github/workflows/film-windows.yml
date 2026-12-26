@@ -30,6 +30,7 @@ jobs:
           sparse-checkout: |
             /film-windows/
             /version.env
+            /scripts/ci/clear-windows-desktop.ps1
             /scripts/windows/*.ps1
             /scripts/windows/engine/prebuilt.json
             /scripts/windows/engine/inputs/Ardia.ico

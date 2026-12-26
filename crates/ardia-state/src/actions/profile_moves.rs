@@ -1,109 +1,8 @@
-use super::pin_mirror::is_regular;
-use super::tab_mirror::regular_order;
 use super::*;
 
 type Arrivals = HashMap<(WindowId, u8), TabId>;
 
-pub(super) fn shows_profile(s: &BrowserState, window: &WindowId, profile: &ProfileId) -> bool {
-    s.windows.get(window).is_some_and(|w| {
-        w.tab_ids
-            .iter()
-            .any(|t| s.tabs.get(t).is_some_and(|t| &t.profile_id == profile))
-    })
-}
-
-pub(super) fn windows_moved_out(
-    s: &BrowserState,
-    prev: &BrowserState,
-    windows: &[WindowId],
-) -> Vec<(ProfileId, WindowId)> {
-    let mut out = Vec::new();
-    for window in windows {
-        let was = prev.windows.get(window).map_or(&[][..], |w| &w.tab_ids);
-        for t in was.iter().filter_map(|t| prev.tabs.get(t)) {
-            let now = s.tabs.get(&t.id).filter(|now| &now.window_id == window);
-            let moved = now.is_some_and(|now| now.profile_id != t.profile_id);
-            let left = (t.profile_id.clone(), window.clone());
-            if moved && !out.contains(&left) && !shows_profile(s, window, &t.profile_id) {
-                out.push(left);
-            }
-        }
-    }
-    out
-}
-
 impl Tx<'_> {
-    pub(super) fn settle_shared_tabs(&mut self, prev: &BrowserState) {
-        let left = if Arc::ptr_eq(&self.s.tabs, &prev.tabs) {
-            Vec::new()
-        } else {
-            windows_moved_out(self.s, prev, &regular_order(self.s))
-        };
-        self.mirror_tabs(prev);
-        if !left.is_empty() {
-            self.keep_pages_left_behind(prev, &left);
-        }
-    }
-
-    fn keep_pages_left_behind(&mut self, prev: &BrowserState, left: &[(ProfileId, WindowId)]) {
-        let mut kept = HashSet::new();
-        for (profile, pins) in &self.s.persisted.parked_pins {
-            for t in pins.tabs.iter().map(|t| &t.snapshot) {
-                let urls = [Some(t.url.as_str()), t.pinned_url.as_deref()];
-                kept.extend(urls.into_iter().flatten().map(|url| (profile, url)));
-            }
-        }
-        let open = self.s.tabs.values();
-        for t in open.filter(|t| is_regular(self.s.windows.get(&t.window_id))) {
-            let was = prev
-                .tabs
-                .get(&t.id)
-                .map_or(&t.profile_id, |t| &t.profile_id);
-            for profile in [&t.profile_id, was] {
-                let urls = [Some(t.url.as_str()), t.pinned_url.as_deref()];
-                kept.extend(urls.into_iter().flatten().map(|url| (profile, url)));
-            }
-        }
-        let listed: HashSet<&EntryId> = prev.closed.tabs.iter().map(|c| &c.id).collect();
-        let mut batch = None;
-        let now_listed = self.s.closed.tabs.iter();
-        for c in now_listed.filter(|c| !listed.contains(&c.id)) {
-            kept.insert((&c.tab.profile_id, &c.tab.url));
-            batch = batch.or_else(|| c.close_batch.clone());
-        }
-        let batch = batch.unwrap_or_else(|| self.ids.next("batch"));
-        let entries: Vec<ClosedTab> = prev
-            .tabs
-            .values()
-            .filter(|t| left.iter().any(|(profile, _)| *profile == t.profile_id))
-            .filter(|t| is_regular(prev.windows.get(&t.window_id)))
-            .filter(|t| !crate::tabs::is_blank_address(&t.url))
-            .filter(|t| !crate::tabs::is_new_tab_url(&t.url))
-            .filter(|t| kept.insert((&t.profile_id, &t.url)))
-            .map(|t| {
-                let mut page = (**t).clone();
-                page.pin = None;
-                page.pinned_url = None;
-                page.pinned_favicon = None;
-                page.pin_key = None;
-                ClosedTab {
-                    tab_id: Some(t.id.clone()).filter(|id| !self.s.tabs.contains_key(id)),
-                    group: None,
-                    parents: Vec::new(),
-                    ..self.closed_entry(&page, Some(&batch), false)
-                }
-            })
-            .collect();
-        if entries.is_empty() {
-            return;
-        }
-        let closed = self.closed_mut();
-        for c in closed.tabs.iter_mut().filter(|c| !listed.contains(&c.id)) {
-            c.close_batch.get_or_insert_with(|| batch.clone());
-        }
-        closed.push_tabs(entries);
-    }
-
     pub(super) fn move_tabs_to_profile(
         &mut self,
         tabs: &[TabId],
@@ -257,15 +156,9 @@ impl Tx<'_> {
             .filter(|v| v.tab_ids().iter().all(|t| members.contains(t)))
             .cloned()
             .collect();
-        let taken = self.pin_keys_in(profile);
         let mut arrivals = Arrivals::new();
         for id in &g.tab_ids {
-            if self.move_tab_into_profile(id, profile, None, &mut arrivals)
-                && taken.contains(self.s.tabs[id].pin_key())
-            {
-                let key = self.ids.tab().as_str().to_owned();
-                self.edit_tab(id, Topics::TABS, false, |t| t.pin_key = Some(key))?;
-            }
+            self.move_tab_into_profile(id, profile, None, &mut arrivals);
         }
         let arrived = |s: &BrowserState, id: &TabId| {
             s.tabs
@@ -361,15 +254,6 @@ impl Tx<'_> {
             self.switch_to(&last);
         }
         Ok(())
-    }
-
-    fn pin_keys_in(&self, profile: &ProfileId) -> HashSet<String> {
-        let here = self.s.tabs.values().filter(|t| t.profile_id == *profile);
-        let mut keys: HashSet<String> = here.map(|t| t.pin_key().to_owned()).collect();
-        if let Some(parked) = self.s.persisted.parked_pins.get(profile) {
-            keys.extend(parked.tabs.iter().map(|t| t.id.clone()));
-        }
-        keys
     }
 
     fn place_group(&mut self, group: &GroupId, place: &GroupPlace) -> Result<(), ActionError> {

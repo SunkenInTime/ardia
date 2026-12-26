@@ -252,6 +252,16 @@ fn a_version_whose_leases_cant_be_read_is_kept() {
 }
 
 #[test]
+fn looking_for_a_live_lease_in_an_old_install_removes_none() {
+    let s = scratch();
+    let leases = ardia_fs::atomic::open_dir(&s.root).unwrap();
+    let gone = (u32::MAX - 7).to_string();
+    std::fs::write(s.root.join(&gone), "").unwrap();
+    assert!(!os::any_live_lease(&leases, vec![gone.clone()]));
+    assert!(s.root.join(&gone).exists());
+}
+
+#[test]
 fn an_old_lease_whose_details_cant_be_read_counts_as_live() {
     let s = scratch();
     let leases = ardia_fs::atomic::open_dir(&s.root).unwrap();

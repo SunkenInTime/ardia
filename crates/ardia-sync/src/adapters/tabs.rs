@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::sync::SyncDoc;
 use ardia_state::sync_engine::scope::{Adapter, ApplyRecords, ExtractContext, Extraction};
+use ardia_state::sync_engine::title_rest::TitleRest;
 use ardia_state::sync_engine::{IndexMap, IndexSet};
 use ardia_state::windows::{Toast, ToastKind, WindowKind};
 use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
@@ -87,6 +88,15 @@ impl DeviceTabsAdapter {
     }
 }
 
+fn with_title_rest<T>(
+    cx: &CycleContext,
+    profile: &ProfileId,
+    f: impl FnOnce(&mut TitleRest) -> T,
+) -> T {
+    let slot = format!("device-tab-titles:{}", profile.as_str());
+    f(cx.memory.lock().slot::<TitleRest>(&slot))
+}
+
 pub fn device_tabs_value(state: &BrowserState, profile: &ProfileId, name: &str) -> Value {
     let mut open: Vec<&std::sync::Arc<ardia_state::tabs::Tab>> = state
         .tabs
@@ -122,20 +132,32 @@ impl Adapter for DeviceTabsAdapter {
             return None;
         }
         self.cx.view.profile_view(&self.profile)?;
-        Some(self.cx.view.state_token())
+        let waits = with_title_rest(&self.cx, &self.profile, |titles| titles.waits());
+        (!waits).then(|| self.cx.view.state_token())
     }
 
-    fn extract(&mut self, _cx: &ExtractContext) -> Option<Extraction> {
+    fn extract(&mut self, cx: &ExtractContext) -> Option<Extraction> {
         let mine = self.key.clone();
-        let mut values = IndexMap::new();
-        if !self.retired {
-            let state = self.cx.view.profile_view(&self.profile)?;
-            values.insert(
-                self.key.clone(),
-                device_tabs_value(&state, &self.profile, &self.cx.device_name),
-            );
+        if self.retired {
+            return Some(Extraction::of(IndexMap::new()).ignoring(move |key| key != mine));
         }
-        Some(Extraction::of(values).ignoring(move |key| key != mine))
+        let state = self.cx.view.profile_view(&self.profile)?;
+        let mut list = device_tabs_value(&state, &self.profile, &self.cx.device_name);
+        let (told, now) = (cx.base(&mine), cx.now);
+        let sends = with_title_rest(&self.cx, &self.profile, |titles| {
+            titles.hold(&mut list, told.as_ref(), now)
+        });
+        let values = IndexMap::from_iter([(mine.clone(), list)]);
+        let (cycle, profile, published) = (self.cx.clone(), self.profile.clone(), mine.clone());
+        Some(
+            Extraction::of(values)
+                .ignoring(move |key| key != mine)
+                .on_published(move |keys| {
+                    if keys.contains(&published) {
+                        with_title_rest(&cycle, &profile, |titles| titles.sent(sends, now));
+                    }
+                }),
+        )
     }
 
     fn apply(
@@ -808,6 +830,55 @@ mod tests {
 
     fn key_set<const N: usize>(keys: [&String; N]) -> IndexSet<String> {
         keys.into_iter().cloned().collect()
+    }
+
+    #[test]
+    fn a_page_that_keeps_changing_its_title_does_not_make_every_sync_write() {
+        use crate::adapters::tests_support::{MemoryTransport, run_cycle_with_clock};
+        use ardia_state::actions::PageUpdate;
+        let (cx, profile, win) = mac_window(None, "https://chat.example/");
+        let tab = cx.host.state().windows[&win].tab_ids[0].clone();
+        let shows = |page: &str, title: &str| {
+            let update = PageUpdate {
+                url: Some(format!("https://chat.example/{page}")),
+                title: Some(title.to_owned()),
+                ..PageUpdate::default()
+            };
+            let tab = tab.clone();
+            cx.host
+                .dispatch(Action::UpdatePage { tab, update })
+                .expect("the page changes");
+        };
+        let folder = MemoryTransport::default();
+        let mut scope = ardia_state::sync_engine::ScopeState {
+            joined: true,
+            ..Default::default()
+        };
+        let mut sent_after = |seconds: i64| {
+            let now = 1_790_000_000_000 + seconds * 1000;
+            let tabs = DeviceTabsAdapter::new(&cx, &profile, false);
+            let list: Vec<Box<dyn Adapter>> = vec![Box::new(tabs)];
+            run_cycle_with_clock(&folder, "p:x", &mut scope, "mac-a", list, &move || now);
+            let ops = folder.all_ops().into_iter();
+            ops.filter(|(key, _)| key == "tabs:mac-a")
+                .map(|(_, list)| list["tabs"][0]["t"].as_str().unwrap_or("?").to_owned())
+                .collect::<Vec<_>>()
+        };
+        for n in 0..40 {
+            shows("", &format!("{n} new"));
+            let sent = sent_after(n * 15);
+            let expected = ["0 new", "1 new"];
+            assert_eq!(sent, expected[..sent.len().min(2)], "sync {n}");
+            assert_eq!(sent.len(), if n == 0 { 1 } else { 2 }, "sync {n}");
+        }
+        assert_eq!(sent_after(614).len(), 2);
+        assert_eq!(sent_after(615)[2..], ["39 new"], "nothing else changed");
+        shows("", "resting");
+        assert_eq!(sent_after(616).len(), 3);
+        shows("other", "Loading");
+        assert_eq!(sent_after(617)[3..], ["Loading"]);
+        shows("other", "Other");
+        assert_eq!(sent_after(618)[4..], ["Other"]);
     }
 
     #[test]

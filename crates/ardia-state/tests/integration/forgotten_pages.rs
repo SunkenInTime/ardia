@@ -70,6 +70,7 @@ fn world(sync_tabs: bool) -> World {
         deleted_groups: vec![group("deleted", &["kept", "gone"])].into(),
         cleaned_tabs: vec![tab("gone", "default"), tab("kept", "default")].into(),
         private_cleaned: Default::default(),
+        ..ClosedLists::default()
     });
     w
 }

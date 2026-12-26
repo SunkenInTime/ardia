@@ -31,7 +31,7 @@ fn of_group(entry: &ClosedGroup) -> impl Iterator<Item = (&ProfileId, &str)> {
 }
 
 impl ClosedLists {
-    fn history_keys(
+    pub(super) fn history_keys(
         &self,
         wanted: impl Fn(&EntryId) -> bool + Copy,
     ) -> impl Iterator<Item = (&ProfileId, &str)> {
@@ -56,32 +56,18 @@ impl ClosedLists {
     }
 }
 
-pub fn history_keys_of(state: &BrowserState, entries: &HashSet<EntryId>) -> HistoryKeys {
-    let mut seen = HashSet::new();
-    state
-        .closed
-        .history_keys(|id| entries.contains(id))
-        .filter(|(profile, key)| !profile.is_incognito() && !key.is_empty())
-        .filter(|(profile, key)| seen.insert((*profile, *key)))
-        .map(|(profile, key)| (profile.clone(), key.to_owned()))
-        .collect()
-}
-
 pub fn drop_history_keys_in_use(state: &BrowserState, keys: &mut HistoryKeys) {
     let parked = state
         .persisted
         .parked_pins
         .values()
         .flat_map(|park| &park.tabs);
-    let used: HashSet<&str> =
-        state
-            .tabs
-            .values()
-            .filter_map(|tab| tab.page.pending_restore())
-            .chain(state.closed.history_keys(|_| true).map(|(_, key)| key))
-            .chain(parked.flat_map(|pin| {
-                std::iter::once(pin.id.as_str()).chain(pin.restore_from.as_deref())
-            }))
-            .collect();
+    let used: HashSet<&str> = state
+        .tabs
+        .values()
+        .filter_map(|tab| tab.page.pending_restore())
+        .chain(state.closed.history_keys(|_| true).map(|(_, key)| key))
+        .chain(parked.filter_map(|pin| pin.restore_from.as_deref()))
+        .collect();
     keys.retain(|(_, key)| !used.contains(key.as_str()));
 }

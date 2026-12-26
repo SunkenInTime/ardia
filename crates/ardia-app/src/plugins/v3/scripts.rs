@@ -7,6 +7,7 @@ use super::contributions::{
     Contributions, MAX_MATCHES, MAX_SCRIPTS, MAX_STYLES, RunAt, SCRIPTS_NAME, World, valid_item_id,
     valid_match,
 };
+use super::hot_reload::loaded::Loaded;
 use super::{style_shim, url_match};
 
 pub const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
@@ -164,6 +165,10 @@ pub fn parse_style(
     })
 }
 
+pub fn read_source(dir: &Path, relative: &str) -> Result<String, String> {
+    super::staging::read_plugin_file(dir, relative, MAX_SOURCE_BYTES)
+}
+
 impl ScriptSet {
     pub fn is_empty(&self) -> bool {
         self.scripts.is_empty() && self.styles.is_empty()
@@ -181,10 +186,12 @@ impl ScriptSet {
     pub fn from_contributions(
         dir: &Path,
         contributions: &Contributions,
+        loaded: &Loaded,
     ) -> Result<ScriptSet, Vec<String>> {
         let mut problems = Vec::new();
         let mut read = |relative: &str| {
-            super::staging::read_plugin_file(dir, relative, MAX_SOURCE_BYTES)
+            loaded
+                .page_asset(dir, relative)
                 .map_err(|problem| problems.push(problem))
                 .unwrap_or_default()
         };

@@ -83,23 +83,62 @@ mod macos {
     }
 
     const VIDEOS: &str = r#"<!doctype html><title>videos</title><style>body{margin:0}a,button{position:absolute;top:0;height:200px;width:200px}button{left:200px}</style>
-<a id=link href="/videos?v=1">a video</a><button id=play>Play</button><script>
+<a id=link href="/videos?v=1">a video</a><button id=play>Play</button><div id=watched><template shadowrootmode=open></template></div><script>
 const wav = new Uint8Array(44 + 80000).fill(128), view = new DataView(wav.buffer);
 [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]].forEach(([at, text]) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0))));
 [[4, 80036], [16, 16], [24, 8000], [28, 8000], [40, 80000]].forEach(([at, n]) => view.setUint32(at, n, true));
 [[20, 1], [22, 1], [32, 1], [34, 8]].forEach(([at, n]) => view.setUint16(at, n, true));
 const sound = new Blob([wav], { type: "audio/wav" });
-const player = document.body.appendChild(new Audio());
+const kind = location.hash.slice(1);
+const leaks = () => (document.body.dataset.leaked = 1);
+for (const type of ["ardia:shadow-line", "ardia:shadow-probe", "ardia:shadow-root"]) addEventListener(type, leaks, true);
+document.dispatchEvent(new Event("ardia:shadow-ask"));
+const watcher = new MutationObserver(() => {});
+watcher.observe(watched.shadowRoot, { childList: true });
+watched.attachShadow({ mode: "open" });
+for (const { addedNodes } of watcher.takeRecords()) for (const one of addedNodes) for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) one.addEventListener(type, leaks);
+const home = kind === "closed" || kind === "hurried" ? document.body.appendChild(document.createElement("div")).attachShadow({ mode: "closed" }) : document.body;
+const player = new Audio();
 player.loop = true;
+player.onplay = player.onplaying = player.onpause = () => (document.body.dataset.playing = !player.paused);
+if (kind === "sources") {
+  player.preload = "none";
+  for (const src of ["/missing.wav", URL.createObjectURL(sound)]) player.append(Object.assign(document.createElement("source"), { src, type: "audio/wav" }));
+}
+if (kind === "framedknown") {
+  player.play().catch(() => {});
+  player.pause();
+}
+home.append(player);
+const opener = kind === "hurried" || kind.startsWith("framed") ? document.createElement("div") : link;
+if (kind === "hurried") addEventListener("pointerdown", () => { for (const id of [8, 9]) history.pushState(null, "", "/videos?v=" + id); }, { capture: true, once: true });
+opener.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px";
+home.append(opener);
+if (kind.startsWith("framed")) {
+  const host = document.createElement("div");
+  host.attachShadow({ mode: "closed" }).append(opener, ...(kind === "framed" ? [] : [player]));
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px;border:0";
+  frame.contentDocument.body.append(host);
+}
+const resume = () => {
+  for (const id of [3, 4]) history.pushState(null, "", "/videos?v=" + id);
+  player.pause();
+  setTimeout(() => {
+    player.play().catch(() => {});
+    document.body.dataset.resumed = 1;
+  }, 300);
+};
 const open = (id) => {
   history.pushState(null, "", "/videos?v=" + id);
   player.src = URL.createObjectURL(sound);
   player.play().catch(() => {});
   document.body.dataset.opened = id;
 };
-link.onclick = (e) => { e.preventDefault(); open(1); };
+opener.onclick = (e) => { e.preventDefault(); open(1); };
 play.onclick = () => { player.play(); document.body.dataset.pressed = 1; };
 new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.body, { attributeFilter: ["data-next"] });
+new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-resume"] });
 </script>"#;
 
     fn respond(mut stream: TcpStream, server: &Server) {
@@ -654,25 +693,72 @@ new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.bod
             evaluated_on(tab, &format!("post('result', String({code}))"))
                 .is_some_and(|said| said.contains("true"))
         };
-        let playing = "!document.querySelector('audio').paused";
+        let playing = "document.body.dataset.playing === 'true'";
         let settled = |tab: &TabId, done: &str| {
             let done = wait(12, || is(tab, done));
             let _ = wait(1, || false);
             done.then(|| is(tab, playing))
         };
-        for blocked in [false, true] {
+        let allowed = [Some(true); 3];
+        let waits = [Some(false), Some(true), Some(false)];
+        for (blocked, kind, expected, check) in [
+            (
+                false,
+                "",
+                allowed,
+                "on an allowed site a video opened inside the page, Play and the next one all play",
+            ),
+            (
+                true,
+                "",
+                waits,
+                "on a blocked site a video opened inside the page and the next one wait, and Play starts it",
+            ),
+            (
+                true,
+                "#closed",
+                waits,
+                "on a blocked site a video in a closed shadow root waits like one in the page",
+            ),
+            (
+                true,
+                "#framed",
+                waits,
+                "on a blocked site a press in a shadow root that moved into a frame doesn't start a video on the page",
+            ),
+            (
+                true,
+                "#framedknown",
+                [Some(true), None, None],
+                "on a blocked site a press in a frame starts a video Ardia knew before it moved there",
+            ),
+            (
+                true,
+                "#framedplayer",
+                [Some(true), None, None],
+                "on a blocked site a press in a frame starts the video in the shadow root that moved there with it",
+            ),
+            (
+                true,
+                "#hurried",
+                waits,
+                "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
+            ),
+            (
+                true,
+                "#sources",
+                [None, Some(true), Some(true)],
+                "on a blocked site a video somebody chose resumes after its first source failed",
+            ),
+        ] {
             site_settings::remember_policy(
                 "native-test",
                 base,
                 &serde_json::json!({ "autoplay": { "value": if blocked { "block" } else { "allow" } } }),
             );
             let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-            let tab = TabId::new(if blocked {
-                "videos-blocked"
-            } else {
-                "videos-allowed"
-            });
-            let opened = page::open(spec(&tab, format!("{base}/videos"), &seen)).is_some();
+            let tab = TabId::new(format!("videos-{blocked}{kind}"));
+            let opened = page::open(spec(&tab, format!("{base}/videos{kind}"), &seen)).is_some();
             let window = host_in_window(&tab);
             let loaded = opened
                 && wait(10, || {
@@ -682,14 +768,29 @@ new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.bod
                     )
                 });
             let mut told = [None; 3];
+            let mut leaked = true;
             if let Some(window) = &window {
-                click_at(&tab, window, 100.0);
-                told[0] = settled(&tab, "document.body.dataset.opened === '1'");
+                let resumes = kind == "#sources";
+                if !resumes {
+                    click_at(&tab, window, 100.0);
+                    told[0] = settled(&tab, "document.body.dataset.opened === '1'");
+                }
                 click_at(&tab, window, 300.0);
                 told[1] = settled(&tab, "document.body.dataset.pressed === '1'");
-                let _ = evaluated_on(&tab, "document.body.dataset.next = 1; post('result', '1')");
-                told[2] = settled(&tab, "document.body.dataset.opened === '2'");
-                eprintln!("blocked {blocked}: link, Play, next video {told:?}");
+                let (then, done) = if resumes {
+                    ("resume", "document.body.dataset.resumed === '1'")
+                } else {
+                    ("next", "document.body.dataset.opened === '2'")
+                };
+                let _ = evaluated_on(
+                    &tab,
+                    &format!("document.body.dataset.{then} = 1; post('result', '1')"),
+                );
+                told[2] = settled(&tab, done);
+                leaked = is(&tab, "document.body.dataset.leaked === '1'");
+                eprintln!(
+                    "blocked {blocked} {kind}: link, Play, {then} {told:?}, closed root leaked {leaked}"
+                );
                 unsafe {
                     if let Some(view) = page::view(&tab) {
                         let _: () = msg_send![view.0.cast::<AnyObject>(), removeFromSuperview];
@@ -698,14 +799,11 @@ new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.bod
                 }
             }
             page::close(&tab);
-            run.check(
-                if blocked {
-                    "on a blocked site a video opened inside the page and the next one wait, and Play starts it"
-                } else {
-                    "on an allowed site a video opened inside the page, Play and the next one all play"
-                },
-                loaded && told == [Some(!blocked), Some(true), Some(!blocked)],
-            );
+            let as_expected = told
+                .iter()
+                .zip(expected)
+                .all(|(told, expected)| expected.is_none() || *told == expected);
+            run.check(check, loaded && as_expected && !leaked);
         }
         site_settings::remember_policy("native-test", base, &serde_json::json!({}));
     }
@@ -3091,11 +3189,172 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::close(&tab);
     }
 
+    fn a_private_tab_keeps_its_back_list_in_memory_until_its_window_closes(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let tab = TabId::new("native-private-sleep");
+        let profile = "native-window@native-private";
+        let third = format!("{base}/third");
+        let private = |url: String, seen: &Seen| PageSpec {
+            private: true,
+            profile: profile.into(),
+            ..spec(&tab, url, seen)
+        };
+        let landed = |seen: &Seen, back: bool| {
+            any(seen, |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url == third && !n.loading && n.can_go_back == back)
+            })
+        };
+        let slept: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(private(format!("{base}/strict"), &slept)).is_some()
+            && wait(10, titled(&slept, "strict"));
+        page::load(&tab, &third);
+        let visited = first && wait(10, || landed(&slept, true));
+        page::close(&tab);
+        page::flush_history();
+        let woken: Seen = Arc::new(Mutex::new(Vec::new()));
+        run.check(
+            "a private tab that slept keeps its Back list",
+            visited
+                && page::open(private(third.clone(), &woken)).is_some()
+                && wait(15, || landed(&woken, true)),
+        );
+        page::close(&tab);
+        let ordinary = TabId::new("native-ordinary-sleep");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let opened = page::open(spec(&ordinary, format!("{base}/strict"), &seen)).is_some()
+            && wait(10, titled(&seen, "strict"));
+        page::close(&ordinary);
+        page::flush_history();
+        let hex = ardia_app::webkit::page_text::hex_upper;
+        let saved = scratch_folder().join("Chromium").join("WebKit Tab History");
+        let of = |profile: &str| saved.join(format!("p{}", hex(profile)));
+        let written = of("native-test").join(hex(ordinary.as_str())).exists();
+        run.check(
+            "a private tab's list is never written, and an ordinary tab's is",
+            visited && opened && written && !of(profile).exists() && !of("native-private").exists(),
+        );
+        page::end_private_session(profile);
+        let after: Seen = Arc::new(Mutex::new(Vec::new()));
+        run.check(
+            "a private tab's list is gone once its window closed",
+            visited
+                && page::open(private(third.clone(), &after)).is_some()
+                && wait(15, || landed(&after, false)),
+        );
+        page::close(&tab);
+        page::end_private_session(profile);
+    }
+
+    fn clearing_history_reaches_the_sleeping_and_open_tabs_of_private_windows(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let profile = "native-window@native-private-clear";
+        let sibling = "native-other-window@native-private-clear";
+        let third = format!("{base}/third");
+        let private = |tab: &TabId, profile: &str, url: String, seen: &Seen| PageSpec {
+            private: true,
+            profile: profile.into(),
+            ..spec(tab, url, seen)
+        };
+        let landed = |seen: &Seen, back: bool| {
+            any(seen, |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url == third && !n.loading && n.can_go_back == back)
+            })
+        };
+        let visit = |tab: &TabId, profile: &str| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let first = page::open(private(tab, profile, format!("{base}/strict"), &seen))
+                .is_some()
+                && wait(10, titled(&seen, "strict"));
+            page::load(tab, &third);
+            first && wait(10, || landed(&seen, true))
+        };
+        let wakes = |tab: &TabId, profile: &str, back: bool| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let woke = page::open(private(tab, profile, third.clone(), &seen)).is_some()
+                && wait(15, || landed(&seen, back));
+            page::close(tab);
+            woke
+        };
+        let clear = |profile: &str, history: bool, since_ms: Option<f64>| {
+            let (done, cleared) = std::sync::mpsc::channel();
+            page::clear_browsing_data(
+                profile,
+                history,
+                !history,
+                false,
+                since_ms,
+                Box::new(move |ok| {
+                    let _ = done.send(ok);
+                }),
+            );
+            wait(10, || cleared.try_recv() == Ok(true))
+        };
+        let [asleep, neighbour, open] = [
+            "native-clear-asleep",
+            "native-clear-neighbour",
+            "native-clear-open",
+        ]
+        .map(TabId::new);
+        let slept = visit(&asleep, profile);
+        page::close(&asleep);
+        let slept_too = visit(&neighbour, sibling);
+        page::close(&neighbour);
+        let still_open = visit(&open, profile);
+        let cleared = clear(profile, true, None);
+        page::close(&open);
+        run.check(
+            "clearing a private window's history drops a sleeping tab's Back list",
+            slept && cleared && wakes(&asleep, profile, false),
+        );
+        run.check(
+            "and the list of a sleeping tab in another window of the same private session",
+            slept_too && cleared && wakes(&neighbour, sibling, false),
+        );
+        run.check(
+            "a private tab that was open during the clear sleeps without its old list",
+            still_open && cleared && wakes(&open, profile, false),
+        );
+        let slept = visit(&asleep, profile);
+        page::close(&asleep);
+        let still_open = visit(&open, profile);
+        let cleared = clear("native-private-clear", true, None);
+        page::close(&open);
+        run.check(
+            "clearing an ordinary window's history drops the Back list of its profile's sleeping private tab",
+            slept && cleared && wakes(&asleep, profile, false),
+        );
+        run.check(
+            "and of its private tab that was open during the clear",
+            still_open && cleared && wakes(&open, profile, false),
+        );
+        let long_ago = visit(&asleep, profile);
+        page::close(&asleep);
+        let tomorrow = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |now| now.as_secs_f64() * 1000.0 + 86_400_000.0);
+        let spared = clear("native-other-profile", true, None)
+            && clear(profile, false, None)
+            && clear("native-private-clear", true, Some(tomorrow));
+        run.check(
+            "clears of another profile, of site data and of a later time leave a private tab's Back list alone",
+            long_ago && spared && wakes(&asleep, profile, true),
+        );
+        page::end_private_session(profile);
+    }
+
     const RESTORED_GROUPS: &[Group] = groups![
         a_stop_before_a_restored_load_starts_ends_it(base, server),
         a_restored_loads_stop_waits_only_for_its_own_start(base, server),
         reload_loads_a_tab_left_without_a_page(base, server),
         a_tab_opened_again_before_its_history_is_written_keeps_its_back_list(base),
+        a_private_tab_keeps_its_back_list_in_memory_until_its_window_closes(base),
+        clearing_history_reaches_the_sleeping_and_open_tabs_of_private_windows(base),
     ];
 
     const LAST_GROUPS: &[Group] = groups![

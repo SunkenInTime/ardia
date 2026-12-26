@@ -1636,14 +1636,17 @@ impl X11Client {
                     code: event.detail.into(),
                     modifiers,
                     layout: ((u16::from(event.state) >> 13) & 3) as u8,
+                    repeat: repeat != gpui::NativeRepeat::No,
                 };
-                gpui::dispatch_native_key(repeat, names, || gpui::with_native_key(key, || {
-                    window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke,
-                        is_held: false,
-                        prefer_character_input: false,
-                    }))
-                }));
+                gpui::with_native_key(key, || {
+                    gpui::dispatch_native_key(repeat, names, || {
+                        window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke,
+                            is_held: false,
+                            prefer_character_input: false,
+                        }))
+                    })
+                });
             }
             Event::KeyRelease(event) => {
                 let window = self.get_window(event.event)?;

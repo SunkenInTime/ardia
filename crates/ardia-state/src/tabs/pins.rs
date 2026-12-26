@@ -69,14 +69,6 @@ impl Tab {
         self.pin_key.as_deref().unwrap_or(self.id.as_str())
     }
 
-    pub(crate) fn take_pinned_place(&mut self, place: &Tab) {
-        if self.pin != place.pin || self.pinned_url != place.pinned_url {
-            self.pinned_favicon = place.pinned_favicon.clone();
-        }
-        self.pin = place.pin.clone();
-        self.pinned_url = place.pinned_url.clone();
-    }
-
     pub fn pin_home(&self) -> &str {
         first_pin_address(self.pinned_url.as_deref(), &self.url).unwrap_or_default()
     }

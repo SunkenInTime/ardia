@@ -21,7 +21,7 @@ impl BrowserWindowView {
             Some(peek) => Some(peek.tab_id.clone()),
             None => self.state.active_tab(window).map(|tab| tab.id.clone()),
         };
-        if shown.is_some_and(|tab| self.host.run_extension_shortcut(&tab, key, event.is_held)) {
+        if shown.is_some_and(|tab| self.host.run_extension_shortcut(&tab, key)) {
             cx.stop_propagation();
         }
     }

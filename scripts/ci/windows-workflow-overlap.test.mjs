@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,7 +10,8 @@ import { requirePackage } from "../lib/packages.cjs";
 const YAML = requirePackage("yaml");
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
-const workflow = () => YAML.parse(readFileSync(join(REPO, ".github/workflows/windows.yml"), "utf8"));
+const workflow = (name = "windows.yml") => YAML.parse(readFileSync(join(REPO, ".github/workflows", name), "utf8"));
+const rustEnv = () => YAML.parse(readFileSync(join(REPO, ".github/actions/rust-env/action.yml"), "utf8"));
 
 test("Windows build jobs start zstd compression in background and join before upload", (t) => {
   const { jobs } = workflow();
@@ -217,24 +218,35 @@ test("only the Arm64 checks shorten the installer's wait, so pull requests on x6
   assert.doesNotMatch(readFileSync(join(REPO, "crates/ardia-app/src/windows_updates/at_quit.rs"), "utf8"), /waitlimit/i);
 });
 
-test("main shares its Arm64 Cargo cache after everyone else's files, and only a full cache miss restores it", () => {
+test("main shares its x64 and Arm64 Cargo caches after everyone else's files, and only a full cache miss restores them", () => {
   const { jobs } = workflow();
-  const { permissions, steps } = jobs["gpui-arm64-build"];
-  assert.equal(permissions.actions, "read");
-  const at = (match) => steps.findIndex(match);
-  const copy = at((step) => step.id === "cache-copy");
-  const saved = at((step) => step.uses === "./.github/actions/rust-cache-save");
-  assert.ok(at((step) => step.with?.name === "windows-arm64-bins") < saved && saved < copy);
-  assert.match(steps[copy].if, /steps\.env\.outputs\.save == 'true' && inputs\.version == '' && github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\)/);
-  const upload = steps[copy + 1];
-  assert.equal(upload.if, "steps.cache-copy.outcome == 'success'");
-  for (const step of [steps[copy], upload]) assert.equal(step["continue-on-error"], true);
-  assert.deepEqual([upload.with.archive, upload.with["retention-days"]], [false, 3]);
-  assert.equal(upload.with.path, "${{ runner.temp }}/" + steps[copy].env.COPY);
-  assert.equal(upload.with.name, steps[copy].env.COPY, "overwrite deletes by name");
-  const rust = steps.find((step) => step.id === "env").with;
-  assert.equal(rust.fallback_artifact, "${{ inputs.version == '' && format('" + steps[copy].env.COPY.replace(/\$\{\{ (.*) \}\}(.*)/, "{0}$2', $1") + ") || '' }}");
-  const action = YAML.parse(readFileSync(join(REPO, ".github/actions/rust-env/action.yml"), "utf8")).runs.steps;
+  const names = new Set();
+  for (const cpu of ["x64", "arm64"]) {
+    const { env, permissions, steps } = jobs[`gpui-${cpu}-build`];
+    const named = (value) => value.replaceAll("${{ env.SLUG }}", env.SLUG);
+    assert.equal(permissions.actions, "read", `${cpu} can list main's copies`);
+    const at = (match) => steps.findIndex(match);
+    const copy = at((step) => step.id === "cache-copy");
+    const saved = at((step) => step.uses === "./.github/actions/rust-cache-save");
+    assert.ok(at((step) => step.with?.name === `windows-${cpu}-bins`) < saved && saved < copy);
+    assert.match(steps[copy].if, /steps\.env\.outputs\.save == 'true' && inputs\.version == '' && github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\)/);
+    const upload = steps[copy + 1];
+    assert.equal(upload.if, "steps.cache-copy.outcome == 'success'");
+    for (const step of [steps[copy], upload]) assert.equal(step["continue-on-error"], true);
+    assert.deepEqual([upload.with.archive, upload.with["retention-days"]], [false, 3]);
+    const name = named(steps[copy].env.COPY);
+    assert.equal(name, `windows-${cpu}-cargo-\${{ steps.windows-rust.outputs.channel }}.tar.zst`);
+    assert.equal(named(upload.with.path), "${{ runner.temp }}/" + name);
+    assert.equal(named(upload.with.name), name, "overwrite deletes by name");
+    names.add(name);
+    const rust = steps.find((step) => step.id === "env").with;
+    const [, format, slug, channel] = rust.fallback_artifact?.match(/^\$\{\{ inputs\.version == '' && format\('([^']+)', ([\w.]+), ([\w.-]+)\) \|\| '' \}\}$/) ?? assert.fail(`${cpu} restores nothing on a full cache miss`);
+    assert.equal(rust.fallback_workflow ?? rustEnv().inputs.fallback_workflow.default, ".github/workflows/windows.yml", `${cpu} trusts only its own workflow`);
+    assert.equal(slug, "env.SLUG");
+    assert.equal(format.replace("{0}", env.SLUG).replace("{1}", `\${{ ${channel} }}`), name, "the build restores the copy main uploads");
+  }
+  assert.equal(names.size, 2, "one CPU never unpacks the other's target");
+  const action = rustEnv().runs.steps;
   const fetch = action.findIndex((step) => step.run?.includes('windows-cache.sh" fetch'));
   for (const id of ["main-cache", "cache"]) {
     assert.ok(action.findIndex((step) => step.id === id) < fetch);
@@ -242,6 +254,30 @@ test("main shares its Arm64 Cargo cache after everyone else's files, and only a 
   }
   assert.match(action[fetch + 1].run, /windows-cache\.sh" unpack$/);
   assert.ok(fetch < action.findIndex((step) => step.name === "Rust toolchain"), "the copy arrives while Rust installs");
+  assert.equal(action[fetch].env.WORKFLOW_PATH, "${{ inputs.fallback_workflow }}");
+});
+
+test("main shares its Windows test cache after the tests, the save and its marker, under a name only gpui.yml restores", () => {
+  const { permissions, steps } = workflow("gpui.yml").jobs["windows-build"];
+  assert.deepEqual(permissions, { actions: "read", contents: "read" });
+  const at = (match) => steps.findIndex(match);
+  const copy = at((step) => step.id === "cache-copy");
+  const saved = at((step) => step.uses === "./.github/actions/rust-cache-save");
+  assert.ok(at((step) => step.name === "Tests and harnesses") < saved && saved < at((step) => step.with?.name === "gpui-windows-cache-saved"));
+  assert.ok(at((step) => step.with?.name === "gpui-windows-cache-saved") < copy, "a slow upload never delays the marker");
+  const upload = steps[copy + 1];
+  assert.equal(upload.if, "steps.cache-copy.outcome == 'success'");
+  for (const step of [steps[copy], upload]) assert.equal(step["continue-on-error"], true);
+  assert.equal(steps[copy].run, 'mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"');
+  const name = "gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst";
+  assert.equal(steps[copy].env.COPY, name);
+  assert.deepEqual(upload.with, { name, path: "${{ runner.temp }}/" + name, archive: false, overwrite: true, "if-no-files-found": "error", "retention-days": 2 });
+  const rust = steps.find((step) => step.id === "env").with;
+  assert.equal(rust.fallback_artifact, name, "the build restores the copy main uploads");
+  assert.equal(rust.fallback_workflow, ".github/workflows/gpui.yml");
+  for (const step of Object.values(workflow().jobs).flatMap((job) => job.steps ?? [])) {
+    assert.ok(!JSON.stringify(step).includes("gpui-windows-cargo-cache"), "windows.yml never names the test cache's copy");
+  }
 });
 
 test("a missing Cargo cache comes from main's newest copy, never a fork's, a branch's or another workflow's, and a broken one leaves nothing", (t) => {
@@ -267,18 +303,20 @@ if [ "\${range%%-*}" != 0 ] && [ -n "\${LOSES:-}" ]; then exit 22; fi
 tail -c "+$((\${range%%-*} + 1))" "$BODY" | head -c "$((\${range#*-} - \${range%%-*} + 1))" > "$out"`);
   const copy = (id, hour, from = {}, more = {}) => ({ id, size_in_bytes: statSync(join(dir, "copy.tar.zst")).size, expired: false, created_at: `2026-12-26T${hour}:00:00Z`, workflow_run: { id: id * 100, head_branch: "main", repository_id: 1, head_repository_id: 1, ...from }, ...more });
   const windows = { path: ".github/workflows/windows.yml", event: "push" };
+  const gpui = { path: ".github/workflows/gpui.yml", event: "push" };
   const fetch = (artifacts, body = "copy.tar.zst", more = {}, runs = {}) => {
     const log = join(dir, "log");
     const ws = join(dir, "ws");
-    rmSync(log, { force: true });
+    writeFileSync(log, "");
     rmSync(join(ws, ".cargo-cache-restore"), { recursive: true, force: true });
     writeFileSync(join(dir, "list.json"), JSON.stringify({ artifacts }));
     writeFileSync(join(dir, "runs.json"), JSON.stringify({ ...Object.fromEntries(artifacts.map((entry) => [entry.workflow_run.id, windows])), ...runs }));
     const run = spawnSync("bash", ["--norc", join(REPO, ".github/actions/rust-env/windows-cache.sh"), "fetch"], {
       cwd: ws, encoding: "utf8",
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SYSTEMROOT: dir, RUNNER_TEMP: dir, GITHUB_WORKSPACE: ws, GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: "https://api.test", GH_TOKEN: "t", ARTIFACT: "copy.tar.zst", LOG: log, LIST: join(dir, "list.json"), RUNS: join(dir, "runs.json"), BODY: join(dir, body), ...more },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SYSTEMROOT: dir, RUNNER_TEMP: dir, GITHUB_WORKSPACE: ws, GITHUB_REPOSITORY: "o/r", GITHUB_API_URL: "https://api.test", GH_TOKEN: "t", ARTIFACT: "copy.tar.zst", WORKFLOW_PATH: windows.path, LOG: log, LIST: join(dir, "list.json"), RUNS: join(dir, "runs.json"), BODY: join(dir, body), ...more },
     });
-    return { status: run.status, asked: readFileSync(log, "utf8").trim().split("\n"), left: readdirSync(join(ws, ".cargo-cache-restore")), out: run.stdout + run.stderr };
+    const left = join(ws, ".cargo-cache-restore");
+    return { status: run.status, asked: readFileSync(log, "utf8").trim().split("\n"), left: existsSync(left) ? readdirSync(left) : [], out: run.stdout + run.stderr };
   };
   const good = fetch([copy(4, "09"), copy(5, "11"), copy(6, "12", { head_repository_id: 2 }), copy(7, "13", { head_branch: "topic" }), copy(8, "14", {}, { expired: true })]);
   assert.equal(good.status, 0, good.out);
@@ -289,7 +327,7 @@ tail -c "+$((\${range%%-*} + 1))" "$BODY" | head -c "$((\${range#*-} - \${range%
   assert.deepEqual([none.status, none.asked.length, none.left], [0, 1, []], none.out);
   const lookups = ({ asked }) => asked.slice(1).map((url) => url.replace(/^.*\/actions\//, ""));
   const strangers = {
-    900: { path: ".github/workflows/gpui.yml", event: "push" },
+    900: gpui,
     800: { ...windows, event: "pull_request" },
     700: { path: ".github/workflows/windows.yml.yml", event: "push" },
     600: undefined,
@@ -303,6 +341,18 @@ tail -c "+$((\${range%%-*} + 1))" "$BODY" | head -c "$((\${range#*-} - \${range%
   const crowd = [1, 2, 3, 4, 5, 6, 7].map((id) => copy(id, `1${id}`));
   const capped = fetch(crowd, "copy.tar.zst", {}, Object.fromEntries(crowd.map((entry) => [entry.workflow_run.id, strangers[900]])));
   assert.deepEqual([capped.status, lookups(capped).length, capped.left], [0, 5, []], "at most five runs are looked up");
+  for (const [mine, other] of [[gpui, windows], [windows, gpui]]) {
+    const wants = { WORKFLOW_PATH: mine.path };
+    const theirsOnly = fetch([copy(5, "11")], "copy.tar.zst", wants, { 500: other });
+    assert.deepEqual([theirsOnly.status, lookups(theirsOnly), theirsOnly.left], [0, ["runs/500"], []], theirsOnly.out);
+    const pulled = fetch([copy(5, "11")], "copy.tar.zst", wants, { 500: { ...mine, event: "pull_request" } });
+    assert.deepEqual([pulled.status, lookups(pulled), pulled.left], [0, ["runs/500"], []], pulled.out);
+    const both = fetch([copy(4, "09"), copy(5, "11")], "copy.tar.zst", wants, { 400: mine, 500: other });
+    assert.deepEqual([both.status, lookups(both), both.left], [0, ["runs/500", "runs/400", "artifacts/4/zip"], ["ready"]], both.out);
+  }
+  const unnamed = fetch([copy(5, "11")], "copy.tar.zst", { WORKFLOW_PATH: "" });
+  assert.notEqual(unnamed.status, 0, "no trusted workflow means no copy");
+  assert.deepEqual([unnamed.asked, unnamed.left], [[""], []]);
   writeFileSync(join(dir, "broken"), "<html>gateway timeout</html>");
   const broken = fetch([copy(5, "11")], "broken");
   assert.notEqual(broken.status, 0);

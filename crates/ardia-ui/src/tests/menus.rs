@@ -772,6 +772,68 @@ fn sleep_other_and_selected_tabs_target_live_background_tabs(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_private_tab_offers_sleep_in_either_engine(cx: &mut TestAppContext) {
+    use ardia_state::model::PageEngine;
+    use ardia_state::windows::WindowKind;
+    let browser = Browser::open(cx);
+    let open = |cx: &mut TestAppContext, url: &str, kind| {
+        browser.act(
+            cx,
+            Action::OpenWindow {
+                kind,
+                profile: None,
+                url: Some(url.into()),
+                frame: None,
+            },
+        );
+    };
+    open(cx, "https://private.example/", WindowKind::Incognito);
+    let state = browser.state();
+    let window = state
+        .windows
+        .values()
+        .find(|window| window.kind == WindowKind::Incognito)
+        .expect("the private window")
+        .id
+        .clone();
+    let hidden = state.windows[&window].active_tab().expect("a tab").clone();
+    browser.act(
+        cx,
+        Action::NewTab {
+            window: window.clone(),
+            tab: ardia_state::actions::NewTab {
+                url: Some("https://front.example/".into()),
+                ..Default::default()
+            },
+        },
+    );
+    for engine in [PageEngine::Webkit, PageEngine::Chromium] {
+        let loaded = (engine == PageEngine::Chromium).then(|| "1".to_owned());
+        browser.act(
+            cx,
+            Action::SetEngine {
+                tab: hidden.clone(),
+                engine: Some(engine),
+            },
+        );
+        browser.act(
+            cx,
+            Action::UpdatePage {
+                tab: hidden.clone(),
+                update: ardia_state::PageUpdate {
+                    engine_tab_id: Some(loaded),
+                    ..Default::default()
+                },
+            },
+        );
+        let state = browser.state();
+        assert!(state.tabs[&hidden].is_incognito());
+        let menu = tab_or_selection(&state, &state.windows[&window], &hidden);
+        assert!(find(&menu, &["Sleep Tab"]).is_some(), "{engine:?}");
+    }
+}
+
+#[gpui::test]
 fn sleep_menus_reach_webkit_tabs_like_chromium_tabs(cx: &mut TestAppContext) {
     use ardia_state::model::PageEngine;
     let browser = Browser::open(cx);

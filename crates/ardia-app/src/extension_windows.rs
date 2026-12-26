@@ -17,6 +17,28 @@ struct ExtensionWindow {
     state: ExtensionWindowState,
     active: Option<EngineTabId>,
     pinned: usize,
+    size: Option<(i32, i32)>,
+}
+
+impl ExtensionWindow {
+    fn differs_only_in_size(&self, other: &Self) -> bool {
+        let Self {
+            engine_window,
+            tabs,
+            focused,
+            state,
+            active,
+            pinned,
+            size,
+        } = self;
+        *size != other.size
+            && *engine_window == other.engine_window
+            && *tabs == other.tabs
+            && *focused == other.focused
+            && *state == other.state
+            && *active == other.active
+            && *pinned == other.pinned
+    }
 }
 
 const PENDING_LIFETIME: std::time::Duration = std::time::Duration::from_secs(5);
@@ -231,6 +253,12 @@ impl AppCoordinator {
         }
     }
 
+    fn extension_window_size(&self, window: &WindowId) -> Option<(i32, i32)> {
+        let frame = crate::host_window::geometry(self, window)?.frame;
+        let size = (frame.width.round() as i32, frame.height.round() as i32);
+        (size.0 > 0 && size.1 > 0).then_some(size)
+    }
+
     pub(crate) fn sync_extension_windows_now(&self) {
         let Some(engine) = self.engine() else {
             return;
@@ -271,6 +299,11 @@ impl AppCoordinator {
         }
         let focused = self.extension_focused_window(state);
         let platform_focused = self.window_in_front();
+        let attached = self.bridge.lock().windows.lefts();
+        let sizes: HashMap<WindowId, (i32, i32)> = attached
+            .into_iter()
+            .filter_map(|id| self.extension_window_size(&id).map(|size| (id, size)))
+            .collect();
         let mut orphaned: Vec<String> = Vec::new();
         let mut changed: Vec<(WindowId, ExtensionWindow, Vec<String>)> = {
             let mut bridge = self.bridge.lock();
@@ -319,6 +352,7 @@ impl AppCoordinator {
                         active: state
                             .shown_page(id.as_str())
                             .and_then(|tab| bridge.tabs.by_left(&tab.id).copied()),
+                        size: sizes.get(id).copied(),
                     };
                     let done: Vec<String> = bridge
                         .extension_windows
@@ -351,12 +385,21 @@ impl AppCoordinator {
                     done: done.clone(),
                     active: wanted.active,
                     pinned: wanted.pinned,
+                    size: wanted.size,
                 },
             );
             match sent {
                 Ok(()) => {
-                    ardia_telemetry::counts::count("extension_windows_synced");
                     let mut bridge = self.bridge.lock();
+                    let only_resized = done.is_empty()
+                        && bridge
+                            .extension_windows
+                            .sent
+                            .get(&window)
+                            .is_some_and(|before| before.differs_only_in_size(&wanted));
+                    if !only_resized {
+                        ardia_telemetry::counts::count("extension_windows_synced");
+                    }
                     if let Some(pending) = bridge.extension_windows.done.get_mut(&window) {
                         pending.retain(|waiting| !done.contains(&waiting.request));
                         if pending.is_empty() {

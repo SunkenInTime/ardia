@@ -1,6 +1,6 @@
 use crate::air_traffic::{AirTrafficConfig, LinkSource, OpenAs, RoutedBy};
 use crate::bookmarks::BookmarkTree;
-use crate::closed::{ClearedTabs, ClosedEntry, ClosedLists};
+use crate::closed::{ClearedTabs, ClosedEntry, ClosedLists, LeftHistory};
 use crate::downloads::DownloadList;
 use crate::groups::{self, Groups, TabGroup};
 use crate::history::History;
@@ -424,6 +424,7 @@ impl BrowserState {
             .cleaned_tabs
             .retain(|c| !c.tab.profile_id.is_incognito());
         let keep_profile = |p: &str| profiles.contains_key(p);
+        discarded += closed.drop_left_histories(|row| !keep_profile(row.profile_id.as_str()));
         let unknown = data
             .parked_pins
             .keys()
@@ -1252,6 +1253,7 @@ impl BrowserState {
                 .collect(),
         );
         out.extend(ProfileDataToDelete::entry(&self.persisted.data_to_delete));
+        out.extend(LeftHistory::entry(&self.closed.left_histories));
         out.insert("settings".into(), self.settings.to_value());
         out.insert("settingsMeta".into(), to_json(&*self.settings_meta));
         out.insert(

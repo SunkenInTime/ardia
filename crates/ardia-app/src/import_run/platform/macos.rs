@@ -94,6 +94,18 @@ pub(crate) fn read_dia_sidebar(
     }
 }
 
+fn export_unread(problems: &[String]) -> Option<String> {
+    let (first, rest) = problems.split_first()?;
+    let more = match rest.len() {
+        0 => String::new(),
+        1 => " (and 1 more problem)".to_owned(),
+        more => format!(" (and {more} more problems)"),
+    };
+    Some(format!(
+        "Some of the Safari export wasn't imported. {first}{more}."
+    ))
+}
+
 fn is_there(file: &Path, _: &str) -> bool {
     !crate::import_readers::confirmed_absent(file)
 }
@@ -109,9 +121,14 @@ pub(crate) fn read_safari(
         let Some(data) = patience.part(&EXPORT_FILE, move |_| safari::load_export(&file)) else {
             return Ok(ReadProfile::default());
         };
-        let data = data?;
+        let mut data = data?;
         let history = data.history();
+        let shown = (!wants(plan, "bookmarks") || data.bookmarks.is_none())
+            .then_some(data.bookmarks_problem.as_ref())
+            .flatten();
+        data.warnings.retain(|warning| Some(warning) != shown);
         return Ok(ReadProfile {
+            notes: export_unread(&data.warnings).into_iter().collect(),
             bookmarks: wants(plan, "bookmarks")
                 .then(|| data.bookmarks.map(Ok).or(data.bookmarks_problem.map(Err)))
                 .flatten(),

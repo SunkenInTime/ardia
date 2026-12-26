@@ -19,6 +19,7 @@
 #include "ardia/desktop/ac_desktop_engine_ops.h"
 #include "ardia/desktop/ac_desktop_prompts.h"
 #include "ardia/desktop/ac_desktop_extension_view_policy.h"
+#include "ardia/desktop/ac_desktop_page_keys.h"
 #include "ardia/desktop/ac_desktop_ruleset_hold.h"
 #include "ardia/desktop/ac_desktop_swipe_back.h"
 #include "ardia/desktop/ac_desktop_tab_calls.h"
@@ -2364,6 +2365,17 @@ void Host::FocusFor(ui::Event* event) {
   }
 }
 
+void Host::NoteKeyIn(ui::KeyEvent* event) {
+  content::WebContents* contents = Find(PageKeyFor(event));
+  gfx::NativeView page = contents ? contents->GetNativeView() : nullptr;
+  if (!page || !page->Contains(static_cast<aura::Window*>(event->target()))) {
+    return;
+  }
+  if (TabState* state = TabState::FromWebContents(contents)) {
+    state->Send("pagePress", base::DictValue().Set("key", true));
+  }
+}
+
 bool Host::OpenAsOffer(BrowserWindowInterface* browser,
                        WindowOpenDisposition disposition,
                        const blink::mojom::WindowFeatures& features) {
@@ -2571,6 +2583,17 @@ void Host::OnBrowserClosed(BrowserWindowInterface* browser) {
   core_.HandleBrowserClosed(browser);
 }
 
+void Host::OnKeyEvent(ui::KeyEvent* event) {
+  if (event->type() == ui::EventType::kKeyPressed &&
+      !event->stopped_propagation() &&
+      ardia::desktop_keys::KeyPressesPage(
+          {.key_code = static_cast<int>(event->key_code()),
+           .repeat = event->is_repeat(),
+           .character = event->is_char()})) {
+    NoteKeyIn(event);
+  }
+}
+
 void Host::OnMouseEvent(ui::MouseEvent* event) {
   if (event->type() == ui::EventType::kMousePressed) {
     FocusFor(event);
@@ -2605,7 +2628,8 @@ uint64_t Host::ParentOfBrowser(const BrowserWindowInterface* browser) const {
   return 0;
 }
 
-gfx::Rect Host::BoundsOfWindow(uint64_t app_window) const {
+gfx::Rect Host::BoundsOfWindow(uint64_t app_window,
+                               const gfx::Size&) const {
   const HWND parent = ParentOfId(app_window);
   RECT bounds = {};
   if (!parent ||

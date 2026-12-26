@@ -10,7 +10,7 @@ fn asked(browser: &Browser) -> Vec<(u32, bool)> {
     calls
         .into_iter()
         .filter_map(|call| match call {
-            HostCall::ExtensionShortcut(_, key, held) => Some((key.code, held)),
+            HostCall::ExtensionShortcut(_, key) => Some((key.code, key.repeat)),
             _ => None,
         })
         .collect()
@@ -21,7 +21,12 @@ fn press(browser: &Browser, cx: &mut TestAppContext, keys: &str, code: u32, modi
         code,
         modifiers,
         layout: 0,
+        repeat: false,
     };
+    press_native(browser, cx, keys, key);
+}
+
+fn press_native(browser: &Browser, cx: &mut TestAppContext, keys: &str, key: NativeKey) {
     with_native_key(key, || cx.simulate_keystrokes(browser.handle.into(), keys));
 }
 
@@ -41,6 +46,23 @@ fn a_key_the_open_address_bar_has_no_use_for_is_offered_to_extensions(cx: &mut T
 }
 
 #[gpui::test]
+fn a_held_key_is_offered_as_a_repeat_so_an_extension_runs_once(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.keys(cx, "cmd-l");
+    asked(&browser);
+    for repeat in [false, true, true] {
+        let key = NativeKey {
+            code: NINE,
+            modifiers: Modifiers::control_shift(),
+            layout: 0,
+            repeat,
+        };
+        press_native(&browser, cx, "ctrl-(", key);
+    }
+    assert_eq!(asked(&browser), [(NINE, false), (NINE, true), (NINE, true)]);
+}
+
+#[gpui::test]
 fn typing_and_the_address_bars_own_keys_are_never_offered(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.keys(cx, "cmd-l");
@@ -55,8 +77,15 @@ fn typing_and_the_address_bars_own_keys_are_never_offered(cx: &mut TestAppContex
         "ctrl-left"
     };
     press(&browser, cx, word, 0x25, Modifiers::control());
-    browser.keys(cx, "ctrl-shift-9");
     assert_eq!(asked(&browser), []);
+    let new_tab = NativeKey {
+        code: 0x54,
+        modifiers: Modifiers::control(),
+        layout: 0,
+        repeat: false,
+    };
+    with_native_key(new_tab, || browser.keys(cx, "cmd-t"));
+    assert_eq!(asked(&browser), [], "Ardia's own New Tab comes first");
 }
 
 #[gpui::test]
@@ -73,6 +102,7 @@ fn a_key_that_types_with_altgr_is_never_offered(cx: &mut TestAppContext) {
         code: 0x51,
         modifiers,
         layout: 0,
+        repeat: false,
     };
     let mut keystroke = Keystroke::parse("ctrl-alt-q").unwrap();
     keystroke.key_char = Some("@".into());

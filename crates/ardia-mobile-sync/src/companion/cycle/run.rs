@@ -215,11 +215,11 @@ pub(super) fn scopes_run(
         for scope in profile_scopes {
             let adapters: Vec<Box<dyn Adapter>> = vec![
                 Box::new(DeviceTabsAdapter::new(
-                    &device,
-                    &input.name,
+                    (&device, &input.name),
                     Some(Vec::new()),
                     true,
                     &ghosts,
+                    (&scope, &c.titles),
                 )),
                 Box::new(LoginsAdapter {
                     scope: scope.clone(),
@@ -290,11 +290,11 @@ pub(super) fn scopes_run(
             .map(|_| tabs_of.get(id).cloned().unwrap_or_default());
         let mut adapters: Vec<Box<dyn Adapter>> = vec![
             Box::new(DeviceTabsAdapter::new(
-                &device,
-                &input.name,
+                (&device, &input.name),
                 tabs,
                 false,
                 &ghosts,
+                (&scope, &c.titles),
             )),
             Box::new(SendsAdapter {
                 scope: scope.clone(),

@@ -10,6 +10,10 @@
 
 class BrowserWindowInterface;
 
+namespace gfx {
+class Rect;
+}
+
 namespace ardiacore::linux_app {
 
 struct WindowGeometry {
@@ -62,6 +66,7 @@ void FocusX11PageWindow(uint32_t page_xid);
 uint32_t FocusedX11Window();
 bool AnotherProgramHasX11Keyboard(uint32_t app_window_xid);
 std::optional<WindowGeometry> X11WindowGeometry(uint32_t window_xid);
+gfx::Rect X11WindowBoundsInScreen(uint64_t window_xid);
 
 }
 

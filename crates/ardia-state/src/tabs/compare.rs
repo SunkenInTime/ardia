@@ -35,6 +35,7 @@ impl Tab {
             chrome_opened,
             created_at,
             last_active_at: _,
+            went_home_at,
             restored_at,
             unseen,
             live,
@@ -68,6 +69,7 @@ impl Tab {
             && *chrome_opened == other.chrome_opened
             && *created_at == other.created_at
             && *restored_at == other.restored_at
+            && *went_home_at == other.went_home_at
             && *unseen == other.unseen
             && *live == other.live
             && *extra == other.extra
@@ -105,6 +107,7 @@ fn perturb(tab: &mut Tab, field: u8, value: i64) {
         24 => tab.live.progress = f32::from_bits(value as u32),
         25 => tab.live.unread_count = value as u32,
         26 => tab.opening_link = crate::duplicate_tabs::OpeningLink::QueryAdded([0; 16]),
+        27 => tab.went_home_at = Some(value),
         _ => {}
     }
 }
@@ -155,7 +158,7 @@ mod tests {
             0x7ff8_0000_0000_0000,
             0x7fc0_0000,
         ];
-        for field in 0..=26 {
+        for field in 0..=27 {
             for value in values {
                 for stamp in [0, 1, i64::MAX] {
                     check_eq_ignoring_last_active(field, value, stamp);

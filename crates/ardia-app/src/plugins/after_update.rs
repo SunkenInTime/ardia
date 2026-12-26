@@ -390,6 +390,18 @@ fn lease_touching(
     version: &str,
     touch: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
 ) -> Leased {
+    programs::with_plugin_lock(places, plugin, || {
+        publish_lease(places, plugin, version, touch)
+    })
+    .unwrap_or(Leased::Unavailable)
+}
+
+fn publish_lease(
+    places: &Places,
+    plugin: &str,
+    version: &str,
+    touch: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Leased {
     let path = version_folder(places, plugin, version)
         .join(LEASES)
         .join(std::process::id().to_string());

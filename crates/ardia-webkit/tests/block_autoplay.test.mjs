@@ -10,12 +10,14 @@ const rule = world.slice(from, world.indexOf("  const listen = (m) => {", from))
 const switchOn = world.slice(world.indexOf("    blockAutoplay() {"), world.indexOf("    mute(on) {"));
 const pushed = /PUSHED_ADDRESSES: &str = r#"([\s\S]*?)"#;/.exec(rust)[1];
 assert.ok(rule.includes("askedPlayback") && switchOn.includes("askedPlayback("));
-const NAMES = ["window", "location", "document", "history", "History", "EventTarget", "Event", "HTMLAnchorElement", "addEventListener", "Date"];
+const shadowRoots = /SHADOW_ROOTS: &str = r#"([\s\S]*?)"#;/.exec(rust)[1];
+const NAMES = ["Document", "Node", "Element", "MouseEvent", "HTMLMediaElement", "window", "location", "document", "history", "History", "EventTarget", "Event", "HTMLAnchorElement", "addEventListener", "Date"];
 const inPage = (code) => {
   const run = new Function(...NAMES, code);
   return (box) => run(...NAMES.map((name) => box[name]));
 };
 const tellPushes = inPage(pushed);
+const tellShadowRoots = inPage(shadowRoots);
 const theRule = inPage(` const isTop = true; const playing = (m) => !m.paused;\n${rule}\nreturn { on: { ${switchOn} }, askedPlay: () => askedPlay };`);
 
 const ofArdia = world.slice(world.indexOf("    media(action, seconds) {"), world.indexOf("    pictureInPicture(on,"));
@@ -38,11 +40,16 @@ test("Ardia's own Play, Next and Previous ask for a video, and pausing with the 
 const HOME = "https://video.test/";
 const at = (id) => `${HOME}watch?v=${id}`;
 
-const page = (navigationApi) => {
+const page = (navigationApi, ruleFirst = false) => {
   let time = 0;
   const heard = {};
-  const target = () => ({
-    addEventListener: (type, run) => (heard[type] ??= []).push(run),
+  const target = (heardHere = heard) => ({
+    heardHere,
+    addEventListener: (type, run, options) => {
+      const all = (heardHere[type] ??= new Set());
+      const one = options?.once ? (event) => (all.delete(one), run(event)) : run;
+      all.add(one);
+    },
   });
   const emit = (type, event = {}) => (heard[type] ?? []).forEach((run) => run({ type, isTrusted: true, ...event }));
   class HTMLAnchorElement {
@@ -52,7 +59,39 @@ const page = (navigationApi) => {
   }
   class EventTarget {
     dispatchEvent(event) {
-      emit(event.type);
+      for (const run of [...((this.heardHere ?? heard)[event.type] ?? [])]) run(event);
+      return !event.defaultPrevented;
+    }
+  }
+  class Node extends EventTarget {
+    appendChild(child) {
+      (this.added ??= []).push(child);
+      child.root = this;
+    }
+    getRootNode() {
+      return this.root ?? this;
+    }
+  }
+  class Element extends Node {
+    constructor() {
+      super();
+      Object.assign(this, target({}));
+    }
+    attachShadow() {
+      const heardInRoot = {};
+      return Object.assign(new Node(), target(heardInRoot), { heardInRoot });
+    }
+    remove() {
+      this.root = null;
+    }
+  }
+  class HTMLMediaElement extends Element {}
+  class MouseEvent {
+    constructor(type, { relatedTarget = null } = {}) {
+      Object.assign(this, { type, relatedTarget });
+    }
+    preventDefault() {
+      this.defaultPrevented = true;
     }
   }
   class History {
@@ -65,16 +104,25 @@ const page = (navigationApi) => {
   }
   const location = { href: HOME };
   const history = new History();
-  const document = Object.assign(new EventTarget(), target());
+  class Document extends EventTarget {
+    createElement() {
+      return new Element();
+    }
+  }
+  const document = Object.assign(new Document(), target());
   const window = { ...target(), location, document };
   if (navigationApi) window.navigation = target();
-  const box = { window, location, document, history, History, EventTarget, Event: class { constructor(type) { this.type = type; } }, HTMLAnchorElement, addEventListener: window.addEventListener, Date: { now: () => time } };
+  const box = { Document, Node, Element, MouseEvent, HTMLMediaElement, window, location, document, history, History, EventTarget, Event: class { constructor(type) { this.type = type; } }, HTMLAnchorElement, addEventListener: window.addEventListener, Date: { now: () => time } };
   if (!navigationApi) tellPushes(box);
+  if (!ruleFirst) tellShadowRoots(box);
   const { on, askedPlay } = theRule(box);
   on.blockAutoplay();
-  const { heard: hears, ask } = askedPlay();
-  const video = (src) => {
-    const m = { currentSrc: src, paused: true };
+  if (ruleFirst) tellShadowRoots(box);
+  const { heard: hearsInDocument, ask } = askedPlay();
+  const video = (src, root) => {
+    const heardOnPlayer = {};
+    const m = Object.assign(new HTMLMediaElement(), target(heardOnPlayer), { currentSrc: src, paused: true, home: root, ownerDocument: document });
+    const hears = root ? (event) => [m.home?.heardInRoot, heardOnPlayer].forEach((heardHere) => heardHere?.[event.type]?.forEach((run) => run(event))) : hearsInDocument;
     m.pause = () => {
       if (m.paused) return;
       m.paused = true;
@@ -91,15 +139,33 @@ const page = (navigationApi) => {
       m.currentSrc = next;
       hears({ type: "emptied", target: m, isTrusted: true });
     };
+    m.fallBackTo = (next) => {
+      m.currentSrc = next;
+      hears({ type: "loadedmetadata", target: m, isTrusted: true });
+    };
     return m;
   };
   return {
     video,
+    document,
+    shadowRoot: () => new Element().attachShadow({ mode: "closed" }),
     address: () => location.href,
     askFromArdia: ask,
     goAround: (url) => (location.href = url),
     wait: (ms) => (time += ms),
     press: (href, type = "pointerdown", key) => emit(type, { key, composedPath: () => (href ? [{}, new HTMLAnchorElement(href)] : [{}]) }),
+    pressInFrame: (root) => {
+      const event = { type: "pointerdown", isTrusted: true, composedPath: () => [{}, root] };
+      root.heardInRoot.pointerdown.forEach((run) => run(event));
+    },
+    pressInClosedRoot: (root, href, onTheWay = () => {}) => {
+      let path = [{}];
+      const event = { type: "pointerdown", isTrusted: true, composedPath: () => path };
+      heard.pointerdown.forEach((run) => run(event));
+      onTheWay(event);
+      path = [href ? new HTMLAnchorElement(href) : {}, root];
+      root.heardInRoot.pointerdown.forEach((run) => run(event));
+    },
     push: (url) => {
       history.pushState(null, "", url);
       if (navigationApi) emit("currententrychange", { navigationType: "push" });
@@ -259,6 +325,139 @@ for (const navigationApi of [true, false]) {
     assert.equal(m.paused, false);
   });
 
+  test(`a video somebody chose resumes from another of its sources, and the next one still waits (${kind})`, () => {
+    for (const before of ["missing", ""]) {
+      const p = page(navigationApi);
+      const m = p.video(before);
+      p.press();
+      assert.equal(m.play(), true);
+      m.fallBackTo("a");
+      p.push(at(1));
+      p.push(at(2));
+      m.pause();
+      assert.equal(m.play(), true, `"${before}"`);
+      m.load("b");
+      m.fallBackTo("c");
+      assert.equal(m.play(), false);
+    }
+  });
+
+  test(`a video in a shadow root waits like one in the page (${kind})`, () => {
+    const p = page(navigationApi);
+    const m = p.video("a", p.shadowRoot());
+    p.press(at(1));
+    p.push(at(1));
+    assert.equal(m.play(), false);
+    p.press();
+    assert.equal(m.play(), true);
+    p.wait(60_000);
+    p.push(at(2));
+    assert.equal(m.paused, false);
+    m.load("b");
+    assert.equal(m.play(), false);
+  });
+
+  test(`a link in a closed shadow root is a link, not a click on Play (${kind})`, () => {
+    const p = page(navigationApi);
+    const root = p.shadowRoot();
+    const m = p.video("a", root);
+    p.pressInClosedRoot(root, at(1));
+    p.push(at(1));
+    assert.equal(m.play(), false);
+  });
+
+  test(`whichever script runs first, shadow roots are covered and a page can't reach a closed one (${kind})`, () => {
+    for (const ruleFirst of [true, false]) {
+      const p = page(navigationApi, ruleFirst);
+      const told = [];
+      for (const type of ["ardia:shadow-line", "ardia:shadow-probe", "ardia:shadow-root"]) p.document.addEventListener(type, (e) => told.push(e));
+      p.document.dispatchEvent({ type: "ardia:shadow-ask" });
+      const [watched, closed] = [p.shadowRoot(), p.shadowRoot()];
+      const m = p.video("a", closed);
+      p.press(at(1));
+      p.push(at(1));
+      assert.equal(m.play(), false);
+      assert.deepEqual(told, []);
+      assert.notEqual(watched.added[0], closed.added[0], "an element seen in one root never enters another");
+    }
+  });
+
+  test(`a press the page used up before it reached a shadow root doesn't count again there (${kind})`, () => {
+    for (const href of [null, at(3)]) {
+      const p = page(navigationApi);
+      const root = p.shadowRoot();
+      p.pressInClosedRoot(root, href, () => [1, 2].forEach((id) => p.push(at(id))));
+      assert.equal(p.video("a").play(), false);
+      assert.equal(p.video("b", root).play(), false);
+      p.pressInClosedRoot(root);
+      assert.equal(p.video("c").play(), true);
+    }
+  });
+
+  test(`a page sending a click on again can't turn Ardia's own Play into a link (${kind})`, () => {
+    for (const again of [{ isTrusted: false }, { isTrusted: true }]) {
+      const p = page(navigationApi);
+      p.pressInClosedRoot(p.shadowRoot(), at(1), (event) => {
+        p.askFromArdia();
+        Object.assign(event, again);
+      });
+      p.push(at(1));
+      assert.equal(p.video("a").play(), true);
+    }
+    const p = page(navigationApi);
+    p.pressInClosedRoot(p.shadowRoot(), at(1), (event) => (event.isTrusted = false));
+    p.push(at(1));
+    assert.equal(p.video("a").play(), true, "only a real click says it was a link");
+  });
+
+  test(`a video that moved into a frame is left to the frame, and waits again once it is back (${kind})`, () => {
+    for (const inRoot of [true, false]) {
+      const p = page(navigationApi);
+      const root = p.shadowRoot();
+      const m = p.video("a", inRoot ? root : undefined);
+      p.press();
+      assert.equal(m.play(), true);
+      m.ownerDocument = {};
+      m.pause();
+      p.pressInFrame(root);
+      p.push(at(1));
+      p.push(at(2));
+      assert.equal(m.play(), true, "Play in the frame starts it");
+      p.push(at(3));
+      assert.equal(m.paused, false);
+      m.pause();
+      m.ownerDocument = p.document;
+      assert.equal(m.play(), false);
+    }
+  });
+
+  test(`a press in a shadow root that moved into a frame doesn't count for the page (${kind})`, () => {
+    const p = page(navigationApi);
+    const root = p.shadowRoot();
+    p.pressInFrame(root);
+    assert.equal(p.video("a").play(), false);
+    p.press();
+    p.push(at(1));
+    p.push(at(2));
+    p.pressInFrame(root);
+    assert.equal(p.video("b").play(), false);
+  });
+
+  test(`a chosen player that gets its next video outside its shadow root waits when it comes back (${kind})`, () => {
+    const p = page(navigationApi);
+    const root = p.shadowRoot();
+    const m = p.video("a", root);
+    p.press();
+    assert.equal(m.play(), true);
+    p.wait(60_000);
+    m.home = null;
+    m.load("b");
+    m.home = root;
+    m.fallBackTo("c");
+    p.push(at(1));
+    assert.equal(m.play(), false);
+  });
+
   test(`a video the page pauses and resumes counts from its first start (${kind})`, () => {
     const p = page(navigationApi);
     const m = p.video("a");
@@ -350,8 +549,15 @@ const moves = (state) => {
   }
 };
 const STEPS = {
-  press: (p, state) => (p.press(), Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null })),
-  link: (p, state) => (p.press(`${HOME}other`), Object.assign(state, { asked: true, link: true, moved: false, pressed: 0, choice: null })),
+  press: (p, state) => (p.pressing(), Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null })),
+  link: (p, state) => (p.pressing(`${HOME}other`), Object.assign(state, { asked: true, link: true, moved: false, pressed: 0, choice: null })),
+  "press in a frame": (p) => p.pressInFrame(p.root),
+  "press used up on its way to the root": (p, state) => {
+    p.pressInClosedRoot(p.root, null, () => [0, 1].forEach(() => p.push(at(p.count()))));
+    Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null });
+    moves(state);
+    moves(state);
+  },
   push: (p, state) => (p.push(at(p.count())), moves(state)),
   back: (p, state) => (p.back(at(p.count())), moves(state)),
   "replace page": (p, state) => (p.replace(`${HOME}clip/${p.count()}`), moves(state)),
@@ -380,6 +586,10 @@ const STEPS = {
       if (state.choice === `${n}`) state.choice = "gone";
       Object.assign(state.players[n], { grant: null, playing: false });
     }],
+    [`source ${n}`, (p, state) => {
+      p.players[n].fallBackTo(`${n}-${p.count()}`);
+      if (state.players[n].grant) state.players[n].grant.fellBack = true;
+    }],
   ])),
 };
 
@@ -392,23 +602,25 @@ test("without the Navigation API, another video's address counts even when the p
   assert.equal(p.video("a").play(), false);
 });
 
-test("every reachable state with two players follows the rule, with and without the Navigation API", () => {
+test("every reachable state with a player in the page and one in a shadow root follows the rule, with and without the Navigation API, pressed on the page and in the root", () => {
   const seen = new Map([[settled(start()), { state: start(), path: [] }]]);
   for (const { state, path } of seen.values()) {
     for (const step of Object.keys(STEPS)) {
       const next = clone(state);
-      for (const navigationApi of [true, false]) {
+      for (const [navigationApi, inRoot] of [[true, false], [false, false], [true, true], [false, true]]) {
         const p = page(navigationApi);
         let count = 0;
         p.count = () => ++count;
-        p.players = [p.video("0-0"), p.video("1-0")];
+        p.root = p.shadowRoot();
+        p.pressing = (href) => (inRoot ? p.pressInClosedRoot(p.root, href) : p.press(href));
+        p.players = [p.video("0-0"), p.video("1-0", p.root)];
         for (const earlier of path) STEPS[earlier](p, clone(start()));
-        STEPS[step](p, navigationApi ? next : clone(state));
-        assert.deepEqual(p.players.map((m) => !m.paused), next.players.map((one) => one.playing), `${[...path, step].join(", ")} (${navigationApi})`);
+        STEPS[step](p, navigationApi && !inRoot ? next : clone(state));
+        assert.deepEqual(p.players.map((m) => !m.paused), next.players.map((one) => one.playing), `${[...path, step].join(", ")} (${navigationApi}, ${inRoot})`);
       }
       const key = settled(next);
       if (!seen.has(key)) seen.set(key, { state: next, path: [...path, step] });
     }
   }
-  assert.equal(seen.size, 1735);
+  assert.equal(seen.size, 6294);
 });

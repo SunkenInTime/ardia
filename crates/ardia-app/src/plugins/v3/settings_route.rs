@@ -61,12 +61,10 @@ impl Route<'_> {
         programs
     }
 
-    pub fn relink_programs(&self, name: &str) -> Result<(), String> {
-        match self.v3.filter(|manager| {
-            manager.owns_official(name) || manager.programs().state(name).is_some()
-        }) {
-            Some(manager) => manager.relink_programs(name),
-            None => Err("This plugin has no programs.".to_owned()),
-        }
+    pub fn relink_programs(
+        &self,
+        name: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
+        self.v3?.relink_programs_in_background(name)
     }
 }

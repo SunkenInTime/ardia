@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex as SafetyMutex, OnceLock as SafetyOnce};
 
 #[path = "page_safety/examined.rs"]
 mod examined;
+#[path = "page_safety/private_lists.rs"]
+mod private_lists;
 #[path = "page_safety/saved_lists.rs"]
 mod saved_lists;
 
@@ -2674,9 +2676,14 @@ pub fn set_history_dir(dir: Option<PathBuf>) {
 }
 
 fn history_folder(profile: &str) -> Option<PathBuf> {
+    let session = if profile.contains('@') {
+        private_lists::session(profile)
+    } else {
+        profile.to_owned()
+    };
     HISTORY_DIR.with(|h| h.borrow().clone()).map(|dir| {
         dir.join("WebKit Tab History")
-            .join(format!("p{}", text::hex_upper(profile)))
+            .join(format!("p{}", text::hex_upper(&session)))
     })
 }
 
@@ -2891,6 +2898,7 @@ pub fn keep_copied_history(waiting: impl Fn(&TabId) -> bool) {
             .borrow_mut()
             .retain(|tab, copied| copied.taken.elapsed() < COPIED_HISTORY_WAITS && waiting(tab))
     });
+    private_lists::retain_open(waiting);
 }
 
 fn take_copied_history(spec: &PageSpec) -> Option<SavedList> {
@@ -2904,15 +2912,20 @@ fn take_copied_history(spec: &PageSpec) -> Option<SavedList> {
 
 fn history_to_restore(web: &WKWebView, spec: &PageSpec) -> Option<SavedHistory> {
     let copied = take_copied_history(spec);
-    if spec.private || spec.url.is_empty() {
+    let private = private_lists::take(spec);
+    if spec.url.is_empty() {
         return None;
     }
     let folder = history_folder(&spec.profile)?;
     let generation = history_generation(&folder);
     let of_this_page = |(url, _): &SavedList| text::same_page(url, &spec.url);
-    let (_, state) = copied
-        .filter(of_this_page)
-        .or_else(|| saved_history(&folder, &spec.tab).filter(of_this_page))?;
+    let (_, state) = if spec.private {
+        private.filter(of_this_page)?
+    } else {
+        copied
+            .filter(of_this_page)
+            .or_else(|| saved_history(&folder, &spec.tab).filter(of_this_page))?
+    };
     let responds: bool = unsafe { msg_send![web, respondsToSelector: sel!(setInteractionState:)] };
     responds.then_some(SavedHistory { state, generation })
 }
@@ -3032,11 +3045,19 @@ fn history_generation(folder: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn forget_open_history(profile: &str) {
+    if let (Some(folder), Ok(mut writes)) = (history_folder(profile), history_writes().lock()) {
+        *writes.generations.entry(folder).or_insert(0) += 1;
+    }
+}
+
+fn open_history(profile: &str) -> u64 {
+    history_folder(profile).map_or(0, |folder| history_generation(&folder))
+}
+
 fn stamp_history(delegate: &PageDelegate) {
     let profile = delegate.ivars().profile.borrow().clone();
-    let generation = history_folder(&profile)
-        .map(|folder| history_generation(&folder))
-        .unwrap_or(0);
+    let generation = open_history(&profile);
     with_safety(delegate, |s| s.history_generation = generation);
 }
 

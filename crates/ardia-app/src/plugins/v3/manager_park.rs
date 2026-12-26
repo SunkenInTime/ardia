@@ -49,16 +49,7 @@ impl Manager {
                 }) else {
                     continue;
                 };
-                plugins.insert(
-                    id.clone(),
-                    Entry {
-                        found,
-                        running: None,
-                        failure: None,
-                        unsaved: Vec::new(),
-                        announced: false,
-                    },
-                );
+                plugins.insert(id.clone(), Entry::new(found, false));
                 recovered.push(id);
             }
         }

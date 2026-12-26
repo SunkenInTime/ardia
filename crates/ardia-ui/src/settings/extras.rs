@@ -60,6 +60,8 @@ pub struct Extras {
     pub setup_result: Option<Result<Vec<String>, &'static str>>,
     pub how_to_add: bool,
     pub official_failures: HashMap<String, String>,
+    pub relinking: HashMap<String, u64>,
+    pub relinks: u64,
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
     pub removing: Vec<String>,
@@ -98,6 +100,8 @@ impl Extras {
             setup_result: None,
             how_to_add: false,
             official_failures: HashMap::new(),
+            relinking: HashMap::new(),
+            relinks: 0,
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
             removing: Vec::new(),
@@ -1881,14 +1885,8 @@ fn install_official(
     let installed = official_plugins(view)
         .iter()
         .any(|p| p.name == name && p.state == OfficialPluginState::Installed && p.update.is_none());
-    if installed
-        && programs
-            .as_ref()
-            .is_some_and(|status| !matches!(status, ProgramsStatus::Linking))
-    {
-        if view.host.relink_programs(&name).is_ok() {
-            view.extras.official_failures.remove(&name);
-        }
+    if installed && programs.is_some() {
+        relink_official(view, name, cx);
         return;
     }
     let Some(reply) = view.host.install_official_plugin(name.clone()) else {
@@ -1917,6 +1915,34 @@ fn install_official(
                     view.extras.official_failures.insert(name.clone(), reason);
                 }
                 Err(_) => {}
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn relink_official(
+    view: &mut SettingsWindowView,
+    name: String,
+    cx: &mut Context<SettingsWindowView>,
+) {
+    let Some(reply) = view.host.relink_programs(&name) else {
+        return;
+    };
+    let retried = view.extras.official_failures.get(&name).cloned();
+    view.extras.relinks += 1;
+    let relink = view.extras.relinks;
+    view.extras.relinking.insert(name.clone(), relink);
+    cx.spawn(async move |this, cx| {
+        let linked = matches!(reply.await, Ok(Ok(())));
+        let _ = this.update(cx, |view, cx| {
+            if view.extras.relinking.get(&name) != Some(&relink) {
+                return;
+            }
+            view.extras.relinking.remove(&name);
+            if linked && view.extras.official_failures.get(&name) == retried.as_ref() {
+                view.extras.official_failures.remove(&name);
             }
             cx.notify();
         });

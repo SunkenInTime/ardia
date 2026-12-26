@@ -2,14 +2,13 @@ use crate::common::World;
 use ardia_state::BrowserState;
 use ardia_state::actions::Action;
 use ardia_state::closed::{
-    HistoryKeys, can_undo_clear, drop_history_keys_in_use, history_keys_of,
-    recently_closed_to_clear,
+    HistoryKeys, can_undo_clear, drop_history_keys_in_use, history_keys_to_clear,
 };
 use ardia_state::ids::{IdGen, TabId, WindowId};
 use ardia_state::model::TabPin;
 
 pub fn cleared_by(state: &BrowserState, window: Option<&WindowId>) -> HistoryKeys {
-    history_keys_of(state, &recently_closed_to_clear(state, window))
+    history_keys_to_clear(state, window)
 }
 
 pub fn sent(state: &BrowserState, cleared: &HistoryKeys) -> Vec<String> {

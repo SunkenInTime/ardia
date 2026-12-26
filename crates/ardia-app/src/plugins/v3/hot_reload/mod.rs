@@ -1,5 +1,6 @@
 pub mod apply;
 pub mod fingerprint;
+pub mod loaded;
 pub mod plan;
 pub mod settle;
 
@@ -21,6 +22,7 @@ use super::manager::Manager;
 use super::manifest::ManifestV3;
 use crate::folder_watch::FolderWatcher;
 use fingerprint::Fingerprint;
+use loaded::Loaded;
 use plan::Plan;
 use settle::Settle;
 
@@ -48,6 +50,35 @@ struct Watched {
     manifest: Option<ManifestV3>,
     prints: Option<Fingerprint>,
     epoch: u64,
+}
+
+impl Watched {
+    fn plan(&self, changed: &[String], started: Option<&Started>) -> Plan {
+        let mut plan = match &self.manifest {
+            Some(manifest) => plan::plan(manifest, changed),
+            None => plan::unparsed(changed),
+        };
+        if let Some(started) = started {
+            let module = changed.iter().find(|path| started.loaded.is_module(path));
+            if let Some(module) = module.filter(|_| !plan.restarts_runtime()) {
+                plan.runtime = true;
+                plan.files.push(module.clone());
+            }
+            plan.manifest |= started.official && !plan.is_empty();
+        }
+        plan
+    }
+}
+
+struct Ticket {
+    epoch: u64,
+    loaded: Option<Loaded>,
+}
+
+struct Started {
+    loaded: Loaded,
+    found: Option<ManifestV3>,
+    official: bool,
 }
 
 struct State {
@@ -80,6 +111,10 @@ pub struct HotReloader {
     stopped: AtomicBool,
     auto: bool,
     scanner: Scanner,
+}
+
+fn is_official(manager: &Manager, id: &str, dir: &Path) -> bool {
+    dir == manager.official_root().join(id) && manager.owns_official(id)
 }
 
 fn shown(dir: &Path) -> String {
@@ -269,13 +304,14 @@ impl HotReloader {
         self.rescan_with_epoch(id).map(|(_, plan)| plan)
     }
 
-    fn rescan_with_epoch(&self, id: &str) -> Option<(u64, Plan)> {
+    fn rescan_with_epoch(&self, id: &str) -> Option<(Ticket, Plan)> {
         let (dir, epoch) = {
             let state = self.state.lock();
             let watched = state.watched.get(id)?;
             (watched.dir.clone(), watched.epoch)
         };
         let fresh = self.in_turn(id, &dir, || (self.scanner)(dir.as_path()));
+        let started = self.started(id, &dir);
         if self.stopped() {
             return None;
         }
@@ -286,11 +322,9 @@ impl HotReloader {
             .filter(|watched| watched.epoch == epoch)?;
         let older = watched.prints.replace(fresh)?;
         let changed = watched.prints.as_ref()?.changed_since(&older);
-        let plan = match &watched.manifest {
-            Some(manifest) => plan::plan(manifest, &changed),
-            None => plan::unparsed(&changed),
-        };
-        (!plan.is_empty()).then_some((epoch, plan))
+        let plan = watched.plan(&changed, started.as_ref());
+        let loaded = started.map(|started| started.loaded);
+        (!plan.is_empty()).then_some((Ticket { epoch, loaded }, plan))
     }
 
     fn baseline(&self, id: &str, dir: &Path, epoch: u64) {
@@ -307,23 +341,60 @@ impl HotReloader {
             watched.shown = Some(seen);
         }
         self.rewatch();
-        let prints = self.in_turn(id, dir, || (self.scanner)(dir));
-        if let Some(watched) = self
-            .state
-            .lock()
-            .watched
-            .get_mut(id)
-            .filter(|watched| watched.epoch == epoch)
-        {
+        let (prints, started, missed) = self.in_turn(id, dir, || {
+            let prints = (self.scanner)(dir);
+            let started = self.started(id, dir);
+            let missed = started
+                .as_ref()
+                .map(|started| self.missed(id, dir, started));
+            (prints, started, missed.unwrap_or_default())
+        });
+        let plan = {
+            let mut state = self.state.lock();
+            let Some(watched) = state
+                .watched
+                .get_mut(id)
+                .filter(|watched| watched.epoch == epoch)
+            else {
+                return;
+            };
             watched.prints = Some(prints);
+            watched.plan(&missed, started.as_ref())
+        };
+        if !plan.is_empty() {
+            let loaded = started.map(|started| started.loaded);
+            self.dispatch(id, Ticket { epoch, loaded }, &plan);
         }
     }
 
+    fn started(&self, id: &str, dir: &Path) -> Option<Started> {
+        let manager = self.manager.upgrade().filter(|_| !self.stopped())?;
+        let (loaded, found) = manager.loaded(id)?;
+        Some(Started {
+            loaded,
+            found,
+            official: is_official(&manager, id, dir),
+        })
+    }
+
+    fn missed(&self, id: &str, dir: &Path, started: &Started) -> Vec<String> {
+        let pillars = self
+            .manager
+            .upgrade()
+            .and_then(|manager| manager.pillars(id));
+        if let Some(pillars) = pillars.filter(|_| !started.official)
+            && started.loaded.may_have_missed(dir, pillars.manifest())
+        {
+            pillars.schedule_sync();
+        }
+        started
+            .loaded
+            .changed_since(id, dir, started.found.as_ref())
+    }
+
     fn in_turn<T>(&self, id: &str, dir: &Path, read: impl FnOnce() -> T) -> T {
-        let ours = |manager: &Manager| {
-            dir == manager.official_root().join(id) && manager.owns_official(id)
-        };
-        match self.manager.upgrade().filter(|manager| ours(manager)) {
+        let ours = |manager: &Arc<Manager>| is_official(manager, id, dir);
+        match self.manager.upgrade().filter(ours) {
             Some(manager) => manager.folders().read(read),
             None => read(),
         }
@@ -435,24 +506,29 @@ impl HotReloader {
             Job::Baseline { id, dir, epoch } => self.baseline(&id, &dir, epoch),
             Job::Rewatch => self.rewatch(),
             Job::Rescan(id) => {
-                if let Some((epoch, plan)) = self.rescan_with_epoch(&id) {
-                    self.dispatch(&id, epoch, &plan);
+                if let Some((ticket, plan)) = self.rescan_with_epoch(&id) {
+                    self.dispatch(&id, ticket, &plan);
                 }
             }
         }
     }
 
-    fn dispatch(&self, id: &str, epoch: u64, plan: &Plan) {
+    fn dispatch(&self, id: &str, ticket: Ticket, plan: &Plan) {
         let Some(manager) = self.manager.upgrade().filter(|_| !self.stopped()) else {
             return;
         };
-        let Some(outcome) = manager.apply_hot_reload_if(id, plan, || {
-            self.state
-                .lock()
-                .watched
-                .get(id)
-                .is_some_and(|watched| watched.epoch == epoch)
-        }) else {
+        let same_start = || {
+            let now = manager.loaded(id).map(|(loaded, _)| loaded);
+            now.zip(ticket.loaded.as_ref())
+                .is_none_or(|(now, then)| now.is_the_same_start(then))
+        };
+        let same_watch = || {
+            let state = self.state.lock();
+            let watched = state.watched.get(id);
+            watched.is_some_and(|watched| watched.epoch == ticket.epoch)
+        };
+        let Some(outcome) = manager.apply_hot_reload_if(id, plan, || same_watch() && same_start())
+        else {
             return;
         };
         match outcome {

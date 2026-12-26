@@ -15,6 +15,7 @@ use super::contributions::SCRIPTS_NAME;
 use super::env::Guard;
 use super::extensions::{self, Wanted};
 use super::host::PluginCtx;
+use super::hot_reload::loaded::Loaded;
 use super::manifest::ManifestV3;
 use super::scripts::ScriptSet;
 use super::staging::{self, Owned};
@@ -84,7 +85,7 @@ impl Pillars {
             manifest.contributions.scripts.clear();
             manifest.contributions.styles.clear();
         }
-        let scripts = ScriptSet::from_contributions(&ctx.dir, &manifest.contributions)
+        let scripts = ScriptSet::from_contributions(&ctx.dir, &manifest.contributions, &ctx.loaded)
             .map_err(|problems| problems.join("; "))?;
         let bridge = if needs_bridge(&manifest) {
             let weak = Arc::downgrade(ctx);
@@ -318,8 +319,12 @@ impl Pillars {
     }
 
     pub fn reread_page_assets(self: &Arc<Self>) -> Result<(), String> {
-        let fresh = ScriptSet::from_contributions(&self.dir, &self.manifest.contributions)
-            .map_err(|problems| problems.join("; "))?;
+        let fresh = ScriptSet::from_contributions(
+            &self.dir,
+            &self.manifest.contributions,
+            &Loaded::default(),
+        )
+        .map_err(|problems| problems.join("; "))?;
         {
             let mut scripts = self.scripts.lock();
             *scripts = merged_with_runtime(fresh, &scripts)?;

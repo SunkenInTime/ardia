@@ -92,7 +92,7 @@ pub(crate) fn handles_command_on(platform: crate::platform::Platform, id: &str) 
             | "searchWithLittleArdia"
             | "toggleKeepOnTop"
     ) || id.starts_with("switchProfile:")
-        || (matches!(id, "std:undo:" | "std:redo:")
+        || (matches!(id, "std:quit:" | "std:undo:" | "std:redo:")
             && home_of_on(platform, id) == Some(CommandHome::App))
         || ardia_state::commands::Command::parse_id(id).is_some_and(|(command, arg)| {
             crate::settings::SettingsDestination::from_command(command, arg, None).is_some()
@@ -882,9 +882,11 @@ impl LittleArdiaWindowView {
             }
             "littleArdia:copyLink" => self.copy_link(cx),
             "littleArdia:profileMenu" => {}
-            "std:undo:" | "std:redo:" | "searchWithLittleArdia" | "toggleKeepOnTop" => {
-                self.host.run_app_command(self.window_id.clone(), id)
-            }
+            "std:quit:"
+            | "std:undo:"
+            | "std:redo:"
+            | "searchWithLittleArdia"
+            | "toggleKeepOnTop" => self.host.run_app_command(self.window_id.clone(), id),
             "copyUrl" => match self.panel.copy_highlighted_url(cx) {
                 Some(Ok(toast)) => {
                     ardia_telemetry::counts::count("little_ardia_url_copies");

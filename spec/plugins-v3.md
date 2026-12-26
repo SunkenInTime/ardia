@@ -431,6 +431,9 @@ symbolic links, `.git`, `node_modules` and `target`. Files up to 256 KiB are con
 file is compared by size and time only. Scans run on the hot reload worker, never on the caller that
 enabled or stopped a plugin.
 
+A save made while a plugin starts, before its folder is watched, counts too. Ardia remembers what each file held
+when the plugin loaded it, compares that once the folder is watched, and reloads what differs.
+
 | Edited | What happens |
 | --- | --- |
 | `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.json` | That plugin restarts cleanly; other plugins keep their state. |

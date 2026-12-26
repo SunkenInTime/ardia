@@ -1229,7 +1229,7 @@ test("--ci without --runner keeps a Mac for commands that need one and names the
 
 test("an explicit --runner always wins over the command, and a run that wasn't sent to CI by hand keeps macos", (t) => {
   const pick = runnerPicker(t);
-  for (const runner of ["macos", "macos-26", "macos-15", "ubuntu", "ubuntu-24.04", "windows", "windows-latest", "windows-arm"]) {
+  for (const runner of ["macos", "macos-26", "macos-15", "ubuntu", "ubuntu-24.04", "ubuntu-24.04-arm", "windows", "windows-latest", "windows-arm"]) {
     for (const command of [["true"], ["xcodebuild", "-version"]]) {
       const chosen = pick(["--ci", "--runner", runner, "--", ...command]);
       assert.equal(chosen.runner, runner, `${runner} ${command}`);
@@ -1282,7 +1282,7 @@ test("an unknown --runner is refused before anything is pushed or dispatched", (
   for (const runner of ["win", "macos-14", "macos-27", "macos-15-large", "windows-x64", "Windows", "windows-2025", "windows-11-arm", ""]) {
     const { result, dispatch } = dispatchOf(["--ci", "--runner", runner, "--", "true"]);
     assert.equal(result.status, 64, `${JSON.stringify(runner)}: ${result.stderr}`);
-    assert.match(result.stderr, /--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24\.04, windows, windows-latest or windows-arm/, JSON.stringify(runner));
+    assert.match(result.stderr, /--runner is macos, macos-26, macos-15, ubuntu, ubuntu-24\.04, ubuntu-24\.04-arm, windows, windows-latest or windows-arm/, JSON.stringify(runner));
     assert.equal(dispatch, undefined, JSON.stringify(runner));
   }
 });
@@ -1290,7 +1290,7 @@ test("an unknown --runner is refused before anything is pushed or dispatched", (
 test("--help names every runner", () => {
   const result = spawnSync(runScript, ["--help"], { cwd: repo, env: env(), encoding: "utf8", timeout: 10_000 });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /--runner macos\|macos-26\|macos-15\|ubuntu\|ubuntu-24\.04\|windows\|windows-latest\|windows-arm/);
+  assert.match(result.stdout, /--runner macos\|macos-26\|macos-15\|ubuntu\|ubuntu-24\.04\|ubuntu-24\.04-arm\|windows\|windows-latest\|windows-arm/);
   assert.match(result.stdout, /windows-latest \(x64\) or windows-11-arm \(Arm64\)/);
   assert.match(result.stdout, /Without --runner it picks Ubuntu, unless the command/);
   assert.match(result.stdout, /--artifact target\/captures -- bash -c/);
@@ -1309,10 +1309,10 @@ test("the Agent check workflow offers exactly the runners scripts/agent/run acce
   const options = workflowText.match(/^        options: \[([^\]]*)\]$/m)[1].split(",").map((name) => name.trim());
   const accepted = readFileSync(runScript, "utf8").match(/^  \*\) say "--runner is ([^"]+)"/m)[1].replace(" or ", ", ").split(", ");
   assert.deepEqual(options.toSorted(), accepted.toSorted());
-  assert.deepEqual(options, ["macos", "macos-26", "macos-15", "ubuntu", "ubuntu-24.04", "windows", "windows-latest", "windows-arm"]);
+  assert.deepEqual(options, ["macos", "macos-26", "macos-15", "ubuntu", "ubuntu-24.04", "ubuntu-24.04-arm", "windows", "windows-latest", "windows-arm"]);
 });
 
-test("the Agent check workflow builds macos and ubuntu on Blacksmith and only pinned Macs and ubuntu-24.04 on GitHub", () => {
+test("the Agent check workflow builds macos and ubuntu on Blacksmith and only pinned Macs and the two pinned Ubuntus on GitHub", () => {
   const runsOn = workflowText.match(/^  run:\n(?:.*\n)*?    runs-on: (.+)$/m)[1];
   const pick = (runner) => {
     for (const [, name, label] of runsOn.matchAll(/inputs\.runner == '([a-z0-9.-]+)' && '([^']+)'/g)) if (name === runner) return label;
@@ -1325,6 +1325,7 @@ test("the Agent check workflow builds macos and ubuntu on Blacksmith and only pi
   assert.equal(pick("windows-arm"), "windows-11-arm");
   assert.equal(pick("ubuntu"), "blacksmith-8vcpu-ubuntu-2404");
   assert.equal(pick("ubuntu-24.04"), "ubuntu-24.04");
+  assert.equal(pick("ubuntu-24.04-arm"), "ubuntu-24.04-arm");
   assert.equal(pick("macos-26"), "macos-26");
   assert.equal(pick("macos"), "blacksmith-6vcpu-macos-27");
 });
@@ -1371,7 +1372,21 @@ test("on Windows the Agent check workflow uses the MSVC toolchain, lld-link, and
   assert.match(stepWith(/Add-MpPreference/), /if: runner\.os == 'Windows'/);
 });
 
-test("windows and ubuntu-24.04 skip Blacksmith caches and agent-check never writes a cache or commits a sticky disk", () => {
+test("on windows-arm the Agent check workflow closes Windows' setup screen before the command, and only there", () => {
+  const step = stepWith(/clear-windows-desktop\.ps1/);
+  assert.match(step, /^        if: inputs\.runner == 'windows-arm'\n        continue-on-error: true\n        timeout-minutes: 2\n        shell: powershell$/m);
+  assert.equal(workflowSteps.indexOf(step) + 1, workflowSteps.findIndex((next) => /^      - name: Run\n/.test(next)), "it runs right before the command");
+  const script = readFileSync(join(here, "..", "ci", "clear-windows-desktop.ps1"), "utf8");
+  assert.match(script, /-Name DisablePrivacyExperience -Value 1/, "the screen doesn't come back");
+  assert.match(script, /for \(\$look = 0; \$look -lt 60 /, "it gives up in half a minute");
+  assert.match(script, /\n\$front = \(Get-FrontProcess\)\.ProcessName\nif \(\$quiet -ge \$quietLooks -and \$front -eq "explorer"\) \{\n/, "it looks once more before it says the desktop is clear");
+  assert.deepEqual(script.match(/Stop-Process[^\n]*/g), ["Stop-Process -Id $front.Id -Force -ErrorAction SilentlyContinue"], "it ends only the process that owns the window in front");
+  assert.doesNotMatch(script, /-Name \$|Get-Process -Name/, "it never picks a process by name");
+  const film = readFileSync(join(here, "..", "..", ".github", "workflows", "film-windows.yml"), "utf8");
+  assert.match(film, /^            \/scripts\/ci\/clear-windows-desktop\.ps1$/m, "the film workflow has the script, as the guide for Arm64 films needs");
+});
+
+test("windows and both pinned Ubuntus skip Blacksmith caches and agent-check never writes a cache or commits a sticky disk", () => {
   assert.doesNotMatch(workflowText, /id: windows-cache\b|gpui-windows-v4-rust-|gpui-linux-v3|gpui-ubuntu-2404-dev-packages/, "agent-check skips dead and cross-provider caches");
   assert.doesNotMatch(workflowText, /actions\/cache\/save@|rust-cache-save/, "the Agent check workflow never writes a cache");
   const stickySteps = workflowSteps.filter((step) => /useblacksmith\/stickydisk@/.test(step));
@@ -1382,6 +1397,7 @@ test("windows and ubuntu-24.04 skip Blacksmith caches and agent-check never writ
   assert.match(stepWith(/gpui-linux-sticky\.sh prepare/), /if: inputs\.runner == 'ubuntu' && steps\.sticky_reader\.outcome == 'success'\n/);
   assert.match(stepWith(/gpui-linux-sticky\.sh discard/), /if: always\(\) && steps\.sticky_reader\.outcome == 'success'\n/);
   assert.match(stepWith(/^      - name: Linux dev packages\n/), /timeout-minutes: 6\n/, "Linux dev packages has its own timeout");
+  assert.match(stepWith(/^      - name: Linux dev packages\n/), /if: runner\.os == 'Linux'\n/, "every Ubuntu gets the dev packages");
   assert.match(stepWith(/steps\.cargo-cache\.outputs\.main/), /if: inputs\.runner == 'macos'/, "only Blacksmith macOS restores the macOS cache");
   assert.match(stepWith(/xcode-cache-build\.sh/), /if: runner\.os == 'macOS'/);
 });

@@ -1,4 +1,4 @@
-use super::{App, Shell, ShellBackend, WindowId};
+use super::{AnyWindowHandle, App, AppCoordinator, Shell, ShellBackend, WindowId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadsQuestion {
@@ -81,6 +81,20 @@ impl DownloadsChoice {
 }
 
 impl Shell {
+    pub(super) fn window_to_ask(
+        app: &AppCoordinator,
+        named: Option<&WindowId>,
+        cx: &App,
+    ) -> Option<AnyWindowHandle> {
+        if let Some(window) = named {
+            return app.gpui_window(window).or_else(|| cx.active_window());
+        }
+        let id = ardia_ui::keybindings::page_keyboard::window_with_keyboard(cx)?;
+        cx.windows()
+            .into_iter()
+            .find(|window| window.window_id() == id)
+    }
+
     pub(super) fn ask_about_downloads(
         &mut self,
         window: Option<WindowId>,
@@ -89,9 +103,7 @@ impl Shell {
         cx: &mut App,
         answer: impl FnOnce(DownloadsChoice) + 'static,
     ) {
-        let shown = window
-            .and_then(|window| self.coordinator.gpui_window(&window))
-            .or_else(|| cx.active_window());
+        let shown = Self::window_to_ask(&self.coordinator, window.as_ref(), cx);
         let prompt = shown.and_then(|handle| {
             handle
                 .update(cx, |_, window, cx| question.prompt(window, cx))

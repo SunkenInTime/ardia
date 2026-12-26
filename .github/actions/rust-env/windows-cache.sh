@@ -14,6 +14,7 @@ windows_tar() {
 }
 
 if [[ $1 == fetch ]]; then
+  : "${WORKFLOW_PATH:?}"
   base="$GITHUB_WORKSPACE/.cargo-cache-restore"
   mkdir -p "$base"
   stage=$(mktemp -d "$base/stage.XXXXXXXX")
@@ -26,7 +27,7 @@ if [[ $1 == fetch ]]; then
     [[ -n $run ]] || continue
     supplier=$(timeout 20 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '"\(.path | split("@")[0]) \(.event)"' | tr -d '\r') || supplier="unknown"
     case "$supplier" in
-      ".github/workflows/windows.yml push"|".github/workflows/windows.yml workflow_dispatch")
+      "$WORKFLOW_PATH push"|"$WORKFLOW_PATH workflow_dispatch")
         copy=$id
         size=$bytes
         break ;;
@@ -34,7 +35,7 @@ if [[ $1 == fetch ]]; then
     echo "Cargo cache copy: skipped artifact $id from run $run ($supplier)"
   done <<< "$listed"
   if [[ -z $copy ]]; then
-    echo "Cargo cache copy: main's windows.yml has no $ARTIFACT"
+    echo "Cargo cache copy: main's ${WORKFLOW_PATH##*/} has no $ARTIFACT"
     exit 0
   fi
   url=$(curl -fsS --max-time 20 -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $GH_TOKEN" "${GITHUB_API_URL:-https://api.github.com}/$copies/$copy/zip")

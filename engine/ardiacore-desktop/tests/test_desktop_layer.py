@@ -3832,6 +3832,24 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('browser->GetTabStripModel()->empty()', page)
         self.assertIn('return NewPage(parent, profile);', page)
 
+    def test_window_bounds_are_dips_on_the_screen(self):
+        bounds = self.host[self.host.index('gfx::Rect ExtensionWindows::BoundsOf('):]
+        bounds = bounds[:bounds.index('\n}\n')]
+        self.assertRegex(bounds, r'if \(!IsRunningOnWayland\(\)\) \{\n    return X11WindowBoundsInScreen\(app_window\);')
+        self.assertIn('WaylandSizeInDip(found->second.size)', bounds)
+        self.assertIn('args.FindInt("widthDip")', self.host)
+        self.assertIn('args.FindInt("heightDip")', self.host)
+        x11 = (LINUX / 'ac_linux_x11_host.cc').read_text()
+        x11 = x11[x11.index('gfx::Rect X11WindowBoundsInScreen('):]
+        self.assertIn('TranslateCoordinates({window, connection->default_root()})', x11)
+        self.assertIn('gfx::Rect pixels(origin->dst_x, origin->dst_y,', x11)
+        self.assertIn('return gfx::ScaleToEnclosingRect(pixels, 1.0f / scale);', x11)
+        wayland = (LINUX / 'ac_linux_wayland_host.cc').read_text()
+        wayland = wayland[wayland.index('gfx::Size WaylandSizeInDip('):]
+        wayland = wayland[:wayland.index('\n}\n')]
+        self.assertIn('.supports_per_window_scaling', wayland)
+        self.assertIn('display_config().font_scale', wayland)
+
     def test_focus_on_a_native_window_is_its_own_state(self):
         refresh = patch_function(self.patch, '+  void Refresh() {')
         self.assertIn('FrontUnhostedBrowser(host_)', refresh)

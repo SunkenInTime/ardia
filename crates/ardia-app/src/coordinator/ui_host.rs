@@ -437,8 +437,8 @@ impl UiHost for AppCoordinator {
         self.run_extension_command(command);
     }
 
-    fn run_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey, held: bool) -> bool {
-        self.offer_key_to_extensions(tab, key, held)
+    fn run_extension_shortcut(&self, tab: &TabId, key: gpui::NativeKey) -> bool {
+        self.offer_key_to_extensions(tab, key)
     }
 
     fn open_little_ardia_in_main(&self, window_id: WindowId) {
@@ -761,11 +761,14 @@ impl UiHost for AppCoordinator {
         plugin_route(v3.as_ref()).plugin_programs()
     }
 
-    fn relink_programs(&self, plugin: &str) -> Result<(), String> {
+    fn relink_programs(
+        &self,
+        plugin: &str,
+    ) -> Option<futures::channel::oneshot::Receiver<Result<(), String>>> {
         let v3 = self.plugins_v3();
-        let outcome = plugin_route(v3.as_ref()).relink_programs(plugin);
+        let reply = plugin_route(v3.as_ref()).relink_programs(plugin)?;
         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
-        outcome
+        Some(reply)
     }
 
     fn download_settings(&self, profile: &ProfileId) -> Option<ardia_ui::DownloadSettings> {

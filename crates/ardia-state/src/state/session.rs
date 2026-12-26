@@ -76,6 +76,9 @@ impl Serialize for Session<'_> {
         if !persisted.data_to_delete.is_empty() {
             out.serialize_entry("profileDataToDelete", &persisted.data_to_delete)?;
         }
+        if !closed.left_histories.is_empty() {
+            out.serialize_entry("leftHistories", &closed.left_histories.as_slice())?;
+        }
         out.end()
     }
 }

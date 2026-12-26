@@ -1140,6 +1140,75 @@ fn a_send_checks_its_request_and_its_page_only_once_it_holds_the_document() {
 }
 
 #[test]
+fn a_sync_folder_whose_listing_breaks_off_never_counts_as_empty() {
+    let folder = tmp();
+    let failed = || [Err(std::io::Error::other("read failed"))];
+    let listed = || fs::read_dir(folder.path()).unwrap();
+    assert!(!super::vault::any_sync_data(listed()).unwrap());
+    assert!(super::vault::any_sync_data(listed().chain(failed())).is_err());
+    let (keys, _) = vault_at(folder.path(), 7);
+    fs::create_dir_all(folder.path().join(keys.chain_tag())).unwrap();
+    assert!(super::vault::any_sync_data(listed().chain(failed())).unwrap());
+    let missing = folder.path().join("missing");
+    assert!(!super::vault::has_sync_data(&missing).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sync_folder_that_cant_be_read_is_never_taken_for_an_empty_one() {
+    use ardia_state::sync_engine::sync_core::phrase;
+    use std::os::unix::fs::PermissionsExt;
+    let home = tmp();
+    let folder = super::vault::icloud_drive(home.path()).join(super::vault::LEGACY_FOLDER_NAME);
+    let (keys, _) = vault_at(&folder, 7);
+    fs::create_dir_all(folder.join(keys.chain_tag())).unwrap();
+    let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    let (machine, path) = (mac("Unreadable Folder"), pstr(&folder));
+    let words = phrase::phrase(&[5u8; 32]).to_string();
+    let entered = || machine.engine.enter_phrase(&path, &words);
+    assert_eq!(entered(), Err(PhraseProblem::Mismatch));
+    mode(0o311);
+    if fs::read_dir(&folder).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let phrase_answer = entered();
+    let turned_on = machine.engine.turn_on(&path);
+    let default = super::vault::icloud_default_folder_for(home.path(), true);
+    let shown = machine.engine.folder_info(Some(&path));
+    mode(0o755);
+    assert_eq!(phrase_answer, Err(PhraseProblem::FolderMissing));
+    assert!(matches!(turned_on, Err(TurnOnError::Folder(_))));
+    assert!(!machine.engine.enabled() && machine.engine.recovery_words().is_none());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1, "no second sync");
+    assert_eq!(default.as_deref(), Some(folder.as_path()));
+    assert!(shown.exists && !shown.has_sync_data);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_old_sync_folder_is_the_default_when_only_it_cant_be_looked_up() {
+    use super::vault::{FOLDER_NAME, LEGACY_FOLDER_NAME, icloud_default_folder_for, icloud_drive};
+    use std::os::unix::fs::PermissionsExt;
+    let home = tmp();
+    let drive = icloud_drive(home.path());
+    let (folder, old) = (drive.join(FOLDER_NAME), drive.join(LEGACY_FOLDER_NAME));
+    let default = || icloud_default_folder_for(home.path(), true);
+    fs::create_dir_all(&drive).unwrap();
+    assert_eq!(default().as_ref(), Some(&folder), "there is no old folder");
+    std::os::unix::fs::symlink(&old, &old).unwrap();
+    assert!(fs::metadata(&old).is_err());
+    assert_eq!(default().as_ref(), Some(&old));
+    let mode = |mode| fs::set_permissions(&drive, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o600);
+    let (closed, chosen) = (folder.try_exists().is_err(), default());
+    mode(0o755);
+    if closed {
+        assert_eq!(chosen.as_ref(), Some(&folder), "the whole drive is closed");
+    }
+}
+
+#[test]
 fn only_the_mac_defaults_to_an_icloud_drive_sync_folder() {
     let home = tmp();
     assert_eq!(super::vault::icloud_default_folder(Path::new("")), None);
@@ -1392,7 +1461,7 @@ fn a_legacy_icloud_folder_counts_as_chosen_only_when_it_holds_sync_data() {
         }
         let (keys, _) = vault_at(&legacy, 7);
         fs::create_dir_all(legacy.join(keys.chain_tag())).unwrap();
-        assert!(super::vault::has_sync_data(&legacy), "{name}");
+        assert!(super::vault::has_sync_data(&legacy).unwrap(), "{name}");
         for policy in [
             SyncPlatformPolicy::mac(),
             SyncPlatformPolicy::linux(),

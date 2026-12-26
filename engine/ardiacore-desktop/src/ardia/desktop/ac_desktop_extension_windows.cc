@@ -109,6 +109,8 @@ base::DictValue DesktopExtensionWindows::Describe(const base::DictValue& args,
   }
   report.pinned = static_cast<size_t>(
       std::max(0, args.FindInt("pinned").value_or(0)));
+  report.size = gfx::Size(args.FindInt("widthDip").value_or(0),
+                          args.FindInt("heightDip").value_or(0));
   if (report.focused) {
     for (auto& [other, earlier] : reports_) {
       if (other != app_window) {
@@ -180,7 +182,9 @@ uint64_t DesktopExtensionWindows::ParentOf(
 }
 
 gfx::Rect DesktopExtensionWindows::BoundsOf(uint64_t app_window) const {
-  return delegate_->BoundsOfWindow(app_window);
+  auto found = reports_.find(app_window);
+  return delegate_->BoundsOfWindow(
+      app_window, found == reports_.end() ? gfx::Size() : found->second.size);
 }
 
 void DesktopExtensionWindows::DescribeOffer(base::DictValue& offer,

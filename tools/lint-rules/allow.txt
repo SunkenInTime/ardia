@@ -147,3 +147,5 @@ panel-opened-quietly crates/ardia-app/src/download_watch.rs::open_downloads_pane
 panel-opened-quietly crates/ardia-app/src/events_pump.rs::set_tab_popover the device chooser a page asks for opens by itself; closing the popup could interrupt someone using it
 panel-opened-quietly crates/ardia-app/src/menu_bridge.rs::for_ui hands a command to the window, which closes the popup itself if the command opens a panel there
 panel-opened-quietly crates/ardia-app/src/site.rs::popup_was_blocked the blocked pop-ups notice opens by itself; closing the popup could interrupt someone using it
+folder-read-error-dropped crates/ardia-app/src/linux_updates.rs::release_folder clears unfinished downloads; one it can't list stays until the next update
+folder-read-error-dropped crates/ardia-hotpatch/src/cgu_graph.rs::scan reads the build output of the developer hot patch tool, which never ships

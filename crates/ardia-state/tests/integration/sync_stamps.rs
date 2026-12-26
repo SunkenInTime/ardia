@@ -332,6 +332,7 @@ fn compacting() -> ScopeOptions<'static> {
         compact_after_logs: 1,
         prune_grace: 0,
         compact_interval: 0,
+        snapshot_turn: 0,
         ..ScopeOptions::default()
     }
 }

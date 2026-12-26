@@ -298,6 +298,18 @@ test("only main marks the Windows app cache as saved", () => {
   }
 });
 
+test("only main shares a copy of the Windows test cache", () => {
+  const { steps } = parse(readFileSync(new URL("../../.github/workflows/gpui.yml", import.meta.url), "utf8")).jobs["windows-build"];
+  const condition = steps.find((step) => step.id === "cache-copy").if.replace("success()", "true");
+  const on = (ref, event, save = "true") => evaluate(condition.replace("github.ref", `'${ref}'`).replace("steps.env.outputs.save", `'${save}'`), event);
+  for (const ref of ["refs/heads/main", "refs/pull/1/merge", "refs/heads/topic"]) assert.equal(on(ref, "pull_request"), false, ref);
+  for (const event of ["push", "workflow_dispatch"]) {
+    for (const ref of ["refs/heads/topic", "refs/tags/v1.0.0"]) assert.equal(on(ref, event), false, `${event} ${ref}`);
+    assert.equal(on("refs/heads/main", event), true);
+    assert.equal(on("refs/heads/main", event, "false"), false, "nothing was packed");
+  }
+});
+
 test("Linux install containers save on main pushes and allow main dispatches for deb only", () => {
   const { steps } = parse(readFileSync(new URL("../../.github/workflows/linux.yml", import.meta.url), "utf8")).jobs["gpui-install"];
   const restore = steps.find((step) => step.id === "distro-cache");

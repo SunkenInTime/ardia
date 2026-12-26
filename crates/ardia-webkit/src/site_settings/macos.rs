@@ -162,6 +162,7 @@ mod mac {
         let ardia =
             |mtm| unsafe { WKContentWorld::worldWithName(&NSString::from_str("ardia"), mtm) };
         set_guard(controller, PUSHED_ADDRESSES, on, guard(page));
+        set_guard(controller, SHADOW_ROOTS, on, guard(page));
         set_guard(controller, AUTOPLAY_GUARD, on, guard(ardia));
     }
 

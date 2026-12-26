@@ -30,7 +30,7 @@ pub(super) fn keyboard_window(cx: &mut App) -> Option<WindowId> {
     window_with_keyboard(cx)
 }
 
-pub(crate) fn window_with_keyboard(cx: &App) -> Option<WindowId> {
+pub fn window_with_keyboard(cx: &App) -> Option<WindowId> {
     cx.active_window()
         .map(|handle| handle.window_id())
         .or_else(PAGE_KEYBOARD_OWNER.get())

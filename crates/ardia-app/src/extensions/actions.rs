@@ -137,12 +137,7 @@ impl AppCoordinator {
         self.run_extension_action(source, extension_id, None);
     }
 
-    pub(crate) fn offer_key_to_extensions(
-        &self,
-        tab: &TabId,
-        key: gpui::NativeKey,
-        held: bool,
-    ) -> bool {
+    pub(crate) fn offer_key_to_extensions(&self, tab: &TabId, key: gpui::NativeKey) -> bool {
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
             return false;
         };
@@ -150,7 +145,7 @@ impl AppCoordinator {
             code: key.code,
             modifiers: engine_modifiers(key.modifiers),
             layout: key.layout,
-            is_repeat: held,
+            is_repeat: key.repeat,
         };
         engine
             .run_extension_shortcut(engine_tab, pressed)

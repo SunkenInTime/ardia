@@ -602,15 +602,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
     return found == hosted_.end() ? 0 : found->second.parent;
   }
 
-  gfx::Rect BoundsOfWindow(uint64_t app_window) const override {
-    if (app_window == 0 || app_window > 0xFFFFFFFFu) {
-      return gfx::Rect();
-    }
-    const std::optional<WindowGeometry> geometry =
-        X11WindowGeometry(static_cast<uint32_t>(app_window));
-    return geometry ? gfx::Rect(geometry->x, geometry->y, geometry->width,
-                                geometry->height)
-                    : gfx::Rect();
+  gfx::Rect BoundsOfWindow(uint64_t app_window,
+                           const gfx::Size& reported) const override {
+    return IsRunningOnWayland() ? gfx::Rect(WaylandSizeInDip(reported))
+                                : X11WindowBoundsInScreen(app_window);
   }
 
   content::WebContents* TabWithKey(const std::string& key) const override {

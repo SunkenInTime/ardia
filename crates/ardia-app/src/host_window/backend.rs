@@ -1,4 +1,7 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ardia_platform::{
     CallerApp, FrameOpError, HostCapabilities, HostWindowHandle, LogicalRect, OsKind,
@@ -12,6 +15,8 @@ use crate::coordinator::AppCoordinator;
 use crate::host_window::{CornerSample, KeyWindowOcclusion, MAX_FRAME_COORDINATE};
 use crate::platform::gpui_window_handle;
 use crate::platform::window_corners::linux_corner_sample;
+
+const SIZE_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(crate) type GeometryCache = std::collections::HashMap<WindowId, WindowGeometry>;
 
@@ -62,7 +67,8 @@ fn watch<V: gpui::Render + 'static>(
     handle: gpui::WindowHandle<V>,
     cx: &mut gpui::App,
 ) {
-    let weak = Arc::downgrade(coordinator);
+    let app = Arc::downgrade(coordinator);
+    let weak = app.clone();
     let id = id.clone();
     let record = move |window: &gpui::Window| {
         let Some(app) = weak.upgrade() else { return };
@@ -105,8 +111,24 @@ fn watch<V: gpui::Render + 'static>(
     let _ = handle.update(cx, |_, window, cx| {
         record(window);
         let resized = record.clone();
-        cx.observe_window_bounds(window, move |_, window, _| resized(window))
+        let tells_size = cx.compositor_name() != ardia_ui::window::X11_COMPOSITOR;
+        let waiting = Rc::new(Cell::new(false));
+        cx.observe_window_bounds(window, move |_, window, cx| {
+            resized(window);
+            if !tells_size || waiting.replace(true) {
+                return;
+            }
+            let (app, waiting) = (app.clone(), Rc::clone(&waiting));
+            crate::counted::spawn_in_app(cx, async move |cx| {
+                cx.background_executor().timer(SIZE_INTERVAL).await;
+                waiting.set(false);
+                if let Some(app) = app.upgrade() {
+                    app.sync_extension_windows_now();
+                }
+            })
             .detach();
+        })
+        .detach();
         cx.observe_window_visibility(window, move |_, _, window, _| record(window))
             .detach();
     });

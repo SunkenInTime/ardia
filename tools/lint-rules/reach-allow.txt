@@ -82,7 +82,7 @@ crates/ardia-app/src/idle_profiles/folders.rs::is_linked_folder from crates/ardi
 crates/ardia-app/src/import.rs::read_imported_folders from imported_folders read_versioned which bookmark folders earlier imports made, read once when an import merges its bookmarks (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::modified_at from of metadata lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::read_app_shim_profiles from of read_to_string lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
-crates/ardia-app/src/installed_apps/shims.rs::read_shim_plist from scan read_to_string lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
+crates/ardia-app/src/installed_apps/shims.rs::read_shim_plist from read_shim read_to_string lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
 crates/ardia-app/src/installed_apps/shims.rs::scan from of read_dir lists the installed web apps when a link may belong to one; #13206 already took it off the address bar (#13501)
 crates/ardia-app/src/ipc/unix/folder.rs::ancestor_problem from crates/ardia-app/src/ipc/unix/mod.rs::start canonicalize+symlink_metadata prepares the control socket's folder or pipe once at launch (#13501)
 crates/ardia-app/src/ipc/unix/folder.rs::ancestor_problem from crates/ardia-app/src/private_folder.rs::tighten canonicalize+symlink_metadata prepares the control socket's folder or pipe once at launch (#13501)

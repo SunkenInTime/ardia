@@ -1458,6 +1458,7 @@ impl WaylandClientStatePtr {
             code: keycode.raw(),
             modifiers: state.modifiers,
             layout: 0,
+            repeat: true,
         };
         drop(state);
         let Some(window) = window else {
@@ -3664,6 +3665,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                             code: keycode.raw(),
                             modifiers,
                             layout: 0,
+                            repeat: false,
                         };
                         gpui::with_native_key(key, || focused_window.handle_input(input));
                         this.start_key_repeat(repeat_id, keycode, RepeatTarget::Window, keystroke);

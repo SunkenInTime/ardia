@@ -17,6 +17,7 @@ use driver::ActiveDriver;
 pub(crate) type Sparkle = DesktopSparkle<ActiveDriver>;
 
 pub const STARTS_ON_LAUNCH: bool = true;
+pub const ASK_SETTINGS: Option<fn()> = None;
 pub(crate) fn prepare_install() {}
 pub fn reject_prewarm() {}
 pub fn stop_prewarm() {}
