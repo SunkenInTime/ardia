@@ -311,10 +311,12 @@ pub fn rail(
     let edge = plan.edge;
     let resize_host = Arc::clone(host);
     let resize_window = window.clone();
-    let body = plan
-        .panels
-        .get(plan.active)
-        .map(|panel| crate::chrome_slots::Portal::new(panel.view.clone()).into_any_element());
+    let body = plan.panels.get(plan.active).map(|panel| {
+        plugin_surface::plugin_layer_cap(
+            crate::window::overlay_layers::PLUGIN_OVERLAY_PRIORITY,
+            crate::chrome_slots::Portal::new(panel.view.clone()).into_any_element(),
+        )
+    });
     let lit = plan.lit(crate::chrome_slots::highlighted());
     let card = plugin_surface::dock_card(
         SharedString::from(format!("dock-rail-glass-{}", edge.as_str())),

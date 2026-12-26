@@ -2,9 +2,26 @@ use std::time::{Duration, SystemTime};
 
 use super::*;
 
-const PAIRS: [(&str, &str, &str); 2] = [
+const PAIRS: [(&str, &str, &str); 7] = [
     ("zen", ".zen", ".config/zen"),
+    ("zen", ".zen", ".var/app/app.zen_browser.zen/.zen"),
+    ("zen", ".zen", ".var/app/app.zen_browser.zen/config/zen"),
     ("firefox", ".mozilla/firefox", ".config/mozilla/firefox"),
+    (
+        "firefox",
+        ".mozilla/firefox",
+        ".var/app/org.mozilla.firefox/.mozilla/firefox",
+    ),
+    (
+        "firefox",
+        ".mozilla/firefox",
+        ".var/app/org.mozilla.firefox/config/mozilla/firefox",
+    ),
+    (
+        "firefox",
+        ".mozilla/firefox",
+        "snap/firefox/common/.mozilla/firefox",
+    ),
 ];
 
 fn used(root: &Path, profile: &str, at: u64) {
@@ -63,6 +80,36 @@ fn with_both_folders_the_one_used_last_is_read() {
             used(&home.path().join(new), "new.default", new_at);
             assert_eq!(found(home.path()), only(id, wanted), "{old_at} {new_at}");
         }
+    }
+}
+
+#[test]
+fn zen_from_flathub_brings_its_spaces_past_an_older_folder_left_behind() {
+    let home = tempfile::tempdir().unwrap();
+    let left_behind = home.path().join(".zen");
+    used(&left_behind, "default", 100);
+    let root = home.path().join(".var/app/app.zen_browser.zen/.zen");
+    let id = "5cmap8yd.Default (release)";
+    used(&root, id, 200);
+    copy_tree(
+        &mac_support("zen/Profiles/zen12345.Default (release)"),
+        &root.join(id),
+    );
+    let browsers = detect_browsers_at(&Places::on(Platform::Linux, home.path()), &|_| false);
+    assert_eq!(browsers.len(), 1);
+    let zen = &browsers[0];
+    assert_eq!((zen.id.as_str(), zen.name.as_str()), ("zen", "Zen"));
+    assert_eq!(zen.profiles.len(), 1);
+    let profile = &zen.profiles[0];
+    assert_eq!(Path::new(&profile.path), root.join(id));
+    let spaces: Vec<_> = profile
+        .spaces
+        .iter()
+        .map(|space| (space.name.as_str(), space.pinned_count, space.tab_count))
+        .collect();
+    assert_eq!(spaces, [("Work", 5, 2), ("Space 2", 2, 1)]);
+    for kind in ["spaces", "pinnedTabs", "tabs", "favorites"] {
+        assert!(zen.kinds.iter().any(|found| found == kind), "{kind}");
     }
 }
 

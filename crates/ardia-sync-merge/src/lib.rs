@@ -3,6 +3,7 @@ mod verus_specs;
 
 pub mod apply_batches;
 pub mod canon;
+pub mod clocks;
 pub mod hlc;
 pub mod json;
 pub mod order;

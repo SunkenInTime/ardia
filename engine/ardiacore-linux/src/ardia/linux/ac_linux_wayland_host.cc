@@ -8,11 +8,17 @@
 
 #include "base/no_destructor.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/web_contents.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/base_window.h"
 #include "ui/base/ozone_buildflags.h"
+#include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/ozone/platform_selection.h"
 
@@ -27,6 +33,8 @@ extern void (*g_ardia_wayland_hosted_page_focused)(void* page_surface);
 extern void (*g_ardia_wayland_hosted_page_gone)(void* page_surface);
 extern void (*g_ardia_wayland_hosted_page_committed)(void* page_surface,
                                                      uint64_t seq);
+extern void (*g_ardia_wayland_hosted_pointer_lock)(void* page_surface,
+                                                   bool locked);
 extern bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t time, uint32_t key);
 
 namespace ui {
@@ -41,8 +49,8 @@ bool ArdiaWaylandHostedAttach(gfx::AcceleratedWidget widget,
                               void* host_surface,
                               void* host_xdg_surface,
                               void* host_toplevel,
-                              int offset_x_dip,
-                              int offset_y_dip);
+                              int offset_x,
+                              int offset_y);
 void ArdiaWaylandHostedDetach(gfx::AcceleratedWidget widget);
 void ArdiaWaylandHostedDismissPopups(gfx::AcceleratedWidget widget);
 void ArdiaWaylandHostedExpectCommit(gfx::AcceleratedWidget widget,
@@ -55,6 +63,7 @@ void ArdiaWaylandHostGone(void* host_surface);
 void ArdiaWaylandSetDialogParent(gfx::AcceleratedWidget dialog,
                                  void* parent_toplevel);
 bool ArdiaWaylandHostedHasKeyboard(gfx::AcceleratedWidget widget);
+float ArdiaWaylandHostedUiScale(gfx::AcceleratedWidget widget);
 bool ArdiaWaylandHostedHasKeyboardFocus(gfx::AcceleratedWidget widget);
 }
 #endif
@@ -91,6 +100,14 @@ gfx::AcceleratedWidget WidgetOf(BrowserWindowInterface* browser) {
 gfx::AcceleratedWidget WidgetOfNative(gfx::NativeWindow native) {
   aura::WindowTreeHost* host = native ? native->GetHost() : nullptr;
   return host ? host->GetAcceleratedWidget() : gfx::kNullAcceleratedWidget;
+}
+
+void ResizeWithPageContent(BrowserWindowInterface* browser) {
+  content::WebContents* contents =
+      browser->GetTabStripModel()->GetActiveWebContents();
+  if (auto* view = contents ? contents->GetRenderWidgetHostView() : nullptr) {
+    view->SetShouldUseDefaultDeadlineOnResize(true);
+  }
 }
 
 bool KeyClaimedByApp(uint32_t time, uint32_t key) {
@@ -235,6 +252,7 @@ bool PlaceWaylandPage(BrowserWindowInterface* browser,
                                     host->toplevel, frame.x(), frame.y())) {
     return false;
   }
+  ResizeWithPageContent(browser);
   ui::ArdiaWaylandHostedSetGeometry(widget, frame.size(), clip_in_frame);
   if (seq != 0) {
     ui::ArdiaWaylandHostedExpectCommit(widget, seq);
@@ -243,6 +261,37 @@ bool PlaceWaylandPage(BrowserWindowInterface* browser,
 #else
   return false;
 #endif
+}
+
+float WaylandUiScale(gfx::NativeWindow native) {
+#if BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+  const gfx::AcceleratedWidget widget = WidgetOfNative(native);
+  if (widget != gfx::kNullAcceleratedWidget) {
+    return ui::ArdiaWaylandHostedUiScale(widget);
+  }
+#endif
+  return 1.f;
+}
+
+void RoundWaylandPage(BrowserWindowInterface* browser,
+                      const gfx::RoundedCornersF& corners,
+                      const gfx::Size& frame,
+                      const gfx::Rect& clip_in_frame) {
+  gfx::NativeWindow window = browser && browser->GetWindow()
+                                 ? browser->GetWindow()->GetNativeWindow()
+                                 : gfx::NativeWindow();
+  if (!window || !window->layer() ||
+      (corners.IsEmpty() && window->layer()->rounded_corner_radii().IsEmpty())) {
+    return;
+  }
+  const float to_dip = 1.f / WaylandUiScale(window);
+  const bool whole = corners.IsEmpty() || clip_in_frame == gfx::Rect(frame);
+  window->layer()->SetClipRect(
+      whole ? gfx::Rect()
+            : gfx::ScaleToEnclosingRectIgnoringError(clip_in_frame, to_dip));
+  window->layer()->SetRoundedCornerRadius(
+      gfx::ScaleRoundedCorners(corners, to_dip));
+  window->layer()->SetIsFastRoundedCorner(true);
 }
 
 void SetWaylandDialogParent(gfx::NativeWindow dialog, void* parent_toplevel) {
@@ -371,6 +420,7 @@ void InstallWaylandHooks(const WaylandHooks& hooks) {
   g_ardia_wayland_hosted_page_focused = hooks.page_focused;
   g_ardia_wayland_hosted_page_gone = hooks.page_gone;
   g_ardia_wayland_hosted_page_committed = hooks.page_committed;
+  g_ardia_wayland_hosted_pointer_lock = hooks.pointer_lock;
   g_ardia_wayland_hosted_key_claimed =
       hooks.after_dispatch ? &KeyClaimedByApp : nullptr;
 #endif

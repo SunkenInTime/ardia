@@ -195,7 +195,7 @@ impl AppCoordinator {
                         self.signal.emit(ardia_ui::host_data::HostTopics::PLUGINS);
                     }
                     if let Some(dir) = data_dir {
-                        crate::instance::deliver_queued(&dir, None, self);
+                        crate::instance::deliver_queued_from_a_worker(dir, self);
                     }
                     true
                 } else {

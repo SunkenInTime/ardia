@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::discovery::read_manifest_text;
 use super::grants::GRANTS_FOLDER;
+use super::manager::work::Folders;
 use super::manifest::{self, ManifestV3};
 use crate::plugins::folders::PinEntry;
 use crate::plugins::official::{
@@ -238,6 +239,7 @@ pub struct Package<'a> {
     pub entry: &'a PinEntry,
     pub limits: Limits,
     pub cancel: Arc<AtomicBool>,
+    pub folders: &'a Folders,
 }
 
 impl Package<'_> {
@@ -303,7 +305,10 @@ fn install_with_scratch(
             package.go_on()?;
             Ok((parsed, found.pinned))
         });
-    let placed = staged.and_then(|(parsed, pinned)| {
+    let (parsed, pinned) = staged.inspect_err(|_| discard(&stage))?;
+    let turn = package.folders.replace();
+    let place = || {
+        package.go_on()?;
         let parked = if recovering {
             if tree_pinned(&target).as_ref() != Some(&pinned) {
                 return Err(FOLDER_TAKEN.into());
@@ -317,9 +322,9 @@ fn install_with_scratch(
             step(|| place_first(&stage, &target))?;
             None
         };
-        Ok((parsed, pinned, parked))
-    });
-    let (parsed, pinned, parked) = placed.inspect_err(|_| discard(&stage))?;
+        Ok(parked)
+    };
+    let parked = place().inspect_err(|_: &String| discard(&stage))?;
     receipts.insert(
         entry.name.clone(),
         Receipt {
@@ -334,6 +339,7 @@ fn install_with_scratch(
         }
         return Err(problem);
     }
+    drop(turn);
     if let Some(parked) = parked {
         step(|| discard(&parked));
     }

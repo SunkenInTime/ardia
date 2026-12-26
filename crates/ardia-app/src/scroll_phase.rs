@@ -281,10 +281,6 @@ impl ScrollPhaseGuard {
         PhaseAction::Pass
     }
 
-    pub fn on_window_inactive(&mut self, window: u64, now: f64) -> PhaseAction {
-        self.on_cancel_window(window, false, now)
-    }
-
     pub fn on_cancel_view(&mut self, view: u64, now: f64) -> PhaseAction {
         self.prune_cooldown(now);
         if self.latched.is_some_and(|latched| latched.view == view) {
@@ -770,7 +766,7 @@ mod tests {
         );
         assert_eq!(guard.on_cancel_view(PAGE_B.view, 1.01), PhaseAction::Pass);
         assert_eq!(
-            guard.on_window_inactive(PAGE_B.window, 1.01),
+            guard.on_cancel_window(PAGE_B.window, false, 1.01),
             PhaseAction::Pass
         );
         assert_eq!(guard.active(), Some(PAGE_A));
@@ -829,12 +825,12 @@ mod tests {
             PhaseAction::Pass
         );
         assert_eq!(
-            guard.on_window_inactive(PAGE_B.window, 2.01),
+            guard.on_cancel_window(PAGE_B.window, false, 2.01),
             PhaseAction::Pass
         );
         assert_eq!(guard.active(), Some(PAGE_A));
         assert_eq!(
-            guard.on_window_inactive(PAGE_A.window, 2.02),
+            guard.on_cancel_window(PAGE_A.window, false, 2.02),
             PhaseAction::CancelBeforeForward(PAGE_A)
         );
         assert_eq!(guard.active(), None);

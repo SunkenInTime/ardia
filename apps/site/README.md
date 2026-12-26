@@ -27,7 +27,14 @@ Scrolling scales the homepage hero into the content area of the interactive Ardi
 The first sidebar interaction reveals the selected GPUI page. The same WebAssembly instance
 keeps its active tab and profile when you scroll back to the hero and return to the demo.
 The browser then scrolls away and all later sections keep their normal layout.
-The demo loads on scroll or when a visitor selects Demo.
+With a mouse, the demo stays a still picture with its first note until the visitor
+stays on it for 2.5 seconds, reaches for the sidebar, clicks, or presses a key. Its
+files download once the visitor moves or scrolls, and a click made while it starts is
+replayed. Selecting Demo starts it right away, and touch devices start it on scroll.
+
+The still is `src/assets/demo/story-sidebar-*.webp` and the first note comes from
+[demoOpening.ts](src/data/demoOpening.ts). Update both when the Rust seed's opening
+tabs, folders or row positions change, or the sidebar will jump as the demo starts.
 With reduced motion or without JavaScript, the page keeps its normal document flow.
 
 The [GPUI web demo](../../crates/ardia-web-demo/README.md) builds the browser

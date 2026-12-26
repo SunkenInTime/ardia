@@ -134,7 +134,7 @@ fn the_hover_sidebar_keeps_display_p3_for_a_preset_colour(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-fn the_hover_sidebar_sits_in_the_page_frame_with_the_pages_circular_corners_at_every_frame(
+fn the_hover_sidebar_sits_in_the_page_frame_with_circular_corners_at_every_frame(
     cx: &mut TestAppContext,
 ) {
     let mut problems = Vec::new();
@@ -201,12 +201,12 @@ fn the_hover_sidebar_sits_in_the_page_frame_with_the_pages_circular_corners_at_e
         });
         if region.0 {
             problems.push(format!(
-                "frame {frame}: the sidebar's corners are continuous, the page's are circular"
+                "frame {frame}: the sidebar's corners are continuous, so the page shows past them"
             ));
         }
         if region.1.iter().any(|corner| (corner - radius).abs() > 0.5) {
             problems.push(format!(
-                "frame {frame}: the sidebar's corners are {:?} pt, the page's are {radius} pt",
+                "frame {frame}: the sidebar's corners are {:?} pt, not the frame's {radius} pt",
                 region.1
             ));
         }

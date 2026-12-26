@@ -17,8 +17,8 @@ use gpui::{
     div, img, prelude::*,
 };
 
-use super::history_model::{host_label, matches_query};
-use super::links::{OpenMode, open_url};
+use super::history_model::matches_query;
+use super::links::site_link;
 use super::shell::{PAGE_WIDTH, page_frame_with, page_header};
 use crate::host::{HostCommand, NativeMenuItem, UiHost};
 use crate::look::Palette;
@@ -251,7 +251,9 @@ pub fn download_menu(
         ]
     };
     items.push(NativeMenuItem::separator());
-    items.push(NativeMenuItem::new("copy", "Copy Link", "link"));
+    items.push(
+        NativeMenuItem::new("copy", "Copy Link", "link").enabled(!download.address_cleared()),
+    );
     items.push(NativeMenuItem::separator());
     items.push(
         NativeMenuItem::new("remove", "Remove from List", "minus.circle").enabled(!downloading),
@@ -379,8 +381,11 @@ impl Ctx {
                 .host
                 .send(HostCommand::RevealPath(download.path.clone())),
             DownloadMenuItem::CopyLink => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(download.url.clone()));
-                ardia_telemetry::counts::count("url_copies_uncleaned");
+                let state = self.host.store().snapshot();
+                if let Some(row) = state.downloads.get(id).filter(|d| !d.address_cleared()) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(row.url.clone()));
+                    ardia_telemetry::counts::count("url_copies_uncleaned");
+                }
             }
             DownloadMenuItem::Remove => self.remove(id),
         }
@@ -458,16 +463,15 @@ impl RenderOnce for DownloadsPage {
         });
         let action = clearable.then(|| {
             let clear = ctx.clone();
-            let all = Rc::clone(&self.downloads.items);
             div()
                 .debug_selector(|| "downloads-clear-all".into())
                 .child(
                     PushButton::new("downloads-clear-all", "Clear All", &p)
                         .kind(ButtonKind::Destructive)
                         .on_click(move |_, _, _| {
-                            for download in all.iter().filter(|download| !download.is_active()) {
-                                clear.remove(download.id.as_str());
-                            }
+                            clear.host.dispatch(Action::ClearDownloads {
+                                window: Some(clear.window.clone()),
+                            });
                         }),
                 )
                 .into_any_element()
@@ -537,8 +541,15 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
     } else {
         SharedString::from(download.filename.clone())
     };
-    let opened = ctx.clone();
-    let source = download.url.clone();
+    let source_id = SharedString::from(format!("download-source:{id}"));
+    let source = site_link(
+        source_id,
+        &download.url,
+        &p,
+        &ctx.host,
+        &ctx.window,
+        &ctx.tab,
+    );
     let file_icon = ctx.host.file_icon(
         if download.path.is_empty() {
             if download.filename.is_empty() {
@@ -707,23 +718,7 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
                         .when(!exists, |this| this.line_through())
                         .child(filename.truncate()),
                 )
-                .child(
-                    PushButton::subtle_link(
-                        SharedString::from(format!("download-source:{id}")),
-                        SharedString::from(host_label(&download.url)),
-                        &p,
-                        move |_, _, _| {
-                            open_url(
-                                &opened.host,
-                                &opened.window,
-                                &opened.tab,
-                                &source,
-                                OpenMode::Foreground,
-                            )
-                        },
-                    )
-                    .truncate(),
-                )
+                .children(source)
                 .when(downloading && !blocked, |this| {
                     this.child(
                         div()
@@ -787,20 +782,16 @@ fn download_card(ctx: &Ctx, download: &Download) -> AnyElement {
 
 fn open_download_menu(ctx: &Ctx, download: &Download, at: Point<Pixels>, cx: &mut App) {
     let ctx = ctx.clone();
-    let shown = download.clone();
+    let id = download.id.clone();
     after_file_probe(download, MenuScope::Page, cx, move |cx| {
-        let still_here = ctx
-            .host
-            .store()
-            .snapshot()
-            .active_tab(ctx.window.as_str())
-            .is_some_and(|tab| {
-                tab.id == ctx.tab
-                    && super::InternalPage::of(&tab.url)
-                        .is_some_and(|page| page.kind() == super::PageKind::Downloads)
-            });
-        if still_here {
-            show_download_menu(&ctx, &shown, at, cx)
+        let state = ctx.host.store().snapshot();
+        let still_here = state.active_tab(ctx.window.as_str()).is_some_and(|tab| {
+            tab.id == ctx.tab
+                && super::InternalPage::of(&tab.url)
+                    .is_some_and(|page| page.kind() == super::PageKind::Downloads)
+        });
+        if still_here && let Some(shown) = state.downloads.get(id.as_str()) {
+            show_download_menu(&ctx, shown, at, cx)
         }
     });
 }
@@ -905,7 +896,7 @@ fn download_menu_popover(ctx: &Ctx, download: &Download, at: Point<Pixels>) -> A
                             .children(rows),
                     ),
             )
-            .with_priority(2),
+            .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
         )
         .into_any_element()
 }
@@ -998,6 +989,120 @@ mod tests {
             kept.last().unwrap().title,
             crate::platform_copy::MOVE_TO_TRASH
         );
+    }
+
+    #[gpui::test]
+    fn a_download_menu_never_copies_an_address_cleared_while_it_was_opening(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let browser = crate::tests::support::Browser::open(cx);
+        let ui = cx.new(|cx| DownloadsUi {
+            search: cx.new(|cx| TextInput::new("Search downloads", cx)),
+            menu: None,
+            filtered: None,
+        });
+        browser.host.hold_menus();
+        for clears_before_the_menu in [true, false] {
+            let mut item = download(DownloadState::Finished);
+            item.id = DownloadId::new(format!("{clears_before_the_menu}.zip"));
+            browser.upsert_download(cx, item.clone());
+            browser.new_tab(cx, "ardia://downloads");
+            let theme = ardia_theme::Theme::preset(
+                ardia_theme::ThemeFamily::Preset(ardia_theme::ProfileColor::Plum),
+                false,
+            );
+            let ctx = Ctx {
+                tab: browser.active(),
+                window: browser.window.clone(),
+                host: browser.host.clone(),
+                ui: ui.clone(),
+                p: Palette::new(&theme, &theme.treatment(), theme.roles.text_primary),
+            };
+            let clear = |until| {
+                browser.host.dispatch(Action::ClearDownloadAddresses {
+                    engine_profile: String::new(),
+                    since: None,
+                    until,
+                });
+            };
+            cx.update(|cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string("untouched".into()));
+                open_download_menu(&ctx, &item, Point::default(), cx);
+            });
+            if clears_before_the_menu {
+                clear(None);
+            }
+            cx.run_until_parked();
+            let menu = browser
+                .host
+                .calls()
+                .into_iter()
+                .rev()
+                .find_map(|call| match call {
+                    crate::mock::HostCall::ShowMenu(items) => Some(items),
+                    _ => None,
+                });
+            let menu = menu.expect("the menu opens");
+            let copy = menu
+                .iter()
+                .find(|item| item.id == "copy")
+                .expect("Copy Link");
+            assert_eq!(copy.enabled, !clears_before_the_menu);
+            if !clears_before_the_menu {
+                clear(None);
+            }
+            assert!(browser.host.resolve_menu(Some("copy".into())));
+            cx.run_until_parked();
+            let held = cx.read_from_clipboard().and_then(|item| item.text());
+            assert_eq!(held.as_deref(), Some("untouched"));
+            clear(Some(0));
+        }
+    }
+
+    #[gpui::test]
+    fn a_download_without_its_address_keeps_its_card_and_offers_no_link(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tests::support::InWindow;
+        use gpui::accesskit::Role;
+
+        let copy_link = |download: &Download| {
+            let menu = download_menu(download, true, false);
+            menu.iter()
+                .find(|item| item.id == "copy")
+                .expect("the menu keeps its item")
+                .enabled
+        };
+        let browser = crate::tests::support::Browser::open(cx);
+        for (name, url) in [
+            ("kept.zip", "https://files.example/kept.zip"),
+            ("forgotten.zip", ""),
+        ] {
+            let mut item = download(DownloadState::Finished);
+            item.id = DownloadId::new(name);
+            item.filename = name.into();
+            item.url = url.into();
+            assert_eq!(copy_link(&item), !url.is_empty());
+            browser.upsert_download(cx, item);
+        }
+        browser.new_tab(cx, "ardia://downloads");
+        browser.update(cx, |_, window, _| window.activate_a11y_for_tests());
+        browser.redraw(cx);
+        cx.in_window(browser.handle.into(), |_, window, _| {
+            let tree = window.a11y_tree_for_tests().expect("downloads tree");
+            let count = |role: Role, label: &str| {
+                tree.nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == role && node.label().unwrap_or_default() == label
+                    })
+                    .count()
+            };
+            assert_eq!(count(Role::Group, "kept.zip"), 1);
+            assert_eq!(count(Role::Group, "forgotten.zip"), 1);
+            assert_eq!(count(Role::Link, "files.example"), 1);
+            assert_eq!(count(Role::Link, ""), 0, "an empty link nobody can see");
+        });
     }
 
     #[test]

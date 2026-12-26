@@ -23,7 +23,9 @@ const matches = (text, pattern) => [...text.matchAll(pattern)].map((m) => m[1]);
 const count = (text, pattern) => [...text.matchAll(pattern)].length;
 const unique = (list) => [...new Set(list)].sort();
 
-const PAGE_SCRIPT = "packages/ardiacore/ios/page_script.js";
+const PAGE_SCRIPT = "crates/ardia-engine/src/page_script.js";
+const LINUX_PAGE_SCRIPT = "packages/ardiacore/ios/page_script.js";
+const PAGE_SCRIPTS = [PAGE_SCRIPT, LINUX_PAGE_SCRIPT];
 
 const KIND = /^[A-Za-z0-9_.:-]+$/;
 const NATIVE_ADD_LISTENER = /(?:const|let|var)\s+(\w+)\s*=\s*(?:[\w.]+\s*&&\s*)?(?:window\.)?EventTarget\.prototype\.addEventListener\b|(\w+):\s*(?:window\.)?EventTarget\.prototype\.addEventListener\b/g;
@@ -119,15 +121,16 @@ function detectedEntries(read = readFromDisk) {
     }
   };
 
-  const pageScript = read(PAGE_SCRIPT);
-  const pageListeners = parsedListenerCalls(PAGE_SCRIPT, pageScript);
-  const pageMessages = messageCalls(PAGE_SCRIPT, pageScript);
-  addKinds("chromium-page-message", pageMessages.filter((m) => !m.computed).map((m) => m.name), "a Chromium page message kind");
-  add("page-script-message-count", "page_script.js", { count: pageMessages.length });
-  addKinds("page-script-listener", pageListeners.filter((l) => !l.computed).map((l) => l.name), "a page script event name");
-  const viaArguments = pageListeners.filter((l) => l.viaArgument).length;
-  add("page-script-listener-count", "page_script.js", { count: pageListeners.length - viaArguments });
-  add("page-script-listener-count", "page_script.js#object-arguments", { count: viaArguments });
+  const pageScripts = PAGE_SCRIPTS.map((path) => ({ path, listeners: parsedListenerCalls(path, read(path)), messages: messageCalls(path, read(path)) }));
+  const literalNames = (calls) => calls.filter((c) => !c.computed).map((c) => c.name);
+  addKinds("chromium-page-message", pageScripts.flatMap((s) => literalNames(s.messages)), "a Chromium page message kind");
+  addKinds("page-script-listener", pageScripts.flatMap((s) => literalNames(s.listeners)), "a page script event name");
+  for (const { path, listeners, messages } of pageScripts) {
+    const viaArguments = listeners.filter((l) => l.viaArgument).length;
+    add("page-script-message-count", path, { count: messages.length });
+    add("page-script-listener-count", path, { count: listeners.length - viaArguments });
+    add("page-script-listener-count", `${path}#object-arguments`, { count: viaArguments });
+  }
 
   const rustFiles = rustSources(read);
   for (const f of rustFiles) {
@@ -215,9 +218,9 @@ const PROMISED_FORMS = {
     { form: "an alias passed through an object and destructured", code: 'const kitFixture = { onFixture: EventTarget.prototype.addEventListener };\nconst { onFixture } = kitFixture;\napply(onFixture, document, ["fixture-h", f]);', missing: "page-script-listener:fixture-h" },
     { form: "the global addEventListener", code: 'addEventListener("fixture-i", f);', missing: "page-script-listener:fixture-i" },
     { form: "a key of an object passed to a function and destructured there", code: 'kitFixture({ hearKey: EventTarget.prototype.addEventListener });\nfunction kitFixture(env) {\n  const { hearKey } = env;\n  apply(hearKey, document, ["fixture-j", f]);\n}', missing: "page-script-listener:fixture-j" },
-    { form: "a named object passed to a function and destructured there", code: 'const options = { onEvent: EventTarget.prototype.addEventListener };\nkitFixture(options);\nfunction kitFixture(env) {\n  const { onEvent } = env;\n  apply(onEvent, document, ["fixture-k", f]);\n}', missing: "page-script-listener:fixture-k", changed: "page-script-listener-count:page_script.js#object-arguments" },
-    { form: "a computed event name", code: "window.addEventListener(fixtureType, f);", changed: "page-script-listener-count:page_script.js" },
-    { form: "a local function that shares an alias's name doesn't count", code: "function shadowFixture() {\n  const listen = () => 1;\n  listen();\n}", unchanged: "page-script-listener-count:page_script.js" },
+    { form: "a named object passed to a function and destructured there", code: 'const options = { onEvent: EventTarget.prototype.addEventListener };\nkitFixture(options);\nfunction kitFixture(env) {\n  const { onEvent } = env;\n  apply(onEvent, document, ["fixture-k", f]);\n}', missing: "page-script-listener:fixture-k", changed: `page-script-listener-count:${PAGE_SCRIPT}#object-arguments` },
+    { form: "a computed event name", code: "window.addEventListener(fixtureType, f);", changed: `page-script-listener-count:${PAGE_SCRIPT}` },
+    { form: "a local function that shares an alias's name doesn't count", code: "function shadowFixture() {\n  const listen = () => 1;\n  listen();\n}", unchanged: `page-script-listener-count:${PAGE_SCRIPT}` },
     { form: "an event name outside the grammar fails", code: 'window.addEventListener("has space", f);', outside: '"has space"' },
   ].map((f) => ({ ...f, file: PAGE_SCRIPT })),
   "page_script.js (parsed): messages": [
@@ -226,11 +229,17 @@ const PROMISED_FORMS = {
     { form: "single quotes and a hyphen", code: "send('pick-done', {});", missing: "chromium-page-message:pick-done" },
     { form: "a template literal", code: "send(`fixture.dotted`, {});", missing: "chromium-page-message:fixture.dotted" },
     { form: "an alias of send", code: 'const sendFixture = send;\nsendFixture("aliasedKind", {});', missing: "chromium-page-message:aliasedKind" },
-    { form: "a computed kind", code: "send(fixtureKind, {});", changed: "page-script-message-count:page_script.js" },
+    { form: "one more send of a kind with a row", code: 'send("scroll", {});', changed: `page-script-message-count:${PAGE_SCRIPT}` },
+    { form: "a computed kind", code: "send(fixtureKind, {});", changed: `page-script-message-count:${PAGE_SCRIPT}` },
     { form: "a call through a locally assigned object property", code: 'const bridgeFixture = { publish: send };\nbridgeFixture.publish("bridgedKind", {});', missing: "chromium-page-message:bridgedKind" },
     { form: "a kind with a space fails", code: 'send("has space", {});', outside: '"has space"' },
     { form: "an empty kind fails", code: 'send("", {});', outside: '""' },
   ].map((f) => ({ ...f, file: PAGE_SCRIPT })),
+  "the Linux copy of page_script.js": [
+    { form: "a listener", code: 'window.addEventListener("fixture-l", f);', missing: "page-script-listener:fixture-l", changed: `page-script-listener-count:${LINUX_PAGE_SCRIPT}` },
+    { form: "a new kind", code: 'send("linuxKind", {});', missing: "chromium-page-message:linuxKind", changed: `page-script-message-count:${LINUX_PAGE_SCRIPT}` },
+    { form: "one more send of a kind with a row", code: 'send("scroll", {});', changed: `page-script-message-count:${LINUX_PAGE_SCRIPT}` },
+  ].map((f) => ({ ...f, file: LINUX_PAGE_SCRIPT })),
   "Rust (pattern)": [
     { form: "a WebKit script message handler in a file with no row", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
     { form: "a reply handler in a file with no row", file: "crates/ardia-app/src/ipc.rs", code: "#[unsafe(method(userContentController:didReceiveScriptMessage:replyHandler:))]", missing: "rust-webkit-handler:ardia-app/src/ipc.rs" },
@@ -279,7 +288,7 @@ for (const [group, forms] of Object.entries(PROMISED_FORMS))
 const customEventsIn = (path, text) => (path.endsWith(".js") ? parsedListenerCalls(path, text).map((l) => l.name).filter(Boolean) : listenedEvents(text)).filter((event) => /[-:]|ardia/i.test(event) && !inventory.customEvents?.[event]);
 
 test("no page script listens for a DOM event a page can name itself", () => {
-  for (const f of [PAGE_SCRIPT]) assert.deepEqual(customEventsIn(f, readFromDisk(f)), [], `${f}: a custom DOM event any page can dispatch needs a row in customEvents and a trusted-sender check`);
+  for (const f of PAGE_SCRIPTS) assert.deepEqual(customEventsIn(f, readFromDisk(f)), [], `${f}: a custom DOM event any page can dispatch needs a row in customEvents and a trusted-sender check`);
   assert.deepEqual(customEventsIn("fixture.js", 'const { addEventListener: hear } = EventTarget.prototype; document.addEventListener("ardia-hide-element", f); apply(hear, document, ["ardia-pick", f]);'), ["ardia-hide-element", "ardia-pick"]);
 });
 

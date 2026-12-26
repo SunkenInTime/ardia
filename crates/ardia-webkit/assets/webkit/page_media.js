@@ -217,7 +217,7 @@
       const state = args[0];
       position =
         state && typeof state === "object"
-          ? { duration: +state.duration, position: +(state.position || 0), playbackRate: +(state.playbackRate || 1), at: now(), id: ++samples, playing: self.playbackState === "playing" }
+          ? { duration: +state.duration, endless: +state.duration === Infinity, position: +(state.position || 0), playbackRate: +(state.playbackRate || 1), at: now(), id: ++samples, playing: self.playbackState === "playing" }
           : null;
       notify();
       return result;

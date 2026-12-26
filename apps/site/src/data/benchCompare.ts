@@ -149,8 +149,3 @@ export function agentBenchSummary() {
     };
   });
 }
-
-export const benchHeadlineRow = (id: string) => {
-  const rowsData = rawBench.rows as unknown as RawRow[];
-  return rowsData.find((r) => r.id === id);
-};

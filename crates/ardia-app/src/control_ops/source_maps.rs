@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use base64::Engine as _;
 use regex::Regex;
@@ -382,7 +382,7 @@ pub fn inline_map_text(found: &str) -> Option<String> {
 
 #[derive(Default)]
 pub struct Resolver {
-    maps: HashMap<String, Option<ParsedMap>>,
+    maps: HashMap<String, Option<Arc<ParsedMap>>>,
     order: Vec<String>,
     scripts: HashMap<String, String>,
     loads: usize,
@@ -402,7 +402,7 @@ impl Resolver {
             if parsed.is_none() {
                 out.failures.push((utf16_slice(url, 2048), "bad-map"));
             }
-            out.set(url, parsed);
+            out.set(url, parsed.map(Arc::new));
         }
         for (url, raw) in scripts.into_iter().flatten().take(MAX_MAPS_PER_CALL) {
             if let Some(text) = raw.as_str() {
@@ -412,7 +412,7 @@ impl Resolver {
         out
     }
 
-    fn set(&mut self, url: &str, map: Option<ParsedMap>) {
+    fn set(&mut self, url: &str, map: Option<Arc<ParsedMap>>) {
         if !self.maps.contains_key(url) {
             self.order.push(url.to_owned());
         }
@@ -423,7 +423,7 @@ impl Resolver {
         self.maps.values().filter(|m| m.is_some()).count()
     }
 
-    fn fail(&mut self, url: &str, reason: &'static str) -> Option<ParsedMap> {
+    fn fail(&mut self, url: &str, reason: &'static str) -> Option<Arc<ParsedMap>> {
         let shown = utf16_slice(url, 2048);
         if !self.failures.iter().any(|(u, _)| *u == shown) {
             self.failures.push((shown, reason));
@@ -432,7 +432,7 @@ impl Resolver {
         None
     }
 
-    pub fn map_for(&mut self, script_url: &str, map_ref: Option<&str>) -> Option<ParsedMap> {
+    pub fn map_for(&mut self, script_url: &str, map_ref: Option<&str>) -> Option<Arc<ParsedMap>> {
         if let Some(known) = self.maps.get(script_url) {
             return known.clone();
         }
@@ -458,7 +458,8 @@ impl Resolver {
         else {
             return self.fail(script_url, "bad-map");
         };
-        self.set(script_url, Some(parsed.clone()));
+        let parsed = Arc::new(parsed);
+        self.set(script_url, Some(Arc::clone(&parsed)));
         Some(parsed)
     }
 

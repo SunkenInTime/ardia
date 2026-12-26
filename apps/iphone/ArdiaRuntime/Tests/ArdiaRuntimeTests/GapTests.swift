@@ -24,6 +24,15 @@ nonisolated final class ListServer: Sendable {
   }
 }
 
+final class Meanwhile {
+  var beforeChange: (FilterListFiles.Change) async -> Void = { _ in }
+  var beforeAnswer: () async -> Void = {}
+
+  func change(_ change: FilterListFiles.Change) async { await beforeChange(change) }
+
+  func answer() async { await beforeAnswer() }
+}
+
 @Suite("Custom filter lists on disk", .timeLimit(.minutes(1)))
 struct CustomFilterListsTests {
   let scratch: Scratch
@@ -36,6 +45,118 @@ struct CustomFilterListsTests {
 
   func lists(_ server: ListServer) -> CustomFilterLists {
     CustomFilterLists(directory: scratch.root.appending(path: "Lists"), defaults: defaults) { try server.fetch($0) }
+  }
+
+  func lists(_ server: ListServer, _ meanwhile: Meanwhile) -> CustomFilterLists {
+    let files = FilterListFiles(directory: scratch.root.appending(path: "Lists")) { await meanwhile.change($0) }
+    return CustomFilterLists(files: files, legacyDirectory: nil, defaults: defaults) { url in
+      await meanwhile.answer()
+      return try server.fetch(url)
+    }
+  }
+
+  func file(_ id: String) -> URL { scratch.root.appending(path: "Lists").appending(path: id + ".txt") }
+
+  func exists(_ id: String) -> Bool { FileManager.default.fileExists(atPath: file(id).path(percentEncoded: false)) }
+
+  @Test("A list removed and added again at once keeps its file when the delete comes last")
+  func addedAgainAtOnce() async throws {
+    let address = "https://lists.example.com/a.txt"
+    let server = ListServer(answers: [address: .success(Data("||ads.example^\n".utf8))])
+    let meanwhile = Meanwhile()
+    let store = lists(server, meanwhile)
+    let id = try await store.add(address, known: []).get()
+    var again: Result<String, FilterListRefusal>?
+    meanwhile.beforeChange = { change in
+      guard change == .delete else { return }
+      again = await store.add(address, known: [])
+    }
+    store.remove(id)
+    await store.lastRemoval?.value
+    #expect(again == .success(id))
+    let reopened = lists(server)
+    await reopened.load()
+    #expect(reopened.ruleTexts[id] == "||ads.example^\n")
+    scratch.remove()
+  }
+
+  @Test("A list removed while its update is saved leaves nothing behind", arguments: [true, false])
+  func removedDuringUpdate(whileWriting: Bool) async throws {
+    let address = "https://lists.example.com/a.txt"
+    let server = ListServer(answers: [address: .success(Data("||ads.example^\n".utf8))])
+    let meanwhile = Meanwhile()
+    let store = lists(server, meanwhile)
+    let id = try await store.add(address, known: []).get()
+    #expect(exists(id))
+    let remove = {
+      store.remove(id)
+      await store.lastRemoval?.value
+    }
+    if whileWriting {
+      meanwhile.beforeChange = { change in if change != .delete { await remove() } }
+    } else {
+      meanwhile.beforeAnswer = remove
+    }
+    await store.refresh()
+    #expect(store.ids.isEmpty)
+    #expect(store.ruleTexts.isEmpty)
+    #expect(store.updated.isEmpty)
+    #expect(store.failures.isEmpty)
+    #expect(!exists(id))
+    scratch.remove()
+  }
+
+  @Test("A list removed during a failing update shows no failure, and one removed before its turn isn't downloaded")
+  func removedDuringFailingUpdate() async throws {
+    let addresses = ["https://lists.example.com/a.txt", "https://lists.example.com/b.txt"]
+    let text = Result<Data, URLError>.success(Data("||ads.example^\n".utf8))
+    for address in addresses {
+      _ = try await lists(ListServer(answers: [address: text])).add(address, known: []).get()
+    }
+    let meanwhile = Meanwhile()
+    let gone = ListServer(answers: [:])
+    let store = lists(gone, meanwhile)
+    #expect(store.ids.count == 2)
+    meanwhile.beforeAnswer = { store.removeAll() }
+    await store.refresh()
+    await store.lastRemoval?.value
+    #expect(gone.calls.withLock { $0 } == 1)
+    #expect(store.failures.isEmpty)
+    scratch.remove()
+  }
+
+  @Test("The newest change of a file wins in whatever order they land")
+  func everyOrder() throws {
+    let changes: [FilterListFiles.Change] = [.write("a"), .delete, .write("b")]
+    for wanted in 0..<27 {
+      let picked = [wanted / 9, wanted / 3 % 3, wanted % 3].map { changes[$0] }
+      for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+        let id = "\(wanted)-\(order.map(String.init).joined())"
+        let files = FilterListFiles(directory: scratch.root.appending(path: "Lists"))
+        let turns = picked.map { _ in files.take(id) }
+        for at in order { files.apply(picked[at], at: turns[at]) }
+        let left = try? String(contentsOf: file(id), encoding: .utf8)
+        let last: String? = if case .write(let text) = picked[2] { text } else { nil }
+        #expect(left == last)
+        #expect(files.isLatest(turns[2]) && !files.isLatest(turns[0]))
+      }
+    }
+    scratch.remove()
+  }
+
+  @Test("A write that fails doesn't stop an older delete")
+  func failedWrite() throws {
+    let folder = scratch.root.appending(path: "Lists")
+    let files = FilterListFiles(directory: folder)
+    #expect(files.apply(.write("a"), at: files.take("list")))
+    let (delete, write) = (files.take("list"), files.take("list"))
+    let path = folder.path(percentEncoded: false)
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path)
+    #expect(!files.apply(.write("b"), at: write))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+    files.apply(.delete, at: delete)
+    #expect(!exists("list"))
+    scratch.remove()
   }
 
   @Test("Adding a list downloads, validates, saves and survives a relaunch")
@@ -141,7 +262,8 @@ struct PageMenuGapTests {
     let listId = CustomFilterList.id(for: listURL)
     let entry = CustomListEntry(id: listId, url: listURL, title: "Custom")
     defaults.set(try JSONEncoder().encode([entry]), forKey: CustomFilterLists.defaultsKey)
-    #expect(await CustomFilterLists.write("||custom-ad.example^\n", id: listId, directory: customDir))
+    let files = FilterListFiles(directory: customDir)
+    #expect(files.apply(.write("||custom-ad.example^\n"), at: files.take(listId)))
     try client.settings.set(key: .filterSelection, value: SettingsBridge.hostsValue([listId]))
 
     let sync = SyncCoordinator(runtime: runtime, paths: scratch.paths, deviceName: "Test")

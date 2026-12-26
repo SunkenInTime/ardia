@@ -45,7 +45,7 @@ function ReportPage() {
   );
 }
 
-function ReportBody({ report: r, buildsProblem }: Detail) {
+function ReportBody({ report: r, buildsProblem, githubProblem }: Detail) {
   const recording = r.attachments.find((a) => a.name === "recording.mp4");
   const trace = r.attachments.find((a) => a.name.startsWith("trace."));
   let diagnostics = r.diagnostics;
@@ -66,6 +66,7 @@ function ReportBody({ report: r, buildsProblem }: Detail) {
         </h1>
       </div>
       {buildsProblem ? <p className="text-xs text-muted-foreground">{buildsProblem}</p> : null}
+      {githubProblem ? <p className="text-xs text-muted-foreground">{githubProblem}</p> : null}
 
       <Card className="grid grid-cols-2 gap-x-6 gap-y-4 px-4 py-4 shadow-none sm:grid-cols-3 sm:px-5 lg:grid-cols-5">
         <Fact label="Person">

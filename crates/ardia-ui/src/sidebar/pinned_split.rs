@@ -14,7 +14,7 @@ use crate::primitives::glass_states::GLASS_CONTROL_GROUP;
 use crate::primitives::tokens::shadow;
 use crate::scale::px;
 use crate::sidebar::pinned_grid::{
-    glass_ring, glass_selection, selected_tile_look, sized_glass_hue, top_app_look,
+    glass_hue, glass_ring, glass_selection, selected_tile_look, top_app_look,
 };
 use crate::sidebar::row_look;
 use crate::window::chrome::Chrome;
@@ -174,7 +174,7 @@ pub fn split_frame(
                 Vec::new()
             };
             this.when(glass && setting != SelectedTopApp::Outline, |this| {
-                this.child(sized_glass_hue(theme, width, height, radius, p.dark))
+                this.child(glass_hue(theme, radius, p.dark))
             })
             .child(
                 backing()

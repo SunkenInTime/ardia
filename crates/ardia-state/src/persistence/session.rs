@@ -202,19 +202,19 @@ fn read_session(dir: &DataDir, name: &str) -> Result<Option<ReadSession>, &'stat
     upgraded(value).map(|(doc, from)| Some((doc, from, bytes)))
 }
 
-fn rows<T: DeserializeOwned>(
+fn rows<T: DeserializeOwned, C: FromIterator<T> + Default>(
     doc: &mut Map<String, Value>,
     key: &str,
     valid: fn(&Value) -> bool,
     dropped: &mut usize,
-) -> Vec<T> {
+) -> C {
     let list = match doc.shift_remove(key) {
         Some(Value::Array(list)) => list,
         Some(_) => {
             *dropped += 1;
-            return Vec::new();
+            return C::default();
         }
-        None => return Vec::new(),
+        None => return C::default(),
     };
     let total = list.len();
     let parsed: Vec<T> = list
@@ -223,7 +223,7 @@ fn rows<T: DeserializeOwned>(
         .filter_map(|row| serde_json::from_value(row).ok())
         .collect();
     *dropped += total - parsed.len();
-    parsed
+    parsed.into_iter().collect()
 }
 
 fn ids<T: From<String>>(doc: &mut Map<String, Value>, key: &str) -> Vec<T> {

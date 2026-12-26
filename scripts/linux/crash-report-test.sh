@@ -398,6 +398,7 @@ class Lab:
     def __init__(self, name, number):
         self.home = os.path.join(options.home, f"{name}-{number}")
         self.receiver, self.children, self.problems, self.installs, self.notes, self.choices = Receiver(), [], [], [], {}, {}
+        self.dumpless = False
         for part in ("", "run", "config", "data", "cache"):
             self.make(os.path.join(self.home, part))
         read, write = os.pipe()
@@ -491,6 +492,7 @@ class Lab:
         before = self.dumps(app.folder)
         app.stop(number)
         made = wait_for(lambda: self.dumps(app.folder) - before, 15) or 0
+        self.dumpless = made == 0
         self.check(made == 1, f"{made} dumps after {signal.Signals(number).name}, expected 1")
 
     def quit(self, app):
@@ -503,7 +505,7 @@ class Lab:
             self.problems.append(problem)
 
     def expect(self, count, when):
-        if count:
+        if count and not self.dumpless:
             wait_for(lambda: self.receiver.crashes(), options.patience)
         time.sleep(options.settle)
         reports = self.receiver.crashes()
@@ -570,6 +572,7 @@ def case_page(lab):
     lab.check(ended, "the page's process was still there 60 s after it crashed")
     lab.notes["page_ended_after_s"] = round(time.monotonic() - crashed + 2) if ended else None
     made = wait_for(lambda: lab.dumps(path) - before, 15) or 0
+    lab.dumpless = made == 0
     lab.check(made == 1, f"{made} dumps after the page crashed, expected 1")
     lab.check(app.browser() == browser, "the browser went down with its page")
     lab.quit(app)

@@ -208,6 +208,7 @@ import { LOADING_FIXTURE, summary } from "./native-summary.mjs";
 import { appIdentity, copyCachedTemplate, defaultCacheDir, fileSha256, keyProblems, lookupTemplate, sourceChanged, storePair, TEMPLATE_MAX_AGE_HOURS, templateKey, cachedAgeHours, uboSeeded, uboVersion } from "./template-cache.mjs";
 import { sideLaunchEnv, startupTrace } from "./launch-env.mjs";
 import { premainOf } from "./premain.mjs";
+import { keepMissingMark, waitForContentMarks } from "./content-marks.mjs";
 import { GpuiControl, gpuiOps, gpuiPhaseProblems, gpuiSeedSession, isGpuiApp, readyForGpui, socketPathProblem, writeGpuiAccess } from "./gpui-driver.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -530,6 +531,7 @@ class Instance {
     this.app = side.app;
     this.gpui = !!side.gpui;
     this.dataDir = dataDir;
+    this.appLog = `${dataDir}.log`;
     this.port = +opt.port;
     this.feed = `${base()}/appcast.xml`;
     this.cdp = new Cdp(this.port);
@@ -564,7 +566,7 @@ class Instance {
       ...(this.gpui ? { AC_MARK_METAL: "1", ARDIA_TEST_INPUT: "1" } : {}),
       ...(this.turns ? { AC_BENCH_TURNS: "1" } : {}),
     }, ...extra.map((e) => ({ [e.slice(0, e.indexOf("="))]: e.slice(e.indexOf("=") + 1) }))));
-    execFileSync("open", ["-g", "-n", ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
+    execFileSync("open", ["-g", "-n", "--stdout", this.appLog, "--stderr", this.appLog, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), this.app,
       "--args", "--mute-audio", ...this.traceArgs, ...(process.env.BENCH_ALLOW_APP_NAP ? [] : ["-NSAppSleepDisabled", "YES"])]);
     for (let i = 0; i < 400 && !this.pid; i++) {
       const r = spawnSync("pgrep", ["-f", main], { encoding: "utf8" });
@@ -602,6 +604,19 @@ class Instance {
   }
   alive() {
     return isAlive(this.pid);
+  }
+  picture(file, window) {
+    if (!acperf("cancapture").out.includes("true")) return false;
+    const shown = window ?? JSON.parse(acperf("windows", String(this.pid)).out || "[]").sort((a, b) => b.w * b.h - a.w * a.h)[0]?.id;
+    return !!shown && spawnSync("screencapture", ["-x", "-o", "-l", String(shown), file], { timeout: 10_000 }).status === 0 && existsSync(file);
+  }
+  async keepMissingMark(name, window) {
+    const missing = await keepMissingMark({
+      dir: join(this.side.dir, "missing", name), marks: join(this.dataDir, "bench-marks.jsonl"), appLog: this.appLog,
+      windows: async () => this.ctl ? this.ctl.must("debug.windows", undefined, 5000) : null, picture: (file) => this.picture(file, window),
+    });
+    log(`${this.side.tag}${name} never marked its interface: ${missing}`);
+    return missing;
   }
   async waitFile(name, timeout, accept = () => true) {
     const file = join(this.dataDir, name);
@@ -846,6 +861,7 @@ function freshDir(side, name) {
   const tooLong = side.gpui && socketPathProblem(dir);
   if (tooLong) throw new Error(`${side.label}: ${tooLong}`);
   rmSync(dir, { recursive: true, force: true });
+  rmSync(`${dir}.log`, { force: true });
   mkdirSync(dirname(dir), { recursive: true });
   execFileSync("cp", ["-Rc", side.template, dir]);
   if (side.gpui) writeGpuiAccess(dir);
@@ -879,19 +895,15 @@ async function launchRun(side, i) {
       });
     });
     const page = await app.pageState("id=seed", 30_000, (s) => s.fcp);
-    const contentMarks = () => {
-      const marks = app.marks();
-      const content = marks.find((m) => m.content >= app.t0);
-      return { content, committed: content && marks.find((m) => m.committed >= content.content && m.window === content.window) };
-    };
-    let { content, committed } = contentMarks();
-    for (const end = Date.now() + 5000; !committed && Date.now() < end; await sleep(20)) ({ content, committed } = contentMarks());
+    const { committed } = await waitForContentMarks(() => app.marks(), app.t0);
+    const missing = committed ? undefined : await app.keepMissingMark(`launch-${i}`);
     const r = {
       window: app.windowAt - app.t0,
       withContent: committed ? Math.max(app.windowAt, committed.committed) - app.t0 : NaN,
       js: app.jsStart - app.t0,
       firstPaint: (page?.fcp ?? NaN) - app.t0,
       firstFrame: (page?.frame ?? NaN) - app.t0,
+      ...(missing ? { missing } : {}),
       ...premainOf(app.marks(), app.t0),
       load: Math.round(loadavg()[0] * 10) / 10,
     };
@@ -969,14 +981,14 @@ async function newWindow(app, id) {
   await exited;
   const shown = JSON.parse(said.split("\n").find((l) => l.startsWith("{")) ?? "null");
   const s = await app.pageState(`id=${id}`, 20_000, (st) => st.fcp);
-  const marks = app.marks();
-  const content = marks.find((m) => m.content >= at && (!shown || m.window === shown.id));
-  const committed = content && marks.find((m) => m.committed >= content.content && m.window === content.window);
+  const { committed } = await waitForContentMarks(() => app.marks(), at, shown?.id);
+  const missing = shown && !committed ? await app.keepMissingMark(`${basename(app.dataDir)}-${id}`, shown.id) : undefined;
   await ops.closeWindowOf(app, id);
   await sleep(1500);
   return {
     window: shown ? shown.at - at : NaN,
     withContent: shown && committed ? Math.max(shown.at, committed.committed) - at : NaN,
+    ...(missing ? { missing } : {}),
     firstPaint: s ? s.fcp - at : NaN,
     firstFrame: s?.frame ? s.frame - at : NaN,
   };

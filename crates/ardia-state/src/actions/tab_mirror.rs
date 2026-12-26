@@ -1,13 +1,16 @@
+use super::pin_keys::ByPinKey;
 use super::pin_mirror::{
     GroupSpec, Item, Section, chain_of, has_duplicates, innermost_pinned, is_regular, key_field,
     pinned_chain, signature, tree_order, union,
 };
+use super::profile_moves::{shows_profile, windows_moved_out};
 use super::*;
 use crate::tab_share::{family_key, has_own_or_shared_page, shares_tabs};
 use list_folders::ListTabs;
 
 mod dedupe;
 mod list_folders;
+mod own_pages;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Leaving {
@@ -33,10 +36,11 @@ impl ListMember {
     }
 
     fn holds(&self, t: &Tab) -> bool {
-        listable(t)
-            && !t.live.peek
-            && !self.pinned_members.contains(&t.id)
-            && !self.in_split.contains(&t.id)
+        self.is_regular_tab(t) && !self.in_split.contains(&t.id)
+    }
+
+    fn is_regular_tab(&self, t: &Tab) -> bool {
+        listable(t) && !t.live.peek && !self.pinned_members.contains(&t.id)
     }
 }
 
@@ -139,7 +143,7 @@ fn list_may_differ(s: &BrowserState, prev: &BrowserState) -> bool {
     })
 }
 
-fn regular_order(s: &BrowserState) -> Vec<WindowId> {
+pub(super) fn regular_order(s: &BrowserState) -> Vec<WindowId> {
     let mut order: Vec<WindowId> = Vec::new();
     for id in s.focus_order.iter().chain(s.window_order.iter()) {
         if !order.contains(id) && is_regular(s.windows.get(id)) {
@@ -351,7 +355,7 @@ impl Tx<'_> {
                         && !in_list.contains(&u.id)
                         && u.profile_id == t.profile_id
                         && u.pin_key() == key
-                        && !u.page.has_page())
+                        && own_pages::can_take_page_of(u, t))
                     .then(|| u.id.clone())
                 })
             };
@@ -504,16 +508,14 @@ impl Tx<'_> {
         };
         let cur = list_section(self.s, &w, profile);
         let mine: Vec<Arc<Tab>> = cur.items.iter().map(|i| Arc::clone(&i.tab)).collect();
+        let by_key = ByPinKey::of(&mine);
         let mut used: HashSet<TabId> = HashSet::new();
         let order = tree_order(spec);
         let mut placed: Vec<TabId> = Vec::new();
         for item in &order {
             let src = &item.tab;
             let key = src.pin_key().to_owned();
-            let same: Vec<&Arc<Tab>> = mine
-                .iter()
-                .filter(|m| m.pin_key() == key && !used.contains(&m.id))
-                .collect();
+            let same = by_key.unused(&key, &used);
             let found = same
                 .iter()
                 .find(|m| m.page.has_page())
@@ -733,8 +735,12 @@ impl Tx<'_> {
         if !turned_on && !list_may_differ(self.s, prev) {
             return;
         }
-        let groups_by_profile = by_profile(self.s);
+        let mut groups_by_profile = by_profile(self.s);
+        self.give_each_page_its_own_key(prev, &groups_by_profile);
         let deduplicated = self.dedupe_lists(prev, &groups_by_profile);
+        for (profile, id) in windows_moved_out(self.s, prev, &regular_order(self.s)) {
+            groups_by_profile.entry(profile).or_default().push(id);
+        }
         for (profile, ids) in &groups_by_profile {
             if ids.len() < 2 {
                 continue;
@@ -818,7 +824,7 @@ impl Tx<'_> {
             for (i, (id, _)) in sections.iter().enumerate() {
                 if Some(i) == source
                     || want.as_ref().is_some_and(|w| *w == sigs[i])
-                    || !self.s.windows.contains_key(id)
+                    || !shows_profile(self.s, id, profile)
                 {
                     continue;
                 }
@@ -862,18 +868,14 @@ impl Tx<'_> {
         let at = |t: &Tab| rank.get(&t.window_id).copied().unwrap_or(usize::MAX);
         let mut gone: Vec<TabId> = Vec::new();
         let mut cleared: Vec<TabId> = Vec::new();
-        for family in families.values() {
-            let keeper = family
-                .iter()
-                .find(|t| t.page.has_page())
-                .or_else(|| family.iter().min_by_key(|t| at(t)))
-                .map(|t| t.id.clone());
-            for t in family {
-                if Some(&t.id) != keeper.as_ref() {
-                    gone.push(t.id.clone());
-                } else if t.pin_key.is_some() || matches!(t.page.kind, PageKind::Frozen { .. }) {
-                    cleared.push(t.id.clone());
-                }
+        for page in families
+            .into_values()
+            .flat_map(|family| own_pages::pages_of(family, at, |_| false))
+        {
+            gone.extend(page.copies.iter().map(|t| t.id.clone()));
+            let kept = page.shown;
+            if kept.pin_key.is_some() || matches!(kept.page.kind, PageKind::Frozen { .. }) {
+                cleared.push(kept.id.clone());
             }
         }
         for id in &cleared {

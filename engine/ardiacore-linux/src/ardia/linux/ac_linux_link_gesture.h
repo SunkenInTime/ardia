@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -78,11 +79,16 @@ class LinuxLinkGestureGate {
   static constexpr double kGestureLifetime = 10;
   static constexpr double kFallbackLifetime = 60;
   static constexpr double kDropLifetime = 2;
+  static constexpr double kPlainClickLifetime = 2;
+  static constexpr size_t kPlainClicksKept = 8;
   void NotePress(uintptr_t surface);
   void NoteRelease(uintptr_t surface, int flags, double now, std::optional<LinuxLinkPoint> point,
                    bool ends_drag = false);
+  void NoteKey(int windows_key_code);
   void Forget(uintptr_t surface);
   LinuxLinkDecision Decide(const LinuxLinkRequest& request, const LinuxPageOptions& options);
+  uint64_t PlainClick(uintptr_t surface, double now) const;
+  bool TakePlainClick(uint64_t click);
   uintptr_t DragSource() const { return press_open_ ? press_surface_ : 0; }
   void NoteDrop(uintptr_t target);
   void NoteDragEnded(uintptr_t surface, double now);
@@ -95,7 +101,9 @@ class LinuxLinkGestureGate {
   double up_at_ = -1;
   uint64_t up_sequence_ = 0;
   uint64_t used_sequence_ = 0;
+  std::set<uint64_t> plain_taken_;
   bool pressed_since_up_ = false;
+  bool key_since_up_ = false;
   std::optional<LinuxLinkPoint> up_point_;
   uintptr_t press_surface_ = 0;
   bool press_open_ = false;

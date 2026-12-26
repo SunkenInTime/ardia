@@ -1,7 +1,7 @@
 import type { Envelope, KeyRecord } from "./api.ts";
 import type { CryptoBackend } from "./backend.ts";
 import { toBase64Url, wipe } from "./bytes.ts";
-import { VaultCryptoError, deriveAccountKeys, isTombstone, newVaultKey, openItem, sealItem, sealTombstone, unwrapVaultKey, wrapVaultKey } from "./crypto.ts";
+import { OPEN_BATCH_SIZE, VaultCryptoError, deriveAccountKeys, isTombstone, newVaultKey, openItem, openItemsBatch, sealItem, sealTombstone, unwrapVaultKey, wrapVaultKey } from "./crypto.ts";
 import type { AccountKeys } from "./crypto.ts";
 import { isKind, normalizePayload, validId } from "./items.ts";
 import type { Kind, Login, Payload, VaultItem } from "./items.ts";
@@ -264,7 +264,40 @@ export class Vault {
     const generation = this.lockGeneration;
     this.items.clear();
     this.damaged.clear();
-    for (const envelope of Object.values(this.state.envelopes)) await this.decryptEnvelope(envelope);
+    const active: Envelope[] = [];
+    for (const envelope of Object.values(this.state.envelopes)) {
+      if (!this.unlocked || this.state.pending[envelope.id]) continue;
+      if (envelope.deleted) this.show(envelope, null);
+      else if (!isKind(envelope.kind)) this.damaged.add(envelope.id);
+      else active.push(envelope);
+    }
+    if (active.length > 0) {
+      const key = this.key();
+      for (let i = 0; i < active.length; ) {
+        this.still(generation);
+        const chunk: Envelope[] = [];
+        let bytes = 0;
+        while (i < active.length && chunk.length < OPEN_BATCH_SIZE) {
+          const size = active[i].data.length + 256;
+          if (chunk.length > 0 && bytes + size > 512 * 1024) break;
+          chunk.push(active[i++]);
+          bytes += size;
+        }
+        const opened = await openItemsBatch(this.backend, key, chunk.map((e) => ({ header: { userId: this.state.userId, itemId: e.id, version: e.version, kind: e.kind }, envelope: e.data })));
+        this.still(generation);
+        for (let j = 0; j < chunk.length; j++) {
+          const e = chunk[j];
+          const res = opened[j];
+          try {
+            if (!res.ok || isTombstone(res.value)) throw new VaultCryptoError("tampered", "invalid");
+            this.show(e, normalizePayload(e.kind as Kind, res.value, this.now()));
+          } catch {
+            this.items.delete(e.id);
+            this.damaged.add(e.id);
+          }
+        }
+      }
+    }
     for (const pending of Object.values(this.state.pending)) await this.decryptPending(pending);
     this.still(generation);
   }

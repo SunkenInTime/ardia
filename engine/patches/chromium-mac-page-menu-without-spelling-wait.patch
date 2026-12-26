@@ -1,0 +1,77 @@
+Mac only. A page's context menu no longer waits for macOS's spelling service (#16849). On selected text, the menu's
+constructor asked `-[NSSpellChecker hasLearnedWord:]` on the main thread whether the person had added the text to their
+dictionary. The answer only decides whether the menu shows "Remove from Dictionary".
+- Nothing is asked where that item is never shown: for a link, a misspelled word or a password field.
+- ArdiaCore asks on a worker before it builds the menu (`ac_context_menu.mm`) and passes the answer in the params'
+  `ardia_user_added_word` property. Without that property the constructor asks as before.
+
+--- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac.h
++++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac.h
+@@ -28,6 +28,10 @@ class RenderViewContextMenuMac : public RenderViewContextMenu,
+ 
+   ~RenderViewContextMenuMac() override;
+ 
++  static constexpr char kUserAddedWordProperty[] = "ardia_user_added_word";
++  static bool MayOfferRemoveFromDictionary(
++      const content::ContextMenuParams& params);
++
+   void Show() override {}
+ 
+   // SimpleMenuModel::Delegate:
+--- a/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac.mm
++++ b/chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac.mm
+@@ -35,9 +35,12 @@
+ namespace {
+ 
+ std::u16string GetUserAddedWord(content::BrowserContext* browser_context,
+-                                const std::u16string& selection_text) {
+-  std::u16string trimmed_text = std::u16string(
+-      base::TrimWhitespace(selection_text, base::TrimPositions::TRIM_ALL));
++                                const content::ContextMenuParams& params) {
++  if (!RenderViewContextMenuMac::MayOfferRemoveFromDictionary(params)) {
++    return std::u16string();
++  }
++  std::u16string trimmed_text = std::u16string(base::TrimWhitespace(
++      params.selection_text, base::TrimPositions::TRIM_ALL));
+   if (trimmed_text.empty()) {
+     return std::u16string();
+   }
+@@ -48,9 +51,13 @@
+     return std::u16string();
+   }
+ 
++  const auto answered = params.properties.find(
++      RenderViewContextMenuMac::kUserAddedWordProperty);
+   bool is_user_added_word =
+-      spellcheck_platform::IsUserAddedWord(
+-          spellcheck_service->platform_spell_checker(), trimmed_text) ||
++      (answered != params.properties.end()
++           ? answered->second == "true"
++           : spellcheck_platform::IsUserAddedWord(
++                 spellcheck_service->platform_spell_checker(), trimmed_text)) ||
+       spellcheck_service->GetCustomDictionary()->HasWord(
+           base::UTF16ToUTF8(trimmed_text));
+   if (is_user_added_word) {
+@@ -102,13 +109,21 @@ void UpdateMenuItem(int command_id,
+                             is_paste_enabled,
+                             is_paste_and_match_style_enabled),
+       text_services_context_menu_(this) {
+-  user_added_word_ = GetUserAddedWord(browser_context_, params_.selection_text);
++  user_added_word_ = GetUserAddedWord(browser_context_, params_);
+   auto delegate = std::make_unique<ToolkitDelegateMacCocoa>(this);
+   set_toolkit_delegate(std::move(delegate));
+ }
+ 
+ RenderViewContextMenuMac::~RenderViewContextMenuMac() = default;
+ 
++bool RenderViewContextMenuMac::MayOfferRemoveFromDictionary(
++    const content::ContextMenuParams& params) {
++  return !params.selection_text.empty() && params.link_url.is_empty() &&
++         params.misspelled_word.empty() &&
++         params.form_control_type !=
++             blink::mojom::FormControlType::kInputPassword;
++}
++
+ bool RenderViewContextMenuMac::ExecPlatformCommand(int command_id,
+                                                    int event_flags) {
+   switch (command_id) {

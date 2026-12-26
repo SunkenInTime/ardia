@@ -1,14 +1,11 @@
 import look from "./demo-look.json" with { type: "json" };
 import { writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { session } from "../../../../scripts/lib/instance.mjs";
 
 export const out = process.argv[2];
-export const sites = join(dirname(fileURLToPath(import.meta.url)), "../capture/sites");
 export const FRAME = [80, 60, 1360, 860];
 export const PERSONAL = { id: "default", name: "Personal", color: "plum", icon: "🪐" };
-export const WORK = { id: "work", name: "Work", color: "blue", icon: "🔥" };
 export const DEMO_SETTINGS = {
   appearance: "dark",
   addressBar: "sidebar",
@@ -26,14 +23,6 @@ export const DEMO_SETTINGS = {
   warnBeforeQuitting: false,
   sidebarWidth: 256,
 };
-export const TITLES = {
-  moodwall: "moodwall — ideas for everything",
-  docpad: "Trip plan — Docpad",
-  lexicon: "meadow | Lexicon dictionary",
-  crumbs: "Crumbs — Brown butter oat cookies",
-  dailyledger: "The Daily Ledger",
-};
-export const hostOf = (url) => new URL(url).hostname.split(".")[0];
 
 export function writeSession(file, { profiles = [PERSONAL], tabs, groups, active, activeTabIds, frame = FRAME, windows, windowExtra = {}, settings = DEMO_SETTINGS, extra = {} }) {
   const s = session({

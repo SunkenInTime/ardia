@@ -125,6 +125,19 @@ class TelemetryGateTest {
     }
 
     @Test
+    fun aReplacedInstallIdCountsExitsFromNowAndAKeptOneFromWhenSharingBegan() {
+        gate().load(settingOn = true)
+        val began = clock
+        val first = store.values[TelemetryStore.INSTALL_ID]
+        clock += day
+        gate().apply { load(settingOn = true) }.also { assertEquals(began, it.sharingSince()) }
+        assertEquals(first, store.values[TelemetryStore.INSTALL_ID])
+        store.values[TelemetryStore.INSTALL_ID] = "broken"
+        gate().apply { load(settingOn = true) }.also { assertEquals(clock, it.sharingSince()) }
+        assertFalse(first == store.values[TelemetryStore.INSTALL_ID])
+    }
+
+    @Test
     fun turningSharingOffDropsTheQueueTheDailyCountsAndTheTimer() {
         val gate = gate()
         gate.load(settingOn = false)

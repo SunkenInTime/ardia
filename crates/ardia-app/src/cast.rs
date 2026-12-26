@@ -191,10 +191,12 @@ impl AppCoordinator {
                 self.close_cast_dialog(dialog.id);
                 return;
             }
-            self.dispatch_quietly(Action::SetPopover {
+            if let Err(problem) = self.dispatch_action(Action::SetPopover {
                 window: window.id.clone(),
                 popover: Some(Popover::Cast(tab, dialog.id)),
-            });
+            }) {
+                log::debug!("the Cast panel couldn't open: {problem}");
+            }
         } else if !dialog.open
             && matches!(current, Some(Popover::Cast(_, shown)) if *shown == dialog.id)
         {

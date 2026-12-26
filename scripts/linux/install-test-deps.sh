@@ -19,7 +19,61 @@ refresh_opensuse() {
   return 1
 }
 
+install_failure=""
+
+low_on_disk() {
+  local free
+  while read -r _ _ _ free _; do
+    if [[ $free =~ ^[0-9]+$ ]] && (( free < 204800 )); then return 0; fi
+  done < <(df -Pk /var/cache /var/cache/* /var/cache/*/* 2>/dev/null)
+  return 1
+}
+
+failure_kind() {
+  local kind=dependencies
+  case "$1" in
+    *'No space left on device'*|*' more space '*' filesystem'*) kind=disk ;;
+    *'Skipping repository '*) kind=network ;;
+    *'No match for argument'*|*'Unable to find a match'*|*'nothing provides'*|*'conflicting requests'*|*'conflicts with'*|*"No provider of '"*) ;;
+    *'Curl error'*|*'Failed to download'*|*'Cannot download'*|*'Error downloading packages'*|*'Cannot prepare internal mirrorlist'*|*'Download (curl) error'*|*'Timeout exceeded'*) kind=network ;;
+  esac
+  if [ "$kind" = network ] && low_on_disk; then kind=disk; fi
+  echo "$kind"
+}
+
+run_and_keep_output() {
+  local line=""
+  output=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    printf '%s\n' "$line"
+    output+=$line$'\n'
+  done < <("$@" 2>&1)
+  wait "$!"
+}
+
+install_with_dnf() {
+  local started=$SECONDS try=0 pause output status refresh=()
+  for pause in 5 15 30 0; do
+    try=$((try + 1))
+    status=0
+    run_and_keep_output dnf "${refresh[@]}" "$@" || status=$?
+    if [ "$status" = 0 ]; then
+      [ "$try" = 1 ] || echo "DNF downloads succeeded on attempt $try"
+      install_failure=""
+      return 0
+    fi
+    install_failure=$(failure_kind "$output")
+    [ "$install_failure" = network ] || return "$status"
+    echo "DNF could not download from the distribution's repositories (attempt $try, $((SECONDS - started))s)"
+    [ "$pause" != 0 ] || return "$status"
+    sleep "$pause"
+    if (( SECONDS - started > 120 )); then return "$status"; fi
+    refresh=(--refresh)
+  done
+}
+
 install() {
+  install_failure=""
   if ! command -v zypper >/dev/null; then
     local options=(-y -q --setopt=keepcache=True --setopt=install_weak_deps=False --setopt=tsflags=nodocs)
     if command -v dnf5 >/dev/null; then
@@ -36,12 +90,16 @@ install() {
       ARDIA_DNF_CACHE_HIT=false
       options+=(--refresh)
     fi
-    dnf "${options[@]}" install "$@"
+    install_with_dnf "${options[@]}" install "$@"
     return
   fi
-  local try
+  local try output
   for try in 1 2 3; do
-    if zypper -q -n --no-refresh install --no-recommends "$@"; then return 0; fi
+    if run_and_keep_output zypper -q -n --no-refresh install --no-recommends "$@"; then
+      install_failure=""
+      return 0
+    fi
+    install_failure=$(failure_kind "$output")
     echo "openSUSE install failed (attempt $try of 3)" >&2
     if [ "$try" = 1 ]; then
       if grep -q downloadcontent.opensuse.org /etc/zypp/repos.d/*.repo; then opensuse_source download; else opensuse_source downloadcontent; fi
@@ -67,7 +125,7 @@ prepare_tools() {
     refresh_opensuse
     install findutils diffutils desktop-file-utils which apparmor-parser apparmor-abstractions
   else
-    echo "retries=5" >> /etc/dnf/dnf.conf
+    printf '%s\n' retries=5 zchunk=False >> /etc/dnf/dnf.conf
     if [ "$1" = flatpak ]; then
       install flatpak dbus-daemon glib2 procps-ng util-linux shadow-utils xorg-x11-server-Xvfb
     elif command -v dnf5 >/dev/null; then

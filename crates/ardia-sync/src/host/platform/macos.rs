@@ -42,3 +42,7 @@ fn localized_host_name() -> Option<String> {
     }
     None
 }
+
+pub(crate) fn removing_fills_the_trash(_: &std::path::Path) -> bool {
+    false
+}

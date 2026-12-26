@@ -27,7 +27,7 @@ fn both_path_orders_reach_ardias_own_launcher() {
     );
     let system = s.root.join("system");
     let launch = runtime(&s.root.join("usr"));
-    std::fs::create_dir_all(&system).unwrap();
+    crate::test_folders::create_dir_all(&system).unwrap();
     std::os::unix::fs::symlink(&launch, system.join("ardia")).unwrap();
     let isolated = install_version(&s, "cli", "0.9.1", &["ardia"]).unwrap();
     assert!(isolated.refused.is_empty());
@@ -76,7 +76,7 @@ fn both_path_orders_reach_ardias_own_launcher() {
     assert!(run_from_path(&s, "ardia").contains("someone else's ardia in the bin folder"));
     std::fs::remove_file(bin_entry(&s, "ardia")).unwrap();
     let other_system = s.root.join("other-system");
-    std::fs::create_dir_all(&other_system).unwrap();
+    crate::test_folders::create_dir_all(&other_system).unwrap();
     let hidden = other_system.join("ardia");
     write_script(&hidden, "someone else's ardia");
     let mut places = s.places.clone();

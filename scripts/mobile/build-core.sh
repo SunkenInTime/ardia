@@ -41,7 +41,12 @@ ardia_cargo_on_path cargo rustc
 
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 work=""
+bindgen_build=""
 cleanup() {
+  if [[ -n "$bindgen_build" ]]; then
+    kill -- "-$bindgen_build" 2>/dev/null || true
+    wait "$bindgen_build" 2>/dev/null || true
+  fi
   if [[ -n "$work" ]]; then
     rm -rf "$work"
   fi
@@ -116,10 +121,15 @@ export GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-30}"
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$root=/ardia --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 
 cd "$root"
+set -m
+cargo build --locked --config 'profile.dev.package."*".opt-level=0' -p ardia-uniffi-bindgen &
+bindgen_build=$!
+set +m
 for target in "${targets[@]}"; do
   cargo build --locked --profile "$profile" --target "$target" -p ardia-mobile
 done
-cargo build --locked --config 'profile.dev.package."*".opt-level=0' -p ardia-uniffi-bindgen
+wait "$bindgen_build"
+bindgen_build=""
 bindgen="$target_dir/debug/uniffi-bindgen-swift"
 
 tmp_root="${TMPDIR:-/tmp}"

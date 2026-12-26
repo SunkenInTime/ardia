@@ -7,7 +7,7 @@ const LEFT_RUNNING: Duration = Duration::from_secs(60);
 
 #[cfg(unix)]
 fn script(path: &Path, body: &str) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::test_folders::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -40,7 +40,7 @@ fn read_pid(path: &Path) -> i32 {
 #[test]
 fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
     let runs = Runs::default();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_folders::tempdir().unwrap();
     assert_eq!(
         runs.wait(shell(&runs, "exit 3"), STEP_DEADLINE, STEP_GRACE),
         Ended::Code(3)
@@ -95,7 +95,7 @@ fn a_command_past_its_deadline_is_killed_and_fails() {
 #[test]
 fn quitting_ends_running_groups_counts_how_and_refuses_new_ones() {
     let runs: &'static Runs = Box::leak(Box::new(Runs::default()));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_folders::tempdir().unwrap();
     let ready = dir.path().join("ready");
     let polite = shell(runs, "sleep 30");
     let stubborn = shell(
@@ -145,7 +145,7 @@ fn places(root: &Path) -> Places {
 fn version(places: &Places, plugin: &str, version: &str) -> PathBuf {
     let store = places.plugin_store(plugin);
     let folder = store.join(version);
-    std::fs::create_dir_all(folder.join(LEASES)).unwrap();
+    crate::test_folders::create_dir_all(folder.join(LEASES)).unwrap();
     assert!(crate::plugins::os_fs::pointer::swap(
         &store,
         programs::CURRENT,
@@ -177,7 +177,7 @@ fn run_of(places: &Places, steps: &[(&str, &[&str])], asked: bool) -> Run {
 #[test]
 fn every_command_runs_in_order_once_per_version() {
     let runs = Runs::default();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
@@ -209,7 +209,7 @@ fn every_command_runs_in_order_once_per_version() {
 #[test]
 fn a_failed_command_leaves_the_version_to_run_again() {
     let runs = Runs::default();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
@@ -226,7 +226,7 @@ fn a_failed_command_leaves_the_version_to_run_again() {
 #[test]
 fn nothing_runs_from_a_copy_that_isnt_current_trusted_or_still_asked_for() {
     let runs = Runs::default();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
@@ -255,7 +255,7 @@ fn nothing_runs_from_a_copy_that_isnt_current_trusted_or_still_asked_for() {
 #[cfg(unix)]
 #[test]
 fn a_live_claim_holds_the_version_and_a_stale_one_is_taken_over() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
@@ -272,7 +272,7 @@ fn a_live_claim_holds_the_version_and_a_stale_one_is_taken_over() {
 #[test]
 fn quit_stops_reach_the_next_launch_only_under_the_same_consent() {
     let _started = crate::telemetry::test_client::start_isolated(true);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_folders::tempdir().unwrap();
     let stops = QuitStops {
         exited_on_term: 2,
         killed: 1,
@@ -308,7 +308,7 @@ fn quit_stops_reach_the_next_launch_only_under_the_same_consent() {
 
 #[test]
 fn a_test_instance_runs_commands_with_its_own_home() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let places = places(root.path());
     let env = child_environment(&places, root.path(), Some("/scratch/cli"));
     let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
@@ -332,7 +332,7 @@ fn a_test_instance_runs_commands_with_its_own_home() {
 #[test]
 fn quitting_ends_what_a_leader_left_behind_after_it_exits_on_term() {
     let runs: &'static Runs = Box::leak(Box::new(Runs::default()));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_folders::tempdir().unwrap();
     let left = dir.path().join("left");
     let child = shell(
         runs,
@@ -518,12 +518,12 @@ fn quitting_ends_running_windows_jobs_and_refuses_new_ones() {
 #[test]
 fn every_windows_step_runs_in_order_once_per_version() {
     let runs = Runs::default();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
     let log = root.join("log");
-    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    crate::test_folders::create_dir_all(folder.join("bin")).unwrap();
     std::fs::write(
         folder.join("bin/kit.cmd"),
         format!("@echo %*>>\"{}\"\r\n", log.display()),
@@ -550,7 +550,7 @@ fn every_windows_step_runs_in_order_once_per_version() {
 #[cfg(windows)]
 #[test]
 fn a_live_windows_claim_holds_the_version_and_a_stale_one_is_taken_over() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
@@ -585,7 +585,7 @@ fn a_windows_step_dies_with_its_job_when_ardia_goes_away() {
 
 #[test]
 fn a_lease_that_cant_be_stamped_is_taken_back_and_holds_nothing() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
@@ -611,7 +611,7 @@ fn a_lease_that_cant_be_stamped_is_taken_back_and_holds_nothing() {
 
 #[test]
 fn renewing_a_lease_never_writes_through_a_hard_link() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
@@ -646,7 +646,7 @@ fn renewing_a_lease_never_writes_through_a_hard_link() {
 #[cfg(windows)]
 #[test]
 fn a_windows_step_never_runs_until_it_is_started() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_folders::tempdir().unwrap();
     let ran = dir.path().join("ran");
     let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
     command
@@ -685,11 +685,11 @@ fn a_windows_step_spawned_while_quit_begins_never_runs() {
 #[test]
 fn a_step_never_runs_without_a_lease_on_its_version() {
     let runs = Runs::default();
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path())
         .unwrap()
         .join("with spaces");
-    std::fs::create_dir_all(&root).unwrap();
+    crate::test_folders::create_dir_all(&root).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
     let ran = root.join("ran here");
@@ -698,7 +698,7 @@ fn a_step_never_runs_without_a_lease_on_its_version() {
     } else {
         "bin/kit"
     };
-    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    crate::test_folders::create_dir_all(folder.join("bin")).unwrap();
     #[cfg(unix)]
     script(&folder.join(program), "touch \"$1\"");
     #[cfg(windows)]
@@ -714,7 +714,7 @@ fn a_step_never_runs_without_a_lease_on_its_version() {
     assert!(!folder.join(CLAIM).exists(), "the claim is let go");
     assert!(needs_run(&places, "kit", "1.0.0-abc"));
     std::fs::remove_file(folder.join(LEASES)).unwrap();
-    std::fs::create_dir(folder.join(LEASES)).unwrap();
+    crate::test_folders::create_dir_all(folder.join(LEASES)).unwrap();
     assert_eq!(
         run_steps(&runs, &run_of(&places, &[(program, &[shown])], true)),
         Outcome::Marked
@@ -737,7 +737,7 @@ fn written_at_the_epoch(path: &Path, text: &str) {
 
 #[test]
 fn a_claim_and_lease_hold_through_a_wall_clock_that_stepped_back() {
-    let root = tempfile::tempdir().unwrap();
+    let root = crate::test_folders::tempdir().unwrap();
     let root = std::fs::canonicalize(root.path()).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");

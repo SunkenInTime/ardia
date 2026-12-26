@@ -42,7 +42,7 @@ jobs:
     needs: gate
     if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     permissions:
       contents: read
       issues: read
@@ -70,6 +70,7 @@ jobs:
         with:
           node-version: 24
       - name: Repository conventions, video design system, dated skips and plugin tests
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           design_log="$RUNNER_TEMP/check-design.log"
@@ -104,6 +105,7 @@ jobs:
           exit "$test_rc"
       - name: Service, dashboard and plugin tests
         if: ${{ !cancelled() }}
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           node --no-warnings --test --test-concurrency=4 "infra/feedback/test/*.test.mjs" "extras/plugins/pdf-viewer/test/*.test.ts" extras/plugins/kitchen-sink/test/sink.test.ts engine/ardiacore-desktop/tests/media_command_script.test.mjs
@@ -111,6 +113,7 @@ jobs:
           (cd apps/dashboard/pipeline && python3 -m unittest test_attention test_lead_metrics)
       - name: Tracked parity gaps point at open issues
         if: github.event_name == 'pull_request'
+        timeout-minutes: 22
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

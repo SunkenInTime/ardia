@@ -99,7 +99,7 @@ pub fn fitted_menu(
             focus: &view.menu_focus,
             scroll: &view.menu_scroll,
             active: view.menu_active,
-            priority: 2,
+            priority: crate::window::overlay_layers::POPOVER_PRIORITY,
         },
         id,
         width,
@@ -491,7 +491,7 @@ impl Render for Popup {
             focus: &menu.focus,
             scroll: &menu.scroll,
             active: menu.active,
-            priority: 4,
+            priority: crate::window::overlay_layers::MENU_PRIORITY_BASE,
         };
         render_surface(
             surface,

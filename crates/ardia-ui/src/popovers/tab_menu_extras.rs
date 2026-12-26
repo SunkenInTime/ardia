@@ -13,9 +13,6 @@ use crate::primitives::theme_bridge::hsla;
 use crate::settings::automations::calendar::ALERT_LEADS;
 use crate::settings::rows::Pane;
 
-pub const TAB_CONTAINERS: bool = ardia_state::platform::PlatformProfile::current()
-    .capabilities
-    .tab_containers();
 pub const ALL_UNREAD_TITLE: &str = "Show Unread Counts";
 pub const DISMISS_NOW: &str = "cal:dismissNow:";
 
@@ -41,7 +38,6 @@ pub fn pip_entries(tab: &Tab, open: bool) -> Vec<MenuEntry> {
 fn container_items(
     profile: &Profile,
     current: Option<Option<&ContainerId>>,
-    supported: bool,
     choose: impl Fn(Option<ContainerId>) -> Msg,
 ) -> Vec<MenuEntry> {
     let checked = |id: Option<&ContainerId>| current.is_some_and(|picked| picked == id);
@@ -51,36 +47,22 @@ fn container_items(
             .msg(choose(None))
             .entry(),
     )
-    .chain(
-        profile
-            .containers
-            .iter()
-            .filter(|_| supported)
-            .map(|container| {
-                MenuItem::new(
-                    format!("container:{}", container.id.as_str()),
-                    container.name.clone(),
-                )
-                .verbatim()
-                .swatch(Some(hsla(container.color.preset().spec().swatch)))
-                .checked(checked(Some(&container.id)))
-                .msg(choose(Some(container.id.clone())))
-                .entry()
-            }),
-    )
+    .chain(profile.containers.iter().map(|container| {
+        MenuItem::new(
+            format!("container:{}", container.id.as_str()),
+            container.name.clone(),
+        )
+        .verbatim()
+        .swatch(Some(hsla(container.color.preset().spec().swatch)))
+        .checked(checked(Some(&container.id)))
+        .msg(choose(Some(container.id.clone())))
+        .entry()
+    }))
     .collect()
 }
 
 pub fn container_entries(state: &BrowserState, tab: &Tab) -> Vec<MenuEntry> {
-    container_entries_where(state, tab, TAB_CONTAINERS)
-}
-
-pub(crate) fn container_entries_where(
-    state: &BrowserState,
-    tab: &Tab,
-    supported: bool,
-) -> Vec<MenuEntry> {
-    if tab.profile_id.is_incognito() || (!supported && tab.container_id.is_none()) {
+    if tab.profile_id.is_incognito() {
         return Vec::new();
     }
     let Some(profile) = state.profile(tab.profile_id.as_str()) else {
@@ -90,17 +72,12 @@ pub(crate) fn container_entries_where(
         return Vec::new();
     }
     let tab_id = tab.id.clone();
-    let items = container_items(
-        profile,
-        Some(tab.container_id.as_ref()),
-        supported,
-        |container| {
-            Msg::Store(Action::MoveTabToContainer {
-                tab: tab_id.clone(),
-                container,
-            })
-        },
-    );
+    let items = container_items(profile, Some(tab.container_id.as_ref()), |container| {
+        Msg::Store(Action::MoveTabToContainer {
+            tab: tab_id.clone(),
+            container,
+        })
+    });
     vec![MenuEntry::submenu(
         "moveToContainer",
         "Move to Container",
@@ -114,7 +91,7 @@ pub fn new_tab_container_entries(
     window: &ardia_state::WindowId,
     profile_id: &ProfileId,
 ) -> Vec<MenuEntry> {
-    if !TAB_CONTAINERS || profile_id.is_incognito() {
+    if profile_id.is_incognito() {
         return Vec::new();
     }
     let Some(profile) = state.profile(profile_id.as_str()) else {
@@ -125,7 +102,7 @@ pub fn new_tab_container_entries(
     }
     let profile_id = profile_id.clone();
     let window = window.clone();
-    let items = container_items(profile, None, true, |container| {
+    let items = container_items(profile, None, |container| {
         Msg::Store(Action::OpenInContainer {
             profile: profile_id.clone(),
             container,

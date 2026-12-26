@@ -77,7 +77,7 @@ async function main() {
   let instance;
   try {
     instance = await launch(app, {
-      data: docs, port, js: "none", ready: false, session: seed, log: logPath,
+      data: docs, port, session: seed, log: logPath,
       env: { HOME: home, CFFIXED_USER_HOME: home, ARDIA_DATA_DIR: null }, switches: "--disable-backgrounding-occluded-windows",
     });
   } catch (e) {

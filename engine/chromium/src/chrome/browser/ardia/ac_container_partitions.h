@@ -76,12 +76,6 @@ void ClearContainerPartitionsWithOutcome(
     const std::string& domain,
     base::OnceCallback<void(bool)> done);
 
-void ClearContainerPartitions(Profile* profile,
-                              uint64_t remover_mask,
-                              base::Time begin,
-                              const std::string& domain,
-                              base::OnceClosure done);
-
 void DeleteContainerPartition(Profile* profile,
                               std::string_view container,
                               base::OnceCallback<void(bool)> done);

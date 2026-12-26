@@ -47,10 +47,17 @@ the saved addresses and builds the event signature.
 - `signature` is `sig_<hash>` of the thread and the top 3 frames in our own images (UUID and offset, so a rebuild
   makes a new signature). With no own frame, or no sample, it stays `none_main`.
 
+## Which crash reports count
+
+`telemetry.json` keeps two times. `crashesSince` is when this period began: sharing was turned on, or the anonymous ID
+was reset. `Saved::apply` sets it for both, and nothing else can set it back. `crashCursor` is how far the Mac's
+reports were read, and never goes back, not even when the clock does. A report counts when its file is newer than `crashCursor` and its crash is newer than `crashesSince`
+(`native_crash/window.rs`), because a report can be written after sharing was turned on for a crash from before.
+
 ## Crash reports that are lost on purpose
 
-The next launch reads the crash reports (`crates/ardia-telemetry/src/native_crash/`). Three rare ones are never sent,
-because the other choice is sending a crash twice or sending one that belongs to another copy:
+The next launch reads the crash reports (`crates/ardia-telemetry/src/native_crash/`). Four rare ones are never sent,
+because the other choice is sending a crash twice, one from before sharing was on, or one that belongs to another copy:
 
 - **Ardia crashes again while it reports.** Scan progress and the queued crash are saved one after the other by the same
   worker. Another save already waiting can write the progress first, so a crash within that moment loses the report.
@@ -58,6 +65,9 @@ because the other choice is sending a crash twice or sending one that belongs to
   as telemetry starts, so a crash before then, or before the note reaches the disk, is never read.
 - **macOS, a helper that started after the last mark of a run that then died.** Nothing proves the process ID was still
   ours, so it isn't claimed.
+
+- **Linux and Windows, the second in which sharing is turned on or the ID is reset.** A dump names its crash to the
+  second, so a crash later in that same second looks older and is left out.
 
 ## How it works
 

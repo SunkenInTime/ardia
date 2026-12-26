@@ -22,8 +22,17 @@ fn times(scan: &Scan) -> Vec<f64> {
     scan.reports.iter().map(|(_, r)| r.file_time).collect()
 }
 
-fn scanned(database: &Path, cutoff_ms: i64, after: &Progress) -> Scan {
-    read_after(database, cutoff_ms, after, &Tries::new(), &DISK)
+const ALWAYS: Window = Window {
+    written_after: 0,
+    crashed_after: 0,
+};
+
+fn scanned(database: &Path, written_after: i64, after: &Progress) -> Scan {
+    let window = Window {
+        written_after,
+        ..ALWAYS
+    };
+    read_after(database, window, after, &Tries::new(), &DISK)
 }
 
 fn every_scan(database: &Path) -> Vec<Scan> {
@@ -69,6 +78,30 @@ fn only_new_dumps_are_read_and_the_newest_five_of_each_kind_kept() {
             .reports
             .is_empty()
     );
+}
+
+#[test]
+fn a_dump_of_an_earlier_crash_is_passed_over_and_takes_no_place() {
+    const CRASHED_AT: i64 = 1_000_100_000;
+    let dir = tempfile::tempdir().expect("dir");
+    let mut undated = Crash::linux().bytes();
+    undated[20..24].fill(0);
+    let late = CRASHED_AT as u64 + 5_000;
+    write(dir.path(), "pending/a.dmp", &undated, late);
+    for n in 1..=6 {
+        let name = format!("pending/b{n}.dmp");
+        write(dir.path(), &name, &Crash::linux().bytes(), late + n);
+    }
+    for (crashed_after, kept) in [(CRASHED_AT - 1, PER_PROCESS_KIND), (CRASHED_AT, 1)] {
+        let window = Window {
+            written_after: 0,
+            crashed_after,
+        };
+        let start = Progress::default();
+        let scan = read_after(dir.path(), window, &start, &Tries::new(), &DISK);
+        assert_eq!(scan.reports.len(), kept);
+        assert_eq!(scan.progress.name, "b6.dmp");
+    }
 }
 
 #[test]
@@ -166,11 +199,11 @@ fn a_dump_that_cannot_be_read_yet_waits_and_nothing_is_sent_twice() {
             open_file(path)
         }
     });
-    let held = read_after(dir.path(), 0, &start, &Tries::new(), &locked);
+    let held = read_after(dir.path(), ALWAYS, &start, &Tries::new(), &locked);
     assert_eq!(times(&held), [1_000.0]);
     assert_eq!(held.progress.name, "a.dmp");
     assert_eq!(held.tries, Tries::from([("b.dmp".to_owned(), 1)]));
-    let freed = read_after(dir.path(), 0, &held.progress, &held.tries, &DISK);
+    let freed = read_after(dir.path(), ALWAYS, &held.progress, &held.tries, &DISK);
     assert_eq!(times(&freed), [2_000.0, 3_000.0]);
     assert!(freed.tries.is_empty());
 }
@@ -191,7 +224,7 @@ fn dumps_that_never_become_readable_hold_the_rest_only_a_few_times_each() {
     });
     let (mut progress, mut tries, mut scans, mut sent) = (Progress::default(), Tries::new(), 0, 0);
     while sent == 0 {
-        let scan = read_after(dir.path(), 0, &progress, &tries, &stuck);
+        let scan = read_after(dir.path(), ALWAYS, &progress, &tries, &stuck);
         (progress, tries) = (scan.progress, scan.tries);
         sent += scan.reports.len();
         scans += 1;
@@ -212,7 +245,13 @@ fn a_dump_deleted_before_it_is_read_or_a_missing_folder_holds_nothing() {
             open_file(path)
         }
     });
-    let scan = read_after(dir.path(), 0, &Progress::default(), &Tries::new(), &deleted);
+    let scan = read_after(
+        dir.path(),
+        ALWAYS,
+        &Progress::default(),
+        &Tries::new(),
+        &deleted,
+    );
     assert_eq!(times(&scan), [2_000.0]);
     assert!(scan.tries.is_empty());
 }
@@ -234,9 +273,9 @@ fn a_folder_that_cannot_be_listed_never_lets_another_folder_pass_its_dumps() {
         },
         ..DISK
     };
-    let held = read_after(dir.path(), 0, &start, &Tries::new(), &locked);
+    let held = read_after(dir.path(), ALWAYS, &start, &Tries::new(), &locked);
     assert_eq!((held.reports.len(), &held.progress), (0, &start));
-    let freed = read_after(dir.path(), 0, &held.progress, &held.tries, &DISK);
+    let freed = read_after(dir.path(), ALWAYS, &held.progress, &held.tries, &DISK);
     assert_eq!(times(&freed), [1_000.0, 9_000.0]);
 }
 

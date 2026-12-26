@@ -1,0 +1,25 @@
+id: content-rules-save-out-of-order
+language: rust
+severity: error
+message: "save the WebKit blocker's files through save_in_order, so an older save never lands after a newer one"
+note: "Each save runs on its own thread, and threads finish in any order (#17247). save_in_order gives every save a turn and skips one that a newer save has passed."
+files:
+  - crates/ardia-webkit/src/content_rules/**/*.rs
+rule:
+  all:
+    - any:
+        - kind: call_expression
+          has:
+            field: function
+            regex: '(^|::)fs::(write|rename|remove_file|copy)$'
+        - pattern: write_settings($$$ARGS)
+        - pattern: filter_files::write($$$ARGS)
+        - pattern: filter_files::write_rejected($$$ARGS)
+        - pattern: compile_guard::write($$$ARGS)
+    - not:
+        inside:
+          stopBy: end
+          kind: call_expression
+          has:
+            field: function
+            regex: '^save_in_order$'

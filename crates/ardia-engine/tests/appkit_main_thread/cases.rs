@@ -3,14 +3,16 @@ mod appkit {
     use std::path::PathBuf;
 
     use ardia_engine::macos::dialogs::{Alert, FilePanel};
-    use ardia_engine::macos::menu::{MenuContext, ProfileEntry, dia_menu_bar};
+    use ardia_engine::macos::menu::{
+        MenuBookmark, MenuBookmarks, MenuContext, ProfileEntry, dia_menu_bar,
+    };
     use ardia_engine::macos::{missing_classes, platform, retain_window};
     use ardia_engine::{Modifiers, NativeWindow, NativeWindowHandle};
     use objc2::rc::Retained;
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSWindow,
-        NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSMenu, NSMenuItem,
+        NSWindow, NSWindowStyleMask,
     };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use serde_json::{Value, json};
@@ -1139,6 +1141,88 @@ mod appkit {
         }
     }
 
+    fn enabled_commands(menu: &NSMenu) -> Vec<String> {
+        (0..menu.numberOfItems())
+            .filter_map(|i| menu.itemAtIndex(i))
+            .flat_map(|item| match item.submenu() {
+                Some(inside) => enabled_commands(&inside),
+                None if item.action() == Some(objc2::sel!(perform:)) && item.isEnabled() => {
+                    vec![item.title().to_string()]
+                }
+                None => Vec::new(),
+            })
+            .collect()
+    }
+
+    fn menu_items_are_greyed_in_place(mtm: MainThreadMarker) -> Result<(), String> {
+        use ardia_engine::macos::menu::{ItemEnabled, set_items_enabled};
+        let link = |id: &str| MenuBookmark {
+            id: id.into(),
+            title: id.into(),
+            url: Some("https://bookmark.example/".into()),
+            children: None,
+        };
+        let folder = MenuBookmark {
+            id: "folder".into(),
+            title: "Folder".into(),
+            url: None,
+            children: Some(vec![link("inside")]),
+        };
+        let bar = dia_menu_bar(&MenuContext {
+            bookmarks: MenuBookmarks {
+                bar: vec![link("first"), folder],
+                other: vec![link("other")],
+                ..MenuBookmarks::default()
+            }
+            .into(),
+            ..context()
+        });
+        bar.install().map_err(|e| e.to_string())?;
+        let menu = NSApplication::sharedApplication(mtm)
+            .mainMenu()
+            .ok_or("no main menu")?;
+        let window = submenu_at(&menu, 8)?;
+        let added = NSMenuItem::new(mtm);
+        added.setSubmenu(Some(&NSMenu::new(mtm)));
+        window.insertItem_atIndex(&added, 3);
+        let places = bar.command_places();
+        let set = |enabled: bool, chosen: &dyn Fn(&ItemEnabled) -> bool| {
+            let items: Vec<ItemEnabled> = places
+                .iter()
+                .filter(|place| chosen(place))
+                .map(|place| ItemEnabled {
+                    enabled,
+                    ..place.clone()
+                })
+                .collect();
+            set_items_enabled(&items).map_err(|e| e.to_string())
+        };
+        let shown = || {
+            let mut titles = enabled_commands(&menu);
+            titles.retain(|title| !["Recently Closed", "Empty"].contains(&title.as_str()));
+            titles
+        };
+        let all = shown();
+        for (command, arg, titles) in [
+            ("stop", None, vec!["Stop"]),
+            ("setBookmarksBar", Some("always"), vec!["Always"]),
+            ("switchProfile", Some("p2"), vec!["Work"]),
+            ("openBookmark", None, vec!["first", "inside", "other"]),
+        ] {
+            set(false, &|_| true)?;
+            let left = shown();
+            ensure(left.is_empty(), format!("still enabled: {left:?}"))?;
+            set(true, &|place| {
+                place.command == command && place.arg.as_deref() == arg
+            })?;
+            let on = shown();
+            ensure(on == titles, format!("{command} enabled {on:?}"))?;
+        }
+        set(true, &|_| true)?;
+        window.removeItem(&added);
+        ensure(shown() == all, "every item is back on")
+    }
+
     fn menu_installs_as_the_main_menu(mtm: MainThreadMarker) -> Result<(), String> {
         use ardia_engine::macos::menu::{MenuItem, Shortcut};
         let mut bar = dia_menu_bar(&context());
@@ -2056,7 +2140,7 @@ mod appkit {
                 }
             };
         }
-        let checks: [(&str, Check); 25] = [
+        let checks: [(&str, Check); 26] = [
             (
                 "a hidden start is a background app before AppKit starts",
                 a_hidden_start_is_a_background_app_before_appkit_starts,
@@ -2140,6 +2224,10 @@ mod appkit {
             (
                 "menu installs as the main menu",
                 menu_installs_as_the_main_menu,
+            ),
+            (
+                "menu items are greyed in place",
+                menu_items_are_greyed_in_place,
             ),
             (
                 "an Edit menu rebuild keeps Emoji & Symbols",

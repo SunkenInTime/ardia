@@ -4,7 +4,7 @@ import WebKit
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 
-@Suite("Stop during Back or Forward keeps the shown page's place in history", .serialized, .timeLimit(.minutes(2)))
+@Suite("Stop during Back or Forward keeps the shown page's place in history", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct StoppedHistoryMoveTests {
   enum Next: CaseIterable {
     case back, backAtOnce, forward, link, addressAtOnce, desktopSiteAtOnce

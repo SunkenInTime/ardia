@@ -272,7 +272,7 @@ fn parse_action(action: &Value, steps: &mut Vec<Step>) -> Result<(), String> {
             }));
         }
         "unmark_text" => steps.push(Step::NativeText(NativeText::Unmark)),
-        "cursorUpdate" if platform::SUPPORTS_CURSOR_UPDATE => steps.push(Step::CursorUpdate),
+        "cursorUpdate" if platform::DELIVERS_NATIVE_INPUT => steps.push(Step::CursorUpdate),
         "focus_view" => steps.push(Step::FocusGpuiView),
         "key" | "keydown" | "keyup" => {
             let text = action

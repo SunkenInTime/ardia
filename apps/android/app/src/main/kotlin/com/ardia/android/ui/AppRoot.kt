@@ -366,7 +366,7 @@ private fun BrowserRoot(browser: Browser, chooseFiles: (PageRequest) -> Unit, on
             }
             MiniPlayerHost(browser, miniPlayer, surface)
             PeekLayer(browser, browsing)
-            search?.let { SearchSheet(browser, it, searchProgress, startVoiceSearch) }
+            LeavesWithItsKeyboard(search?.let { OpenSearch(it, incognito) }) { open, leaving -> SearchSheet(browser, open, searchProgress, startVoiceSearch, leaving) }
             val tab = selected
             if (pageMenu && tab != null && surface == Surface.Browsing) PageMenuSheet(browser, tab, page)
             linkMenu?.let { LinkMenuSheet(browser, it) }

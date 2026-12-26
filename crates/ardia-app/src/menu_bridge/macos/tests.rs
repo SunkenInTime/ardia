@@ -37,6 +37,41 @@ fn untitled_bookmarks_and_folders_keep_a_name_in_the_bookmarks_menu() {
 }
 
 #[test]
+fn the_bookmarks_menu_is_rebuilt_only_when_its_bookmarks_change() {
+    let store =
+        crate::test_fixtures::fresh_store(ardia_state::ids::IdGen::with_launch("menu-shared"));
+    let profile = ardia_state::ProfileId::new(&store.snapshot().settings.default_profile_id);
+    let add = |title: &str| {
+        store
+            .dispatch(ardia_state::Action::AddBookmarkAt {
+                profile: profile.clone(),
+                parent: None,
+                index: None,
+                title: title.to_owned(),
+                url: format!("https://{title}.example/"),
+            })
+            .unwrap();
+    };
+    add("first");
+    let before = native::menu_bookmarks(&store.snapshot());
+    let same = native::menu_bookmarks(&store.snapshot());
+    assert!(std::ptr::eq(&*before, &*same));
+    add("second");
+    let after = native::menu_bookmarks(&store.snapshot());
+    assert_ne!(before, after);
+    let titles: Vec<&str> = after.bar.iter().map(|row| row.title.as_str()).collect();
+    assert_eq!(titles, ["first", "second"]);
+    let sign = |bookmarks| {
+        native::signature(&ardia_engine::macos::menu::MenuContext {
+            bookmarks,
+            ..Default::default()
+        })
+    };
+    assert_ne!(sign(before.clone()), sign(after));
+    assert_eq!(sign(before), sign(same));
+}
+
+#[test]
 fn every_menu_item_is_a_command_or_one_the_app_runs_itself() {
     use ardia_engine::macos::menu::MenuContext;
     use ardia_ui::window::command_home::APP_MENU_COMMANDS;

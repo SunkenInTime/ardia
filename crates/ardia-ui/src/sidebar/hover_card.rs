@@ -818,7 +818,7 @@ fn present_card(key: &str, x: f32, y: f32, panel: gpui::Stateful<gpui::Div>) -> 
             .snap_to_window_with_margin(px(WINDOW_MARGIN))
             .child(animated),
     )
-    .with_priority(2)
+    .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY)
     .into_any_element()
 }
 

@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 
 use crate::SyncEngine;
-use crate::vault::held;
+use crate::vault::{Held, held};
 use crate::vault_parallel::{Changed, MOST_CHANGED, NextStep, Schedule};
 
 #[derive(PartialEq, Eq)]
@@ -14,7 +14,7 @@ struct Look {
     folder: bool,
     length: u64,
     modified: Option<SystemTime>,
-    held: (u64, u64),
+    held: Held,
 }
 
 impl Look {
@@ -24,7 +24,7 @@ impl Look {
             folder: found.is_dir(),
             length: found.len(),
             modified: found.modified().ok(),
-            held: held(&found),
+            held: held(path, &found),
         })
     }
 }
@@ -208,6 +208,17 @@ mod tests {
         }
     }
 
+    fn at_the_same_moment(files: [&Path; 2]) {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let times = fs::FileTimes::new().set_modified(at);
+        #[cfg(windows)]
+        let times = std::os::windows::fs::FileTimesExt::set_created(times, at);
+        for file in files {
+            let open = fs::File::options().write(true).open(file).unwrap();
+            open.set_times(times).unwrap();
+        }
+    }
+
     impl Mac {
         fn cycles_after_a_report(&mut self, file: &Path) -> usize {
             let mut cycles = 0;
@@ -244,10 +255,11 @@ mod tests {
         assert_eq!(mac.cycles_after_a_report(&file), 1, "a new file");
         use_without_changing(&file, SystemTime::now() + Duration::from_secs(500));
         assert_eq!(mac.cycles_after_a_report(&file), 0, "a metadata touch");
-        fs::write(&file, b"three").unwrap();
-        assert_eq!(mac.cycles_after_a_report(&file), 1, "new content");
         let other = folder.path().join("other");
+        fs::write(&file, b"three").unwrap();
         fs::write(&other, b"seven").unwrap();
+        at_the_same_moment([&file, &other]);
+        assert_eq!(mac.cycles_after_a_report(&file), 1, "new content");
         fs::rename(&other, &file).unwrap();
         assert_eq!(mac.cycles_after_a_report(&file), 1, "a replaced file");
         fs::remove_file(&file).unwrap();

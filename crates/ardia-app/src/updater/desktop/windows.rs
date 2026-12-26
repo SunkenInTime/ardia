@@ -64,6 +64,8 @@ fn drop_offer_if(drops: impl FnOnce(UpdateChannel, u64) -> bool) {
         .is_some_and(|(channel, build)| drops(channel, build))
     {
         drop_offer::<WindowsDriver>();
+        updater::settle_now();
+        updater::notify_updates();
     }
 }
 
@@ -124,18 +126,10 @@ pub(crate) fn deliver(
     channel: UpdateChannel,
     session_id: u64,
     session: updates::Session,
-    install_after: bool,
 ) {
     use crate::updater::lifecycle::UpdateInstaller as _;
     let install = backend.installer.install();
-    super::deliver_outcome::<WindowsDriver>(
-        backend,
-        channel,
-        session_id,
-        install,
-        session,
-        install_after,
-    );
+    super::deliver_outcome::<WindowsDriver>(backend, channel, session_id, install, session);
 }
 
 pub(super) use WindowsDriver as ActiveDriver;
@@ -234,13 +228,17 @@ impl DesktopUpdateDriver for WindowsDriver {
         OFFERED.with(|offered| offered.set(Some((channel, offer.build))));
     }
 
+    fn installing(_backend: &Self::Backend) -> bool {
+        INSTALLING.with(Cell::get)
+    }
+
     fn install_ready(
         coordinator: Weak<AppCoordinator>,
         backend: &Self::Backend,
         ready: updates::Ready,
         channel: UpdateChannel,
     ) {
-        let after = backend.clone();
+        let (after, app) = (backend.clone(), coordinator.clone());
         if INSTALLING.with(|installing| installing.replace(true)) {
             return;
         }
@@ -258,6 +256,9 @@ impl DesktopUpdateDriver for WindowsDriver {
         if let Err(problem) = started {
             INSTALLING.with(|installing| installing.set(false));
             log::warn!("[updater] couldn't check the Windows update before installing: {problem}");
+            if let Some(app) = app.upgrade() {
+                app.show_update_notice(updates::install_failure_notice());
+            }
         }
     }
 }

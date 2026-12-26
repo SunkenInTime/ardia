@@ -3,7 +3,7 @@ use ardia_state::model::{Orientation, TabLayout};
 use ardia_state::settings::SettingsPatch;
 use gpui::{Modifiers, TestAppContext, point, px};
 
-use super::support::{Browser, SteppedClock};
+use super::support::{Browser, InWindow, SteppedClock};
 use crate::sidebar::motion_clock;
 use crate::sidebar::tab_strip::{PEEK_IN, with_peek};
 
@@ -42,6 +42,20 @@ fn the_split_focus_ring_rides_down_with_the_card_when_the_hidden_strip_peeks(
         .expect("the window is laid out");
     let cover = layout.strip_cover(1.0);
     let ring = browser.drawn(cx, "split-focus-ring");
+    let (_, outset) = crate::content::split_view::focus_ring_metrics(
+        layout.frame.split_gap,
+        layout.frame.inset > 0.0,
+    );
+    cx.in_window(browser.handle.into(), |_, window, _| {
+        let scale = window.scale_factor();
+        let reach =
+            (layout.page_corner_radius() + outset) * gpui::BorderStyle::CONTINUOUS_EXTENT * scale;
+        assert!(window.painted_quads().iter().any(|quad| {
+            quad.bounds == ring.scale(scale)
+                && quad.border_widths.left.0 > 0.0
+                && (quad.corner_radii.top_right.0 - reach).abs() < 0.01
+        }));
+    });
     assert!(
         cover > layout.card.y + 20.0,
         "the peek pushes the card down: cover {cover}, card {}",

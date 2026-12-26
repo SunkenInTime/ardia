@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_ui::host::{OfficialPlugin, OfficialPluginState};
+use ardia_ui::plugins::model::SecretsLeft;
 
 use super::grants::GrantBook;
 use super::manager::Manager;
@@ -14,6 +15,7 @@ use super::official::{FOLDER_TAKEN, Installed, read_receipts, receipts_path};
 use super::programs::{LinkState, SPOOFED_OFFICIAL, v3_places};
 use super::programs_tests::{Bench, bench};
 use crate::plugins::official::{CANCELLED, Download, FetchFailure, Limits};
+use crate::plugins::secrets::silent::SilentStore;
 
 fn listed(manager: &Manager, state: OfficialPluginState) -> OfficialPlugin {
     let mut shown = vec![OfficialPlugin {
@@ -328,6 +330,10 @@ fn removing_a_migrated_official_plugin_clears_its_legacy_copy_and_secrets_so_it_
     let removal = bench.manager.remove_confirmed_official("cli", &identity);
     assert!(removal.removed);
     assert_eq!(removal.reason, None);
+    assert_eq!(
+        futures::executor::block_on(removal.secrets.unwrap().left),
+        Ok(None)
+    );
     assert!(bench.manager.legacy_upgrades_due().is_empty());
     assert!(
         !bench
@@ -360,6 +366,7 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
         .install_official_archive("cli", &super::official::tests::saved(&bench, &good))
         .unwrap();
     let catalog = bench.manager.official_catalog();
+    bench.manager.settle_shown();
     bench.manager.shutdown();
 
     let fresh = Manager::new(
@@ -426,6 +433,7 @@ fn repeated_official_queries_reuse_cached_verification_and_still_detect_tamperin
 fn relaunched_with_cli(turned_on: bool) -> (Bench, Arc<Manager>) {
     let (bench, ..) = installed_cli();
     let catalog = bench.manager.official_catalog();
+    bench.manager.settle_shown();
     bench.manager.shutdown();
     if turned_on {
         let manifest = parse(&cli_manifest("1.0.0", "")).unwrap();
@@ -604,5 +612,110 @@ fn programs_link_from_a_fresh_hash_when_the_folder_changes_after_launch_verifica
         bench.manager.intact_hash_passes_on_any_thread() > 2,
         "the background check hashed the changed folder too, and linking didn't rely on it"
     );
+    bench.manager.shutdown();
+}
+
+#[test]
+fn a_secret_store_that_never_answers_holds_neither_the_removal_nor_the_plugin_manager() {
+    let (bench, download, _) = installed_cli();
+    let store = Arc::new(SilentStore::never_asked_on_this_thread());
+    bench.manager.answer_secrets_with(Arc::clone(&store));
+    let identity = bench.manager.removal_identity("cli").unwrap();
+
+    let removal = bench.manager.remove_confirmed_official("cli", &identity);
+    store.wait_until_asked();
+    assert!(removal.removed);
+    assert_eq!(removal.reason, None);
+    let SecretsLeft {
+        meanwhile,
+        mut left,
+    } = removal.secrets.unwrap();
+    assert!(meanwhile.contains("secrets may still be"), "{meanwhile:?}");
+    assert_eq!(left.try_recv(), Ok(None), "nothing is called clean yet");
+    bench.manager.install_official("cli", &download).unwrap();
+    assert!(bench.manager.is_verified_official("cli"));
+
+    store.answer(Err("The keyring stayed locked.".into()));
+    let said = futures::executor::block_on(left).unwrap().unwrap();
+    assert!(said.contains("The keyring stayed locked."), "{said:?}");
+    assert!(said.contains("secrets may still be"), "{said:?}");
+    bench.manager.shutdown();
+}
+
+#[test]
+fn a_secret_being_saved_while_its_plugin_is_removed_is_gone_before_the_removal_says_so() {
+    use super::host::secrets::{ClearedFirst, SecretStore};
+    use crate::plugins::secrets::PluginSecrets;
+    let bench = bench();
+    let good = archive("1.0.0", "");
+    bench.manager.set_official_catalog(vec![entry(&good, None)]);
+    approve_v2(&bench);
+    bench
+        .manager
+        .set_official_transport(Some(Arc::new(Served(good))));
+    bench.manager.start();
+    let ctx = bench.manager.running("cli").unwrap();
+    let slow = Arc::new(SilentStore::never_asked_on_this_thread());
+    let keychain = PluginSecrets::isolated(bench.data.clone()).answered_by(Some(slow.clone()));
+    let store = ClearedFirst::new(SecretStore::Keychain(keychain), &ctx);
+    std::thread::scope(|scope| {
+        let saving = scope.spawn(|| store.call(&ctx, |store| store.set("cli", "late", "abc")));
+        slow.wait_until_asked();
+        let identity = bench.manager.removal_identity("cli").unwrap();
+        let removal = bench.manager.remove_confirmed_official("cli", &identity);
+        assert!(removal.removed, "a slow secret store holds no removal");
+        let mut left = removal.secrets.unwrap().left;
+        let mut said = left.try_recv().unwrap();
+        while said.is_none() && ctx.clearing.held() == 0 {
+            std::thread::yield_now();
+            said = left.try_recv().unwrap();
+        }
+        slow.answer(Ok(()));
+        assert_eq!(saving.join().unwrap(), Ok(()));
+        let said = said.unwrap_or_else(|| futures::executor::block_on(left).unwrap());
+        assert_eq!(said, None);
+    });
+    let secrets = PluginSecrets::isolated(bench.data.clone());
+    assert_eq!(secrets.get("v3.cli", "late").unwrap(), None);
+    assert!(secrets.keys("v3.cli").unwrap().is_empty());
+    bench.manager.shutdown();
+}
+
+#[test]
+fn a_removal_waits_for_a_running_install_without_holding_its_caller() {
+    let (bench, _, _) = installed_cli();
+    let identity = bench.manager.removal_identity("cli").unwrap();
+    let (started, installing) = std::sync::mpsc::channel();
+    let (finish, finished) = std::sync::mpsc::channel::<()>();
+    let manager = Arc::clone(&bench.manager);
+    let install = std::thread::spawn(move || {
+        let _serial = manager.hold_lifecycle();
+        started.send(()).unwrap();
+        finished
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .is_ok()
+    });
+    installing.recv().unwrap();
+
+    let mut removing = bench.manager.remove_in_background("cli", &identity);
+    let mut pending = true;
+    while pending && bench.manager.queued_removals() == 0 {
+        pending = matches!(removing.try_recv(), Ok(None));
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        bench.manager.queued_removals(),
+        1,
+        "the removal takes its turn after the install"
+    );
+    assert!(matches!(removing.try_recv(), Ok(None)));
+    assert!(bench.manager.official_root().join("cli").is_dir());
+    let _ = finish.send(());
+    assert!(
+        install.join().unwrap(),
+        "the caller came back only after the install had given up"
+    );
+    let removal = futures::executor::block_on(removing).unwrap();
+    assert!(removal.removed, "{removal:?}");
     bench.manager.shutdown();
 }

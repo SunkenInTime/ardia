@@ -275,7 +275,7 @@ impl HotReloader {
             let watched = state.watched.get(id)?;
             (watched.dir.clone(), watched.epoch)
         };
-        let fresh = (self.scanner)(dir.as_path());
+        let fresh = self.in_turn(id, &dir, || (self.scanner)(dir.as_path()));
         if self.stopped() {
             return None;
         }
@@ -294,7 +294,7 @@ impl HotReloader {
     }
 
     fn baseline(&self, id: &str, dir: &Path, epoch: u64) {
-        let seen = shown(dir);
+        let seen = self.in_turn(id, dir, || shown(dir));
         {
             let mut state = self.state.lock();
             let Some(watched) = state
@@ -307,7 +307,7 @@ impl HotReloader {
             watched.shown = Some(seen);
         }
         self.rewatch();
-        let prints = (self.scanner)(dir);
+        let prints = self.in_turn(id, dir, || (self.scanner)(dir));
         if let Some(watched) = self
             .state
             .lock()
@@ -316,6 +316,16 @@ impl HotReloader {
             .filter(|watched| watched.epoch == epoch)
         {
             watched.prints = Some(prints);
+        }
+    }
+
+    fn in_turn<T>(&self, id: &str, dir: &Path, read: impl FnOnce() -> T) -> T {
+        let ours = |manager: &Manager| {
+            dir == manager.official_root().join(id) && manager.owns_official(id)
+        };
+        match self.manager.upgrade().filter(|manager| ours(manager)) {
+            Some(manager) => manager.folders().read(read),
+            None => read(),
         }
     }
 
@@ -333,8 +343,14 @@ impl HotReloader {
             state.sent = Some(paths.clone());
             paths
         };
-        if let Some(watcher) = self.watcher.lock().clone() {
-            watcher.watch(paths);
+        let watch = || {
+            if let Some(watcher) = self.watcher.lock().as_ref() {
+                watcher.watch(paths);
+            }
+        };
+        match self.manager.upgrade() {
+            Some(manager) => manager.folders().read(watch),
+            None => watch(),
         }
     }
 
@@ -370,7 +386,12 @@ impl HotReloader {
 
     fn spawn_worker(self: &Arc<Self>) {
         let me = Arc::clone(self);
+        let reading = self
+            .manager
+            .upgrade()
+            .map(|manager| manager.begin_reading());
         let spawned = crate::counted::thread_under(WORKER, crate::counted::token(), move || {
+            let _reading = reading;
             me.drain();
         });
         if spawned.is_err() {
@@ -442,6 +463,11 @@ impl HotReloader {
                 log::warn!(target: "ardia_app::plugins::v3", "{id} didn't hot-reload: {problem}")
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn watcher(&self) -> Option<Arc<FolderWatcher>> {
+        self.watcher.lock().clone()
     }
 
     pub fn working(&self) -> bool {

@@ -163,10 +163,18 @@ impl SharedFolders {
                 self.set_sync(&r, SharedFolderState::Syncing);
             }
             Ok(_) => {
-                if let Some(current) = self.folders.lock().get_mut(&r) {
+                let mut changed = self.save_failed();
+                if let Some(current) = self.folders.lock().get_mut(&r)
+                    && current.base != planned.base
+                {
                     current.base = planned.base;
+                    changed = true;
                 }
-                self.save();
+                if changed {
+                    self.save();
+                } else {
+                    self.rewatch();
+                }
                 self.signatures.lock().insert(r.clone(), settled);
                 self.plan.lock().check_local_at = Some(Instant::now());
                 self.set_sync(

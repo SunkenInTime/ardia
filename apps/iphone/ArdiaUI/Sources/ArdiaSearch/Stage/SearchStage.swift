@@ -32,6 +32,7 @@ struct SearchStage: View {
   @State private var awaitsKeyboard = false
   @State private var departing = false
   @State private var selectAllToken = 0
+  @State private var landingToken = 0
   @State private var pendingDelete: String?
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -366,6 +367,7 @@ struct SearchStage: View {
       query: query,
       wantsFocus: wantsFocus,
       selectAllToken: selectAllToken,
+      landingToken: landingToken,
       fontScale: fontScale,
       accent: accent,
       controls: fieldControls
@@ -532,7 +534,7 @@ struct SearchStage: View {
       opened: session.query,
       typed: query.text
     ) {
-      selectAllToken += 1
+      landingToken += 1
     }
     guard effect == .handBack, let closeEpoch else { return }
     var transaction = Transaction()

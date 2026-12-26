@@ -5,8 +5,8 @@ applies (no comments in code, no attribution, issues first).
 
 ## What this is
 
-This SwiftUI app runs alongside Expo. The native Android app in `apps/android` shares its Rust core.
-Both shipping apps still use Expo. Use UIKit for features such as WKWebView hosting that need it.
+This SwiftUI app is the one `ios-release.yml` ships, in place of the older Expo app. The native Android app in
+`apps/android` shares its Rust core. Use UIKit for features such as WKWebView hosting that need it.
 
 Logic shared with the Mac lives in Rust and reaches Swift through UniFFI. UniFFI is pinned to `=0.33.0` and uses proc
 macros. The app links a single Rust static library: `ardia-mobile`, which also re-exports the `packages/core-rs` C
@@ -386,15 +386,14 @@ always the replacement identity.
   `crates/ardia-app/resources/ubol-webkit.sh` (the Mac app's converter) and copies the `.rules` files of the lists it
   enables by default plus `annoyances-cookies`. A Release build fails without them, a Debug build warns, and without
   the folder Block Ads falls back to the few dozen hosts in `BuiltInBlockRules.swift`.
-- `ios-release.yml` takes `app: native | expo` (default `native`) for `dry-run`, `upload`, `device`, `listing` and
-  `app-store`. `release.yml` passes only `mode`, so the nightly and stable pipeline archives the native app by default
-  (pass `app: expo` explicitly as a fallback).
+- `ios-release.yml` archives only this app: its `app` input takes `native` and nothing else. `release.yml` passes only
+  `mode`.
 - Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read
   them: `scripts/asc.mjs` (App Store Connect: next build, wait, public link, testers, certificates, preflight, listing,
   App Review) and its test, `scripts/check-privacy-keys`, `Config/release-version`, `Config/first-iphone-only-build`,
   `Config/TestFlight-WhatToTest.txt` and `store/`.
-- `asc.mjs preflight`, `listing` and `app-store` take `--app native | expo` (default `native`, via `SHIPPING_APP`,
-  with `--app expo` kept as an explicit fallback).
+- `asc.mjs preflight`, `listing` and `app-store` take `--app native | expo` (default `native`, via `SHIPPING_APP`).
+  `expo` reads the old Expo project, which is gone, so it works only with `--ios-dir` pointing at an old checkout.
   `native` reads `Config/Ardia-Info.plist`, `App/PrivacyInfo.xcprivacy`, `Config/Ardia-DefaultBrowser.entitlements`
   and the app target's resolved `TARGETED_DEVICE_FAMILY`, and never an Expo file. The pins come from `Config/` for
   both apps.

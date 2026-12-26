@@ -609,23 +609,3 @@ test("ardia_use_rustup_toolchain refuses a rustup that names no executable cargo
   assert.equal(found.status, 0, found.stderr);
   assert.equal(found.stdout, `${rust}:${env.PATH}:${rust}`);
 });
-
-test("the core-rs-xcframework action's core_hash matches build-xcframework.sh's inputs hash, cargo-path.sh included", () => {
-  const action = fs.readFileSync(path.join(repo, ".github/actions/core-rs-xcframework/action.yml"), "utf8");
-  const coreHash = action.match(/^( *)core_hash\(\) \{\n[\s\S]*?^\1\}$/m)?.[0];
-  assert.ok(coreHash, "the action defines core_hash");
-  const { env, base } = sandbox("xcframework-action-hash", { overrides: { xcodebuild: FAKE_XCODEBUILD } });
-  const dir = xcframeworkTree("xcframework-action-tree");
-  const runEnv = xcframeworkEnv(env, base);
-  const actionHash = () => {
-    const result = spawnSync("/bin/bash", ["-c", `set -euo pipefail\n${coreHash}\ncore_hash aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim`], { cwd: dir, env, encoding: "utf8" });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  for (const step of ["clean", "helper edited"]) {
-    if (step !== "clean") touchHelper(dir);
-    const built = runIn(dir, "packages/core-rs/scripts/build-xcframework.sh", ["--force"], runEnv);
-    assert.equal(built.status, 0, built.stderr);
-    assert.equal(actionHash(), fs.readFileSync(`${runEnv.ARDIA_CORE_RS_XCFRAMEWORK}.inputs`, "utf8").trim(), step);
-  }
-});

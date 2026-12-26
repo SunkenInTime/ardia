@@ -60,6 +60,21 @@ bool ShowsPages(WindowHost* host) {
 }
 
 WindowHost* FrontWindowShowingPages() {
+  WindowHost* only = nullptr;
+  bool several = false;
+  for (WindowHost* host : WindowHost::All()) {
+    if (!ShowsPages(host)) {
+      continue;
+    }
+    if (only) {
+      several = true;
+      break;
+    }
+    only = host;
+  }
+  if (!several) {
+    return only;
+  }
   for (NSWindow* window in NSApp.orderedWindows) {
     WindowHost* host = WindowHost::ForNSWindow(window);
     if (ShowsPages(host)) {

@@ -70,7 +70,7 @@ impl AppCoordinator {
         unshown: bool,
         answer: oneshot::Sender<bool>,
     ) {
-        let Some(shown) = self.window_prompt(window, question, cancel) else {
+        let Some(shown) = self.window_prompt(window, question, cancel, false) else {
             let _ = answer.send(unshown);
             return;
         };
@@ -85,7 +85,7 @@ impl AppCoordinator {
         question: Confirmation,
         mut answer: oneshot::Sender<Option<bool>>,
     ) {
-        let Some(shown) = self.window_prompt(window, question, "Cancel") else {
+        let Some(shown) = self.window_prompt(window, question, "Cancel", true) else {
             let _ = answer.send(None);
             return;
         };
@@ -103,11 +103,12 @@ impl AppCoordinator {
         window: &WindowId,
         question: Confirmation,
         cancel: &str,
+        keeps_open_dialog: bool,
     ) -> Option<oneshot::Receiver<bool>> {
         if !self.a_person_can_see_questions() {
             log::info!("a hidden instance doesn't show {:?}", question.title);
             return None;
         }
-        Some(self.ask_confirmation(Some(window.clone()), question, cancel))
+        Some(self.ask_confirmation_with(Some(window.clone()), question, cancel, keeps_open_dialog))
     }
 }

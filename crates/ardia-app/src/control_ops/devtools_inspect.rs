@@ -3,7 +3,8 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::devtools::{
-    Loss, TRANSPORT_LOSS, forget_inspection, inspect_owner, inspection_events, watch_inspection,
+    Loss, TRANSPORT_LOSS, Taken, forget_inspection, inspect_owner, inspection_events,
+    take_inspection_events, watch_inspection,
 };
 use super::issues::{MAX_ISSUES, describe_issues};
 use super::kit::{bad, failed, or_done, refused};
@@ -177,6 +178,14 @@ impl Inspection {
             self.lost.lock().add(Loss::told_by(told));
         }
         Ok(events)
+    }
+
+    pub fn take_events(&self) -> Result<Taken, ControlError> {
+        take_inspection_events(self.session).ok_or_else(|| failed(SESSION_ENDED))
+    }
+
+    pub fn note_loss(&self, loss: Loss) {
+        self.lost.lock().add(loss);
     }
 
     pub async fn read_each(

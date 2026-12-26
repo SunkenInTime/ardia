@@ -424,7 +424,6 @@ pub struct Context {
     pub settings: Map<String, Value>,
     pub chosen: Vec<String>,
     pub inferred: Vec<String>,
-    pub window_layout: Option<TabLayout>,
     pub glass: bool,
     pub plugins_offered: bool,
 }
@@ -435,8 +434,7 @@ impl Context {
             Value::Object(map) => map,
             _ => Map::new(),
         };
-        let window_layout = window.map(|id| state.tab_layout(id));
-        if let Some(layout) = window_layout {
+        if let Some(layout) = window.map(|id| state.tab_layout(id)) {
             settings.insert(
                 "tabLayout".into(),
                 serde_json::to_value(layout).unwrap_or(Value::Null),
@@ -446,7 +444,6 @@ impl Context {
             settings,
             chosen: state.settings_meta.chosen.clone(),
             inferred: state.settings_meta.inferred.clone(),
-            window_layout,
             glass: true,
             plugins_offered: false,
         }

@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { withKernelLock } from "../lib/worktree-deps.mjs";
-import { BusyTargetError, lastUsedMs, listFolders, measureBlocks, openPaths, pruneIncremental, pruneStaleObjects, staleObjects, usablePython, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, lastUsedMs, listFolders, measureBlocks, openPaths, pruneIncremental, pruneStaleObjects, staleObjects, supersededCaches, tidyTarget, usablePython, withIdleTarget } from "./build-folders-lib.mjs";
 
 const cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "build-folders");
 const root = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "build-folders-")));
@@ -70,6 +70,22 @@ test("incremental caches nothing used for 6 h go, for every profile, and nothing
   assert.equal(pruneIncremental(target, { measure: () => null }).folders, 0, "a clone of an old snapshot counts from when it was made, whatever its times say");
   assert.deepEqual(pruneIncremental(target, { now: Date.now() + 7 * HOUR, measure: () => null }), { folders: 2, unique: null });
   assert.deepEqual([...idle, ...kept].map((dir) => fs.existsSync(path.join(dir, "s-1", "dep-graph.bin"))), [false, false, true, true, true]);
+});
+
+test("the daily tidy deletes only what newer builds replaced, and nothing of a target nested in this one", () => {
+  const { target, unitIn } = incrementalTarget();
+  const versions = (...profile) => Array.from({ length: 8 }, (_, age) => unitIn(...profile, "incremental", `ui-${age}`));
+  const own = versions("debug");
+  const others = [...versions("other", "debug"), unitIn("debug", "incremental", "state-2def")];
+  for (const name of ["other/.rustc_info.json", "other/debug/.cargo-lock", "debug/tool/CACHEDIR.TAG"]) write(path.join(target, name), "");
+  const replaced = [stale(target), stale(path.join(target, "debug", "tool"))];
+  const usedAt = (hoursOf) => (dir) => ({ mtimeMs: hoursOf(Number(/ui-(\d)/.exec(dir)?.[1] ?? 0)) * HOUR, ctimeMs: 0, birthtimeMs: 0, isDirectory: () => true });
+  const superseded = (statOf) => supersededCaches(path.join(target, "debug"), { statOf });
+  assert.deepEqual(superseded(usedAt((age) => 100 - age / 2)), [], "eight variants in use on one day all stay");
+  assert.deepEqual(superseded((dir) => usedAt(() => (dir.includes("ui-") ? 1 : 100))(dir)), [], "caches used at the same moment didn't replace each other");
+  assert.deepEqual(tidyTarget(target, { statOf: usedAt((age) => 100 - age * 4) }), { objects: 1, caches: 2 }, "age counts from the newest cache, not from now");
+  assert.deepEqual(replaced.map((file) => fs.existsSync(file)), [false, true], "a target inside a profile keeps its own objects");
+  assert.deepEqual([...own, ...others].filter((dir) => !fs.existsSync(dir)), own.slice(6));
 });
 
 test("--prune drops old incremental caches and says so, and leaves them while cargo holds the folder", { skip: !onMac && "needs lsof and lockf" }, () => {
@@ -179,7 +195,7 @@ function stale(dir) {
   write(path.join(out, unit), `/t/${object("new")}\0`);
   return path.join(out, object("old"));
 }
-const prune = (dir) => spawnSync(process.execPath, [cli, "--prune", dir], { encoding: "utf8" });
+const prune = (dir, how = "--prune") => spawnSync(process.execPath, [cli, how, dir], { encoding: "utf8" });
 
 test("--prune deletes nothing while cargo holds the folder's lock, and holds that lock itself while it deletes", { skip: !onMac && "needs lsof and flock" }, () => {
   const dir = folder(fresh(), "ardia-remote/target/wt");
@@ -187,7 +203,7 @@ test("--prune deletes nothing while cargo holds the folder's lock, and holds tha
   const lock = path.join(dir, "debug", ".cargo-lock");
   write(lock, "");
   const taken = () => spawnSync("perl", ["-e", 'use Fcntl ":flock"; open(my $f, "<", $ARGV[0]) or exit 2; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)', lock]).status === 1;
-  withKernelLock(lock, () => assert.equal(prune(dir).status, 75));
+  for (const how of ["--prune", "--tidy"]) withKernelLock(lock, () => assert.equal(prune(dir, how).status, 75));
   assert.equal(fs.existsSync(old), true);
   assert.equal(withIdleTarget(dir, taken), true, "the lock is held while the action runs, and its own holder doesn't count as use");
   assert.throws(() => withIdleTarget(dir, () => assert.fail("ran"), { open: () => [path.join(dir, "debug", "ui-test")] }), BusyTargetError);
@@ -215,4 +231,47 @@ test("--prune refuses a folder that isn't a cargo target, and skips a missing or
   assert.equal(fs.existsSync(old), true);
   fs.mkdirSync(path.join(home, "empty"));
   for (const name of ["empty", "missing"]) assert.equal(prune(path.join(home, name)).status, 0);
+});
+
+test("locked cargo's tidy runs once a day, an hour after a busy folder, and never where it doesn't belong", { skip: !onMac && "needs macOS, with its lsof and touch" }, () => {
+  const home = fresh();
+  const seedHelper = path.join(path.dirname(cli), "..", "lib", "warm-seed.sh");
+  const tidy = (dir, extra = {}) => {
+    const env = { ...process.env, HOME: home, CARGO_TARGET_DIR: dir, ARDIA_WARM_ROOT: path.join(home, "warm"), ...extra };
+    for (const name of ["CI", "ARDIA_TIDY_TARGET"]) if (!(name in extra)) delete env[name];
+    const result = spawnSync("bash", ["-c", '. "$1" && ardia_tidy_target', "bash", seedHelper], { env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stderr;
+  };
+  const stampOf = (dir) => path.join(dir, ".ardia-tidied");
+  const ageMinutes = (dir) => (Date.now() - fs.lstatSync(stampOf(dir)).mtimeMs) / 60_000;
+  const dir = folder(home, "worktree/target");
+  const lock = path.join(dir, "debug", ".cargo-lock");
+  write(lock, "");
+  const old = stale(dir);
+  for (const off of [{ ARDIA_TIDY_TARGET: "0" }, { CI: "1" }]) assert.equal(tidy(dir, off), "");
+  assert.equal(fs.existsSync(stampOf(dir)), false);
+  withKernelLock(lock, () => assert.equal(tidy(dir), ""));
+  assert.equal(fs.existsSync(old), true);
+  assert.ok(ageMinutes(dir) > 1378 && ageMinutes(dir) < 1382, "the next try is an hour away");
+  fs.utimesSync(stampOf(dir), 1, 1);
+  assert.match(tidy(dir), /removed 1 debug objects and 0 incremental caches/);
+  assert.equal(fs.existsSync(old), false);
+  stale(dir);
+  assert.equal(tidy(dir), "", "once a day");
+  assert.equal(fs.existsSync(old), true);
+  const kept = path.join(home, "kept.txt");
+  write(kept, "mine");
+  fs.rmSync(stampOf(dir));
+  fs.symlinkSync(kept, stampOf(dir));
+  fs.lutimesSync(stampOf(dir), 1, 1);
+  assert.match(tidy(dir), /removed 1 debug objects/);
+  assert.equal(fs.readFileSync(kept, "utf8"), "mine", "a linked stamp is replaced, never written through");
+  for (const name of ["ardia/target/agent-run-cargo-build-1", "warm/test"]) {
+    const skipped = folder(home, name);
+    const object = stale(skipped);
+    write(path.join(skipped, "debug", ".cargo-lock"), "");
+    assert.equal(tidy(skipped), "");
+    assert.deepEqual([fs.existsSync(object), fs.existsSync(stampOf(skipped))], [true, false], name);
+  }
 });

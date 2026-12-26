@@ -92,6 +92,9 @@ test("status follows the issue, the fix release and the reporter's errors after 
   const crash = { at: at - 5 * MIN, version: "0.2.44", type: "EXC_BAD_ACCESS" };
   assert.equal(fixStatus({ ...report, issueNumber: null }, null, releases, undefined).state, "no-issue");
   assert.equal(fixStatus(report, { ...closed("2026-11-02T00:00:00Z"), state: "open" }, releases, undefined).state, "open");
+  assert.equal(fixStatus(report, null, releases, undefined).state, "unknown");
+  assert.equal(fixStatus(report, closed("2026-11-02T00:00:00Z"), null, undefined).state, "unknown");
+  assert.equal(fixStatus(report, { ...closed("2026-11-02T00:00:00Z"), state: "open" }, null, undefined).state, "open");
   assert.equal(fixStatus(report, closed("2026-11-02T00:00:00Z", "not_planned"), releases, undefined).state, "not-planned");
   assert.equal(fixStatus(report, closed("2026-11-07T00:00:00Z"), releases, undefined).state, "unreleased");
 

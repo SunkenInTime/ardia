@@ -64,6 +64,13 @@ test("code that macOS builds too, tests and unbuilt files are not stubs", () => 
   assert.deepEqual(found({ "crates/demo/src/lib.rs": lib, "crates/demo/src/deep.rs": STUB, "crates/demo/src/platform.rs": STUB }), []);
 });
 
+test("a quote character before a module hides neither its path nor its OS", () => {
+  for (const quote of ["'\"'", "b'\"'", "'\\''", "'\\\"'"]) {
+    const lib = `fn quoted(ch: char) -> bool {\n    ch == ${quote}\n}\n#[cfg(windows)]\n#[path = "share/native.rs"]\nmod os;\n`;
+    assert.deepEqual(found({ "crates/demo/src/lib.rs": lib, "crates/demo/src/share/native.rs": STUB }), ["share/native.rs share"], quote);
+  }
+});
+
 test("a file that excludes an OS at its top is not built there", () => {
   const lib = "mod shared;\n";
   const shared = (gate) => found({ "crates/demo/src/lib.rs": lib, "crates/demo/src/shared.rs": `#![cfg(${gate})]\n${STUB}` });

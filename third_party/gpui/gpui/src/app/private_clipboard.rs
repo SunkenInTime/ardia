@@ -15,9 +15,25 @@ impl Selection {
     }
 }
 
-#[derive(Default)]
 pub(super) struct PrivateClipboard {
     pub(super) clipboard: Selection,
+    copied: Box<dyn Fn(&ClipboardItem)>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub(super) primary: Selection,
+}
+
+impl PrivateClipboard {
+    pub(super) fn new(copied: impl Fn(&ClipboardItem) + 'static) -> Self {
+        Self {
+            clipboard: Selection::default(),
+            copied: Box::new(copied),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            primary: Selection::default(),
+        }
+    }
+
+    pub(super) fn copy(&self, item: ClipboardItem) {
+        (self.copied)(&item);
+        self.clipboard.write(item);
+    }
 }

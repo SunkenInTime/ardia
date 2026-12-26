@@ -271,10 +271,6 @@ impl ImportedAddress {
     }
 }
 
-pub fn cards_wire(cards: &[ImportedCard]) -> Zeroizing<String> {
-    autofill_wire(&[], cards)
-}
-
 pub fn autofill_wire(addresses: &[ImportedAddress], cards: &[ImportedCard]) -> Zeroizing<String> {
     let places: Vec<serde_json::Value> = addresses
         .iter()
@@ -489,7 +485,7 @@ mod card_tests {
         );
         assert_eq!(cards[0].nickname.as_deref(), Some("Travel"));
         assert_eq!(cards[1].nickname.as_deref(), Some("Test card"));
-        assert!(cards_wire(&cards).contains("\"number\":\"4111111111111111\""));
+        assert!(autofill_wire(&[], &cards).contains("\"number\":\"4111111111111111\""));
         assert!(format!("{cards:?}").find("4111").is_none());
     }
 }

@@ -139,6 +139,112 @@ fn a_pointer_publish_never_overwrites_an_entry_that_appears_during_staging() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_pointer_changes_in_one_step_and_never_leaves_its_name() {
+    use crate::plugins::beneath::{Folder, file_identity};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let folder = Folder::open(&root).unwrap();
+    let identity = || file_identity(&folder.open_regular("current").unwrap()).unwrap();
+    assert!(pointer::swap(&root, "current", "1.0.0-abc"));
+    let first = identity();
+    for version in ["22.100.2000-longer", "3.0.0"] {
+        assert!(pointer::swap(&root, "current", version));
+        assert_eq!(pointer::read(&root, "current").as_deref(), Some(version));
+        assert_eq!(identity(), first, "the file under the name stays the same");
+    }
+    let entry = root.join("current");
+    let changed = platform::rewrite(
+        &folder,
+        "current",
+        b"4.0.0\r\n",
+        |_| Ok(true),
+        || {
+            assert_eq!(std::fs::read(&entry).unwrap(), b"3.0.0\r\n");
+            Ok(())
+        },
+    );
+    assert!(changed.unwrap());
+    assert_eq!(std::fs::read(&entry).unwrap(), b"4.0.0\r\n");
+    assert_eq!(folder.all_names().unwrap(), ["current"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_reader_never_puts_two_versions_together() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    const UPDATES: usize = 4000;
+    const READS: usize = 100;
+    const MOST_UPDATES: usize = 100_000;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let versions = [("1", 40), ("2", 90), ("3", 64)].map(|(digit, length)| digit.repeat(length));
+    assert!(pointer::swap(&root, "current", &versions[0]));
+    let updating = AtomicBool::new(true);
+    let reads = [(); 4].map(|()| AtomicUsize::new(0));
+    let all_read = || {
+        reads
+            .iter()
+            .all(|reads| reads.load(Ordering::Acquire) >= READS)
+    };
+    let torn = std::thread::scope(|scope| {
+        let readers = reads.each_ref().map(|reads| {
+            let (root, versions, updating) = (&root, &versions, &updating);
+            scope.spawn(move || {
+                let mut torn = Vec::new();
+                while updating.load(Ordering::Acquire) {
+                    let read = pointer::read(root, "current");
+                    reads.fetch_add(1, Ordering::Release);
+                    if !read.as_ref().is_some_and(|read| versions.contains(read)) {
+                        torn.push(read);
+                    }
+                }
+                torn
+            })
+        });
+        let swapped = (1..=MOST_UPDATES)
+            .take_while(|update| *update <= UPDATES || !all_read())
+            .all(|update| pointer::swap(&root, "current", &versions[update % 3]));
+        let read_during_updates = all_read();
+        updating.store(false, Ordering::Release);
+        assert!(swapped);
+        assert!(read_during_updates, "a reader hardly read: {reads:?}");
+        readers.map(|reader| reader.join().unwrap()).concat()
+    });
+    assert!(
+        torn.is_empty(),
+        "{} torn reads, first {:?}",
+        torn.len(),
+        torn[0]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_pointer_that_cant_change_in_one_step_is_still_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    assert!(pointer::swap(&root, "current", "1.0.0"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(root.join("current"))
+        .unwrap();
+    assert!(pointer::swap(&root, "current", "2.0.0"));
+    drop(held);
+    assert_eq!(pointer::read(&root, "current").as_deref(), Some("2.0.0"));
+    std::fs::hard_link(root.join("current"), root.join("another")).unwrap();
+    assert!(pointer::swap(&root, "current", "3.0.0"));
+    assert_eq!(pointer::read(&root, "current").as_deref(), Some("3.0.0"));
+    assert_eq!(pointer::read(&root, "another").as_deref(), Some("2.0.0"));
+}
+
 #[test]
 fn a_pointer_never_replaces_a_real_folder() {
     let dir = tempfile::tempdir().unwrap();

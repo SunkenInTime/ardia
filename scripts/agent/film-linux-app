@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+import argparse
+import contextlib
+import datetime
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import typing
+
+HELP = """Builds the Linux app library for each side of a before/after film on CI, and builds the before side of one commit only
+once: later film runs download it.
+
+Supported runner: --runner ubuntu (Ubuntu 24.04, x86_64). before and after refuse every other system. --runner ubuntu-24.04 is
+the same system on GitHub's machines, so it passes that check too, but only --runner ubuntu keeps its before build for later films.
+
+  scripts/agent/film-linux-app find --before REF             here: prints --download RUN/NAME, or nothing if none is kept
+  scripts/agent/film-linux-app before --before SHA --out DIR on the runner: the kept library, else a build that is kept
+  scripts/agent/film-linux-app after --out DIR               on the runner: builds the checkout the same way, never kept
+
+  before=$(git merge-base HEAD origin/main)
+  scripts/agent/run --ci --runner ubuntu $(scripts/agent/film-linux-app find --before "$before") -- bash my-film.sh "$before"
+
+with these two lines in my-film.sh, before it packages and films both:
+  scripts/agent/film-linux-app before --before "$1" --out target/before
+  scripts/agent/film-linux-app after --out target/after
+
+Each writes DIR/libardia_app_host.so (x64). A build is kept for 3 days under a name made of its full commit, which pins the
+sources, toolchain and engine, and a hash of this script, which holds the profile, flags and runner system. Only runs of main's
+Agent check workflow count, and a download that is missing, incomplete or altered is built again instead."""
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+REPO = "ardia-browser/ardia"
+WORKFLOW = ".github/workflows/agent-check.yml"
+BUILD = ("scripts/linux/build-gpui.sh", "app-lib", "--cpu", "x64", "--native", "--profile", "ci-package")
+BUILD_ENV = {"CARGO_INCREMENTAL": "0", "CARGO_PROFILE_CI_PACKAGE_OPT_LEVEL": "2"}
+AMBIENT = re.compile(r"RUSTFLAGS|RUSTC.*|FAST_CI|ARDIA(CORE)?_.*|GPUI_.*|MACOSX_DEPLOYMENT_TARGET|CARGO_(INCREMENTAL|ENCODED_RUSTFLAGS|BUILD_.*|PROFILE_.*|TARGET_.*_(RUSTFLAGS|LINKER))")
+TIME_TO_START = datetime.timedelta(hours=2)
+SECONDS = {"gh": 30, "git": 300}
+
+
+class Problem(Exception):
+    pass
+
+
+class App(typing.NamedTuple):
+    name: str
+    cpu: str
+    runner: str
+    system: tuple
+    help: str
+    recipe: tuple
+    file: str
+    checkout: typing.Callable
+    build: typing.Callable
+    keep: typing.Callable
+    place: typing.Callable
+
+
+def output(*command, cwd=None, env=None):
+    limit = SECONDS.get(command[0])
+    try:
+        ran = subprocess.run(list(map(str, command)), cwd=cwd or ROOT, env=env, stdout=subprocess.PIPE, text=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        raise Problem(f"{' '.join(map(str, command[:3]))} gave no answer in {limit} seconds")
+    if ran.returncode:
+        raise Problem(f"{' '.join(map(str, command[:3]))} failed with exit code {ran.returncode}")
+    return ran.stdout.strip()
+
+
+def digest(*paths):
+    found = hashlib.sha256()
+    for path in paths:
+        found.update(pathlib.Path(path).read_bytes())
+    return found.hexdigest()
+
+
+def name_of(sha):
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise Problem(f"{sha!r} isn't a full commit id")
+    return f"{APP.name}-{APP.cpu}-{sha}-{digest(*APP.recipe)[:16]}"
+
+
+def from_main(artifact, name, now):
+    run = artifact["workflow_run"]
+    ours = run["head_branch"] == "main" and run["head_repository_id"] == run["repository_id"]
+    lasts = datetime.datetime.fromisoformat(artifact["expires_at"].replace("Z", "+00:00")) - now > TIME_TO_START
+    return artifact["name"] == name and ours and not artifact["expired"] and lasts
+
+
+def by_agent_check(run):
+    return json.loads(output("gh", "api", f"repos/{REPO}/actions/runs/{run}"))["path"].split("@")[0] == WORKFLOW
+
+
+def find(sha):
+    name, now = name_of(sha), datetime.datetime.now(datetime.timezone.utc)
+    try:
+        listed = json.loads(output("gh", "api", f"repos/{REPO}/actions/artifacts?name={name}&per_page=100"))["artifacts"]
+        runs = (one["workflow_run"]["id"] for one in listed if from_main(one, name, now))
+        run = next(filter(by_agent_check, runs), None)
+    except (Problem, OSError, ValueError, KeyError, TypeError, AttributeError) as problem:
+        print(f"{APP.name}: couldn't look for a kept build, so the run makes one ({problem})", file=sys.stderr)
+        return None
+    return f"{run}/{name}" if run else None
+
+
+def system():
+    if platform.system() == "Darwin":
+        return "Darwin", platform.machine(), "macos", platform.mac_ver()[0].split(".")[0]
+    release = platform.freedesktop_os_release() if platform.system() == "Linux" else {}
+    return platform.system(), platform.machine(), release.get("ID"), release.get("VERSION_ID")
+
+
+def keep_folder(name):
+    return pathlib.Path(os.environ["RUNNER_TEMP"]) / APP.name / name
+
+
+def kept(name):
+    for folder in (keep_folder(name), *sorted(pathlib.Path(os.environ["AGENT_DOWNLOADS"]).glob(f"*/{name}"))):
+        if not folder.is_dir():
+            continue
+        try:
+            manifest = json.loads((folder / "manifest.json").read_text())
+            if manifest == {"name": name, "sha256": digest(folder / APP.file)}:
+                return folder / APP.file
+        except (OSError, ValueError):
+            pass
+        print(f"{APP.name}: {folder} is incomplete or altered, so it isn't used", file=sys.stderr)
+    return None
+
+
+def touch_changes(tree, built):
+    if built.is_file():
+        for path in output("git", "diff", "--name-only", "--diff-filter=d", "-z", built.read_text(), cwd=tree).split("\0"):
+            if (tree / path).is_file():
+                os.utime(tree / path)
+
+
+def target_dir():
+    return ROOT / (os.environ.get("CARGO_TARGET_DIR") or "target")
+
+
+def build(tree):
+    env = {key: value for key, value in os.environ.items() if not AMBIENT.fullmatch(key)}
+    built = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"{APP.name}-built"
+    touch_changes(tree, built)
+    built.write_text(output("git", "rev-parse", "HEAD", cwd=tree))
+    return APP.build(tree, target_dir(), env)
+
+
+def build_commit(sha, name):
+    keep = keep_folder(name)
+    output("git", "fetch", "-q", "--depth", "1", "origin", sha)
+    with APP.checkout(sha, name) as tree:
+        built = build(tree)
+    keep.mkdir(parents=True, exist_ok=True)
+    APP.keep(built, keep / APP.file)
+    (keep / "manifest.json").write_text(json.dumps({"name": name, "sha256": digest(keep / APP.file)}))
+    return keep / APP.file
+
+
+def on_runner(options):
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not {"AGENT_DOWNLOADS", "RUNNER_TEMP"} <= set(os.environ):
+        raise Problem(f"{options.side} compiles Ardia, so it only runs on the CI machine that scripts/agent/run --ci --runner {APP.runner} starts")
+    if system() != APP.system:
+        raise Problem(f"this machine is {system()}, and kept builds are for {APP.system}")
+    if options.side == "after":
+        result, how = build(ROOT), "built"
+    else:
+        name = name_of(options.before)
+        result, how = kept(name), "reused"
+        if not result:
+            result, how = build_commit(options.before, name), "built and kept"
+    options.out.mkdir(parents=True, exist_ok=True)
+    print(f"{options.side}: {how} {APP.place(result, options.out)}")
+
+
+@contextlib.contextmanager
+def beside(sha, name):
+    tree = pathlib.Path(os.environ["RUNNER_TEMP"]) / f"tree-{name}"
+    shutil.rmtree(tree, ignore_errors=True)
+    output("git", "worktree", "add", "-q", "--force", "--detach", tree, sha)
+    yield tree
+
+
+def build_library(tree, target, env):
+    return pathlib.Path(output(*BUILD, "--target-dir", target, cwd=tree, env={**env, **BUILD_ENV}).splitlines()[-1])
+
+
+APP = App(
+    name="film-linux-app",
+    cpu="x64",
+    runner="ubuntu",
+    system=("Linux", "x86_64", "ubuntu", "24.04"),
+    help=HELP,
+    recipe=(__file__,),
+    file="libardia_app_host.so",
+    checkout=beside,
+    build=build_library,
+    keep=shutil.copy,
+    place=lambda library, out: shutil.copy(library, out / "libardia_app_host.so"),
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=APP.help, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sides = parser.add_subparsers(dest="side", required=True)
+    for side in ("find", "before", "after"):
+        command = sides.add_parser(side)
+        if side != "after":
+            command.add_argument("--before", required=True)
+        if side != "find":
+            command.add_argument("--out", type=pathlib.Path, required=True)
+    options = parser.parse_args()
+    try:
+        if options.side != "find":
+            on_runner(options)
+        elif found := find(output("git", "rev-parse", "--verify", f"{options.before}^{{commit}}")):
+            print(f"--download {found}")
+    except (Problem, OSError) as problem:
+        print(f"{APP.name}: {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

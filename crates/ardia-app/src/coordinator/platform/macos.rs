@@ -4,6 +4,7 @@ use ardia_ui::UtilityWindowKind;
 use parking_lot::Mutex;
 
 use crate::coordinator::{AppCoordinator, EngineSide};
+pub(crate) use crate::full_screen_menu_bar::space_switches;
 pub(crate) use crate::main_thread::mac::app_active;
 pub(crate) use crate::meadow::mac::cover_screen;
 pub(crate) use crate::recorder::start as report_record;

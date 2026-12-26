@@ -233,12 +233,20 @@ impl Planes {
             .map_or(f64::INFINITY, |&used| f64::from(used))
     }
 
+    #[cfg(test)]
+    pub(super) fn unpruned(&self) -> Self {
+        let mut copy = self.clone();
+        copy.unfiltered = true;
+        copy
+    }
+
     pub(super) fn scores<'a>(
         &'a self,
         filter: &'a QueryFilter,
         query: &'a Query,
         pages: &'a [Candidate],
         range: std::ops::Range<usize>,
+        skip: &'a impl Fn(usize, f64) -> bool,
     ) -> impl Iterator<Item = (usize, f64)> + 'a {
         let words = if range.is_empty() {
             0..0
@@ -292,21 +300,31 @@ impl Planes {
                 let bit = 1u64 << (at % 64);
                 mask &= mask - 1;
                 let page = pages.get(at)?;
+                let one_word = query.tokens.len() == 1;
+                let most = match filter {
+                    QueryFilter::Pairs { .. } if one_word => {
+                        (if url & bit != 0 { URL_PREFIX } else { 0.0 })
+                            + if title & bit != 0 { 40.0 } else { 0.0 }
+                    }
+                    QueryFilter::Pairs { .. } if !page.shown.has_space => {
+                        (query.tokens.len() as f64 * 15.0).max(40.0)
+                    }
+                    _ => f64::INFINITY,
+                };
                 let score = match filter {
+                    _ if skip(at, most) => 0.0,
                     _ if self.unfiltered => query.score(page),
                     QueryFilter::Initial(i) => self
                         .initial_score(*i, at, bit)
                         .unwrap_or_else(|| query.score(page)),
-                    QueryFilter::Pairs { tokens, .. }
-                        if tokens.len() == 1 && query.tokens.len() == 1 =>
-                    {
+                    QueryFilter::Pairs { tokens, .. } if tokens.len() == 1 && one_word => {
                         query.score_word(page, url & bit != 0, title & bit != 0)
                     }
                     QueryFilter::Pairs { .. } => query.score(page),
                 };
                 Some((at, score))
             })
-            .filter(|(_, score)| *score > 0.0)
+            .filter(|(at, score)| *score > 0.0 && !skip(*at, *score))
         })
     }
 }
@@ -356,7 +374,11 @@ mod tests {
             let filter = QueryFilter::new(&query);
             let score = query.score(&pages[0]);
             let expected = (score > 0.0).then_some((0, score));
-            assert!(planes.scores(&filter, &query, &pages, 0..1).eq(expected));
+            assert!(
+                planes
+                    .scores(&filter, &query, &pages, 0..1, &|_, _| false)
+                    .eq(expected)
+            );
             assert!(planes.boost(0) >= pages[0].visit_score);
         }
     }
@@ -399,7 +421,7 @@ mod tests {
                 let query = Query::new(&q);
                 let filter = QueryFilter::new(&query);
                 let mut scores = [0.0; 3];
-                for (at, score) in planes.scores(&filter, &query, &pages, 62..65) {
+                for (at, score) in planes.scores(&filter, &query, &pages, 62..65, &|_, _| false) {
                     assert!(score > 0.0, "nonmatch reached ranking for {url} {q}");
                     scores[at - 62] = score;
                 }

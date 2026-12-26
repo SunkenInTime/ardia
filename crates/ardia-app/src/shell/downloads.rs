@@ -50,12 +50,10 @@ impl DownloadsQuestion {
         window: &mut gpui::Window,
         cx: &mut App,
     ) -> futures::channel::oneshot::Receiver<usize> {
-        window.prompt(
-            gpui::PromptLevel::Warning,
-            &self.title,
-            Some(&self.detail),
-            &[self.leave.as_str(), self.keep.as_str()],
+        ardia_ui::host::confirmation_prompt(false, &self.detail, &self.leave, &self.keep).show(
+            window,
             cx,
+            &self.title,
         )
     }
 }
@@ -96,9 +94,7 @@ impl Shell {
             .or_else(|| cx.active_window());
         let prompt = shown.and_then(|handle| {
             handle
-                .update(cx, |_, window, cx| {
-                    Self::show_downloads(&question, window, cx)
-                })
+                .update(cx, |_, window, cx| question.prompt(window, cx))
                 .ok()
         });
         let carried = crate::counted::carried();

@@ -36,7 +36,6 @@ class SearchEnginePolicyTests(unittest.TestCase):
         build = (DESKTOP / 'BUILD.gn').read_text()
         for source in ('ac_desktop_search_engine_policy.h', 'ac_desktop_search_engines.cc', 'ac_desktop_search_engines.h'):
             self.assertIn(f'"{source}"', build)
-        self.assertNotIn('ac_linux_search_engines', (LINUX / 'BUILD.gn').read_text())
 
 if __name__ == '__main__':
     unittest.main()

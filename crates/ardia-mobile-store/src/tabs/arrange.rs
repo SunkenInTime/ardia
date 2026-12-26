@@ -69,22 +69,6 @@ impl TabsData {
         recency_order(&all, self.selected_id.as_deref())
     }
 
-    #[must_use]
-    pub fn tab_before(&self, id: &str) -> Option<Tab> {
-        let closing_private = self.find(id).is_some_and(|t| t.is_private);
-        let others: Vec<Tab> = self
-            .stack_order()
-            .into_iter()
-            .filter(|t| t.id != id)
-            .collect();
-        others
-            .iter()
-            .rev()
-            .find(|t| t.is_private == closing_private)
-            .or_else(|| others.last())
-            .cloned()
-    }
-
     pub fn set_spaces(&mut self, spaces: TabSpaces, now: i64, delta: &mut Delta) -> bool {
         let command = TabCommand::SetSpaceFilter {
             filter: spaces,

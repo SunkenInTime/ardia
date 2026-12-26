@@ -9131,10 +9131,10 @@ void StartLinuxHost() {
       &ardia::MaybeProxyLeanURLLoaderFactory;
   g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;
   ardia::InstallCliNetworkRing();
-  if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();
   ardia::desktop::Platform().InstallLocationProvider();
+  if (ardiacore::StartLinuxAppHost()) return;
   g_ardia_linux_tab_shown = [](content::WebContents* contents) {
     for (const auto& [id, host] : Hosts()) {
       const int shown = host->TabShown(contents);

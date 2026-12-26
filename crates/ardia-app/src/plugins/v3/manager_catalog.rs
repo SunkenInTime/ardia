@@ -270,6 +270,7 @@ impl Manager {
         shown
     }
 
+    #[cfg(test)]
     pub fn show_officials(&self, shown: &mut [OfficialPlugin]) {
         let catalog = self.official_catalog();
         self.show_officials_with_catalog(&catalog, shown);
@@ -511,21 +512,24 @@ impl Manager {
     }
 
     pub fn remove_confirmed_user(&self, id: &str, confirmed: &RemovalIdentity) -> PluginRemoval {
-        let _serial = self.lifecycle.lock();
+        let _serial = self.removal_turn();
         if self.user_removal_identity_on_disk(id).as_ref() != Some(confirmed) {
             return PluginRemoval {
                 removed: false,
                 reason: Some("It changed while you were deciding. Try again.".into()),
+                secrets: None,
             };
         }
         match self.uninstall_locked(id) {
             Ok(()) => PluginRemoval {
                 removed: true,
                 reason: None,
+                secrets: None,
             },
             Err(problem) => PluginRemoval {
                 removed: !self.ids().iter().any(|known| known == id),
                 reason: Some(problem),
+                secrets: None,
             },
         }
     }

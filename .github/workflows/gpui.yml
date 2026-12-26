@@ -2,7 +2,7 @@ name: GPUI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths: &gpui
       - "crates/**"
       - "third_party/**"
@@ -94,12 +94,12 @@ env:
   GIT_CONFIG_VALUE_1: "30"
 
 concurrency:
-  group: gpui-${{ github.ref_type == 'tag' && github.run_id || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
+  group: gpui-${{ github.ref_type == 'tag' && github.run_id || (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && github.event.label.name != 'full-ci' && github.run_id) || github.ref }}${{ github.event.pull_request.draft && '-draft' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -126,11 +126,12 @@ jobs:
   plan:
     name: GPUI test scope${{ github.event.pull_request.draft && ' (draft)' || '' }}
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     outputs:
@@ -146,6 +147,7 @@ jobs:
       linux_shards: ${{ steps.scope.outputs.linux_shards }}
       windows_lint_crates_csv: ${{ steps.scope.outputs.windows_lint_crates_csv }}
       windows_tests: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.windows_tests || 'none' }}
+      windows_refresh: ${{ steps.scope.outputs.windows_refresh }}
       windows_test_crates_csv: ${{ steps.scope.outputs.windows_test_crates_csv }}
       windows_portable_crates_csv: ${{ steps.scope.outputs.windows_portable_crates_csv }}
       windows_unify_crates_csv: ${{ steps.scope.outputs.windows_unify_crates_csv }}
@@ -154,19 +156,31 @@ jobs:
       macos_unify_crates_csv: ${{ steps.scope.outputs.macos_unify_crates_csv }}
       full: ${{ steps.scope.outputs.full }}
       run_planner_tests: ${{ steps.scope.outputs.run_planner_tests }}
+      planner_tests_full: ${{ steps.scope.outputs.planner_tests_full }}
       run_lint: ${{ steps.scope.outputs.run_lint }}
       run_linux_clippy: ${{ steps.scope.outputs.run_linux_clippy }}
       run_linux_portable: ${{ steps.scope.outputs.run_linux_portable }}
       run_linux_os: ${{ steps.scope.outputs.run_linux_os }}
       run_macos: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos == 'true' }}
       run_macos_lint: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos_lint == 'true' }}
-      run_macos_bundle: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_macos_bundle == 'true' }}
+      run_macos_bundle: ${{ steps.draft.outputs.macos == 'true' && steps.draft.outputs.bundle_ok == 'true' && steps.scope.outputs.run_macos_bundle == 'true' }}
       macos_all_tests: ${{ steps.scope.outputs.macos_all_tests }}
       run_windows_lint: ${{ steps.scope.outputs.run_windows_lint }}
       run_windows_tests: ${{ steps.draft.outputs.macos == 'true' && steps.scope.outputs.run_windows_tests == 'true' }}
       macos_visual: ${{ steps.scope.outputs.macos_visual }}
       linux_visual: ${{ steps.scope.outputs.linux_visual }}
       macos_attached: ${{ steps.scope.outputs.macos_attached }}
+      reuse_planner_tests: ${{ steps.reuse.outputs.reuse_planner_tests }}
+      reuse_lint: ${{ steps.reuse.outputs.reuse_lint }}
+      reuse_linux: ${{ steps.reuse.outputs.reuse_linux }}
+      reuse_macos: ${{ steps.reuse.outputs.reuse_macos }}
+      reuse_macos_lint: ${{ steps.reuse.outputs.reuse_macos_lint }}
+      reuse_bundle: ${{ steps.reuse.outputs.reuse_bundle }}
+      reuse_windows_lint: ${{ steps.reuse.outputs.reuse_windows_lint }}
+      reuse_windows: ${{ steps.reuse.outputs.reuse_windows }}
+      reports_verified: ${{ steps.reuse.outputs.reports_verified }}
+      linux_reports_run: ${{ steps.reuse.outputs.linux_reports_run }}
+      macos_reports_run: ${{ steps.reuse.outputs.macos_reports_run }}
     steps:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
@@ -182,6 +196,8 @@ jobs:
             /crates/**/Cargo.toml
             /third_party/gpui/**/Cargo.toml
             /scripts/ci/gpui-plan.py
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/gpui-reuse.mjs
       - id: draft
         name: Resolve draft and full-ci overrides
         env:
@@ -194,6 +210,7 @@ jobs:
           macos=true
           full_ci=false
           land=false
+          bundle_ok=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             draft=$DRAFT
             labels=$LABELS
@@ -202,6 +219,7 @@ jobs:
               draft=${pull%% *}
               labels=${pull#* }
             fi
+            bundle_ok=false
             if [ "$draft" != true ]; then
               land=true
             else
@@ -209,14 +227,16 @@ jobs:
             fi
             case "$labels" in *'"full-ci"'*) full_ci=true ;; esac
             case "$labels" in *'"land"'*) land=true ;; esac
+            case "$labels" in *'"full-ci"'* | *'"land"'*) bundle_ok=true ;; esac
           fi
           {
             echo "macos=$macos"
             echo "full_ci=$full_ci"
             echo "land=$land"
+            echo "bundle_ok=$bundle_ok"
           } >> "$GITHUB_OUTPUT"
           if [ "$macos" = false ]; then
-            echo "::notice::GPUI macOS, the bundle, and Windows tests skip a draft pull request. Marking it ready for review runs them; on a draft, add full-ci and re-run."
+            echo "::notice::GPUI macOS and Windows tests skip a draft pull request. Marking it ready for review runs them; on a draft, add land or full-ci. The macOS bundle runs only with the land or full-ci label, on a draft or a ready pull request."
           fi
       - id: green
         name: Find main's last green run
@@ -227,22 +247,47 @@ jobs:
           sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/gpui.yml/runs?branch=main&event=push&status=success&per_page=5" --jq '[.workflow_runs[] | select(.head_sha != env.GITHUB_SHA)][0].head_sha // ""') || sha=""
           [ -n "$sha" ] || echo "::warning::No green GPUI run found on main, so this run tests everything"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - id: windows-cache
+        name: Check the age of main's Windows test cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_AGE_MINUTES: "30"
+        run: |
+          stale=false
+          if saved=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=gpui-windows-cache-saved&per_page=100" --jq '[.artifacts[] | select(.workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id) | .created_at | fromdate] | max // 0') &&
+             [[ "$saved" =~ ^[0-9]+$ ]]; then
+            age=$(( ($(date +%s) - saved) / 60 ))
+            [ "$age" -lt "$MAX_AGE_MINUTES" ] || stale=true
+            echo "Main last saved the Windows test cache $age minutes ago; stale=$stale"
+          else
+            echo "::warning::Could not read the age of main's Windows test cache"
+          fi
+          echo "stale=$stale" >> "$GITHUB_OUTPUT"
       - id: scope
         name: Select crates
         env:
+          WINDOWS_CACHE_STALE: ${{ steps.windows-cache.outputs.stale }}
           FULL_CI: ${{ steps.draft.outputs.full_ci }}
           LAND: ${{ steps.draft.outputs.land }}
           BASE: ${{ steps.green.outputs.sha }}
         run: |
           run_planner_tests=true
+          planner_tests_full=true
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             git rev-parse --verify HEAD^2 >/dev/null
             changed=$(git diff --name-only HEAD^1 HEAD)
             if ! grep -Eq '^(crates/|scripts/ci/(gpui-|metal-|known-issues)|third_party/gpui/gpui_apple/build\.rs$|\.github/workflows/gpui\.yml$)' <<< "$changed"; then
               run_planner_tests=false
+              planner_tests_full=false
+            elif [ "$FULL_CI" != true ] && [ -n "$changed" ] &&
+                 ! grep -Evq '^(crates/|third_party/)' <<< "$changed" &&
+                 ! grep -Eq '(^|/)Cargo\.(toml|lock)$|^third_party/gpui/gpui_apple/build\.rs$' <<< "$changed"; then
+              planner_tests_full=false
             fi
           fi
           echo "run_planner_tests=$run_planner_tests" >> "$GITHUB_OUTPUT"
+          echo "planner_tests_full=$planner_tests_full" >> "$GITHUB_OUTPUT"
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ "$FULL_CI" != true ]; then
             extra=()
             [ "$LAND" = true ] && extra+=(--land)
@@ -251,15 +296,35 @@ jobs:
                   "$BASE" =~ ^[0-9a-f]{40}$ ]] &&
                (git cat-file -e "$BASE^{commit}" 2>/dev/null ||
                 GIT_TERMINAL_PROMPT=0 timeout 45 git fetch --no-tags --depth=1 origin "$BASE"); then
-            python3 -I scripts/ci/gpui-plan.py --base "$BASE" --land --push
+            refresh=()
+            [ "${WINDOWS_CACHE_STALE:-}" = true ] && refresh=(--refresh-windows)
+            python3 -I scripts/ci/gpui-plan.py --base "$BASE" --land --push ${refresh[@]+"${refresh[@]}"}
           else
             python3 -I scripts/ci/gpui-plan.py --full
           fi
+      - name: Record what each job covers
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          SCOPE: ${{ toJSON(steps.scope.outputs) }}
+        run: node scripts/ci/gpui-reuse.mjs --record
+      - id: reuse
+        name: Find jobs that already passed on this commit
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SCOPE: ${{ toJSON(steps.scope.outputs) }}
+        run: node scripts/ci/gpui-reuse.mjs
 
   planner-tests:
     name: GPUI planner tests
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_planner_tests == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_planner_tests == 'true' && needs.plan.outputs.reuse_planner_tests != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -289,13 +354,17 @@ jobs:
             third_party
             tools/lint-rules
       - run: python3 -IB scripts/ci/gpui-plan.test.py
-      - run: python3 -IB scripts/ci/gpui-tests.test.py
-      - run: python3 -IB scripts/ci/metal-inputs.test.py
+      - if: needs.plan.outputs.planner_tests_full == 'true'
+        run: python3 -IB scripts/ci/gpui-tests.test.py
+      - if: needs.plan.outputs.planner_tests_full != 'true'
+        run: python3 -IB scripts/ci/gpui-tests.test.py --repo-invariants
+      - if: needs.plan.outputs.planner_tests_full == 'true'
+        run: python3 -IB scripts/ci/metal-inputs.test.py
 
   lint:
     name: GPUI lint (Linux)
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_lint == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_lint == 'true' && needs.plan.outputs.reuse_lint != 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 20
     env:
@@ -523,7 +592,7 @@ jobs:
   linux:
     name: GPUI Linux (x64) build
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_linux_portable == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_linux_portable == 'true' && needs.plan.outputs.reuse_linux != 'true' }}
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
@@ -709,6 +778,7 @@ jobs:
             /crates/ardia-app/tests/
             /crates/ardia-app/assets/
             /crates/ardia-webkit/assets/
+            /crates/ardia-webkit/tests/
             /crates/ardia-engine/tests/page_script.test.mjs
             /crates/ardia-mobile-sync/tests/vectors/
             /crates/ardia-state/tests/fixtures/
@@ -840,6 +910,7 @@ jobs:
           args=(linux "$REPORT" --crates "$GPUI_CRATES" --shard "$SHARD" --archive "$RUNNER_TEMP/gpui-linux-tests")
           [ -n "$HARNESSES" ] && args+=("$HARNESSES")
           [ -n "$VISUAL" ] && args+=("$VISUAL")
+          umask 0002
           exec python3 -I scripts/ci/gpui-tests.py "${args[@]}"
           BASH
       - name: Linux shadow knockout
@@ -878,7 +949,7 @@ jobs:
   linux-shards:
     name: GPUI Linux shards
     needs: [plan, linux, linux-test]
-    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_linux_portable == 'true' }}
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_linux_portable == 'true' && needs.plan.outputs.reuse_linux != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -911,12 +982,12 @@ jobs:
   macos:
     name: GPUI macOS (native)
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos == 'true' && needs.plan.outputs.reuse_macos != 'true' }}
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: "0"
+      CARGO_INCREMENTAL: "1"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_DEV_OPT_LEVEL: "0"
       CARGO_PROFILE_DEV_CODEGEN_UNITS: "128"
@@ -973,7 +1044,7 @@ jobs:
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-macos-v3
+          cache_prefix: gpui-macos-v4
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || '' }}
           metal: "if-needed"
@@ -1057,6 +1128,9 @@ jobs:
             && needs.plan.outputs.macos_unify_crates_csv || '' }}
           PRUNE_STALE: ${{ steps.env.outputs.save == 'true' && '--prune-stale-executables' || '' }}
         run: |
+          if [[ -d target/macos-incremental ]]; then
+            rm -rf target/debug/incremental && mkdir -p target/debug && mv target/macos-incremental target/debug/incremental
+          fi
           . scripts/lib/releases.sh
           MACOSX_DEPLOYMENT_TARGET="$(app_version_setting ARDIA_MIN_MACOS)"
           export MACOSX_DEPLOYMENT_TARGET
@@ -1100,14 +1174,17 @@ jobs:
         with:
           path: ~/.cache/gpui-film-tools
           key: ${{ steps.brew-cache.outputs.cache-primary-key }}
-      - &save-macos-cache
-        uses: ./.github/actions/rust-cache-save
+      - id: incremental
+        name: Keep the incremental state of the slowest crates
+        if: steps.env.outputs.save == 'true'
+        run: python3 -I scripts/ci/gpui-tests.py stage-macos-incremental
+      - uses: ./.github/actions/rust-cache-save
         with:
           metal_stamp: ${{ steps.env.outputs.metal_stamp }}
           xcode_build: ${{ steps.env.outputs.xcode_build }}
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           lock: ${{ steps.env.outputs.lock }}
-          save: ${{ steps.env.outputs.save }}
+          save: ${{ steps.env.outputs.save == 'true' && steps.incremental.outputs.staged == 'true' }}
           main_scope: ${{ steps.env.outputs.main_scope }}
           crates: ${{ env.GPUI_CRATES }}
       - id: bundle-day
@@ -1148,6 +1225,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         env:
+          CARGO_INCREMENTAL: "0"
           MATCHED: ${{ steps.bundle-cache.outputs.cache-matched-key }}
         run: |
           if [[ -z "$MATCHED" ]]; then
@@ -1178,7 +1256,7 @@ jobs:
   macos-lint:
     name: GPUI lint (macOS)
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_lint == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_lint == 'true' && needs.plan.outputs.reuse_macos_lint != 'true' }}
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 60
     env:
@@ -1224,12 +1302,20 @@ jobs:
       - name: Prune superseded Clippy artifacts
         if: steps.env.outputs.save == 'true'
         run: python3 -I scripts/ci/gpui-tests.py prune-lint
-      - *save-macos-cache
+      - uses: ./.github/actions/rust-cache-save
+        with:
+          metal_stamp: ${{ steps.env.outputs.metal_stamp }}
+          xcode_build: ${{ steps.env.outputs.xcode_build }}
+          key_prefix: ${{ steps.env.outputs.key_prefix }}
+          lock: ${{ steps.env.outputs.lock }}
+          save: ${{ steps.env.outputs.save }}
+          main_scope: ${{ steps.env.outputs.main_scope }}
+          crates: ${{ env.GPUI_CRATES }}
 
   bundle:
     name: GPUI macOS bundle
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_bundle == 'true' && (github.event_name != 'push' || github.ref_type == 'tag') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_macos_bundle == 'true' && needs.plan.outputs.reuse_bundle != 'true' }}
     runs-on: blacksmith-6vcpu-macos-27
     timeout-minutes: 30
     env:
@@ -1249,7 +1335,7 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-bundle-macos-v2
-          fallback_cache_prefix: gpui-macos-v3
+          fallback_cache_prefix: gpui-macos-v4
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           metal: "if-needed"
           restore_times: "false"
@@ -1341,7 +1427,8 @@ jobs:
       - name: Prune the bundle cache
         if: steps.env.outputs.save == 'true'
         run: python3 -I scripts/ci/gpui-tests.py prune-bundle "$RUNNER_TEMP/bundle.jsonl"
-      - uses: ./.github/actions/rust-cache-save
+      - if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: ./.github/actions/rust-cache-save
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           lock: ${{ steps.env.outputs.lock }}
@@ -1372,7 +1459,7 @@ jobs:
   windows-lint:
     name: GPUI lint (Windows)
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_windows_lint == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_windows_lint == 'true' && needs.plan.outputs.reuse_windows_lint != 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
     env:
@@ -1550,7 +1637,7 @@ jobs:
   windows-build:
     name: GPUI Windows (x64)
     needs: plan
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_windows_tests == 'true' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run_windows_tests == 'true' && needs.plan.outputs.reuse_windows != 'true' }}
     runs-on: blacksmith-16vcpu-windows-2025
     timeout-minutes: 60
     env:
@@ -1758,7 +1845,7 @@ jobs:
           toolchain_started: "true"
           skip_defender: "true"
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || '' }}
+          main_scope_suffix: ${{ needs.plan.outputs.full == 'true' && 'full' || needs.plan.outputs.windows_refresh == 'true' && 'refresh' || '' }}
           use_lld: "true"
           restore_times: "false"
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
@@ -1793,6 +1880,7 @@ jobs:
         env:
           GPUI_TESTS_DEADLINE: 1500
           GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures
+          GPUI_WINDOWS_SELECTORS: ${{ steps.selectors.outputs.path }}
           REPORT: ${{ runner.temp }}/windows.json
           WINDOWS_CHECKS: ${{ contains(format(',{0},', needs.plan.outputs.windows_test_crates_csv), ',gpui_windows,') }}
         run: |
@@ -1823,6 +1911,18 @@ jobs:
           lock: ${{ steps.env.outputs.lock }}
           save: ${{ steps.env.outputs.save }}
           main_scope: ${{ steps.env.outputs.main_scope }}
+      - name: Record when main saved the Windows test cache
+        id: cache-saved
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: git rev-parse HEAD > "$RUNNER_TEMP/gpui-windows-cache-saved.txt"
+      - if: steps.cache-saved.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gpui-windows-cache-saved
+          path: ${{ runner.temp }}/gpui-windows-cache-saved.txt
+          overwrite: true
+          retention-days: 1
 
   coverage:
     name: GPUI crates
@@ -1830,6 +1930,9 @@ jobs:
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
     steps:
       - name: Upstream GPUI jobs succeeded
         env:
@@ -1847,14 +1950,24 @@ jobs:
           NEED_LINUX: ${{ needs.plan.outputs.run_linux_portable }}
           NEED_MACOS: ${{ needs.plan.outputs.run_macos }}
           NEED_MACOS_LINT: ${{ needs.plan.outputs.run_macos_lint }}
-          NEED_BUNDLE: ${{ needs.plan.outputs.run_macos_bundle == 'true' && (github.event_name != 'push' || github.ref_type == 'tag') }}
+          NEED_BUNDLE: ${{ needs.plan.outputs.run_macos_bundle }}
           NEED_WINDOWS_LINT: ${{ needs.plan.outputs.run_windows_lint }}
           NEED_WINDOWS: ${{ needs.plan.outputs.windows_tests != 'none' }}
+          REUSE_PLANNER_TESTS: ${{ needs.plan.outputs.reuse_planner_tests }}
+          REUSE_LINT: ${{ needs.plan.outputs.reuse_lint }}
+          REUSE_LINUX: ${{ needs.plan.outputs.reuse_linux }}
+          REUSE_MACOS: ${{ needs.plan.outputs.reuse_macos }}
+          REUSE_MACOS_LINT: ${{ needs.plan.outputs.reuse_macos_lint }}
+          REUSE_BUNDLE: ${{ needs.plan.outputs.reuse_bundle }}
+          REUSE_WINDOWS_LINT: ${{ needs.plan.outputs.reuse_windows_lint }}
+          REUSE_WINDOWS: ${{ needs.plan.outputs.reuse_windows }}
         run: |
           set -euo pipefail
           failed=0
           check_job() {
-            if [ "$2" = false ] && [ "$3" = skipped ]; then
+            if [ "$4" = true ] && [ "$3" = skipped ]; then
+              echo "::notice::$1 already passed on this commit."
+            elif [ "$2" = false ] && [ "$3" = skipped ]; then
               echo "::notice::$1 skipped by the change scope or draft policy."
             elif [ "$3" != success ]; then
               echo "::error::$1 ended $3"
@@ -1865,31 +1978,49 @@ jobs:
           if [ "${NEED_LINT:-false}" = true ] || [ "$NEED_LINUX" = true ] || [ "$NEED_WINDOWS_LINT" = true ] || [ "$NEED_MACOS" = true ]; then
             need_lint=true
           fi
-          check_job "GPUI planner tests" "$NEED_PLANNER_TESTS" "$PLANNER_TESTS_RESULT"
-          check_job "GPUI lint (Linux)" "$need_lint" "$LINT_RESULT"
-          check_job "GPUI Linux (x64)" "$NEED_LINUX" "$LINUX_RESULT"
-          check_job "GPUI Linux shards" "$NEED_LINUX" "$LINUX_SHARDS_RESULT"
-          check_job "GPUI macOS (native)" "$NEED_MACOS" "$MACOS_RESULT"
-          check_job "GPUI lint (macOS)" "$NEED_MACOS_LINT" "$MACOS_LINT_RESULT"
-          check_job "GPUI macOS bundle" "$NEED_BUNDLE" "$BUNDLE_RESULT"
-          check_job "GPUI lint (Windows)" "$NEED_WINDOWS_LINT" "$WINDOWS_LINT_RESULT"
-          check_job "GPUI Windows (x64)" "$NEED_WINDOWS" "$WINDOWS_RESULT"
+          check_job "GPUI planner tests" "$NEED_PLANNER_TESTS" "$PLANNER_TESTS_RESULT" "${REUSE_PLANNER_TESTS:-}"
+          check_job "GPUI lint (Linux)" "$need_lint" "$LINT_RESULT" "${REUSE_LINT:-}"
+          check_job "GPUI Linux (x64)" "$NEED_LINUX" "$LINUX_RESULT" "${REUSE_LINUX:-}"
+          check_job "GPUI Linux shards" "$NEED_LINUX" "$LINUX_SHARDS_RESULT" "${REUSE_LINUX:-}"
+          check_job "GPUI macOS (native)" "$NEED_MACOS" "$MACOS_RESULT" "${REUSE_MACOS:-}"
+          check_job "GPUI lint (macOS)" "$NEED_MACOS_LINT" "$MACOS_LINT_RESULT" "${REUSE_MACOS_LINT:-}"
+          check_job "GPUI macOS bundle" "$NEED_BUNDLE" "$BUNDLE_RESULT" "${REUSE_BUNDLE:-}"
+          check_job "GPUI lint (Windows)" "$NEED_WINDOWS_LINT" "$WINDOWS_LINT_RESULT" "${REUSE_WINDOWS_LINT:-}"
+          check_job "GPUI Windows (x64)" "$NEED_WINDOWS" "$WINDOWS_RESULT" "${REUSE_WINDOWS:-}"
           exit "$failed"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
-        if: needs.plan.outputs.run_macos == 'true'
+        if: needs.plan.outputs.run_macos == 'true' && needs.plan.outputs.reports_verified != 'true'
         with:
           persist-credentials: false
           filter: blob:none
           sparse-checkout: scripts/ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.plan.outputs.run_macos == 'true'
+        if: needs.plan.outputs.run_macos == 'true' && needs.plan.outputs.reports_verified != 'true'
         with:
           pattern: gpui-report-*
           path: ${{ runner.temp }}/gpui-reports
           merge-multiple: true
+      - name: Download the Linux reports an earlier run passed
+        if: needs.plan.outputs.linux_reports_run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: gpui-report-linux-*
+          path: ${{ runner.temp }}/gpui-reports
+          merge-multiple: true
+          run-id: ${{ needs.plan.outputs.linux_reports_run }}
+          github-token: ${{ github.token }}
+      - name: Download the macOS report an earlier run passed
+        if: needs.plan.outputs.macos_reports_run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: gpui-report-macos
+          path: ${{ runner.temp }}/gpui-reports
+          merge-multiple: true
+          run-id: ${{ needs.plan.outputs.macos_reports_run }}
+          github-token: ${{ github.token }}
       - name: Account for every selected test
-        if: needs.plan.outputs.run_macos == 'true'
+        if: needs.plan.outputs.run_macos == 'true' && needs.plan.outputs.reports_verified != 'true'
         env:
           NEED_LINUX: ${{ needs.plan.outputs.run_linux_portable }}
         run: |

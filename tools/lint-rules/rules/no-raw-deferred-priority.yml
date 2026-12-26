@@ -1,0 +1,22 @@
+id: no-raw-deferred-priority
+language: rust
+severity: error
+message: "raw numeric deferred priority bypasses the enforced plugin vs browser chrome overlay z-band ladder"
+note: "Use named constants from crate::window::overlay_layers (PLUGIN_OVERLAY_PRIORITY, HERO_PANEL_PRIORITY, OVERLAY_CATCHER_PRIORITY, POPOVER_PRIORITY, MODAL_PRIORITY, MENU_PRIORITY_BASE, POPUP_PRIORITY, DIALOG_PRIORITY, DIALOG_POPOVER_PRIORITY)."
+files:
+  - crates/ardia-ui/src/**
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+  - third_party/**
+rule:
+  all:
+    - any:
+        - pattern: $X.with_priority($N + $R)
+        - pattern: $X.with_priority($N)
+    - not:
+        matches: in-test-code
+constraints:
+  N:
+    kind: integer_literal

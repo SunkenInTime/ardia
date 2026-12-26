@@ -62,6 +62,7 @@ pub struct Extras {
     pub official_failures: HashMap<String, String>,
     pub removal_notes: HashMap<String, RemovalNote>,
     pub official_busy: Vec<String>,
+    pub removing: Vec<String>,
     pub copied: Option<(String, Instant)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -99,6 +100,7 @@ impl Extras {
             official_failures: HashMap::new(),
             removal_notes: HashMap::new(),
             official_busy: Vec::new(),
+            removing: Vec::new(),
             copied: None,
             _subscriptions: vec![subscription],
         }
@@ -1131,6 +1133,9 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
                         .child(
                             PushButton::new("plugin-remove-button", "Remove…", &p)
                                 .kind(ButtonKind::Destructive)
+                                .disabled(
+                                    view.extras.removing.iter().any(|removing| removing == name),
+                                )
                                 .on_click(view.emit.click(cmd(format!("remove:{name}")))),
                         ),
                 )],
@@ -1819,15 +1824,19 @@ pub fn run(
         "remove" => removal::remove_plugin(view, argument.to_owned(), window, cx),
         "install" | "again" => install_official(view, argument.to_owned(), cx),
         "copy" => {
-            cx.write_to_clipboard(ClipboardItem::new_string(argument.to_owned()));
-            let copied_at = motion_clock::now();
-            view.extras.copied = Some((argument.to_owned(), copied_at));
-            cx.spawn(async move |this, cx| {
-                motion_clock::sleep_until(cx.background_executor().clone(), copied_at + COPIED_FOR)
+            if cx.write_to_clipboard(ClipboardItem::new_string(argument.to_owned())) {
+                let copied_at = motion_clock::now();
+                view.extras.copied = Some((argument.to_owned(), copied_at));
+                cx.spawn(async move |this, cx| {
+                    motion_clock::sleep_until(
+                        cx.background_executor().clone(),
+                        copied_at + COPIED_FOR,
+                    )
                     .await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
         }
         "manager" => {
             if let Some((profile, choice)) = argument.split_once(':')
@@ -1865,7 +1874,7 @@ fn install_official(
     name: String,
     cx: &mut Context<SettingsWindowView>,
 ) {
-    if view.extras.official_busy.contains(&name) {
+    if view.extras.official_busy.contains(&name) || view.extras.removing.contains(&name) {
         return;
     }
     let programs = programs_of(view, &name);

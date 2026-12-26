@@ -144,6 +144,28 @@ class StrictApply(Fixture):
         self.assertEqual(checker.describe(failing["shared"]),
                          ["chrome/f.cc hunk #1 lands at an offset on linux (+1) and mac (+2)"])
 
+    def test_a_platform_that_could_not_be_checked_puts_no_blame_on_a_patch(self):
+        step = self.patch("shared")
+        self.write_tree("extra\n" + ORIGINAL)
+        [shifted] = self.run_tree([step])
+
+        def outcome(linux):
+            answers = {"linux": linux, "mac": (0, [shifted])}
+            out = io.StringIO()
+            with mock.patch.object(checker, "check_platform", side_effect=lambda args, platform: answers[platform]), \
+                    mock.patch.object(sys, "argv", ["series-zero-fuzz.py", "--platform", "all"]), \
+                    contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ended:
+                checker.main()
+            return ended.exception.code, out.getvalue()
+
+        code, text = outcome((2, []))
+        self.assertEqual(code, 2)
+        self.assertIn("linux couldn't be checked", text)
+        self.assertNotIn("FAIL", text)
+        code, text = outcome((0, [shifted]))
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL offset shared", text)
+
     def test_fuzz_fails_and_names_the_hunk(self):
         step = self.patch("fuzzy", after=edited(ORIGINAL, l5="line five\n", l30="line thirty\n"))
         self.write_tree(edited(ORIGINAL, l28="drifted context\n"))

@@ -2,6 +2,7 @@
   "source": "crates/ardia-app/src/boot/platform.rs",
   "stubs": {
     "configure_prewarm": "desktop-only:sparkle-is-the-macos-updater",
+    "enter_content_rules_if_requested": "desktop-only:webkit-engine-is-macos-only",
     "enter_pty_if_requested": "desktop-only:plugin-terminals-use-a-pty-adapter",
     "install_background_guard": "desktop-only:appkit-event-path",
     "start_gpu_access": "tracked:#13550",

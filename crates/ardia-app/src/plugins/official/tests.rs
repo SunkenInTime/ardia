@@ -596,7 +596,7 @@ fn http_downloads_report_progress_refuse_plain_redirects_and_cancel() {
 }
 
 #[test]
-fn a_tree_only_check_never_vouches_for_a_replaced_archive() {
+fn an_earlier_check_never_vouches_for_a_replaced_archive() {
     let dir = tempfile::tempdir().unwrap();
     let archive = good_archive("kit");
     let entry = pin_entry("kit", &archive);
@@ -608,10 +608,9 @@ fn a_tree_only_check_never_vouches_for_a_replaced_archive() {
     let mut swapped = std::fs::read(&kept).unwrap();
     swapped.extend_from_slice(b"not the pinned archive");
     std::fs::write(&kept, swapped).unwrap();
-    assert!(store.launch_copy("kit", &entry.sha256).is_ok());
     assert!(
         store.verified_copy("kit", &entry.sha256, false).is_err(),
-        "the stamp a tree-only check saw can't stand in for checking the archive"
+        "the stamp from before the archive was replaced can't stand in for checking it"
     );
 }
 

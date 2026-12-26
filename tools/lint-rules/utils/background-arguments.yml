@@ -14,6 +14,6 @@ rule:
             - regex: (^|::)thread::spawn$
             - regex: thread::Builder[\s\S]*\.spawn$
             - regex: \.spawn_scoped$
-            - regex: (^|::)(unblock|spawn_blocking|thread_under|utility_under|schedule_under|prepare_in_background|history_worker|on_sync_thread|run_off_main)$
+            - regex: (^|::)(unblock|spawn_blocking|thread_under|utility_under|schedule_under|prepare_in_background|history_worker|on_a_worker|on_sync_thread|run_off_main|save_in_order)$
             - regex: \.(run_off_thread|spawn_thread|report_in_background|io|document_io)$
             - regex: \blane\s*\.push$

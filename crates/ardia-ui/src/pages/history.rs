@@ -38,7 +38,7 @@ use crate::primitives::list::{self, ListRowState, Row, group};
 use crate::primitives::sheets::{dialog_actions, dialog_title};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::{SheetSize, space};
-use crate::primitives::virtual_list::{self, Align, VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::window::chrome::Chrome;
 
 type OptionToggle = Box<dyn Fn(bool, &mut App)>;
@@ -314,7 +314,7 @@ impl HistoryUi {
 
     fn reveal_cursor(&self) {
         if let Some(key) = self.cursor_key() {
-            virtual_list::scroll_to(&self.list_key, &key, Align::Nearest);
+            virtual_list::scroll_to(&self.list_key, &key);
         }
     }
 
@@ -1250,7 +1250,7 @@ fn row_menu(ctx: &Ctx, menu: RowMenu) -> AnyElement {
                         ),
                 ),
         )
-        .with_priority(3)
+        .with_priority(crate::window::overlay_layers::MODAL_PRIORITY)
     });
     let dismiss = ctx.clone();
     div()
@@ -1279,7 +1279,7 @@ fn row_menu(ctx: &Ctx, menu: RowMenu) -> AnyElement {
                             .children(rows),
                     ),
             )
-            .with_priority(2),
+            .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
         )
         .children(submenu)
         .into_any_element()

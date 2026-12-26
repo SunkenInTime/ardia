@@ -1,0 +1,364 @@
+SPDX-License-Identifier: GPL-3.0-only
+Changes code from Helium's helium/core/noise/canvas.patch (GPL-3.0, The Helium Authors).
+
+Every page readback of a canvas (getImageData, toDataURL, toBlob, convertToBlob) runs Helium's noise over each pixel,
+one at a time, on the thread that asked: about 65 ms for a 1080p photo on an Apple M5 Pro. This noises 8-bit pixels four
+at a time and gives the same bytes. F16 and F32 readbacks keep the loop they had.
+
+Why every shortcut gives the same bytes:
+
+- Four pixels with nothing to noise. A channel at 0 or 255 is never changed (see
+  chromium-helium-canvas-noise-keeps-channel-limits.patch), so when all 16 channels are at a limit the block is done.
+  That is what makes white, black and empty areas nearly free.
+- The shared noise of a rough pixel (GetSharedRgbNoise). GetNonZeroSignedNoiseValue reads one bit and moves on by two,
+  so red, green and blue use only bits 0, 2 and 4 of the content hash. The hash is xor and multiply, where a bit never
+  depends on a higher bit, so the low 16 bits of every value and of the FNV prime are enough. Each 32-bit lane is
+  multiplied as two 16-bit halves, which SSE2 and NEON both have an instruction for. The upper half is never read.
+- The coordinate noise (kRoughCoordinateNoise, kSmoothCoordinateNoise). Every decision taken from the coordinate hash is
+  (hash >> n) % 3 with n at most 6, or hash % 4. Adding 192 = 64 * 3 to the hash changes none of them, so the hash
+  modulo 192 picks the answer from a table. The hash itself is still Helium's 64-bit HeliumNoiseHash.
+- The addition (AddNoise). The tables hold noise plus 2, so -2 to 2 is stored as 0 to 4 and fits an unsigned byte.
+  channel - 1 + (noise + 2), saturated at 255, raised to at least 2, minus 1 is channel + noise clamped to [1, 254]. The
+  old code also clamped to channel +- 2, which noise of at most 2 never reaches.
+- Smooth pixels. One in four gets one channel moved by one, from the full 64-bit content hash. A row collects them and
+  changes them after its blocks, because a branch on a random one in four is mispredicted too often. The new value comes
+  from the source pixel, not from the output, so doing a pixel twice is harmless.
+- The end of a row. The last block is moved left to end at the last pixel, so it can overlap the one before. All input
+  comes from the untouched source pixels, so the overlap writes the same bytes again.
+- Pixels in the first and last column of the canvas have a clamped neighbor and go through the old loop. So does a whole
+  read with fewer than four other columns. Measured on 1x1, 2x2, 4x4, 8x8, 16x16, 64x64, 1x1080 and 1920x1: one block
+  already beats the old loop at 4x4, and below that nothing changes.
+
+GetSharedRgbNoise repeats Helium's FNV step on 16 bits and kFnvPrimeLowBits is the low half of kFnvPrime in
+helium_noise_hash.cc. If Helium changes HeliumNoiseHash, this has to change with it.
+scripts/engine/tests/test_canvas_noise_limits.py compares this path with the old loop, byte for byte.
+
+--- a/third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc
++++ b/third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc
+@@ -10,6 +10,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <bit>
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
+@@ -21,6 +22,7 @@
+ #include "base/numerics/byte_conversions.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "third_party/blink/public/common/features.h"
++#include "third_party/blink/public/common/helium_noise/noise_token.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/helium_noise/helium_noise_hash.h"
+ #include "third_party/blink/renderer/core/html/canvas/image_data.h"
+@@ -287,12 +289,9 @@
+   switch (color_type) {
+     case kRGBA_8888_SkColorType:
+     case kBGRA_8888_SkColorType:
+-      quantized.reserve(
++      quantized = Vector<uint32_t>(
+           base::checked_cast<wtf_size_t>(pixels.size() / kChannelsPerPixel));
+-      for (size_t i = 0; i < pixels.size(); i += kChannelsPerPixel) {
+-        quantized.push_back(base::U32FromLittleEndian(
+-            pixels.subspan(i).first<kChannelsPerPixel>()));
+-      }
++      base::as_writable_byte_span(quantized).copy_from(pixels);
+       break;
+     case kRGBA_F16_SkColorType:
+       quantized.reserve(
+@@ -450,30 +449,222 @@
+       noise_pixel_at(base::checked_cast<size_t>((x - rect.x()) +
+                                                 (y - rect.y()) * rect.width()),
+                      coordinate_hash, rgb_noise);
++    }
++  }
++}
++
++constexpr int kBlockPixels = 4;
++constexpr size_t kBlockBytes = kBlockPixels * kChannelsPerPixel;
++constexpr uint32_t kRgbMask = 0x00ffffffu;
++using ByteBlock = uint8_t __attribute__((vector_size(kBlockBytes)));
++using WordBlock = uint16_t __attribute__((vector_size(kBlockBytes)));
++using PixelBlock = uint32_t __attribute__((vector_size(kBlockBytes)));
++using PixelArray = std::array<uint32_t, kBlockPixels>;
++using BlockNeighborhood = std::array<PixelBlock, 9>;
++using NeighborhoodRows = std::array<base::span<const uint32_t>, 3>;
++
++constexpr uint16_t kFnvPrimeLowBits = 0x01b3u;
++constexpr int kCoordinateNoisePeriod = 192;
++constexpr uint8_t kNoiseBias = 2u;
++using CoordinateNoise = std::array<uint32_t, kCoordinateNoisePeriod>;
++
++constexpr CoordinateNoise kRoughCoordinateNoise = [] {
++  CoordinateNoise noise = {};
++  for (uint32_t hash = 0; hash < noise.size(); ++hash) {
++    noise[hash] = (hash % 3) | (((hash >> 2) % 3) << 8) |
++                  (((hash >> 4) % 3) << 16) | (((hash >> 6) % 3 + 1) << 24);
++  }
++  return noise;
++}();
++
++constexpr CoordinateNoise kSmoothCoordinateNoise = [] {
++  CoordinateNoise noise = {};
++  for (uint32_t hash = 0; hash < noise.size(); ++hash) {
++    noise[hash] = 0x00020202u | (((hash >> 3) % 3 + 1) << 24);
++  }
++  return noise;
++}();
++
++PixelBlock LoadBlock(base::span<const uint32_t, kBlockPixels> pixels) {
++  PixelArray block;
++  base::span(block).copy_from(pixels);
++  return std::bit_cast<PixelBlock>(block);
++}
++
++BlockNeighborhood LoadNeighborhood(const NeighborhoodRows& rows, size_t start) {
++  BlockNeighborhood neighborhood;
++  for (size_t row = 0; row < rows.size(); ++row) {
++    const auto samples = rows[row].subspan(start).first<kBlockPixels + 2>();
++    neighborhood[row * 3] = LoadBlock(samples.subspan<0, kBlockPixels>());
++    neighborhood[row * 3 + 1] = LoadBlock(samples.subspan<1, kBlockPixels>());
++    neighborhood[row * 3 + 2] = LoadBlock(samples.subspan<2, kBlockPixels>());
++  }
++  return neighborhood;
++}
++
++PixelBlock GetSharedRgbNoise(HeliumNoiseToken token,
++                             const BlockNeighborhood& neighborhood) {
++  WordBlock hash = std::bit_cast<WordBlock>(
++      neighborhood[4] ^ static_cast<uint32_t>(token.Value()));
++  hash *= kFnvPrimeLowBits;
++  for (const PixelBlock& sample : neighborhood) {
++    hash = (hash ^ std::bit_cast<WordBlock>(sample)) * kFnvPrimeLowBits;
++  }
++  const PixelBlock bits = std::bit_cast<PixelBlock>(hash);
++  return ((bits & 0x1u) << 1) | ((bits & 0x4u) << 7) | ((bits & 0x10u) << 13);
++}
++
++void NoiseSmoothPixel(base::span<uint8_t, kChannelsPerPixel> pixel,
++                      uint32_t source_pixel,
++                      HeliumNoiseHash content_hash) {
++  const int noise = GetNonZeroSignedNoiseValue(content_hash);
++  const int channel = content_hash.GetValueBelow(3);
++  const int value = static_cast<uint8_t>(source_pixel >> (channel * 8));
++  if (!IsChannelAtLimit(value)) {
++    pixel[channel] = static_cast<uint8_t>(std::clamp(
++        value + noise, kLowestNoisedChannelValue, kHighestNoisedChannelValue));
++  }
++}
++
++ByteBlock AddNoise(ByteBlock channels, ByteBlock biased_noise) {
++  const ByteBlock sum = channels - 1 + biased_noise;
++  const ByteBlock saturated = sum < biased_noise ? ByteBlock{} + 255 : sum;
++  return (saturated > kNoiseBias ? saturated : ByteBlock{} + kNoiseBias) - 1;
++}
++
++void HeliumNoiseBytePixels(HeliumNoiseToken token,
++                           const NoiseSource& source,
++                           base::span<uint8_t> pixels,
++                           const gfx::Rect& rect) {
++  const HeliumNoiseHash token_hash(token);
++  const auto noise_one_by_one = [&](const gfx::Rect& noised_rect,
++                                    size_t first_index, size_t index_step) {
++    HeliumNoisePixels(token_hash, source, noised_rect,
++                      [=](size_t index, HeliumNoiseHash& coordinate_hash,
++                          const RgbNoise& rgb_noise) {
++                        HeliumNoisePixel(
++                            GetPixel<kChannelsPerPixel>(
++                                pixels, first_index + index * index_step),
++                            coordinate_hash, rgb_noise);
++                      });
++  };
++
++  const gfx::Rect area = gfx::IntersectRects(rect, source.canvas);
++  const int left = std::max(area.x(), source.canvas.x() + 1);
++  const int right = std::min(area.right(), source.canvas.right() - 1);
++  if (right - left < kBlockPixels) {
++    noise_one_by_one(rect, 0, 1);
++    return;
++  }
++  for (const int x : {area.x(), area.right() - 1}) {
++    if (x < left || x >= right) {
++      noise_one_by_one(gfx::Rect(x, area.y(), 1, area.height()),
++                       PixelIndex(rect, x, area.y()),
++                       base::checked_cast<size_t>(rect.width()));
+     }
+   }
++
++  const size_t width = base::checked_cast<size_t>(right - left);
++  Vector<uint32_t> smooth_pixels(
++      base::checked_cast<wtf_size_t>(width + kBlockPixels));
++  for (int y = area.y(); y < area.bottom(); ++y) {
++    const auto source_row = [&](int row_y) {
++      const int sample_y =
++          std::clamp(row_y, source.canvas.y(), source.canvas.bottom() - 1);
++      return base::span(source.pixels)
++          .subspan(PixelIndex(source.rect, left - 1, sample_y), width + 2);
++    };
++    const NeighborhoodRows rows = {source_row(y - 1), source_row(y),
++                                   source_row(y + 1)};
++    const base::span<uint8_t> row_pixels =
++        pixels.subspan(size_t{PixelIndex(rect, left, y)} * kChannelsPerPixel,
++                       width * kChannelsPerPixel);
++
++    wtf_size_t smooth_count = 0;
++    for (size_t next = 0; next < width; next += kBlockPixels) {
++      const size_t start = std::min(next, width - kBlockPixels);
++      const PixelBlock source_block =
++          LoadBlock(rows[1].subspan(start + 1).first<kBlockPixels>());
++      const ByteBlock channels = std::bit_cast<ByteBlock>(source_block);
++      const auto noisable = (channels != 0) & (channels != 255);
++      if (std::bit_cast<std::array<uint64_t, 2>>(noisable) ==
++          std::array<uint64_t, 2>{}) {
++        continue;
++      }
++
++      const BlockNeighborhood neighborhood = LoadNeighborhood(rows, start);
++      ByteBlock lowest = channels;
++      ByteBlock highest = channels;
++      for (const PixelBlock& sample : neighborhood) {
++        const ByteBlock bytes = std::bit_cast<ByteBlock>(sample);
++        lowest = bytes < lowest ? bytes : lowest;
++        highest = bytes > highest ? bytes : highest;
++      }
++      const PixelBlock rough_channels = std::bit_cast<PixelBlock>(
++          highest - lowest > kSmoothNeighborhoodRgbRange);
++      const PixelBlock rough =
++          std::bit_cast<PixelBlock>((rough_channels & kRgbMask) != 0);
++
++      const PixelArray source_pixels = std::bit_cast<PixelArray>(source_block);
++      const PixelArray is_rough = std::bit_cast<PixelArray>(rough);
++      PixelArray noise;
++      for (size_t i = 0; i < kBlockPixels; ++i) {
++        const size_t x = start + i;
++        HeliumNoiseHash coordinate_hash = token_hash;
++        UpdateHashWithPixelCoordinates(coordinate_hash,
++                                       left + static_cast<int>(x), y);
++        coordinate_hash.Update(source_pixels[i]);
++        const int hash = coordinate_hash.GetValueBelow(kCoordinateNoisePeriod);
++        if (is_rough[i]) {
++          noise[i] = kRoughCoordinateNoise[hash];
++          continue;
++        }
++        noise[i] = kSmoothCoordinateNoise[hash];
++        smooth_pixels[smooth_count] = static_cast<uint32_t>(x);
++        smooth_count += hash % kSmoothRgbNoiseFrequency == 0 ? 1 : 0;
++      }
++
++      const ByteBlock noised = AddNoise(
++          channels, std::bit_cast<ByteBlock>(
++                        std::bit_cast<PixelBlock>(noise) +
++                        (GetSharedRgbNoise(token, neighborhood) & rough)));
++      const auto output = std::bit_cast<std::array<uint8_t, kBlockBytes>>(
++          noisable ? noised : channels);
++      row_pixels.subspan(start * kChannelsPerPixel)
++          .first<kBlockBytes>()
++          .copy_from(output);
++    }
++
++    for (const uint32_t x : base::span(smooth_pixels).first(smooth_count)) {
++      const uint32_t source_pixel = rows[1][x + 1];
++      HeliumNoiseHash content_hash = token_hash;
++      content_hash.Update(source_pixel);
++      for (const base::span<const uint32_t>& row : rows) {
++        for (const uint32_t sample : row.subspan(x).first<3>()) {
++          content_hash.Update(sample);
++        }
++      }
++      NoiseSmoothPixel(GetPixel<kChannelsPerPixel>(row_pixels, x), source_pixel,
++                       content_hash);
++    }
++  }
+ }
+ 
+ // Noises |pixels| of |color_type| in place. They cover |rect| on the canvas,
+ // tightly packed with 4 channels per pixel.
+-void HeliumNoisePixelBuffer(const HeliumNoiseHash& token_hash,
++void HeliumNoisePixelBuffer(HeliumNoiseToken token,
+                             const NoiseSource& source,
+                             SkColorType color_type,
+                             base::span<uint8_t> pixels,
+                             const gfx::Rect& rect) {
++  const HeliumNoiseHash token_hash(token);
+   switch (color_type) {
+     case kRGBA_8888_SkColorType:
+     case kBGRA_8888_SkColorType:
+       CHECK_EQ(pixels.size(),
+                CheckedPixelStorageSize(rect.width(), rect.height(),
+                                        sizeof(uint8_t)));
+-      HeliumNoisePixels(token_hash, source, rect,
+-                        [pixels](size_t index, HeliumNoiseHash& coordinate_hash,
+-                                 const RgbNoise& rgb_noise) {
+-                          HeliumNoisePixel(
+-                              GetPixel<kChannelsPerPixel>(pixels, index),
+-                              coordinate_hash, rgb_noise);
+-                        });
++      HeliumNoiseBytePixels(token, source, pixels, rect);
+       return;
+     case kRGBA_F16_SkColorType:
+       CHECK_EQ(pixels.size(), CheckedPixelStorageSize(
+@@ -511,7 +702,7 @@
+   }
+ }
+ 
+-std::optional<HeliumNoiseHash> GetCanvasTokenHash(
++std::optional<HeliumNoiseToken> GetCanvasToken(
+     ExecutionContext* execution_context) {
+   if (!base::FeatureList::IsEnabled(blink::features::kHeliumNoiseCanvas)) {
+     return std::nullopt;
+@@ -522,8 +713,8 @@
+     return std::nullopt;
+   }
+ 
+-  return HeliumNoiseHash(execution_context->GetHeliumNoiseTokens().at(
+-      HeliumNoiseFeature::kCanvas));
++  return execution_context->GetHeliumNoiseTokens().at(
++      HeliumNoiseFeature::kCanvas);
+ }
+ 
+ bool IsSupportedNoisingColorType(SkColorType color_type) {
+@@ -546,9 +737,9 @@
+     scoped_refptr<StaticBitmapImage>& snapshot) {
+   CHECK(snapshot);
+ 
+-  std::optional<HeliumNoiseHash> token_hash =
+-      GetCanvasTokenHash(execution_context);
+-  if (!token_hash) {
++  const std::optional<HeliumNoiseToken> token =
++      GetCanvasToken(execution_context);
++  if (!token) {
+     return false;
+   }
+ 
+@@ -587,7 +778,7 @@
+   const NoiseSource source{
+       canvas_rect, canvas_rect,
+       QuantizePixels(pixmap_to_noise.colorType(), modify_pixels)};
+-  HeliumNoisePixelBuffer(*token_hash, source, pixmap_to_noise.colorType(),
++  HeliumNoisePixelBuffer(*token, source, pixmap_to_noise.colorType(),
+                          modify_pixels, canvas_rect);
+ 
+   auto noised_image = bm.asImage();
+@@ -606,9 +797,9 @@
+     int source_y) {
+   CHECK(image_data);
+ 
+-  std::optional<HeliumNoiseHash> token_hash =
+-      GetCanvasTokenHash(execution_context);
+-  if (!token_hash) {
++  const std::optional<HeliumNoiseToken> token =
++      GetCanvasToken(execution_context);
++  if (!token) {
+     return false;
+   }
+ 
+@@ -670,8 +861,7 @@
+               QuantizePixels(color_type, pixels)};
+   }
+ 
+-  HeliumNoisePixelBuffer(*token_hash, source, color_type, pixels,
+-                         image_data_rect);
++  HeliumNoisePixelBuffer(*token, source, color_type, pixels, image_data_rect);
+   return true;
+ }
+ 

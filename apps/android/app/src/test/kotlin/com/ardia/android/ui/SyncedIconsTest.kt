@@ -20,6 +20,7 @@ import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -32,6 +33,9 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], application = Application::class, qualifiers = "w400dp-h800dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SyncedIconsTest {
+    @get:Rule
+    val frames = ComposeFrames()
+
     private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
 
     private fun drawn(content: @Composable () -> Unit): Bitmap {

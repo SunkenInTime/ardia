@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::services::{self, PageMessage, js_string, url_origin};
 use super::site_answers::{self, NOTIFICATIONS};
 use crate::coordinator::{AppCoordinator, ShellEffect};
+use crate::fs_modes::UnixMode as _;
 use crate::notifications::{
     NotificationResponse, Notifier, PostReport, Responder, RichNotification,
 };
@@ -626,14 +627,12 @@ pub fn write_icon_file(id: &str, png: &[u8]) -> Option<PathBuf> {
         .collect();
     let post = uuid::Uuid::new_v4().simple();
     let file = std::env::temp_dir().join(format!("ac-notification-{named}-{post}.png"));
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        open.mode(0o600);
-    }
-    let mut out = open.open(&file).ok()?;
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .unix_mode(0o600)
+        .open(&file)
+        .ok()?;
     if out.write_all(png).is_err() {
         drop(out);
         let _ = std::fs::remove_file(&file);
@@ -660,10 +659,6 @@ fn percent_decode(text: &str) -> Vec<u8> {
         at += 1;
     }
     out
-}
-
-pub fn icon_file(id: &str, icon: &str) -> Option<PathBuf> {
-    icon_file_or_failure(id, icon).0
 }
 
 fn icon_file_or_failure(id: &str, icon: &str) -> (Option<PathBuf>, Option<&'static str>) {
@@ -801,11 +796,6 @@ impl Drop for TempIcon {
     }
 }
 
-pub fn fetched_icon_file(id: &str, bytes: Option<Vec<u8>>) -> Option<PathBuf> {
-    let bytes = bytes.filter(|bytes| !bytes.is_empty() && bytes.len() <= MAX_FETCHED_ICON_BYTES)?;
-    write_icon_file(id, &icon_png(&bytes)?)
-}
-
 pub fn worker_notification(
     note: WorkerNote,
     register: impl FnOnce(&WorkerNote, &str) -> Option<String> + 'static,
@@ -860,6 +850,7 @@ pub fn open_worker_window(profile: &str, origin: Option<&str>, held: &str, url: 
             held: held.to_owned(),
             url: url.to_owned(),
             background: false,
+            click: None,
         },
     );
     true
@@ -916,7 +907,9 @@ impl AppCoordinator {
         })
     }
 
-    fn webkit_notify_reply(&self, tab: &TabId, detail: Value) {
+    pub(super) fn webkit_notify_reply(&self, tab: &TabId, detail: Value) {
+        #[cfg(test)]
+        crate::race_lab::note_webkit_reply(tab, &detail);
         services::run(tab, None, &reply_script(&detail), None);
     }
 
@@ -929,7 +922,7 @@ impl AppCoordinator {
         ))
     }
 
-    fn webkit_page_site(&self, tab: &TabId) -> Option<String> {
+    pub(super) fn webkit_page_site(&self, tab: &TabId) -> Option<String> {
         services::page_url(tab).and_then(|url| url_origin(&url))
     }
 
@@ -967,14 +960,7 @@ impl AppCoordinator {
             if c.webkit_page_site(&tab).as_deref() != Some(origin.as_str()) {
                 return;
             }
-            let value = match site_answers::answer(&profile, &origin, NOTIFICATIONS) {
-                Some(true) => "granted",
-                Some(false) => "denied",
-                None => "default",
-            };
-            log::debug!("{tab} shares notification permission {value} for {origin}");
             c.webkit_answers_changed(&profile, &origin);
-            c.webkit_notify_reply(&tab, json!({ "type": "permission", "value": value }));
         });
     }
 
@@ -1946,6 +1932,13 @@ pub(crate) mod tests {
         assert_eq!(fetched_icon_failure(None), Some("download_failed"));
         assert_eq!(fetched_icon_failure(Some(&[])), Some("empty"));
         assert_eq!(fetched_icon_failure(Some(&[1, 2])), None);
+        let mut fetched = vec![0; MAX_FETCHED_ICON_BYTES];
+        assert_eq!(fetched_icon_failure(Some(fetched.as_slice())), None);
+        fetched.push(0);
+        assert_eq!(
+            fetched_icon_failure(Some(fetched.as_slice())),
+            Some("too_large")
+        );
         assert_eq!(local_icon_failure("nonsense"), Some("invalid_url"));
 
         assert_eq!(mac_id("work", a, "", "w"), "web:w");
@@ -2047,17 +2040,18 @@ pub(crate) mod tests {
         let b64 = base64::engine::general_purpose::STANDARD.encode(png_of(200, 100));
         let uri = format!("data:image/png;base64,{b64}");
         let pid = std::process::id();
-        let file = icon_file(&format!("web:work|https://a.com#t{pid}"), &uri).unwrap();
+        let icon_file = |id: &str| icon_file_or_failure(id, &uri).0.unwrap();
+        let file = icon_file(&format!("web:work|https://a.com#t{pid}"));
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.ends_with(".png") && !name.contains("a-com") && !name.contains("work"));
-        let sl = icon_file("web:a/b", &uri).unwrap();
-        let da = icon_file("web:a-b", &uri).unwrap();
+        let sl = icon_file("web:a/b");
+        let da = icon_file("web:a-b");
         check_pair(sl, da);
         assert_eq!(dims(&std::fs::read(&file).unwrap()), (ICON_SIDE, ICON_SIDE));
         rm(&file);
         let bad = "data:image/png;base64,iVBORw0KGgo=";
-        assert!(icon_file("web:z", bad).is_none());
-        assert!(icon_file("web:y", "javascript:alert(1)").is_none());
+        let script = icon_file_or_failure("web:y", "javascript:alert(1)");
+        assert_eq!(script, (None, None));
         let fail = icon_file_or_failure("web:y", bad);
         assert_eq!(fail, (None, Some("undecodable")));
         assert_eq!(percent_decode("a%20b"), b"a b");
@@ -2104,14 +2098,6 @@ pub(crate) mod tests {
         let px = (tall.get_pixel(0, 32)[3], tall.get_pixel(32, 32)[3]);
         assert_eq!((tall.dimensions(), px), ((64, 64), (0, 255)));
         assert!(icon_png(b"not an image").is_none() && icon_png(&png_of(4097, 1)).is_none());
-        for (k, bytes) in [
-            ("web:a", None),
-            ("web:b", Some(Vec::new())),
-            ("web:c", Some(vec![0; MAX_FETCHED_ICON_BYTES + 1])),
-        ] {
-            assert!(fetched_icon_file(k, bytes).is_none());
-        }
-        rm(&fetched_icon_file("web:d", Some(png_of(128, 128))).unwrap());
         assert!(is_remote_icon("https://a.example/i.png"));
         assert!(!is_remote_icon("data:image/png;base64,"));
     }

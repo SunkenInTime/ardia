@@ -30,6 +30,11 @@ constexpr double kHittableHiddenAlpha = 0.01;
 constexpr double kMostScrollExponent = 2, kLeastMagnifyFactor = 0.05, kMostMagnifyFactor = 4, kFarthestPointer = 1e6;
 constexpr double kPinchStall = 1.0;
 
+inline bool StartsScrollZoom(bool &commandHeld, bool fresh, bool command) {
+  commandHeld = command && (fresh || commandHeld);
+  return commandHeld;
+}
+
 inline double ScrollFactor(double deltaY, bool precise) {
   if (!std::isfinite(deltaY)) return 1;
   return std::exp(std::clamp((precise ? kPerPoint : kPerLine) * deltaY, -kMostScrollExponent, kMostScrollExponent));

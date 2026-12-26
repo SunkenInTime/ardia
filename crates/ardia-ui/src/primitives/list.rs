@@ -62,16 +62,9 @@ pub struct ListRowState {
     pub selected: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SelectedTone {
-    #[default]
-    Row,
-    Accent,
-}
-
 impl ListRowState {
     fn interaction_fill(self, p: &Palette) -> Option<Hsla> {
-        list_row_fill(self.selected, SelectedTone::Row, p)
+        list_row_fill(self.selected, p)
             .or_else(|| (self.hovered || self.pressed).then_some(p.row_hover))
     }
 
@@ -150,7 +143,6 @@ pub struct ListRow {
     selected: bool,
     interactive: bool,
     label: Option<SharedString>,
-    tone: SelectedTone,
     dropping: bool,
     density: ListRowDensity,
     expanded: Option<bool>,
@@ -199,7 +191,6 @@ impl ListRow {
             selected: false,
             interactive: true,
             label: None,
-            tone: SelectedTone::Row,
             dropping: false,
             density: ListRowDensity::Regular,
             expanded: None,
@@ -365,20 +356,16 @@ impl InteractiveElement for ListRow {
 
 impl StatefulInteractiveElement for ListRow {}
 
-pub fn list_row_fill(selected: bool, tone: SelectedTone, p: &Palette) -> Option<Hsla> {
-    match (selected, tone) {
-        (false, _) => None,
-        (true, SelectedTone::Row) => Some(p.row_selected),
-        (true, SelectedTone::Accent) => Some(p.form_accent),
-    }
+pub fn list_row_fill(selected: bool, p: &Palette) -> Option<Hsla> {
+    selected.then_some(p.row_selected)
 }
 
 pub fn drop_target_fill(p: &Palette) -> Hsla {
     p.form_accent.opacity(ardia_theme::tokens::opacity::MARKER)
 }
 
-fn row_fill(selected: bool, dropping: bool, tone: SelectedTone, p: &Palette) -> Option<Hsla> {
-    list_row_fill(selected, tone, p).or_else(|| dropping.then(|| drop_target_fill(p)))
+fn row_fill(selected: bool, dropping: bool, p: &Palette) -> Option<Hsla> {
+    list_row_fill(selected, p).or_else(|| dropping.then(|| drop_target_fill(p)))
 }
 
 impl RenderOnce for ListRow {
@@ -420,9 +407,7 @@ impl RenderOnce for ListRow {
                     .a11y(Role::ListBoxOption, label)
                     .aria_selected(selected),
             })
-            .when_some(row_fill(selected, dropping, self.tone, &p), |this, fill| {
-                this.bg(fill)
-            })
+            .when_some(row_fill(selected, dropping, &p), |this, fill| this.bg(fill))
             .when(self.density == ListRowDensity::Card && selected, |this| {
                 this.p(px(space::M - CARD_SELECTED_RING))
                     .border(px(CARD_SELECTED_RING))
@@ -668,7 +653,7 @@ mod tests {
                 .background
                 .is_some()
         );
-        assert!(list_row_fill(true, SelectedTone::Row, &p).is_some());
+        assert!(list_row_fill(true, &p).is_some());
         p.glass = false;
         let mut solid_row = ListRow::new("sheet-row", &p).in_sheet(true, true);
         assert!(solid_row.style().background.is_some());
@@ -698,15 +683,9 @@ mod tests {
     fn drop_target_rows_fill_with_the_drop_tone_unless_selected() {
         let state = crate::mock::fresh_state();
         let p = crate::look::Look::new(&state, "missing", gpui::WindowAppearance::Dark).p;
-        assert_eq!(
-            row_fill(false, true, SelectedTone::Row, &p),
-            Some(drop_target_fill(&p))
-        );
-        assert_eq!(
-            row_fill(true, true, SelectedTone::Row, &p),
-            Some(p.row_selected)
-        );
-        assert_eq!(row_fill(false, false, SelectedTone::Row, &p), None);
+        assert_eq!(row_fill(false, true, &p), Some(drop_target_fill(&p)));
+        assert_eq!(row_fill(true, true, &p), Some(p.row_selected));
+        assert_eq!(row_fill(false, false, &p), None);
         assert!(ListRow::new("row", &p).drop_target(true).dropping);
     }
 

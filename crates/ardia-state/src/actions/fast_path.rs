@@ -83,6 +83,7 @@ impl BrowserState {
             || update.engine_tab_id.is_some()
             || update.requested.is_some()
             || update.history_taken
+            || update.opened_by_page.is_some()
         {
             return false;
         }

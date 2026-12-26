@@ -318,7 +318,7 @@ function swayTree({ mapped, pid = 4242, appId = "ardia", rect = OUTPUT }) {
   return { id: 1, type: "root", name: "root", focused: false, rect, nodes: [scratch, output], floating_nodes: [] };
 }
 
-function fakeSwaymsg(dir, { output = OUTPUT, clicks = 1, mapAfter = 0, appId, slowStartMs = 0 } = {}) {
+function fakeSwaymsg(dir, { output = OUTPUT, clicks = 1, mapAfter = 0, appId, slowStartMs = 0, pointerSeenAfterMs = 0 } = {}) {
   return script(join(dir, "swaymsg"), `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 ${slowStart(slowStartMs, 'args.includes("get_tree")')}
@@ -342,6 +342,15 @@ appendFileSync(${JSON.stringify(join(dir, "swaymsg.log"))}, JSON.stringify({ arg
 if (args.includes("set")) {
   writeFileSync(${JSON.stringify(join(dir, "cursor"))}, JSON.stringify(args.slice(-2).map(Number)));
   writeFileSync(${JSON.stringify(join(dir, "pointer-focus"))}, fullScreen ? "page" : "app");
+  if (!existsSync(${JSON.stringify(join(dir, "pointer-since"))})) writeFileSync(${JSON.stringify(join(dir, "pointer-since"))}, String(Date.now()));
+}
+if (args.slice(2).findIndex((arg) => /^-./.test(arg) && arg !== "--") !== -1 && !args.includes("--")) {
+  console.error("swaymsg: invalid option");
+  process.exit(1);
+}
+if (args.includes("move") && ${pointerSeenAfterMs !== null} && Date.now() - Number(readFileSync(${JSON.stringify(join(dir, "pointer-since"))}, "utf8")) >= ${pointerSeenAfterMs}) {
+  writeFileSync(${JSON.stringify(join(dir, "pointer-seen"))}, "seen");
+  await fetch(readFileSync(${JSON.stringify(join(dir, "page-origin"))}, "utf8") + "/event?type=pointer&seq=9");
 }
 if (args.includes("button3")) {
   const focus = ${JSON.stringify(join(dir, "pointer-focus"))};
@@ -352,7 +361,7 @@ if (args.includes("button3")) {
   const pressed = extensionPress(extensionRead("ui", {}), { x, y }, Date.now(), extensionUi, extensionRead("behaviour", {}));
   writeFileSync(extensionFile("ui"), JSON.stringify(pressed.state));
   const origin = readFileSync(${JSON.stringify(join(dir, "page-origin"))}, "utf8");
-  if (pressed.page) for (let count = 1; count <= ${clicks}; count += 1) await fetch(origin + "/event?type=click&count=" + count + "&seq=" + (10 + count));
+  if (pressed.page && existsSync(${JSON.stringify(join(dir, "pointer-seen"))})) for (let count = 1; count <= ${clicks}; count += 1) await fetch(origin + "/event?type=click&count=" + count + "&seq=" + (10 + count));
 }
 `);
 }

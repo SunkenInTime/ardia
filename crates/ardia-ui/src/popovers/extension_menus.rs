@@ -267,7 +267,7 @@ pub fn removal_message_on(
     if item.from_web_store {
         "Its data and settings will be removed too."
     } else {
-        crate::platform_copy::PlatformCopy::for_os(platform).extension_folder_stays
+        crate::platform_copy::extension_folder_stays(platform)
     }
 }
 

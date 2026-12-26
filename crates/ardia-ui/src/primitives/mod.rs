@@ -44,5 +44,4 @@ pub mod tokens;
 pub mod tracked_text;
 pub mod unread;
 pub mod virtual_list;
-mod virtual_list_types;
 pub mod web_image;

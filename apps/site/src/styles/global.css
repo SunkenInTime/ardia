@@ -16,7 +16,6 @@
   --ink: #16130f;
   --day-ink: var(--ink);
   --day-ink-2: var(--ink-2);
-  --day-ink-3: var(--ink-3);
   --ink-2: #4d524a;
   --ink-3: #595d53;
   --ink-on: var(--paper);
@@ -26,30 +25,23 @@
   --rule: rgb(22 19 15 / 0.16);
   --rule-strong: rgb(22 19 15 / 0.85);
   --accent: #1e5141;
-  --accent-deep: #113d2e;
   --stamp: #b4532a;
   --night: #121a2e;
   --night-2: #1b2a50;
   --night-ink: #efe8dc;
-  --night-ink-2: #b9b6c4;
   --night-rule: rgb(241 235 220 / 0.16);
 
   --sun: #fbb927;
   --sun-pale: #fbcf5b;
-  --sun-deep: #f4a401;
   --sage: #a6b96c;
-  --sage-deep: #688543;
   --forest: #1e5141;
   --forest-deep: #113d2e;
 
-  --morning: #f1ece2;
   --noon-start: #f3e9d6;
   --noon: #f3e7cf;
   --noon-end: #f0c983;
   --golden: #f2d39b;
   --golden-late: #eab47f;
-  --dusk: #d9998b;
-  --dusk-late: #b97b8a;
   --twilight: #5d5281;
   --evening: #2c416c;
 

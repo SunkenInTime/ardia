@@ -44,6 +44,9 @@ utils:
         any:
           - kind: use_declaration
           - kind: attribute_item
+  requires-test:
+    kind: attribute_item
+    regex: '^#\[\s*cfg\s*\(\s*(?:all\s*\(\s*(?:(?:[^(),"]|"[^"]*"|\((?:[^()"]|"[^"]*"|\((?:[^()"]|"[^"]*"|\((?:[^()"]|"[^"]*")*\))*\))*\))+,\s*)*)*test\s*[,)]'
 rule:
   all:
     - any:
@@ -68,6 +71,14 @@ rule:
                   stopBy:
                     not:
                       kind: attribute_item
+        - kind: attribute_item
+          regex: '^#\[\s*cfg\s*\((?:[^"]|"[^"]*")*\b(?:target_(?:os|family|vendor)\s*=|(?:unix|windows)\s*[,)])'
+          not:
+            any:
+              - matches: requires-test
+              - follows: { matches: requires-test, stopBy: { not: { kind: attribute_item } } }
+              - precedes: { matches: requires-test, stopBy: { not: { kind: attribute_item } } }
+          precedes: { kind: mod_item, has: { field: body, kind: declaration_list }, stopBy: { not: { kind: attribute_item } } }
         - kind: macro_invocation
           matches: names-an-os
           regex: '^cfg!\s*\('

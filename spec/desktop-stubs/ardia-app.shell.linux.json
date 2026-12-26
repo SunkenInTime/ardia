@@ -1,6 +1,7 @@
 {
   "source": "crates/ardia-app/src/shell/linux.rs",
   "stubs": {
+    "Shell::NEW_WINDOWS_ASK_FOR_THE_FRONT": "desktop-only:the-window-manager-gives-a-new-window-the-focus",
     "Shell::SHOW_ONBOARDING_INTRO": "desktop-only:intro-meadow-is-drawn-only-on-macos",
     "Shell::activate_app": "desktop-only:macos-app-activation",
     "Shell::dismiss_quit_question": "tracked:#13617",

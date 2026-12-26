@@ -1,5 +1,4 @@
 use ardia_state::ProfileId;
-use ardia_state::platform::Platform;
 use futures::channel::oneshot;
 
 use super::MockUiHost;
@@ -18,12 +17,7 @@ impl MockUiHost {
             .get(profile)
             .is_some_and(|profile| !profile.containers.is_empty());
         let (answer, reply) = oneshot::channel();
-        let _ = answer.send(DeletedData::decide(
-            Platform::current(),
-            key.is_empty(),
-            shared,
-            has_containers,
-        ));
+        let _ = answer.send(DeletedData::decide(key.is_empty(), shared, has_containers));
         reply
     }
 }

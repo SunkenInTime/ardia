@@ -220,6 +220,17 @@ void ClearEmbargo(Profile* profile,
   }
 }
 
+bool IsEmbargoed(Profile* profile,
+                 const GURL& site,
+                 ContentSettingsType type) {
+  using permissions::PermissionDecisionAutoBlocker;
+  PermissionDecisionAutoBlocker* blocker =
+      PermissionDecisionAutoBlocker::IsEnabledForContentSetting(type)
+          ? PermissionDecisionAutoBlockerFactory::GetForProfile(profile)
+          : nullptr;
+  return blocker && blocker->IsEmbargoed(site, type);
+}
+
 }
 
 AC_PROFILE_CALL(ac_site_settings_get, ardia::OffTheRecord::kAllow) {
@@ -235,13 +246,17 @@ AC_PROFILE_CALL(ac_site_settings_get, ardia::OffTheRecord::kAllow) {
     if (!ardia::Registered(type.type)) {
       continue;
     }
-    settings.Set(
-        type.name,
+    const ContentSetting value = map->GetContentSetting(site, site, type.type);
+    base::DictValue setting =
         base::DictValue()
-            .Set("value", ardia::ValueName(
-                              map->GetContentSetting(site, site, type.type)))
+            .Set("value", ardia::ValueName(value))
             .Set("isDefault",
-                 !ardia::ExceptionOrigins(map, type.type).contains(origin)));
+                 !ardia::ExceptionOrigins(map, type.type).contains(origin));
+    if (value == CONTENT_SETTING_ASK &&
+        ardia::IsEmbargoed(call.profile(), site, type.type)) {
+      setting.Set("autoBlocked", true);
+    }
+    settings.Set(type.name, std::move(setting));
   }
   call.TakeReply().Send(base::DictValue().Set("settings", std::move(settings)));
 }

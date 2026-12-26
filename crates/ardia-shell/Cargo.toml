@@ -11,7 +11,6 @@ doctest = false
 [dependencies]
 ardia-theme.workspace = true
 gpui.workspace = true
-anyhow.workspace = true
 thiserror.workspace = true
 log.workspace = true
 parking_lot.workspace = true

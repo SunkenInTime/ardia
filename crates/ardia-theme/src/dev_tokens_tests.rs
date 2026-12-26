@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::color::RgbaColor;
-use crate::layout::{self, panel, tab_strip, toolbar};
+use crate::layout::{self, toolbar};
 use crate::motion::{self, live};
 use crate::theme_file::{base_roles, revision};
 use crate::theme_look::{home_sidebar_width, themed_metrics};
@@ -25,6 +25,14 @@ fn clean() -> Clean {
     Clean
 }
 
+fn snappy() -> Spring {
+    spring_or(
+        TokenSlot::SpringSnappyResponse,
+        TokenSlot::SpringSnappyDamping,
+        Spring::SNAPPY,
+    )
+}
+
 fn parsed(text: &str) -> Value {
     serde_json::from_str(text).expect("snapshot is JSON")
 }
@@ -34,7 +42,7 @@ fn toolbar_corners_respect_the_live_roles_and_the_available_space() {
     let _clean = clean();
     apply_json(r#"{"radius.toolbar":12,"radius.control":10}"#).expect("valid corners");
     for (compact, button, field, inner) in [(false, 12., 10., 7.), (true, 6., 5., 3.)] {
-        let row = toolbar::live_row(compact);
+        let row = toolbar::themed_row(compact);
         assert_eq!(
             (row.button_radius, row.field_radius, row.field_button_radius),
             (button, field, inner)
@@ -42,7 +50,7 @@ fn toolbar_corners_respect_the_live_roles_and_the_available_space() {
     }
     apply_json(r#"{"radius.toolbar":0,"radius.control":0}"#).expect("square corners");
     for compact in [false, true] {
-        let row = toolbar::live_row(compact);
+        let row = toolbar::themed_row(compact);
         assert_eq!(
             (row.button_radius, row.field_radius, row.field_button_radius),
             (0., 0., 0.)
@@ -70,20 +78,14 @@ fn full_payload() -> Value {
         "space": {"m": 11, "huge": 40},
         "radius.card": 14,
         "radius.chrome": 7.5,
-        "radius.hero": 30,
         "type_size.body": 14,
         "type_size.display": 24,
         "glass.control_fill_share": 0.3,
         "glass.shadow_panel_scale": 2,
         "motion.base_ms": 180,
-        "motion.peek_in_ms": 90,
-        "spring.pill_response": 0.3,
-        "spring.pill_damping": 0.75,
-        "layout.card_inset": 6,
+        "spring.snappy_response": 0.3,
+        "spring.snappy_damping": 0.75,
         "window_corner_radius": 20,
-        "layout.toolbar_regular_height": 44,
-        "layout.panel_row_height": 30,
-        "layout.tab_strip_item_height": 36,
         "metrics": {"row_height": 30, "sidebar_width": 260},
         "colors": {"card": "#112233", "text_primary": "rgba(10, 20, 30, 0.5)"},
         "dark": {"tabSelectedBorder": ["#FF0000", "#00FF0080"], "grain": 0.25}
@@ -113,32 +115,27 @@ fn the_slot_table_matches_the_enum_and_every_name_is_unique() {
 fn nothing_changes_until_a_token_is_set() {
     let _clean = clean();
     assert_eq!(value(TokenSlot::SpaceM), None);
-    assert_eq!(space::m(), space::M);
+    assert_eq!(space::live(space::M), space::M);
     assert_eq!(space::live(space::XL), space::XL);
     assert_eq!(space::live(7.0), 7.0);
     assert_eq!(radius::panel(), radius::PANEL);
-    assert_eq!(layout::card_inset(), layout::CARD_INSET);
     assert_eq!(
         layout::window_corner_radius(),
         layout::DEFAULT_WINDOW_CORNER_RADIUS
     );
-    assert_eq!(toolbar::live_row(false), toolbar::REGULAR);
-    assert_eq!(toolbar::live_row(true), toolbar::COMPACT);
-    assert_eq!(panel::inset(), panel::INSET);
-    assert_eq!(panel::radius(), panel::RADIUS);
-    assert_eq!(tab_strip::card_top(), tab_strip::CARD_TOP);
+    assert_eq!(toolbar::themed_row(false), toolbar::REGULAR);
+    assert_eq!(toolbar::themed_row(true), toolbar::COMPACT);
     assert_eq!(live::fast(), Duration::from_millis(motion::FAST_MS));
     assert_eq!(
         live::hover_out(),
         Duration::from_millis(motion::HOVER_OUT_MS)
     );
     assert_eq!(live::hover_in(), Duration::from_millis(motion::HOVER_IN_MS));
-    assert_eq!(live::sidebar_show(), Spring::SIDEBAR_SHOW);
-    assert_eq!(live::snappy(), Spring::SNAPPY);
+    assert_eq!(snappy(), Spring::SNAPPY);
     assert_eq!(tokens::display_points(), tokens::DISPLAY_POINTS);
     assert_eq!(tokens::hero_points(), tokens::HERO_POINTS);
     assert_eq!(f32_or(TokenSlot::GlassTintLift, 0.25), 0.25);
-    assert_eq!(duration_ms_or(TokenSlot::PeekInMs, 150), 150);
+    assert_eq!(duration_ms_or(TokenSlot::HoverInMs, 150), 150);
     assert_eq!(snapshot_json(), "{}");
     assert_eq!(overlay_roles(tokens::DARK), tokens::DARK);
 }
@@ -148,32 +145,22 @@ fn a_full_patch_reaches_every_domain_and_reset_restores_the_defaults() {
     let _clean = clean();
     let stock_light = base_roles(false);
     let applied = apply_json(&full_payload().to_string()).expect("payload applies");
-    assert_eq!(applied, 24);
+    assert_eq!(applied, 18);
 
-    assert_eq!(space::m(), 11.0);
     assert_eq!(space::live(space::M), 11.0);
-    assert_eq!(space::huge(), 40.0);
-    assert_eq!(space::xs(), space::XS);
+    assert_eq!(space::live(space::HUGE), 40.0);
+    assert_eq!(space::live(space::XS), space::XS);
     assert_eq!(radius::card(), 14.0);
     assert_eq!(radius::chrome(), 7.5);
-    assert_eq!(f32_or(TokenSlot::RadiusHero, 26.0), 30.0);
     assert_eq!(TypeSize::Body.points(), 14.0);
     assert_eq!(TypeSize::Body.line_height(), 17.0);
     assert_eq!(tokens::display_points(), 24.0);
     assert_eq!(f32_or(TokenSlot::GlassControlFillShare, 0.15), 0.3);
     assert_eq!(f32_or(TokenSlot::GlassShadowPanelScale, 1.25), 2.0);
     assert_eq!(live::base(), Duration::from_millis(180));
-    assert_eq!(live::peek_in(), Duration::from_millis(90));
-    assert_eq!(live::pill(), Spring::new(0.3_f32 as f64, 0.75));
-    assert_eq!(live::smooth(), Spring::SMOOTH);
-    assert_eq!(layout::card_inset(), 6.0);
+    assert_eq!(snappy(), Spring::new(0.3_f32 as f64, 0.75));
     assert_eq!(layout::window_corner_radius(), 20.0);
     assert_eq!(layout::PageFrame::default_window(9.0).radius, 11.0);
-    assert_eq!(toolbar::regular_height(), 44.0);
-    assert_eq!(toolbar::live_row(false).field, toolbar::REGULAR.field);
-    assert_eq!(toolbar::compact_height(), toolbar::COMPACT.height);
-    assert_eq!(panel::row_height(), 30.0);
-    assert_eq!(tab_strip::item_height(), 36.0);
     let metrics = themed_metrics().expect("dev metrics");
     assert_eq!(metrics.row_height, 30.0);
     assert_eq!(home_sidebar_width(), 260.0);
@@ -197,15 +184,14 @@ fn a_full_patch_reaches_every_domain_and_reset_restores_the_defaults() {
     assert_eq!(light.tab_selected_border, stock_light.tab_selected_border);
 
     reset();
-    assert_eq!(space::m(), space::M);
+    assert_eq!(space::live(space::M), space::M);
     assert_eq!(radius::panel(), radius::PANEL);
     assert_eq!(
         TypeSize::Body.line_height(),
         TypeSize::Body.base_line_height()
     );
-    assert_eq!(live::pill(), Spring::PILL);
-    assert_eq!(layout::card_inset(), layout::CARD_INSET);
-    assert_eq!(toolbar::live_row(false), toolbar::REGULAR);
+    assert_eq!(snappy(), Spring::SNAPPY);
+    assert_eq!(toolbar::themed_row(false), toolbar::REGULAR);
     assert_eq!(home_sidebar_width(), layout::DEFAULT_SIDEBAR_WIDTH);
     assert_eq!(base_roles(false), stock_light);
     assert_eq!(snapshot_json(), "{}");
@@ -220,7 +206,7 @@ fn a_snapshot_replays_to_the_same_overrides() {
     assert_eq!(snapshot["space.m"], json!(11));
     assert_eq!(snapshot["radius.chrome"], json!(7.5));
     assert_eq!(snapshot["glass.control_fill_share"], json!(0.3));
-    assert_eq!(snapshot["spring.pill_response"], json!(0.3));
+    assert_eq!(snapshot["spring.snappy_response"], json!(0.3));
     assert_eq!(snapshot["layout.window_corner_radius"], json!(20));
     assert_eq!(snapshot["metrics.sidebar_width"], json!(260));
     assert_eq!(snapshot["dark"]["card"], json!("#112233"));
@@ -244,11 +230,12 @@ fn patches_merge_nulls_clear_and_reset_replaces() {
     apply_json(r##"{"space.m": 12, "radius.card": 3, "colors": {"accent": "#FF0000"}}"##)
         .expect("first patch");
     apply_json(r#"{"space.s": 9}"#).expect("second patch");
-    assert_eq!((space::m(), space::s(), radius::card()), (12.0, 9.0, 3.0));
+    let steps = || (space::live(space::M), space::live(space::S));
+    assert_eq!((steps(), radius::card()), ((12.0, 9.0), 3.0));
     assert_eq!(base_roles(true).accent, RgbaColor::rgba8(255, 0, 0, 1.0));
 
     apply_json(r#"{"space.m": null, "colors": {"accent": null}}"#).expect("clearing patch");
-    assert_eq!((space::m(), space::s()), (space::M, 9.0));
+    assert_eq!(steps(), (space::M, 9.0));
     assert_ne!(base_roles(true).accent, RgbaColor::rgba8(255, 0, 0, 1.0));
 
     apply_json(r#"{"reset": true, "space.xl": 18}"#).expect("replacing patch");
@@ -272,8 +259,8 @@ fn a_bad_patch_changes_nothing_and_says_why() {
             "space.zz isn't a dev token",
         ),
         (
-            r#"{"space.s": 4, "spring.pill_damping": 9}"#,
-            "spring.pill_damping must be a number from 0.05 to 4",
+            r#"{"space.s": 4, "spring.snappy_damping": 9}"#,
+            "spring.snappy_damping must be a number from 0.05 to 4",
         ),
         (
             r#"{"metrics.row_height": "tall"}"#,
@@ -321,8 +308,9 @@ fn every_change_moves_the_theme_revision() {
 fn overrides_stay_on_the_thread_that_set_them_under_test() {
     let _clean = clean();
     apply_json(r#"{"space.m": 30}"#).expect("patch");
-    let elsewhere = std::thread::spawn(space::m).join().expect("thread");
-    assert_eq!((space::m(), elsewhere), (30.0, space::M));
+    let m = || space::live(space::M);
+    let elsewhere = std::thread::spawn(m).join().expect("thread");
+    assert_eq!((m(), elsewhere), (30.0, space::M));
 }
 
 #[test]

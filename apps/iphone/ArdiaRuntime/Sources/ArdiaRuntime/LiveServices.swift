@@ -81,13 +81,13 @@ public final class LiveServices {
       downloadsDirectory: DownloadCenter.standardDirectory(),
       actions: LibraryActions(
         cancelDownload: { [weak web] id in web?.downloads.cancel(activityID: id) },
-        retryDownload: { [weak model] url in
-          guard let model else { return false }
-          return LiveLibrarySource.retryDownload(url, model: model)
+        retryDownload: { [weak web, weak model] id, url in
+          guard let model, let web else { return false }
+          return LiveLibrarySource.retryDownload(id, from: url, model: model, web: web)
         },
         retryPrivateDownload: { [weak web, weak model] id in
-          guard let model, let downloads = web?.downloads else { return false }
-          return LiveLibrarySource.retryPrivateDownload(id, model: model, downloads: downloads)
+          guard let model, let web else { return false }
+          return LiveLibrarySource.retryPrivateDownload(id, model: model, web: web)
         },
         bookmarks: { [weak sync, weak deckSource] in
           guard let profiles = sync?.view?.profiles else { return nil }
@@ -159,7 +159,9 @@ public final class LiveServices {
     watchChosenLook()
     watchTabsInUse()
     watchArchiveInterval()
-    web.downloads.observer = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
+    let recorder = DownloadRecorder(runtime: runtime, forwardingTo: web.downloads.observer)
+    web.downloads.observer = recorder
+    LiveLibrarySource.clearsUpRetries(of: web, in: runtime, recorder: recorder)
     web.downloads.acceptCancels(from: .shared)
     notifications.watch(web.downloads)
     settings.hooks = SettingsHooks(

@@ -3,8 +3,9 @@ use std::path::Path;
 
 use ardia_state::ProfileId;
 use ardia_state::persistence::session::LoadOptions;
+use ardia_state::platform::current_default_sources;
 use ardia_state::settings::{PeekModifier, RETIRED_SETTING_KEYS, Settings, SplitLinkModifier};
-use ardia_state::shortcuts::{Platform, Shortcut, default_sources};
+use ardia_state::shortcuts::Shortcut;
 use serde_json::{Map, Value};
 
 use crate::plugins::defaults::{CONFIG_FILE, CONFIG_SETTING_KEYS, same_value};
@@ -474,9 +475,8 @@ pub fn config_shortcuts(
             )],
         );
     };
-    let platform = Platform::current();
-    let statics = default_sources(platform, &[]);
-    let known = default_sources(platform, profiles);
+    let statics = current_default_sources(&[]);
+    let known = current_default_sources(profiles);
     let mut overrides = current.clone();
     let mut problems = Vec::new();
     for (id, value) in given {

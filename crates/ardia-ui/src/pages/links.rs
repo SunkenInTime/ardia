@@ -3,10 +3,12 @@ use std::sync::Arc;
 use ardia_state::splits::SplitSide;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserState, NewTab, ProfileId, TabId, WindowId};
-use gpui::{App, AsyncApp};
+use gpui::{App, AsyncApp, Div, SharedString, Stateful, Styled};
 
 use crate::host::{Confirmation, UiHost};
-use crate::pages::history_model::MANY_LINKS;
+use crate::look::Palette;
+use crate::pages::history_model::{MANY_LINKS, host_label};
+use crate::primitives::controls::PushButton;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenMode {
@@ -40,6 +42,25 @@ pub fn open_mode_for(platform: bool, shift: bool, alt: bool, middle: bool) -> Op
     } else {
         OpenMode::Current
     }
+}
+
+pub(crate) fn site_link(
+    id: SharedString,
+    url: &str,
+    p: &Palette,
+    host: &Arc<dyn UiHost>,
+    window: &WindowId,
+    tab: &TabId,
+) -> Option<Stateful<Div>> {
+    if url.is_empty() {
+        return None;
+    }
+    let (host, window, tab) = (host.clone(), window.clone(), tab.clone());
+    let (label, url) = (SharedString::from(host_label(url)), url.to_owned());
+    let link = PushButton::subtle_link(id, label, p, move |_, _, _| {
+        open_url(&host, &window, &tab, &url, OpenMode::Foreground)
+    });
+    Some(link.truncate())
 }
 
 pub(crate) fn private_window(state: &BrowserState, window: &WindowId) -> bool {

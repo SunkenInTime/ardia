@@ -272,6 +272,23 @@ test("an issue the pull request closes counts as closed, even when it leaves the
   assert.equal(calls.length, 2);
 });
 
+test("a used-up GitHub limit is waited out instead of failing the pull request, and any other refusal still fails", async () => {
+  const refs = new Map([[1, ["a.json x"]]]);
+  let at = Date.UTC(2026, 11, 25, 14, 43);
+  const waits = [];
+  const clock = { now: () => at, sleep: async (ms) => { waits.push(ms); at += ms; }, random: () => 0, log: () => {} };
+  const headers = new Headers({ "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(at / 1000 + 900) });
+  const limited = { status: 200, headers, json: async () => ({ errors: [{ type: "RATE_LIMIT", code: "graphql_rate_limit", message: "API rate limit already exceeded for site ID installation." }] }) };
+  const closesNothing = { status: 200, json: async () => ({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } } } }) };
+  const answers = [limited, closesNothing];
+  const asked = { refs, repository: "o/n", token: "t", pullRequest: 7, tablesChanged: false, clock };
+  assert.deepEqual(await checkOpenIssues({ ...asked, request: async () => answers.shift() }), []);
+  assert.deepEqual(waits, [900_000]);
+  const denied = { status: 401, headers: new Headers(), json: async () => ({ message: "Bad credentials" }) };
+  await assert.rejects(checkOpenIssues({ ...asked, request: async () => denied }), /HTTP 401.*Bad credentials/);
+  assert.equal(waits.length, 1);
+});
+
 test("an iPhone setting that nothing reads can't be claimed as working", () => {
   const unread = extractUnreadPhoneSettings("  static let unreadSettings: Set<SettingsKey> = [.barTint, .collapseBottomBar]\n");
   assert.deepEqual(unread, ["barTint", "collapseBottomBar"]);

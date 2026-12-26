@@ -63,7 +63,7 @@ final class SiteServer {
   }
 }
 
-@Suite("The core stores a page's title with that page's address", .serialized, .timeLimit(.minutes(2)))
+@Suite("The core stores a page's title with that page's address", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct PageTitleCommitTests {
   static func waitUntil(_ what: String, _ stored: () -> [String], _ isTrue: ([String]) async -> Bool) async throws {
     let deadline = Date.now.addingTimeInterval(30)
@@ -207,7 +207,7 @@ struct PageTitleCommitTests {
   }
 }
 
-@Suite("Back and Forward keep the tab's history while another site's page is waiting", .serialized, .timeLimit(.minutes(2)))
+@Suite("Back and Forward keep the tab's history while another site's page is waiting", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct StepWhileWaitingTests {
   static func history(_ view: WKWebView) -> [[URL]] {
     let list = view.backForwardList

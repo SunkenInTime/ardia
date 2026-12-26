@@ -127,6 +127,10 @@ impl AppCoordinator {
             ardia_telemetry::counts::count("bookmarklets_refused");
             return;
         }
+        if crate::webkit::page::run_bookmarklet(tab, &script) {
+            ardia_telemetry::counts::count("bookmarklet_runs");
+            return;
+        }
         let Some(engine_tab) = self.engine_tab(tab) else {
             ardia_telemetry::counts::count("bookmarklets_refused");
             return;

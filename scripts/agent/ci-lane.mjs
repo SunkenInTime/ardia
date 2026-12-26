@@ -69,7 +69,7 @@ export async function waitForLane(git, { now = Date.now, sleep = (ms) => new Pro
     const lane = readLane(git);
     if (lane.unread) log(`ci-lane: couldn't read the switch, so nothing waits (${lane.unread.slice(0, 160)})`);
     if (!held(lane, now())) return;
-    if (said !== lane.until) log(`ci-lane: CI is held for a release until ${lane.until} (${lane.reason}); waiting. The InstaBox and mini2 are free of this.`);
+    if (said !== lane.until) log(`ci-lane: CI is held for a release until ${lane.until} at the latest (${lane.reason}); waiting. This run starts by itself when the hold ends.`);
     said = lane.until;
     await sleep(Math.min(POLL_MS, Date.parse(lane.until) - now()));
   }

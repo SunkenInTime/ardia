@@ -22,11 +22,11 @@ test("a wait on the PR checked out here waits for this checkout's HEAD, never th
   const waiter = spawn(ciStatus, ["--wait", "7", "--until", "green", "--deadline", "30"], { env, cwd: checkout, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   waiter.stdout.on("data", (chunk) => (out += chunk));
-  const exited = new Promise((resolve) => waiter.on("exit", resolve));
+  const closed = new Promise((resolve) => waiter.on("close", resolve));
   setPrs(pr(7, { state: "PENDING", head: pushed, checks: [["build", "IN_PROGRESS", null]] }));
   await until(() => readFileSync(join(cacheOf(env), "status.json"), "utf8").includes(pushed), 15_000, "the poller to see the pushed head");
   setPrs(pr(7, { state: "SUCCESS", head: pushed, checks: [["build", "COMPLETED", "SUCCESS"]] }));
-  assert.equal(await exited, 0);
+  assert.equal(await closed, 0);
   assert.match(out, new RegExp(`head ${pushed.slice(0, 12)}`));
 });
 

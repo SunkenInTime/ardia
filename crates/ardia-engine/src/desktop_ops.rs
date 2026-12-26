@@ -523,6 +523,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .map(|_| ())
     }
 
+    pub(super) fn note_page_in_front(&self, window: EngineWindowId, key: &str) -> EngineResult<()> {
+        self.now(
+            "window.op",
+            self.window_target(window, json!({ "op": "pageInFront", "key": key })),
+        )
+        .map(|_| ())
+    }
+
     fn open_by_op(
         &self,
         window: EngineWindowId,
@@ -2068,6 +2076,7 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert_eq!(v1.engine.unsupported_ops(), 5);
+        answer(&v1.host, "peek.config ", json!({ "error": "unsupported" }));
         assert!(matches!(
             v1.engine.set_link_keys("alt", "shift"),
             Err(EngineError::Unsupported(_))
@@ -2122,6 +2131,22 @@ mod tests {
             .tab_command(v2.tab, TabCommand::ResolveUnresponsive { terminate: true })
             .unwrap();
         assert_eq!(v2.engine.unsupported_ops(), 5);
+        v2.engine.set_link_keys("alt", "altShift").unwrap();
+        assert_eq!(
+            last(&v2.host),
+            (
+                "peek.config".into(),
+                json!({ "peek": "alt", "split": "altShift" }),
+                0
+            )
+        );
+        assert_eq!(v2.engine.unsupported_ops(), 5);
+        answer(&v2.host, "peek.config ", json!({ "error": "unsupported" }));
+        assert!(matches!(
+            v2.engine.set_link_keys("shift", "altShift"),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(v2.engine.unsupported_ops(), 6);
     }
 
     #[test]
@@ -2324,6 +2349,17 @@ mod tests {
             (last(&s.host).0.as_str(), last(&s.host).1["op"].as_str()),
             ("profile.op", Some("clearBrowsingData"))
         );
+        for refusal in [json!({ "ok": false }), json!({}), Value::Null] {
+            answer(&s.host, "profile.op clearBrowsingData", refusal.clone());
+            let cleared = s
+                .engine
+                .clear_browsing_data(s.profile, &[BrowsingDataKind::Cache], None)
+                .block();
+            assert!(
+                matches!(cleared, Err(EngineError::BadReply(_))),
+                "{refusal}: {cleared:?}"
+            );
+        }
 
         sink(
             "tab",

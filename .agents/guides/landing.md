@@ -37,14 +37,12 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      That never exempts a change under golden rules 3 to 5, which the gate doesn't check: see `ui-approved` under
      [Opt-in, holds and waivers](#opt-in-holds-and-waivers);
    - Vouch labelled the author `vouch:trusted`;
-   - Codex (`chatgpt-codex-connector`) reviewed the head: its review summary comment reads completed on the head
-     commit with no unresolved findings (or the PR has `codex-waived`). `gate.serve()` polls Codex on waiting `land` PRs
-     every minute, and the PR shepherd wakes `Land` if a quiet PR's verdict changes later.
-     That summary can stay on running after the review ended (#13398). Once Codex has said nothing for 15 minutes the gate
-     says so: comment `@codex review` again, unless a maintainer chose another review
-     ([waivers](#opt-in-holds-and-waivers)). Codex's own result comment never counts, because it names only the first
-     ten characters of the commit;
-     CodeRabbit and Greptile checks are advisory: pending, failed or rate-limited, they never block the gate;
+   - CodeRabbit (`coderabbitai`) reviewed the head cleanly (`SUCCESS`, `NEUTRAL`, or `SKIPPED` with `No files to review`)
+     with zero unresolved CodeRabbit review threads (an already-completed clean Codex review on the head, or `ai-review-waived`
+     / `codex-waived`, also satisfies the AI review). `gate.serve()` polls checks and threads on waiting `land` PRs every
+     minute, and the PR shepherd wakes `Land` if a quiet PR's verdict changes later. If CodeRabbit is paused, skipped by
+     config/labels, cancelled, failed, or left unresolved threads, comment `@coderabbitai review` or resolve its threads;
+     Greptile checks are advisory and never block the gate;
    - the PR carries `land`, has no `hold` label and isn't a draft;
    - its author isn't unvouched or denounced. An unvouched author's PR lands only by a maintainer's hand, even after
      `run-ci`.
@@ -56,11 +54,14 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
      read it first. The gate ignores the runs it left on older PRs, whatever they say.
    - `Land` has two jobs that write verdicts. `evaluate` runs on each `pull_request_target` event and judges only that
      PR's head. Its concurrency group is per PR, so PRs never wait for each other, and a newer event on a PR replaces
-     the one still running. `sweep` runs on the 15-minute schedule and on `workflow_dispatch` (the PR shepherd
+     the one still running. When GitHub's API limit is used up it waits up to 20 minutes for the reset and judges the
+     head then, holding up no other PR. `sweep` runs on the 15-minute schedule and on `workflow_dispatch` (the PR shepherd
      dispatches it when a PR's verdict drifted or still waits and no sweep is active). It alone notices a check or a
-     Codex review that finished: `gate.serve()` reads every PR labelled `land` and every PR updated since its last pass
-     once a minute while one of them waits, for up to 50 minutes. `Land` does not subscribe to `workflow_run`,
-     `check_run` or `issue_comment`, which avoids a run for every finished check.
+     Codex review that finished: once a minute while a PR waits, for up to 50 minutes, `gate.serve()` lists every PR
+     labelled `land` and every PR updated since its last pass, and reads in full only those whose checks, comments,
+     threads, head or base changed, or that it last read 10 minutes ago. It pauses while the GraphQL budget is low.
+     `Land` does not subscribe to `workflow_run`, `check_run` or `issue_comment`, which avoids a run for every finished
+     check.
      The two jobs can judge one head at once, so after writing a green the gate reads the head again and replaces the
      green if a `hold`, a failure or anything else arrived meanwhile.
      A sweep that gets no answer from GitHub for 2 minutes ends, and the next one starts over. A cancelled
@@ -91,14 +92,14 @@ or calls a script other than its reviewed entry point.
 - `land`: the author's opt-in. Without it the Land gate fails and the shepherd leaves the PR alone (no stall note,
   no JSON merge, no flake re-run). `scripts/agent/land <pr>` adds it.
 - `hold`: overrides `land`. The Land gate fails while it's on. Take it off and the PR lands as soon as it's green.
-- `codex-waived`: land without a passing Codex review of the head. Use it in one of two cases:
-  - Codex skipped the head, failed to run or is down, and no maintainer chose another review;
-  - a maintainer asks for another review instead, for example because `@codex review` would use their own Codex plan.
+- `ai-review-waived` (or legacy `codex-waived`): land without a passing AI review of the head. Use it in one of two cases:
+  - CodeRabbit skipped the head, failed to run or is down, and no maintainer chose another review;
+  - a maintainer asks for another review instead.
     The label comes last, once all three hold: a reviewer who didn't write the change (another agent or a person) read
     this head, its real findings are fixed, and the PR's description or a comment on it says who reviewed which commit
     and what they found. Before merging, whoever merges checks that this note names the exact head they merge. The
     gate can't: the label stays on after any push, the shepherd's included, and a new head needs its own review and
-    note. While that review is pending, don't comment `@codex review`. For this case, an agent adds the label only
+    note. For this case, an agent adds the label only
     when a maintainer tells it to in chat.
 
   A leftover `greptile-waived` label does nothing.
@@ -130,7 +131,7 @@ visual proof in the description) and GitHub's rendered HTML description (`bodyHT
 description re-checks it. A file list GitHub can't page to the end (no cursor, a cursor that doesn't move, or a
 changed total count) waits instead of passing.
 
-- **UI files.** `crates/ardia-ui/src/**` and `crates/ardia-theme/src/**` Rust; `apps/browser/src/components/**`;
+- **UI files.** `crates/ardia-ui/src/**` and `crates/ardia-theme/src/**` Rust;
   `apps/iphone` and `apps/android` source, layouts and images; `apps/site/src/**` pages, components,
   styles, scripts and assets; `packages/shaders` `src` (except generated native types), `assets` and `windows`
   source, pages and images. Android XML counts only under UI resource directories (`res/layout*`, `drawable*`,
@@ -183,8 +184,13 @@ request activity, so during a quiet stretch with no PR events the board can stil
 - **Cache prunes.** When GitHub's Actions cache passes 7.5 GB it dispatches `caches.yml`, then waits 30 minutes before
   the next dispatch, since a prune stops just under the same 7.5 GB. Past 8.5 GB it dispatches on every run. The time of the
   last dispatch is `state.cachePruneAt` in `board.json`, so the wait costs no API call.
+- **Windows app cache.** When `main` hasn't saved the x64 app cache for 45 minutes it dispatches `windows.yml` with
+  `build=x64-app` (`.agents/guides/ci-runners.md`). Its last dispatch is `state.windowsAppBuildAt` in `board.json`,
+  and it also reads the workflow's own run history first, in case that write failed.
 - **The PR board.** It writes `board.json` to the `pr-board` branch: each PR updated in the last 3 days, with its
   head, Land gate verdict and reasons, open threads, conflicts, auto-merge and stalled reasons.
+  A PR that isn't queued and hasn't changed keeps its entry without being read again, and a low GraphQL budget leaves
+  the whole board, `generatedAt` included, as it was (`.agents/guides/ci-api-budget.md`).
   `scripts/agent/land --board` lists what's stuck. Run the workflow with `dry_run` to see what it would do.
 
 ## API budget

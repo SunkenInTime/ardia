@@ -3,7 +3,7 @@
 #
 #   scripts/agent/run [--check] [--wait SECS] [--as WHO] [--local | --ci] [--artifact PATH]
 #                     [--runner macos|macos-26|macos-15|ubuntu|ubuntu-24.04|windows|windows-latest|windows-arm] [--download RUN_ID/NAME]… [--timeout SECS]
-#                     -- <command> [args…]
+#                     [--fail-on-revert PATH]… -- <command> [args…]
 #   scripts/agent/run -h | --help
 #
 # Local first: the command runs under `scripts/agent/locked cargo` (--check for fmt, clippy and test runs before a push)
@@ -15,7 +15,7 @@
 # with GPUI_CHECKS_HERE=1, so a gpui-checks.sh in it checks in that slot instead of handing itself back to
 # scripts/agent/run. For another Mac or CI the working tree (tracked changes and new files that aren't ignored,
 # secrets-like names and files over 5 MB left out) is committed as a snapshot. For CI it is pushed to
-# agent-check/<nonce>, and the Agent check workflow (.github/workflows/agent-check.yml, dispatched on main so the
+# agent-check/<nonce>, for up to 3 minutes when the network drops, and the Agent check workflow (.github/workflows/agent-check.yml, dispatched on main so the
 # workflow is main's) runs the command from the repository root on Blacksmith's macOS 27. That run restores the Cargo cache
 # the GPUI workflow saved on main for the same runner, never writes one, and deletes the branch when it ends. To reuse
 # that cache it builds tests with the GPUI jobs' test profile: no debug info, so backtraces carry no line numbers.
@@ -31,7 +31,7 @@
 #   --runner ubuntu-24.04  run it on GitHub's Ubuntu 24.04 instead (for tests that require GitHub's runner); always on CI.
 #   --runner macos-26|macos-15  run it on GitHub's Mac with that macOS, to try something on an older one; always on CI,
 #                    without the Cargo cache, which was built on macOS 27. GitHub runs five Macs at a time for the whole
-#                    org, so these can queue.
+#                    org, so these can queue. A command that builds Rust there gets a warning, since it compiles cold.
 #   --runner windows|windows-latest|windows-arm  run it under Git Bash with the MSVC Rust toolchain on Blacksmith's Windows
 #                    Server 2025 (x64), GitHub's windows-latest (x64) or windows-11-arm (Arm64); these always go to CI.
 #                    Use windows-latest for what needs the desktop, such as film-flow. Windows clippy and tests, then
@@ -49,9 +49,19 @@
 #   --artifact PATH  a repository-relative file or folder the command makes; a CI run sends it back to the same path
 #                    when it passes, a --host run (rsync) whatever its status if the command made or changed it;
 #                    target/… is read from that slot's CARGO_TARGET_DIR only when the command passes and wrote it.
+#                    Its download from CI may take AC_RUN_DOWNLOAD_TIMEOUT seconds (default 600) and is tried twice.
 #   --download RUN_ID/NAME  an artifact of another run in this repository, such as 50951110938/linux-ci-bins-x64, that
 #                    CI puts in $AGENT_DOWNLOADS/RUN_ID/NAME before the command starts; give it once per artifact. It
 #                    always goes to CI, and the command itself never gets a GitHub token.
+#   --fail-on-revert PATH  prove that the command needs the fix in PATH, a repository-relative file or folder; give it
+#                    once per path. In a scratch checkout it runs the command twice: first as it is, which has to pass,
+#                    then with PATH as it was where this branch left origin/main, which has to fail. The run passes only
+#                    then. Name only files that origin/main has: a new file would go away, and its tests with it, so a
+#                    path that holds one is refused, and so is a path that reverts no line. `cargo test` has to build
+#                    without the fix, too; give it as the command itself, not inside a script, and with --lib,
+#                    --test NAME or another target, since doctests can't be built on their own.
+#                    It goes to CI, or to --host, and can't take --local or --artifact:
+#                    scripts/agent/run --fail-on-revert crates/ardia-fs/src/lib.rs -- cargo test -p ardia-app --lib replaced
 #   --timeout SECS   how long to wait for the CI or --host run (default 5400). Run this with run_in_background.
 # agent-check/<nonce> is public, so before anything is pushed there a run stops with 65 when a file named PRIVATE is
 # anywhere in the worktree (ignored or not) or in a folder above it up to the main checkout, or when a commit that isn't
@@ -81,14 +91,14 @@ say() { printf 'run: %s\n' "$*" >&2; }
 here="$(cd "$(dirname "$0")" && pwd -P)"
 . "$here/../lib/current-copy.sh"
 refuse_old_copy "$0"
-check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads=""
+check=0 wait="" as="${AC_LOCKED_AS:-}" mode=auto artifact="" runner=macos runner_given=0 timeout=5400 host="" downloads="" reverts=()
 while [[ $# -gt 0 && "$1" != "--" ]]; do
   case "$1" in
     -h | --help) help ;;
     --check) check=1; shift ;;
     --local) mode=local; shift ;;
     --ci) mode=ci; shift ;;
-    --wait | --as | --artifact | --runner | --timeout | --host | --download)
+    --wait | --as | --artifact | --runner | --timeout | --host | --download | --fail-on-revert)
       [[ $# -ge 2 ]] || { say "$1 needs a value"; usage; }
       case "$1" in
         --host)
@@ -100,6 +110,12 @@ while [[ $# -gt 0 && "$1" != "--" ]]; do
         --artifact) artifact=$2 ;;
         --runner) runner=$2 runner_given=1 ;;
         --timeout) timeout=$2 ;;
+        --fail-on-revert)
+          revert=${2#./}
+          while [[ "$revert" == ?*/ ]]; do revert=${revert%/}; done
+          [[ -n "$revert" && "$revert" != . && "$revert" != /* && "/$revert/" != */../* ]] || { say "--fail-on-revert takes a path inside the repository"; usage; }
+          reverts+=("$revert")
+          ;;
         --download)
           [[ "$2" =~ ^[0-9]{1,20}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$ ]] || { say "--download takes RUN_ID/NAME, like 50951110938/linux-ci-bins-x64"; usage; }
           downloads="${downloads:+$downloads }$2"
@@ -115,6 +131,11 @@ done
 if [[ -n "$downloads" ]]; then
   [[ $mode != local && -z "$host" ]] || { say "--download works only on CI, so it can't take --local or --host"; usage; }
   mode=ci
+fi
+if ((${#reverts[@]} > 0)); then
+  [[ $mode != local ]] || { say "--fail-on-revert changes the checkout it runs in, so it can't take --local"; usage; }
+  [[ -z "$artifact" ]] || { say "--fail-on-revert ends without the fix, so what it leaves can't come back as an --artifact; run the command once more for that"; usage; }
+  [[ -n "$host" ]] || mode=ci
 fi
 if [[ -n "$host" ]]; then
   [[ $mode == auto ]] || { say "--host can't go with --local or --ci"; usage; }
@@ -336,10 +357,27 @@ if [[ $mode == ci && $runner_given == 0 ]]; then
   fi
 fi
 
+names_a_rust_build() {
+  local text="$*" word first shell='^#!.*[/ ](ba|z)?sh( |$)'
+  local builds='(^|[^A-Za-z0-9_.-])(cargo|rustc|gpui-checks\.sh|build-gpui[a-z-]*\.sh|build-xcframework\.sh|film-flow|film-macos-app)([^A-Za-z0-9_.-]|$)'
+  set -f
+  if [[ "$text" =~ $builds ]]; then echo "${BASH_REMATCH[2]}"; return; fi
+  for word in ${text//[\"\'\;\(\)\&\|]/ }; do
+    if [[ ! -f "$word" || $(wc -c <"$word") -ge 262144 ]] || ! LC_ALL=C grep -Iq . "$word"; then continue; fi
+    read -r first <"$word"
+    [[ "$word" == *.sh || "$first" =~ $shell ]] || continue
+    if [[ "$(<"$word")" =~ $builds ]]; then echo "${BASH_REMATCH[2]}"; return; fi
+  done
+}
+if [[ $runner == macos-26 || $runner == macos-15 ]]; then
+  rust_build=$(names_a_rust_build "$@")
+  [[ -z "$rust_build" ]] || say "warning: $runner has no Rust build cache, so what $rust_build compiles there starts cold and takes 15 minutes or more, against about 5 on --runner macos. Use --runner macos unless the command needs $runner itself; sending it anyway"
+fi
+
 index=$(mktemp "${TMPDIR:-/tmp}/agent-run-index.XXXXXX") || exit 1
 cleanup_index() { rm -f "$index"; }
 trap cleanup_index EXIT
-cp "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
+cp -p "$(git rev-parse --git-path index)" "$index" 2>/dev/null || true
 GIT_INDEX_FILE="$index" git add -u >/dev/null 2>&1
 skipped=()
 untracked=()
@@ -391,6 +429,30 @@ snapshot_failed() {
 }
 tree=$(GIT_INDEX_FILE="$index" git write-tree) || snapshot_failed "couldn't snapshot the working tree"
 head=$(git rev-parse -q --verify 'HEAD^{commit}') || snapshot_failed "another Mac or CI needs a commit to snapshot on"
+add_revert_check() {
+  local base revert added patch folder check_blob patch_blob
+  [[ "$command_line" != *gpui-checks.sh* ]] || { say "--fail-on-revert can't tell a failing test from code that doesn't build inside gpui-checks.sh; give it the cargo test command itself"; exit 64; }
+  base=$(git merge-base "$head" origin/main 2>/dev/null) || { say "--fail-on-revert needs origin/main to know what was there before; nothing was sent"; exit 1; }
+  for revert in "${reverts[@]}"; do
+    added=$(git --literal-pathspecs diff-tree -r --name-only --no-renames --diff-filter=A "$base" "$tree" -- "$revert") || exit 1
+    if [[ -n "$added" ]]; then
+      say "--fail-on-revert $revert would take away ${added//$'\n'/, }, which origin/main (${base:0:12}) doesn't have, and any test in it. Name only the changed files that were there before. Nothing was sent"
+      exit 64
+    fi
+    [[ -n $(git --literal-pathspecs diff-tree -r --numstat --no-renames "$tree" "$base" -- "$revert" | awk '$1 != "0" || $2 != "0"') ]] && continue
+    say "--fail-on-revert $revert would revert no line: it is the same as in origin/main (${base:0:12}), or there is no such path. Nothing was sent"
+    exit 64
+  done
+  patch=$(mktemp "${TMPDIR:-/tmp}/agent-run-revert.XXXXXXXX") || exit 1
+  folder=.agent-revert.${patch##*.}
+  git --literal-pathspecs diff-tree -r -p --binary --full-index --no-renames "$tree" "$base" -- "${reverts[@]}" >"$patch" &&
+    patch_blob=$(git hash-object -w --no-filters -- "$patch") && check_blob=$(git hash-object -w --no-filters -- "$here/revert-check") &&
+    GIT_INDEX_FILE="$index" git update-index --add --cacheinfo "100644,$check_blob,$folder/check" --cacheinfo "100644,$patch_blob,$folder/patch" &&
+    tree=$(GIT_INDEX_FILE="$index" git write-tree) || { rm -f "$patch"; say "couldn't prepare the revert; nothing was sent"; exit 1; }
+  rm -f "$patch"
+  command_line="bash $folder/check $folder $command_line"
+}
+((${#reverts[@]} == 0)) || add_revert_check
 if [[ "$tree" == "$(git rev-parse 'HEAD^{tree}')" ]]; then
   commit=$head
 else
@@ -766,9 +828,37 @@ branch="agent-check/$nonce"
 say "$blocked; sending it to CI"
 list_what_goes_public
 [[ ! -x "$here/ci-lane" ]] || "$here/ci-lane" wait || say "couldn't check whether a release holds CI; going on"
-push_snapshot() { git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1; }
-if ! push_error=$(push_snapshot) && ! push_error=$(push_snapshot); then
-  say "couldn't push $branch to origin after two tries; CI can't take it. git said: ${push_error:-nothing}"
+push_snapshot() {
+  LC_ALL=C GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME="${AC_RUN_PUSH_STALL:-60}" \
+    git push -q --no-verify origin "$commit:refs/heads/$branch" 2>&1
+}
+waiting_helps() {
+  local network='too slow|could not resolve|name resolution|failed to connect|could(n.t| not) connect|connection (was |is )?(reset|refused|closed|timed out)|timed out|network is (unreachable|down)|no route to host|empty reply from server|early eof|remote end hung up|rpc failed|(recv|send) failure|ssl_error_syscall|gnutls_handshake|returned error: (429|5[0-9][0-9])|http (429|5[0-9][0-9])|internal server error'
+  local refused='authentication failed|permission denied|permission to .* denied|could not read (username|password)|repository not found|(returned error:|http) 4(0[0-79]|1[0-9]|2[0-8]|[3-9][0-9])'
+  ! grep -qiE "$refused" <<<"$1" && grep -qiE "$network" <<<"$1"
+}
+push_until=$(($(date +%s) + 180))
+push_pause=2
+pushes=0
+try_push() {
+  pushes=$((pushes + 1))
+  push_error=$(push_snapshot)
+}
+try_push
+pushed=$?
+if ((pushed != 0)) && ! waiting_helps "$push_error"; then
+  try_push
+  pushed=$?
+fi
+while ((pushed != 0 && $(date +%s) + push_pause <= push_until)) && waiting_helps "$push_error"; do
+  say "couldn't reach origin (${push_error%%$'\n'*}); trying again in ${push_pause}s"
+  sleep "$push_pause"
+  push_pause=$((push_pause * 2 < 30 ? push_pause * 2 : 30))
+  try_push
+  pushed=$?
+done
+if ((pushed != 0)); then
+  say "couldn't push $branch to origin after $pushes tries; CI can't take it. git said: ${push_error:-nothing}"
   exit 75
 fi
 delete_branch() { git push -q --no-verify origin --delete "$branch" >/dev/null 2>&1 || true; }
@@ -853,31 +943,70 @@ logs="${TMPDIR:-/tmp}/ardia-agent-run-logs"
 [[ ! -d "$logs" ]] || find "$logs" -name '*.log' -mtime +7 -delete 2>/dev/null
 digest_flags=()
 [[ "$conclusion" == success ]] || digest_flags=(--failed)
-if gh run view "$run_id" --log 2>/dev/null | "$here/ci-log-digest.mjs" --save "$logs/$run_id.log" ${digest_flags[@]+"${digest_flags[@]}"}; then
+mkdir -p "$logs"
+raw="$logs/$run_id.raw.log" kept="$logs/$run_id.log"
+keep_raw() { mv -f "$raw" "$kept" || kept=$raw; }
+gh run view "$run_id" --log >"$raw" 2>/dev/null
+for _ in 1 2; do
+  "$here/ci-log-digest.mjs" --save "$logs/$run_id.log" ${digest_flags[@]+"${digest_flags[@]}"} <"$raw"
+  digested=$?
+  ((digested == 0 || digested == 3)) && break
+done
+if ((digested == 0)); then
   say "whole output in $logs/$run_id.log"
+elif ((digested == 3)) && [[ -s "$raw" ]]; then
+  keep_raw
+  say "the log holds no output of the command; all GitHub sent is in $kept"
+elif [[ -s "$raw" ]]; then
+  tail -n 120 "$raw"
+  keep_raw
+  say "scripts/agent/ci-log-digest.mjs couldn't read the log (exit $digested), so these are its last lines as GitHub sent them; the whole log is in $kept"
 else
   say "GitHub gave no output for this run; try later: gh run view $run_id --log"
 fi
+[[ "$kept" == "$raw" ]] || rm -f "$raw"
 
+download_seconds=${AC_RUN_DOWNLOAD_TIMEOUT:-600}
+[[ "$download_seconds" =~ ^[1-9][0-9]{0,5}$ ]] || download_seconds=600
+fetch_artifact() {
+  local attempt problem answered
+  for attempt in 1 2; do
+    fetched=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-artifact.XXXXXX") || exit 1
+    problem=$("$here/deadline" --timeout "$download_seconds" -- gh run download "$run_id" -n "agent-check-$nonce" -D "$fetched" 2>&1 >/dev/null)
+    answered=$?
+    ((answered == 0)) && [[ -f "$fetched/artifact.tgz" ]] && return 0
+    rm -rf "${fetched:?}"
+    [[ "$problem" != *"no valid artifacts found"* && "$problem" != *"no artifact matches"* ]] || return 1
+    if ((answered == 124)); then problem="it took over ${download_seconds}s"; else problem=${problem%%$'\n'*}; fi
+    say "the artifact didn't download (${problem:-exit $answered})$( ((attempt == 1)) && echo "; trying once more")"
+  done
+  return 1
+}
+unpacked=1
 if [[ -n "$artifact" ]]; then
-  fetched=$(mktemp -d "${TMPDIR:-/tmp}/agent-run-artifact.XXXXXX") || exit 1
-  if gh run download "$run_id" -n "agent-check-$nonce" -D "$fetched" >/dev/null 2>&1 && [[ -f "$fetched/artifact.tgz" ]]; then
+  if fetch_artifact; then
     if tar -tzf "$fetched/artifact.tgz" | awk 'NR == 1 && /^\.\// { found = 1 } END { exit !found }'; then
-      mkdir -p "$top/$artifact" && tar -xzf "$fetched/artifact.tgz" -C "$top/$artifact"
+      into="$top/$artifact"
     else
-      mkdir -p "$(dirname "$top/$artifact")" && tar -xzf "$fetched/artifact.tgz" -C "$(dirname "$top/$artifact")"
+      into=$(dirname "$top/$artifact")
     fi
-    say "artifact in $top/$artifact"
+    if mkdir -p "$into" && tar -xzf "$fetched/artifact.tgz" -C "$into"; then
+      say "artifact in $top/$artifact"
+      rm -rf "${fetched:?}"
+    else
+      say "couldn't unpack the artifact into $into, so what is there may be incomplete; the download is in $fetched/artifact.tgz"
+      unpacked=0
+    fi
   elif [[ "$conclusion" == success ]]; then
     say "the run passed but its artifact didn't download: gh run download $run_id -n agent-check-$nonce"
   else
     say "the failed run sent no artifact back"
   fi
-  rm -rf "$fetched"
 fi
 
 if [[ "$conclusion" != success ]]; then
   say "CI run failed ($conclusion): $url"
   exit 1
 fi
+((unpacked)) || { say "the CI run itself passed, but its artifact isn't in place: $url"; exit 1; }
 say "CI run passed: $url"

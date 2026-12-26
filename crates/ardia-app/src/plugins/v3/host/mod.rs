@@ -123,6 +123,7 @@ pub struct PluginCtx {
     pub audit: Arc<super::inspector::AccessAudit>,
     pub journal: Arc<super::event_journal::EventJournal>,
     pub stores: Arc<storage::ScopedStores>,
+    pub clearing: Arc<crate::plugins::secrets::Clearing>,
     emitters: Mutex<HashMap<(String, String), HostEmitter>>,
     runtime: Mutex<Option<ShellRuntime>>,
     io_threads: Arc<AtomicUsize>,
@@ -142,6 +143,7 @@ pub struct CtxParts {
     pub cdp_routes: Arc<cdp::Routes>,
     pub journal: Arc<super::event_journal::EventJournal>,
     pub profile_gate: Arc<storage::ProfileStoreGate>,
+    pub clearing: Arc<crate::plugins::secrets::Clearing>,
 }
 
 impl PluginCtx {
@@ -172,6 +174,7 @@ impl PluginCtx {
             audit: Arc::default(),
             journal: parts.journal,
             stores,
+            clearing: parts.clearing,
             emitters: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             io_threads: Arc::new(AtomicUsize::new(0)),
@@ -201,6 +204,7 @@ impl PluginCtx {
             audit: Arc::clone(&self.audit),
             journal: Arc::clone(&self.journal),
             stores: Arc::clone(&self.stores),
+            clearing: Arc::clone(&self.clearing),
             emitters: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             io_threads: Arc::new(AtomicUsize::new(0)),
@@ -390,6 +394,15 @@ pub fn options_arg(args: &[Value], index: usize) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+fn when_loaded(ctx: &Arc<PluginCtx>, start: fn(&Arc<PluginCtx>)) -> impl FnOnce() + Send + 'static {
+    let ctx = Arc::downgrade(ctx);
+    move || {
+        if let Some(ctx) = ctx.upgrade() {
+            start(&ctx);
+        }
+    }
+}
+
 pub fn modules(
     ctx: &Arc<PluginCtx>,
     pillars: Option<&Arc<super::pillars::Pillars>>,
@@ -405,9 +418,9 @@ pub fn modules(
         secrets::module(ctx),
         clipboard::module(ctx),
         worker::module(ctx),
-        browser::tabs_module_with_watch(ctx, true),
+        browser::tabs_module(ctx),
         browser::browser_module(ctx),
-        state::module_with_watch(ctx, true),
+        state::module(ctx),
         engine::module(ctx),
         cdp::module(ctx),
         shortcuts::module(ctx),
@@ -424,9 +437,9 @@ pub fn worker_modules(ctx: &Arc<PluginCtx>) -> Vec<HostModule> {
         net::module(ctx),
         secrets::module(ctx),
         clipboard::module(ctx),
-        browser::tabs_module_with_watch(ctx, true),
+        browser::tabs_module(ctx),
         browser::browser_module(ctx),
-        state::module_with_watch(ctx, true),
+        state::module(ctx),
         engine::module(ctx),
     ]
 }

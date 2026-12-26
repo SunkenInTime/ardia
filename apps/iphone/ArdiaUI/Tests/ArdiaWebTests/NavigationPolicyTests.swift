@@ -98,6 +98,12 @@ import Testing
     AppLinkCase(name: "a navigation the page started", page: "https://a.example/", target: "https://www.youtube.com/", linkTap: false, triesApp: false),
     AppLinkCase(name: "a link inside a frame", page: "https://a.example/", target: "https://www.youtube.com/", mainFrame: false, triesApp: false),
     AppLinkCase(name: "a link that downloads", page: "https://a.example/", target: "https://files.example/app.zip", download: true, triesApp: false),
+    AppLinkCase(
+      name: "a link to a file, not marked as a download", page: "https://a.example/", target: "https://github.com/a/b/releases/download/1/App.DMG?raw=1",
+      triesApp: false),
+    AppLinkCase(name: "a file with an encoded dot", page: "https://a.example/", target: "https://github.com/a/App%2Eapk", triesApp: false),
+    AppLinkCase(name: "a file with an encoded letter", page: "https://a.example/", target: "https://github.com/a/App.%61pk", triesApp: false),
+    AppLinkCase(name: "a dot in the address, not a file", page: "https://a.example/", target: "https://github.com/a/b.zip/issues", triesApp: true),
     AppLinkCase(name: "a plain http link", page: "https://a.example/", target: "http://www.youtube.com/", triesApp: false),
     AppLinkCase(name: "a tap on a page without a host", page: "about:blank", target: "https://www.youtube.com/", triesApp: false),
     AppLinkCase(name: "an App Store link keeps its own prompt", page: "https://a.example/", target: "https://apps.apple.com/app/id1", triesApp: false),

@@ -187,6 +187,22 @@ struct ClearOnLeavingTests {
     #expect(web.snapshots.image(for: "tab-0") == nil)
   }
 
+  @Test("Night Shade forgets which sites were visited and keeps the choices made for them")
+  func visitedHosts() throws {
+    let defaults = ScratchDefaults()
+    let sites = SiteStore(defaults: defaults)
+    let shade = NightShadeController(sites: sites, globalMode: { .automatic }, webViews: { [] }, defaults: defaults)
+    sites.setNightShade(.always, for: "chosen.example", isPrivate: false)
+    shade.recordTone(host: "visited.example", isPrivate: false, dark: true)
+    shade.forgetTones()
+    #expect(!shade.knownDark(for: "visited.example", isPrivate: false))
+    #expect(defaults.dictionary(forKey: NightShadeController.darkHostsKey) == nil)
+    #expect(shade.mode(for: "chosen.example", isPrivate: false) == .always)
+  }
+}
+
+@Suite("The app's own clear", .serialized, .clearsWebsiteData, .timeLimit(.minutes(1)))
+struct OwnClearTests {
   @Test("The app's own clear deletes the folder that holds visited sites' icons")
   func siteIcons() async throws {
     let folder = try #require(FaviconFiles.standardFolder())
@@ -208,18 +224,5 @@ struct ClearOnLeavingTests {
     #expect(!gone)
     #expect(await cookies.allCookies().contains { $0.name == "kept" })
     await cookies.deleteCookie(cookie)
-  }
-
-  @Test("Night Shade forgets which sites were visited and keeps the choices made for them")
-  func visitedHosts() throws {
-    let defaults = ScratchDefaults()
-    let sites = SiteStore(defaults: defaults)
-    let shade = NightShadeController(sites: sites, globalMode: { .automatic }, webViews: { [] }, defaults: defaults)
-    sites.setNightShade(.always, for: "chosen.example", isPrivate: false)
-    shade.recordTone(host: "visited.example", isPrivate: false, dark: true)
-    shade.forgetTones()
-    #expect(!shade.knownDark(for: "visited.example", isPrivate: false))
-    #expect(defaults.dictionary(forKey: NightShadeController.darkHostsKey) == nil)
-    #expect(shade.mode(for: "chosen.example", isPrivate: false) == .always)
   }
 }

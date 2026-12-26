@@ -2927,6 +2927,14 @@ NSDictionary<NSString *, TabOp> *TabOps() {
       @"focus" : TAB_VOID([tab focus]),
       @"close" : TAB_VOID([tab close]),
       @"closeNow" : TAB_VOID([tab closeNow]),
+      @"closeAgreed" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
+        if ([tab respondsToSelector:@selector(closeNowLeavingDocument:)]) {
+          [tab closeNowLeavingDocument:Int(a, @"document")];
+        } else {
+          [tab closeNow];
+        }
+        return nil;
+      },
       @"find" : TAB_VOID([tab find:Str(a, @"text") forward:Flag(a, @"forward")]),
       @"stopFinding" : TAB_VOID([tab stopFinding]),
       @"setMuted" : TAB_VOID(tab.muted = Flag(a, @"muted")),
@@ -3260,12 +3268,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
                             if (offTheRecord) [done finish:@{@"profile" : @(HeldProfileIdent(offTheRecord))}];
                             else [done fail:error ?: @"the private profile didn't open"];
                           }];
-    } else if ([op isEqualToString:@"clearBrowsingData"]) {
-      id since = args[@"sinceMs"];
-      NSDate *date = [since isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[since doubleValue] / 1000] : nil;
-      [profile clearBrowsingData:Strings(args, @"types")
-                           since:date
-                      completion:^{ [done finish:@{}]; }];
     } else if ([op isEqualToString:@"container_clear"]) {
       [profile clearContainer:Str(args, @"container")
                         types:Strings(args, @"types")
@@ -4169,6 +4171,36 @@ extern "C" ArdiaBridgeStatus ardia_bridge_menu_install(const char *json) {
   });
 }
 
+namespace {
+
+NSMenu *SubmenuTitled(NSMenu *menu, NSString *title) {
+  for (NSMenuItem *item in menu.itemArray)
+    if (item.submenu && [item.title isEqual:title]) return item.submenu;
+  return nil;
+}
+
+void SetEnabled(NSMenu *menu, NSDictionary *change, bool every, bool enabled) {
+  for (NSMenuItem *item in menu.itemArray) {
+    if (every && item.submenu) SetEnabled(item.submenu, change, every, enabled);
+    NSDictionary *command = item.target == MenuTarget() && [item.representedObject isKindOfClass:NSDictionary.class] ? item.representedObject : nil;
+    if ([command[@"command"] isEqual:change[@"command"]] && (every || [command[@"arg"] isEqual:change[@"arg"]])) item.enabled = enabled;
+  }
+}
+
+}
+
+extern "C" ArdiaBridgeStatus ardia_bridge_menu_set_enabled(const char *json) {
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    if (!NSApp) return ARDIA_BRIDGE_NOT_STARTED;
+    for (NSDictionary *change in List(Parse(json), @"items")) {
+      NSMenu *menu = NSApp.mainMenu;
+      for (NSString *title in List(change, @"menu")) menu = SubmenuTitled(menu, title);
+      SetEnabled(menu, change, Flag(change, @"every"), Flag(change, @"enabled"));
+    }
+    return ARDIA_BRIDGE_OK;
+  });
+}
+
 namespace app_delegate {
 
 NSMenu *gDockMenu = nil;
@@ -4209,7 +4241,7 @@ void Install() {
          ^BOOL(id, NSApplication *, NSUserActivity *activity, id) {
            NSURL *page = activity.webpageURL;
            if (![activity.activityType isEqualToString:NSUserActivityTypeBrowsingWeb] || !OnTheWeb(page)) return NO;
-           Emit(@{@"event" : @"continueActivity", @"url" : page.absoluteString});
+           Emit(@{@"event" : @"continueActivity", @"url" : page.absoluteString, @"pointer" : ardia_links::Pointer(NSEvent.mouseLocation)});
            return YES;
          });
 }
@@ -4735,6 +4767,7 @@ NSArray<NSString *> *DocumentURLs(NSAppleEventDescriptor *event) {
 - (void)open:(NSArray<NSString *> *)urls from:(NSAppleEventDescriptor *)event {
   NSMutableDictionary *opened = [@{@"event" : @"openUrls", @"urls" : urls} mutableCopy];
   if (ardia_links::OpenedInBackground(event, NSApp.active)) opened[@"focus"] = @NO;
+  opened[@"pointer"] = ardia_links::Pointer(NSEvent.mouseLocation);
   pid_t pid = 0;
   NSData *token = [event attributeDescriptorForKeyword:keySenderAuditTokenAttr].data;
   if (token.length == sizeof(audit_token_t)) {

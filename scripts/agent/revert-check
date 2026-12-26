@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -uo pipefail
+say() { printf 'fail-on-revert: %s\n' "$*"; }
+not_proven() {
+  say "NOT PROVEN: $1"
+  exit "${2:-1}"
+}
+
+kept=$1
+shift
+if [ -z "${AGENT_REVERT_FROM:-}" ]; then
+  moved=$(mktemp -d "${TMPDIR:-/tmp}/agent-revert.XXXXXX") && cp "$kept/check" "$kept/patch" "$moved/" || exit 70
+  AGENT_REVERT_FROM=$kept exec bash "$moved/check" "$moved" "$@"
+fi
+git rm -rqf -- "$AGENT_REVERT_FROM" || exit 70
+unset AGENT_REVERT_FROM
+trap 'rm -f "${kept:?}/check" "${kept:?}/patch"; rmdir "${kept:?}"' EXIT
+
+words=("$@") build=("$@") at=0 tests=0 targets=0
+[ "$1" != env ] || at=1
+while [[ "${words[at]:-}" == -- || "${words[at]:-}" == [A-Za-z_]*=* ]]; do at=$((at + 1)); done
+if [[ "${words[at]:-}" == cargo || "${words[at]:-}" == */cargo ]]; then
+  [[ "${words[at + 1]:-}" != +* ]] || at=$((at + 1))
+  case ${words[at + 1]:-} in test | t) tests=1 ;; esac
+fi
+if [ "$tests" = 1 ]; then
+  for ((at += 2; at < ${#words[@]}; at++)); do
+    case ${words[at]} in
+      --) build=("${words[@]:0:at}") && break ;;
+      --lib | --bin | --bin=* | --bins | --test | --test=* | --tests | --example | --example=* | --examples | --bench | --bench=* | --benches | --all-targets) targets=1 ;;
+    esac
+  done
+fi
+[ "$tests$targets" != 10 ] || not_proven "this cargo test also runs doctests, and whether those build can't be checked first. Name what to test, such as --lib or --test NAME"
+
+say "1 of 2: the command with the fix"
+"$@"
+status=$?
+[ "$status" = 0 ] || not_proven "the command already fails with the fix (exit $status), so nothing was reverted" "$status"
+
+git apply --whitespace=nowarn "$kept/patch" || not_proven "the fix couldn't be reverted; did the command change these files?" 70
+say "reverted (lines added, lines removed, file):"
+git apply --numstat "$kept/patch"
+if [ "$tests" = 1 ]; then
+  "${build[@]}" --no-run || not_proven "without the fix the code doesn't build, so the test never ran. Revert fewer files, or have the test use what was there before"
+fi
+
+say "2 of 2: the command without the fix; it has to fail"
+"$@"
+status=$?
+case $status in
+  0) not_proven "the command still passes without the fix. A test inside a reverted file was taken out with it" ;;
+  124) not_proven "without the fix the command ran out of time (exit 124), which isn't a failing test" ;;
+  126 | 127 | 130 | 137 | 143) not_proven "without the fix the command didn't run to its end (exit $status)" ;;
+  101) [ "$tests" = 1 ] || not_proven "exit 101 is also how cargo reports code that doesn't build; give 'cargo test ...' itself as the command, so that its build is checked first" ;;
+esac
+say "PROVEN: the command passes with the fix and fails without it (exit $status)"

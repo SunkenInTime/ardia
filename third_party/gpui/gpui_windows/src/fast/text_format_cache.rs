@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::ops::Deref;
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -7,13 +7,14 @@ use anyhow::Result;
 use collections::HashMap;
 use gpui::{FontId, FontRun, LineLayout, Pixels};
 use gpui_util::ResultExt;
+use smallvec::SmallVec;
 use windows::{
     Win32::Graphics::DirectWrite::{DWRITE_FONT_STRETCH_NORMAL, IDWriteTextFormat1},
     core::Interface,
 };
 
 use crate::direct_write::{
-    DirectWriteComponents, DirectWriteState, DirectWriteTextSystem, glyphless_layout,
+    DirectWriteComponents, DirectWriteTextSystem, FontInfo, glyphless_layout,
 };
 
 const MAX_FORMATS: usize = 256;
@@ -27,6 +28,7 @@ struct FormatKey {
 #[derive(Default)]
 pub(crate) struct TextFormatCache {
     formats: HashMap<FormatKey, IDWriteTextFormat1>,
+    generation: u64,
     #[cfg(test)]
     formats_created: usize,
     #[cfg(test)]
@@ -36,33 +38,7 @@ pub(crate) struct TextFormatCache {
 impl TextFormatCache {
     pub(crate) fn clear(&mut self) {
         self.formats.clear();
-    }
-}
-
-pub(crate) enum Shaper<'a> {
-    Read(&'a DirectWriteState),
-    Write(&'a mut DirectWriteState),
-}
-
-impl Deref for Shaper<'_> {
-    type Target = DirectWriteState;
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Read(state) => state,
-            Self::Write(state) => state,
-        }
-    }
-}
-
-pub(crate) enum ShapeError {
-    NeedsWrite,
-    Failed(anyhow::Error),
-}
-
-impl From<windows::core::Error> for ShapeError {
-    fn from(error: windows::core::Error) -> Self {
-        Self::Failed(error.into())
+        self.generation = self.generation.wrapping_add(1);
     }
 }
 
@@ -70,47 +46,64 @@ thread_local! {
     static TEXT_SCRATCH: Cell<Vec<u16>> = const { Cell::new(Vec::new()) };
 }
 
-pub(crate) fn format<'a>(
-    shaper: &'a mut Shaper<'_>,
+fn create_text_format(
     components: &DirectWriteComponents,
-    font_id: FontId,
+    font_info: &FontInfo,
     font_size: Pixels,
-) -> Result<&'a IDWriteTextFormat1, ShapeError> {
+) -> Result<IDWriteTextFormat1> {
+    unsafe {
+        let format: IDWriteTextFormat1 = components
+            .factory
+            .CreateTextFormat(
+                &font_info.font_family_h,
+                &font_info.font_collection,
+                font_info.font_face.GetWeight(),
+                font_info.font_face.GetStyle(),
+                DWRITE_FONT_STRETCH_NORMAL,
+                font_size.as_f32(),
+                &components.locale,
+            )?
+            .cast()?;
+        if let Some(ref fallbacks) = font_info.fallbacks {
+            format.SetFontFallback(fallbacks)?;
+        }
+        Ok(format)
+    }
+}
+
+pub(crate) fn format_and_fonts(
+    system: &DirectWriteTextSystem,
+    font_runs: &[FontRun],
+    font_size: Pixels,
+    used_write: &mut bool,
+) -> Result<(IDWriteTextFormat1, SmallVec<[Arc<FontInfo>; 4]>)> {
     let key = FormatKey {
-        font_id,
+        font_id: font_runs[0].font_id,
         font_size_bits: font_size.as_f32().to_bits(),
     };
-    let state = match shaper {
-        Shaper::Read(state) => {
-            return state
-                .text_formats
-                .formats
-                .get(&key)
-                .ok_or(ShapeError::NeedsWrite);
-        }
-        Shaper::Write(state) => &mut **state,
+    let (cached, fonts, generation) = {
+        let state = system.state.read();
+        let fonts: SmallVec<[Arc<FontInfo>; 4]> = font_runs
+            .iter()
+            .map(|run| state.fonts[run.font_id.0].clone())
+            .collect();
+        (
+            state.text_formats.formats.get(&key).cloned(),
+            fonts,
+            state.text_formats.generation,
+        )
     };
+    if let Some(format) = cached {
+        return Ok((format, fonts));
+    }
+    *used_write = true;
+    let format = create_text_format(&system.components, &fonts[0], font_size)?;
+    let mut state = system.state.write();
     let cache = &mut state.text_formats;
-    if !cache.formats.contains_key(&key) {
-        let font_info = &state.fonts[font_id.0];
-        let format = unsafe {
-            let format: IDWriteTextFormat1 = components
-                .factory
-                .CreateTextFormat(
-                    &font_info.font_family_h,
-                    &font_info.font_collection,
-                    font_info.font_face.GetWeight(),
-                    font_info.font_face.GetStyle(),
-                    DWRITE_FONT_STRETCH_NORMAL,
-                    font_size.as_f32(),
-                    &components.locale,
-                )?
-                .cast()?;
-            if let Some(ref fallbacks) = font_info.fallbacks {
-                format.SetFontFallback(fallbacks)?;
-            }
-            format
-        };
+    if cache.generation == generation {
+        if let Some(existing) = cache.formats.get(&key) {
+            return Ok((existing.clone(), fonts));
+        }
         #[cfg(test)]
         {
             cache.formats_created += 1;
@@ -118,9 +111,9 @@ pub(crate) fn format<'a>(
         if cache.formats.len() >= MAX_FORMATS {
             cache.formats.clear();
         }
-        cache.formats.insert(key, format);
+        cache.formats.insert(key, format.clone());
     }
-    Ok(&cache.formats[&key])
+    Ok((format, fonts))
 }
 
 pub(crate) fn layout_line(
@@ -129,65 +122,33 @@ pub(crate) fn layout_line(
     font_size: Pixels,
     runs: &[FontRun],
 ) -> LineLayout {
-    let state = system.state.read();
-    let shaped = shape_with_scratch(
-        &mut Shaper::Read(&state),
-        &system.components,
-        text,
-        font_size,
-        runs,
-    );
+    let mut used_write = false;
+    let layout = shape_with_scratch(system, text, font_size, runs, &mut used_write);
     #[cfg(test)]
-    if shaped.is_ok() {
-        state
+    if layout.is_ok() && !used_write {
+        system
+            .state
+            .read()
             .text_formats
             .read_path_hits
             .fetch_add(1, Ordering::Relaxed);
     }
-    drop(state);
-    let layout = match shaped {
-        Ok(layout) => Ok(layout),
-        Err(ShapeError::Failed(error)) => Err(error),
-        Err(ShapeError::NeedsWrite) => {
-            system
-                .state
-                .write()
-                .layout_line(&system.components, text, font_size, runs)
-        }
-    };
     layout
         .log_err()
         .unwrap_or_else(|| glyphless_layout(text, font_size))
 }
 
 fn shape_with_scratch(
-    shaper: &mut Shaper<'_>,
-    components: &DirectWriteComponents,
+    system: &DirectWriteTextSystem,
     text: &str,
     font_size: Pixels,
     runs: &[FontRun],
-) -> Result<LineLayout, ShapeError> {
+    used_write: &mut bool,
+) -> Result<LineLayout> {
     let mut text_wide = TEXT_SCRATCH.take();
-    let shaped =
-        DirectWriteState::shape_line(shaper, components, text, font_size, runs, &mut text_wide);
+    let shaped = system.shape_line(text, font_size, runs, &mut text_wide, used_write);
     TEXT_SCRATCH.set(text_wide);
     shaped
-}
-
-impl DirectWriteState {
-    fn layout_line(
-        &mut self,
-        components: &DirectWriteComponents,
-        text: &str,
-        font_size: Pixels,
-        runs: &[FontRun],
-    ) -> Result<LineLayout> {
-        match shape_with_scratch(&mut Shaper::Write(self), components, text, font_size, runs) {
-            Ok(layout) => Ok(layout),
-            Err(ShapeError::Failed(error)) => Err(error),
-            Err(ShapeError::NeedsWrite) => unreachable!("already holding the write lock"),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -353,19 +314,9 @@ mod tests {
                 "{label}: a warm line takes only the read lock"
             );
 
-            let exclusive =
-                warm.state
-                    .write()
-                    .layout_line(&warm.components, &text, font_size, &runs)?;
-            assert_same_layout(label, &shared, &exclusive);
-            assert_same_fonts(label, &shared, &exclusive);
-
             let cold = DirectWriteTextSystem::new()?;
             let cold_runs = runs_in(&cold)?;
-            let uncached =
-                cold.state
-                    .write()
-                    .layout_line(&cold.components, &text, font_size, &cold_runs)?;
+            let uncached = cold.layout_line(&text, font_size, &cold_runs);
             assert_same_layout(label, &shared, &uncached);
             for (shared_run, uncached_run) in shared.runs.iter().zip(&uncached.runs) {
                 assert_eq!(

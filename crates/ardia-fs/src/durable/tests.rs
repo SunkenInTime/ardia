@@ -614,6 +614,30 @@ fn a_restore_never_replaces_a_save_still_waiting_to_land() {
     assert_eq!(read(&target), b"{2}");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_restored_file_is_never_written_again_when_only_its_flush_failed() {
+    let dir = tempfile::tempdir().expect("dir");
+    let target = dir.path().join("state.json");
+    let backup = super::backup_path(&target).expect("backup");
+    std::fs::write(&backup, b"{0}").expect("backup");
+    std::fs::write(&target, b"{trunc").expect("tear");
+    let writer = Writer::with_threads(replace_durably, false);
+    let _refusal = refuse_settling_after_publishing(&target);
+    writer.submit_unless(
+        target.clone(),
+        b"{0}".to_vec().into(),
+        Options::PLAIN,
+        Some(object),
+    );
+    assert_eq!(read(&target), b"{0}");
+    assert_eq!(read(&backup), b"{0}", "the next start can restore it again");
+    std::fs::write(&target, b"{newer").expect("another program writes it");
+    assert!(writer.flush(Duration::from_secs(10)));
+    assert_eq!(read(&target), b"{newer");
+}
+
+#[cfg(not(windows))]
 #[test]
 fn a_restore_retried_after_its_folder_sync_failed_finishes_that_sync() {
     let dir = tempfile::tempdir().expect("dir");
@@ -684,6 +708,63 @@ fn an_inline_flush_stops_at_its_deadline_between_saves() {
         started.elapsed()
     );
     assert!(writer.flush(Duration::from_secs(10)));
+}
+
+#[cfg(windows)]
+fn renamed_by(rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>) -> std::io::Result<File> {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("staged"), dir.path().join("state.json"));
+    std::fs::write(&to, b"old").unwrap();
+    let mut staged = super::new_private_file(&from).unwrap();
+    staged.write_all(b"new").unwrap();
+    let renamed = platform::replace_with(staged, &from, &to, |_, _| rename(&from, &to)).unwrap();
+    if let Ok(file) = &renamed {
+        file.sync_all().unwrap();
+    }
+    assert_eq!(std::fs::read(&to).unwrap(), b"new");
+    assert!(!from.exists());
+    renamed
+}
+
+#[cfg(windows)]
+#[test]
+fn a_renamed_file_comes_back_to_be_flushed() {
+    assert_eq!(super::NAME_FLUSH, super::NameFlush::File);
+    assert!(renamed_by(|from, to| std::fs::rename(from, to)).is_ok());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_moved_on_a_drive_without_the_newer_rename_comes_back_to_be_flushed() {
+    use windows_sys::Win32::Foundation::ERROR_NOT_SUPPORTED;
+    let unsupported = || std::io::Error::from_raw_os_error(ERROR_NOT_SUPPORTED as i32);
+    assert!(renamed_by(|_, _| Err(unsupported())).is_ok());
+    let unopened = renamed_by(|from, _| {
+        let mut read_only = std::fs::metadata(from)?.permissions();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(from, read_only)?;
+        Err(unsupported())
+    });
+    assert!(unopened.is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_new_name_that_cant_be_flushed_is_reported() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ};
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("staged"), dir.path().join("state.json"));
+    std::fs::write(&from, b"new").unwrap();
+    let cant_flush = std::fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_GENERIC_READ)
+        .open(&from)
+        .unwrap();
+    let renamed =
+        platform::replace_with(cant_flush, &from, &to, |_, _| std::fs::rename(&from, &to)).unwrap();
+    assert!(renamed.is_ok());
+    assert!(super::flush_name(renamed).is_err());
+    assert_eq!(std::fs::read(&to).unwrap(), b"new");
 }
 
 #[cfg(windows)]

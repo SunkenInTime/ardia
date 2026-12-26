@@ -340,7 +340,7 @@ pub fn parse_export(mut files: Vec<(String, Vec<u8>)>) -> Result<SafariData, Str
                 recognised = true;
                 let text = String::from_utf8_lossy(&data);
                 match crate::csv::passwords(&text) {
-                    Ok(found) => out.credentials.extend(found),
+                    Ok((found, _)) => out.credentials.extend(found),
                     Err(problem) => out
                         .warnings
                         .push(format!("Couldn't read {name}: {problem}")),

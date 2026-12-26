@@ -271,6 +271,33 @@ fn find_pressed_again_from_the_page_takes_the_keyboard_for_the_field_it_already_
     assert!(!desk.browser.host.page_has_keyboard());
 }
 
+#[gpui::test]
+fn a_page_press_that_selects_the_other_half_leaves_the_keyboard_where_it_put_it(
+    cx: &mut TestAppContext,
+) {
+    let desk = Desk::open(cx);
+    let [left, right] = desk.tabs.clone();
+    desk.browser.act(
+        cx,
+        ardia_state::Action::SplitTabs {
+            tabs: vec![left.clone(), right.clone()],
+            orientation: ardia_state::model::Orientation::Horizontal,
+        },
+    );
+    desk.browser.activate_tab(cx, &right);
+    frames(&desk.browser, cx, 4);
+    desk.page_clicked(cx);
+    let asks = desk.browser.host.page_focus_asks();
+    desk.browser.activate_tab(cx, &left);
+    frames(&desk.browser, cx, 4);
+    assert_eq!(desk.browser.active(), left);
+    assert_eq!(
+        desk.browser.host.page_focus_asks(),
+        asks,
+        "the press already gave the page or its docked DevTools the keyboard"
+    );
+}
+
 fn play(cx: &mut TestAppContext, events: Vec<Event>) {
     let desk = Desk::open(cx);
     let mut trace = Vec::new();

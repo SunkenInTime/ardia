@@ -141,6 +141,7 @@ fun PageMenuSheet(browser: Browser, tab: Tab, page: Page?) {
         modifier = Modifier.statusBarsPadding(),
         containerColor = scheme.surfaceContainerLow,
         dragHandle = null,
+        contentWindowInsets = { sheetInsets() },
     ) {
         BackHandler(enabled = pane == PageMenuPane.Site) { pane = PageMenuPane.Main }
         AnimatedContent(targetState = pane, modifier = Modifier.solidNavigationStrip(scheme.surfaceContainerLow), transitionSpec = { paneTransition(targetState == PageMenuPane.Site, reduceMotion) }, label = "page-menu-pane") { shown ->
@@ -431,7 +432,7 @@ fun LinkMenuSheet(browser: Browser, menu: LinkMenu) {
     }
     val privately = menu.isPrivate
     val peekable = LinkPeek.peekableLink(target, menu.inPeek)
-    ModalBottomSheet(onDismissRequest = browser::dismissLinkMenu, containerColor = scheme.surfaceContainerLow) {
+    ModalBottomSheet(onDismissRequest = browser::dismissLinkMenu, containerColor = scheme.surfaceContainerLow, contentWindowInsets = { sheetInsets() }) {
         Column(Modifier.fillMaxWidth().solidNavigationStrip(scheme.surfaceContainerLow).navigationBarsPadding().padding(bottom = 12.dp)) {
             Text(
                 (target as? PressTarget.Link)?.text?.takeIf { it.isNotBlank() } ?: link ?: target.url,

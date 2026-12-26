@@ -763,7 +763,11 @@ impl BrowserStore {
     }
 
     pub fn hold_saves(&self) {
-        self.shared.queue.lock().held = true;
+        let mut queue = self.shared.queue.lock();
+        queue.held = true;
+        while queue.saving {
+            self.wait_for_the_writer(&mut queue, Instant::now() + Duration::from_secs(1));
+        }
     }
 
     pub fn release_saves(&self) {

@@ -85,6 +85,9 @@ test("a waiting run starts when the machines are given back, and at the end time
     });
     assert.equal((now - START) / 60_000, expected);
     assert.equal(said.length, 1);
+    assert.ok(said[0].includes(until) && said[0].includes("nightly 2"), said[0]);
+    assert.match(said[0], /at the latest.*This run starts by itself when the hold ends/, "a release can give the machines back early");
+    assert.doesNotMatch(said[0], /mini|mbp|lubeman|instabox/i, "which of our machines is open changes by the hour, so the message sends nobody to one");
   }
 });
 

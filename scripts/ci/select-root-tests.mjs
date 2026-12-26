@@ -1,12 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { availableParallelism, cpus, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scansPath as pipefailLintScans } from "../lint-pipefail-readers.mjs";
 
 const SKIP_REPORTER = new URL("./skip-reporter.mjs", import.meta.url).href;
+const TEST_PART = new URL("./root-test-part.mjs", import.meta.url).href;
 const KNOWN_ISSUES = new URL("./known-issues.json", import.meta.url);
 const NEEDS_A_MAC = /\b(?:macos|mac|appkit|mach-o|plutil|plistbuddy|lipo|codesign|bsd stat)\b|\/applications\b/i;
 const RUN_BY_ANOTHER_WORKFLOW = [
@@ -19,83 +20,131 @@ const RUN_BY_ANOTHER_WORKFLOW = [
   /^needs Clang and llvm-profdata$/,
   /^needs lsof and (?:flock|lockf|a user who can be refused)$/,
   /^needs origin\/main$/,
+  / is a fallback the helper always searches$/,
 ];
+const RUN_BY_HAND = /\bARDIA_TEST_REAL_\w+/;
+const COMPARES_WITH_MAC = /process\.platform\s*[!=]==\s*"darwin"/;
+const SAME_ON_LINUX = new Set([
+  "scripts/ci/promises.test.mjs",
+  "scripts/ci/workflow-paths.test.mjs",
+  "scripts/linux/release-assets.test.mjs",
+]);
+const MAC_WORKFLOW = ".github/workflows/macos-scripts.yml";
+const MAC_SOURCE_PATTERN = /^(?:scripts|engine\/ardiacore|packages\/ardiacore|\.agents\/skills)\/(?!.*\.(?:md|json|tsv|patch)$)/s;
 const RUN_BY_NO_JOB_YET = [
   /^no v\* tags in this clone$/,
   /^needs cargo and this workspace's dependencies already fetched$/,
   /^pnpm isn't installed$/,
   /^needs lld-link$/,
+  /with cargo and a filled registry cache$/,
 ];
-const FULL_RUN_SHARDS = [1, 2, 3, 4];
-const SMALL_SUBSET_FILE_LIMIT = 20;
-const HEAVY_WEIGHT_THRESHOLD = 150;
+const FULL_RUN_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const SHARD_SECONDS = 30;
+const SHARD_WORKERS = 4;
+const FILE_TIMEOUT_MS = 6 * 60_000;
 const SHARD_ONE_BASE_PENALTY = 12;
 const SHARD_ONE_DOCS_PENALTY = 36;
 const SHARD_ONE_PIN_PENALTY = 28;
 
+export const CONVENTIONS_OWNED_TESTS = new Set([
+  "scripts/ci/apt-update.test.mjs",
+  "scripts/ci/mobile-tests-run.test.mjs",
+  "scripts/ci/test-files-run.test.mjs",
+  "scripts/design-tokens-check.test.mjs",
+  "scripts/parity-check.test.mjs",
+  "scripts/telemetry-schema-check.test.mjs",
+]);
+
 const HEAVY_SECONDS = {
-  "scripts/linux/crash-report-test.test.mjs": 65,
-  "scripts/linux/smoke-gpui-wayland.test.mjs": 65,
-  "scripts/ci/workflow-paths.test.mjs": 64,
-  "scripts/release/signed-carryover.test.mjs": 55,
-  "scripts/agent/run.test.mjs": 50,
-  "scripts/linux/smoke-gpui.test.mjs": 47,
-  "scripts/agent/kill-while-deleting.test.mjs": 42,
-  "scripts/agent/locked.test.mjs": 33,
-  "scripts/release/appcast.test.mjs": 30,
-  "scripts/linux/smoke-gpui-wayland-input.test.mjs": 30,
-  "scripts/agent/warm-main.test.mjs": 28,
-  "scripts/agent/film-flow-windows.test.mjs": 24,
-  "scripts/release/preflight.test.mjs": 23,
-  "scripts/gpui-invariants.test.mjs": 22,
-  "scripts/find-replace-page.test.mjs": 21,
-  "scripts/ci/linux-fixture-scope.test.mjs": 19,
-  "scripts/ci/workflow-embeds.test.mjs": 18,
-  "scripts/release/publish.test.mjs": 18,
-  "scripts/release/official-plugins.test.mjs": 16,
-  "scripts/gpui-checks.test.mjs": 15,
-  "scripts/linux/smoke-gpui-record.test.mjs": 15,
-  "scripts/page-media-scripts.test.mjs": 14,
-  "packages/ardiacore/tests/ubo-ad-shield.test.mjs": 13,
+  "scripts/agent/run.test.mjs": 91,
+  "scripts/release/signed-carryover.test.mjs": 82,
+  "scripts/ci/workflow-paths.test.mjs": 77,
+  "scripts/linux/crash-report-test.test.mjs": 75,
+  "scripts/linux/smoke-gpui-wayland-input.test.mjs": 44,
+  "scripts/linux/smoke-gpui-wayland.test.mjs": 41,
+  "scripts/gpui-checks.test.mjs": 37,
+  "scripts/agent/kill-while-deleting.test.mjs": 29,
+  "scripts/release/appcast.test.mjs": 26,
+  "scripts/release/publish.test.mjs": 26,
+  "scripts/engine/fetch-ci-engine.test.mjs": 22,
+  "engine/engine-key.test.mjs": 20,
+  "scripts/ci/linux-fixture-scope.test.mjs": 18,
+  "scripts/gpui-invariants.test.mjs": 18,
+  "scripts/linux/smoke-gpui.test.mjs": 18,
+  "packages/ardiacore/tests/ubo-ad-shield.test.mjs": 17,
+  "scripts/find-replace-page.test.mjs": 17,
+  "scripts/linux/smoke-gpui-record.test.mjs": 17,
+  "scripts/release/preflight.test.mjs": 17,
+  "apps/browser/src/boundaries.test.mjs": 16,
+  "scripts/agent/warm-main.test.mjs": 16,
+  "scripts/ci/workflow-embeds.test.mjs": 16,
   "scripts/linux/drm-check.test.mjs": 13,
-  "engine/engine-key.test.mjs": 14,
+  "scripts/agent/film-android.test.mjs": 12,
+  "scripts/ci/select-root-tests.test.mjs": 12,
   "scripts/release/smoke-harness.test.mjs": 12,
-  "packages/ardiacore/tests/ubo-hiding-cleanup.test.mjs": 12,
-  "apps/browser/src/boundaries.test.mjs": 11,
-  "scripts/agent/deadline.test.mjs": 11,
-  "scripts/ci/select-root-tests.test.mjs": 11,
-  "scripts/linux/release-assets.test.mjs": 11,
-  "scripts/benchmarks/desktop/processes.test.mjs": 10,
-  "scripts/agent/ci-status-runs.test.mjs": 9,
-  "scripts/agent/film-android.test.mjs": 9,
-  "scripts/agent/guard-git.test.mjs": 9,
-  "packages/ardiacore/tests/ubo-dom-watcher.test.mjs": 9,
-  "scripts/release/windows-feeds.test.mjs": 9,
-  "scripts/build-gpui-macos-engine-fallback.test.mjs": 8,
-  "scripts/release/update-tap.test.mjs": 8,
-  "scripts/test-lab/test-lab.test.mjs": 8,
+  "scripts/benchmarks/desktop/processes.test.mjs": 11,
+  "scripts/lib/cargo-path.test.mjs": 11,
+  "packages/ardiacore/tests/ubo-dom-watcher.test.mjs": 10,
+  "packages/ardiacore/tests/ubo-hiding-cleanup.test.mjs": 10,
+  "scripts/agent/run-download.test.mjs": 10,
+  "scripts/build-gpui-macos-engine-fallback.test.mjs": 9,
+  "scripts/lib/worktree-deps.test.mjs": 9,
+  "scripts/linux/release-assets.test.mjs": 9,
+  "scripts/release/official-plugins.test.mjs": 9,
+  "scripts/test-lab/test-lab.test.mjs": 9,
+  "scripts/agent/ci-status-runs.test.mjs": 8,
+  "scripts/agent/deadline.test.mjs": 8,
+  "scripts/agent/guard-git.test.mjs": 8,
+  "scripts/agent/locked.test.mjs": 8,
   "packages/ardiacore/tests/mac-crash-guards-wiring.test.mjs": 7,
   "scripts/agent/disk-guard.test.mjs": 7,
-  "scripts/ci/test-files-run.test.mjs": 7,
-  "scripts/lib/worktree-deps.test.mjs": 7,
+  "scripts/lint-render-reach.test.mjs": 7,
   "scripts/release/artifact-entry-fetch.test.mjs": 7,
-  "scripts/release/site-version.test.mjs": 7,
-  "scripts/agent/land.test.mjs": 6,
-  "scripts/agent/pick-host.test.mjs": 6,
+  "packages/ardiacore/tests/engine-match.test.mjs": 6,
+  "scripts/agent/ci-status.test.mjs": 6,
+  "scripts/agent/film-flow-windows.test.mjs": 6,
+  "scripts/agent/film-gnome.test.mjs": 6,
+  "scripts/agent/run-revert.test.mjs": 6,
+  "scripts/symbolicate-crash.test.mjs": 6,
   "scripts/verify-packaged-features.test.mjs": 6,
-  "packages/ardiacore/tests/engine-match.test.mjs": 5,
-  "scripts/agent/ci-status.test.mjs": 5,
+  "packages/ardiacore/tests/ubo-my-filters.test.mjs": 5,
   "scripts/agent/guard-kill.test.mjs": 5,
-  "scripts/benchmarks/desktop/bench-sweep.test.mjs": 5,
-  "scripts/engine/upstream-pins.test.mjs": 5,
-  "scripts/gpui-checks-touched.test.mjs": 5,
-  "scripts/lib/cargo-path.test.mjs": 5,
-  "scripts/lint-render-reach.test.mjs": 5,
-  "scripts/linux/ardia-update.test.mjs": 5,
-  "scripts/release/nightly.test.mjs": 5,
-  "scripts/agent/ci-status-heads.test.mjs": 4,
-  "packages/ardiacore/tests/ubo-my-filters.test.mjs": 4,
+  "scripts/agent/land.test.mjs": 5,
+  "scripts/agent/pick-host.test.mjs": 5,
+  "scripts/linux/smoke-logout.test.mjs": 5,
+  "scripts/release/update-tap.test.mjs": 5,
   "packages/ardiacore/tests/fullscreen-own-capture-wiring.test.mjs": 4,
+  "scripts/agent/ci-status-heads.test.mjs": 4,
+  "scripts/gpui-checks-touched.test.mjs": 4,
+  "scripts/release/intel-workflow.test.mjs": 4,
+  "scripts/release/nightly.test.mjs": 4,
+  "scripts/release/site-version.test.mjs": 4,
+  "packages/ardiacore/tests/ubo-compiled-lists.test.mjs": 3,
+  "scripts/agent/ci-status-limits.test.mjs": 3,
+  "scripts/agent/engine-build.test.mjs": 3,
+  "scripts/agent/fetch-ci.test.mjs": 3,
+  "scripts/agent/film-flow.test.mjs": 3,
+  "scripts/benchmarks/desktop/bench-sweep.test.mjs": 3,
+  "scripts/ci/kani.test.mjs": 3,
+  "scripts/engine/upstream-pins.test.mjs": 3,
+  "scripts/linux/ardia-launch.test.mjs": 3,
+  "scripts/linux/browser-slot.test.mjs": 3,
+  "scripts/linux/location-check.test.mjs": 3,
+  "scripts/mobile/build-android-core.test.mjs": 3,
+  "scripts/release/saved-login.test.mjs": 3,
+  "scripts/release/windows-feeds.test.mjs": 3,
+};
+
+const TEST_PARTS = {
+  "scripts/agent/run.test.mjs": 6,
+  "scripts/ci/workflow-paths.test.mjs": 3,
+  "scripts/gpui-checks.test.mjs": 2,
+  "scripts/linux/crash-report-test.test.mjs": 3,
+  "scripts/linux/smoke-gpui-wayland-input.test.mjs": 2,
+  "scripts/linux/smoke-gpui-wayland.test.mjs": 2,
+  "scripts/release/appcast.test.mjs": 2,
+  "scripts/release/publish.test.mjs": 2,
+  "scripts/release/signed-carryover.test.mjs": 3,
 };
 
 const FULL_RUN_FILES = new Set([
@@ -148,6 +197,8 @@ export function globToRegExp(glob) {
   return new RegExp(`^${escaped}$`, "s");
 }
 
+export const PYTHON_SCRIPT_PATTERN = /\.py$|(?:^|\/)[^./]+$/s;
+
 export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
   if (eventName !== "pull_request" || fullCi === "true") {
     return { full: true, globs: allGlobs };
@@ -163,6 +214,7 @@ export function selectGlobs({ eventName, fullCi, allGlobs, changedFiles }) {
     if (pipefailLintScans(file)) selected.add("scripts/lint-pipefail-readers.test.mjs");
     if (GPUI_INVARIANTS_SCAN_PATTERN.test(file)) selected.add("scripts/gpui-invariants.test.mjs");
     if (PRIVACY_SCAN_PATTERN.test(file)) selected.add("scripts/privacy-endpoints.test.mjs");
+    if (PYTHON_SCRIPT_PATTERN.test(file)) selected.add("scripts/python-pools.test.mjs");
     if (ENTRY_GUARDS_SCAN_PATTERN.test(file)) selected.add("scripts/lib/entry-guards.test.mjs");
     if (CONTROL_START_SCAN_PATTERN.test(file)) selected.add("scripts/lib/control-start.test.mjs");
     if (TEST_FILE_PATTERN.test(file)) {
@@ -291,11 +343,11 @@ export function namedPaths(testFile, source) {
   return named;
 }
 
-export function namesFile(named, file) {
+export function namesFile(named, file, folderDepth = 2) {
   if (named.has(file)) return true;
   for (let end = file.lastIndexOf("/"); end > 0; end = file.lastIndexOf("/", end - 1)) {
     const folder = file.slice(0, end);
-    if (folder.includes("/") && named.has(folder)) return true;
+    if (folder.split("/").length >= folderDepth && named.has(folder)) return true;
   }
   return false;
 }
@@ -313,9 +365,56 @@ export function scopedTestFiles({ globs, allGlobs, changedFiles, expand, namedPa
   return [...files].sort();
 }
 
+export function needsMac(testFile, source) {
+  return COMPARES_WITH_MAC.test(source) && !SAME_ON_LINUX.has(testFile);
+}
+
+const macNames = new Map();
+
+function macNamedPaths(testFile, source) {
+  const known = macNames.get(testFile);
+  if (known?.source === source) return known.named;
+  const named = namedPaths(testFile, source.replaceAll(".claude/skills/", ".agents/skills/"));
+  macNames.set(testFile, { source, named });
+  return named;
+}
+
+export function macTestFiles({ changedFiles, sources }) {
+  const tests = [...sources].filter(([testFile, source]) => needsMac(testFile, source));
+  const all = !changedFiles || changedFiles.includes(MAC_WORKFLOW);
+  const read = (changedFiles ?? []).filter((file) => MAC_SOURCE_PATTERN.test(file) && !TEST_FILE_PATTERN.test(file));
+  return tests.filter(([testFile, source]) => {
+    if (all || changedFiles.includes(testFile)) return true;
+    const named = macNamedPaths(testFile, source);
+    if (changedFiles.some((file) => named.has(file))) return true;
+    const script = testFile.replace(/\.test\.[cm]?[jt]s$/, "");
+    return read.some((file) => file === script || file.startsWith(`${script}.`) || file.startsWith(`${script}-`) || namesFile(named, file, 3));
+  }).map(([testFile]) => testFile).sort();
+}
+
+function selectedMacTests() {
+  const files = expandFromGitTree(readRootTestGlobs());
+  if (!files) throw new Error("git couldn't list this checkout's files");
+  return macTestFiles({ changedFiles: readChangedFiles(), sources: new Map(files.map((file) => [file, testSource(file)])) });
+}
+
+const CHECK_FOLDERS = new Map([["scripts/gpui-invariants.test.mjs", "scripts/gpui-invariants"]]);
+
+export function testSource(testFile) {
+  const source = readFileSync(testFile, "utf8");
+  const folder = CHECK_FOLDERS.get(testFile);
+  if (!folder || !existsSync(folder)) return source;
+  const fromTest = (path) => `./${posix.relative(posix.dirname(testFile), posix.join(folder, path))}`;
+  const checks = readdirSync(folder).filter((name) => name.endsWith(".mjs")).sort().map((name) => {
+    const check = readFileSync(`${folder}/${name}`, "utf8").replace(/(["'`])(\.\.?\/[^"'`\n]*)\1/g, (_, quote, path) => `${quote}${fromTest(path)}${quote}`);
+    return `"${folder}/${name}";\n${check}`;
+  });
+  return [source, ...checks].join("\n");
+}
+
 function namedPathsOnDisk(testFile) {
   try {
-    return namedPaths(testFile, readFileSync(testFile, "utf8"));
+    return namedPaths(testFile, testSource(testFile));
   } catch {
     return new Set();
   }
@@ -379,14 +478,31 @@ function expandFromDisk(globs) {
   return [...files].sort();
 }
 
-export function chooseShards({ full, files }) {
+const FILLS_A_RUNNER = new Set([
+  "scripts/linux/crash-report-test.test.mjs",
+  "scripts/linux/smoke-gpui-wayland-input.test.mjs",
+  "scripts/linux/smoke-gpui-wayland.test.mjs",
+  "scripts/release/signed-carryover.test.mjs",
+]);
+
+export const fillsARunner = (unit) => FILLS_A_RUNNER.has(unit.split("#")[0]);
+
+export function chooseShards({ full, files, penalty = 0 }) {
   if (full || !files) return FULL_RUN_SHARDS;
-  const weight = files.reduce((sum, file) => sum + fileWeight(file), 0);
-  return files.length > SMALL_SUBSET_FILE_LIMIT || weight >= HEAVY_WEIGHT_THRESHOLD ? [1, 2] : [1];
+  const seconds = files.reduce((sum, file) => sum + fileWeight(file), penalty);
+  return FULL_RUN_SHARDS.slice(0, Math.max(1, Math.ceil(seconds / (SHARD_SECONDS * SHARD_WORKERS))));
 }
 
-export function fileWeight(file) {
-  return HEAVY_SECONDS[file] ?? 1;
+export function testUnits(files) {
+  return files.flatMap((file) => {
+    const parts = TEST_PARTS[file] ?? 1;
+    return parts === 1 ? [file] : Array.from({ length: parts }, (_, index) => `${file}#${index + 1}/${parts}`);
+  });
+}
+
+export function fileWeight(unit) {
+  const [file, part] = unit.split("#");
+  return (HEAVY_SECONDS[file] ?? 0.5) / (part ? TEST_PARTS[file] : 1);
 }
 
 export function shardOnePenalty({ RUN_DOCS, RUN_PIN }) {
@@ -398,22 +514,26 @@ export function shardOnePenalty({ RUN_DOCS, RUN_PIN }) {
 export function partitionFiles(files, totalShards, penalty = 0) {
   const buckets = Array.from({ length: totalShards }, (_, index) => ({
     weight: index === 0 ? penalty : 0,
+    fillers: index === 0 && penalty > SHARD_ONE_BASE_PENALTY ? 1 : 0,
     files: [],
   }));
-  const ranked = [...files].sort((a, b) => fileWeight(b) - fileWeight(a) || a.localeCompare(b));
+  const ranked = [...files].sort((a, b) => fillsARunner(b) - fillsARunner(a) || fileWeight(b) - fileWeight(a) || a.localeCompare(b));
   for (const file of ranked) {
-    let target = 0;
-    for (let index = 1; index < totalShards; index++) {
-      if (buckets[index].weight < buckets[target].weight) target = index;
-    }
-    buckets[target].weight += fileWeight(file);
-    buckets[target].files.push(file);
+    const filler = Number(fillsARunner(file));
+    const target = buckets.reduce((best, bucket) => ((filler && bucket.fillers - best.fillers) || bucket.weight - best.weight) < 0 ? bucket : best);
+    target.weight += fileWeight(file);
+    target.fillers += filler;
+    target.files.push(file);
   }
   return buckets;
 }
 
 export function skipExpected(reason, platform = process.platform) {
   return (platform !== "darwin" && NEEDS_A_MAC.test(reason)) || [...RUN_BY_ANOTHER_WORKFLOW, ...RUN_BY_NO_JOB_YET].some((known) => known.test(reason));
+}
+
+export function macSkipLeftOut(file, source, reason, platform = process.platform) {
+  return platform !== "darwin" && NEEDS_A_MAC.test(reason) && !RUN_BY_HAND.test(reason) && !needsMac(file, source);
 }
 
 export function knownIssueNotices(output, issues) {
@@ -430,30 +550,56 @@ export function knownIssueNotices(output, issues) {
     .map((text) => `::notice::KNOWN ISSUE #${issue}: ${text} has failed before, see https://github.com/ardia-browser/ardia/issues/${issue}`));
 }
 
-function runTestFile(file) {
+function stopWithChildren(child) {
+  const table = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).stdout ?? "";
+  const rows = table.trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
+  const family = [child.pid];
+  for (const parent of family) family.push(...rows.filter(([, ppid]) => ppid === parent).map(([pid]) => pid));
+  for (const pid of [...family, -child.pid]) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {}
+  }
+}
+
+function runTestFile(unit) {
+  const [file, part] = unit.split("#");
   return new Promise((resolve) => {
     const started = Date.now();
     const chunks = [];
     const reports = mkdtempSync(join(tmpdir(), "root-test-"));
     const skipped = join(reports, "skipped");
     const child = spawn(process.execPath, [
-      "--no-warnings", "--test",
+      "--no-warnings", ...(part ? ["--import", TEST_PART] : []), "--test",
       "--test-reporter=spec", "--test-reporter-destination=stdout",
       `--test-reporter=${SKIP_REPORTER}`, `--test-reporter-destination=${skipped}`,
       file,
     ], {
       stdio: ["ignore", "pipe", "pipe"],
+      env: part ? { ...process.env, ROOT_TEST_PART: part } : process.env,
+      detached: true,
     });
+    let timedOut = false;
     child.stdout.on("data", (chunk) => chunks.push(chunk));
     child.stderr.on("data", (chunk) => chunks.push(chunk));
+    const limit = Number(process.env.ROOT_TEST_FILE_TIMEOUT_MS) || FILE_TIMEOUT_MS;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      chunks.push(Buffer.from(`\n${file} didn't finish within ${limit / 1000} s, so it was stopped\n`));
+      stopWithChildren(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+    }, limit);
     child.on("close", (code, signal) => {
+      clearTimeout(deadline);
       const output = Buffer.concat(chunks).toString("utf8");
       const skips = code === 0 && existsSync(skipped) ? readFileSync(skipped, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
       rmSync(reports, { recursive: true, force: true });
-      const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason)) : [];
+      const surprises = process.env.CI ? skips.filter(({ reason }) => !skipExpected(reason) || macSkipLeftOut(file, testSource(file), reason)) : [];
       resolve({
         file,
-        code: (code ?? 1) || Number(surprises.length > 0),
+        name: part ? `${file} part ${part}` : file,
+        code: (code ?? 1) || Number(timedOut || surprises.length > 0),
         signal,
         durationMs: Date.now() - started,
         output,
@@ -464,25 +610,39 @@ function runTestFile(file) {
   });
 }
 
+function cpuTimes() {
+  const times = cpus().map((cpu) => cpu.times);
+  return { idle: times.reduce((sum, { idle }) => sum + idle, 0), all: times.reduce((sum, each) => sum + Object.values(each).reduce((a, b) => a + b, 0), 0) };
+}
+
+function cpuBusy(before, after) {
+  return Math.round(100 * (1 - (after.idle - before.idle) / Math.max(1, after.all - before.all)));
+}
+
+function longestTest(output) {
+  const [longest] = [...output.matchAll(/^\s*[✔✖] (.+) \(([\d.]+)ms\)$/gmu)].sort((a, b) => b[2] - a[2]);
+  return longest ? `, longest ${(longest[2] / 1000).toFixed(1)}s "${longest[1]}"` : "";
+}
+
 async function runPool(files, concurrency) {
   const results = [];
   let cursor = 0;
   const workerCount = Math.min(concurrency, files.length);
   const workers = Array.from({ length: workerCount }, async () => {
     while (cursor < files.length) {
-      const file = files[cursor++];
-      const outcome = await runTestFile(file);
+      const outcome = await runTestFile(files[cursor++]);
+      const { file, name: label } = outcome;
       results.push(outcome);
       const seconds = (outcome.durationMs / 1000).toFixed(2);
       if (outcome.code === 0) {
-        console.log(`PASS ${file} (${seconds}s)`);
+        console.log(`PASS ${label} (${seconds}s)`);
       } else {
-        console.error(`FAIL ${file} (${seconds}s, exit=${outcome.code}${outcome.signal ? `, signal=${outcome.signal}` : ""})`);
+        console.error(`FAIL ${label} (${seconds}s, exit=${outcome.code}${outcome.signal ? `, signal=${outcome.signal}` : ""})`);
         if (outcome.output) process.stderr.write(outcome.output.endsWith("\n") ? outcome.output : `${outcome.output}\n`);
         for (const notice of knownIssueNotices(outcome.output)) console.error(notice);
       }
       for (const { name, reason } of outcome.skips) console.log(`  SKIP ${name}: ${reason || "no reason given"}`);
-      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason || "no reason given"}. Give this job what the test needs, or list the reason in scripts/ci/select-root-tests.mjs`);
+      for (const { name, reason } of outcome.surprises) console.error(`::error file=${file}::"${name}" didn't run in CI: ${reason || "no reason given"}. Give this job what the test needs, list the reason in scripts/ci/select-root-tests.mjs, or, for a test only a Mac runs, compare process.platform with "darwin" in the file so macos-scripts.yml finds it`);
     }
   });
   await Promise.all(workers);
@@ -498,11 +658,29 @@ function runPlan() {
     allGlobs,
     changedFiles,
   });
-  const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk });
-  const shards = chooseShards({ full, files });
+  const files = full ? null : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromGitTree, namedPathsOf: namedPathsOnDisk })?.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file)) ?? null;
+  const shards = chooseShards({ full, files, penalty: shardOnePenalty(process.env) });
   console.log(`Planned root tests: full=${full} files=${files ? files.length : "all"} shards=${JSON.stringify(shards)}`);
   if (process.env.GITHUB_OUTPUT) {
     appendFileSync(process.env.GITHUB_OUTPUT, `repo_shards=${JSON.stringify(shards)}\n`);
+  }
+}
+
+function runMacPlan() {
+  const files = selectedMacTests();
+  console.log(`Mac tests this change needs: ${files.length ? files.join(", ") : "none"}`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `mac=${files.length > 0}\n`);
+}
+
+async function runMacTests() {
+  if (process.platform !== "darwin") throw new Error("--run-mac needs a Mac");
+  const files = selectedMacTests().sort((a, b) => fileWeight(b) - fileWeight(a));
+  if (!files.length) throw new Error("no Mac tests were selected, though the plan started this job");
+  const failed = (await runPool(files, availableParallelism())).filter((outcome) => outcome.code !== 0);
+  console.log(`${files.length - failed.length} of ${files.length} test files passed`);
+  if (failed.length) {
+    console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
+    process.exit(1);
   }
 }
 
@@ -515,27 +693,30 @@ async function runTests() {
     allGlobs,
     changedFiles,
   });
-  const files = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
+  const selected = full ? expandFromDisk(globs) : scopedTestFiles({ globs, allGlobs, changedFiles, expand: expandFromDisk, namedPathsOf: namedPathsOnDisk });
+  const files = selected.filter((file) => !CONVENTIONS_OWNED_TESTS.has(file));
   const shard = Math.max(1, Number.parseInt(process.env.SHARD ?? "1", 10) || 1);
   const totalShards = Math.max(1, Number.parseInt(process.env.SHARDS ?? "1", 10) || 1);
   const concurrency = Math.max(1, Number.parseInt(process.env.TEST_CONCURRENCY ?? "", 10) || availableParallelism());
   const penalty = totalShards > 1 ? shardOnePenalty(process.env) : 0;
-  const buckets = partitionFiles(files, totalShards, penalty);
+  const units = testUnits(files);
+  const buckets = partitionFiles(units, totalShards, penalty);
   const assigned = buckets[shard - 1]?.files ?? [];
-  console.log(`Shard ${shard}/${totalShards}: running ${assigned.length}/${files.length} test files (full=${full}, concurrency=${concurrency})`);
+  console.log(`Shard ${shard}/${totalShards}: running ${assigned.length}/${units.length} parts of ${files.length} test files (full=${full}, concurrency=${concurrency})`);
   if (!assigned.length) {
     console.log("No test files assigned to this shard.");
     return;
   }
   const started = Date.now();
+  const before = cpuTimes();
   const outcomes = await runPool(assigned, concurrency);
   const failed = outcomes.filter((outcome) => outcome.code !== 0);
   const slowest = [...outcomes].sort((a, b) => b.durationMs - a.durationMs).slice(0, 5);
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
-  console.log(`Shard ${shard}/${totalShards} finished in ${elapsed}s: ${outcomes.length - failed.length} passed, ${failed.length} failed`);
-  console.log(`Slowest: ${slowest.map((item) => `${item.file} (${(item.durationMs / 1000).toFixed(1)}s)`).join(", ")}`);
+  console.log(`Shard ${shard}/${totalShards} finished in ${elapsed}s: ${outcomes.length - failed.length} passed, ${failed.length} failed, CPU ${cpuBusy(before, cpuTimes())}% busy`);
+  console.log(`Slowest: ${slowest.map((item) => `${item.name} (${(item.durationMs / 1000).toFixed(1)}s${longestTest(item.output)})`).join("\n  ")}`);
   if (failed.length) {
-    console.error(`Failed files: ${failed.map((item) => item.file).join(", ")}`);
+    console.error(`Failed files: ${failed.map((item) => item.name).join(", ")}`);
     process.exit(1);
   }
 }
@@ -548,8 +729,12 @@ if (isMain) {
     runPlan();
   } else if (process.argv.includes("--run")) {
     await runTests();
+  } else if (process.argv.includes("--plan-mac")) {
+    runMacPlan();
+  } else if (process.argv.includes("--run-mac")) {
+    await runMacTests();
   } else {
-    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run>");
+    console.error("Usage: node scripts/ci/select-root-tests.mjs <--scope|--plan|--run|--plan-mac|--run-mac>");
     process.exit(64);
   }
 }

@@ -415,8 +415,8 @@ impl UiState {
                 }
                 if self.isolated_clipboard {
                     self.clipboard = Some(text);
-                } else {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                } else if !cx.write_to_clipboard(ClipboardItem::new_string(text)) {
+                    return reply.reject("the clipboard can't be written right now");
                 }
                 reply.resolve(Value::Null);
             }

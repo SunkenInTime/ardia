@@ -226,16 +226,3 @@ export function parseThumb(value: unknown): Thumb | null {
   if (!path && !solid) return null;
   return { path, solid, w: num(raw.w), h: num(raw.h) };
 }
-
-export function flowToMarkdown(blocks: FlowBlock[]): string {
-  const out: string[] = [];
-  for (const block of blocks) {
-    const body = block.text.trim();
-    if (block.kind === "heading") out.push(`${"#".repeat(Math.min(6, Math.max(1, block.level || 1)))} ${body}`);
-    else if (block.kind === "list") out.push(body.split("\n").map((line) => `- ${line.replace(/^[-•*]\s*/, "")}`).join("\n"));
-    else if (block.kind === "quote") out.push(body.split("\n").map((line) => `> ${line}`).join("\n"));
-    else if (block.kind === "code") out.push(`\`\`\`\n${body}\n\`\`\``);
-    else if (body) out.push(body);
-  }
-  return out.join("\n\n");
-}

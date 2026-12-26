@@ -3,6 +3,32 @@ pub struct OnboardingRecord {
     pub step: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version;
+
+impl Version {
+    pub fn parse(_: &str) -> Result<Self, ()> {
+        unreachable!()
+    }
+}
+
+#[derive(Default)]
+pub struct Mutex<T>(std::sync::Mutex<T>);
+
+impl<T> Mutex<T> {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+        unreachable!()
+    }
+}
+
+pub(crate) mod counted {
+    pub fn token() {}
+
+    pub fn utility_under(_: &str, _: (), _: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+        unreachable!()
+    }
+}
+
 pub mod host {
     pub use crate::updater_types::UpdateChannel;
 
@@ -54,13 +80,16 @@ pub(crate) mod net {
 pub(crate) mod windows_updates {
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum Failure {
+        Status(u16),
         Checksum,
+        Unreachable(String),
     }
 }
 
 pub(crate) mod desktop_update_worker {
     use crate::host::UpdateChannel;
     use std::marker::PhantomData;
+    use std::time::Instant;
 
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
     pub enum WorkerActivity {
@@ -89,6 +118,10 @@ pub(crate) mod desktop_update_worker {
             unreachable!()
         }
 
+        pub fn undelivered(&self) -> bool {
+            unreachable!()
+        }
+
         pub fn active_session(&self) -> Option<u64> {
             unreachable!()
         }
@@ -105,11 +138,32 @@ pub(crate) mod desktop_update_worker {
             unreachable!()
         }
 
+        pub fn join(&self, _: Option<Instant>) -> Option<u64> {
+            unreachable!()
+        }
+
+        pub fn read_until(&self) -> Option<Instant> {
+            unreachable!()
+        }
+
+        pub fn delivers(&self, _: u64) -> bool {
+            unreachable!()
+        }
+
+        pub fn loses(&self, _: u64) {
+            unreachable!()
+        }
+
+        pub fn lost(&self) -> bool {
+            unreachable!()
+        }
+
         pub fn begin<V>(
             &self,
             _: &'static str,
             _: &'static str,
-            _: impl FnOnce() -> V + Send + 'static,
+            _: bool,
+            _: impl FnMut(bool) -> V + Send + 'static,
             _: impl FnOnce(&V, &mut Option<(UpdateChannel, R)>) + Send + 'static,
             _: impl FnOnce(u64, V) + Send + 'static,
         ) -> Option<u64> {

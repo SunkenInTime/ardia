@@ -9,13 +9,16 @@ Usage:
 
 import argparse
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import math
+from pathlib import Path
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts/linux"))
+import interruptible  # noqa: E402
 
 REPO = "ardia-browser/ardia"
 REPO_CACHE_LIMIT_GB = 30.0
@@ -119,8 +122,7 @@ def daily_run_counts(days):
         return wf, day, kind, data["total_count"]
 
     tasks = [(wf, d, kind, suffix) for wf in PAID_WORKFLOWS for d in dates for kind, suffix in queries]
-    with ThreadPoolExecutor(max_workers=20) as pool:
-        rows = list(pool.map(count_one, tasks))
+    rows = interruptible.at_once(count_one, tasks, 20)
 
     counts = defaultdict(lambda: defaultdict(dict))
     for wf, day, kind, total in rows:
@@ -203,8 +205,7 @@ def sample_workflow(wf, sample_pr, sample_main, exclude_prefix="", need_kinds=No
     def fetch(run):
         return run, fetch_all_run_jobs(run["id"])
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
-        fetched = list(pool.map(fetch, selected))
+    fetched = interruptible.at_once(fetch, selected, 16)
 
     by_kind = {}
     for kind in ("pull_request", "main", "other"):
@@ -359,11 +360,12 @@ def run_audit(days, sample_pr, sample_main, exclude_prefix, as_json):
             kind for kind in ("pull_request", "main", "other")
             if sum(counts[wf][d].get(kind, 0) for d in dates) > 0
         }
-    with ThreadPoolExecutor(max_workers=len(PAID_WORKFLOWS)) as pool:
-        sampled = dict(zip(
-            PAID_WORKFLOWS,
-            pool.map(lambda wf: sample_workflow(wf, sample_pr, sample_main, exclude_prefix, need_by_wf[wf]), PAID_WORKFLOWS),
-        ))
+    sampled = dict(zip(
+        PAID_WORKFLOWS,
+        interruptible.at_once(
+            lambda wf: sample_workflow(wf, sample_pr, sample_main, exclude_prefix, need_by_wf[wf]), PAID_WORKFLOWS, len(PAID_WORKFLOWS),
+        ),
+    ))
     usage, _ = fetch_caches()
 
     wf_monthly = {}
@@ -549,6 +551,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        interruptible.run(main)
     except subprocess.CalledProcessError as error:
         sys.exit(f"audit: command failed ({error.returncode}): {error.cmd}")

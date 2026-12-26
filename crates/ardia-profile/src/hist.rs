@@ -164,15 +164,6 @@ impl Snapshot {
             buckets,
         }
     }
-
-    pub fn count_at_least_us(&self, floor_us: u64) -> u64 {
-        self.buckets
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| bucket_range(*index).0 >= floor_us)
-            .map(|(_, n)| u64::from(*n))
-            .sum()
-    }
 }
 
 pub fn ms(us: u64) -> f64 {
@@ -256,7 +247,6 @@ mod tests {
             delta.max_us
         );
         assert_eq!(histogram.snapshot().since(&histogram.snapshot()).count, 0);
-        assert_eq!(delta.count_at_least_us(250), 1);
         let baseline = histogram.snapshot();
         histogram.record_us(49_500);
         let later = histogram.snapshot().since(&baseline);

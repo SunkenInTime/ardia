@@ -313,7 +313,7 @@ impl AppCoordinator {
                 }
                 if moved {
                     bridge.clear_tab_icon(tab);
-                    bridge.take_theme_stale(tab);
+                    bridge.leave_page_theme(tab);
                     drop(bridge);
                     self.clear_recorded_visit(tab);
                 }
@@ -355,7 +355,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             let page = &mut bridge.runtime_mut(tab).engine;
             page.new_tab = true;
-            page.theme_stale = false;
+            bridge.leave_page_theme(tab);
             bridge.clear_tab_icon(tab);
         }
         self.clear_recorded_visit(tab);

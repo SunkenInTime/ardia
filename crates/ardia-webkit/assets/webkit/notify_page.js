@@ -13,6 +13,23 @@
   const requests = new Map();
   let permission = "default";
   let next = 0;
+  const watched = new Set();
+  const deref = WeakRef.prototype.deref;
+  const collected = new FinalizationRegistry((ref) => watched.delete(ref));
+  let changes = 0;
+  const setPermission = (value) => {
+    if (value === permission) return;
+    permission = value;
+    const change = ++changes;
+    for (const ref of [...watched]) {
+      const status = apply(deref, ref, []);
+      if (!status) continue;
+      try {
+        apply(dispatch, status, [new Plain("change")]);
+      } catch (e) {}
+      if (change !== changes) return;
+    }
+  };
   const token = Math.random().toString(36).slice(2, 10);
   const send = (detail) => {
     try {
@@ -84,7 +101,7 @@
         }
         const id = "p" + token + "-" + ++next;
         requests.set(id, (answer) => {
-          permission = answer;
+          setPermission(answer);
           if (typeof callback === "function") {
             try {
               callback(answer);
@@ -97,6 +114,35 @@
     }
   }
   Object.defineProperty(window, "Notification", { configurable: true, writable: true, value: Notification });
+  const nativeQuery = window.Permissions && window.Permissions.prototype.query;
+  const nativeState = window.PermissionStatus && Object.getOwnPropertyDescriptor(window.PermissionStatus.prototype, "state");
+  const nativeName = window.PermissionStatus && Object.getOwnPropertyDescriptor(window.PermissionStatus.prototype, "name");
+  if (typeof nativeQuery === "function" && nativeState && nativeState.get && nativeName && nativeName.get) {
+    const ours = new WeakSet();
+    const states = { default: "prompt", granted: "granted", denied: "denied" };
+    Object.defineProperty(window.PermissionStatus.prototype, "state", {
+      ...nativeState,
+      get() {
+        const state = apply(nativeState.get, this, []);
+        return ours.has(this) ? states[permission] : state;
+      },
+    });
+    Object.defineProperty(window.Permissions.prototype, "query", {
+      ...Object.getOwnPropertyDescriptor(window.Permissions.prototype, "query"),
+      value: {
+        query(descriptor) {
+          return apply(nativeQuery, this, arguments).then((status) => {
+            if (apply(nativeName.get, status, []) !== "notifications" || ours.has(status)) return status;
+            const ref = new WeakRef(status);
+            ours.add(status);
+            watched.add(ref);
+            collected.register(status, ref);
+            return status;
+          });
+        },
+      }.query,
+    });
+  }
   const listings = new Map();
   class ShownNotification {
     constructor(entry) {
@@ -187,8 +233,9 @@
         reply = parse(apply(detailOf, e, []));
       } catch (error) {}
       if (!reply || typeof reply.type !== "string") return;
-      if (reply.type === "permission") permission = reply.value;
-      else if (reply.type === "answer") {
+      if (reply.type === "permission") {
+        if (reply.origin === location.origin) setPermission(reply.value);
+      } else if (reply.type === "answer") {
         const done = requests.get(reply.id);
         requests.delete(reply.id);
         if (done) done(reply.value);

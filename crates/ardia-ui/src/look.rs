@@ -29,37 +29,10 @@ thread_local! {
     static PROFILE_LOOKS: std::cell::RefCell<std::collections::HashMap<ProfileId, Rc<Look>>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
     static LIQUID_GLASS_AVAILABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
-    static PAGE_CSS: std::cell::RefCell<std::collections::HashMap<u64, Rc<str>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 pub fn clear_dev_caches() {
     PROFILE_LOOKS.with(|looks| looks.borrow_mut().clear());
-    PAGE_CSS.with(|kept| kept.borrow_mut().clear());
-}
-
-const KEPT_PAGE_CSS: usize = 32;
-
-fn register_page_css(roles: &ColorRoles) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let css = ardia_theme::theme_file::plugin_page_css(roles);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    css.hash(&mut hasher);
-    let key = hasher.finish();
-    PAGE_CSS.with(|kept| {
-        let mut kept = kept.borrow_mut();
-        if !kept.contains_key(&key) {
-            if kept.len() >= KEPT_PAGE_CSS {
-                kept.clear();
-            }
-            kept.insert(key, Rc::from(css));
-        }
-    });
-    key
-}
-
-pub fn page_css(key: u64) -> Option<Rc<str>> {
-    PAGE_CSS.with(|kept| kept.borrow().get(&key).cloned())
 }
 
 pub fn note_liquid_glass_available(available: bool) {
@@ -111,7 +84,6 @@ pub const CARD_SHADOW_SHARE: f32 = 0.8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
-    pub page_css: u64,
     pub text: Hsla,
     pub text_tab: Hsla,
     pub text_selected: Hsla,
@@ -241,7 +213,6 @@ impl Palette {
         };
         let theme_panel = crate::primitives::controls::theme_panel_fill(treatment);
         Palette {
-            page_css: register_page_css(roles),
             text: c(roles.text_primary),
             text_tab: c(roles.text_tab),
             text_selected: c(theme.row_selected_text),

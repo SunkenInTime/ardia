@@ -75,7 +75,7 @@ impl SyncEngine {
         }
         settled &= inner_taken;
         let tried_again = stop == Stop::AnotherFollows && !(settled && committed);
-        if let Some(store) = self.store.as_ref().filter(|_| !tried_again) {
+        if let Some(store) = self.store_in_use().filter(|_| !tried_again) {
             match store.try_lock_for(deadline.saturating_duration_since(Instant::now())) {
                 Some(mut store) => store.close(),
                 None => {
@@ -179,7 +179,7 @@ mod tests {
                         m.cycles(1);
                     }
                     change(&m, false);
-                    let store = m.engine.store.clone().expect("sync's store");
+                    let store = m.engine.store_in_use().expect("sync's store");
 
                     let stopped = stop_as(&m, &disk, Stop::AnotherFollows, first);
                     let done = stopped.finished && stopped.succeeded;

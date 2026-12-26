@@ -375,6 +375,11 @@ impl WindowsPlatform {
     fn generate_creation_info(&self) -> WindowCreationInfo {
         WindowCreationInfo {
             icon: self.icon,
+            app_name: self
+                .app_identity
+                .borrow()
+                .as_ref()
+                .map(|(_, name)| name.as_str().into()),
             executor: self.foreground_executor.clone(),
             current_cursor: self.inner.state.current_cursor.get(),
             cursor_visible: self.inner.state.cursor_visible.clone(),
@@ -842,6 +847,10 @@ impl Platform for WindowsPlatform {
         WindowsDisplay::primary_monitor().map(|display| Rc::new(display) as Rc<dyn PlatformDisplay>)
     }
 
+    fn pointer_position(&self) -> Option<(DisplayId, Point<Pixels>)> {
+        WindowsDisplay::under_pointer()
+    }
+
     fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
         self.inner
             .state
@@ -865,6 +874,7 @@ impl Platform for WindowsPlatform {
     fn active_window(&self) -> Option<AnyWindowHandle> {
         let active_window_hwnd = unsafe { GetActiveWindow() };
         self.window_from_hwnd(active_window_hwnd)
+            .filter(|inner| !inner.state.fast_teardown.dropped())
             .map(|inner| inner.handle)
     }
 
@@ -1077,6 +1087,7 @@ impl Platform for WindowsPlatform {
     }
 
     fn set_app_identity(&self, identifier: &str, name: &str) {
+        *self.app_identity.borrow_mut() = Some((identifier.to_string(), name.to_string()));
         // If the process has package identity, it's automatally granted an AUMID by the system.
         if self.has_package_identity {
             return;
@@ -1092,7 +1103,6 @@ impl Platform for WindowsPlatform {
             log::warn!("failed to set the process AppUserModelID: {error}");
         }
         crate::taskbar_icon::use_app_id(identifier);
-        *self.app_identity.borrow_mut() = Some((identifier.to_string(), name.to_string()));
     }
 
     fn show_system_notification(&self, notification: gpui::SystemNotification) {
@@ -1209,8 +1219,8 @@ impl Platform for WindowsPlatform {
         should_auto_hide_scrollbars().log_err().unwrap_or(false)
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
-        write_to_clipboard(item);
+    fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
+        write_to_clipboard(item)
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
@@ -1588,11 +1598,7 @@ impl WindowsPlatformInner {
             return false;
         };
         let mut lock = all_windows.write();
-        let index = lock
-            .iter()
-            .position(|handle| handle.as_raw() == target_window)
-            .unwrap();
-        lock.remove(index);
+        lock.retain(|window| window.as_raw() != target_window);
 
         lock.is_empty()
     }
@@ -1876,6 +1882,7 @@ impl Drop for WindowsPlatform {
 
 pub(crate) struct WindowCreationInfo {
     pub(crate) icon: HICON,
+    pub(crate) app_name: Option<windows::core::HSTRING>,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) current_cursor: Option<HCURSOR>,
     pub(crate) cursor_visible: Arc<AtomicBool>,
@@ -2375,9 +2382,7 @@ unsafe fn username_and_password(credential: &CREDENTIALW) -> Result<(String, Vec
 mod tests {
     use std::ffi::{OsStr, OsString};
 
-    use crate::clipboard::read_raw_clipboard_text;
-    use crate::{read_from_clipboard, write_to_clipboard};
-    use gpui::{ClipboardItem, Platform, WindowingRequest};
+    use gpui::{Platform, WindowingRequest};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Security::Credentials::{
         CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
@@ -2493,6 +2498,12 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_window_that_never_finished_opening_is_not_an_error() {
+        let platform = super::WindowsPlatform::new(true).unwrap();
+        platform.inner.close_one_window(Default::default());
+    }
+
+    #[test]
     fn the_app_hears_that_the_session_may_end_and_that_it_goes_on() {
         use gpui::{Platform as _, SessionEnd};
         use std::{cell::RefCell, rc::Rc};
@@ -2585,49 +2596,6 @@ mod tests {
         assert_eq!(
             encode_arguments(&[OsString::from(r"C:\")]),
             OsStr::new(r#""C:\\""#)
-        );
-    }
-
-    #[test]
-    fn test_clipboard() {
-        let item = ClipboardItem::new_string("你好，我是张小白".to_string());
-        write_to_clipboard(item.clone());
-        assert_eq!(read_from_clipboard(), Some(item));
-
-        let item = ClipboardItem::new_string("12345".to_string());
-        write_to_clipboard(item.clone());
-        assert_eq!(read_from_clipboard(), Some(item));
-
-        let item = ClipboardItem::new_string_with_json_metadata("abcdef".to_string(), vec![3, 4]);
-        write_to_clipboard(item.clone());
-        assert_eq!(read_from_clipboard(), Some(item));
-
-        let item =
-            ClipboardItem::new_string_with_json_metadata("before\0after".to_string(), vec![12]);
-        write_to_clipboard(item);
-        assert_eq!(
-            read_from_clipboard(),
-            Some(ClipboardItem::new_string_with_json_metadata(
-                "before after".to_string(),
-                vec![12],
-            )),
-        );
-
-        let item = ClipboardItem::new_string_with_json_metadata("a\nb\nc".to_string(), vec![5]);
-        write_to_clipboard(item.clone());
-        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\r\nb\r\nc"));
-        assert_eq!(read_from_clipboard(), Some(item));
-
-        let item =
-            ClipboardItem::new_string_with_json_metadata("a\r\nb\nc\rd".to_string(), vec![6]);
-        write_to_clipboard(item);
-        assert_eq!(read_raw_clipboard_text().as_deref(), Some("a\r\nb\r\nc\rd"));
-        assert_eq!(
-            read_from_clipboard(),
-            Some(ClipboardItem::new_string_with_json_metadata(
-                "a\nb\nc\rd".to_string(),
-                vec![6],
-            )),
         );
     }
 }

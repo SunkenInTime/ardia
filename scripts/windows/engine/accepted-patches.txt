@@ -26,6 +26,7 @@ chromium-fullscreen-ignores-own-capture.patch
 chromium-device-emulation-size-reset.patch
 chromium-devtools-find-detach-keeps-selection.patch
 chromium-devtools-device-mode-first-fit.patch
+chromium-devtools-screenshot-encoded-on-worker.patch
 chromium-extension-install-prompt-hook.patch
 chromium-action-popup-hook.patch
 chromium-linux-settings-overrides.patch
@@ -60,6 +61,7 @@ chromium-helium-ntp-third-party.patch
 chromium-helium-context-menu-cast.patch
 chromium-helium-devtools-inspect-shortcut.patch
 chromium-helium-canvas-noise-keeps-channel-limits.patch
+chromium-helium-canvas-noise-in-blocks.patch
 chromium-neterror-game.patch
 chromium-branding.patch
 chromium-pref-hash-safe-storage-key-change.patch
@@ -81,6 +83,7 @@ chromium-freeze-spares-live-connections.patch
 chromium-memory-saver-pinned-tabs.patch
 chromium-embedder-discard-veto.patch
 chromium-temporary-tab-restore-hook.patch
+chromium-closed-tabs-file-forgets.patch
 chromium-hosted-browsers-no-session-service.patch
 chromium-favicon-peek-without-recovery.patch
 chromium-auto-pip-global-switch.patch
@@ -133,6 +136,7 @@ chromium-hosted-location-bar-children-on-demand.patch
 chromium-isolated-world-trusted-events.patch
 chromium-lazy-subframe-input-hook.patch
 chromium-link-to-copy.patch
+chromium-swipe-back-asks-app.patch
 chromium-hosted-omnibox-keyword-provider-only.patch
 chromium-blink-memory-monitor-off.patch
 chromium-selector-token-collector-fast-path.patch
@@ -172,3 +176,4 @@ chromium-win-companion-fullscreen.patch
 chromium-win-hot-cold-split.patch
 chromium-win-cancelled-sign-out.patch
 chromium-win-ends-at-once.patch
+chromium-win-native-hosts-end.patch

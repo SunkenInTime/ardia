@@ -1,3 +1,7 @@
+#[path = "windows/in_place.rs"]
+mod in_place;
+pub(crate) use in_place::rewrite;
+
 pub(crate) mod process {
     pub(crate) use super::strip_verbatim_str;
     pub use super::{live_since as process_live_since, start_token as process_start_token};
@@ -19,13 +23,29 @@ pub fn is_reparse(meta: &std::fs::Metadata) -> bool {
         != 0
 }
 
+pub fn link_count(file: &std::fs::File) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem as file_system;
+    let mut info: file_system::FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
+    let read = unsafe {
+        file_system::GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            file_system::FileStandardInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<file_system::FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    (read != 0).then_some(u64::from(info.NumberOfLinks))
+}
+
 pub(crate) mod pointer {
+    use crate::plugins::os_fs::busy::publish;
     use crate::plugins::os_fs::pointer::LIMIT;
     use std::path::Path;
 
     pub fn read(folder: &Path, name: &str) -> Option<String> {
         let folder = crate::plugins::beneath::Folder::open(folder).ok()?;
-        let bytes = folder.read_bounded(name, LIMIT).ok()??;
+        let bytes = folder.read_in_one_step(name, LIMIT).ok()??;
         let text = String::from_utf8(bytes).ok()?;
         let trimmed = text.trim();
         (!trimmed.is_empty() && !trimmed.contains(['\r', '\n', '\0'])).then(|| trimmed.to_owned())
@@ -35,8 +55,16 @@ pub(crate) mod pointer {
         if target.is_empty() || target.len() > LIMIT || target.contains(['\r', '\n', '\0']) {
             return false;
         }
+        let text = format!("{target}\r\n");
+        let swapped = |folder: crate::plugins::beneath::Folder| {
+            publish(
+                || super::rewrite(&folder, name, text.as_bytes(), |_| Ok(true), || Ok(())),
+                || folder.replace(name, text.as_bytes()),
+                std::thread::sleep,
+            )
+        };
         crate::plugins::beneath::Folder::open(folder)
-            .and_then(|folder| folder.replace(name, format!("{target}\r\n").as_bytes()))
+            .and_then(swapped)
             .is_ok()
     }
 

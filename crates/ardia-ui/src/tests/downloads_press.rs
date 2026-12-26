@@ -10,6 +10,7 @@ use crate::site::SitePage;
 use crate::site::model::PermissionAsk;
 use crate::tests::support::Browser;
 use crate::tests::usage_sharing::sharing_on;
+use crate::window::close_question::CloseQuestion;
 
 fn open_downloads_as_a_download_does(browser: &Browser, cx: &mut TestAppContext) {
     browser.upsert_download(
@@ -277,13 +278,13 @@ fn a_press_on_the_close_confirmation_dialog_keeps_the_downloads_panel_open(
     let _tab = browser.new_tab(cx, "https://images.example/");
     open_downloads_as_a_download_does(&browser, cx);
     browser.update(cx, |view, _, cx| {
-        view.confirm_close = true;
+        view.confirm_close = CloseQuestion::begin(Some(view.window_id.clone()));
         cx.notify();
     });
     browser.redraw(cx);
     let _ = sharing.taken();
     browser.click(cx, "close-downloads-cancel");
-    let confirming = browser.update(cx, |view, _, _| view.confirm_close);
+    let confirming = browser.update(cx, |view, _, _| view.confirm_close.is_some());
     assert!(!confirming, "Keep Window closes the confirmation dialog");
     assert_eq!(
         popover(&browser),

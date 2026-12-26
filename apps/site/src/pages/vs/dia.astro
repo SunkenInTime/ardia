@@ -8,6 +8,7 @@ import Closing from "../../components/Closing.astro";
 import Footer from "../../components/Footer.astro";
 import { BENCH_METHOD } from "../../data/bench";
 import { compareAgainst } from "../../data/benchCompare";
+import { highlight, including, result } from "../../data/highlights";
 import { aboutArdiaPage, breadcrumbs, faqPageJsonLd } from "../../data/jsonLd";
 
 const home = homeUrl(Astro.site);
@@ -27,10 +28,15 @@ const description =
   "Compare Ardia and Dia on tabs, privacy, extensions and sync. See measured startup time, memory use and power consumption on the same Mac.";
 
 const highlights = [
-  { figure: launchWin?.deltaText ?? "6.5× faster", label: `Cold launch to window (${launchWin?.ardiaText} vs ${launchWin?.rivalText})` },
-  { figure: newWin?.deltaText ?? "5.6× faster", label: `New window to first paint (${newWin?.ardiaText} vs ${newWin?.rivalText})` },
-  ...(mem10 ? [{ figure: mem10.deltaText, label: `10 tabs open (${mem10.ardiaText} vs ${mem10.rivalText})` }] : []),
-  { figure: powerIdle?.deltaText ?? "242× less power", label: `11 tabs idle in view (${powerIdle?.ardiaText} vs ${powerIdle?.rivalText})` },
+  ...highlight(launchWin, "Cold launch to window"),
+  ...highlight(newWin, "New window to first paint"),
+  ...highlight(mem10, "10 tabs open"),
+  ...highlight(powerIdle, "11 tabs idle in view"),
+];
+const results = [
+  ...result(launchWin, "cold launch"),
+  ...result(launchLink, "link opening"),
+  ...result(powerScroll, "while scrolling"),
 ];
 
 const featureRows = [
@@ -48,7 +54,7 @@ const featureRows = [
 const faq = [
   {
     question: "How much faster is Ardia than Dia on Mac?",
-    answer: `In interleaved cold benchmarks on ${cmp.machine} (${cmp.date}), Ardia won ${cmp.wins} of ${cmp.total} tests against Dia — including ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText}), ${launchLink?.deltaText} link opening (${launchLink?.ardiaText} vs ${launchLink?.rivalText}), and ${powerScroll?.deltaText} while scrolling (${powerScroll?.ardiaText} vs ${powerScroll?.rivalText}).`,
+    answer: `In interleaved cold benchmarks on ${cmp.machine} (${cmp.date}), Ardia won ${cmp.wins} of ${cmp.total} tests against Dia${including(results, "en-US")}.`,
   },
   {
     question: "Does Ardia look like Dia while keeping Arc’s sidebar?",

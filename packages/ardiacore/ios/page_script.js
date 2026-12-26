@@ -2252,15 +2252,6 @@
     oklch: (channels) => oklabToLinearSrgb(fromPolar(channels)),
   };
   const hex = (c) => "#" + [c.r, c.g, c.b].map((n) => Math.round(n).toString(16).padStart(2, "0")).join("").toUpperCase();
-  const normalize = (value) => {
-    const probe = document.createElement("span");
-    probe.style.color = value;
-    if (!probe.style.color) return null;
-    document.documentElement.appendChild(probe);
-    const c = parse(getComputedStyle(probe).color);
-    probe.remove();
-    return c && c.a > 0 ? hex(c) : null;
-  };
   const setTimer = window.setTimeout;
   const clearTimer = window.clearTimeout;
   const NativeMutationObserver = window.MutationObserver;
@@ -2270,27 +2261,7 @@
   const THEME_IDLE_WAIT_MS = 1000;
   const whenIdle = (fn) =>
     typeof idleCallback === "function" ? apply(idleCallback, window, [fn, { timeout: THEME_IDLE_WAIT_MS }]) : fn();
-  let metaMedia = [];
-  let metaMediaKey = "";
-  const watchMetaMedia = (queries, onChange) => {
-    const key = queries.join("\n");
-    if (key === metaMediaKey) return;
-    metaMediaKey = key;
-    for (const q of metaMedia) apply(unlisten, q, ["change", onChange]);
-    metaMedia = queries.map((media) => matchMedia(media));
-    for (const q of metaMedia) apply(listen, q, ["change", onChange]);
-  };
-  const metaColor = (onMediaChange) => {
-    const queries = [];
-    let color = null;
-    for (const m of document.querySelectorAll('meta[name="theme-color"]')) {
-      const media = m.getAttribute("media");
-      if (media && !queries.includes(media)) queries.push(media);
-      if (!color && (!media || matchMedia(media).matches)) color = normalize(m.getAttribute("content") || "");
-    }
-    watchMetaMedia(queries, onMediaChange);
-    return color;
-  };
+  const clock = window.performance;
   const backgroundOf = (el) => el && parse(getComputedStyle(el).backgroundColor);
   const pageBackground = () => {
     for (const el of [document.body, document.documentElement]) {
@@ -2302,74 +2273,160 @@
   };
   const blend = (c, under) =>
     c.a >= 1 ? c : { r: c.r * c.a + under.r * (1 - c.a), g: c.g * c.a + under.g * (1 - c.a), b: c.b * c.a + under.b * (1 - c.a), a: 1 };
-  const headerColor = (page) => {
-    const scrolled = window.scrollY > 4;
-    for (const x of [innerWidth / 2, innerWidth * 0.2, innerWidth * 0.8]) {
-      let pinned = false;
-      let color = null;
-      for (let el = document.elementFromPoint(x, 1); el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
-        const cs = getComputedStyle(el);
-        if (cs.position === "fixed" || cs.position === "sticky") pinned = true;
-        if (!color) {
-          const c = parse(cs.backgroundColor);
-          if (c && c.a >= 0.5) color = c;
-        }
-        if (color && pinned) break;
-      }
-      if (color && (pinned || !scrolled)) return blend(color, page);
+  const BAND_PROBE_Y = 1;
+  const BAND_MIN_DEVICE_HEIGHT = 11;
+  const BAND_EDGE_SLOP = 1;
+  const BAND_SAMPLE_GAP_MS = 100;
+  const BAND_TRANSITION_MISS_GAP_MS = 250;
+  const NON_BAND_SCROLLER_TTL_MS = 5000;
+  const OFF_BAND_RESAMPLE_GAP_MS = 1000;
+  const PICTURE_ELEMENTS = new Set(["img", "video", "picture"]);
+  const BAND_TRANSITION_PROPERTIES = new Set([
+    "background-color",
+    "opacity",
+    "visibility",
+    "transform",
+    "translate",
+    "top",
+    "height",
+    "width",
+    "background-position",
+    "background-position-x",
+    "background-position-y",
+    "background-size",
+    "object-position",
+  ]);
+  const bandWidth = () => (document.documentElement && document.documentElement.clientWidth) || innerWidth;
+  const isBand = (el, width) => {
+    const box = el.getBoundingClientRect();
+    return (
+      box.height * (window.devicePixelRatio || 1) >= BAND_MIN_DEVICE_HEIGHT &&
+      box.width >= width / 3 &&
+      (box.left <= BAND_EDGE_SLOP || box.right >= width - BAND_EDGE_SLOP)
+    );
+  };
+  const isPinned = (el) => {
+    for (let node = el; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+      const position = getComputedStyle(node).position;
+      if (position === "fixed" || position === "sticky") return true;
     }
-    return null;
+    return false;
   };
-  const fromHex = (value) => {
-    const n = parseInt(value.slice(1, 7), 16);
-    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 };
+  const hasZeroOpacityAncestor = (el) => {
+    for (let node = el.parentElement; node; node = node.parentElement) {
+      if (+getComputedStyle(node).opacity === 0) return true;
+    }
+    return false;
   };
-  const relativeLuminance = (c) => {
-    const linear = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-    return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
+  let nonBandScrollers = new WeakMap();
+  let bandScrollers = new WeakSet();
+  let sampledBandElements = new Set();
+  const boxOf = (el) => {
+    const { left, top, width, height } = el.getBoundingClientRect();
+    return [left, top, width, height].map((n) => Math.round(n)).join(" ");
   };
-  const clearlyLight = (c) => relativeLuminance(c) >= 0.5;
-  const takesLightInk = (c) => {
-    const l = relativeLuminance(c) + 0.05;
-    return 1.05 / l >= l / 0.05;
+  const bandAt = (x, width, page, pinnedOnly, sampled) => {
+    const layers = [];
+    let translucentPinned = false;
+    let underPicture = "";
+    for (const el of document.elementsFromPoint(x, BAND_PROBE_Y)) {
+      if (el === document.body || el === document.documentElement) {
+        for (const root of layers.length ? [] : [document.body, document.documentElement]) {
+          const rs = getComputedStyle(root);
+          const rc = parse(rs.backgroundColor);
+          if (rc && rc.a > 0) break;
+          if (rs.backgroundImage && rs.backgroundImage !== "none") {
+            underPicture = [rs.backgroundImage, rs.backgroundPosition, rs.backgroundSize, boxOf(root), innerHeight].join("|");
+            break;
+          }
+        }
+        break;
+      }
+      if (!isBand(el, width)) continue;
+      const cs = getComputedStyle(el);
+      const opacity = +cs.opacity;
+      if (cs.visibility === "hidden" || cs.visibility === "collapse" || opacity === 0 || hasZeroOpacityAncestor(el)) continue;
+      const replaced = PICTURE_ELEMENTS.has(el.localName);
+      const c = replaced ? null : parse(cs.backgroundColor);
+      const painted = !!c && c.a > 0;
+      const picture = !painted && (replaced || (!!cs.backgroundImage && cs.backgroundImage !== "none"));
+      if (!painted && !picture) continue;
+      if (picture) {
+        if (!layers.length) {
+          const source = (replaced && (el.currentSrc || el.src)) || (cs.backgroundImage !== "none" && cs.backgroundImage) || el.localName;
+          underPicture = [source, cs.backgroundPosition, cs.backgroundSize, cs.objectPosition, cs.objectFit, boxOf(el), String(cs.backgroundAttachment).includes("fixed") ? `${innerWidth} ${innerHeight}` : ""].join("|");
+        }
+        sampled.add(el);
+        break;
+      }
+      const a = c.a * (opacity >= 0 && opacity < 1 ? opacity : 1);
+      const pinned = !layers.length && (pinnedOnly || a < 1) && isPinned(el);
+      if (pinnedOnly && !layers.length && !pinned) break;
+      if (pinned && a < 1) translucentPinned = true;
+      sampled.add(el);
+      layers.push({ r: c.r, g: c.g, b: c.b, a });
+      if (a >= 1) break;
+    }
+    let color = page;
+    for (let i = layers.length - 1; i >= 0; i--) color = blend(layers[i], color);
+    return { color, translucentPinned, picture: underPicture };
+  };
+  const bandColor = () => {
+    const width = bandWidth();
+    const page = pageBackground();
+    const scrolled = window.scrollY > 0;
+    const xs = [0, width / 4, width / 2, (3 * width) / 4];
+    const votes = new Map();
+    const sampled = new Set();
+    let winner = null;
+    let most = 0;
+    let translucentPinned = false;
+    const pictures = [];
+    for (const x of xs) {
+      const sample = bandAt(x, width, page, scrolled, sampled);
+      if (sample.translucentPinned) translucentPinned = true;
+      if (sample.picture) pictures.push(sample.picture);
+      const key = hex(sample.color);
+      const count = (votes.get(key) || 0) + 1;
+      votes.set(key, count);
+      if (count > most) {
+        winner = key;
+        most = count;
+      }
+    }
+    sampledBandElements = sampled;
+    for (const el of sampled) {
+      for (let p = el; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
+        nonBandScrollers.delete(p);
+      }
+    }
+    const root = hex(page);
+    const color = (votes.get(root) || 0) >= most ? root : winner;
+    const picture = !scrolled && color === root && pictures.length * 2 > xs.length ? [...new Set(pictures)].join(" ") : "";
+    return { color, root, translucentPinned, picture };
   };
   let lastTheme;
-  let metaCache;
-  let lightMetaOnDarkPage = false;
-  const cachedMetaColor = () => (metaCache === undefined ? (metaCache = metaColor(scheduleTheme)) : metaCache);
+  let hasTranslucentPinned = false;
+  let scrolledPastTop = false;
   const reportTheme = guard(() => {
-    if (!document.documentElement) return;
-    const meta = cachedMetaColor();
-    let color = meta;
-    let source = meta ? "meta" : null;
-    lightMetaOnDarkPage = false;
-    if (document.body && (!meta || clearlyLight(fromHex(meta)))) {
-      const page = pageBackground();
-      const header = headerColor(page);
-      lightMetaOnDarkPage = !!meta && takesLightInk(page);
-      if (!meta || (lightMetaOnDarkPage && (!header || takesLightInk(header)))) {
-        color = hex(header || page);
-        source = header ? "header" : "background";
-      }
-    }
-    const key = color + source;
+    if (!document.documentElement || !document.body) return;
+    scrolledPastTop = window.scrollY > 0;
+    const { color, root, translucentPinned, picture } = bandColor();
+    hasTranslucentPinned = translucentPinned;
+    const source = color === root ? "background" : "header";
+    const key = color + source + picture;
     if (key === lastTheme) return;
     lastTheme = key;
-    send("theme", { color, source });
+    send("theme", picture ? { color, source, picture: true } : { color, source });
   });
   let themeQueued = false;
   let pageThemeQueued = false;
   const PAGE_THEME_GAP_MS = 100;
   const themeTouched = (records) => {
-    let page = false;
     for (const r of records) {
-      if (r.type === "childList") {
-        for (const n of r.addedNodes) if (n.nodeName === "META") return "meta";
-        for (const n of r.removedNodes) if (n.nodeName === "META") return "meta";
-      } else if (r.target.nodeName === "META") return "meta";
-      else if ((r.target === document.documentElement || r.target === document.body) && r.oldValue !== r.target.getAttribute(r.attributeName)) page = true;
+      if ((r.target === document.documentElement || r.target === document.body) && r.oldValue !== r.target.getAttribute(r.attributeName)) return true;
     }
-    return page ? "page" : null;
+    return false;
   };
   const queueTheme = () => {
     if (themeQueued) return;
@@ -2379,10 +2436,7 @@
       reportTheme();
     });
   };
-  const scheduleTheme = () => {
-    metaCache = undefined;
-    queueTheme();
-  };
+  const scheduleTheme = () => queueTheme();
   const queuePageTheme = () => {
     if (pageThemeQueued) return;
     pageThemeQueued = true;
@@ -2392,68 +2446,300 @@
     }, PAGE_THEME_GAP_MS);
   };
   const themeChanged = (records) => {
-    const touched = themeTouched(records);
-    if (touched === "meta") scheduleTheme();
-    else if (touched === "page") queuePageTheme();
+    if (themeTouched(records)) queuePageTheme();
+  };
+  const STYLE_THEME_GAP_MS = 250;
+  let styleThemeQueued = false;
+  const queueStyleTheme = () => {
+    if (styleThemeQueued) return;
+    styleThemeQueued = true;
+    after(
+      () =>
+        whenIdle(() => {
+          styleThemeQueued = false;
+          queueTheme();
+        }),
+      STYLE_THEME_GAP_MS,
+    );
+  };
+  const holdsStyles = (node) => !!node && (node.localName === "style" || node.localName === "link");
+  let styleObserver = null;
+  const styleLoaded = (e) => e.isTrusted && queueStyleTheme();
+  const watchLoad = (node) => apply(nativeAddListener, node, ["load", styleLoaded]);
+  const watchStyles = (node) => {
+    for (const part of node.localName === "head" ? node.querySelectorAll("style, link") : [node]) watchLoad(part);
+    styleObserver.observe(node, { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["media", "href", "rel", "disabled"] });
+  };
+  const watchParent = (parent) => {
+    styleObserver.observe(parent, { childList: true });
+    for (const node of parent.children) if (holdsStyles(node)) watchStyles(node);
+  };
+  let pageObserver = null;
+  const watchPage = (el) => pageObserver.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+  const pagePart = (r, node) => r.target === document.documentElement && (node.localName === "head" || node.localName === "body");
+  const stylesChanged = guard((records) => {
+    let touched = false;
+    for (const r of records) {
+      const inPage = r.target === document.documentElement || r.target === document.body;
+      if (holdsStyles(r.target) || (r.type === "characterData" && holdsStyles(r.target.parentNode))) touched = true;
+      for (const node of r.addedNodes || []) {
+        if (!holdsStyles(node) && !pagePart(r, node)) continue;
+        touched = true;
+        if (node.localName === "body") {
+          watchPage(node);
+          watchParent(node);
+        } else if (inPage) watchStyles(node);
+        else watchLoad(node);
+      }
+      for (const node of r.removedNodes || []) if (holdsStyles(node) || pagePart(r, node)) touched = true;
+    }
+    if (touched) queueStyleTheme();
+  });
+  const startStyleTheme = () => {
+    addEventListener("focus", (e) => e.isTrusted && queueStyleTheme());
+    document.addEventListener("visibilitychange", (e) => e.isTrusted && !document.hidden && queueStyleTheme());
+    styleObserver = new NativeMutationObserver(stylesChanged);
+    if (document.head) watchStyles(document.head);
+    for (const parent of [document.documentElement, document.body]) if (parent) watchParent(parent);
   };
   const startTheme = () => {
     reportTheme();
-    const observer = new NativeMutationObserver(themeChanged);
-    observer.observe(document.head || document.documentElement, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["content", "media", "name"],
-    });
-    for (const el of [document.documentElement, document.body])
-      if (el) observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
+    pageObserver = new NativeMutationObserver(themeChanged);
+    guard(startStyleTheme)();
+    for (const el of [document.documentElement, document.body]) if (el) watchPage(el);
     for (const ms of [300, 1000, 3000]) after(() => whenIdle(scheduleTheme), ms);
   };
   onReady(startTheme);
+  const resetScrollBandCaches = () => {
+    nonBandScrollers = new WeakMap();
+    bandScrollers = new WeakSet();
+  };
   const resendTheme = () => {
+    resetScrollBandCaches();
     lastTheme = undefined;
-    metaCache = undefined;
     reportTheme();
   };
   addEventListener("pageshow", (e) => e.persisted && resendTheme());
   document.addEventListener("prerenderingchange", resendTheme);
   addEventListener("load", scheduleTheme);
-  let scrollSampleQueued = false;
-  let scrolledPastTop = false;
+  const bandClockNow = clock && clock.now;
+  const bandNow = () => (bandClockNow ? apply(bandClockNow, clock, []) : 0);
+  let bandSampleQueued = false;
+  let bandSampleDelay = 0;
+  let lastBandSample = -Infinity;
   let scrollSettle = 0;
-  let scrollSettled = false;
-  const sampleScroll = guard((settled) => {
-    if (!document.documentElement || (cachedMetaColor() && !lightMetaOnDarkPage)) return;
-    const past = window.scrollY > 4;
-    if (!settled && past === scrolledPastTop) return;
-    scrolledPastTop = past;
-    reportTheme();
-  });
-  const queueScrollSample = () => {
-    if (scrollSampleQueued) return;
-    scrollSampleQueued = true;
-    nextFrame(() =>
-      after(() => {
-        scrollSampleQueued = false;
-        const settled = scrollSettled;
-        scrollSettled = false;
-        sampleScroll(settled);
-      }, 0),
-    );
+  let bandScrollPending = false;
+  let pageScrollPending = false;
+  let pendingUnclassifiedScrollers = new Map();
+  let offBandSampleDelay = 0;
+  const isPriorityTransitionTarget = (el) => {
+    if (!el || el === document.documentElement || el === document.body) return true;
+    for (const sampled of sampledBandElements) {
+      if (sampled === el || (typeof el.contains === "function" && el.contains(sampled))) return true;
+    }
+    return false;
   };
-  const scrollTheme = (e) => {
-    if (metaCache && !lightMetaOnDarkPage) return;
+  const elementTouchesBand = (el, width) => {
+    const box = el.getBoundingClientRect();
+    if (box.width === 0 && box.height === 0) return null;
+    if (box.top > BAND_PROBE_Y || box.bottom < 0) return false;
+    const xs = [0, width / 4, width / 2, (3 * width) / 4];
+    for (const x of xs) {
+      if (box.left <= x + BAND_EDGE_SLOP && box.right >= x - BAND_EDGE_SLOP) return true;
+    }
+    return false;
+  };
+  const sampleBand = () => {
+    bandSampleQueued = false;
+    bandSampleDelay = 0;
+    bandScrollPending = false;
+    pageScrollPending = false;
+    pendingUnclassifiedScrollers = new Map();
     apply(clearTimer, window, [scrollSettle]);
-    scrollSettle = after(() => {
-      scrollSettled = true;
-      queueScrollSample();
-    }, 150);
+    scrollSettle = 0;
+    apply(clearTimer, window, [offBandSampleDelay]);
+    offBandSampleDelay = 0;
+    lastBandSample = bandNow();
+    reportTheme();
+  };
+  const queueBandSample = (throttled) => {
+    const run = () => {
+      bandSampleDelay = 0;
+      nextFrame(() => after(sampleBand, 0));
+    };
+    if (bandSampleQueued) {
+      if (throttled || !bandSampleDelay) return;
+      apply(clearTimer, window, [bandSampleDelay]);
+      run();
+      return;
+    }
+    bandSampleQueued = true;
+    const wait = throttled ? Math.max(0, lastBandSample + BAND_SAMPLE_GAP_MS - bandNow()) : 0;
+    if (wait > 0) bandSampleDelay = after(run, wait);
+    else run();
+  };
+  const queueOffBandSample = () => {
+    if (offBandSampleDelay || bandSampleQueued) return;
+    const wait = Math.max(150, lastBandSample + OFF_BAND_RESAMPLE_GAP_MS - bandNow());
+    offBandSampleDelay = after(() => {
+      offBandSampleDelay = 0;
+      queueBandSample(false);
+    }, wait);
+  };
+  const settleScrollBand = guard(() => {
+    scrollSettle = 0;
+    const hadPageScroll = pageScrollPending;
+    const hadKnownBandScroll = bandScrollPending;
+    let needsSample = hadKnownBandScroll || hadPageScroll;
+    bandScrollPending = false;
+    pageScrollPending = false;
+    const unclassified = pendingUnclassifiedScrollers;
+    pendingUnclassifiedScrollers = new Map();
+    let newestClassifiedBandAt = -Infinity;
+    if (unclassified.size > 0) {
+      const width = document.documentElement ? bandWidth() : 0;
+      const now = bandNow();
+      for (const [target, scrolledAt] of unclassified) {
+        if (!target || typeof target !== "object") {
+          needsSample = true;
+          continue;
+        }
+        if (target === document.body || bandScrollers.has(target) || isPriorityTransitionTarget(target)) {
+          if (scrolledAt > newestClassifiedBandAt) newestClassifiedBandAt = scrolledAt;
+          needsSample = true;
+          continue;
+        }
+        if (typeof target.getBoundingClientRect === "function" && document.documentElement) {
+          const touches = elementTouchesBand(target, width);
+          if (touches === true) {
+            bandScrollers.add(target);
+            if (scrolledAt > newestClassifiedBandAt) newestClassifiedBandAt = scrolledAt;
+            needsSample = true;
+          } else {
+            if (touches === false) nonBandScrollers.set(target, now);
+            queueOffBandSample();
+          }
+        } else {
+          bandScrollers.add(target);
+          if (scrolledAt > newestClassifiedBandAt) newestClassifiedBandAt = scrolledAt;
+          needsSample = true;
+        }
+      }
+    }
+    if (!needsSample) return;
+    if (!hadPageScroll && !hadKnownBandScroll && newestClassifiedBandAt > -Infinity) {
+      const since = bandNow() - newestClassifiedBandAt;
+      if (since >= 0 && since < 150) {
+        bandScrollPending = true;
+        scrollSettle = after(settleScrollBand, Math.max(1, 150 - since));
+        return;
+      }
+    }
+    queueBandSample(false);
+  });
+  const scrollTheme = (e) => {
     const target = e && e.target;
     const pageScrolled = target === document || target === document.documentElement || target === document.scrollingElement;
-    if (pageScrolled && window.scrollY > 4 !== scrolledPastTop) queueScrollSample();
+    if (!pageScrolled) {
+      const now = bandNow();
+      const isObj = typeof target === "object" && target !== null;
+      if (isObj && now - nonBandScrollers.get(target) < NON_BAND_SCROLLER_TTL_MS) {
+        queueOffBandSample();
+        return;
+      }
+      if (isObj && (target === document.body || bandScrollers.has(target))) {
+        bandScrollPending = true;
+        apply(clearTimer, window, [scrollSettle]);
+        scrollSettle = after(settleScrollBand, 150);
+        return;
+      }
+      if (isObj) {
+        pendingUnclassifiedScrollers.set(target, now);
+      } else {
+        bandScrollPending = true;
+      }
+      if (!scrollSettle) scrollSettle = after(settleScrollBand, 150);
+      return;
+    }
+    pageScrollPending = true;
+    apply(clearTimer, window, [scrollSettle]);
+    scrollSettle = after(settleScrollBand, 150);
+    const past = window.scrollY > 0;
+    if (past !== scrolledPastTop) queueBandSample(false);
+    else if (hasTranslucentPinned) queueBandSample(true);
+  };
+  let transitionTargets = new Set();
+  let transitionSampleQueued = false;
+  let transitionSampleDelay = 0;
+  let transitionPriority = false;
+  let lastTransitionCheck = -Infinity;
+  let lastTransitionHit = true;
+  const transitionTouchesBand = (el, width) => {
+    if (!el) return false;
+    if (isPriorityTransitionTarget(el)) return true;
+    if (el.isConnected === false) return false;
+    if (typeof el.getBoundingClientRect !== "function") return false;
+    const box = el.getBoundingClientRect();
+    const wideEnough = box.width >= width / 3 && (box.left <= BAND_EDGE_SLOP || box.right >= width - BAND_EDGE_SLOP);
+    return wideEnough && box.top <= BAND_PROBE_Y && box.bottom >= 0;
+  };
+  const flushTransitionSample = guard(() => {
+    transitionSampleQueued = false;
+    transitionSampleDelay = 0;
+    transitionPriority = false;
+    const now = bandNow();
+    lastTransitionCheck = now;
+    const targets = transitionTargets;
+    transitionTargets = new Set();
+    if (!document.documentElement || !document.body) return;
+    const width = bandWidth();
+    for (const target of targets) {
+      if (transitionTouchesBand(target, width)) {
+        lastTransitionHit = true;
+        lastBandSample = now;
+        reportTheme();
+        return;
+      }
+    }
+    lastTransitionHit = false;
+  });
+  const scheduleTransitionCheck = (priority) => {
+    const gap = priority || lastTransitionHit ? BAND_SAMPLE_GAP_MS : BAND_TRANSITION_MISS_GAP_MS;
+    const anchor = Math.max(lastBandSample, lastTransitionCheck);
+    const wait = Math.max(0, anchor + gap - bandNow());
+    const run = () => {
+      transitionSampleDelay = 0;
+      nextFrame(() => after(flushTransitionSample, 0));
+    };
+    if (wait > 0) transitionSampleDelay = after(run, wait);
+    else run();
+  };
+  const transitionTheme = (e) => {
+    if (!e || !BAND_TRANSITION_PROPERTIES.has(e.propertyName)) return;
+    const target = e.target;
+    if (!target || target === window) return;
+    const priority = isPriorityTransitionTarget(target);
+    if (!priority && target.isConnected === false) return;
+    transitionTargets.add(target);
+    if (transitionSampleQueued) {
+      if (priority && !transitionPriority && transitionSampleDelay) {
+        transitionPriority = true;
+        apply(clearTimer, window, [transitionSampleDelay]);
+        transitionSampleDelay = 0;
+        scheduleTransitionCheck(true);
+      }
+      return;
+    }
+    transitionSampleQueued = true;
+    transitionPriority = priority;
+    scheduleTransitionCheck(priority);
   };
   addEventListener("scroll", scrollTheme, { passive: true, capture: true });
-  addEventListener("resize", scheduleTheme);
+  addEventListener("transitionend", transitionTheme, { passive: true, capture: true });
+  addEventListener("resize", () => {
+    resetScrollBandCaches();
+    scheduleTheme();
+  });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", scheduleTheme);
 
   if (window.visualViewport) {
@@ -2636,51 +2922,122 @@
       },
     };
   };
-  const direction = scrollDirection();
+  let direction = scrollDirection();
   let scroller = null;
   let scrollTarget = null;
   let inputAt = -1e9;
+  const SMALL_SCROLLER_TTL_MS = 5000;
+  const WHEEL_GESTURE_GAP_MS = 300;
+  let smallScrollers = new WeakMap();
+  let lastWheelAt = -1e9;
+  const noteWheel = (e) => {
+    if (!e.isTrusted) return;
+    const now = performance.now();
+    if (now - lastWheelAt > WHEEL_GESTURE_GAP_MS) smallScrollers = new WeakMap();
+    lastWheelAt = now;
+    direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey);
+    noteInput();
+  };
   const noteInput = () => {
     inputAt = performance.now();
     if (!scroller && document.scrollingElement) direction.rebase((scroller = document.scrollingElement).scrollTop);
   };
   const noteUndirectedInput = () => {
+    smallScrollers = new WeakMap();
     direction.undirected();
     noteInput();
   };
   const noteTrustedUndirectedInput = (e) => e.isTrusted && noteUndirectedInput();
-  addEventListener(
-    "wheel",
-    (e) => {
-      if (!e.isTrusted) return;
-      direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey);
-      noteInput();
-    },
-    { passive: true, capture: true },
-  );
-  for (const type of ["keydown", "mousedown", "touchstart"]) addEventListener(type, noteTrustedUndirectedInput, { passive: true, capture: true });
-  addEventListener("mousemove", (e) => e.isTrusted && e.buttons && noteUndirectedInput(), { passive: true, capture: true });
   const measureScroll = guard(() => {
     const target = scrollTarget;
     scrollTarget = null;
     const doc = document.scrollingElement || document.documentElement;
     const el = target === document || target === doc ? doc : target;
-    if (!el || !doc || (el !== doc && (el.clientHeight < innerHeight * 0.5 || el.clientWidth < innerWidth * 0.5))) return;
+    if (!el || !doc) return;
+    if (el !== doc && (el.clientHeight < innerHeight * 0.5 || el.clientWidth < innerWidth * 0.5)) {
+      if (el.clientHeight > 0 && el.clientWidth > 0) smallScrollers.set(el, performance.now());
+      return;
+    }
     if (el !== scroller) direction.rebase((scroller = el).scrollTop);
     const now = performance.now();
     const style = getComputedStyle(el === doc ? document.documentElement : el);
     const state = direction.scrolled(el.scrollTop, el.scrollHeight - el.clientHeight, innerHeight, now, now - inputAt < 1000, style.scrollSnapType, /^(vertical|sideways)/.test(style.writingMode));
     if (state) send("scroll", { state });
   });
-  addEventListener(
-    "scroll",
-    (e) => {
-      if (!scrollTarget) requestAnimationFrame(measureScroll);
-      scrollTarget = e.target;
-    },
-    { passive: true, capture: true },
-  );
-  addEventListener("resize", () => direction.resized(innerHeight, performance.now()));
+  const quiet = { passive: true, capture: true };
+  const directionListeners = [
+    ["wheel", noteWheel, quiet],
+    ["keydown", noteTrustedUndirectedInput, quiet],
+    ["mousedown", noteTrustedUndirectedInput, quiet],
+    ["touchstart", noteTrustedUndirectedInput, quiet],
+    ["mousemove", (e) => e.isTrusted && e.buttons && noteUndirectedInput(), quiet],
+    [
+      "scroll",
+      (e) => {
+        const target = e.target;
+        const isObj = typeof target === "object" && target !== null;
+        if (isObj && performance.now() - smallScrollers.get(target) < SMALL_SCROLLER_TTL_MS) return;
+        const doc = document.scrollingElement || document.documentElement;
+        if (scrollTarget === document || scrollTarget === doc) {
+          if (target !== document && target !== doc) return;
+        }
+        if (!scrollTarget) requestAnimationFrame(measureScroll);
+        scrollTarget = target;
+      },
+      quiet,
+    ],
+    [
+      "resize",
+      () => {
+        smallScrollers = new WeakMap();
+        direction.resized(innerHeight, performance.now());
+      },
+      false,
+    ],
+  ];
+  let directionListening = false;
+  let startTold = false;
+  let backFromCache = false;
+  const scrolledDown = () => {
+    const down = (el) => el.scrollTop > 2 && el.clientHeight >= innerHeight * 0.5 && el.clientWidth >= innerWidth * 0.5;
+    const doc = document.scrollingElement || document.documentElement;
+    if (doc?.scrollTop > 2 || (scroller && down(scroller))) return true;
+    let el = document.elementFromPoint?.(innerWidth / 2, innerHeight / 2);
+    while (el && !down(el)) el = el.parentElement;
+    return !!el;
+  };
+  const tellTop = (onlyAtTop) => {
+    if (directionListening && !(onlyAtTop && scrolledDown())) send("scroll", { state: "top" });
+  };
+  const tellStart = () => {
+    if (startTold || !directionListening) return;
+    const opened = performance.getEntriesByType?.("navigation")[0]?.type;
+    if (!opened) return;
+    startTold = true;
+    const keepsPlace = backFromCache || opened === "reload" || opened === "back_forward";
+    if (!keepsPlace || document.readyState === "complete") tellTop(keepsPlace);
+    else addEventListener("load", (e) => e.isTrusted && requestAnimationFrame(() => tellTop(true)));
+  };
+  handlers.scrollDirection = (on) => {
+    if (!on === !directionListening) return;
+    directionListening = !!on;
+    direction = scrollDirection();
+    scroller = null;
+    scrollTarget = null;
+    smallScrollers = new WeakMap();
+    for (const [type, listener, options] of directionListeners)
+      on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
+    tellStart();
+  };
+  const askScrollDirection = () => send("scrollDirectionAsk", {});
+  addEventListener("pageshow", (e) => {
+    if (!e.isTrusted || !e.persisted) return;
+    askScrollDirection();
+    startTold = false;
+    backFromCache = true;
+    tellStart();
+  });
+  document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
 
   return receive;
 })

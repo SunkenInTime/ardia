@@ -22,6 +22,8 @@ mod webkit_tab_stores;
 mod window_layers;
 
 pub(super) fn run() {
+    webkit_native::let_a_rules_helper_die();
+    ardia_app::enter_content_rules_if_requested();
     match std::env::args().nth(1).as_deref() {
         Some("applescript_main_thread") => applescript_main_thread::run(),
         Some("hosted_input") => hosted_input::run(),

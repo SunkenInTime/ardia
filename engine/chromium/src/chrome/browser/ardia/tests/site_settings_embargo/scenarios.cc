@@ -79,6 +79,21 @@ ardia::Outcome ResetSite(Profile& profile, const std::string& origin) {
   return outcome;
 }
 
+std::string AutoBlocked(Profile& profile, const std::string& origin) {
+  ardia::Outcome outcome;
+  ardia::Call call(&profile, base::DictValue().Set("origin", origin), &outcome);
+  ac_site_settings_get(call);
+  std::string blocked;
+  const base::DictValue* settings = outcome.ok ? outcome.result.FindDict("settings") : nullptr;
+  if (!settings) return "no answer";
+  for (const char* name : {"popups", "camera", "microphone", "location", "notifications"}) {
+    const base::DictValue* setting = settings->FindDict(name);
+    if (!setting || !setting->FindString("value")) return std::string("no ") + name;
+    if (setting->FindBool("autoBlocked") == true) blocked += std::string(name) + "=" + *setting->FindString("value") + " ";
+  }
+  return blocked;
+}
+
 bool Cleared(const permissions::PermissionDecisionAutoBlocker::Entry& entry) {
   return !entry.embargoed && entry.ignore_count == 0 && entry.dismiss_count == 0;
 }
@@ -146,12 +161,37 @@ void SetBlockAndErrorsKeepEmbargo() {
   Expect(blocked.embargoed && blocked.ignore_count == 4 && blocked.dismiss_count == 2, scenario, "block keeps embargo");
 }
 
+void GetTellsWhatChromiumBlocksByItself() {
+  const std::string scenario = "get names automatic blocks";
+  const std::string origin = "https://meet.google.com";
+  const GURL meet("https://meet.google.com/");
+  const auto mic = ContentSettingsType::MEDIASTREAM_MIC;
+  Fixture f;
+  Expect(AutoBlocked(f.profile, origin).empty(), scenario, "nothing is blocked at first");
+  f.blocker.Seed(meet, mic, false, 3, 2);
+  Expect(AutoBlocked(f.profile, origin).empty(), scenario, "a few unanswered questions block nothing yet");
+  f.blocker.Seed(meet, mic, true, 4, 0);
+  f.blocker.Seed(meet, ContentSettingsType::GEOLOCATION, true, 0, 3);
+  f.blocker.Seed(meet, ContentSettingsType::POPUPS, true, 4, 0);
+  Expect(AutoBlocked(f.profile, origin) == "microphone=ask location=ask ", scenario,
+         "it names the blocked ones and keeps the saved value, got " + AutoBlocked(f.profile, origin));
+  Expect(AutoBlocked(f.profile, "https://example.com").empty(), scenario, "another site isn't blocked");
+  for (const ContentSetting saved : {CONTENT_SETTING_ALLOW, CONTENT_SETTING_BLOCK}) {
+    f.map->SetContentSettingDefaultScope(meet, meet, mic, saved);
+    Expect(AutoBlocked(f.profile, origin) == "location=ask ", scenario, "a saved answer counts more than the automatic block");
+  }
+  Expect(SetSetting(f.profile, origin, "microphone", "ask").ok, scenario, "set ask succeeds");
+  Expect(AutoBlocked(f.profile, origin) == "location=ask ", scenario, "choosing Ask ends the block");
+  Expect(ResetSite(f.profile, origin).ok && AutoBlocked(f.profile, origin).empty(), scenario, "a reset ends every block");
+}
+
 void NullAutoBlockerDoesNotCrash() {
   const std::string scenario = "null auto blocker";
   Fixture f;
   PermissionDecisionAutoBlockerFactory::Blockers().erase(&f.profile);
   Expect(SetSetting(f.profile, "https://meet.google.com", "microphone", "allow").ok, scenario, "set succeeds");
   Expect(ResetSite(f.profile, "https://meet.google.com").ok, scenario, "reset succeeds");
+  Expect(AutoBlocked(f.profile, "https://meet.google.com").empty(), scenario, "get answers");
 }
 
 }
@@ -160,6 +200,7 @@ int main() {
   ResetClearsEmbargoAndCountsForAllRegisteredTypes();
   SetDefaultAskAllowClearOnlyTargetEmbargo();
   SetBlockAndErrorsKeepEmbargo();
+  GetTellsWhatChromiumBlocksByItself();
   NullAutoBlockerDoesNotCrash();
   if (failures != 0) {
     std::printf("%d failures\n", failures);

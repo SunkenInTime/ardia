@@ -6,11 +6,12 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use ardia_state::sync_engine::IndexMap;
-use ardia_state::sync_engine::scope::{FileMeta, Listing, Transport, TransportError};
+use ardia_state::sync_engine::scope::{FileMeta, Listing, Overview, Transport, TransportError};
+use ardia_state::sync_engine::{IndexMap, Millis};
 use parking_lot::Mutex;
 
 use crate::host::QUIT_CHECK;
+use crate::vault::rejected::Rejected;
 use crate::vault::{ChainStatus, Vault};
 
 pub(crate) const FOLDER_WAIT_AT_QUIT: Duration = Duration::from_secs(3);
@@ -29,6 +30,7 @@ pub(crate) struct FolderPatience {
     quit_seen: OnceLock<Instant>,
     at_the_latest: Mutex<Option<Instant>>,
     wait: Mutex<Duration>,
+    rejected: Arc<Rejected>,
     #[cfg(test)]
     pub(crate) before_access: Mutex<Option<FolderHook>>,
     #[cfg(test)]
@@ -42,11 +44,17 @@ impl FolderPatience {
             quit_seen: OnceLock::new(),
             at_the_latest: Mutex::default(),
             wait: Mutex::new(FOLDER_WAIT_AT_QUIT),
+            rejected: Arc::default(),
             #[cfg(test)]
             before_access: Mutex::default(),
             #[cfg(test)]
             accesses: Default::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rejected(&self) -> &Rejected {
+        &self.rejected
     }
 
     #[cfg(test)]
@@ -86,7 +94,7 @@ impl Deref for SyncFolder {
 impl SyncFolder {
     pub(crate) fn new(vault: Vault, patience: &Arc<FolderPatience>) -> Self {
         Self {
-            vault: Arc::new(vault),
+            vault: Arc::new(vault.remembering(Arc::clone(&patience.rejected))),
             patience: Arc::clone(patience),
         }
     }
@@ -187,6 +195,39 @@ impl Transport for SyncFolder {
         known: &IndexMap<String, FileMeta>,
     ) -> Result<Listing, TransportError> {
         self.listed(scope, known.keys().cloned().collect())
+    }
+
+    fn part_bytes(&self) -> u64 {
+        self.vault.part_bytes()
+    }
+
+    fn removal_wait(&self, usual: Millis) -> Millis {
+        self.vault.removal_wait(usual)
+    }
+
+    fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
+        let (scope, known) = (scope.to_owned(), known.to_vec());
+        self.unless_quitting(move |vault| vault.overview(&scope, &known))
+            .unwrap_or(Err(TransportError::Cancelled))
+    }
+
+    fn overview_known(
+        &self,
+        scope: &str,
+        known: &IndexMap<String, FileMeta>,
+    ) -> Result<Overview, TransportError> {
+        let known: Vec<String> = known.keys().cloned().collect();
+        self.overview(scope, &known)
+    }
+
+    fn read_files(
+        &self,
+        scope: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, TransportError> {
+        let (scope, ids) = (scope.to_owned(), ids.to_vec());
+        self.unless_quitting(move |vault| vault.read_files(&scope, &ids))
+            .unwrap_or(Err(TransportError::Cancelled))
     }
 
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {

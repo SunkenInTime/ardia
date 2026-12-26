@@ -62,7 +62,7 @@ gpui = { workspace = true, features = ["test-support"] }
 proptest = "1"
 
 [target.'cfg(unix)'.dev-dependencies]
-gpui_platform = { workspace = true, features = ["test-support", "font-kit"] }
+gpui_platform = { workspace = true, features = ["test-support", "wayland", "x11", "font-kit"] }
 tempfile = "3"
 
 [[test]]

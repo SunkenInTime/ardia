@@ -54,7 +54,7 @@ impl QuietDriver {
                 self.ivars().pending_install.reject();
                 crate::update_prewarm::reject();
                 *self.ivars().retry_termination.borrow_mut() = None;
-                updater::platform::clear_staged_for_skip(ready.build);
+                updater::clear_staged_for_skip(ready.build);
                 ready.reply.skip_keeping_skips();
             } else {
                 ready.reply.call(CHOICE_DISMISS);

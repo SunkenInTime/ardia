@@ -68,6 +68,7 @@ function FeedbackPage() {
         description="Reports sent with Report a Problem in the app and ardia feedback in the CLI, plus older agent notes. Status follows the linked GitHub issue and whether the reporter's errors came back after the fix shipped."
       />
       {query.data?.buildsProblem ? <p className="text-xs text-muted-foreground">{query.data.buildsProblem}</p> : null}
+      {query.data?.githubProblem ? <p className="text-xs text-muted-foreground">{query.data.githubProblem}</p> : null}
 
       <Card className="grid grid-cols-2 gap-x-4 gap-y-5 px-4 py-4 shadow-none sm:grid-cols-4 sm:px-5">
         <Loaded query={query} skeleton={<StatsSkeleton count={4} />} className="contents">

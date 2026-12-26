@@ -318,9 +318,11 @@ pub enum EngineEvent {
         activation: LinkActivation,
         urls: Vec<String>,
         sender: Option<UrlSender>,
+        pointer: Option<[f64; 2]>,
     },
     ContinuedActivity {
         url: String,
+        pointer: Option<[f64; 2]>,
     },
     DockReopen,
     WindowRequested {
@@ -506,7 +508,7 @@ impl EngineEvent {
                 .iter()
                 .map(|path| std::mem::size_of::<String>() + path.len())
                 .sum(),
-            ContinuedActivity { url } => url.len(),
+            ContinuedActivity { url, .. } => url.len(),
             NotificationRefused { frame_id, id, .. } => frame_id.len() + id.len(),
             PermissionRequested { request, .. } => serialized_weight(request),
             ExtensionInstallPrompt { prompt, .. } => serialized_weight(prompt),

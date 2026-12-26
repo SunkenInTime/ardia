@@ -38,7 +38,7 @@ fi
 [ -s "$dmg" ] || { echo "nightly-gate: no DMG to gate" >&2; exit 10; }
 dmg_sha="$(shasum -a 256 "$dmg" | awk '{ print $1 }')"
 if [ -z "$previous" ]; then
-  previous="$(gh api --paginate "repos/ardia-browser/ardia/releases?per_page=100" --jq ".[] | select((.draft | not) and (.tag_name | test(\"-nightly\\\\.\")) and .tag_name != \"v$version\") | .tag_name" | awk 'NR == 1')" ||
+  previous="$(gh api --paginate "repos/ardia-browser/ardia/releases?per_page=100" --jq ".[] | select((.draft | not) and (.tag_name | test(\"^v[0-9.]+-nightly\\\\.[0-9]+$\")) and .tag_name != \"v$version\") | .published_at + \" \" + .tag_name" | sort | awk 'END { print $2 }')" ||
     { echo "nightly-gate: couldn't list the published nightlies" >&2; exit 10; }
   previous="${previous#v}"
   [ -n "$previous" ] || { echo "nightly-gate: no published nightly other than $version to compare with" >&2; exit 10; }

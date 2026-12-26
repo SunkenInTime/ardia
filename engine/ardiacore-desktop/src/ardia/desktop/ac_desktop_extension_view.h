@@ -20,6 +20,7 @@
 #include "extensions/browser/extension_registry_observer.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "ui/display/display_observer.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/widget/widget.h"
@@ -83,6 +84,7 @@ class DesktopExtensionView : public extensions::ExtensionView,
   void ShowInactive();
   void SetMaximumWidth(int width);
   bool SetMaximumHeight(int height);
+  void SetCornerRadii(const gfx::RoundedCornersF& radii);
   float ContentScale() const;
   void RefreshContentScale();
 
@@ -142,6 +144,7 @@ class DesktopExtensionView : public extensions::ExtensionView,
   base::OnceCallback<void(gfx::NativeWindow)> before_widget_close_;
   PopupSizeReport report_;
   gfx::Size maximum_size_;
+  gfx::RoundedCornersF corner_radii_;
   std::unique_ptr<views::WidgetDelegate> delegate_;
   std::unique_ptr<views::Widget> widget_;
   raw_ptr<views::WebView> web_view_ = nullptr;

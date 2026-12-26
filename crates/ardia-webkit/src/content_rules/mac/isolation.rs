@@ -1,8 +1,14 @@
 use super::{
     Bisect, Finish, NSError, NSString, Rc, RcBlock, RefCell, RejectedUserFilters, Retained,
-    WKContentRuleList, WKContentRuleListStore, finish_loading, store, user_filters, with,
+    WKContentRuleListStore, app_compile_ended,
+    compiling::{Compiler, Failure},
+    finish_loading, save_rejected, store, user_filters, with,
 };
-use ardia_content_rules::{CHECK_PREFIX, packer::NetworkRule};
+use std::cell::Cell;
+
+use ardia_content_rules::{
+    CHECK_PREFIX, compile_guard::MOST_UNFINISHED_ATTEMPTS, packer::NetworkRule,
+};
 
 fn reject_user(digest: String, error: String, rules: Vec<String>) {
     let rejected = RejectedUserFilters {
@@ -10,18 +16,73 @@ fn reject_user(digest: String, error: String, rules: Vec<String>) {
         error,
         rules: Some(rules),
     };
-    let base = with(|b| {
+    with(|b| {
         b.user_edited = true;
         b.rejected_user = Some(rejected.clone());
-        b.base.clone()
     });
-    if let Some(base) = base {
-        std::thread::spawn(move || {
-            let _ = std::fs::create_dir_all(&base);
-            if let Ok(data) = serde_json::to_vec(&rejected) {
-                let _ = std::fs::write(base.join("user-filters-rejected.json"), data);
-            }
+    save_rejected(rejected);
+}
+
+struct Isolation {
+    store: Retained<WKContentRuleListStore>,
+    compiler: RefCell<Rc<Compiler>>,
+    search: RefCell<Bisect>,
+    checks: Cell<usize>,
+    ended: Cell<u32>,
+    rules: Rc<Vec<NetworkRule>>,
+    wanted: String,
+    finish: Finish,
+    give_up: Box<dyn Fn(Failure)>,
+}
+
+impl Isolation {
+    fn step(self: Rc<Self>) {
+        let Some(range) = self.search.borrow().next() else {
+            let done = self.search.borrow().clone();
+            return (self.finish)(&done, self.checks.get());
+        };
+        self.checks.set(self.checks.get() + 1);
+        let identifier = format!("{CHECK_PREFIX}{}", self.checks.get());
+        let json = format!(
+            "[{}]",
+            self.rules[range.clone()]
+                .iter()
+                .map(|r| r.json.as_str())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let removed = identifier.clone();
+        let compiler = self.compiler.borrow().clone();
+        compiler.compile(identifier, json, move |list| {
+            let done = RcBlock::new(|_: *mut NSError| {});
+            unsafe {
+                self.store
+                    .removeContentRuleListForIdentifier_completionHandler(
+                        Some(&NSString::from_str(&removed)),
+                        Some(&done),
+                    )
+            };
+            let compiled = match list {
+                Ok(_) => true,
+                Err(Failure::Refused(_)) => false,
+                Err(Failure::Ended) => return self.step_again(),
+                Err(Failure::GaveUp) => return (self.give_up)(Failure::GaveUp),
+            };
+            self.search.borrow_mut().record(range, compiled);
+            self.step();
         });
+    }
+
+    fn step_again(self: Rc<Self>) {
+        self.ended.set(self.ended.get() + 1);
+        if self.ended.get() >= MOST_UNFINISHED_ATTEMPTS {
+            return (self.give_up)(Failure::Ended);
+        }
+        self.compiler.replace(Rc::new(Compiler::new(
+            self.store.clone(),
+            self.wanted.clone(),
+        )));
+        self.step();
     }
 }
 
@@ -38,62 +99,17 @@ pub(super) fn isolate_uncompiled(rules: Vec<NetworkRule>, error: String, wanted:
             .and_then(|r| r.rules.clone())
             .unwrap_or_default()
     });
-    let search = Rc::new(RefCell::new(Bisect::new(rules.len())));
-    let checks = Rc::new(RefCell::new(0usize));
     let rules = Rc::new(rules);
-    fn step(
-        store: Retained<WKContentRuleListStore>,
-        search: Rc<RefCell<Bisect>>,
-        checks: Rc<RefCell<usize>>,
-        rules: Rc<Vec<NetworkRule>>,
-        finish: Finish,
-    ) {
-        let Some(range) = search.borrow().next() else {
-            let done = search.borrow().clone();
-            let count = *checks.borrow();
-            return finish(&done, count);
-        };
-        *checks.borrow_mut() += 1;
-        let identifier = format!("{}{}", CHECK_PREFIX, checks.borrow());
-        let json = format!(
-            "[{}]",
-            rules[range.clone()]
-                .iter()
-                .map(|r| r.json.as_str())
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        let keep = store.clone();
-        let compiling = identifier.clone();
-        let next_checks = checks;
-        let handler = RcBlock::new(move |list: *mut WKContentRuleList, _: *mut NSError| {
-            let compiled = !list.is_null();
-            let done = RcBlock::new(|_: *mut NSError| {});
-            unsafe {
-                keep.removeContentRuleListForIdentifier_completionHandler(
-                    Some(&NSString::from_str(&identifier)),
-                    Some(&done),
-                )
-            };
-            search.borrow_mut().record(range.clone(), compiled);
-            step(
-                keep.clone(),
-                search.clone(),
-                next_checks.clone(),
-                rules.clone(),
-                finish.clone(),
-            );
-        });
-        unsafe {
-            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                Some(&NSString::from_str(&compiling)),
-                Some(&NSString::from_str(&json)),
-                Some(&handler),
-            )
-        };
-    }
+    let left_alone = wanted.clone();
+    let give_up = Box::new(move |failure: Failure| {
+        app_compile_ended(&left_alone);
+        with(|b| b.last_error = Some(failure.to_string()));
+        finish_loading(left_alone.clone(), None);
+    });
     let finish_rules = rules.clone();
+    let searched = wanted.clone();
     let finish: Finish = Rc::new(move |search: &Bisect, checks: usize| {
+        app_compile_ended(&searched);
         let found: Vec<String> = search
             .rejected()
             .into_iter()
@@ -110,7 +126,7 @@ pub(super) fn isolate_uncompiled(rules: Vec<NetworkRule>, error: String, wanted:
             finish_rules.len()
         );
         if with(|b| b.user.digest != digest) {
-            finish_loading(wanted.clone(), None);
+            finish_loading(searched.clone(), None);
             return;
         }
         let mut all = earlier.clone();
@@ -122,7 +138,18 @@ pub(super) fn isolate_uncompiled(rules: Vec<NetworkRule>, error: String, wanted:
                     .unwrap_or_else(|| error.clone()),
             )
         });
-        finish_loading(wanted.clone(), None);
+        finish_loading(searched.clone(), None);
     });
-    step(store, search, checks, rules, finish);
+    Rc::new(Isolation {
+        compiler: RefCell::new(Rc::new(Compiler::new(store.clone(), wanted.clone()))),
+        store,
+        search: RefCell::new(Bisect::new(rules.len())),
+        checks: Cell::new(0),
+        ended: Cell::new(0),
+        rules,
+        wanted,
+        finish,
+        give_up,
+    })
+    .step();
 }

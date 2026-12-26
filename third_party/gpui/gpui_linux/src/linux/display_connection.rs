@@ -1,8 +1,8 @@
 use std::{path::PathBuf, rc::Rc};
 
 use gpui::{
-    AnyWindowHandle, ClipboardItem, CursorStyle, GraphicalEnvironment, PlatformDisplay,
-    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformWindow, WindowParams, WindowingModes,
+    AnyWindowHandle, ClipboardItem, CursorStyle, DisplayId, GraphicalEnvironment, Pixels,
+    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformWindow, Point, WindowParams, WindowingModes,
 };
 
 #[cfg(feature = "wayland")]
@@ -142,6 +142,10 @@ impl DisplayConnection {
         )
     }
 
+    pub(crate) fn pointer_position(&self) -> Option<(DisplayId, Point<Pixels>)> {
+        dispatch!(self, connection => connection.pointer_position(), headless => None)
+    }
+
     pub(crate) fn open_window(
         &self,
         handle: AnyWindowHandle,
@@ -186,8 +190,8 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.write_to_primary(item), headless => ())
     }
 
-    pub(crate) fn write_to_clipboard(&self, item: ClipboardItem) {
-        dispatch!(self, connection => connection.write_to_clipboard(item), headless => ())
+    pub(crate) fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
+        dispatch!(self, connection => connection.write_to_clipboard(item), headless => false)
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<ClipboardItem> {
@@ -207,6 +211,11 @@ impl DisplayConnection {
             connection => Box::pin(connection.window_identifier()),
             headless => Box::pin(std::future::ready(None))
         )
+    }
+
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    pub(crate) fn picker_opened(&self) -> Option<super::open_pickers::OpenPicker> {
+        dispatch!(self, connection => connection.picker_opened(), headless => None)
     }
 
     #[cfg(feature = "screen-capture")]

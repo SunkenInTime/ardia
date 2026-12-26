@@ -6,7 +6,7 @@ mod parity;
 #[cfg_attr(target_os = "macos", path = "platform/macos.rs")]
 mod platform;
 pub mod report;
-use platform::{freeze, record, runloop};
+use platform::{freeze, raw_lock, record, runloop};
 pub mod strict;
 mod stuck_note;
 pub mod trace;

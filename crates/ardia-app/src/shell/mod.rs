@@ -155,6 +155,7 @@ fn open_placeholder_with_focus(
 
 fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
     cx.on_window_closed(move |cx, closed| {
+        coordinator.wake();
         crate::window_watch::closed(closed);
         crate::mouse_shortcuts::forget_settings_window(closed);
         coordinator.front_window_closed(closed);
@@ -343,6 +344,7 @@ impl Shell {
             host_window: external(host),
             background,
             first_opening: self.coordinator.opens_for_the_first_time(&window),
+            from_link: crate::little_handoff::opened_by_link(&window),
         };
         let ui: Arc<dyn UiHost> = self.coordinator.clone();
         let opening = ardia_profile::window_opening(match kind {
@@ -405,7 +407,10 @@ impl Shell {
             if !background {
                 Self::focus_window(handle, token.as_deref(), cx);
             }
-        } else if host.is_some() {
+        } else if host.is_some()
+            || (Self::NEW_WINDOWS_ASK_FOR_THE_FRONT
+                && crate::window_present::asked_from_another_app(background, opening.as_ref()))
+        {
             self.present(&window, handle, opening.as_ref(), cx);
         }
         self.presented_browser = true;
@@ -568,9 +573,13 @@ fn prewarm_ui_fonts(cx: &App, coordinator: &AppCoordinator) {
     coordinator.after_first_windows(move |_| warm(later));
 }
 
+fn in_front(active: Option<AnyWindowHandle>) -> bool {
+    active.is_some_and(|window| !ardia_ui::little_search::is_bar(window))
+}
+
 fn follow_platform_focus(coordinator: &AppCoordinator, cx: &App) {
     let active = cx.active_window();
-    Shell::note_app_active(coordinator, active.is_some());
+    Shell::note_app_active(coordinator, active.is_some(), in_front(active));
     let browser = active.and_then(|handle| coordinator.state_window_for_gpui(handle.window_id()));
     coordinator.follow_platform_focus(browser.as_ref());
 }

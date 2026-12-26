@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::Instant;
 
 use crate::system_state::MemoryPressure;
 
@@ -122,8 +122,50 @@ impl PressureSlicePolicy {
     }
 }
 
-pub fn slice_budget(pressure: MemoryPressure) -> Duration {
-    Duration::from_millis(PressureSlicePolicy::slice_budget_ms(pressure))
+#[derive(Clone, Copy, Debug, Default)]
+pub enum SliceClock {
+    #[cfg_attr(not(test), default)]
+    Real,
+    #[cfg(test)]
+    #[default]
+    StandsStill,
+    #[cfg(test)]
+    EachStepTakes(u64),
+}
+
+impl SliceClock {
+    pub fn start(self) -> SliceTimer {
+        SliceTimer {
+            clock: self,
+            started: Instant::now(),
+            #[cfg(test)]
+            steps: 0,
+        }
+    }
+}
+
+pub struct SliceTimer {
+    clock: SliceClock,
+    started: Instant,
+    #[cfg(test)]
+    steps: u64,
+}
+
+impl SliceTimer {
+    pub fn elapsed_ms(&mut self) -> u64 {
+        match self.clock {
+            SliceClock::Real => {
+                u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+            }
+            #[cfg(test)]
+            SliceClock::StandsStill => 0,
+            #[cfg(test)]
+            SliceClock::EachStepTakes(ms) => {
+                self.steps += 1;
+                (self.steps - 1) * ms
+            }
+        }
+    }
 }
 
 #[cfg(kani)]
@@ -216,6 +258,13 @@ mod proofs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_in_the_app_is_timed_by_the_real_clock() {
+        let mut slice = SliceClock::Real.start();
+        slice.started -= std::time::Duration::from_millis(5);
+        assert!(slice.elapsed_ms() >= 5);
+    }
 
     #[test]
     fn exhaustive_state_space_never_reenters_never_drops_saves_and_bounds_deferral() {

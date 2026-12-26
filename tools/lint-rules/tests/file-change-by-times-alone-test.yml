@@ -1,0 +1,14 @@
+id: file-change-by-times-alone
+valid:
+  - "fn look(path: &Path) -> Look { let (meta, id) = file_id::entry(path).unwrap(); Look { len: meta.len(), modified: meta.modified().ok(), id } }"
+  - "fn stamp(meta: &Metadata) -> Stamp { Stamp { ino: meta.ino(), len: meta.len(), modified: meta.modified().ok() } }"
+  - "fn of(path: &Path) -> Stamp { let asked_at = AskedAt::now(); let meta = metadata(path).unwrap(); Stamp { seen: (meta.modified().ok(), meta.len()), settled: asked_at.sees_every_later_change_to(&meta) } }"
+  - "fn newest(meta: &Metadata) -> Option<SystemTime> { meta.modified().ok() }"
+  - "fn kind(meta: &Metadata, id: Option<ardia_fs::file_id::FileId>) -> Kind { Kind { len: meta.len(), modified: meta.modified().ok(), id } }"
+  - "fn stamp(meta: &Metadata) -> String { format!(\"{}:{}:{:?}\", meta.ino(), meta.len(), meta.modified()) }"
+invalid:
+  - "fn look(path: &Path) -> Look { let meta = symlink_metadata(path).unwrap(); Look { len: meta.len(), modified: meta.modified().ok() } }"
+  - "fn stamp_of(meta: &Metadata) -> String { format!(\"{}:{}:{}\", meta.file_size(), meta.last_write_time(), meta.creation_time()) }"
+  - "fn snapshot(path: &Path) { let mut note = |path| { if let Ok(meta) = symlink_metadata(&path) { seen.insert(path, (meta.len(), meta.modified().ok())); } }; note(path); }"
+  - "fn file_identity(meta: &Metadata) -> Stamp { let inode = 0; Stamp { len: meta.len(), modified: meta.modified().ok(), inode } }"
+  - "fn look(meta: &Metadata) -> Look { log::debug!(\"no FileId or file_id here\"); Look { len: meta.len(), modified: meta.modified().ok(), file_id: None } }"

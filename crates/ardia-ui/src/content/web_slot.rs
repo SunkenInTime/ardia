@@ -13,6 +13,7 @@ use gpui::{
     ParentElement, Pixels, SharedString, Styled, Window, canvas, div, prelude::*, relative,
 };
 
+use super::page_cuts::holes_by_tab;
 use crate::look::Palette;
 use crate::primitives::controls::spinner;
 use crate::primitives::{favicon::render_favicon, tokens::space};
@@ -49,6 +50,14 @@ impl PageSlots {
         let taken = slots.clone();
         let window_id = window.window_handle().window_id();
         OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&slots.0)));
+        if window.frame_on_screen().is_some() {
+            let drawn = Rc::clone(&slots.0);
+            super::page_cuts::hold_while_closing(host, id, window, move || {
+                let measured = drawn.borrow();
+                let holes = holes_by_tab(&measured.frames, &measured.holes);
+                (measured.frames.clone(), holes)
+            });
+        }
         let host = Arc::clone(host);
         let id = id.clone();
         window.defer(cx, move |window, _| {
@@ -66,7 +75,7 @@ impl PageSlots {
                 window.set_foreign_window_shades(page_shades(&measured));
             }
             host.page_slot_radii(id.clone(), std::mem::take(&mut measured.radii));
-            host.page_slots(id, measured.frames, holes);
+            super::page_cuts::send(&host, id, measured.frames, holes, window);
         });
         Some(slots)
     }
@@ -100,18 +109,6 @@ impl PageSlots {
         .absolute()
         .inset_0()
     }
-}
-
-fn holes_by_tab(frames: &[(TabId, Rect)], holes: &[(usize, PageHole)]) -> Vec<(TabId, PageHole)> {
-    holes
-        .iter()
-        .flat_map(|(below, hole)| {
-            frames
-                .iter()
-                .take(*below)
-                .map(move |(tab, _)| (tab.clone(), *hole))
-        })
-        .collect()
 }
 
 fn page_shades(measured: &Measured) -> Vec<ForeignWindowShade> {
@@ -835,7 +832,6 @@ impl SlotCorners {
 
 pub fn placeholder(c: &Chrome, tab: &Tab, corners: SlotCorners) -> AnyElement {
     let p: &Palette = c.p;
-    let url = SharedString::from(display_url(&tab.url));
     let loading = tab.live.loading;
     div()
         .id(SharedString::from(format!("web-placeholder:{}", tab.id)))
@@ -844,6 +840,7 @@ pub fn placeholder(c: &Chrome, tab: &Tab, corners: SlotCorners) -> AnyElement {
         .relative()
         .rounded_t(px(corners.top))
         .rounded_b(px(corners.bottom))
+        .continuous_corners()
         .bg(p.card)
         .overflow_hidden()
         .flex()
@@ -879,7 +876,7 @@ pub fn placeholder(c: &Chrome, tab: &Tab, corners: SlotCorners) -> AnyElement {
                 .text_size(px(crate::primitives::tokens::type_size::small()))
                 .text_color(p.text_tertiary)
                 .truncate()
-                .child(url),
+                .child(SharedString::from(display_url(&tab.url))),
         )
         .when(loading, |this| this.child(spinner(14., p.text_secondary)))
         .into_any_element()

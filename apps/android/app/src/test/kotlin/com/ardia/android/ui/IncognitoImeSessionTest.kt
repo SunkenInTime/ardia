@@ -21,6 +21,7 @@ import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import java.time.Duration
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -32,6 +33,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class IncognitoImeSessionTest {
+    @get:Rule
+    val frames = ComposeFrames()
+
     private val learningOff = mutableListOf<Boolean>()
     private val focus = mutableListOf<Boolean>()
     private var incognito by mutableStateOf(false)

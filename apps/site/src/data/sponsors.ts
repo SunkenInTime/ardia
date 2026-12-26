@@ -18,4 +18,3 @@ export const COMPANY_SPONSORS = [
     does: "double-checks our code.",
   },
 ] as const;
-export type CompanySponsorKey = (typeof COMPANY_SPONSORS)[number]["key"];

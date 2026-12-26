@@ -1126,8 +1126,10 @@ fn compose_inner(
         Some(cover) => cover(element),
         None => element,
     };
+    let cap = crate::window::overlay_layers::slot_priority_cap(slot);
     let rendered = |entry: &Entry, fills: bool, render: &dyn Fn() -> AnyElement| {
-        let element = guarded(&entry.contribution.owner, render);
+        let guarded = guarded(&entry.contribution.owner, render);
+        let element = crate::primitives::plugin_surface::plugin_layer_cap(cap, guarded);
         if lit == Some(entry.id) {
             outlined(entry.id, fills, element)
         } else {
@@ -1138,14 +1140,23 @@ fn compose_inner(
         .iter()
         .copied()
         .find(|entry| entry.contribution.mode == Composition::Replace);
+    let wrap_stock = replacer.is_some()
+        || entries
+            .iter()
+            .any(|entry| entry.contribution.mode == Composition::Wrap);
+    let stock = if wrap_stock {
+        crate::primitives::plugin_surface::uncapped_chrome(default())
+    } else {
+        default()
+    };
     let mut base = match replacer {
         Some(entry) => {
-            let inner = RefCell::new(Some(default()));
+            let inner = RefCell::new(Some(stock));
             covered(rendered(entry, true, &|| {
                 (entry.contribution.render)(&context, inner.borrow_mut().take())
             }))
         }
-        None => default(),
+        None => stock,
     };
     for entry in entries
         .iter()
@@ -1436,7 +1447,7 @@ impl Element for NativeSlot {
         cx: &mut App,
     ) -> Self::PrepaintState {
         if let Some(child) = self.child.as_mut() {
-            child.prepaint(window, cx);
+            window.without_deferred_priority_cap(|window| child.prepaint(window, cx));
         }
     }
 
@@ -2018,6 +2029,78 @@ mod tests {
             let _ = compose(SlotId::SidebarFooter, "w", None, || {
                 div().into_any_element()
             });
+            assert!(handle.dispose(cx));
+        });
+    }
+
+    struct WrappedSlotHost;
+
+    impl gpui::Render for WrappedSlotHost {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(compose(SlotId::ToolbarTrailing, "wrap-w", None, || {
+                    div()
+                        .size_full()
+                        .child(
+                            gpui::deferred(
+                                gpui::anchored()
+                                    .position(gpui::point(gpui::px(10.), gpui::px(10.)))
+                                    .child(div().size(gpui::px(60.)).bg(gpui::rgb(0x11aa88))),
+                            )
+                            .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY),
+                        )
+                        .into_any_element()
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn wrap_forwarding_preserves_stock_deferred_priority_above_plugin_wrapper(
+        cx: &mut TestAppContext,
+    ) {
+        let handle = cx.update(|cx| {
+            register(
+                Contribution::new(
+                    "plugin:wrap",
+                    SlotId::ToolbarTrailing,
+                    Composition::Wrap,
+                    |_, inner| {
+                        div()
+                            .size_full()
+                            .children(inner)
+                            .child(
+                                gpui::deferred(
+                                    gpui::anchored()
+                                        .position(gpui::point(gpui::px(10.), gpui::px(10.)))
+                                        .child(div().size(gpui::px(60.)).bg(gpui::rgb(0xcc2244))),
+                                )
+                                .with_priority(
+                                    crate::window::overlay_layers::DIALOG_POPOVER_PRIORITY,
+                                ),
+                            )
+                            .into_any_element()
+                    },
+                ),
+                cx,
+            )
+        });
+        let (_, vcx) = cx.add_window_view(|_, _| WrappedSlotHost);
+        vcx.run_until_parked();
+        vcx.update(|window, _| {
+            let scene = window.rendered_scene();
+            let order_of = |hex: u32| {
+                let target = gpui::Background::from(gpui::rgb(hex));
+                scene
+                    .quads
+                    .iter()
+                    .find(|q| q.background == target)
+                    .map(|q| q.order)
+                    .expect("quad painted")
+            };
+            assert!(order_of(0xcc2244) < order_of(0x11aa88));
+        });
+        cx.update(|cx| {
             assert!(handle.dispose(cx));
         });
     }

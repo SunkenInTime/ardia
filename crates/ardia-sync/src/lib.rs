@@ -9,6 +9,7 @@ mod folder_news;
 pub mod host;
 pub mod keys;
 pub mod links;
+pub mod local_files;
 pub mod oauth;
 pub mod outside;
 pub mod owner_check;
@@ -35,6 +36,8 @@ mod crash_tests;
 mod cycle_crash_tests;
 #[cfg(test)]
 mod growth_invariants;
+#[cfg(test)]
+mod idle_pages_tests;
 #[cfg(test)]
 mod join_claims_tests;
 #[cfg(test)]
@@ -74,12 +77,12 @@ use ardia_state::{BrowserStore, ProfileId};
 use ardia_telemetry::Consent;
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
-use zeroize::Zeroizing;
 
 use adapters::{AdapterMemory, CycleContext, CycleView, DeviceDetails};
 use commits::{Live, Step, Writer};
 use host::SyncHost;
 pub use host::device_name;
+pub use keys::phrase_entropy;
 use keys::{KeyState, KeyStore};
 use outside::EngineOutside;
 pub use store::Scopes;
@@ -134,7 +137,7 @@ pub struct SyncEngine {
     keys: Arc<KeyState>,
     key_store: Arc<dyn KeyStore>,
     fs: Arc<dyn Durable>,
-    store: Option<StoreHandle>,
+    store: Mutex<Option<StoreHandle>>,
     data_dir: PathBuf,
     local_folders: bool,
     policy: Mutex<SyncPlatformPolicy>,
@@ -449,7 +452,7 @@ impl SyncEngine {
             keys,
             key_store,
             fs,
-            store: handle,
+            store: Mutex::new(handle),
             data_dir: data_dir.to_path_buf(),
             local_folders,
             policy: Mutex::new(SyncPlatformPolicy::current()),
@@ -792,7 +795,7 @@ impl SyncEngine {
         let Some(keys) = self.keys.keys() else {
             return false;
         };
-        let Some(handle) = self.store.clone() else {
+        let Some(handle) = self.store_in_use() else {
             return false;
         };
         let mut inner = self.inner.lock();
@@ -1866,13 +1869,12 @@ impl SyncEngine {
                 && !self.quitting.load(Ordering::Acquire)
                 && cx.type_synced("extensions", &profile)
             {
-                let visible = inner
-                    .scopes
-                    .get(&scope)
-                    .map(|s| s.visible(adapters::extensions::EXTENSION))
-                    .unwrap_or_default();
-                adapters::extensions::reconcile(&cx, &profile, &visible);
-                view.refresh();
+                let state = inner.scopes.get(&scope);
+                if let Some(state) = state.filter(|state| !state.waits_for_lost_files()) {
+                    let visible = state.visible(adapters::extensions::EXTENSION);
+                    adapters::extensions::reconcile(&cx, &profile, &visible);
+                    view.refresh();
+                }
             }
             if retire {
                 let mut doc = inner.doc.lock();
@@ -1983,7 +1985,7 @@ impl SyncEngine {
             if let Some(head) = writer.head() {
                 commits::carry_legacy_markers(&head.doc, &mut fresh);
             }
-            writer.consent_from(ardia_telemetry::counts::consent_in_scope());
+            let recovering = self.ready_for_setup(writer)?;
             let here = self.host.state();
             session_marks::mark_new_sync(&mut fresh, writer, here.sync_mark());
             writer.outside().using(Some(device), Some(folder));
@@ -2005,7 +2007,7 @@ impl SyncEngine {
                     })
                 }
             });
-            match writer.regenerated(made) {
+            match self.setup_made(writer, recovering, made) {
                 Ok(_) => {}
                 Err(CommitError::Unsynced(problem)) => {
                     log::warn!("[sync] the new setup isn't confirmed on disk yet: {problem}")
@@ -2225,8 +2227,7 @@ impl SyncEngine {
             let target = delete_data.then(|| folder.clone().or(shown)).flatten();
             let unmigrated = writer.deferred();
             let stalled = self
-                .store
-                .clone()
+                .store_in_use()
                 .filter(|_| unmigrated && writer.handle().is_none());
             let made = match writer.handle().cloned().or_else(|| stalled.clone()) {
                 Some(handle) if unmigrated => store::migrate::stop_unmigrated(
@@ -2301,8 +2302,7 @@ impl SyncEngine {
 
     fn confirm_saved(&self) -> Result<(), String> {
         let confirmed = || {
-            self.store
-                .as_ref()
+            self.store_in_use()
                 .is_none_or(|store| store.lock().synced())
         };
         if confirmed() {
@@ -2858,19 +2858,6 @@ pub fn ordinary_default_folder() -> Option<PathBuf> {
 
 fn writable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.permissions().readonly())
-}
-
-pub fn phrase_entropy(text: &str) -> Result<Zeroizing<[u8; 32]>, PhraseProblem> {
-    use ardia_state::sync_engine::sync_core::PhraseError;
-    let tokens = ardia_state::sync_engine::sync_core::phrase::tokens(text);
-    match ardia_state::sync_engine::sync_core::phrase::entropy(text) {
-        Ok(entropy) => Ok(entropy),
-        Err(PhraseError::WordCount(n)) => Err(PhraseProblem::WordCount(n)),
-        Err(PhraseError::UnknownWord(index)) => Err(PhraseProblem::UnknownWord(
-            tokens.get(index).map(|t| t.to_string()).unwrap_or_default(),
-        )),
-        Err(PhraseError::Checksum) => Err(PhraseProblem::Checksum),
-    }
 }
 
 impl Drop for SyncEngine {

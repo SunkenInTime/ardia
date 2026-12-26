@@ -15,7 +15,6 @@ use crate::window::layout::{ChromeLayout, Rect};
 use crate::window::panes::TabStripSpec;
 use crate::window::place_at::PlaceAt;
 
-pub const PEEK_HEIGHT: f32 = crate::window::layout::STRIP_PEEK_HEIGHT;
 pub const PEEK_HOVER_HEIGHT: f32 = 6.0;
 pub const PEEK_IN: std::time::Duration = crate::window::motion::PEEK_IN;
 pub const PEEK_OUT: std::time::Duration = crate::window::motion::PEEK_IN;
@@ -102,7 +101,7 @@ impl PeekState {
 
     pub fn sliding(&self, now: std::time::Instant) -> bool {
         self.moved_at.is_some_and(|at| {
-            now.saturating_duration_since(at) < crate::window::motion::PEEK_MOVE.0
+            now.saturating_duration_since(at) < crate::window::motion::STRIP_PEEK_MOVE.0
         })
     }
 }
@@ -202,24 +201,6 @@ fn reveal_peek(window: &WindowId) -> (bool, bool) {
         }
         (changed, !was_out)
     })
-}
-
-pub fn peek_controls_first(frame: crate::window::caption_buttons::WindowFrame) -> [f32; 2] {
-    let row = crate::window::caption_buttons::spot_metrics(frame);
-    [
-        PEEK_CONTROLS_LEFT + row.lead + row.button / 2.0,
-        PEEK_HEIGHT / 2.0,
-    ]
-}
-
-pub const PEEK_CONTROLS_LEFT: f32 = 8.0;
-
-pub fn peek_controls_room(count: usize, frame: crate::window::caption_buttons::WindowFrame) -> f32 {
-    if count == 0 {
-        0.0
-    } else {
-        count as f32 * crate::window::caption_buttons::spot_metrics(frame).pitch + 4.0
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -333,6 +314,7 @@ pub struct PeekSurface {
 
 pub fn cover_page(
     card_view: AnyElement,
+    strip_view: Option<AnyElement>,
     c: &Chrome,
     page: Rect,
     cover: f32,
@@ -344,13 +326,22 @@ pub fn cover_page(
     if drop <= 0.0 {
         return [Some(card_view), None];
     }
-    let band = Rect::new(card.x, cover, card.w, layout.toolbar + layout.frame.radius);
+    let radius = layout.page_corner_radius();
+    let covers_strip = cover > page.y;
+    let backdrop_top = if covers_strip { page.y } else { cover };
+    let backdrop_radius = if covers_strip { 0.0 } else { radius };
+    let band = Rect::new(
+        card.x,
+        backdrop_top,
+        card.w,
+        (cover + layout.toolbar + radius - backdrop_top).max(0.0),
+    );
     let backdrop = SidebarBackdrop::new(
         "strip-peek-backdrop",
         c.look,
         [layout.width, layout.height],
         band,
-        layout.frame.radius,
+        backdrop_radius,
     )
     .keep_active(surface.keep_active)
     .painted(surface.painted);
@@ -361,7 +352,8 @@ pub fn cover_page(
         .right_0()
         .h(px((cover + layout.toolbar).max(0.0)))
         .overflow_hidden()
-        .child(div().place_at(band).child(backdrop))
+        .child(div().place_at(band).occlude().child(backdrop))
+        .children(strip_view)
         .child(card_view)
         .child(
             div()
@@ -380,7 +372,7 @@ pub fn cover_page(
                     y: card.y - page.y,
                     ..card
                 })
-                .rounded(px(layout.frame.radius)),
+                .rounded(px(radius)),
             c,
             card,
             c.p.card,

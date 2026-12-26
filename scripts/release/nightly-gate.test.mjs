@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import "../lib/scratch-git.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const gateScript = ".agents/skills/release/scripts/nightly-gate.sh";
@@ -15,6 +16,11 @@ const controlBytes = "full control dmg ".repeat(64);
 
 const fakeGh = `#!/usr/bin/env bash
 printf 'gh %s\\n' "$*" >> "$FAKE_LOG"
+if [ "$1" = api ]; then
+  while [ $# -gt 0 ]; do [ "$1" = --jq ] && filter="$2"; shift; done
+  jq -r "$filter" <<<"$FAKE_RELEASES"
+  exit
+fi
 [ "$1 $2" = "release download" ] || exit 1
 out="" into="" pattern=""
 while [ $# -gt 0 ]; do
@@ -79,7 +85,7 @@ function rig() {
   writeFileSync(log, "");
   const controlDir = join(repo, "dist", `${version}-gate`, "control");
   const run = (gh, extra = [], env = {}) =>
-    spawnSync("bash", [join(repo, gateScript), version, "--dmg", candidate, "--previous", previous, ...extra], {
+    spawnSync("bash", [join(repo, gateScript), version, "--dmg", candidate, ...(env.FAKE_RELEASES ? [] : ["--previous", previous]), ...extra], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_GH: gh, FAKE_LOG: log, FAKE_REMOTE: remote, FAKE_CONTROL: controlBytes, NIGHTLY_GATE_DEADLINE: "5", ...env },
     });
@@ -145,4 +151,21 @@ test("a gate still running on the bench Mac is attached offline without download
   assert.match(attached.stdout, /round 1 running/);
   assert.doesNotMatch(r.calls(), /^gh /m);
   assert.equal(existsSync(r.controlDir), false);
+});
+
+test("without --previous the control is the desktop nightly published last, in whatever order GitHub lists them", (t) => {
+  const r = rig();
+  t.after(r.cleanup);
+  const release = (tag_name, published_at, draft = false) => ({ tag_name, published_at, draft });
+  const listed = [
+    release("android-v1.0.3-nightly.2", "2026-12-25T00:00:00Z"),
+    release("v0.9.1-nightly.9", "2026-12-23T05:40:13Z"),
+    release("v0.9.1-nightly.10", "2026-12-23T20:48:39Z"),
+    release("v0.9.1", "2026-12-24T00:00:00Z"),
+    release("v0.9.1-nightly.11", null, true),
+    release(`v${version}`, "2026-12-26T00:00:00Z"),
+  ];
+  const ran = r.run("ok", [], { FAKE_RELEASES: JSON.stringify(listed) });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.deepEqual(readdirSync(r.controlDir), ["Ardia-0.9.1-nightly.10.dmg"]);
 });

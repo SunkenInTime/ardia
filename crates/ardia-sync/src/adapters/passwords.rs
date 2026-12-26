@@ -58,14 +58,6 @@ fn wipe(value: &mut Value) {
     }
 }
 
-pub fn sealed_logins(
-    reply: &str,
-    seal: &dyn Fn(&str, &str, &str) -> Option<String>,
-) -> Option<Vec<SealedLogin>> {
-    let (logins, _) = read_logins(reply, seal, &PartialRevisions::new(), |_, _, _| false)?;
-    Some(logins)
-}
-
 fn read_logins(
     reply: &str,
     seal: &dyn Fn(&str, &str, &str) -> Option<String>,
@@ -457,7 +449,7 @@ impl Adapter for PasswordsAdapter {
     }
 
     fn apply_waits(&self) -> bool {
-        !data_engine::profile_open(&self.cx, &self.profile)
+        data_engine::writes_wait(&self.cx, &self.profile, "passwords")
     }
 
     fn apply(
@@ -680,6 +672,14 @@ mod tests {
             }
             _ => None,
         });
+    }
+
+    fn sealed_logins(
+        reply: &str,
+        seal: &dyn Fn(&str, &str, &str) -> Option<String>,
+    ) -> Option<Vec<SealedLogin>> {
+        let (logins, _) = read_logins(reply, seal, &PartialRevisions::new(), |_, _, _| false)?;
+        Some(logins)
     }
 
     #[test]
@@ -1095,6 +1095,7 @@ mod tests {
                 )]),
                 settled: HashSet::new(),
                 superseded: HashSet::new(),
+                elsewhere: Default::default(),
             }]),
             ..ScopeState::default()
         };

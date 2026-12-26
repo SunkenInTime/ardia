@@ -27,6 +27,10 @@ pub(super) fn end_chord_of_left_page(cx: &mut App) {
 
 pub(super) fn keyboard_window(cx: &mut App) -> Option<WindowId> {
     end_chord_of_left_page(cx);
+    window_with_keyboard(cx)
+}
+
+pub(crate) fn window_with_keyboard(cx: &App) -> Option<WindowId> {
     cx.active_window()
         .map(|handle| handle.window_id())
         .or_else(PAGE_KEYBOARD_OWNER.get())

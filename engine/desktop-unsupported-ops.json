@@ -140,6 +140,10 @@
       "status": "macOS-only",
       "reason": "macOS NSView ACPageCover transition overlay removal"
     },
+    "window.pageInFront": {
+      "status": "windows-only",
+      "reason": "The Windows host keeps every visible page in its own Browser and must be told which one is in front; Linux and Mac show a window's pages from one Browser. The app sends it only to a host whose host.info has pageInFront"
+    },
     "window.setActedFullScreen": {
       "status": "macOS-only",
       "reason": "macOS AppKit full-screen presentation state for ArdiaCoreWindow"
@@ -227,6 +231,10 @@
     "engine.videoUpscalingState": {
       "status": "macOS-only",
       "reason": "macOS MetalFX video upscaling state query"
+    },
+    "engine.writeClipboardText": {
+      "status": "linux-only",
+      "reason": "Hands a hidden Linux instance's own copies to its pages' private clipboard; Windows pages keep the system clipboard"
     },
     "service.ac_local_storage_read": {
       "status": "macOS-only",

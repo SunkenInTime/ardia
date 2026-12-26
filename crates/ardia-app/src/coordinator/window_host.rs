@@ -306,14 +306,6 @@ impl AppCoordinator {
         self.window_presentation(window) == Presentation::Activate
     }
 
-    pub fn present_window(&self, window: &WindowId) -> Presentation {
-        let presentation = self.window_presentation(window);
-        if presentation == Presentation::ShowInactive {
-            self.show_window_inactive(window);
-        }
-        presentation
-    }
-
     pub fn host_alive(&self, window: &WindowId, host: HostedWindow) -> bool {
         let (Some(engine_window), Some(side)) = (self.engine_window(window), self.side.get())
         else {

@@ -11,4 +11,6 @@ inline bool OpenedInBackground(NSAppleEventDescriptor *event, bool active) {
   return ![event attributeDescriptorForKeyword:keyReplyRequestedAttr].booleanValue;
 }
 
+inline NSArray<NSNumber *> *Pointer(NSPoint pointer) { return @[ @(pointer.x), @(pointer.y) ]; }
+
 }

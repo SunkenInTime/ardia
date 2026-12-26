@@ -94,6 +94,11 @@ const reached = Array.from({ length: beats.length + 1 }, (_, index) => index + 1
 </div>
 
 <style>
+  .demo[data-paused] :global(*),
+  .demo[data-paused] :global(*)::before,
+  .demo[data-paused] :global(*)::after {
+    animation-play-state: paused !important;
+  }
   .demo {
     container-type: inline-size;
     position: relative;

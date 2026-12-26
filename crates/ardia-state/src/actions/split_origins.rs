@@ -575,6 +575,7 @@ impl Tx<'_> {
         tab: &TabId,
         track_origin: bool,
     ) -> Result<(), ActionError> {
+        let copies = self.placeholder_copies(pane);
         let (carried, dissolved) = self.detach_from_splits(&HashSet::from([tab.clone()]));
         let tab_origin = track_origin
             .then(|| self.resolve_pane_origin(tab, pane, carried.get(tab).cloned()))
@@ -582,7 +583,10 @@ impl Tx<'_> {
         self.join_lane(pane, std::slice::from_ref(tab));
         self.fill_pane(split, pane, tab)?;
         self.set_pane_origin(split, Some(pane), tab_origin.map(|o| (tab.clone(), o)));
-        self.close_tabs(std::slice::from_ref(pane), false);
+        if copies.is_empty() {
+            self.close_tabs(std::slice::from_ref(pane), false);
+        }
+        self.close_tabs_recording(&copies, false, false);
         self.restore_dissolved_origins(dissolved);
         self.reorder_window(&held.window_id);
         self.activate(tab);
@@ -592,6 +596,9 @@ impl Tx<'_> {
     pub(super) fn clear_split_origins_for(&mut self, tabs: &[TabId]) {
         if tabs.is_empty() || self.s.splits.is_empty() {
             return;
+        }
+        for tab in tabs {
+            self.mark_placeholder(tab, false);
         }
         let target: HashSet<&TabId> = tabs.iter().collect();
         let touched: Vec<SplitId> = self

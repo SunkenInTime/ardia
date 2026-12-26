@@ -8,7 +8,8 @@ type Props = { doc: DocumentStore; ui: Ui; setUi: SetUi };
 type Viewport = { scrollTop: number; viewportHeight: number };
 
 export const THUMB_WIDTH = 148;
-const CARD_GAP = 30;
+const LABEL_LINE = 16;
+const CARD_GAP = 8 + 4 + LABEL_LINE + 8;
 
 function Segmented(props: Props) {
   const { doc } = props;
@@ -75,12 +76,28 @@ function PageActions(props: { doc: DocumentStore; page: number }) {
   );
 }
 
+export function thumbWindow(heights: number[], scrollTop: number, viewHeight: number): { from: number; to: number; topSpacer: number; bottomSpacer: number } {
+  const [from, to] = thumbRange(heights, scrollTop, viewHeight);
+  let top = 0;
+  for (let i = 0; i < from; i++) top += heights[i] + CARD_GAP;
+  let bottom = 0;
+  for (let i = to; i < heights.length; i++) bottom += heights[i] + CARD_GAP;
+  return {
+    from,
+    to,
+    topSpacer: from > 0 ? Math.max(0, top - 8) : 0,
+    bottomSpacer: to < heights.length ? Math.max(0, bottom - 8) : 0,
+  };
+}
+
 function Pages(props: Props) {
   const { doc, ui, setUi } = props;
   const heights = thumbHeights(doc);
-  const [from, to] = thumbRange(heights, ui.thumbScroll, ui.thumbHeight);
+  const { from, to, topSpacer, bottomSpacer } = thumbWindow(heights, ui.thumbScroll, ui.thumbHeight);
   void doc.requestThumbs(from, to);
   const paper = PAPER[doc.paper];
+  const visiblePages: number[] = [];
+  for (let page = from; page < to; page++) visiblePages.push(page);
   return (
     <ScrollView
       direction="vertical"
@@ -90,10 +107,11 @@ function Pages(props: Props) {
       }}
     >
       <div class="flex flex-col items-center gap-2 pt-2 pb-6">
-        {heights.map((height, page) => {
+        {topSpacer > 0 ? <div key="thumb-spacer-top" class={`w-full h-[${px(topSpacer)}] shrink-0`} /> : null}
+        {visiblePages.map((page) => {
+          const height = heights[page];
           const active = page === doc.page;
-          const visible = page >= from && page < to;
-          const thumb = visible ? doc.thumbs.get(page) : undefined;
+          const thumb = doc.thumbs.get(page);
           return (
             <div
               key={`thumb-${page}`}
@@ -108,10 +126,11 @@ function Pages(props: Props) {
                 </div>
                 {ui.hoveredThumb === page ? <PageActions doc={doc} page={page} /> : null}
               </div>
-              <div class={active ? "text-xs text-accent font-medium" : "text-xs text-muted"}>{`${page + 1}`}</div>
+              <div class={active ? "text-xs h-[16px] leading-[16px] text-accent font-medium" : "text-xs h-[16px] leading-[16px] text-muted"}>{`${page + 1}`}</div>
             </div>
           );
         })}
+        {bottomSpacer > 0 ? <div key="thumb-spacer-bottom" class={`w-full h-[${px(bottomSpacer)}] shrink-0`} /> : null}
       </div>
     </ScrollView>
   );

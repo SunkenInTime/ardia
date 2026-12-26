@@ -3,6 +3,8 @@ use ardia_browsing_core::tab_lifecycle::{CloseSide, LifecyclePolicy, after_close
 use super::*;
 mod shared_pages;
 mod synced;
+mod window_rows;
+use window_rows::{ClosedTabPositions, WindowRows};
 
 #[cfg(test)]
 mod successor_tests;
@@ -865,10 +867,12 @@ impl Tx<'_> {
         }
         let batch = (ids.len() > 1).then(|| self.ids.next("batch"));
         let mut lists: Vec<(Option<WindowId>, Vec<ClosedTab>)> = Vec::new();
+        let mut rows = WindowRows::default();
         for tab in ids.iter().filter_map(|id| self.s.tabs.get(id)) {
             let kind = self.s.windows.get(&tab.window_id).map(|w| w.kind);
-            let entry =
-                self.closed_entry(tab, batch.as_deref(), kind == Some(WindowKind::LittleArdia));
+            let small = kind == Some(WindowKind::LittleArdia);
+            let (index, profile_index) = rows.of(self.s, tab);
+            let entry = self.closed_entry_at(tab, batch.as_deref(), small, index, profile_index);
             let list = (kind == Some(WindowKind::Incognito)).then(|| tab.window_id.clone());
             match lists.iter_mut().find(|(owner, _)| *owner == list) {
                 Some((_, entries)) => entries.push(entry),
@@ -1262,31 +1266,4 @@ fn remove_closed_rows(tabs: &mut Vec<TabId>, first: usize, later: &[usize]) {
         at += 1;
         keep
     });
-}
-
-#[derive(Default)]
-struct ClosedTabPositions<'a> {
-    next: usize,
-    by_profile: HashMap<&'a ProfileId, usize>,
-    recorded: HashMap<&'a TabId, (usize, usize)>,
-}
-
-impl<'a> ClosedTabPositions<'a> {
-    fn record(
-        &mut self,
-        state: &'a BrowserState,
-        order: &'a [TabId],
-        at: usize,
-        profile: &ProfileId,
-    ) -> (usize, usize) {
-        *self.recorded.entry(&order[at]).or_insert_with(|| {
-            for id in &order[self.next..at] {
-                if let Some(tab) = state.tabs.get(id) {
-                    *self.by_profile.entry(&tab.profile_id).or_default() += 1;
-                }
-            }
-            self.next = at;
-            (at, self.by_profile.get(profile).copied().unwrap_or(0))
-        })
-    }
 }

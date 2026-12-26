@@ -48,7 +48,6 @@ fn a_hardware_gpu_helper_is_not_a_fallback() {
     let reading = reading_of(&hardware()).expect("a GPU helper");
     assert_eq!(reading.helper, GpuHelper::Hardware);
     assert!(!reading.fell_back());
-    assert_eq!(fallback_of(&[hardware()]), None);
 }
 
 #[test]
@@ -93,17 +92,21 @@ fn only_a_whole_rendering_gpu_helper_is_read() {
 fn the_first_whole_gpu_helper_decides() {
     let half_read = argv(&[HELPER, "--type=gpu-process", "--use-gl=disabled"]);
     assert_eq!(
-        fallback_of(&[
-            half_read.clone(),
-            software_only("--gpu-recent-crash-count=2")
+        first_reading(vec![
+            (7, half_read.clone()),
+            (8, software_only("--gpu-recent-crash-count=2")),
+            (9, hardware()),
         ]),
-        Some(GpuReading {
-            helper: GpuHelper::SoftwareOnly,
-            recent_crashes: 2
-        })
+        Some((
+            8,
+            GpuReading {
+                helper: GpuHelper::SoftwareOnly,
+                recent_crashes: 2
+            }
+        ))
     );
-    assert_eq!(fallback_of(&[half_read]), None);
-    assert_eq!(fallback_of(&[]), None);
+    assert_eq!(first_reading(vec![(7, half_read)]), None);
+    assert_eq!(first_reading(Vec::new()), None);
 }
 
 #[test]

@@ -261,6 +261,13 @@ impl AppCoordinator {
                     self.load_navigation(tab);
                 }
             }
+            Intent::ForgetClosed(keys) => {
+                if self.on_main_thread() {
+                    self.forget_closed_histories(keys);
+                } else {
+                    self.post(move |app| app.forget_closed_histories(keys));
+                }
+            }
             Intent::Duplicate(source) => {
                 if let Some(copy) = outcome.tab.clone() {
                     self.duplicate_in_engine(&source, &copy);
@@ -459,6 +466,7 @@ enum Intent {
     },
     ShowsProfile,
     MayRevealProfile(Vec<ProfileId>),
+    ForgetClosed(ardia_state::closed::HistoryKeys),
 }
 
 impl Intent {
@@ -466,6 +474,10 @@ impl Intent {
         match action {
             Action::Navigate { .. } | Action::SetPinnedUrl { url: Some(_), .. } => Intent::Navigate,
             Action::DuplicateTab { tab, .. } => Intent::Duplicate(tab.clone()),
+            Action::ClearRecentlyClosed { window } => coordinator.store.read(|state| {
+                let gone = ardia_state::closed::recently_closed_to_clear(state, window.as_ref());
+                Intent::ForgetClosed(ardia_state::closed::history_keys_of(state, &gone))
+            }),
             Action::SwitchProfile { .. }
             | Action::OpenWindow { .. }
             | Action::OpenBackgroundWindow { .. } => Intent::ShowsProfile,

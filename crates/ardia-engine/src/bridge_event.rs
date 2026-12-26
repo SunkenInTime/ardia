@@ -111,6 +111,13 @@ impl LinkActivation {
     }
 }
 
+fn pointer(event: &Value) -> Option<[f64; 2]> {
+    let [x, y] = event.get("pointer")?.as_array()?.as_slice() else {
+        return None;
+    };
+    Some([x.as_f64()?, y.as_f64()?])
+}
+
 fn url_sender(event: &Value) -> Option<crate::events::UrlSender> {
     let text = |field: &str| {
         event
@@ -324,9 +331,11 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
                 .filter_map(|url| url.as_str().map(str::to_owned))
                 .collect(),
             sender: url_sender(event),
+            pointer: pointer(event),
         },
         "continueActivity" => EngineEvent::ContinuedActivity {
             url: Some(text(event, "url")).filter(|url| !url.is_empty())?,
+            pointer: pointer(event),
         },
         "reopen" => EngineEvent::DockReopen,
         "openWindow" => EngineEvent::WindowRequested {
@@ -967,9 +976,12 @@ mod tests {
             })
         );
         assert_eq!(
-            decoded(json!({"event": "continueActivity", "url": "https://h.example/"})),
+            decoded(
+                json!({"event": "continueActivity", "url": "https://h.example/", "pointer": [1, 2.5]})
+            ),
             Some(EngineEvent::ContinuedActivity {
-                url: "https://h.example/".into()
+                url: "https://h.example/".into(),
+                pointer: Some([1.0, 2.5]),
             })
         );
         assert_eq!(
@@ -1005,16 +1017,17 @@ mod tests {
             })
         );
         assert_eq!(
-            decoded(json!({"event": "openUrls", "urls": ["https://a", 3]})),
+            decoded(json!({"event": "openUrls", "urls": ["https://a", 3], "pointer": [1, "2"]})),
             Some(EngineEvent::OpenUrls {
                 activation: Default::default(),
                 urls: vec!["https://a".into()],
-                sender: None
+                sender: None,
+                pointer: None,
             })
         );
         assert_eq!(
             decoded(
-                json!({"event": "openUrls", "urls": ["https://b"], "bundleId": "com.hnc.Discord", "appName": "Discord"})
+                json!({"event": "openUrls", "urls": ["https://b"], "bundleId": "com.hnc.Discord", "appName": "Discord", "pointer": [-640.5, 200]})
             ),
             Some(EngineEvent::OpenUrls {
                 activation: Default::default(),
@@ -1022,7 +1035,8 @@ mod tests {
                 sender: Some(crate::events::UrlSender {
                     bundle_id: Some("com.hnc.Discord".into()),
                     app_name: Some("Discord".into())
-                })
+                }),
+                pointer: Some([-640.5, 200.0]),
             })
         );
     }

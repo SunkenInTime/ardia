@@ -5,9 +5,11 @@ use core_foundation::uuid::{CFUUIDGetUUIDBytes, CFUUIDRef};
 use core_graphics::display::{
     CGDirectDisplayID, CGDisplay, CGDisplayBounds, CGGetActiveDisplayList,
 };
-use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, point, px, refresh_interval_from_hz, size};
+use gpui::{
+    Bounds, DisplayId, Pixels, PlatformDisplay, Point, point, px, refresh_interval_from_hz, size,
+};
 use objc2::{msg_send, rc::Retained};
-use objc2_app_kit::NSScreen;
+use objc2_app_kit::{NSEvent, NSScreen};
 use objc2_foundation::ns_string;
 use std::{cell::RefCell, time::Duration};
 use uuid::Uuid;
@@ -68,6 +70,18 @@ impl MacDisplay {
             .map(|number| unsafe { msg_send![&*number, unsignedIntValue] })
             .unwrap_or_default();
         Self(screen_number)
+    }
+
+    pub fn under_pointer() -> Option<(DisplayId, Point<Pixels>)> {
+        let pointer = NSEvent::mouseLocation();
+        Self::all().find_map(|display| {
+            let frame = display.get_nsscreen()?.frame();
+            let x = pointer.x - frame.origin.x;
+            let y = frame.origin.y + frame.size.height - pointer.y;
+            let inside =
+                (0.0..frame.size.width).contains(&x) && (0.0..=frame.size.height).contains(&y);
+            inside.then(|| (display.id(), point(px(x as f32), px(y as f32))))
+        })
     }
 
     /// Obtains an iterator over all currently active system displays.

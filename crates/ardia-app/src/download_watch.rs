@@ -175,7 +175,17 @@ impl AppCoordinator {
 
     pub(crate) fn engine_download_removed(&self, id: String) {
         self.little_download_removed(&id);
-        self.dispatch_quietly(Action::RemoveDownload { id });
+        let stays_without_address = self
+            .store()
+            .snapshot()
+            .downloads
+            .get(&id)
+            .is_some_and(|row| row.address_cleared() && !row.is_active());
+        self.dispatch_quietly(if stays_without_address {
+            Action::ForgetEngineRemovals { ids: vec![id] }
+        } else {
+            Action::RemoveDownload { id }
+        });
         self.note_downloads_without_windows();
         self.settle_little_downloads();
     }
@@ -216,6 +226,7 @@ impl AppCoordinator {
         }
         if !listed {
             self.open_downloads_panel_for(shown.as_ref(), &download);
+            self.forget_ended_address_in_engine(&download);
         }
         crate::library_actions::note_download_progress(
             shown.as_ref(),
@@ -224,6 +235,17 @@ impl AppCoordinator {
         self.note_download_for_hooks(&download);
         self.note_downloads_without_windows();
         self.settle_little_downloads();
+    }
+
+    fn forget_ended_address_in_engine(&self, download: &Download) {
+        let id = download.id.as_str();
+        let downloads = self.store().snapshot().downloads.clone();
+        if !download.is_active()
+            && downloads.get(id).is_some_and(Download::address_cleared)
+            && let Some(profile) = downloads.engine_removals().get(id)
+        {
+            self.remove_from_engine([(profile.as_str(), id)]);
+        }
     }
 
     pub(crate) fn open_downloads_panel_for(&self, before: Option<&Download>, incoming: &Download) {
@@ -452,9 +474,10 @@ impl AppCoordinator {
             .filter(|(_, profile)| ardia_state::downloads::profile_folder_of(profile) == folder)
             .map(|(id, profile)| (id.clone(), profile.clone()))
             .partition(|(id, _)| listed.contains(id));
-        for (id, profile) in held {
-            self.remove_from_engine(&profile, &id);
-        }
+        self.remove_from_engine(
+            held.iter()
+                .map(|(id, profile)| (profile.as_str(), id.as_str())),
+        );
         let gone: Vec<_> = gone
             .into_iter()
             .filter(|(id, profile)| asked.engine_removals().get(id) == Some(profile))
@@ -504,6 +527,7 @@ fn relisted_unchanged(row: &Download, listed: &Download) -> bool {
         return false;
     }
     let mut same = listed.clone();
+    same.keep_address_cleared(Some(row));
     if keeps_saved_destination(row, listed, false) {
         same.path.clone_from(&row.path);
         same.filename.clone_from(&row.filename);

@@ -290,7 +290,7 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
-    fn test_engine(
+    pub(super) fn test_engine(
         data: &std::path::Path,
         name: &str,
     ) -> (Arc<ardia_state::BrowserStore>, Arc<SyncEngine>) {
@@ -510,14 +510,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn a_new_watch_starts_a_sync_cycle_long_before_the_regular_one() {
-        let data = tempfile::tempdir().unwrap();
-        let place = tempfile::tempdir().unwrap();
-        let folder = place.path().join("Ardia Sync");
-        let (_store, engine) = test_engine(data.path(), "Watcher");
-        engine.turn_on(&folder.to_string_lossy()).unwrap();
-        engine.run_cycle_now(false, false);
+    pub(super) fn only_regular_cycles(engine: &Arc<SyncEngine>) -> (u64, Duration) {
         engine.hold_the_clock();
         engine.start_loop();
         let mut quiet = engine.once_the_loop_rests();
@@ -530,17 +523,30 @@ mod tests {
         }
         let regular = quiet.wakes_in.expect("sync is on");
         assert_eq!(engine.once_the_loop_rests(), quiet, "nothing else asks");
+        (quiet.cycles, regular)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_watch_starts_a_sync_cycle_long_before_the_regular_one() {
+        let data = tempfile::tempdir().unwrap();
+        let place = tempfile::tempdir().unwrap();
+        let folder = place.path().join("Ardia Sync");
+        let (_store, engine) = test_engine(data.path(), "Watcher");
+        engine.turn_on(&folder.to_string_lossy()).unwrap();
+        engine.run_cycle_now(false, false);
+        let (cycles, regular) = only_regular_cycles(&engine);
 
         let watch = SyncFolderWatch::default();
         watch.start_with(&engine, silent_watcher);
         watch.settle();
         assert_eq!(watch.watched(), engine.watched_folder());
         let looking = engine.once_the_loop_rests();
-        assert_eq!(looking.cycles, quiet.cycles);
+        assert_eq!(looking.cycles, cycles);
         let soon = looking.wakes_in.expect("the watch asks for a look");
         assert!(soon < regular, "{soon:?} is no sooner than {regular:?}");
         engine.move_the_clock(soon);
-        assert_eq!(engine.once_the_loop_rests().cycles, quiet.cycles + 1);
+        assert_eq!(engine.once_the_loop_rests().cycles, cycles + 1);
 
         SyncFolderWatch::stop(watch.stop_handle());
         watch.wait_for_end();

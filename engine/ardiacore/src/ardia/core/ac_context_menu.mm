@@ -10,8 +10,11 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/weak_ptr.h"
+#include "base/strings/string_util.h"
 #include "base/strings/sys_string_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu.h"
 #include "chrome/browser/ui/cocoa/renderer_context_menu/render_view_context_menu_mac_cocoa.h"
 #include "chrome/browser/ui/tab_contents/chrome_web_contents_menu_helper.h"
@@ -31,6 +34,7 @@
 #include "content/public/common/drop_data.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 #include "ardia/core/ac_browser.h"
+#include "ardia/core/ac_context_menu_learned_word.h"
 #include "ardia/core/ac_context_menu_share.h"
 #include "ardia/core/ac_extension_drop.h"
 #include "ardia/core/ac_launch_switches.h"
@@ -113,6 +117,8 @@ bool FindPicked(ui::MenuModel* model,
   }
   return false;
 }
+
+constexpr base::TimeDelta kLearnedWordAnswerTimeout = base::Seconds(1);
 
 void RemoveOpenLinkInProfile(RenderViewContextMenuBase& menu) {
   menu.RemoveMenuItem(IDC_CONTENT_CONTEXT_OPENLINKINPROFILE);
@@ -524,17 +530,54 @@ class ACViewDelegate : public ChromeWebContentsViewDelegateViewsMac {
       base::flat_set<ui::ClipboardFormatType> formats) {
     paste_and_match_style_enabled_ =
         formats.contains(ui::ClipboardFormatType::PlainTextType());
-    content::RenderFrameHost* frame = content::RenderFrameHost::FromID(frame_id);
-    if (!frame) {
-      std::move(callback).Run(nullptr);
+    const uint64_t menu = ++last_menu_;
+    waiting_menu_ = WaitingMenu{frame_id, params, std::move(callback)};
+    const std::u16string word(
+        base::TrimWhitespace(params.selection_text, base::TRIM_ALL));
+    if (word.empty() ||
+        !RenderViewContextMenuMac::MayOfferRemoveFromDictionary(params)) {
+      BuildWaitingMenu(menu, false);
       return;
     }
-    std::move(callback).Run(BuildMenu(*frame, params));
+    learned_word_timer_.Start(
+        FROM_HERE, kLearnedWordAnswerTimeout,
+        base::BindOnce(&ACViewDelegate::BuildWaitingMenu,
+                       base::Unretained(this), menu, false));
+    AskForLearnedWord(
+        word, base::BindOnce(&ACViewDelegate::BuildWaitingMenu,
+                             weak_factory_.GetWeakPtr(), menu));
   }
+
+  void BuildWaitingMenu(uint64_t menu, bool learned_word) {
+    if (menu != last_menu_ || !waiting_menu_) {
+      return;
+    }
+    learned_word_timer_.Stop();
+    WaitingMenu waiting = std::move(*waiting_menu_);
+    waiting_menu_.reset();
+    content::RenderFrameHost* frame =
+        content::RenderFrameHost::FromID(waiting.frame_id);
+    if (!frame || !frame->IsActive()) {
+      std::move(waiting.callback).Run(nullptr);
+      return;
+    }
+    waiting.params.properties[RenderViewContextMenuMac::kUserAddedWordProperty] =
+        learned_word ? "true" : "false";
+    std::move(waiting.callback).Run(BuildMenu(*frame, waiting.params));
+  }
+
+  struct WaitingMenu {
+    content::GlobalRenderFrameHostId frame_id;
+    content::ContextMenuParams params;
+    base::OnceCallback<void(std::unique_ptr<RenderViewContextMenuBase>)> callback;
+  };
 
   raw_ptr<content::WebContents> contents_;
   bool paste_enabled_ = false;
   bool paste_and_match_style_enabled_ = false;
+  uint64_t last_menu_ = 0;
+  std::optional<WaitingMenu> waiting_menu_;
+  base::OneShotTimer learned_word_timer_;
   base::WeakPtrFactory<ACViewDelegate> weak_factory_{this};
 };
 

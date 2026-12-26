@@ -106,7 +106,7 @@ const LITERALS = /\bb?r(#*)"[\s\S]*?"\1|b?"(?:\\[\s\S]|[^"\\])*"|b?'(?:\\.|[^'\\
 export function maskRust(source) {
   return source.replace(LITERALS, (token) => {
     if (token.startsWith("/")) return token.replace(/[^\n]/g, " ");
-    const quote = token.indexOf(token.includes('"') ? '"' : "'");
+    const quote = token.search(/["']/);
     const head = token.slice(0, quote + 1);
     const tail = token.slice(token.lastIndexOf(token[quote]));
     const body = token.slice(head.length, token.length - tail.length);

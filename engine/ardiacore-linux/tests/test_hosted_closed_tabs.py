@@ -3,7 +3,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from support import REPO, compile_and_run, method
+from support import REPO, between, compile_and_run, method
 
 PATCH = REPO / 'engine/patches/chromium-desktop-hosted-closed-tabs.patch'
 SERIES = REPO / 'engine/patches/series'
@@ -13,6 +13,9 @@ HOST_CORE_HEADER = REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop
 LINUX_HOST = REPO / 'engine/ardiacore-linux/src/ardia/linux/ac_linux_host.cc'
 HOOK_SOURCES = [REPO / 'engine/ardiacore-linux/src', REPO / 'engine/ardiacore-desktop/src',
                 REPO / 'scripts/windows/engine/src']
+TAB_HISTORY = REPO / 'engine/chromium/src/chrome/browser/ardia/ac_tab_restore_history.cc'
+TAB_RESTORE = REPO / 'engine/chromium/src/chrome/browser/ardia/ac_tab_restore.cc'
+WINDOW_OPS = REPO / 'engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_window_ops.cc'
 WINDOWS_MAIN = REPO / 'scripts/windows/engine/src/ardia/win/main.cc'
 DELEGATE = 'chrome/browser/ui/browser_tab_strip_model_delegate.cc'
 
@@ -287,6 +290,78 @@ int main() {
 }
 '''
 
+HISTORY_STUBS = r'''
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+namespace base {
+using std::span;
+class Pickle {
+ public:
+  static Pickle WithUnownedBuffer(std::span<const uint8_t> bytes) {
+    Pickle pickle;
+    pickle.bytes_.assign(bytes.begin(), bytes.end());
+    return pickle;
+  }
+  void WriteInt(int value) {
+    const auto* start = reinterpret_cast<const uint8_t*>(&value);
+    bytes_.insert(bytes_.end(), start, start + sizeof(value));
+  }
+  const std::vector<uint8_t>& AsBytes() const { return bytes_; }
+ private:
+  std::vector<uint8_t> bytes_;
+};
+class PickleIterator {
+ public:
+  explicit PickleIterator(const Pickle& pickle) : bytes_(pickle.AsBytes()) {}
+  bool ReadInt(int* value) {
+    if (at_ + sizeof(*value) > bytes_.size()) {
+      return false;
+    }
+    std::memcpy(value, bytes_.data() + at_, sizeof(*value));
+    at_ += sizeof(*value);
+    return true;
+  }
+ private:
+  const std::vector<uint8_t>& bytes_;
+  size_t at_ = 0;
+};
+std::string Base64Encode(const std::vector<uint8_t>& bytes) { return std::string(bytes.begin(), bytes.end()); }
+std::optional<std::vector<uint8_t>> Base64Decode(std::string_view text) {
+  return std::vector<uint8_t>(text.begin(), text.end());
+}
+}
+namespace sessions {
+struct SerializedNavigationEntry {
+  int page = 0;
+  void WriteToPickle(int, base::Pickle* pickle) const { pickle->WriteInt(page); }
+  bool ReadFromPickle(base::PickleIterator* it) { return it->ReadInt(&page); }
+};
+}
+'''
+
+HISTORY_MAIN = r'''
+int main() {
+  const std::vector<sessions::SerializedNavigationEntry> pages = {{1}, {2}, {3}};
+  for (int closed_at = 0; closed_at < 3; ++closed_at) {
+    const auto tab = DecodeRestoredTabState(PackNavigations(closed_at, pages));
+    std::printf("%d", tab ? tab->selected : -1);
+    for (const auto& entry : tab ? tab->navigations : pages) {
+      std::printf(" %d", entry.page);
+    }
+    std::printf("\n");
+  }
+  return 0;
+}
+'''
+
 
 def series_steps():
     return [line.split() for line in SERIES.read_text().splitlines() if line.startswith('chromium ')]
@@ -338,6 +413,22 @@ class HostedClosedTabsTests(unittest.TestCase):
                 output = compile_and_run(self, f'hosted-closed-tabs-{platform}', [delegate, root / 'main.cc'],
                                          extra_includes=[root])
                 self.assertEqual(dict(line.split() for line in output.splitlines()), EXPECTED)
+
+    def test_a_tab_closed_on_any_page_of_its_history_keeps_every_page_and_its_place(self):
+        history, ops = TAB_HISTORY.read_text(), WINDOW_OPS.read_text()
+        constants = [line for source in (history, ops) for line in source.splitlines()
+                     if line.startswith(('constexpr int kNavigationStateVersion', 'constexpr int kMaxNavigationEntryBytes',
+                                         'constexpr int kRestoredTabStateVersion', 'constexpr int kMaxRestoredTabEntries'))]
+        self.assertEqual(len(constants), 4)
+        decoded = between(ops, 'struct DecodedRestoredTab {', '};') + '};\n'
+        self.assertIn('PackNavigations(tab.normalized_navigation_index(), tab.navigations)', TAB_RESTORE.read_text())
+        with tempfile.TemporaryDirectory(prefix='ardia-closed-tab-history-') as directory:
+            program = Path(directory) / 'history.cc'
+            program.write_text(HISTORY_STUBS + '\n'.join(constants) + '\n' + decoded
+                               + method(history, 'std::string PackNavigations(')
+                               + method(ops, 'std::optional<DecodedRestoredTab> DecodeRestoredTabState(') + HISTORY_MAIN)
+            output = compile_and_run(self, 'closed-tab-history', [program])
+        self.assertEqual(output, '0 1 2 3\n1 1 2 3\n2 1 2 3\n')
 
     def test_linux_and_windows_keep_automation_tabs_out_of_tab_restore_like_the_mac(self):
         source = HOST_CORE.read_text()

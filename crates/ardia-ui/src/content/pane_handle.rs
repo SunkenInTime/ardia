@@ -5,8 +5,9 @@ use ardia_state::tabs::Tab;
 use ardia_state::{BrowserState, TabId};
 use ardia_theme::tokens::space;
 use gpui::{
-    AnyElement, App, DispatchPhase, IntoElement, MouseExitEvent, MouseMoveEvent, ParentElement,
-    RenderOnce, SharedString, Styled, Window, canvas, div, prelude::*,
+    AnyElement, App, DispatchPhase, IntoElement, MouseExitEvent, MouseMoveEvent,
+    NativeViewPointerEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Styled, Window,
+    canvas, div, prelude::*,
 };
 
 use crate::content::pane_drag::PaneDragSource;
@@ -291,6 +292,8 @@ impl RenderOnce for PaneHandles {
             .as_ref()
             .and_then(|tab| self.watched.iter().position(|(watched, _)| watched == tab));
         let now = crate::sidebar::motion_clock::now();
+        let fades = crate::platform::profile(cx).chrome.overlays_fade_over_pages
+            && crate::content::split_view::animates();
         let mut fading = false;
         let mut shown = Vec::new();
         for (tab, handle) in self.handles {
@@ -302,7 +305,7 @@ impl RenderOnce for PaneHandles {
             let visible = handle_visible(hovered.as_ref() == Some(&tab), drag);
             let key = SharedString::from(format!("pane-handle-fade:{tab}"));
             let fade = window.use_keyed_state(key, cx, |_, _| Tween::at(0.0));
-            let instant = drag == HandleDrag::Other || !crate::content::split_view::animates();
+            let instant = drag == HandleDrag::Other || !fades;
             let opacity = fade.update(cx, |fade, _| {
                 hover_fill_tween(fade, visible, instant, now);
                 fading |= fade.running(now);
@@ -326,6 +329,11 @@ impl RenderOnce for PaneHandles {
     }
 }
 
+fn pane_of_page(panes: &[(TabId, Rect)], pointer: Option<Point<Pixels>>) -> Option<usize> {
+    let (x, y) = crate::scale::logical_point(pointer?);
+    pane_at(panes, None, x, y)
+}
+
 fn hover_watch(
     emit: Emit,
     panes: Vec<(TabId, Rect)>,
@@ -334,16 +342,11 @@ fn hover_watch(
 ) -> AnyElement {
     canvas(
         |_, _, _| {},
-        move |_, _, window, _| {
-            let last = Cell::new(reported);
-            let report = Rc::new(
-                move |position: Option<gpui::Point<gpui::Pixels>>,
-                      window: &mut Window,
-                      cx: &mut App| {
-                    let over = position.and_then(|position| {
-                        let (x, y) = crate::scale::logical_point(position);
-                        pane_at(&panes, blocked, x, y)
-                    });
+        move |_, _, window, cx| {
+            let last = Rc::new(Cell::new(reported));
+            let report = Rc::new({
+                let panes = panes.clone();
+                move |over: Option<usize>, window: &mut Window, cx: &mut App| {
                     if last.replace(over) == over {
                         return;
                     }
@@ -351,18 +354,36 @@ fn hover_watch(
                         .and_then(|index| panes.get(index))
                         .map(|(tab, _)| tab.clone());
                     emit.send(Msg::PaneHover(tab), window, cx);
-                },
-            );
-            let moved = Rc::clone(&report);
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture {
-                    moved(Some(event.position), window, cx);
                 }
             });
-            window.on_mouse_event(move |event: &MouseExitEvent, phase, window, cx| {
+            if blocked.is_none()
+                && let Some(page) = window.pointer_over_page()
+            {
+                let over = pane_of_page(&panes, Some(page));
+                if over != reported {
+                    let report = Rc::clone(&report);
+                    window.defer(cx, move |window, cx| report(over, window, cx));
+                }
+            }
+            let panes = Rc::new(panes);
+            let (moved, watched) = (Rc::clone(&report), Rc::clone(&panes));
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    let position = window.shades_foreign_windows().then_some(event.position);
-                    report(position, window, cx);
+                    let (x, y) = crate::scale::logical_point(event.position);
+                    moved(pane_at(&watched, blocked, x, y), window, cx);
+                }
+            });
+            let (crossed, watched) = (Rc::clone(&report), Rc::clone(&panes));
+            window.on_mouse_event(move |_: &NativeViewPointerEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let page = window.pointer_over_page();
+                    crossed(pane_of_page(&watched, page), window, cx);
+                }
+            });
+            window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    let page = window.pointer_over_page();
+                    report(pane_of_page(&panes, page), window, cx);
                 }
             });
         },

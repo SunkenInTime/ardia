@@ -1,6 +1,6 @@
 # Telemetry contract
 
-Run `node scripts/telemetry-schema-check.mjs` to compare the manifest to the desktop Rust emitters, Android phone events and ClickHouse reads in scripts and infrastructure. Conventions CI runs `node --test scripts/telemetry-schema-check.test.mjs` on a full checkout. The checker automatically includes the optional Ardia Ops production telemetry script when installed under the repository skills. Pass additional SQL or script paths on the command line to check an external copy without executing it.
+Run `node scripts/telemetry-schema-check.mjs` to compare the manifest to the desktop Rust emitters, Android phone events and ClickHouse reads in scripts and infrastructure. Conventions CI runs `node --test scripts/telemetry-schema-check.test.mjs` on a full checkout. Pass additional SQL or script paths on the command line to check an external copy without executing it.
 
 ## Adding a property
 

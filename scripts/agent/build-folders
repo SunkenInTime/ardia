@@ -3,6 +3,7 @@
 //
 //   scripts/agent/build-folders [--idle-hours <n>] [--json]
 //   scripts/agent/build-folders --prune <target-dir>
+//   scripts/agent/build-folders --tidy <target-dir>
 //   scripts/agent/build-folders --old-versions <target-dir>
 //   scripts/agent/build-folders --reclaim [--idle-hours <n>]
 //   scripts/agent/build-folders -h | --help
@@ -22,6 +23,12 @@
 //            this checkout's own crates (<profile>/build/<crate>/<hash>). scripts/agent/run --host marks every source as new,
 //            so its builds compile these crates again and never reuse an old version. The newest one of each crate and kind
 //            (library, each test, build script) stays, and so does whatever a build made in the last 2 h.
+// --tidy     is the prune for a worktree's own target folder, which goes unused overnight. It deletes the same debug objects,
+//            and an incremental cache only when 6 newer ones of its crate exist and it was idle for 6 h before the profile's
+//            newest one, so the first build of the next morning still finds its caches. scripts/agent/locked cargo runs it at
+//            most once a day per folder, or an hour later when the folder was in use (ARDIA_TIDY_TARGET=0 turns that off).
+//            Same locks and exit codes as --prune. A debug app copied out of the folder can lose the line numbers of a
+//            build that was replaced since.
 // --old-versions  lists what that would delete in a slot's folder, with sizes, and deletes nothing.
 // --reclaim  deletes the folders our own tools marked as disposable once nothing has used them for --idle-hours
 //            (ARDIA_BUILD_FOLDER_IDLE_HOURS, default 6, at least 3) and prints the space that freed. The marker,
@@ -32,9 +39,9 @@
 //            it to .reclaiming-*. A moved folder is never put back: this or a later reclaim deletes it, when that record
 //            names it and nothing uses it. warm-main --sync runs this first; ARDIA_BUILD_FOLDER_IDLE_HOURS=0 turns that
 //            off, and --install-launchd keeps the setting.
-import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, pruneIncremental, pruneStaleObjects, withIdleTarget } from "./build-folders-lib.mjs";
+import { BusyTargetError, DEFAULT_IDLE_HOURS, describePrune, formatGiB, isCargoTarget, listFolders, measureBlocks, openPaths, pruneIncremental, pruneStaleObjects, TIDY_LSOF_TIMEOUT_MS, tidyTarget, withIdleTarget } from "./build-folders-lib.mjs";
 import { KEEP_HOURS, mayPruneVersions, oldVersions, ownCrates, pruneOldVersions } from "./old-versions.mjs";
 import { idleHoursFrom, reclaimFolders } from "./reclaim-lib.mjs";
 
@@ -82,7 +89,7 @@ function runCli(argv) {
     if (argv[i] === "-h" || argv[i] === "--help") command = "help";
     else if (argv[i] === "--reclaim") command = "reclaim";
     else if (argv[i] === "--json") json = true;
-    else if (["--prune", "--old-versions", "--idle-hours"].includes(argv[i]) && argv[i + 1] !== undefined) {
+    else if (["--prune", "--tidy", "--old-versions", "--idle-hours"].includes(argv[i]) && argv[i + 1] !== undefined) {
       if (argv[i] === "--idle-hours") idleHours = Number((limit = argv[++i]));
       else {
         command = argv[i].slice(2);
@@ -107,6 +114,13 @@ function runCli(argv) {
     if (versions.versions) console.error(`build-folders: removed ${versions.versions} old version(s) of this repository's crates from ${target}${versions.unique === null ? "" : `, ${formatGiB(versions.unique)} of it in no other folder`}`);
     if (objects.files) console.error(`build-folders: ${describePrune(objects, target)}`);
     if (incremental.folders) console.error(`build-folders: removed ${incremental.folders} folder(s) of incremental cache unused for ${DEFAULT_IDLE_HOURS} h from ${target}${incremental.unique === null ? "" : `, ${formatGiB(incremental.unique)} of it in no other folder`}`);
+    return 0;
+  }
+  if (command === "tidy") {
+    if (isEmptyOrMissing(target)) return 0;
+    if (!isCargoTarget(target)) return usage(`${target} isn't a cargo target`);
+    const { objects, caches } = withIdleTarget(target, (dir) => tidyTarget(dir), { open: () => openPaths({ timeoutMs: TIDY_LSOF_TIMEOUT_MS }) });
+    if (objects || caches) console.error(`build-folders: removed ${objects} debug objects and ${caches} incremental caches that newer builds replaced in ${target}`);
     return 0;
   }
   if (command === "old-versions") {

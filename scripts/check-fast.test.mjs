@@ -93,8 +93,9 @@ function run(args, { shell = bash, tree = gpuiTree, os = "Darwin", metal = false
   return { ...result, calls, clippy: calls.filter((line) => line.startsWith("cargo clippy")), probes: calls.filter((line) => line.startsWith("xcrun") && line.endsWith(" metal --version")), builds: calls.filter((line) => line.startsWith("xcrun") && line.endsWith(" -c shaders.metal")), metadata: calls.filter((line) => line.startsWith("cargo metadata")) };
 }
 
-const gpuiClippy = "cargo clippy -p ardia-theme -p ardia-state -p ardia-ui -p ardia-app --no-deps --all-targets --message-format=short -- -D warnings";
-const runtimeClippy = "cargo clippy -p ardia-theme -p ardia-state -p ardia-ui -p ardia-app --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --no-deps --all-targets --message-format=short -- -D warnings";
+const plainClippy = "cargo clippy -p ardia-theme -p ardia-state -p ardia-ui -p ardia-app --no-deps --all-targets --message-format=short -- -D warnings";
+const gpuiClippy = plainClippy.replace(" --no-deps", " -p ardia-test-features --no-deps");
+const runtimeClippy = "cargo clippy -p ardia-theme -p ardia-state -p ardia-ui -p ardia-app -p ardia-test-features --features gpui_macos/runtime_shaders,gpui_platform/runtime_shaders --no-deps --all-targets --message-format=short -- -D warnings";
 const passed = (result) => {
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /^ok {3}clippy /m);
@@ -122,7 +123,7 @@ test("without the fallback the same Mac fails clippy in gpui_apple's build scrip
   assert.deepEqual(result.builds, ["xcrun -sdk macosx metal -c shaders.metal"]);
 });
 
-test("a Mac with a Metal compiler runs exactly the clippy it ran before", () => {
+test("a Mac with a Metal compiler passes no shader feature", () => {
   for (const { path, major } of shells) {
     const result = run([], { shell: path, metal: true });
     passed(result);
@@ -135,29 +136,29 @@ test("a Mac with a Metal compiler runs exactly the clippy it ran before", () => 
 test("crates that never build Metal get no feature even when the Mac has no Metal compiler", () => {
   const result = run([], { tree: plainTree });
   passed(result);
-  assert.deepEqual(result.clippy, ["cargo clippy -p ardia-theme -p ardia-state --no-deps --all-targets --message-format=short -- -D warnings"]);
+  assert.deepEqual(result.clippy, ["cargo clippy -p ardia-theme -p ardia-state -p ardia-test-features --no-deps --all-targets --message-format=short -- -D warnings"]);
 });
 
 test("CI never falls back unless GPUI_CHECKS_RUNTIME_SHADERS=1 asks for it", () => {
   for (const { path, major } of shells) {
     const ci = run([], { shell: path, metal: true, env: { CI: "1" } });
     passed(ci);
-    assert.deepEqual(ci.clippy, [gpuiClippy], `bash ${major}`);
+    assert.deepEqual(ci.clippy, [plainClippy], `bash ${major}`);
     assert.deepEqual([...ci.probes, ...ci.metadata], [], `bash ${major}`);
     const forced = run([], { shell: path, env: { CI: "1", GPUI_CHECKS_RUNTIME_SHADERS: "1" } });
     passed(forced);
-    assert.deepEqual(forced.clippy, [runtimeClippy], `bash ${major}`);
+    assert.deepEqual(forced.clippy, [runtimeClippy.replace(" -p ardia-test-features", "")], `bash ${major}`);
     assert.deepEqual([...forced.probes, ...forced.builds], [], `bash ${major}`);
   }
   const unforced = run([], { env: { CI: "true" } });
   assert.equal(unforced.status, 1);
-  assert.deepEqual(unforced.clippy, [gpuiClippy]);
+  assert.deepEqual(unforced.clippy, [plainClippy]);
 });
 
 test("Linux never asks for xcrun and runs the plain clippy", () => {
   const result = run([], { os: "Linux" });
   passed(result);
-  assert.deepEqual(result.clippy, [gpuiClippy]);
+  assert.deepEqual(result.clippy, [plainClippy]);
   assert.deepEqual([...result.probes, ...result.builds, ...result.metadata], []);
 });
 

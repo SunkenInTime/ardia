@@ -14,6 +14,7 @@ const GITHUB_MAC_JOBS = {
   "agent-check.yml": ["run"],
   "engine-pgo.yml": ["train"],
   "ios-release.yml": ["upload"],
+  "macos-scripts.yml": ["test"],
   "release.yml": ["macos-tests", "sign-package", "appcast-deltas", "gpui-invariants", "gpui-smoke", "gpui-update-smoke", "intel-sign-package", "intel-appcast-deltas"],
 };
 const BLACKSMITH_ALLOWED = {
@@ -63,9 +64,9 @@ const BLACKSMITH_ALLOWED = {
   "linux.yml": {
     "gpui-x64": ["blacksmith-16vcpu-ubuntu-2404", "blacksmith-8vcpu-ubuntu-2404"],
     "gpui-arm64": "blacksmith-16vcpu-ubuntu-2404-arm",
-    "gpui-verify": "blacksmith-8vcpu-ubuntu-2404",
+    "gpui-verify": "blacksmith-4vcpu-ubuntu-2404",
     "gpui-verify-arm64": "blacksmith-8vcpu-ubuntu-2404-arm",
-    "gpui-install": "blacksmith-8vcpu-ubuntu-2404",
+    "gpui-install": "blacksmith-4vcpu-ubuntu-2404",
   },
   "windows.yml": { "gpui-x64-build": "blacksmith-16vcpu-windows-2025", "gpui-arm64-build": "blacksmith-16vcpu-windows-2025" },
   "release.yml": {
@@ -197,7 +198,7 @@ test("only versioned Linux x64 packages use 16 vCPUs", () => {
   assert.ok(runner.includes("inputs.version != '' && 'blacksmith-16vcpu-ubuntu-2404'"));
 });
 
-test("only release, signing and pinned jobs use GitHub's Macs, because the org gets five at a time", () => {
+test("only release, signing, pinned and Mac script test jobs use GitHub's Macs, because the org gets five at a time", () => {
   const found = {};
   for (const { name, doc } of workflows()) {
     const jobs = jobsOf(doc).filter(([, job]) => runnerLabels(job).some((label) => label.includes("macos-") && !label.startsWith("blacksmith-"))).map(([id]) => id);

@@ -43,6 +43,7 @@ interface Story {
 }
 
 interface Told {
+  still?: boolean;
   left: number;
   covered: boolean;
   closed: boolean;
@@ -90,6 +91,8 @@ const fresh = () => ({ opened: false, paired: false, tries: 0, saved: false, wor
 
 let memory = fresh();
 let told: Told | undefined;
+let held: Told | undefined;
+let early: Point | undefined;
 let shown = "";
 let wanted = "";
 let settling = 0;
@@ -440,7 +443,7 @@ function wait(placement: Placement | undefined) {
 function show() {
   if (!demo || !layer || !told?.story) return;
   layer.toggleAttribute("data-ready", true);
-  const resting = !demo.hasAttribute("data-live") || (lifted() && !stage?.hasAttribute("data-interactive"));
+  const resting = !(demo.hasAttribute("data-live") || demo.hasAttribute("data-still")) || (lifted() && !stage?.hasAttribute("data-interactive"));
   if (reading !== openPage(told.story)) reading = undefined;
   const suggested = performing || resting ? undefined : place(told);
   const placement = reading && suggested?.halo ? undefined : suggested;
@@ -552,11 +555,69 @@ function startOver() {
   (frame?.contentWindow as (Window & { ardiaRestartStory?: () => void }) | null)?.ardiaRestartStory?.();
 }
 
-demo?.addEventListener("ardia-demo:page", (event) => {
-  told = (event as CustomEvent<Told>).detail;
+function hear(news: Told) {
+  told = news;
   if (!told.story) return;
   learn(told.story);
   show();
+}
+
+demo?.addEventListener("ardia-demo:page", (event) => {
+  const news = (event as CustomEvent<Told>).detail;
+  if (demo.hasAttribute("data-still") && !news.still) held = news;
+  else {
+    if (!news.still) held = undefined;
+    hear(news);
+  }
+});
+
+function wake() {
+  if (!demo || demo.hasAttribute("data-live")) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    const settle = (live: boolean) => {
+      started.disconnect();
+      for (const type of ["pointerdown", "focusin"]) document.removeEventListener(type, leave);
+      document.removeEventListener("scroll", pass);
+      resolve(live);
+    };
+    const leave = ({ target }: Event) => {
+      if (!demo.contains(target as Node)) settle(false);
+    };
+    const pass = () => {
+      if (demo.getBoundingClientRect().bottom <= 0) settle(false);
+    };
+    const started = new MutationObserver(() => {
+      const live = demo.hasAttribute("data-live");
+      if (live || !demo.hasAttribute("data-still")) settle(live);
+    });
+    started.observe(demo, { attributeFilter: ["data-live", "data-still"] });
+    for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, leave);
+    document.addEventListener("scroll", pass, { passive: true });
+    demo.dispatchEvent(new CustomEvent("ardia-demo:wake"));
+  });
+}
+
+async function press({ clientX, clientY }: MouseEvent) {
+  if (!demo?.hasAttribute("data-still")) demo?.dispatchEvent(new CustomEvent("ardia-demo:wake"));
+  if (!demo?.hasAttribute("data-still") || !told) return;
+  const { left, top, width, height } = demo.getBoundingClientRect();
+  const waiting = early;
+  early = [((clientX - left) * told.size[0]) / width, ((clientY - top) * told.size[1]) / height];
+  if (waiting) return;
+  const live = await wake();
+  const at = early;
+  early = undefined;
+  if (!live) return;
+  frame?.focus({ preventScroll: true });
+  await hands()?.click(at);
+}
+
+const poster = demo?.querySelector<HTMLElement>("[data-demo-poster]");
+poster?.addEventListener("pointerdown", (event) => {
+  if (event.pointerType !== "touch" && event.button === 0) press(event);
+});
+poster?.addEventListener("click", (event) => {
+  if ((event as PointerEvent).pointerType === "touch") press(event);
 });
 
 frame?.addEventListener("load", () => {
@@ -582,9 +643,14 @@ frame?.addEventListener("load", () => {
 });
 
 if (demo && stage) {
-  const ready = new MutationObserver(show);
+  const ready = new MutationObserver(() => {
+    if (held && demo.hasAttribute("data-live")) {
+      hear(held);
+      held = undefined;
+    } else show();
+  });
   ready.observe(stage, { attributeFilter: ["data-interactive"] });
-  ready.observe(demo, { attributeFilter: ["data-live"] });
+  ready.observe(demo, { attributeFilter: ["data-live", "data-still"] });
   const follow = () => current && seat();
   new ResizeObserver(follow).observe(demo);
   const plate = demo.closest(".showcase-plate");
@@ -592,6 +658,8 @@ if (demo && stage) {
 }
 
 button?.addEventListener("click", async () => {
+  if (performing || !current?.act) return;
+  if (!(await wake())) return;
   const run = current?.act?.run;
   if (!run || performing) return;
   performing = true;

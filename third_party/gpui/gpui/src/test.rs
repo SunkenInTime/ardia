@@ -29,10 +29,34 @@ use crate::{Entity, Subscription, TestAppContext, TestDispatcher, calculate_seed
 use futures::StreamExt as _;
 use proptest::prelude::{Just, Strategy, any};
 use std::{
+    cell::Cell,
     env,
     panic::{self, RefUnwindSafe, UnwindSafe},
     pin::Pin,
 };
+
+thread_local! {
+    static TEST_IS_RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+#[doc(hidden)]
+pub fn test_is_running() -> bool {
+    TEST_IS_RUNNING.get()
+}
+
+struct RunningTest(bool);
+
+impl RunningTest {
+    fn start() -> Self {
+        RunningTest(TEST_IS_RUNNING.replace(true))
+    }
+}
+
+impl Drop for RunningTest {
+    fn drop(&mut self) {
+        TEST_IS_RUNNING.set(self.0);
+    }
+}
 
 /// Strategy injected into `#[gpui::property_test]` tests to control the seed
 /// given to the scheduler. Doesn't shrink, since all scheduler seeds are
@@ -76,6 +100,7 @@ pub fn run_test_once<R>(
     test_fn: Box<dyn UnwindSafe + FnOnce(TestDispatcher) -> R>,
 ) -> R {
     let result = panic::catch_unwind(|| {
+        let _running = RunningTest::start();
         let dispatcher = TestDispatcher::new(seed);
         let scheduler = dispatcher.scheduler().clone();
         let res = test_fn(dispatcher);
@@ -108,6 +133,7 @@ pub fn run_test(
                 eprintln!("seed = {seed}");
             }
             let result = panic::catch_unwind(|| {
+                let _running = RunningTest::start();
                 let dispatcher = TestDispatcher::new(seed);
                 let scheduler = dispatcher.scheduler().clone();
                 test_fn(dispatcher, seed);

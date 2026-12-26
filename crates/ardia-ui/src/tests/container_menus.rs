@@ -192,30 +192,6 @@ fn the_indicator_shows_only_for_tabs_with_a_container(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn without_engine_support_only_a_container_tab_can_go_back_to_default(cx: &mut TestAppContext) {
-    use crate::popovers::tab_menu_extras::container_entries_where;
-    let browser = Browser::open(cx);
-    remove_defaults(&browser, cx);
-    let tab = browser.active();
-    let bank = create(&browser, cx, &tab, "Bank");
-    let entries = |browser: &Browser| {
-        let state = browser.state();
-        let listed = state.tab(tab.as_str()).expect("tab").clone();
-        container_entries_where(&state, &listed, false)
-    };
-    assert!(entries(&browser).is_empty());
-    browser.act(
-        cx,
-        Action::MoveTabToContainer {
-            tab: tab.clone(),
-            container: Some(bank),
-        },
-    );
-    let menu = entries(&browser);
-    assert_eq!(titles(children(&menu, &["Move to Container"])), ["Default"]);
-}
-
-#[gpui::test]
 fn the_selected_strip_tab_wears_its_container_on_its_own_surface(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     browser.set_tab_layout(cx, ardia_state::model::TabLayout::Top);

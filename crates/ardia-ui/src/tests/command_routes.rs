@@ -3,13 +3,15 @@ use ardia_state::model::{TabLayout, TabPin};
 use ardia_state::settings::SettingsPatch;
 use ardia_state::windows::NewTabTarget;
 use ardia_state::{Action, TabId};
-use gpui::TestAppContext;
+use gpui::{TestAppContext, WindowHandle};
 
-use super::support::{Browser, apply_settings as settings};
-use crate::host::DevToolsPanel;
+use super::support::{Browser, apply_settings as settings, settings_window};
+use crate::host::{DevToolsPanel, UtilityWindowKind};
+use crate::keybindings::RunCommand;
 use crate::mock::HostCall;
 use crate::msg::RenameTarget;
-use crate::window::command_home::{CommandHome, home};
+use crate::settings::SettingsWindowView;
+use crate::window::command_home::{CommandHome, home, opens_its_own_window};
 
 fn run(browser: &Browser, cx: &mut TestAppContext, id: &str) {
     browser.update(cx, |view, window, cx| view.run_command(id, window, cx));
@@ -17,9 +19,11 @@ fn run(browser: &Browser, cx: &mut TestAppContext, id: &str) {
 }
 
 fn app_commands_sent(browser: &Browser) -> Vec<String> {
-    browser
-        .host
-        .take_calls()
+    app_commands_in(browser.host.take_calls())
+}
+
+fn app_commands_in(calls: Vec<HostCall>) -> Vec<String> {
+    calls
         .into_iter()
         .filter_map(|call| match call {
             HostCall::AppCommand { command, .. } => Some(command),
@@ -94,9 +98,19 @@ fn assert_commands_run_where_their_home_says(cx: &mut TestAppContext, shard: usi
         let browser = Browser::open(cx);
         browser.new_tab(cx, "https://routes.example/page");
         browser.host.take_calls();
+        let windows = browser.state().windows.len();
         let id = command.id();
         run(&browser, cx, id);
-        let forwarded = app_commands_sent(&browser).iter().any(|sent| sent == id);
+        let calls = browser.host.take_calls();
+        let opened = browser.state().windows.len() > windows
+            || calls.iter().any(|call| {
+                matches!(call, HostCall::Utility(kind) if *kind != UtilityWindowKind::Settings)
+            });
+        assert!(
+            !opened || opens_its_own_window(command),
+            "{command:?} opens a window, so opens_its_own_window must list it"
+        );
+        let forwarded = app_commands_in(calls).iter().any(|sent| sent == id);
         if forwarded != (home(command) == CommandHome::App) {
             wrong.push((id, home(command), forwarded));
         }
@@ -156,6 +170,54 @@ fn app_commands_from_the_keyboard_reach_the_app(cx: &mut TestAppContext) {
     ] {
         run(&browser, cx, id);
         assert_eq!(app_commands_sent(&browser), vec![id.to_owned()], "{id}");
+    }
+}
+
+fn run_in_settings(
+    settings: WindowHandle<SettingsWindowView>,
+    cx: &mut TestAppContext,
+    id: &'static str,
+) {
+    settings
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            window.dispatch_action(Box::new(RunCommand::new(id)), cx);
+        })
+        .expect("settings are open");
+    cx.run_until_parked();
+}
+
+const COMMANDS_WITH_THEIR_OWN_WINDOW: [Command; 8] = [
+    Command::NewWindow,
+    Command::NewIncognitoWindow,
+    Command::NewLittleArdia,
+    Command::SearchWithLittleArdia,
+    Command::ReopenClosedWindow,
+    Command::ImportBrowserData,
+    Command::ShowOnboarding,
+    Command::PluginInspector,
+];
+
+#[gpui::test]
+fn a_command_with_its_own_window_run_from_settings_leaves_the_browser_window_behind(
+    cx: &mut TestAppContext,
+) {
+    for command in COMMANDS_WITH_THEIR_OWN_WINDOW {
+        let browser = Browser::open(cx);
+        let settings = settings_window(cx, browser.host.clone());
+        cx.run_until_parked();
+        run_in_settings(settings, cx, "reload");
+        assert_eq!(
+            cx.update(|cx| cx.active_window()),
+            Some(browser.handle.into()),
+            "a command for the page still brings its window forward"
+        );
+        run_in_settings(settings, cx, command.id());
+        assert_eq!(
+            cx.update(|cx| cx.active_window()),
+            Some(settings.into()),
+            "{command:?}"
+        );
     }
 }
 

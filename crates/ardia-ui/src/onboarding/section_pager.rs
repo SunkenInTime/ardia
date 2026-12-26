@@ -407,7 +407,6 @@ mod tests {
 
     #[test]
     fn the_section_follows_the_fingers_at_the_profile_swipes_rate() {
-        assert_eq!(TRACKING_SCALE, crate::sidebar::pager::TRACKING_SCALE);
         let s = stops();
         let mut pager = rest_at(s);
         let now = Instant::now();

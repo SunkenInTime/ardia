@@ -57,6 +57,7 @@ pub struct SharedFolders {
     signatures: Mutex<HashMap<Ref, String>>,
     pub(crate) watcher: crate::folder_watch::FolderWatcher,
     pub(crate) plan: Mutex<Plan>,
+    file_unusable: bool,
     save_failed: std::sync::atomic::AtomicBool,
     mutations: Mutex<Mutations>,
     mutations_settled: Condvar,
@@ -104,17 +105,22 @@ impl SharedFolders {
             }
         });
         let icloud_available = !real || crate::sync_engine::vault::is_dir(&icloud_drive());
+        let loaded = load_folders(data_dir).inspect_err(|problem| {
+            log::warn!("[shared-folders] {DOC} can't be used, so it stays as it is: {problem}");
+        });
+        let file_unusable = loaded.is_err();
         Arc::new_cyclic(|me: &Weak<SharedFolders>| SharedFolders {
             data_dir: data_dir.to_path_buf(),
             location,
             icloud_available,
             store,
             main,
-            folders: Mutex::new(load_folders(data_dir)),
+            folders: Mutex::new(loaded.unwrap_or_default()),
             sync: Mutex::new(HashMap::new()),
             signatures: Mutex::new(HashMap::new()),
             watcher: watcher_for(me.clone()),
             plan: Mutex::new(Plan::default()),
+            file_unusable,
             save_failed: std::sync::atomic::AtomicBool::new(false),
             mutations: Mutex::new(Mutations::default()),
             mutations_settled: Condvar::new(),
@@ -312,7 +318,11 @@ impl SharedFolders {
                 between();
             }
         }
-        let saved = save_folders(&self.data_dir, &folders, Some(&self.store));
+        let saved = if self.file_unusable {
+            Err(std::io::Error::other("the file on disk can't be used"))
+        } else {
+            save_folders(&self.data_dir, &folders, Some(&self.store))
+        };
         self.save_failed
             .store(saved.is_err(), std::sync::atomic::Ordering::Release);
         drop(saving);
@@ -385,6 +395,11 @@ impl SharedFolders {
         let Some(_pass) = self.admit() else {
             return false;
         };
+        if self.file_unusable {
+            self.save_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+            return false;
+        }
         self.folders.lock().insert(
             (profile.as_str().to_owned(), key.to_owned()),
             Folder {
@@ -416,6 +431,11 @@ impl SharedFolders {
         let Some(_pass) = self.admit() else {
             return false;
         };
+        if self.file_unusable {
+            self.save_failed
+                .store(true, std::sync::atomic::Ordering::Release);
+            return false;
+        }
         let r = (profile.as_str().to_owned(), key.to_owned());
         if self.folders.lock().remove(&r).is_none() {
             return true;

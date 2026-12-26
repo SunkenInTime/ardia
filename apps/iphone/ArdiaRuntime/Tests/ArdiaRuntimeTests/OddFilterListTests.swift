@@ -24,7 +24,7 @@ private final class PageServer: NSObject, WKURLSchemeHandler {
   func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 }
 
-@Suite("Lists with unusual characters", .serialized, .timeLimit(.minutes(2)))
+@Suite("Lists with unusual characters", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct OddFilterListTests {
   @Test("Lists with unusual characters work beside other lists", arguments: ["/x.js", "/x\u{0}y.js", "/x\u{1}y.js", "/x\u{7F}y.js", "/ü.js"])
   func worksBesideOtherLists(path: String) async throws {

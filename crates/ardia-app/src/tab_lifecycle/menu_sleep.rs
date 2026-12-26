@@ -7,7 +7,7 @@ use ardia_state::tabs::Tab;
 use ardia_telemetry::Consent;
 
 use super::engine_codes::DEVTOOLS_CLIENT_ATTACHED;
-use super::{MENU_SLEEP_SETTLES_MS, kept_awake_reason};
+use super::{MENU_SLEEP_SETTLES_MS, kept_awake_reason, note_menu_sleep_kept_reason};
 use crate::coordinator::AppCoordinator;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +91,7 @@ impl MenuSleeps {
             .retain(|tab, sleep| listed(tab) && now - sleep.at < MENU_SLEEP_SETTLES_MS);
     }
 
-    pub(super) fn forget(&mut self, tab: &TabId) {
+    pub(crate) fn forget(&mut self, tab: &TabId) {
         self.waiting.remove(tab);
     }
 
@@ -122,7 +122,30 @@ impl MenuSleeps {
 }
 
 impl AppCoordinator {
-    pub(super) fn why_in_use(&self, listed: &Tab) -> KeptAwake {
+    pub(crate) fn settle_menu_sleep(
+        &self,
+        tab: &TabId,
+        kept_by: Option<KeptAwake>,
+        past_automatic: bool,
+    ) {
+        let from_menu = self.bridge.lock().lifecycle.menu_sleeps.settle(
+            tab,
+            kept_by,
+            ardia_state::store::now_ms(),
+        );
+        let Some(MenuSleep { consent, .. }) = from_menu else {
+            return;
+        };
+        if let Some(reason) = kept_by {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_kept_awake", 1);
+            note_menu_sleep_kept_reason(consent.as_ref(), reason.field());
+        }
+        if past_automatic {
+            ardia_telemetry::counts::add_for(consent.as_ref(), "menu_sleeps_past_automatic", 1);
+        }
+    }
+
+    pub(crate) fn why_in_use(&self, listed: &Tab) -> KeptAwake {
         let state = self.store().snapshot();
         let tab = state.tab(listed.id.as_str()).map_or(listed, |now| now);
         if only_in_picture_in_picture(&state, tab) {

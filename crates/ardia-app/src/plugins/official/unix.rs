@@ -26,7 +26,11 @@ pub(super) enum TreeEntryKind {
     },
 }
 
-pub(super) fn file_stamp_kind(meta: &std::fs::Metadata, executable: bool) -> TreeEntryKind {
+pub(super) fn file_stamp_kind(
+    meta: &std::fs::Metadata,
+    _id: Option<ardia_fs::file_id::FileId>,
+    executable: bool,
+) -> TreeEntryKind {
     use std::os::unix::fs::MetadataExt;
     TreeEntryKind::File {
         len: meta.len(),

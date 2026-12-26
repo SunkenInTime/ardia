@@ -323,6 +323,27 @@ pub fn evaluate(tab: &TabId, script: &str, done: Evaluated) {
     }
 }
 
+pub fn run_bookmarklet(tab: &TabId, script: &str) -> bool {
+    let Some(web) = with_page(tab, |p| p.web.clone()) else {
+        return false;
+    };
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    if !takes_bookmarklets(&current_url(&web)) {
+        return false;
+    }
+    unsafe {
+        web.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str(&bookmarklet_body(script)),
+            None,
+            &WKContentWorld::pageWorld(mtm),
+            None,
+        );
+    }
+    true
+}
+
 pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
     let Some(web) = with_page(tab, |p| p.web.clone()) else {
         done(None);

@@ -276,7 +276,8 @@ fn top_app_unloads(state: &BrowserState, tab: &Tab) -> bool {
 }
 
 fn can_sleep(state: &BrowserState, window: &BrowserWindow, tab: &Tab) -> bool {
-    tab.live.engine_tab_id.is_some()
+    ardia_state::engines::has_loaded_page(state, tab)
+        && ardia_state::engines::sleeps_without_loss(state, tab)
         && !tab.url.is_empty()
         && !tab.live.discarded
         && !matches!(tab.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
@@ -284,21 +285,13 @@ fn can_sleep(state: &BrowserState, window: &BrowserWindow, tab: &Tab) -> bool {
         && !top_app_unloads(state, tab)
 }
 
-pub fn tab_or_selection(
+#[cfg(test)]
+pub(crate) fn tab_or_selection(
     state: &BrowserState,
     window: &BrowserWindow,
     tab: &TabId,
 ) -> Vec<MenuEntry> {
-    tab_or_selection_with(state, window, tab, &[])
-}
-
-pub fn tab_or_selection_with(
-    state: &BrowserState,
-    window: &BrowserWindow,
-    tab: &TabId,
-    targets: &[crate::sync_api::SendTarget],
-) -> Vec<MenuEntry> {
-    tab_or_selection_full(state, window, tab, targets, &TabExtras::default())
+    tab_or_selection_full(state, window, tab, &[], &TabExtras::default())
 }
 
 pub fn tab_or_selection_full(
@@ -984,19 +977,6 @@ fn close_items(state: &BrowserState, tab: &Tab, f: &Facts) -> Vec<MenuEntry> {
     ]
 }
 
-pub fn tab_menu(state: &BrowserState, window: &BrowserWindow, tab: &TabId) -> Vec<MenuEntry> {
-    tab_menu_with(state, window, tab, &[])
-}
-
-pub fn tab_menu_with(
-    state: &BrowserState,
-    window: &BrowserWindow,
-    tab: &TabId,
-    targets: &[crate::sync_api::SendTarget],
-) -> Vec<MenuEntry> {
-    tab_menu_full(state, window, tab, targets, &TabExtras::default())
-}
-
 pub fn tab_menu_full(
     state: &BrowserState,
     window: &BrowserWindow,
@@ -1442,7 +1422,8 @@ pub fn shared_folder_items(group: &GroupId, shared: &SharedFolderMenu) -> Vec<Me
     }
 }
 
-pub fn group_menu(
+#[cfg(test)]
+pub(crate) fn group_menu(
     state: &BrowserState,
     window: &BrowserWindow,
     group: &GroupId,
@@ -1827,7 +1808,8 @@ pub fn browser_layout_items(state: &BrowserState, window: &BrowserWindow) -> Vec
     ])
 }
 
-pub fn sidebar_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> {
+#[cfg(test)]
+pub(crate) fn sidebar_menu(state: &BrowserState, window: &BrowserWindow) -> Vec<MenuEntry> {
     sidebar_menu_with(state, window, false)
 }
 

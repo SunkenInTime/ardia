@@ -462,8 +462,12 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
 }
 
 - (void)closeNow {
+  [self closeNowLeavingDocument:-1];
+}
+
+- (void)closeNowLeavingDocument:(int)agreedDocument {
   if (ardiacore::DeferWhileAnyNotifies(^{
-        [self closeNow];
+        [self closeNowLeavingDocument:agreedDocument];
       })) {
     return;
   }
@@ -489,6 +493,7 @@ static BOOL OnlySoftDiscardKeeps(NSArray<NSNumber*>* kept) {
   if (!browser_shutdown::HasShutdownStarted() &&
       _contents->NeedToFireBeforeUnloadOrUnloadEvents()) {
     bridge->CloseAfterUnloadHandlers(
+        agreedDocument == bridge->document_commits() ||
         browser_shutdown::IsTryingToQuit() ||
         UnloadController::From(browser)->is_attempting_to_close_browser());
     return;

@@ -71,11 +71,9 @@ pub mod tokens {
 
 pub const MINUTE: i64 = 60_000;
 pub const COUNTDOWN_LEADS: [i64; 5] = [5, 10, 15, 30, 60];
-pub const DEFAULT_COUNTDOWN_LEAD: i64 = 60;
 pub const WIGGLE_MARKS_MIN: [i64; 2] = [5, 2];
 pub const COUNTDOWN_SHOW_WITHIN_MIN: f64 = 10.0;
 pub const COUNTDOWN_URGENT_MIN: f64 = 2.0;
-const MAX_DISMISSED_NOW: usize = 50;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeetingProvider {
@@ -83,7 +81,6 @@ pub enum MeetingProvider {
     Zoom,
     Teams,
     Webex,
-    Other,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -541,12 +538,6 @@ pub fn now_badge_event<'a>(
     current_or_next(events, now, dismissed).filter(|e| e.start <= now)
 }
 
-pub fn keep_dismissed_now(saved: &[(String, i64)], now: i64) -> DismissedNow {
-    let live: Vec<&(String, i64)> = saved.iter().filter(|(_, end)| *end > now).collect();
-    let skip = live.len().saturating_sub(MAX_DISMISSED_NOW);
-    live.into_iter().skip(skip).cloned().collect()
-}
-
 fn round_half_up(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
@@ -962,7 +953,5 @@ mod tests {
         );
         assert!(due_alerts(&events, 8 * MINUTE, 1, &BTreeSet::new()).is_empty());
         assert!(due_alerts(&events, 15 * MINUTE, 1, &BTreeSet::new()).is_empty());
-        let kept = keep_dismissed_now(&[("a".into(), 5), ("b".into(), 50)], 10);
-        assert_eq!(kept.len(), 1);
     }
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <utility>
@@ -20,6 +21,13 @@ class PermissionDecisionAutoBlocker {
   Entry Get(const GURL& site, ContentSettingsType type) const {
     auto found = entries_.find({url::Origin::Create(site).Serialize(), type});
     return found == entries_.end() ? Entry{} : found->second;
+  }
+  static bool IsEnabledForContentSetting(ContentSettingsType type) {
+    return type != ContentSettingsType::POPUPS;
+  }
+  bool IsEmbargoed(const GURL& site, ContentSettingsType type) {
+    if (!IsEnabledForContentSetting(type)) std::abort();
+    return Get(site, type).embargoed;
   }
   void RemoveEmbargoAndResetCounts(const GURL& url, ContentSettingsType permission) {
     const std::string origin = url::Origin::Create(url).Serialize();

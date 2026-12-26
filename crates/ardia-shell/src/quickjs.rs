@@ -9,8 +9,7 @@ use rquickjs::module::Declared;
 use rquickjs::{Context, Ctx, Function, Module, Object, Runtime, Value};
 
 use crate::engine::{
-    CallId, EngineEnv, EngineFactory, EngineLimits, ErrorKind, HandlerId, RenderOutput,
-    ScriptEngine, ScriptError, ViewId,
+    CallId, EngineEnv, EngineLimits, ErrorKind, HandlerId, RenderOutput, ScriptError, ViewId,
 };
 use crate::host_module::{BUILTIN_MODULES, HostRegistry};
 use crate::loader::{ModuleSource, normalize, probe, split_revision};
@@ -18,14 +17,6 @@ use crate::transpile::{TranspileError, transpile};
 use crate::ui_runtime::{
     jsx_runtime_source, runtime_source, ui_module_source, widgets_module_source,
 };
-
-pub struct QuickJsFactory;
-
-impl EngineFactory for QuickJsFactory {
-    fn create(&self, env: EngineEnv) -> Result<Box<dyn ScriptEngine>, ScriptError> {
-        QuickJsEngine::new(env).map(|engine| Box::new(engine) as Box<dyn ScriptEngine>)
-    }
-}
 
 pub struct Watchdog {
     origin: Instant,
@@ -252,7 +243,7 @@ impl Loader for ShellLoader {
             "ardia/ui/jsx-runtime" => jsx_runtime_source().to_owned(),
             "ardia/widgets" => widgets_module_source(&self.widget_names),
             _ => match self.host.get(name) {
-                Some(module) => module.js_source(),
+                Some(module) => module.load(),
                 None => {
                     let (path, _) = split_revision(name);
                     let raw = self.sources.read(path).ok_or_else(|| {
@@ -561,8 +552,8 @@ fn is_link_failure(message: &str) -> bool {
     .any(|needle| lowered.contains(needle))
 }
 
-impl ScriptEngine for QuickJsEngine {
-    fn load(&mut self, specifier: &str) -> Result<(), ScriptError> {
+impl QuickJsEngine {
+    pub(crate) fn load(&mut self, specifier: &str) -> Result<(), ScriptError> {
         self.last_transpile_error.lock().take();
         let start = specifier.to_owned();
         *self.load_root.lock() = Some(specifier.to_owned());
@@ -606,7 +597,7 @@ impl ScriptEngine for QuickJsEngine {
         }
     }
 
-    fn mount(
+    pub(crate) fn mount(
         &mut self,
         view: ViewId,
         specifier: &str,
@@ -627,14 +618,14 @@ impl ScriptEngine for QuickJsEngine {
         })
     }
 
-    fn unmount(&mut self, view: ViewId) {
+    pub(crate) fn unmount(&mut self, view: ViewId) {
         let _ = self.turn(move |ctx| {
             let unmount: Function = ui(ctx)?.get("unmount")?;
             unmount.call::<_, ()>((view as f64,))
         });
     }
 
-    fn render(&mut self, view: ViewId) -> Result<RenderOutput, ScriptError> {
+    pub(crate) fn render(&mut self, view: ViewId) -> Result<RenderOutput, ScriptError> {
         self.render_calls += 1;
         let wire = self.turn(move |ctx| {
             let render: Function = ui(ctx)?.get("render")?;
@@ -643,7 +634,7 @@ impl ScriptEngine for QuickJsEngine {
         Ok(RenderOutput { wire })
     }
 
-    fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         view: ViewId,
         generation: u64,
@@ -662,7 +653,11 @@ impl ScriptEngine for QuickJsEngine {
         })
     }
 
-    fn settle(&mut self, call: CallId, outcome: Result<String, String>) -> Result<(), ScriptError> {
+    pub(crate) fn settle(
+        &mut self,
+        call: CallId,
+        outcome: Result<String, String>,
+    ) -> Result<(), ScriptError> {
         let (ok, payload) = match outcome {
             Ok(payload) => (true, payload),
             Err(message) => (false, message),
@@ -673,7 +668,7 @@ impl ScriptEngine for QuickJsEngine {
         })
     }
 
-    fn emit(
+    pub(crate) fn emit(
         &mut self,
         module: &str,
         event: &str,
@@ -709,7 +704,7 @@ impl ScriptEngine for QuickJsEngine {
             .collect())
     }
 
-    fn fire_timer(
+    pub(crate) fn fire_timer(
         &mut self,
         id: u64,
         now_ms: f64,
@@ -743,7 +738,7 @@ impl ScriptEngine for QuickJsEngine {
             .collect())
     }
 
-    fn take_dirty(&mut self) -> Result<Vec<ViewId>, ScriptError> {
+    pub(crate) fn take_dirty(&mut self) -> Result<Vec<ViewId>, ScriptError> {
         let encoded = self.turn(|ctx| {
             let take: Function = ui(ctx)?.get("takeDirty")?;
             take.call::<_, String>(())
@@ -757,11 +752,11 @@ impl ScriptEngine for QuickJsEngine {
             .collect())
     }
 
-    fn render_calls(&self) -> u64 {
+    pub(crate) fn render_calls(&self) -> u64 {
         self.render_calls
     }
 
-    fn is_poisoned(&self) -> bool {
+    pub(crate) fn is_poisoned(&self) -> bool {
         self.poisoned
     }
 }

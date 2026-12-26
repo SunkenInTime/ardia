@@ -164,7 +164,6 @@ pub struct WindowChrome {
     pub peek: Option<PeekCard>,
     pub toasts: VecDeque<Toast>,
     pub downloads_open: bool,
-    pub link_pointer: Option<[f64; 2]>,
     pub link_app: Option<String>,
     pub strip_detours: IndexMap<ProfileId, crate::strip_mode::StripDetour>,
     pub strip_returns: IndexMap<ProfileId, TabId>,
@@ -192,7 +191,6 @@ impl WindowChrome {
             peek,
             toasts,
             downloads_open,
-            link_pointer,
             link_app,
             strip_detours,
             strip_returns,
@@ -209,7 +207,6 @@ impl WindowChrome {
             && *peek == other.peek
             && *toasts == other.toasts
             && *downloads_open == other.downloads_open
-            && *link_pointer == other.link_pointer
             && *link_app == other.link_app
             && *strip_detours == other.strip_detours
             && *strip_returns == other.strip_returns
@@ -564,7 +561,6 @@ mod tests {
                 })
             }),
             with("downloads_open", |w| w.chrome.downloads_open = true),
-            with("link_pointer", |w| w.chrome.link_pointer = Some([1.0, 2.0])),
             with("link_app", |w| w.chrome.link_app = Some("a".into())),
             with("strip_detours", |w| {
                 w.chrome.strip_detours.insert(

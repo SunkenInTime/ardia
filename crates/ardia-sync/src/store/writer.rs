@@ -8,9 +8,9 @@ use ardia_telemetry::Consent;
 use ardia_telemetry::counts;
 
 use super::codec::{
-    self, Body, CURRENT, Decoded, FORMAT, FrameBody, FrameHeader, LOCK, MAX_CURRENT_BYTES,
-    SNAPSHOT, SnapshotBody, SnapshotBodyRef, SnapshotHeader, decode, encode, encoded_len,
-    frame_name, gen_dir, hash_hex, open_body,
+    self, Body, CURRENT, Decoded, FORMAT, FrameBody, FrameHeader, MAX_CURRENT_BYTES, SNAPSHOT,
+    SnapshotBody, SnapshotBodyRef, SnapshotHeader, decode, encode, encoded_len, frame_name,
+    gen_dir, hash_hex, open_body,
 };
 use super::durable::{
     Barrier, Durable, MAX_LOADED_STATE, MAX_WRITE, WriteFailure, flush_dir_barrier, too_large,
@@ -25,6 +25,8 @@ use super::model::{
     CommitError, Effect, EffectId, Entry, Generation, Head, HeadId, Listed, OpenError, Owed,
     SetupId, Sgen, Txn,
 };
+
+mod past_oversized;
 
 pub const FRAMES_LIMIT: u64 = 400;
 pub const BYTES_LIMIT: u64 = 1_000_000;
@@ -70,6 +72,7 @@ pub struct SyncStore {
     keys: Option<Arc<SyncKeys>>,
     head: Head,
     initialized: bool,
+    left_behind: u64,
     last_hash: String,
     snapshot_bytes: u64,
     bytes: u64,
@@ -373,44 +376,8 @@ fn refused_open(consent: Option<&Consent>, problem: OpenError) -> OpenError {
 impl SyncStore {
     pub fn open(data_dir: &Path, fs: Arc<dyn Durable>) -> Result<SyncStore, OpenError> {
         let consent = counts::consent_in_scope();
-        if fs.ubiquitous(data_dir) {
-            counts::add_for(consent.as_ref(), UBIQUITOUS_DIR, 1);
-            return Err(OpenError::Ubiquitous);
-        }
-        let root = store_root(data_dir);
-        fs.create_dir(&root)
-            .map_err(|e| OpenError::Io(e.to_string()))?;
-        let lock = match fs.lock(&root.join(LOCK)) {
-            Ok(lock) => lock,
-            Err(problem) if problem.kind() == std::io::ErrorKind::WouldBlock => {
-                return Err(OpenError::Busy);
-            }
-            Err(problem) => return Err(OpenError::Io(problem.to_string())),
-        };
-        let mut store = SyncStore {
-            root: root.clone(),
-            fs: fs.clone(),
-            _lock: Some(lock),
-            keys: None,
-            head: Head::default(),
-            initialized: false,
-            last_hash: String::new(),
-            snapshot_bytes: 0,
-            bytes: 0,
-            compacted_at: now_ms(),
-            dirty: HashMap::new(),
-            owe_seq: 0,
-            acks_queued: Vec::new(),
-            closed: false,
-            pending_read: None,
-            recovered: false,
-            unsynced: Vec::new(),
-            stale_marks: HashSet::new(),
-            owed_on_confirm: Vec::new(),
-            clear_dirty_on_confirm: None,
-            remove_on_confirm: Vec::new(),
-            closed_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        };
+        let mut store = Self::unread(data_dir, fs.clone())?;
+        let root = store.root.clone();
         let current = match read_current(fs.as_ref(), &root) {
             Ok(current) => current,
             Err(problem) => return Err(refused_open(consent.as_ref(), problem)),
@@ -1062,11 +1029,10 @@ impl SyncStore {
         let generation = self
             .fs
             .list(&self.root)
-            .unwrap_or_default()
+            .map_err(io)?
             .iter()
             .filter_map(|name| codec::parse_gen_dir(name))
-            .max()
-            .unwrap_or(0)
+            .fold(self.left_behind, u64::max)
             + 1;
         self.write_generation(generation, first, Vec::new())
     }

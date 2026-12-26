@@ -291,11 +291,9 @@ fn custom_new_tab_url(settings: &Settings) -> bool {
 
 pub fn ctrl_tab_mode(settings: &Settings, profiles: &[ProfileId]) -> &'static str {
     use ardia_state::ctrl_tab_keys::{CtrlTabKeys, ctrl_tab_keys};
-    use ardia_state::shortcuts::{Platform, ShortcutMap, default_sources};
-    let map = ShortcutMap::resolve(
-        &default_sources(Platform::current(), profiles),
-        &settings.shortcuts,
-    );
+    use ardia_state::platform::current_default_sources;
+    use ardia_state::shortcuts::ShortcutMap;
+    let map = ShortcutMap::resolve(&current_default_sources(profiles), &settings.shortcuts);
     match ctrl_tab_keys(&map) {
         CtrlTabKeys::Switcher => "switcher",
         CtrlTabKeys::Custom => "custom",

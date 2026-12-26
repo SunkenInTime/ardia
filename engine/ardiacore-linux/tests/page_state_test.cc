@@ -245,7 +245,8 @@ void SampledTheme() {
   assert(theme.SetSampled(std::make_pair(std::string("#a1b2c3"),std::string("header")),document));
   assert(Text(theme.Snapshot(),"themeColor")=="#a1b2c3" && Text(theme.Snapshot(),"themeColorSource")=="header");
   assert(Text(h.deliveries.back().FindDict("event")->Find("data")->GetDict(),"themeColorSource")=="header");
-  h.page.theme=0xff12abef;assert(Text(theme.Snapshot(),"themeColorSource")=="meta");h.page.theme.reset();
+  h.page.theme=0xff12abef;assert(Text(theme.Snapshot(),"themeColor")=="#a1b2c3" && Text(theme.Snapshot(),"themeColorSource")=="header");
+  h.page.Notify([](auto* o) { o->DidChangeThemeColor(); });assert(Text(h.deliveries.back().FindDict("event")->Find("data")->GetDict(),"themeColorSource")=="header");h.page.theme.reset();
   assert(theme.SetSampled(std::nullopt,document) && theme.Snapshot().Find("themeColor")->is_none());
   assert(theme.SetSampled(std::make_pair(std::string("#010203"),std::string("background")),document));
   h.page.frame.NewDocument();h.Boundary();assert(theme.Snapshot().Find("themeColor")->is_none());

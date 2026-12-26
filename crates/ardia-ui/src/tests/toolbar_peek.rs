@@ -475,3 +475,201 @@ fn the_collapsed_toolbar_slides_below_a_peeked_hidden_strip(cx: &mut TestAppCont
         );
     }
 }
+
+fn assert_peeked_hidden_strip_above_page(
+    cx: &mut TestAppContext,
+    patch: SettingsPatch,
+    scroll_down: bool,
+    page_slots: bool,
+) {
+    let _clock = SteppedClock::start();
+    let card_top = ardia_theme::layout::tab_strip::CARD_TOP;
+    let browser = if page_slots {
+        Browser::open_with(cx, |host| host.enable_page_slots())
+    } else {
+        Browser::open(cx)
+    };
+    let tab = browser.active();
+    let second = browser.new_tab(cx, "https://second.example/");
+    browser.activate_tab(cx, &tab);
+    browser.host.set_native_views(
+        tab.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            0x4200_0400 as *mut std::ffi::c_void,
+        )),
+        None,
+    );
+    browser.set_tab_layout(cx, TabLayout::Top);
+    browser.patch(cx, patch);
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
+    browser.redraw(cx);
+    if scroll_down {
+        browser.host.scroll_toolbar_down(&tab);
+        browser.redraw(cx);
+        motion_clock::advance(GLIDE);
+        browser.redraw(cx);
+    }
+    let page = browser.drawn(cx, "page");
+    assert!(
+        f32::from(page.top()) < card_top,
+        "expected page top {:?} < {card_top}",
+        page.top()
+    );
+
+    browser
+        .visual(cx)
+        .simulate_mouse_move(point(px(240.0), px(2.0)), None, Modifiers::none());
+    motion_clock::advance(crate::sidebar::tab_strip::PEEK_IN);
+    browser.redraw(cx);
+
+    let strip_over_page = point(
+        page.left() + px(120.0),
+        px((f32::from(page.top()) + card_top) / 2.0),
+    );
+    cx.in_window(browser.handle.into(), |_, window, _| {
+        let scene = window.rendered_scene().flatten_groups();
+        let native = scene
+            .attached_native_views()
+            .next()
+            .expect("the native page");
+        let at = strip_over_page.scale(window.scale_factor());
+        assert!(
+            scene.quads.iter().any(|quad| {
+                quad.order > native.order
+                    && quad.bounds.contains(&at)
+                    && quad.content_mask.bounds.contains(&at)
+            }),
+            "the peeked top strip and its backdrop must paint above the native page at {at:?}"
+        );
+    });
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), strip_over_page)
+            .is_none(),
+        "the native page at {strip_over_page:?} covered the lower half of the peeked top strip"
+    );
+
+    let second_chip = browser.drawn(
+        cx,
+        super::support::id_selector("strip-tab", second.as_str()),
+    );
+    let click_at = point(
+        second_chip.center().x,
+        px(card_top - 4.0).min(second_chip.bottom() - px(2.0)),
+    );
+    assert!(
+        click_at.y > page.top(),
+        "expected click point {:?} to overlap the native page starting at {:?}",
+        click_at,
+        page.top()
+    );
+    assert!(
+        cx.hit_test_native_view(browser.handle.into(), click_at)
+            .is_none(),
+        "clicking the lower half of a peeked tab at {click_at:?} hit the native page"
+    );
+    if page_slots {
+        let holes = browser.host.measured_page_holes_for(&tab);
+        assert!(
+            !holes.is_empty(),
+            "expected page holes covering the overlapped strip and slid toolbar"
+        );
+    }
+    crate::sidebar::tab_strip::reset_peek(&browser.window);
+}
+
+#[gpui::test]
+fn peeked_hidden_strip_stays_above_page_with_collapsed_toolbar_zero_frame(cx: &mut TestAppContext) {
+    assert_peeked_hidden_strip_above_page(
+        cx,
+        SettingsPatch::new()
+            .set("autoHideTabs", true)
+            .set("pageFrameZeroWhenTabsHidden", true)
+            .set("hideToolbarWhileScrolling", true),
+        true,
+        false,
+    );
+}
+
+#[gpui::test]
+fn peeked_hidden_strip_stays_above_page_with_collapsed_toolbar_framed(cx: &mut TestAppContext) {
+    assert_peeked_hidden_strip_above_page(
+        cx,
+        SettingsPatch::new()
+            .set("autoHideTabs", true)
+            .set("pageFrameZeroWhenTabsHidden", false)
+            .set("hideToolbarWhileScrolling", true),
+        true,
+        false,
+    );
+}
+
+#[gpui::test]
+fn peeked_hidden_strip_stays_above_page_in_minimalism_zero_frame(cx: &mut TestAppContext) {
+    assert_peeked_hidden_strip_above_page(
+        cx,
+        SettingsPatch::new()
+            .set("autoHideTabs", true)
+            .set("pageFrameZeroWhenTabsHidden", true)
+            .set("minimalismMode", true),
+        false,
+        false,
+    );
+}
+
+#[gpui::test]
+fn peeked_hidden_strip_stays_above_page_in_minimalism_framed(cx: &mut TestAppContext) {
+    assert_peeked_hidden_strip_above_page(
+        cx,
+        SettingsPatch::new()
+            .set("autoHideTabs", true)
+            .set("pageFrameZeroWhenTabsHidden", false)
+            .set("minimalismMode", true),
+        false,
+        false,
+    );
+}
+
+#[gpui::test]
+fn peeked_hidden_strip_stays_above_page_with_compact_toolbar_zero_frame(cx: &mut TestAppContext) {
+    assert_peeked_hidden_strip_above_page(
+        cx,
+        SettingsPatch::new()
+            .set("autoHideTabs", true)
+            .set("pageFrameZeroWhenTabsHidden", true)
+            .set("compactToolbar", true),
+        false,
+        true,
+    );
+}
+
+#[gpui::test]
+fn floating_incognito_badge_slides_below_a_peeked_hidden_strip(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open_kind(cx, ardia_state::windows::WindowKind::Incognito, |_| {});
+    browser.set_tab_layout(cx, TabLayout::Top);
+    browser.patch(
+        cx,
+        SettingsPatch::new()
+            .set("autoHideTabs", true)
+            .set("pageFrameZeroWhenTabsHidden", true)
+            .set("minimalismMode", true),
+    );
+    browser.update(cx, |view, _, _| view.snap_dock(0.0));
+    browser.redraw(cx);
+    let resting = browser.drawn(cx, "arc-hidden-incognito");
+    assert!(resting.top() < px(ardia_theme::layout::tab_strip::CARD_TOP));
+
+    browser
+        .visual(cx)
+        .simulate_mouse_move(point(px(240.0), px(2.0)), None, Modifiers::none());
+    motion_clock::advance(crate::sidebar::tab_strip::PEEK_IN);
+    browser.redraw(cx);
+
+    let slid = browser.drawn(cx, "arc-hidden-incognito");
+    assert!(
+        slid.top() >= px(ardia_theme::layout::tab_strip::CARD_TOP),
+        "floating incognito badge at {:?} overlapped the peeked strip",
+        slid.top()
+    );
+    crate::sidebar::tab_strip::reset_peek(&browser.window);
+}

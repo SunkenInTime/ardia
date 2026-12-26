@@ -172,6 +172,7 @@ pub struct ProfileUnloading {
     pub reopened_at: HashMap<String, Instant>,
     pub kept_for_cli: HashSet<String>,
     pub unload_unsupported: bool,
+    pub(crate) clears: crate::site::changes::RunningClears,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,8 +400,8 @@ impl AppCoordinator {
             {
                 return UnloadOutcome::Busy("loading".into());
             }
-            if bridge.blocker.is_busy(engine_profile) {
-                return UnloadOutcome::Busy("blocker".into());
+            if let Some(work) = bridge.unfinished_work(engine_profile, &folder) {
+                return UnloadOutcome::Busy(work.into());
             }
         }
         let shown: HashSet<TabId> = self.shown_or_mounted_everywhere(&state);
@@ -445,11 +446,12 @@ impl AppCoordinator {
             Err(problem) => return UnloadOutcome::Busy(problem.to_string()),
         }
         let mut unloaded_tabs: Vec<TabId> = Vec::new();
-        let slice_started = Instant::now();
-        let slice_budget =
-            Duration::from_millis(crate::tab_lifecycle::pressure_budget::PRESSURE_SLICE_BUDGET_MS);
+        let mut slice = self.bridge.lock().lifecycle.slice_clock.start();
         for (index, (tab, engine_tab)) in hosted.iter().enumerate() {
-            if index > 0 && slice_started.elapsed() >= slice_budget {
+            if index > 0
+                && slice.elapsed_ms()
+                    >= crate::tab_lifecycle::pressure_budget::PRESSURE_SLICE_BUDGET_MS
+            {
                 self.apply_profile_unload(&unloaded_tabs);
                 let remaining = folder;
                 self.later_under(
@@ -612,7 +614,7 @@ impl AppCoordinator {
             return reply;
         }
         let me = self.weak();
-        let change = self.begin_site_change();
+        let change = self.begin_clear_in(&folder);
         self.spawn(async move {
             let _change = change;
             let cleanup_only = engine_profile.is_none();
@@ -765,7 +767,7 @@ impl AppCoordinator {
                     engine.tab_info(*tab).ok().and_then(|info| info.profile) == Some(engine_profile)
                 });
                 if in_use_engines.contains(&engine_profile)
-                    || self.bridge.lock().blocker.is_busy(engine_profile)
+                    || (self.bridge.lock().unfinished_work(engine_profile, &folder)).is_some()
                     || has_pending_link
                     || self.hidden_profile_busy(engine_profile)
                 {
@@ -804,6 +806,15 @@ impl AppCoordinator {
         }
     }
 
+    fn sweep_later(&self, folder: &str, engine_profile: EngineProfileId) {
+        {
+            let profiles = &mut self.bridge.lock().lifecycle.profiles;
+            profiles.orphaned.insert(folder.to_owned(), engine_profile);
+            profiles.had_pages.insert(folder.to_owned());
+        }
+        self.wake_lifecycle();
+    }
+
     pub(crate) fn release_abandoned_engine_profile(
         &self,
         folder: &str,
@@ -814,20 +825,7 @@ impl AppCoordinator {
             return;
         }
         let Some(engine) = engine else {
-            let mut bridge = self.bridge.lock();
-            bridge
-                .lifecycle
-                .profiles
-                .orphaned
-                .insert(folder.to_owned(), engine_profile);
-            bridge
-                .lifecycle
-                .profiles
-                .had_pages
-                .insert(folder.to_owned());
-            drop(bridge);
-            self.wake_lifecycle();
-            return;
+            return self.sweep_later(folder, engine_profile);
         };
         let pending_links: Vec<EngineTabId> =
             self.bridge.lock().pending_links.keys().copied().collect();
@@ -835,24 +833,12 @@ impl AppCoordinator {
             engine.tab_info(*tab).ok().and_then(|info| info.profile) == Some(engine_profile)
         });
         let hidden_busy = self.hidden_profile_busy(engine_profile);
-        if self.bridge.lock().blocker.is_busy(engine_profile) || has_pending_link || hidden_busy {
+        let work = self.bridge.lock().unfinished_work(engine_profile, folder);
+        if work.is_some() || has_pending_link || hidden_busy {
             if hidden_busy {
                 self.release_hidden_of_profile(engine_profile);
             }
-            let mut bridge = self.bridge.lock();
-            bridge
-                .lifecycle
-                .profiles
-                .orphaned
-                .insert(folder.to_owned(), engine_profile);
-            bridge
-                .lifecycle
-                .profiles
-                .had_pages
-                .insert(folder.to_owned());
-            drop(bridge);
-            self.wake_lifecycle();
-            return;
+            return self.sweep_later(folder, engine_profile);
         }
         if self.close_orphaned_engine_profile(engine_profile, engine) {
             self.bridge
@@ -1384,6 +1370,117 @@ mod tests {
         app.check_idle_profiles(&state, 1_000_000 + 4 * FIVE_MIN);
         assert_eq!(kept(), 1);
         crate::control_tabs::release_all_holds();
+    }
+
+    #[test]
+    fn a_profile_stays_loaded_until_every_clear_in_it_has_ended() {
+        use ardia_ui::ClearBrowsingData;
+        type Clear = fn(&Harness, &ProfileId, &ardia_state::ContainerId);
+        let clears: [(&str, Clear); 5] = [
+            ("one site", |h, work, _| {
+                let engine = h.app().engine().expect("an engine");
+                let dir = h.app().service_profile_dir(work).expect("a folder");
+                let of = h.snap().engine_profile(work);
+                let reach = crate::webkit::site_data::SiteReach::EveryContainer;
+                let origin = "https://kept.example".to_owned();
+                drop(h.app().clear_one_site(engine, dir, of, origin, reach));
+            }),
+            ("one site in a container", |h, work, container| {
+                let app = h.app().weak().upgrade().expect("the app");
+                let engine = app.engine().expect("an engine");
+                let (work, container) = (work.clone(), container.clone());
+                let (dir, of) = (
+                    app.service_profile_dir(&work).expect("a folder"),
+                    h.snap().engine_profile(&work),
+                );
+                h.app().spawn(async move {
+                    let origin = "https://kept.example";
+                    let inside = Some(container.as_str());
+                    app.clear_site_of(engine, &work, inside, dir, of, origin)
+                        .await;
+                });
+            }),
+            ("a container", |h, work, container| {
+                let (folder, ep) = (h.canonical(work), h.ep(work));
+                let work = ContainerWork::Clear;
+                drop(h.app().container_work(work, folder, ep, container.clone()));
+            }),
+            ("a deleted container", |h, work, container| {
+                let (folder, ep) = (h.canonical(work), h.ep(work));
+                let work = ContainerWork::Delete;
+                drop(h.app().container_work(work, folder, ep, container.clone()));
+            }),
+            ("browsing data", |h, work, _| {
+                let request = ClearBrowsingData {
+                    history: true,
+                    site_data: true,
+                    since: None,
+                    started_at: 0,
+                };
+                drop(h.app().clear_browsing_data_for(work.clone(), request));
+            }),
+        ];
+        type Unload = fn(&Harness, &str, EngineProfileId);
+        let unloads: [(&str, Unload); 3] = [
+            ("idle", |h, folder, _| {
+                h.unload_idle(folder, 1_000_000 + FIVE_MIN, true);
+            }),
+            ("unused", |h, folder, _| {
+                let had_pages = &mut h.app().bridge.lock().lifecycle.profiles.had_pages;
+                had_pages.insert(folder.to_owned());
+            }),
+            ("abandoned", |h, folder, ep| {
+                let engine = h.app().engine();
+                h.app()
+                    .release_abandoned_engine_profile(folder, ep, engine.as_deref());
+            }),
+        ];
+        const HELD: [&str; 4] = [
+            "ac_site_data_clear",
+            "container_clear",
+            "container_delete",
+            "clearBrowsingData",
+        ];
+        for (name, unload) in unloads {
+            for (first, one) in clears {
+                for (second, other) in clears {
+                    let _scope = ControlScope::isolated();
+                    let h = Harness::new(0);
+                    let work = h.create_profile("Work");
+                    h.enable_unload();
+                    h.pump();
+                    let container = h.snap().profiles[&work].containers[1].id.clone();
+                    let ep = h.app().resolve_profile(&work).expect("loaded");
+                    h.pump();
+                    let folder = h.canonical(&work);
+                    let gate = h.world.engine.gate();
+                    gate.hold_services(&HELD);
+                    h.app().check_idle_profiles(&h.snap(), 1_000_000);
+                    one(&h, &work, &container);
+                    other(&h, &work, &container);
+                    h.pump();
+                    let case = format!("{name}: {first}, then {second}");
+                    assert!(gate.held().len() >= 2, "{case}: {:?}", gate.held());
+                    while let Some(clear) = gate.held().first().map(|held| held.id) {
+                        unload(&h, &folder, ep);
+                        h.release_unused();
+                        assert_eq!(h.ep(&work), Some(ep), "{case}: {:?}", gate.held());
+                        gate.release(clear);
+                        h.pump();
+                    }
+                    gate.stop_holding();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while h.ep(&work).is_some() {
+                        assert!(Instant::now() < deadline, "{case}: it never unloads");
+                        h.pump();
+                        h.app().poll_parked();
+                        unload(&h, &folder, ep);
+                        h.release_unused();
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1924,9 +2021,7 @@ mod tests {
             pump_parked(&app);
             assert!(app.resolve_profile(&side).is_some());
             let state = app.store().snapshot();
-            let deletes_containers =
-                has_containers && ardia_ui::popovers::tab_menu_extras::TAB_CONTAINERS;
-            let expected = if deletes_containers {
+            let expected = if has_containers {
                 DeletedData::OnlyContainers
             } else {
                 DeletedData::Nothing
@@ -1948,7 +2043,7 @@ mod tests {
                 }
             }
             let own = own.iter().map(|id| id.as_str().to_owned());
-            let expected: Vec<String> = own.filter(|_| deletes_containers).collect();
+            let expected: Vec<String> = own.filter(|_| has_containers).collect();
             assert_eq!((containers, whole), (expected, 0));
         }
     }

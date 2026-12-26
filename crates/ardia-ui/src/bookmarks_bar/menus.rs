@@ -926,7 +926,7 @@ pub fn render_panels(
                         .child(marker),
                     ),
             )
-            .with_priority(4 + panel.level)
+            .with_priority(crate::window::overlay_layers::MENU_PRIORITY_BASE + panel.level)
             .into_any_element(),
         );
     }

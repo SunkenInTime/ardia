@@ -174,6 +174,7 @@ pub(crate) struct RetainedContext {
     pub(crate) composition_surface: Option<crate::fast::composition::CompositionSurfaceId>,
     /// The popup band it was drawn in (`fast::beyond_window::bands`).
     pub(crate) popup_band: u32,
+    pub(crate) deferred_priority_cap: crate::window::DeferredPriorityCap,
     pub(crate) bounds: Bounds<Pixels>,
     /// The element offset it was prepainted under, which the bounds of what
     /// it laid out are shifted by: equal bounds under another offset (an
@@ -854,6 +855,7 @@ impl Window {
             && context.text_style == self.text_style()
             && context.composition_surface == crate::fast::composition::input_surface(self)
             && context.popup_band == crate::fast::beyond_window::bands::prepaint_band(self)
+            && context.deferred_priority_cap == self.deferred_priority_cap
     }
 
     /// Lays out the view last frame's record `previous` stands for as it was
@@ -1250,6 +1252,7 @@ impl Window {
                 Rc::new(RetainedContext {
                     composition_surface: None,
                     popup_band: 0,
+                    deferred_priority_cap: crate::window::DeferredPriorityCap::Inherited,
                     bounds: Bounds::default(),
                     element_offset: crate::Point::default(),
                     content_mask: ContentMask::default(),
@@ -1336,6 +1339,7 @@ impl Window {
         let context = RetainedContext {
             composition_surface: crate::fast::composition::input_surface(self),
             popup_band: crate::fast::beyond_window::bands::prepaint_band(self),
+            deferred_priority_cap: self.deferred_priority_cap,
             bounds,
             element_offset: self.element_offset(),
             content_mask: self.content_mask(),

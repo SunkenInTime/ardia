@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use super::{DesktopEngine, DesktopTransport, EngineError, EngineResult, Value, json};
 
 const EXTENSION_WINDOWS_CAPABILITY: &str = "ArdiaShell.extensionWindows";
+const PRIVATE_CLIPBOARD_CAPABILITY: &str = "ArdiaShell.privateClipboard";
 const UNKNOWN: u8 = 0;
 const SUPPORTED: u8 = 1;
 const UNSUPPORTED: u8 = 2;
@@ -39,17 +40,37 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             .set(info.get("tabContainers").and_then(Value::as_bool));
         self.extension_windows
             .set(Some(lists_capability(&info, EXTENSION_WINDOWS_CAPABILITY)));
+        self.private_clipboard
+            .set(Some(lists_capability(&info, PRIVATE_CLIPBOARD_CAPABILITY)));
+        self.page_in_front
+            .set(Some(info.get("pageInFront") == Some(&Value::Bool(true))));
         Ok(info)
     }
 
     pub(super) fn host_presents_extension_windows(&self) -> bool {
-        if let Some(known) = self.extension_windows.get() {
+        self.host_supports(&self.extension_windows)
+    }
+
+    pub(super) fn host_takes_page_in_front(&self) -> bool {
+        self.host_supports(&self.page_in_front)
+    }
+
+    pub(super) fn require_private_clipboard(&self, only_private: bool) -> EngineResult<()> {
+        self.on_owner()?;
+        if !only_private || self.host_supports(&self.private_clipboard) {
+            return Ok(());
+        }
+        Err(EngineError::Unsupported("keep a private clipboard"))
+    }
+
+    fn host_supports(&self, capability: &CapabilityCache) -> bool {
+        if let Some(known) = capability.get() {
             return known;
         }
         if !self.transport.has_host_calls() || self.on_owner().is_err() {
             return false;
         }
-        self.host_info().is_ok() && self.extension_windows.get() == Some(true)
+        self.host_info().is_ok() && capability.get() == Some(true)
     }
 
     pub(super) fn require_tab_containers(&self, container: Option<&str>) -> EngineResult<()> {

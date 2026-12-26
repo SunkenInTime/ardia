@@ -11,6 +11,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
+pub const NAME_FLUSH: super::NameFlush = super::NameFlush::File;
+
 const RENAME_REPLACE_IF_EXISTS: u32 = 0x1;
 const RENAME_POSIX_SEMANTICS: u32 = 0x2;
 
@@ -55,14 +57,21 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     ))
 }
 
-pub fn replace(staged: File, from: &Path, to: &Path) -> io::Result<super::Moved> {
-    match rename_over_readers(&staged, &wide(to)?) {
-        Ok(()) => Ok(super::Moved {
-            settled: staged.sync_all(),
-        }),
+pub fn replace(staged: File, from: &Path, to: &Path) -> io::Result<io::Result<File>> {
+    replace_with(staged, from, to, rename_over_readers)
+}
+
+pub(super) fn replace_with(
+    staged: File,
+    from: &Path,
+    to: &Path,
+    rename: impl FnOnce(&File, &[u16]) -> io::Result<()>,
+) -> io::Result<io::Result<File>> {
+    match rename(&staged, &wide(to)?) {
+        Ok(()) => Ok(Ok(staged)),
         Err(error) if posix_rename_unsupported(&error) => {
             drop(staged);
-            move_over(from, to).map(|()| super::Moved::settled())
+            move_over(from, to).map(|()| OpenOptions::new().write(true).open(to))
         }
         Err(error) => Err(error),
     }

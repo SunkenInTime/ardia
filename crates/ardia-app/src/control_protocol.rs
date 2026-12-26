@@ -542,10 +542,6 @@ pub fn catalog() -> Value {
     CACHED.clone()
 }
 
-pub fn is_method(name: &str) -> bool {
-    CATALOG.iter().any(|spec| spec.name == name) || crate::control_ops::table::find(name).is_some()
-}
-
 pub const LINE_BYTE_LIMIT: usize = 1024 * 1024;
 const FAILURE_MESSAGE_CHARS: usize = 1024;
 const TOO_BIG: &str = "The reply would be over 1 MiB, the most a line can carry; ask for less (a smaller limit, a later offset, a folder, a window or a lower depth).";

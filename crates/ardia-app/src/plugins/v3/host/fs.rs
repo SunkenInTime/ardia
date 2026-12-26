@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
+use ardia_fs::file_id::{self, FileId};
 use ardia_shell::{HostModule, Signature};
 use base64::Engine as _;
 use parking_lot::Mutex;
@@ -15,7 +16,7 @@ use super::super::ui::{FileDialog, UiOp};
 use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
 use crate::folder_watch::FolderWatcher;
 
-pub type Snapshot = BTreeMap<PathBuf, (u64, Option<SystemTime>)>;
+pub type Snapshot = BTreeMap<PathBuf, (u64, Option<SystemTime>, Option<FileId>)>;
 
 pub const MODULE: &str = "ardia/fs";
 pub const MAX_READ_BYTES: u64 = 64 * 1024 * 1024;
@@ -183,8 +184,8 @@ pub fn list(path: &Path) -> Result<Value, String> {
 fn snapshot(path: &Path) -> Snapshot {
     let mut seen = Snapshot::new();
     let mut note = |path: PathBuf| {
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            seen.insert(path, (meta.len(), meta.modified().ok()));
+        if let Ok((meta, id)) = file_id::entry(&path) {
+            seen.insert(path, (meta.len(), meta.modified().ok(), id));
         }
     };
     note(path.to_path_buf());
@@ -237,7 +238,7 @@ fn watch_path(
             emit(path, kind);
         }
     });
-    let scan = scan::for_watcher(scan)?;
+    let scan = scan::coalesced(scan)?;
     let watcher = FolderWatcher::with_latency(Duration::from_millis(100), scan);
     watcher.watch(vec![root]);
     *initial = snapshot(&path);
@@ -689,6 +690,24 @@ mod tests {
                 .iter()
                 .any(|(path, kind)| path.ends_with("x") && *kind == "removed")
         );
+    }
+
+    #[test]
+    fn a_replaced_entry_is_modified_at_the_same_length_and_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(dir.path().parent().unwrap()).unwrap();
+        let [file, other] = [&dir, &outside].map(|at| at.path().join("x"));
+        std::fs::write(&file, "three").unwrap();
+        std::fs::write(&other, "seven").unwrap();
+        file_id::give_the_same_times([&file, &other]);
+        for watched in [dir.path(), file.as_path()] {
+            assert_eq!(changes(&snapshot(watched), &snapshot(watched)), []);
+        }
+        let before = [snapshot(dir.path()), snapshot(&file)];
+        std::fs::rename(&other, &file).unwrap();
+        for (before, watched) in before.iter().zip([dir.path(), file.as_path()]) {
+            assert!(changes(before, &snapshot(watched)).contains(&(file.clone(), "modified")));
+        }
     }
 
     #[test]

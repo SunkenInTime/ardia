@@ -412,6 +412,23 @@ test("the native release script refuses an archive without the built-in filter l
   assert.match(readFileSync(join(IPHONE, "scripts", "release-ios"), "utf8"), /^"\$contentRules" "\$app" \|\| die /m);
 });
 
+const cacheLimits = (text) => [...text.matchAll(/COMPILATION_CACHE_LIMIT_SIZE["']?\s*[=:]\s*["']?([^\s"');]*)/g)].map(([, limit]) => limit);
+const hasUnit = (limit) => /^[1-9]\d*[MGT]$/.test(limit);
+
+test("every script and project gives Xcode's compile cache limit a unit, because a bare number is bytes and empties the cache", () => {
+  const files = execFileSync("git", ["-C", ROOT, "grep", "-l", "COMPILATION_CACHE_LIMIT_SIZE", "--", "scripts", "apps", "packages", ".github/actions", ":!*.test.*", ":!*.md"], { encoding: "utf8" }).trim().split("\n");
+  assert.ok(files.includes("apps/iphone/scripts/release-ios"));
+  const limits = files.flatMap((file) => cacheLimits(readFileSync(join(ROOT, file), "utf8")).map((limit) => ({ file, limit })));
+  assert.ok(limits.some(({ file }) => file === "apps/iphone/scripts/release-ios"));
+  assert.deepEqual(limits.filter(({ limit }) => !hasUnit(limit)), []);
+});
+
+test("the compile cache limit check reads shell, xcconfig, project and YAML settings", () => {
+  const spellings = (limit) => [`"COMPILATION_CACHE_LIMIT_SIZE=${limit}")`, `COMPILATION_CACHE_LIMIT_SIZE = ${limit}`, `COMPILATION_CACHE_LIMIT_SIZE = ${limit};`, `COMPILATION_CACHE_LIMIT_SIZE: "${limit}"`, `"COMPILATION_CACHE_LIMIT_SIZE": "${limit}"`];
+  for (const limit of ["512", "2048", "0", "", "2GB"]) assert.deepEqual(spellings(limit).flatMap(cacheLimits).map(hasUnit), Array(5).fill(false), limit);
+  for (const limit of ["2048M", "3G", "1T"]) assert.deepEqual(spellings(limit).flatMap(cacheLimits).map(hasUnit), Array(5).fill(true), limit);
+});
+
 test("the iPhone app keeps the switch that lets it draw at 120 Hz", () => {
   assert.equal(parsePlist(readFileSync(join(IPHONE, "Config", "Ardia-Info.plist"), "utf8")).CADisableMinimumFrameDurationOnPhone, true);
 });

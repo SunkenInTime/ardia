@@ -1,0 +1,15 @@
+id: engine-answer-thrown-away
+language: rust
+severity: error
+message: "this counts every answer of the engine as success, also one that says it failed"
+note: "Check the answer, for a plain yes or no with wire_engine::acknowledged. Clear Browsing Data said it was done after the engine had answered ok: false (#17392)."
+files:
+  - crates/ardia-engine/src/**/*.rs
+rule:
+  kind: closure_expression
+  any:
+    - pattern: "|_| Ok(())"
+    - pattern: "|_| { Ok(()) }"
+    - pattern: "move |_| Ok(())"
+  inside:
+    kind: arguments

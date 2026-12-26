@@ -34,6 +34,7 @@ import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -63,6 +64,9 @@ class KeyboardConnection : ShadowInputMethodManager() {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, shadows = [KeyboardConnection::class])
 class AddressTypingTest {
+    @get:Rule
+    val frames = ComposeFrames()
+
     private val address = AddressText("")
     private lateinit var activity: ComponentActivity
 

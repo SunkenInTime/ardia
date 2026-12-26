@@ -192,6 +192,33 @@ void Options() {
   Expect(!options.PageConfig(true, true).Find("displayMediaPicker"), "Chromium's own capture picker stays");
 }
 
+void LinkKeysConfig() {
+  LinuxPageOptions options;
+  auto initial = options.LinkKeysConfig();
+  Expect(*initial.FindString("peek") == "shift" && *initial.FindString("split") == "altShift",
+         "default link keys match macOS and Windows");
+  Expect(!options.ApplyLinkKeys(base::DictValue()), "empty peek.config changes nothing");
+  Expect(!options.ApplyLinkKeys(base::DictValue().Set("peek", "shift").Set("split", "altShift")),
+         "unchanged link keys do not re-push");
+  Expect(options.ApplyLinkKeys(base::DictValue().Set("peek", "alt").Set("split", "alt")),
+         "setting alt peek and alt split updates options");
+  auto conflict = options.LinkKeysConfig();
+  Expect(*conflict.FindString("peek") == "alt" && *conflict.FindString("split") == "altShift",
+         "alt peek wins over alt split");
+  Expect(options.ApplyLinkKeys(base::DictValue().Set("peek", "shift")),
+         "leaving alt peek exposes the stored alt split again");
+  auto split_alt = options.LinkKeysConfig();
+  Expect(*split_alt.FindString("peek") == "shift" && *split_alt.FindString("split") == "alt",
+         "missing split keeps the existing split modifier");
+  Expect(options.ApplyLinkKeys(base::DictValue().Set("peek", "bogus").Set("split", "bogus")),
+         "unknown link keys normalize to off and altShift");
+  auto normalized = options.LinkKeysConfig();
+  Expect(*normalized.FindString("peek") == "off" && *normalized.FindString("split") == "altShift",
+         "normalized link keys match options");
+  Expect(!options.ApplyLinkKeys(base::DictValue().Set("peek", 7).Set("split", true)),
+         "non-string peek.config values are ignored");
+}
+
 LinuxLinkRequest Request(uintptr_t surface, const char* key, double now) {
   LinuxLinkRequest request;
   request.surface = surface;
@@ -254,6 +281,24 @@ void Gestures() {
   Expect(gate.Decide(Request(1, "shift", 40.1), LinuxPageOptions()).refused == "the mouse-up wasn't over this page", "destroyed surface forgets its release");
   gate.NoteRelease(3, kLinuxLinkShift, 41.0, std::nullopt);
   Expect(gate.Decide(Request(0, "shift", 41.1), LinuxPageOptions()).outcome == LinuxLinkOutcome::kNone, "unknown surface never matches");
+
+  constexpr int kEnter = 0x0D, kTab = 0x09, kSpace = 0x20, kLetter = 0x41;
+  gate.NoteRelease(1, 0, 50.0, std::nullopt);
+  const uint64_t clicked = gate.PlainClick(1, 50.1);
+  Expect(clicked != 0, "a plain click counts as one");
+  for (int key : {0x10, 0x11, 0x12, 0x14, 0x5B, 0x5C, 0xA0, 0xA5, 0xE1}) {
+    gate.NoteKey(key);
+    Expect(gate.PlainClick(1, 50.1) == clicked, "a modifier alone opens nothing, so the click still counts");
+  }
+  for (int key : {kEnter, kTab, kSpace, kLetter}) {
+    gate.NoteRelease(1, 0, 51.0, std::nullopt);
+    gate.NoteKey(key);
+    Expect(gate.PlainClick(1, 51.1) == 0, "a key pressed after the click may have opened the tab");
+  }
+  Expect(gate.TakePlainClick(clicked), "a tab that already waits keeps its click when a key follows");
+  gate.NoteKey(kEnter);
+  gate.NoteRelease(1, 0, 52.0, std::nullopt);
+  Expect(gate.PlainClick(1, 52.1) != 0, "the next click counts again");
 }
 
 void LinkDrops() {
@@ -778,6 +823,7 @@ int main(int argc, char** argv) {
   else if (name == "normalization") Normalization();
   else if (name == "budget") Budget();
   else if (name == "options") Options();
+  else if (name == "link-keys-config") LinkKeysConfig();
   else if (name == "gestures") Gestures();
   else if (name == "evaluation") Evaluation();
   else if (name == "link-drops") LinkDrops();

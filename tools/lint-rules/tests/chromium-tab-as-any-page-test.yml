@@ -1,0 +1,9 @@
+id: chromium-tab-as-any-page
+valid:
+  - "fn reload(&self, tab: &TabId) { if self.has_loaded_page(tab) { self.send(HostCommand::Reload(tab.clone(), false)); } }"
+  - "fn forward(c: &AppCoordinator, tab: &TabId) { let Some(target) = c.engine_tab(tab) else { return }; send(target); }"
+  - "#[cfg(test)] mod tests { #[test] fn opens() { assert!(world.app.engine_tab(tab).is_some()); } }"
+invalid:
+  - "fn reload(&self, tab: &TabId) { let has_page = self.engine_tab(&tab).is_some() || self.internal_page_of(&tab).is_some(); }"
+  - "fn execute(coordinator: &AppCoordinator, tab: &TabId) { if coordinator.engine_tab(&tab).is_none() { refuse(); } }"
+  - "fn row(&self, tab: &Tab) -> Value { json!({ \"live\": live(self.engine_tab(&tab.id).is_some()) }) }"

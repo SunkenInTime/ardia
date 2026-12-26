@@ -343,10 +343,6 @@ impl CommandSpec {
         bar.map_or_else(|| title.trim_end_matches('…').to_owned(), str::to_owned)
     }
 
-    pub fn shown_symbol(&self, arg: Option<&str>) -> Option<&'static str> {
-        self.variant(arg).and_then(|v| v.symbol).or(self.symbol)
-    }
-
     pub fn variant(&self, arg: Option<&str>) -> Option<&'static Variant> {
         let arg = arg?;
         self.variants.iter().find(|v| v.arg == arg)
@@ -907,7 +903,10 @@ mod tests {
             "Find in Page"
         );
         assert_eq!(
-            Command::SetAppearance.spec().shown_symbol(Some("light")),
+            Command::SetAppearance
+                .spec()
+                .variant(Some("light"))
+                .and_then(|v| v.symbol),
             Some("sun.max")
         );
         assert_eq!(

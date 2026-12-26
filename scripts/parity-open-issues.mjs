@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import quota from "../.github/quota/quota.cjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TRACKED = /^tracked:#([1-9][0-9]*)$/;
@@ -49,7 +50,7 @@ export function closedIssueErrors(refs, states) {
   return errors;
 }
 
-async function ask(fields, { repository, token, request = fetch }) {
+async function askOnce(fields, { repository, token, request = fetch }) {
   const [owner, name] = repository.split("/");
   const response = await request("https://api.github.com/graphql", {
     method: "POST",
@@ -61,9 +62,14 @@ async function ask(fields, { repository, token, request = fetch }) {
   });
   const answer = await response.json();
   if (!answer.data?.repository) {
-    throw new Error(`GitHub didn't answer for the tracked issues (HTTP ${response.status}): ${JSON.stringify(answer.errors ?? answer.message)}`);
+    const problem = new Error(`GitHub didn't answer for the tracked issues (HTTP ${response.status}): ${JSON.stringify(answer.errors ?? answer.message)}`);
+    throw Object.assign(problem, { status: response.status, headers: response.headers, errors: answer.errors });
   }
   return answer.data.repository;
+}
+
+function ask(fields, { waiting = quota.waitForTheLimit(), ...options }) {
+  return waiting(() => askOnce(fields, options));
 }
 
 export async function issuesClosedBy(pullRequest, options) {
@@ -94,8 +100,8 @@ export async function issueStates(numbers, options) {
   return states;
 }
 
-export async function checkOpenIssues({ refs = trackedIssueRefs(), repository, token, pullRequest = null, tablesChanged = true, request = fetch }) {
-  const options = { repository, token, request };
+export async function checkOpenIssues({ refs = trackedIssueRefs(), repository, token, pullRequest = null, tablesChanged = true, request = fetch, clock = {} }) {
+  const options = { repository, token, request, waiting: quota.waitForTheLimit(clock) };
   if (tablesChanged) {
     const [states, closing] = await Promise.all([
       issueStates([...refs.keys()], options),

@@ -1,0 +1,169 @@
+Windows only. Ends native messaging hosts that ignore their closed stdin, also after the browser has quit (#16536).
+
+Chromium starts a host through cmd.exe, so the process it holds is cmd.exe. Ending that leaves the host running. And
+the delayed task that ends it is dropped when the browser quits first.
+
+- While the browser runs, a host behind cmd.exe is now ended with it, after the same 2 seconds.
+- At the quit, if a host still runs, the browser starts its own program with --type=native-hosts-end and waits for
+  nothing. That helper gets handles of the browser and the hosts, so a process number used again can't mislead it. It
+  waits for the browser's end, gives the hosts 2 seconds to finish, and ends those that are left. It leaves a job that
+  allows it, runs before chrome.dll is loaded, and is no crash reporting client, like the crash handler.
+- Only cmd.exe and what it started itself are ended. A program that the host started stays open. If the host is a batch
+  file, cmd.exe runs it, so a program that the batch file starts ends too.
+- What cmd.exe started ends before cmd.exe. If the browser is gone halfway, cmd.exe still runs and the helper goes on.
+
+The list of hosts needs no lock: only the IO thread changes it, and that has ended before ThreadPoolWillTerminate().
+
+The code is in ardia/win/native_hosts.h. macOS and Linux have their own way (#15726).
+
+Removable when Chromium itself ends the hosts that stay after a quit, also behind cmd.exe.
+
+--- a/chrome/app/chrome_exe_main_win.cc
++++ b/chrome/app/chrome_exe_main_win.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "ardia/win/native_hosts.h"  // nogncheck
+ #include "chrome/app/chrome_exe_main_win.h"
+ 
+ #include <tchar.h>
+@@ -355,6 +356,12 @@
+     return crashpad_status;
+   } else if (process_type == crash_reporter::switches::kFallbackCrashHandler) {
+     return RunFallbackCrashHandler(*command_line);
++  } else if (process_type == ardia_win::native_hosts::kProcessType) {
++    return ardia_win::native_hosts::Run(
++        command_line->GetSwitchValueNative(
++            ardia_win::native_hosts::kBrowserSwitch),
++        command_line->GetSwitchValueNative(
++            ardia_win::native_hosts::kHostsSwitch));
+   }
+ 
+   const base::TimeTicks exe_entry_point_ticks = base::TimeTicks::Now();
+--- a/chrome/browser/chrome_content_browser_client.cc
++++ b/chrome/browser/chrome_content_browser_client.cc
+@@ -685,6 +685,7 @@
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++#include "chrome/browser/extensions/api/messaging/native_message_process_host.h"
+ #include "chrome/browser/extensions/chrome_content_browser_client_extensions_part.h"
+ #include "chrome/browser/extensions/chrome_extension_cookies.h"
+ #include "chrome/browser/extensions/extension_util.h"
+@@ -1816,6 +1817,9 @@
+ 
+ void ChromeContentBrowserClient::ThreadPoolWillTerminate() {
+   sampling_profiler_.reset();
++#if BUILDFLAG(IS_WIN) && BUILDFLAG(ENABLE_EXTENSIONS_CORE)
++  extensions::NativeMessageProcessHost::EndHostsAfterQuit();
++#endif
+ }
+ 
+ content::StoragePartitionConfig
+--- a/chrome/browser/extensions/api/messaging/native_message_process_host.cc
++++ b/chrome/browser/extensions/api/messaging/native_message_process_host.cc
+@@ -38,6 +38,13 @@
+ #include "net/base/net_errors.h"
+ #include "url/gurl.h"
+ 
++#if BUILDFLAG(IS_WIN)
++#include "ardia/win/native_hosts.h"  // nogncheck
++#include "base/base_paths.h"
++#include "base/no_destructor.h"
++#include "base/path_service.h"
++#endif
++
+ namespace {
+ 
+ // Maximum message size in bytes for messages received from Native Messaging
+@@ -60,6 +67,13 @@
+              ? profile->GetPath()
+              : base::FilePath();
+ }
++
++#if BUILDFLAG(IS_WIN)
++ardia_win::native_hosts::Started& StartedHosts() {
++  static base::NoDestructor<ardia_win::native_hosts::Started> hosts;
++  return *hosts;
++}
++#endif
+ 
+ }  // namespace
+ 
+@@ -95,11 +109,33 @@
+     base::ThreadPool::PostTask(
+         FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
+         base::BindOnce(&base::EnsureProcessTerminated, std::move(process_)));
++#elif BUILDFLAG(IS_WIN)
++    base::ThreadPool::PostDelayedTask(
++        FROM_HERE,
++        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
++         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++        base::BindOnce(
++            [](base::Process process) {
++              ardia_win::native_hosts::End(process.Handle());
++            },
++            std::move(process_)),
++        base::Milliseconds(ardia_win::native_hosts::kTimeToFinishMs));
+ #else
+     base::EnsureProcessTerminated(std::move(process_));
+ #endif
+   }
+ }
++
++#if BUILDFLAG(IS_WIN)
++// static
++void NativeMessageProcessHost::EndHostsAfterQuit() {
++  base::FilePath program;
++  if (base::PathService::Get(base::FILE_EXE, &program)) {
++    ardia_win::native_hosts::StartHelper(program.value(),
++                                         StartedHosts().InheritableRunning());
++  }
++}
++#endif
+ 
+ // static
+ std::unique_ptr<NativeMessageHost> NativeMessageHost::Create(
+@@ -169,6 +205,9 @@
+   }
+ 
+   process_ = std::move(process);
++#if BUILDFLAG(IS_WIN)
++  StartedHosts().Add(process_.Handle());
++#endif
+ #if BUILDFLAG(IS_POSIX)
+   // |read_stream| owns |read_file|, yet the underlying file descript is needed
+   // for FileDescriptorWatcher.
+--- a/chrome/browser/extensions/api/messaging/native_message_process_host.h
++++ b/chrome/browser/extensions/api/messaging/native_message_process_host.h
+@@ -44,6 +44,10 @@
+   NativeMessageProcessHost& operator=(const NativeMessageProcessHost&) = delete;
+ 
+   ~NativeMessageProcessHost() override;
++
++#if BUILDFLAG(IS_WIN)
++  static void EndHostsAfterQuit();
++#endif
+ 
+   // Create using specified `launcher`. Used in tests.
+   static std::unique_ptr<NativeMessageHost> CreateWithLauncher(
+--- a/chrome/install_static/install_util.cc
++++ b/chrome/install_static/install_util.cc
+@@ -50,6 +50,7 @@
+ 
+ const wchar_t kCrashpadHandler[] = L"crashpad-handler";
+ const wchar_t kFallbackHandler[] = L"fallback-handler";
++const wchar_t kNativeHostsEnd[] = L"native-hosts-end";
+ 
+ const wchar_t kProcessType[] = L"type";
+ const wchar_t kUserDataDirSwitch[] = L"user-data-dir";
+@@ -246,7 +247,7 @@
+ ProcessType GetProcessType(const std::wstring& process_type) {
+   if (process_type.empty())
+     return ProcessType::BROWSER_PROCESS;
+-  if (process_type == kCrashpadHandler)
++  if (process_type == kCrashpadHandler || process_type == kNativeHostsEnd)
+     return ProcessType::CRASHPAD_HANDLER_PROCESS;
+   return ProcessType::OTHER_PROCESS;
+ }

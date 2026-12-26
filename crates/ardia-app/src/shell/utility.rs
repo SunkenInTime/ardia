@@ -125,7 +125,7 @@ impl Shell {
             },
             UtilityWindowKind::Onboarding => ardia_ui::open_onboarding_picker(ui, activates, cx),
             UtilityWindowKind::Intro => ardia_ui::open_intro_window(ui, cx),
-            UtilityWindowKind::PluginInspector => ardia_ui::open_plugin_inspector_window(cx),
+            UtilityWindowKind::PluginInspector => ardia_ui::open_plugin_inspector_window(ui, cx),
         };
         if let Some(opening) = opening {
             opening.opened(opened.as_ref().map_or(0, |h| h.window_id().as_u64()));

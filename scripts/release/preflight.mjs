@@ -184,7 +184,6 @@ async function readFeed(source, { fetchImpl, allowNoFeed, fetchTimeoutMs = FETCH
 
 export async function preflight({ version, mode = "release", feed, feedOut, valuesOut, allowNoFeed = false, checkVideo = true, root = ROOT, fetchImpl = globalThis.fetch, fetchTimeoutMs = FETCH_TIMEOUT_MS, fetchAttempts = FETCH_ATTEMPTS, retryDelayMs = FETCH_RETRY_DELAY_MS }) {
   const results = [];
-  const soft = mode !== "release";
   const pass = (message) => results.push({ level: "pass", message });
   const fail = (message) => results.push({ level: "fail", message });
   const note = (message) => results.push({ level: "note", message });

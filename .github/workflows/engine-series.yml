@@ -96,7 +96,7 @@ jobs:
             run_checker_tests=false
             while IFS= read -r changed; do
               case "$changed" in
-                scripts/engine/*|scripts/lib/scratch_git.py|.github/workflows/engine-series.yml|engine/patches/series.py|engine/patches/build/*|engine/patches/chromium-helium-canvas-noise-keeps-channel-limits.patch|engine/patches/chromium-spellcheck-dictionary-downloads.patch|engine/chromium/apply.sh|engine/chromium/src/*/favicon_*.png)
+                scripts/engine/*|scripts/lib/scratch_git.py|.github/workflows/engine-series.yml|engine/patches/series.py|engine/patches/build/*|engine/patches/chromium-helium-canvas-noise-keeps-channel-limits.patch|engine/patches/chromium-helium-canvas-noise-in-blocks.patch|engine/patches/chromium-spellcheck-dictionary-downloads.patch|engine/chromium/apply.sh|engine/chromium/src/*/favicon_*.png)
                   run_checker_tests=true
                   break
                   ;;

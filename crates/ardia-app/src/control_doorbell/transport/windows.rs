@@ -10,9 +10,8 @@ impl PeerHandle {
 
     #[cfg(test)]
     pub(in crate::control_doorbell) fn pair() -> (Self, Self) {
-        let file = std::os::windows::io::OwnedHandle::from(tempfile::tempfile().unwrap());
-        let pipe = Pipe::from(file);
-        (Self(pipe.clone()), Self(pipe))
+        let (ours, theirs) = crate::ipc::socket::tests::connected_pair();
+        (Self(ours), Self(theirs))
     }
 }
 
@@ -26,7 +25,7 @@ impl IpcTransport for PeerHandle {
     }
 
     fn hung_up(&self) -> bool {
-        false
+        self.left()
     }
 
     fn hang_up(&self) {

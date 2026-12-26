@@ -330,7 +330,9 @@ pub fn page_unread(tab: &Tab) -> Option<Unread> {
     if tab.url.is_empty() {
         return None;
     }
-    tab.live.engine_tab_id.as_ref()?;
+    if tab.live.engine_tab_id.is_none() && !tab.page.has_page() {
+        return None;
+    }
     let host = origin_host(&tab.url)?;
     if tab.live.unread_count > 0 {
         return unread_count(u64::from(tab.live.unread_count), false);
@@ -386,6 +388,42 @@ pub fn favicon_is_badge_named(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::TabPage;
+    use crate::{ProfileId, TabId, WindowId};
+
+    fn titled_tab(title: &str) -> Tab {
+        let mut tab = Tab::new(
+            TabId::new("t"),
+            WindowId::new("w"),
+            ProfileId::default_profile(),
+            "https://mail.example/inbox",
+            0,
+        );
+        tab.title = title.into();
+        tab
+    }
+
+    #[test]
+    fn a_loaded_tab_without_an_engine_id_reads_its_title() {
+        let tab = titled_tab("(3) Inbox");
+        assert!(tab.live.engine_tab_id.is_none());
+        assert_eq!(page_unread(&tab), count("3"));
+    }
+
+    #[test]
+    fn a_tab_that_never_loaded_shows_nothing() {
+        let mut tab = titled_tab("(3) Inbox");
+        tab.page = TabPage::IDLE;
+        assert_eq!(page_unread(&tab), None);
+    }
+
+    #[test]
+    fn a_sleeping_tab_with_an_engine_id_keeps_its_unread() {
+        let mut tab = titled_tab("(3) Inbox");
+        tab.page = TabPage::ASLEEP;
+        tab.live.engine_tab_id = Some("1".into());
+        assert_eq!(page_unread(&tab), count("3"));
+    }
 
     fn count(label: &str) -> Option<Unread> {
         Some(Unread::Count(label.to_owned()))

@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     rc::Rc,
     sync::{
         Arc,
@@ -33,6 +33,22 @@ pub(crate) struct DialogOwner {
     hwnd: HWND,
     closed: Arc<AtomicBool>,
     serialization: Mutex<()>,
+    requests: Cell<usize>,
+}
+
+struct Request(Rc<DialogOwner>);
+
+impl Request {
+    fn new(owner: Rc<DialogOwner>) -> Self {
+        owner.requests.update(|open| open + 1);
+        Self(owner)
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        self.0.requests.update(|open| open - 1);
+    }
 }
 
 impl DialogOwner {
@@ -41,11 +57,16 @@ impl DialogOwner {
             hwnd,
             closed: Arc::new(AtomicBool::new(false)),
             serialization: Mutex::new(()),
+            requests: Cell::new(0),
         })
     }
 
     pub(crate) fn close(&self) {
         self.closed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn has_dialog(&self) -> bool {
+        self.requests.get() > 0
     }
 
     pub(crate) async fn when_idle(&self) {
@@ -94,8 +115,10 @@ pub(crate) fn show_dialog<T: Send + 'static>(
         return receiver;
     }
     let hwnd = owner.as_ref().map(|owner| SafeHwnd::from(owner.hwnd));
+    let request = owner.clone().map(Request::new);
     executor
         .spawn(async move {
+            let request = request;
             // Let Windows manage enabling and activating the owner. Overlapping
             // modal loops could otherwise re-enable it while another dialog is open.
             let serialization = if let Some(owner) = owner.as_ref() {
@@ -145,6 +168,7 @@ pub(crate) fn show_dialog<T: Send + 'static>(
             // Neither launch another dialog nor destroy the owner until the
             // native loop exits, even if the caller no longer wants its result.
             drop(serialization);
+            drop(request);
             sender
                 .send(result.unwrap_or_else(|error| Err(error.into())))
                 .ok();
@@ -658,6 +682,53 @@ mod tests {
         let raw = 0x1234_isize;
         let owner = DialogOwner::new(HWND(raw as *mut _));
         assert_eq!(owner_handed_to_dialog(Some(owner)), Some(raw));
+    }
+
+    #[test]
+    fn an_owner_has_a_dialog_from_the_request_until_its_answer_or_withdrawal() {
+        let queue = MainQueue::new();
+        let executor = ForegroundExecutor::new(queue.clone());
+        let owner = DialogOwner::new(HWND::default());
+        let ask = || {
+            let (answer, answered) = mpsc::channel::<()>();
+            let (opened, opens) = mpsc::channel::<()>();
+            let dialog = show_dialog(Some(owner.clone()), &executor, move |_| {
+                opened.send(()).ok();
+                answered.recv().ok();
+                Ok(())
+            });
+            (answer, opens, dialog)
+        };
+        let until = |settled: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !settled() {
+                assert!(Instant::now() < deadline, "the dialog never settled");
+                queue.run_pending();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        assert!(!owner.has_dialog());
+        let (first_answer, first_opens, _first) = ask();
+        assert!(owner.has_dialog(), "a request counts before it is shown");
+        let (second_answer, second_opens, second) = ask();
+        let (_third_answer, _third_opens, third) = ask();
+        until(&|| first_opens.try_recv().is_ok());
+        first_answer.send(()).expect("the first dialog is open");
+        until(&|| second_opens.try_recv().is_ok());
+        assert_eq!(owner.requests.get(), 2, "the waiting one counts too");
+        drop(third);
+        until(&|| owner.requests.get() == 1);
+        drop(second);
+        for _ in 0..20 {
+            queue.run_pending();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            owner.has_dialog(),
+            "a withdrawn dialog counts until it ends"
+        );
+        drop(second_answer);
+        until(&|| !owner.has_dialog());
     }
 
     #[test]

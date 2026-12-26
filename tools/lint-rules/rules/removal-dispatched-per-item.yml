@@ -1,0 +1,41 @@
+id: removal-dispatched-per-item
+language: rust
+severity: error
+message: "dispatches one library removal per item"
+note: "Every dispatch copies the whole list and wakes its listeners, so a long list freezes the window. Collect the ids and send one batch action: RemoveDownloads or ClearDownloads, RemoveHistoryPages, RemoveBookmarks."
+ignores:
+  - crates/**/tests/**
+  - crates/**/tests.rs
+  - crates/**/*_tests.rs
+rule:
+  all:
+    - kind: struct_expression
+      has:
+        field: name
+        regex: (^|::)Action::(RemoveDownload|RemoveHistory|RemoveBookmark)$
+    - inside:
+        stopBy:
+          kind: closure_expression
+          inside:
+            kind: arguments
+            inside:
+              kind: call_expression
+              has:
+                field: function
+                kind: field_expression
+                has:
+                  field: field
+                  regex: ^(on_\w+|listener)$
+        any:
+          - kind: for_expression
+          - kind: while_expression
+          - kind: loop_expression
+          - kind: call_expression
+            has:
+              field: function
+              kind: field_expression
+              has:
+                field: field
+                regex: ^for_each$
+    - not:
+        matches: in-test-code

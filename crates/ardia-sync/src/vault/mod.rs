@@ -1,22 +1,27 @@
+mod blobs;
+mod parts;
+pub(crate) mod rejected;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
-pub(crate) use unix::held;
+pub(crate) use unix::{Held, held};
 #[cfg(windows)]
-pub(crate) use windows::held;
+pub(crate) use windows::{Held, held};
+
+pub use blobs::BlobRead;
 
 use super::drive::{Credentials, Drive, MEDIA_LIMIT};
+use rejected::{InFolder, Rejected, Snapshot, age_ms};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use ardia_fs::{beneath::Folder, file_coordination};
-use ardia_state::sync_engine::scope::FileMeta;
+use ardia_state::sync_engine::scope::{FileMeta, Outline, Overview, PART_BYTES};
 use ardia_state::sync_engine::sync_core::{SyncKeys, is_tag, vault};
-use ardia_state::sync_engine::{IndexMap, Listing, Transport, TransportError};
+use ardia_state::sync_engine::{IndexMap, Listing, Millis, Transport, TransportError};
 
 pub const ICLOUD_SUFFIX: &str = ".icloud";
 pub const LEGACY_FOLDER_NAME: &str = "Netnyahoo Sync";
@@ -119,7 +124,10 @@ pub struct Vault {
     keys: Arc<SyncKeys>,
     ubiquity: Arc<dyn Ubiquity>,
     sealed_limit: usize,
+    part_bytes: u64,
+    fills_the_trash: bool,
     drive: Option<Drive>,
+    rejected: Arc<Rejected>,
 }
 
 impl Vault {
@@ -129,7 +137,10 @@ impl Vault {
             keys,
             ubiquity,
             sealed_limit: MAX_SEALED_FILE_BYTES,
+            part_bytes: PART_BYTES,
+            fills_the_trash: crate::host::removing_fills_the_trash(folder),
             drive: None,
+            rejected: Arc::default(),
         }
     }
 
@@ -139,8 +150,16 @@ impl Vault {
             keys,
             ubiquity: Arc::new(PlainFolders),
             sealed_limit: MEDIA_LIMIT,
+            part_bytes: PART_BYTES,
+            fills_the_trash: false,
             drive: Some(Drive::new(credentials)),
+            rejected: Arc::default(),
         }
+    }
+
+    pub(crate) fn remembering(mut self, rejected: Arc<Rejected>) -> Self {
+        self.rejected = rejected;
+        self
     }
 
     pub(super) fn drive_chain_exists(&self) -> Option<Result<bool, super::drive::Problem>> {
@@ -152,6 +171,18 @@ impl Vault {
     #[cfg(test)]
     pub fn with_sealed_limit(mut self, limit: usize) -> Self {
         self.sealed_limit = limit;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn filling_the_trash(mut self) -> Self {
+        self.fills_the_trash = true;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_part_bytes(mut self, bytes: u64) -> Self {
+        self.part_bytes = bytes;
         self
     }
 
@@ -238,25 +269,44 @@ impl Vault {
     where
         F: Fn(&str) -> bool,
     {
+        self.look_through(scope, is_known, u64::MAX)
+            .map(|overview| overview.listing)
+    }
+
+    fn look_through<F>(
+        &self,
+        scope: &str,
+        is_known: F,
+        most_at_once: u64,
+    ) -> Result<Overview, TransportError>
+    where
+        F: Fn(&str) -> bool,
+    {
         if let Some(drive) = &self.drive {
-            return self.read_drive_with(drive, scope, &is_known);
+            return self
+                .read_drive_with(drive, scope, &is_known)
+                .map(Overview::whole);
         }
-        let mut listing = Listing::default();
+        let mut overview = Overview::default();
+        let listing = &mut overview.listing;
         let scope_tag = self.keys.scope_tag(scope);
         let directory = self.chain_path().join(&scope_tag);
+        let mut before = self.rejected.take(&directory);
         let opened = self.open_scope(&scope_tag).and_then(|folder| {
             let names = folder.names()?;
             Ok((folder, names))
         });
         let (folder, mut names) = match opened {
             Ok(found) => found,
-            Err(problem) if missing(&problem) => return self.chain_checked(listing),
+            Err(problem) if missing(&problem) => return self.chain_checked(overview),
             Err(_) if !self.chain_exists() => return Err(TransportError::ChainMissing),
             Err(problem) => return Err(TransportError::Unreadable(problem.to_string())),
         };
         names.sort();
         let suffix = format!(".{}", vault::FILE_EXTENSION);
         let mut present = HashSet::with_capacity(names.len());
+        let mut rejected = InFolder::default();
+        let now = self.rejected.now();
         let mut to_read: Vec<(String, String)> = Vec::new();
         for name in names {
             if let Some(stub) = name
@@ -294,57 +344,34 @@ impl Vault {
                 self.ubiquity.start_download(&path);
                 continue;
             }
+            if let Some((snapshot, read_at)) = before.unchanged(id, &folder, &name, now) {
+                let modified = folder.regular_modified(&name).ok().flatten();
+                listing.damaged.push((id.to_owned(), age_ms(modified)));
+                rejected.add(id.to_owned(), snapshot, read_at);
+                continue;
+            }
             to_read.push((id.to_owned(), name));
         }
 
-        let read_one = |id: &str, name: &str| -> FileReadOutcome {
-            #[cfg(test)]
-            if TIMED_OUT_READS.lock().contains(id) {
-                return FileReadOutcome::TimedOut;
-            }
-            let path = directory.join(name);
-            let modified = folder.regular_modified(name).ok().flatten();
-            let data = if modified.is_none() {
-                None
-            } else {
-                match file_coordination::read(&path, || {
-                    folder.read_bounded(name, self.sealed_limit)
-                }) {
-                    Err(file_coordination::CoordinationError::TimedOut) => {
-                        return FileReadOutcome::TimedOut;
-                    }
-                    Err(_) => None,
-                    Ok(read) => read.ok().flatten(),
-                }
-            };
-            let opened = data.and_then(|data| self.keys.open(&data, &scope_tag, id).ok());
-            match opened.and_then(|plain| hide_legacy_passwords(plain.as_slice(), &self.keys)) {
-                Some(payload) => FileReadOutcome::Opened(id.to_owned(), payload),
-                None => {
-                    let modified = folder
-                        .regular_modified(name)
-                        .ok()
-                        .flatten()
-                        .or(modified)
-                        .unwrap_or_else(SystemTime::now);
-                    let age = SystemTime::now()
-                        .duration_since(modified)
-                        .map_or(0, |d| d.as_millis() as i64);
-                    FileReadOutcome::Damaged(id.to_owned(), age.max(0))
-                }
-            }
-        };
-
+        let outline = self.too_much_at_once(&folder, &to_read, most_at_once);
         let outcomes: Vec<FileReadOutcome> = super::vault_parallel::map_parallel_until(
             &to_read,
             PARALLEL_DECRYPT_THRESHOLD,
             MAX_DECRYPT_WORKERS,
-            |(id, name)| read_one(id, name),
+            |(id, name)| match self.read_one(&folder, &directory, &scope_tag, id, name) {
+                FileReadOutcome::Opened(id, payload) if outline => {
+                    FileReadOutcome::Outlined(Outline::of(id, &payload))
+                }
+                outcome => outcome,
+            },
             |outcome| matches!(outcome, FileReadOutcome::TimedOut),
         );
 
-        settle_read_outcomes(&mut listing, &to_read, outcomes);
-        self.chain_checked(listing)
+        settle_read_outcomes(&mut overview, &to_read, outcomes, |id, snapshot| {
+            rejected.add(id, snapshot, now)
+        });
+        self.rejected.keep(directory, rejected);
+        self.chain_checked(overview)
     }
 
     fn read_drive_with<F>(
@@ -424,9 +451,9 @@ impl Vault {
         self.open_chain()?.folder_at(scope_tag)
     }
 
-    fn chain_checked(&self, listing: Listing) -> Result<Listing, TransportError> {
+    fn chain_checked<T>(&self, found: T) -> Result<T, TransportError> {
         if self.chain_exists() {
-            Ok(listing)
+            Ok(found)
         } else {
             Err(TransportError::ChainMissing)
         }
@@ -506,6 +533,35 @@ impl Transport for Vault {
         self.read_scope_with(scope, |id| known.contains_key(id))
     }
 
+    fn part_bytes(&self) -> u64 {
+        self.part_bytes
+    }
+
+    fn removal_wait(&self, usual: Millis) -> Millis {
+        crate::policy::removal_wait(self.fills_the_trash, usual)
+    }
+
+    fn overview(&self, scope: &str, known: &[String]) -> Result<Overview, TransportError> {
+        let known: HashSet<&str> = known.iter().map(String::as_str).collect();
+        self.look_through(scope, |id| known.contains(id), self.part_bytes)
+    }
+
+    fn overview_known(
+        &self,
+        scope: &str,
+        known: &IndexMap<String, FileMeta>,
+    ) -> Result<Overview, TransportError> {
+        self.look_through(scope, |id| known.contains_key(id), self.part_bytes)
+    }
+
+    fn read_files(
+        &self,
+        scope: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, String)>, TransportError> {
+        self.read_again(scope, ids)
+    }
+
     fn remove(&self, scope: &str, ids: &[String]) -> Result<(), TransportError> {
         self.remove_files(scope, ids)
     }
@@ -516,7 +572,8 @@ const MAX_DECRYPT_WORKERS: usize = 4;
 
 enum FileReadOutcome {
     Opened(String, String),
-    Damaged(String, i64),
+    Outlined(Outline),
+    Damaged(String, i64, Option<Snapshot>),
     TimedOut,
 }
 
@@ -525,10 +582,15 @@ pub(crate) static TIMED_OUT_READS: parking_lot::Mutex<std::collections::BTreeSet
     parking_lot::Mutex::new(std::collections::BTreeSet::new());
 
 fn settle_read_outcomes(
-    listing: &mut Listing,
+    overview: &mut Overview,
     to_read: &[(String, String)],
     outcomes: Vec<FileReadOutcome>,
+    mut reject: impl FnMut(String, Snapshot),
 ) {
+    let Overview {
+        listing,
+        too_much_at_once,
+    } = overview;
     let mut classified = HashSet::with_capacity(outcomes.len());
     for outcome in outcomes {
         match outcome {
@@ -536,8 +598,15 @@ fn settle_read_outcomes(
                 classified.insert(id.clone());
                 listing.files.push((id, payload));
             }
-            FileReadOutcome::Damaged(id, age) => {
+            FileReadOutcome::Outlined(file) => {
+                classified.insert(file.id().to_owned());
+                too_much_at_once.push(file);
+            }
+            FileReadOutcome::Damaged(id, age, snapshot) => {
                 classified.insert(id.clone());
+                if let Some(snapshot) = snapshot {
+                    reject(id.clone(), snapshot);
+                }
                 listing.damaged.push((id, age));
             }
             FileReadOutcome::TimedOut => {}
@@ -563,7 +632,7 @@ pub fn clock_now() -> i64 {
 fn every_read_is_opened_damaged_or_pending_exactly_once() {
     let files = ["a", "b", "c"].map(|id| (id.to_owned(), String::new()));
     for code in 0..64 {
-        let mut listing = Listing::default();
+        let mut overview = Overview::default();
         let mut outcomes = Vec::new();
         let mut expected = Listing::default();
         for (index, (id, _)) in files.iter().enumerate() {
@@ -573,7 +642,7 @@ fn every_read_is_opened_damaged_or_pending_exactly_once() {
                     expected.files.push((id.clone(), id.clone()));
                 }
                 1 => {
-                    outcomes.push(FileReadOutcome::Damaged(id.clone(), 1));
+                    outcomes.push(FileReadOutcome::Damaged(id.clone(), 1, None));
                     expected.damaged.push((id.clone(), 1));
                 }
                 other => {
@@ -585,7 +654,8 @@ fn every_read_is_opened_damaged_or_pending_exactly_once() {
             }
         }
         outcomes.reverse();
-        settle_read_outcomes(&mut listing, &files, outcomes);
+        settle_read_outcomes(&mut overview, &files, outcomes, |_, _| unreachable!());
+        let mut listing = overview.listing;
         listing.files.sort();
         listing.damaged.sort();
         assert_eq!(listing, expected);

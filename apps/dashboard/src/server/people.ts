@@ -189,6 +189,7 @@ export type PersonDetail = {
   versions: { version: string; first: number; last: number }[];
   reports: ReportWithStatus[];
   buildsProblem: string;
+  githubProblem: string;
   sessions: TimelineSession[];
   before: number | null;
   truncated: boolean;
@@ -197,7 +198,7 @@ export type PersonDetail = {
 export async function getPerson(id: string, before: number | null, signal?: AbortSignal): Promise<PersonDetail | null> {
   const who = `DistinctId = {id:String}`;
   const span = otelDateSpan(DATA_START_MS);
-  const [[head], extra, versions, timeline, { reports, buildsProblem }, activity, { builds, problem }] = await Promise.all([
+  const [[head], extra, versions, timeline, { reports, buildsProblem, githubProblem }, activity, { builds, problem }] = await Promise.all([
     query(`SELECT ${PEOPLE_COLUMNS} FROM ${otelLogs(DATA_START_MS)} WHERE ${PERSON_EVENTS} AND ${span} AND ${who} GROUP BY DistinctId`, signal, undefined, { id }),
     query(
       `SELECT argMaxIf(LogAttributes['$os_version'], Timestamp, LogAttributes['$os_version'] != ''), argMaxIf(LogAttributes['arch'], Timestamp, LogAttributes['arch'] != ''),
@@ -268,6 +269,7 @@ export async function getPerson(id: string, before: number | null, signal?: Abor
     versions: versions.map((r) => ({ version: str(r[0]), first: num(r[1]), last: num(r[2]) })).sort((a, b) => compareVersions(b.version, a.version)),
     reports,
     buildsProblem: problem || buildsProblem,
+    githubProblem,
     sessions: groupSessions(markReports(events), activity.map((r) => num(r[0]))),
     before: truncated ? events.at(-1)!.at : null,
     truncated,

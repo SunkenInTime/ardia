@@ -46,7 +46,7 @@ Current desktop benchmarks live in `scripts/benchmarks/desktop/`. The table also
 | `bench-sweep.mjs` | native, JS | Stops the app instances a gate's jobs launched with `open` (outside every process group, so no signal to a bench reaches them), found only by `ARDIA_DATA_DIR` or `HOME` in their environment naming a path inside the gate's own folders, never by executable or pid. The owner's Ardia never matches. |
 | `template-cache.mjs`, `template-state.mjs`, `ubo-cache.mjs` | native, cross-browser | The data folder every run copies: what a finished one must hold (uBO's saved engine, the startup components), and the cache that keeps it between rounds and gates, keyed by the app's build and code, uBO's version, the bench bundle and the page port. |
 | `acperf.swift` | native | Process probes (rusage, phys_footprint, window on screen, quit) and `postkeys` (real key events posted to one pid with `CGEventPostToPid`), built on demand with swiftc. |
-| `acmark.m` | native | Injected into the bench's copy of the app: marks when a window's React content commits, and (`AC_BENCH_KEYLOG=1`) every key down the app's event loop sees. |
+| `acmark.m` | native | Injected into the bench's copy of the app: marks when a window's interface first shows (a presented Metal drawable, or an `IOSurface` set as its `CAMetalLayer`'s contents, which is how GPUI shows frames while the sidebar or toolbar moves), and (`AC_BENCH_KEYLOG=1`) every key down the app's event loop sees. |
 | `acframes.m`, `frames-phase.mjs`, `frames-phase.test.mjs` | native | The frame rig (`native-bench.mjs --only frames`, `framecounts`): `acframes.m` is injected like `acmark.m` and records display-link ticks, main- and JS-thread run-loop busy time and layout counters; `frames-phase.mjs` drives the interactions and reads them; the test checks the window arithmetic. Rows: [What the frame rows measure](#what-the-frame-rows-measure). |
 | `scroll-frames.mjs` | native | Scroll smoothness on local pages that follow the scroll in script, rAF, canvas, scroll-driven animations, a smooth-scroll library and an inner scroller: real trackpad (phases and momentum, at 120, 90 or 60 events/s), wheel and key scrolls into a hidden instance (`acperf postscroll`, CDP keys), read from Chrome's trace. Rows: compositor draws, main frames, stale draws (a draw with no new main frame since the one before: script-placed content shows the old scroll position), rAF rate and gaps, per app. Its header has the details. |
 | `strip-scroll.mjs`, `acstrip.m` | native | What a two-finger pan and a wheel over the top tab strip cost (25 or 80 tabs, 1 or 2 profiles, mid-strip, at either end, leaving and reaching its start): main- and JS-thread CPU and busy time, the longest main-thread iteration, the process's CPU, UI-manager layout passes and view updates, React commits and renders, and how far the strip moved, sides interleaved gesture by gesture. `acstrip.m` is injected like `acframes.m`: it finds the strip's scroll view, sets its offset, reads thread CPU, and makes the gestures in-process (precise phaseless deltas; `--driver acperf` posts real phased ones when the screen is unlocked). |
@@ -266,8 +266,10 @@ era's `gate.sh` ran the same gate; it, `smoke.sh` and `ratchet.mjs` now live on 
    - Command rows start at `Date.now()` just before the socket request (the React Native app's start inside its JS):
      tab switch is `activate_tab`, new tab is `new_tab` with the URL, new window is `open_url` routed by the rule,
      a link from another app opening in a new window. The socket's round trip counts against the GPUI app.
-   - "with its content" is acmark's `AC_MARK_METAL`: the first `-[CAMetalLayer nextDrawable]` of each window and the
-     Core Animation commit after it, as the React Native app's is its first React content and that commit.
+   - "with its content" is acmark's `AC_MARK_METAL`: the first frame each window shows (a presented drawable or an
+     `IOSurface` as the layer's contents) and the Core Animation commit after it, as the React Native app's is its first
+     React content and that commit. When a window never marks one, the bench keeps the app's log, its marks,
+     `debug.windows` and, where the Mac allows it, a picture in `<out>/<label>/missing/`, and the verdict names that folder.
    - GPUI runs the phases `GPUI_PHASES` in `gpui-driver.mjs` lists (launch, session and its parts, windows,
      throttle, churn, sample, prepare). native-bench refuses any other phase against it before it prepares or
      launches anything, and every phase writes `results.json` as it ends, so a phase that fails later never
@@ -868,8 +870,13 @@ What it reports (target `ardia::strict`):
   opened on the main thread). A call on the main thread is logged with its caller's file and line
   (`#[track_caller]`), the span it ran inside and a captured backtrace. Lock waits count only past 2 ms
   (`strict::lock(|| mutex.lock())`); the two locks the main thread takes most, the coordinator's `bridge` and the
-  store's state, are `ardia_profile::strict::Mutex` and `strict::RwLock`, parking_lot locks whose `lock`, `read` and
-  `write` time the wait (every other parking_lot method passes straight through).
+  store's commit lock, are `ardia_profile::strict::Mutex`, whose `lock` times the wait (every other method passes
+  straight through). It is parking_lot's lock on Linux. On macOS it is `os_unfair_lock` in release builds
+  too: a worker that holds it gets the priority of the thread that waits, so a busy Mac can't leave the main thread
+  waiting for a paused worker (#16717). Taking it twice on one thread ends the app there; with parking_lot it hangs.
+  Windows has no such lock, so `raw_lock/windows.rs` does the same itself: the lock's word names a holder that runs
+  below normal priority, and a thread that isn't low raises it before it waits (#16730). Only `ThreadRole` marks a
+  thread as low there; `BackgroundThread::spawn` lowers it from outside, so such a thread must not take these locks.
   New chokepoints call `ardia_profile::strict::blocking(Blocking::File)` (or
   `Network`, `Ipc`, `Keychain`).
 - **Frames over 8 ms**, from the same frame records as the profiler (`ProfiledRoot`): the window kind, the phase that

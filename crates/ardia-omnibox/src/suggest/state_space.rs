@@ -306,3 +306,429 @@ fn every_short_lru_trace_keeps_only_live_most_recent_queries() {
         }
     }
 }
+
+const NOW: Millis = 1_795_656_501_578;
+const DAY: Millis = 86_400_000;
+
+fn plain_score(q: &str, words: &[&str], url: &str, title: &str) -> f64 {
+    let long = q.chars().count() >= 2;
+    let ascii = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let starts = |text: &str, word: &str| {
+        word.chars().all(ascii) && text.split(|c| !ascii(c)).any(|w| w.starts_with(word))
+    };
+    let segment = |mark: char| url.contains(&format!("{mark}{q}"));
+    let in_url = if url.starts_with(q) {
+        100.0
+    } else if !q.contains(['.', '/']) && (segment('.') || segment('/')) {
+        60.0
+    } else if long && url.contains(q) {
+        30.0
+    } else {
+        0.0
+    };
+    let in_title = if title.starts_with(q) {
+        40.0
+    } else if title.contains(q) && (long || starts(title, q)) {
+        20.0
+    } else {
+        0.0
+    };
+    if words.len() == 1 {
+        return in_url + in_title;
+    }
+    let spaced = url.contains(char::is_whitespace);
+    let whole = if spaced { in_url } else { 0.0 } + in_title;
+    if whole > 0.0 {
+        return whole;
+    }
+    let each = words.iter().map(|word| {
+        if starts(title, word) {
+            15.0
+        } else if starts(url, word) {
+            10.0
+        } else if word.chars().count() >= 3 && (title.contains(word) || url.contains(word)) {
+            5.0
+        } else {
+            f64::NEG_INFINITY
+        }
+    });
+    each.sum::<f64>().max(0.0)
+}
+
+fn typed_len(shown: &str, q: &str) -> Option<usize> {
+    let fold = |text: &str| {
+        text.chars()
+            .flat_map(char::to_lowercase)
+            .collect::<String>()
+    };
+    let q = q.replace('ς', "σ");
+    let mut ends = shown.char_indices().map(|(at, c)| at + c.len_utf8());
+    ends.find(|&end| fold(&shown[..end]) == q)
+}
+
+type Rows = (String, Vec<Option<String>>);
+
+fn exhaustive(typed: &str, pages: &[PageRow<'_>], limit: usize) -> Option<Rows> {
+    let q = typed.trim().to_lowercase();
+    let words: Vec<_> = q.split_whitespace().collect();
+    let completes = words.len() == 1 && typed.trim() == typed;
+    let mut hits = Vec::new();
+    let mut folders = std::collections::BTreeMap::new();
+    let mut site: Option<((Descending, usize), String, String)> = None;
+    for (order, page) in pages.iter().enumerate() {
+        let shown = display_url(page.url);
+        let lower = shown.to_lowercase();
+        let m = plain_score(&q, &words, &lower, &page.title.to_lowercase());
+        if m == 0.0 {
+            continue;
+        }
+        let visits = f64::from(page.visits);
+        let (age, saved, used) = match page.last_visit {
+            0 => (10.0, 20.0, 3.0),
+            last => (((NOW - last) / DAY) as f64, 0.0, 0.0),
+        };
+        let s = m + (1.0 + visits).log2() * 8.0 - age + saved;
+        let place = (120.0 + m) * (0.5 + (visits.min(10.0) + (1.0 + visits).log2() / 8.0) + used);
+        let host = lower.split('/').next().unwrap().to_owned();
+        let leads =
+            m >= 40.0 && (typed.trim() == typed || words.len() > 1 || q == host || q == lower);
+        let best = (Descending(s), order);
+        hits.push((Descending(place), order, best, leads, page.url));
+        if !completes || page.visits == 0 {
+            continue;
+        }
+        if !q.contains('/') {
+            if host.starts_with(&q) && site.as_ref().is_none_or(|(held, ..)| best < *held) {
+                site = Some((best, host[q.len()..].to_owned(), format!("https://{host}/")));
+            }
+            continue;
+        }
+        let Some(end) = typed_len(&shown, &q) else {
+            continue;
+        };
+        let cut = shown[end..].find('/').map(|at| end + at);
+        let cut = cut.filter(|&at| page.url[8..].starts_with(&shown[..=at]));
+        let stop = cut.unwrap_or(shown.len());
+        let (visits, top, pick) = folders
+            .entry(shown[host.len()..stop].to_owned())
+            .or_insert((0, f64::MIN, None));
+        *visits += page.visits;
+        *top = s.max(*top);
+        let choice = match cut {
+            Some(at) => (
+                shown[end..=at].to_owned(),
+                format!("https://{}", &shown[..=at]),
+            ),
+            None => (shown[end..].to_owned(), page.url.to_owned()),
+        };
+        let key = (std::cmp::Reverse(cut.is_some()), best);
+        if (cut.is_some() || lower.starts_with(&q))
+            && pick.as_ref().is_none_or(|(held, _)| key < *held)
+        {
+            *pick = Some((key, choice));
+        }
+    }
+    let folder = folders
+        .into_iter()
+        .filter_map(|(path, (visits, top, pick))| Some((visits, top, path, pick?.1)))
+        .min_by_key(|(visits, top, path, _)| {
+            (std::cmp::Reverse(*visits), Descending(*top), path.clone())
+        });
+    let inline = folder
+        .map(|(.., choice)| choice)
+        .or_else(|| site.map(|(_, text, url)| (text, url)))
+        .filter(|(text, _)| !text.is_empty());
+    if inline.is_none() && (fixup_url(&q).is_some() || spaced_address_guess(&q).is_some()) {
+        return None;
+    }
+    let opener = hits.iter().min_by_key(|hit| hit.2).filter(|hit| hit.3);
+    let (completion, first) = match inline {
+        Some((text, url)) => (text, Some(url)),
+        None => (String::new(), opener.map(|hit| hit.4.to_owned())),
+    };
+    hits.sort_by_key(|hit| (hit.0, hit.2));
+    let mut rows = vec![first, None];
+    rows.extend(
+        hits.iter()
+            .take(limit + 1)
+            .map(|hit| Some(hit.4.to_owned())),
+    );
+    let mut seen = HashSet::new();
+    rows.retain(|row| seen.insert(row.clone()));
+    rows.truncate(limit);
+    Some((completion, rows))
+}
+
+#[test]
+fn every_edit_matches_an_exhaustive_scoring_of_every_page() {
+    let build = |bump: u32| -> Vec<_> {
+        let page = |i: u32| {
+            let heavy = i < 60 || i % 100 < 6;
+            let visits = match i {
+                860.. => 0,
+                _ if heavy => 9,
+                _ => 1 + bump * (i % 3),
+            };
+            let (url, title) = match i % 9 {
+                0 => (format!("site.test/a/b/{i}"), "alpha alpha beta"),
+                1 => (format!("site.test/a%20b/c/{i}"), "Beta alpha Alpha"),
+                2 => (format!("site.test/a%20b/{i}"), "a a b"),
+                3 => (format!("docs.site.test/İst/{i}"), "İSTANBUL résumé"),
+                4 if heavy => (format!("site.test/ΟΔΟΣ/x/{i}"), "site.test/οδοσ/ map"),
+                4 => (format!("site.test/ΟΔΟΣ/y/{i}"), "site.test/οδοσ/ map"),
+                5 => (format!("s{i}.test/ΟΔΟΣ"), "ΟΔΟΣ \u{212a}elvin"),
+                6 => (format!("site.test/{i}"), "Straße 東京天気"),
+                7 => (format!("x.test/site/alpha/{i}"), ""),
+                _ => (format!("site.test/a/c/{i}/e"), "Alphabet"),
+            };
+            (format!("https://{url}"), title, visits)
+        };
+        (0..900).map(page).collect()
+    };
+    let engines = built_in_engines();
+    let mut options = SuggestOptions::new(&engines[0], NOW);
+    options.limit = 4;
+    let mut session = SuggestionSession::default();
+    let source = Arc::new(());
+    let mut compared = 0;
+    for bump in 0..2 {
+        let pages = build(bump);
+        let rows: Vec<_> = pages
+            .iter()
+            .zip(0..)
+            .map(|((url, title, visits), i)| PageRow {
+                url,
+                title,
+                favicon: None,
+                visits: *visits,
+                last_visit: if *visits == 0 { 0 } else { NOW - i % 4 * DAY },
+            })
+            .collect();
+        let (history, saved) = rows.split_at(860);
+        let index = SuggestionIndex::build(history.iter().copied(), saved.iter().copied());
+        let index = Arc::new(index);
+        for text in [
+            "alpha alpha beta",
+            "a a a",
+            "beta alpha alpha",
+            "site.test/a/b/",
+            "site.test/a b/c",
+            "SITE.test/ΟΔΟσ/",
+            "site.test/οδος/x",
+            "docs.site.test/İst/",
+            "istanbul",
+            "İSTANBUL RÉSUMÉ",
+            "ΟΔΟΣ kelvin",
+            "straße 東京",
+            "東京天気",
+        ] {
+            let ends: Vec<_> = text
+                .char_indices()
+                .map(|(at, c)| at + c.len_utf8())
+                .collect();
+            for &end in ends.iter().chain(ends.iter().rev()) {
+                let typed = &text[..end];
+                let Some(expected) = exhaustive(typed, &rows, options.limit) else {
+                    continue;
+                };
+                for result in [
+                    build_suggestions(typed, &index, &[], &options),
+                    session.suggest(typed, &index, &source, [], &options),
+                ] {
+                    let shown = result.items.iter().map(|item| match item {
+                        Suggestion::Page { url, .. } => Some(url.clone()),
+                        _ => None,
+                    });
+                    assert_eq!((result.completion, shown.collect()), expected, "{typed:?}");
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 300, "{compared}");
+}
+
+fn unpruned_index(index: &SuggestionIndex) -> SuggestionIndex {
+    let mut copy = index.clone();
+    copy.filters = index.filters.unpruned();
+    copy
+}
+
+fn visited<'a>(url: &'a str, title: &'a str, visits: u32, days: i64) -> PageRow<'a> {
+    PageRow {
+        url,
+        title,
+        favicon: None,
+        visits,
+        last_visit: NOW - days * DAY,
+    }
+}
+
+#[test]
+fn a_page_that_only_just_reaches_the_floors_is_kept() {
+    let engines = built_in_engines();
+    let mut options = SuggestOptions::new(&engines[0], NOW);
+    options.limit = 4;
+    let urls: Vec<_> = (0..8).map(|i| format!("https://site{i}.test/p")).collect();
+    let shown = |index: &SuggestionIndex, tabs: &[OpenTabRow<'_>]| {
+        let result = build_suggestions("site", index, tabs, &options);
+        let rows = result.items.iter().map(|item| match item {
+            Suggestion::Page { url, .. } => Some(url.clone()),
+            _ => None,
+        });
+        (result.completion, rows.collect::<Vec<_>>())
+    };
+    let ladder = |first: PageRow<'static>, rest: (u32, i64), last: (u32, i64)| -> Vec<_> {
+        let rest = urls[..6].iter().map(|url| visited(url, "", rest.0, rest.1));
+        let last = visited(&urls[7], "", last.0, last.1);
+        std::iter::once(first).chain(rest).chain([last]).collect()
+    };
+    let opener = "https://site.test/p";
+    let named: Vec<_> = (0..7).map(|i| format!("https://p{i}.test/")).collect();
+    let uses = [(5, 3); 6].into_iter().chain([(4, 0)]);
+    let named = named.iter().zip(uses);
+
+    for rows in [
+        ladder(visited(opener, "", 9, 0), (9, 0), (10, 0)),
+        ladder(visited(opener, "site", 0, 0), (5, 3), (4, 0)),
+        named
+            .map(|(url, (visits, days))| visited(url, "site", visits, days))
+            .collect(),
+    ] {
+        let index = SuggestionIndex::build(rows.iter().copied(), []);
+        assert_eq!(Some(shown(&index, &[])), exhaustive("site", &rows, 4));
+    }
+
+    for (last, first) in [(1, None), (0, Some(visited(opener, "", 9, 0)))] {
+        let level = urls.iter().map(|url| visited(url, "", 3, 0));
+        let level: Vec<_> = first.into_iter().chain(level).collect();
+        let (late, early): (Vec<_>, Vec<_>) =
+            level.iter().copied().partition(|row| row.url == urls[last]);
+        let mut index = IncrementalIndex::build(early, []);
+        assert!(index.update_history(&urls[last], late.first().copied(), 100));
+        assert_eq!(
+            Some(shown(&index.ranking, &[])),
+            exhaustive("site", &level, 4)
+        );
+    }
+
+    let rows = ladder(visited(opener, "site", 9, 0), (9, 7), (8, 0));
+    let index = SuggestionIndex::build(rows.iter().copied(), []);
+    let id = TabId::new("open");
+    let tab = OpenTabRow {
+        id: &id,
+        url: &urls[7],
+        title: "",
+        custom_title: None,
+        favicon: None,
+    };
+    let result = build_suggestions("site", &index, &[tab], &options);
+    let expected = build_suggestions("site", &unpruned_index(&index), &[tab], &options);
+    assert_eq!(result, expected);
+    let (_, with_tab) = shown(&index, &[tab]);
+    assert!(with_tab.contains(&Some(urls[7].clone())), "{with_tab:?}");
+}
+
+#[test]
+fn duplicate_renamed_tab_outside_leading_five_can_still_win_site_tab() {
+    let index = SuggestionIndex::build(
+        [PageRow {
+            url: "https://site.example/",
+            title: "Site",
+            favicon: None,
+            visits: 200,
+            last_visit: 10,
+        }],
+        [],
+    );
+    let ids: Vec<_> = (0..8).map(|i| TabId::new(i.to_string())).collect();
+    let urls: Vec<_> = (0..6)
+        .map(|i| format!("https://site{i}.example/"))
+        .chain([
+            "https://site.example/deep".into(),
+            "https://site.example/deep".into(),
+        ])
+        .collect();
+    let tabs: Vec<_> = ids
+        .iter()
+        .zip(&urls)
+        .enumerate()
+        .map(|(i, (id, url))| OpenTabRow {
+            id,
+            url,
+            title: if i >= 6 { "Deep" } else { "Site" },
+            custom_title: (i >= 6).then_some(if i == 6 { "Renamed One" } else { "Renamed Two" }),
+            favicon: None,
+        })
+        .collect();
+    let engines = built_in_engines();
+    let result = build_suggestions("site", &index, &tabs, &SuggestOptions::new(&engines[0], 10));
+    assert_eq!(result.items[0].url(), Some("https://site.example/deep"));
+}
+
+#[test]
+fn skipping_low_pages_never_changes_a_row_a_tag_or_a_tab() {
+    let engines = built_in_engines();
+    let options = SuggestOptions::new(&engines[0], NOW);
+    let ids: Vec<_> = (0..8).map(|i| TabId::new(i.to_string())).collect();
+    for (pages, custom) in [
+        (300, None),
+        (300, Some("Mine")),
+        (700, None),
+        (700, Some("Mine")),
+    ] {
+        let urls: Vec<_> = (0..pages)
+            .map(|i| format!("https://site{i}.example/"))
+            .chain(["https://site.example/deep".into()])
+            .collect();
+        let deep = &urls[pages];
+        let rows = urls.iter().enumerate().map(|(i, url)| {
+            let visits = if i % 50 == 7 { 40 } else { 1 };
+            visited(url, if url == deep { "Deep" } else { "Site" }, visits, 3)
+        });
+        let site = visited("https://site.example/", "Site", 200, 0);
+        let index = Arc::new(SuggestionIndex::build([site].into_iter().chain(rows), []));
+        let tabs: Vec<_> = ids
+            .iter()
+            .zip(urls[..6].iter().chain([deep, deep]))
+            .map(|(id, url)| OpenTabRow {
+                id,
+                url,
+                title: if url == deep { "Deep" } else { "Site" },
+                custom_title: custom.filter(|_| id == &ids[7]),
+                favicon: None,
+            })
+            .collect();
+
+        let unpruned = unpruned_index(&index);
+        let source = Arc::new(());
+        let mut kept = SuggestionSession::default();
+        for text in ["site299.example", "site650", "site.example/deep", "deep"] {
+            for end in 1..=text.len() {
+                let typed = &text[..end];
+                let expected = build_suggestions(typed, &unpruned, &tabs, &options);
+                let skipping = build_suggestions(typed, &index, &tabs, &options);
+                assert_eq!(skipping, expected, "{typed} {pages} {custom:?}");
+                for _ in 0..2 {
+                    let result = kept.suggest(typed, &index, &source, tabs.clone(), &options);
+                    assert_eq!(result, expected, "{typed} {pages} {custom:?}");
+                }
+            }
+        }
+
+        let result = build_suggestions("site", &index, &tabs, &options);
+        assert_eq!(
+            result,
+            build_suggestions("site", &unpruned, &tabs, &options)
+        );
+        let Suggestion::Page { url, tab_id, .. } = &result.items[0] else {
+            panic!("{:?}", result.items[0]);
+        };
+        let winner = if custom.is_some() { &ids[7] } else { &ids[6] };
+        assert_eq!((url, tab_id.as_ref()), (deep, Some(winner)));
+        assert_eq!(
+            result.via_of(&result.items[0]),
+            Some(SuggestionVia::MatchingTab)
+        );
+    }
+}

@@ -2,11 +2,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::ids::uuidv4;
+use crate::ids::{now_ms, uuidv4};
 use crate::store;
 
 pub const STATE_DOC: &str = "telemetry.json";
 pub const STATE_VERSION: u64 = 2;
+pub(crate) const CRASH_CURSOR: &str = "crashCursor";
+pub(crate) const CRASHES_SINCE: &str = "crashesSince";
 
 pub const WATCH_FIELDS: [&str; 6] = [
     "watchReport",
@@ -192,17 +194,35 @@ impl Saved {
     }
 
     pub fn apply(&mut self, patch: Map<String, Value>) -> bool {
+        self.apply_at(patch, now_ms())
+    }
+
+    pub(crate) fn apply_at(&mut self, patch: Map<String, Value>, now: i64) -> bool {
         let was_sharing = self.sharing();
         let was_id = self.install_id();
+        let read_until = self.number(CRASH_CURSOR);
+        let began = self.number(CRASHES_SINCE);
         for (key, value) in patch {
             self.doc.insert(key, value);
         }
-        let rotated =
-            self.sharing() != was_sharing || self.install_id() != was_id || self.epoch().is_none();
+        let replaced = was_id.is_some() && self.install_id() != was_id;
+        let changed = self.sharing() != was_sharing || self.install_id() != was_id;
+        if replaced || changed && self.sharing() {
+            self.doc.extend(crashes_count_from(now));
+        }
+        self.keep_at_least(CRASHES_SINCE, began);
+        self.keep_at_least(CRASH_CURSOR, read_until);
+        let rotated = changed || self.epoch().is_none();
         if rotated {
             self.doc.insert("epoch".into(), Value::String(uuidv4()));
         }
         rotated
+    }
+
+    fn keep_at_least(&mut self, field: &str, before: Option<i64>) {
+        if self.number(field) < before {
+            self.doc.insert(field.into(), json!(before));
+        }
     }
 
     pub fn to_json(&self) -> Vec<u8> {
@@ -214,6 +234,27 @@ impl Saved {
     pub fn path(dir: &Path) -> PathBuf {
         dir.join(STATE_DOC)
     }
+}
+
+pub(crate) fn crashes_count_from(now: i64) -> Map<String, Value> {
+    [CRASH_CURSOR, CRASHES_SINCE]
+        .into_iter()
+        .map(|field| (field.to_owned(), json!(now)))
+        .collect()
+}
+
+pub fn new_identity(saved: &Saved, install_id: &str, session_id: &str) -> Map<String, Value> {
+    let mut patch = no_watch(None);
+    patch.shift_remove("watchEndedNotice");
+    let keeps_sharing = saved.sharing() && saved.number("sharingUntil").is_none();
+    patch.insert("sharing".into(), json!(keeps_sharing));
+    patch.insert("installId".into(), json!(install_id));
+    patch.insert(
+        "sessionId".into(),
+        json!(saved.text("sessionId").map(|_| session_id)),
+    );
+    patch.insert("context".into(), Value::Null);
+    patch
 }
 
 pub fn opt_out(saved: &Saved, now: i64) -> Map<String, Value> {
@@ -336,5 +377,36 @@ mod tests {
         let written: Value = serde_json::from_slice(&saved.to_json()).unwrap_or(Value::Null);
         assert_eq!(written["version"], 2);
         assert_eq!(written["sharing"], true);
+    }
+
+    #[test]
+    fn a_new_period_moves_the_crash_times_and_a_late_progress_save_never_moves_them_back() {
+        let one = |field: &str, value: Value| Map::from_iter([(field.to_owned(), value)]);
+        let doc = json!({"sharing": false, "installId": "a", "epoch": "e", "crashCursor": 1});
+        let mut saved = Saved::from_doc(doc.as_object().cloned().unwrap_or_default());
+        let times = |saved: &Saved| (saved.number(CRASH_CURSOR), saved.number(CRASHES_SINCE));
+        saved.apply_at(one("askDoneAt", json!(1)), 10);
+        assert_eq!(times(&saved), (Some(1), None));
+        saved.apply_at(one("sharing", json!(true)), 20);
+        assert_eq!(times(&saved), (Some(20), Some(20)));
+        saved.apply_at(one(CRASH_CURSOR, json!(30)), 35);
+        assert_eq!(times(&saved), (Some(30), Some(20)));
+        saved.apply_at(one("sharing", json!(false)), 36);
+        assert_eq!(times(&saved), (Some(30), Some(20)), "nothing new counts");
+        saved.apply_at(one("sharing", json!(true)), 38);
+        let reset = new_identity(&saved, "b", "session");
+        saved.apply_at(reset, 40);
+        assert!(saved.sharing());
+        assert_eq!(times(&saved), (Some(40), Some(40)));
+        for late in [json!(30), Value::Null] {
+            saved.apply_at(one(CRASH_CURSOR, late), 50);
+            assert_eq!(times(&saved), (Some(40), Some(40)));
+        }
+        saved.apply_at(crashes_count_from(35), 60);
+        assert_eq!(
+            times(&saved),
+            (Some(40), Some(40)),
+            "a first start from before"
+        );
     }
 }

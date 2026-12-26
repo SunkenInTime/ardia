@@ -101,6 +101,7 @@ source_set("win") {
     "launch_guard.h",
     "main.cc",
     "main.h",
+    "native_hosts.h",
     "page_keyboard.cc",
     "page_keyboard.h",
     "page_links.cc",

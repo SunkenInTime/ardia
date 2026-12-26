@@ -200,7 +200,7 @@ fn a_users_own_folder_by_that_name_is_left_alone() {
     let good = archive("1.0.0", "");
     bench.manager.set_official_catalog(vec![entry(&good, None)]);
     let mine = bench.manager.official_root().join("cli");
-    std::fs::create_dir_all(&mine).unwrap();
+    crate::test_folders::create_dir_all(&mine).unwrap();
     std::fs::write(mine.join("notes.txt"), "mine").unwrap();
     let refused = bench
         .manager
@@ -220,12 +220,12 @@ fn a_users_own_folder_by_that_name_is_left_alone() {
 
 #[test]
 fn a_first_install_never_replaces_a_folder_that_appeared_meanwhile() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_folders::tempdir().unwrap();
     let stage = dir.path().join(".cli.staging");
     let target = dir.path().join("cli");
-    std::fs::create_dir_all(&stage).unwrap();
+    crate::test_folders::create_dir_all(&stage).unwrap();
     std::fs::write(stage.join("plugin.json"), "{}").unwrap();
-    std::fs::create_dir_all(&target).unwrap();
+    crate::test_folders::create_dir_all(&target).unwrap();
     std::fs::write(target.join("notes.txt"), "mine").unwrap();
     assert_eq!(place_first(&stage, &target), Err(FOLDER_TAKEN.to_owned()));
     assert_eq!(
@@ -454,7 +454,7 @@ fn command_line_migration_survives_a_failed_start_and_restores_only_once() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (mut bench, app) = migration_bench(true);
     let storage = super::super::host::storage::storage_dir(&bench.data, "cli");
-    std::fs::create_dir_all(storage.parent().unwrap()).unwrap();
+    crate::test_folders::create_dir_all(storage.parent().unwrap()).unwrap();
     std::fs::write(&storage, b"blocked").unwrap();
     bench.manager.start();
     assert!(!bench.manager.is_running("cli"));
@@ -498,7 +498,7 @@ fn command_line_start_failure_survives_rediscovery_until_disable_or_a_clean_star
     let _scope = crate::control_scope::ControlScope::isolated();
     let (bench, app) = migration_bench(true);
     let storage = super::super::host::storage::storage_dir(&bench.data, "cli");
-    std::fs::create_dir_all(storage.parent().unwrap()).unwrap();
+    crate::test_folders::create_dir_all(storage.parent().unwrap()).unwrap();
     std::fs::write(&storage, b"blocked").unwrap();
     fn reports_storage(manager: &super::super::Manager) -> bool {
         manager
@@ -570,7 +570,7 @@ fn a_failed_access_save_survives_rediscovery_until_a_save_lands() {
         .join(super::super::grants::GRANTS_FILE);
     let saved = std::fs::read(&grants).unwrap();
     std::fs::remove_file(&grants).unwrap();
-    std::fs::create_dir_all(grants.join("blocked")).unwrap();
+    crate::test_folders::create_dir_all(grants.join("blocked")).unwrap();
     let reviewed = bench.manager.official_detail("cli").unwrap().access_hash;
     bench.manager.set_toggle(
         "cli",
@@ -624,7 +624,7 @@ fn an_inspector_grant_write_that_lands_clears_an_earlier_unsaved_warning() {
         .join(super::super::grants::GRANTS_FILE);
     let kept = std::fs::read(&grants).unwrap();
     std::fs::remove_file(&grants).unwrap();
-    std::fs::create_dir_all(grants.join("blocked")).unwrap();
+    crate::test_folders::create_dir_all(grants.join("blocked")).unwrap();
     let reviewed = bench.manager.official_detail("cli").unwrap().access_hash;
     let enabled = ardia_ui::plugins::disclosure::AccessToggle::Enabled;
     bench.manager.set_toggle("cli", enabled, false, &reviewed);
@@ -753,7 +753,7 @@ fn the_old_shell_install_is_adopted_into_the_v3_copy() {
     let bench = bench();
     let home = bench.scratch.root.join("cli-home");
     let old_bin = home.join("0.6.0").join("bin");
-    std::fs::create_dir_all(&old_bin).unwrap();
+    crate::test_folders::create_dir_all(&old_bin).unwrap();
     std::fs::write(old_bin.join("ardia"), "#!/bin/sh\necho old\n").unwrap();
     std::fs::set_permissions(
         old_bin.join("ardia"),
@@ -761,7 +761,7 @@ fn the_old_shell_install_is_adopted_into_the_v3_copy() {
     )
     .unwrap();
     symlink("0.6.0", home.join("current")).unwrap();
-    std::fs::create_dir_all(&bench.scratch.places.bin_dir).unwrap();
+    crate::test_folders::create_dir_all(&bench.scratch.places.bin_dir).unwrap();
     symlink(
         home.join("current").join("bin").join("ardia"),
         launcher(&bench.scratch, "ardia"),
@@ -845,7 +845,7 @@ fn block_grants(bench: &Bench) -> (PathBuf, Vec<u8>) {
         .join(super::super::grants::GRANTS_FILE);
     let kept = std::fs::read(&grants).unwrap();
     std::fs::remove_file(&grants).unwrap();
-    std::fs::create_dir_all(grants.join("blocked")).unwrap();
+    crate::test_folders::create_dir_all(grants.join("blocked")).unwrap();
     (grants, kept)
 }
 
@@ -858,7 +858,7 @@ const UNSAVED: &str = "couldn't save plugin access";
 
 fn add_alpha(bench: &Bench) {
     let other = bench.manager.roots()[0].0.join("alpha");
-    std::fs::create_dir_all(&other).unwrap();
+    crate::test_folders::create_dir_all(&other).unwrap();
     std::fs::write(
         other.join("plugin.json"),
         r#"{"manifest":3,"id":"alpha","name":"Alpha","main":"main.ts"}"#,
@@ -999,7 +999,7 @@ fn safe_mode_takes_precedence_over_a_start_failure_from_before_it() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let (bench, app) = migration_bench(true);
     let storage = super::super::host::storage::storage_dir(&bench.data, "cli");
-    std::fs::create_dir_all(storage.parent().unwrap()).unwrap();
+    crate::test_folders::create_dir_all(storage.parent().unwrap()).unwrap();
     std::fs::write(&storage, b"blocked").unwrap();
     bench.manager.start();
     assert!(!bench.manager.is_running("cli"));

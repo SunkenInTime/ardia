@@ -3,6 +3,8 @@ use std::path::Path;
 use ardia_webkit::plugin_bridge::MAX_PENDING;
 use serde_json::{Map, Value, json};
 
+use crate::fs_modes::UnixMode as _;
+
 pub const SHIM_DIR: &str = "ardia_bridge";
 pub const BACKGROUND_FILE: &str = "ardia_bridge/background.js";
 pub const WORKER_FILE: &str = "ardia_bridge/worker.js";
@@ -18,7 +20,7 @@ pub struct BridgeConfig {
     pub plugin_id: String,
 }
 
-fn literal(value: &Value) -> String {
+pub(super) fn literal(value: &Value) -> String {
     serde_json::to_string(value)
         .unwrap_or_else(|_| "null".into())
         .replace('<', "\\u003c")
@@ -364,13 +366,9 @@ fn write_with(path: &Path, bytes: &[u8], fresh: bool) -> std::io::Result<()> {
     } else {
         options.create(true).truncate(true);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
     use std::io::Write as _;
     options
+        .unix_mode(0o600)
         .open(path)
         .and_then(|mut file| file.write_all(bytes))
 }

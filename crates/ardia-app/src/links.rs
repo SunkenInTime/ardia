@@ -41,6 +41,14 @@ impl LinkPlan {
 pub(crate) struct LinkOrigin {
     pub return_to: Option<crate::little_handoff::LinkReturn>,
     pub activation: ardia_engine::LinkActivation,
+    pub pointer: Option<[f64; 2]>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct LinkArrival {
+    pub front_incognito: Option<FrontIncognito>,
+    pub activation: ardia_engine::LinkActivation,
+    pub pointer: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

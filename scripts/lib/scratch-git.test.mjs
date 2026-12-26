@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -10,7 +10,7 @@ import { SCRATCH_GIT_CONFIG } from "./scratch-git.mjs";
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const HELPER = "scratch-git.mjs";
 const UPKEEP = new Set(["maintenance", "gc"]);
-const WRITES_A_REPOSITORY = /["'`](?:commit|push|fetch|merge|rebase|am|pull|cherry-pick)["'`]|\bgit (?:-C \S+ )?(?:commit|push|fetch|merge|rebase|pull)\b/;
+const WRITES_A_REPOSITORY = /["'`](?:init|commit|push|fetch|merge|rebase|am|pull|cherry-pick)["'`]|\bgit (?:-C \S+ )?(?:init|commit|push|fetch|merge|rebase|pull)\b/;
 
 function upkeepStarts(t, config) {
   const root = mkdtempSync(join(tmpdir(), "scratch-git-test-"));
@@ -39,6 +39,44 @@ test("without the helper git does start it, so the check above can fail", (t) =>
   assert.ok(upkeepStarts(t, plain) >= 3);
 });
 
+function commitsMadeIn(t, command, args) {
+  const root = mkdtempSync(join(tmpdir(), "scratch-git-other-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const [other, scratch] = ["other", "scratch"].map((name) => join(root, name));
+  const names = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@localhost", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@localhost" };
+  execFileSync("git", ["init", "-q", other]);
+  mkdirSync(scratch);
+  const inherited = { ...process.env, ...names, GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other, GIT_INDEX_FILE: join(other, ".git/index"), GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.abbrev", GIT_CONFIG_VALUE_0: "12" };
+  const { status, stderr, stdout } = spawnSync(command, [...args, scratch], { cwd: repo, env: inherited, encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  assert.equal(stdout.trim(), "12", "settings from the environment still reach git");
+  const commits = (directory) => (existsSync(join(directory, ".git")) ? execFileSync("git", ["-C", directory, "rev-list", "--all", "--count"], { encoding: "utf8" }).trim() : "none");
+  return { other: commits(other), scratch: commits(scratch) };
+}
+
+const JS_COMMIT = 'const { execFileSync } = await import("node:child_process"); const cwd = process.argv[1]; for (const args of [["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "one"]]) execFileSync("git", args, { cwd }); console.log(execFileSync("git", ["config", "core.abbrev"], { cwd, encoding: "utf8" }));';
+const PYTHON_COMMIT = 'subprocess.check_call(["git", "init", "-q"], cwd=sys.argv[1]); subprocess.check_call(["git", "commit", "-q", "--allow-empty", "-m", "one"], cwd=sys.argv[1]); print(subprocess.check_output(["git", "config", "core.abbrev"], cwd=sys.argv[1], text=True))';
+
+test("a test started inside a git hook writes to its scratch repository, not to the one the hook names", (t) => {
+  const node = (helper) => commitsMadeIn(t, process.execPath, ["--input-type=module", "-e", `${helper}${JS_COMMIT}`]);
+  assert.deepEqual(node('await import("./scripts/lib/scratch-git.mjs"); '), { other: "0", scratch: "1" });
+  assert.deepEqual(node(""), { other: "1", scratch: "none" }, "without the helper the other repository is written to, so the check above can fail");
+});
+
+test("the helpers load on a machine without git, so a test can still skip itself", (t) => {
+  const empty = mkdtempSync(join(tmpdir(), "scratch-git-none-"));
+  t.after(() => rmSync(empty, { recursive: true, force: true }));
+  const { status, stderr } = spawnSync(process.execPath, ["--input-type=module", "-e", 'await import("./scripts/lib/scratch-git.mjs");'], { cwd: repo, env: { ...process.env, PATH: empty }, encoding: "utf8" });
+  assert.equal(status, 0, stderr);
+  const python = spawnSync("python3", ["-c", "import sys; print(sys.executable)"], { encoding: "utf8" }).stdout?.trim();
+  if (python) assert.equal(spawnSync(python, ["-B", "-c", "import sys; sys.path.insert(0, 'scripts/lib'); import scratch_git"], { cwd: repo, env: { ...process.env, PATH: empty } }).status, 0);
+});
+
+test("the Python helper keeps to the scratch repository, too", { skip: spawnSync("python3", ["--version"]).status !== 0 && "needs python3" }, (t) => {
+  const program = `import subprocess, sys; sys.path.insert(0, "scripts/lib"); import scratch_git; ${PYTHON_COMMIT}`;
+  assert.deepEqual(commitsMadeIn(t, "python3", ["-B", "-c", program]), { other: "0", scratch: "1" });
+});
+
 const SETS_ANOTHER_CONFIG = /GIT_CONFIG_GLOBAL["']?\s*(?::|=(?!=))(?!\s*SCRATCH_GIT_CONFIG\b)/;
 const PYTHON_HELPER = /^(?:import scratch_git|from scratch_git import SCRATCH_GIT_CONFIG)\b/m;
 const NO_UPKEEP = {
@@ -48,7 +86,7 @@ const NO_UPKEEP = {
   "scripts/windows/engine/prebuilt_test.py": "commits with commit-tree, which starts no maintenance",
 };
 const OWN_CONFIG = {
-  "apps/browser/src/conventions.test.mjs": "copies itself elsewhere and passes maintenance.auto=false to its git calls",
+  "apps/browser/src/conventions.test.mjs": "copies itself elsewhere, so it clears git's variables itself and passes maintenance.auto=false to its git calls",
   "scripts/agent/git-upkeep.test.mjs": "tests git's maintenance itself, and passes maintenance.auto=false to its other git calls",
   "scripts/agent/guard-git.test.mjs": "tests a global config file, in two calls that write to no repository",
   "scripts/lib/scratch-git.test.mjs": "measures git with and without the helper",
@@ -72,7 +110,7 @@ test("every test that writes to a git repository in a scratch folder uses the he
   const unusual = files.filter((file) => withoutTheHelper(readFileSync(join(repo, file), "utf8")));
   assert.deepEqual(Object.keys(OWN_CONFIG).filter((file) => !unusual.includes(file)), [], "an exception that is no longer needed");
   const missing = unusual.filter((file) => !(file in OWN_CONFIG));
-  assert.deepEqual(missing, [], `import scripts/lib/${HELPER}, or git's detached maintenance can still write while the test deletes its folder`);
+  assert.deepEqual(missing, [], `import scripts/lib/${HELPER}, or git can write to another repository, or still write while the test deletes its folder`);
 });
 
 function pythonWithoutTheHelper(text) {

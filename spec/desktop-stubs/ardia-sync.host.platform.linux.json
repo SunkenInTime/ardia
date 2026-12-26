@@ -1,0 +1,6 @@
+{
+  "source": "crates/ardia-sync/src/host/platform/linux.rs",
+  "stubs": {
+    "removing_fills_the_trash": "desktop-only:apple-has-no-icloud-drive-app-for-linux"
+  }
+}

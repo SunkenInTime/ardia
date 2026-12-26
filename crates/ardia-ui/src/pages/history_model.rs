@@ -1,7 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Deref;
 use std::sync::Arc;
 
-use ardia_state::history::{History, HistoryEntry};
+use ardia_state::history::{History, HistoryEntry, SharedEntry};
 use ardia_state::omnibox::url::{app_url_origin, display_host, display_url, host_of};
 use chrono::{Datelike, Local, LocalResult, NaiveDate, TimeZone, Timelike};
 
@@ -217,30 +218,38 @@ pub fn search_text(fields: &[&str]) -> String {
     out
 }
 
-pub fn matches_query(query: &str, fields: &[&str]) -> bool {
-    let words: Vec<(String, bool)> = query_words(query)
+type SearchWords = Vec<(String, bool)>;
+
+fn search_words(query: &str) -> SearchWords {
+    query_words(query)
         .into_iter()
         .map(|word| {
             let ascii = word.is_ascii();
             (word, ascii)
         })
-        .collect();
-    if words.is_empty() {
-        return true;
-    }
+        .collect()
+}
+
+pub fn matches_query(query: &str, fields: &[&str]) -> bool {
+    let words = search_words(query);
     let mut scratch = String::new();
     matches_words(&words, fields, true, &mut scratch)
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryRow {
-    pub url: String,
-    pub title: String,
-    pub favicon: Option<String>,
-    pub last_visit: i64,
+    pub entry: SharedEntry,
     pub day: usize,
     pub first: bool,
     pub last: bool,
+}
+
+impl Deref for HistoryRow {
+    type Target = HistoryEntry;
+
+    fn deref(&self) -> &HistoryEntry {
+        &self.entry
+    }
 }
 
 impl AsRef<str> for HistoryRow {
@@ -266,19 +275,14 @@ impl HistoryLayout {
     pub fn urls(&self) -> Vec<String> {
         self.rows.iter().map(|row| row.url.clone()).collect()
     }
-
-    pub fn item_of(&self, url: &str) -> Option<usize> {
-        self.items
-            .iter()
-            .position(|item| matches!(item, HistoryItem::Row(at) if self.rows[*at].url == url))
-    }
 }
 
 #[derive(Clone, Default)]
 pub struct HistoryIndex {
     history: Option<Arc<History>>,
-    order: Vec<usize>,
+    order: Vec<(i64, usize)>,
     has_punycode: bool,
+    found: Option<(SearchWords, Vec<usize>)>,
 }
 
 impl HistoryIndex {
@@ -294,39 +298,40 @@ impl HistoryIndex {
         if self.matches(history) {
             return;
         }
-        self.history = history.cloned();
-        self.order.clear();
-        self.has_punycode = false;
-        let Some(history) = self.history.as_deref() else {
-            return;
-        };
-        let mut keyed: Vec<(i64, usize)> = Vec::with_capacity(history.len());
-        for (ix, entry) in history.entries().enumerate() {
-            if !self.has_punycode
-                && (contains_ignore_ascii_case(&entry.url, "xn--")
-                    || contains_ignore_ascii_case(&entry.title, "xn--"))
-            {
-                self.has_punycode = true;
-            }
-            keyed.push((entry.last_visit, ix));
-        }
-        keyed.sort_by_key(|&(last_visit, _)| std::cmp::Reverse(last_visit));
-        self.order.reserve(keyed.len());
-        self.order.extend(keyed.into_iter().map(|(_, ix)| ix));
+        self.found = None;
+        super::history_index::sync_order(
+            &mut self.history,
+            &mut self.order,
+            &mut self.has_punycode,
+            history,
+        );
     }
 
-    pub fn layout(&self, query: &str, now: i64) -> HistoryLayout {
+    pub fn layout(&mut self, query: &str, now: i64) -> HistoryLayout {
         let Some(history) = self.history.as_deref() else {
             return HistoryLayout::default();
         };
-        let raw: Vec<&HistoryEntry> = history.entries().collect();
-        layout_history_iter(
-            self.order.iter().filter_map(|&ix| raw.get(ix).copied()),
-            self.order.len(),
-            query,
-            now,
-            self.has_punycode,
-        )
+        let all = self.order.iter().map(|&(_, slot)| slot);
+        let words = search_words(query);
+        if words.is_empty() {
+            return layout_entries(all.len(), all.filter_map(|slot| history.share(slot)), now);
+        }
+        let narrowed = self.found.take().filter(|(old, _)| {
+            let mut pairs = old.iter().zip(&words);
+            old.len() <= words.len() && pairs.all(|((old, _), (word, _))| word.contains(old))
+        });
+        let mut slots = narrowed.map_or_else(|| all.collect(), |(_, slots)| slots);
+        let mut scratch = String::new();
+        slots.retain(|&slot| {
+            history.entry_at(slot).is_some_and(|entry| {
+                let fields = [entry.title.as_str(), &entry.url];
+                matches_words(&words, &fields, self.has_punycode, &mut scratch)
+            })
+        });
+        let entries = slots.iter().filter_map(|&slot| history.share(slot));
+        let layout = layout_entries(slots.len(), entries, now);
+        self.found = Some((words, slots));
+        layout
     }
 }
 
@@ -340,41 +345,26 @@ pub fn entries_newest_first(history: Option<&History>) -> Vec<&HistoryEntry> {
 }
 
 pub fn layout_history(entries: &[&HistoryEntry], query: &str, now: i64) -> HistoryLayout {
-    layout_history_iter(entries.iter().copied(), entries.len(), query, now, true)
+    let words = search_words(query);
+    let mut scratch = String::new();
+    let found: Vec<SharedEntry> = entries
+        .iter()
+        .filter(|entry| matches_words(&words, &[&entry.title, &entry.url], true, &mut scratch))
+        .map(|entry| SharedEntry::from((*entry).clone()))
+        .collect();
+    layout_entries(found.len(), found.into_iter(), now)
 }
 
-fn layout_history_iter<'a>(
-    entries: impl Iterator<Item = &'a HistoryEntry>,
-    expected: usize,
-    query: &str,
+fn layout_entries(
+    count: usize,
+    entries: impl Iterator<Item = SharedEntry>,
     now: i64,
-    check_punycode: bool,
 ) -> HistoryLayout {
-    let words: Vec<(String, bool)> = query_words(query)
-        .into_iter()
-        .map(|word| {
-            let ascii = word.is_ascii();
-            (word, ascii)
-        })
-        .collect();
     let mut layout = HistoryLayout::default();
-    if words.is_empty() {
-        layout.rows.reserve(expected);
-        layout.items.reserve(expected);
-    }
-    let mut scratch = String::new();
+    layout.rows.reserve(count);
+    layout.items.reserve(count);
     let (mut from, mut to) = (i64::MAX, i64::MIN);
     for entry in entries {
-        if !words.is_empty()
-            && !matches_words(
-                &words,
-                &[&entry.title, &entry.url],
-                check_punycode,
-                &mut scratch,
-            )
-        {
-            continue;
-        }
         let first = entry.last_visit < from || entry.last_visit >= to;
         if first {
             from = day_start(entry.last_visit);
@@ -387,10 +377,7 @@ fn layout_history_iter<'a>(
         }
         layout.items.push(HistoryItem::Row(layout.rows.len()));
         layout.rows.push(HistoryRow {
-            url: entry.url.clone(),
-            title: entry.title.clone(),
-            favicon: entry.favicon.clone(),
-            last_visit: entry.last_visit,
+            entry,
             day: layout.days.len() - 1,
             first,
             last: false,
@@ -741,7 +728,7 @@ mod tests {
         assert!(layout.rows[1].last && layout.rows[2].first && layout.rows[2].last);
         let found = layout_history(&refs, "rust  BLOG", noon);
         assert_eq!(found.urls(), urls(&["https://c.example/"]));
-        assert_eq!(found.item_of("https://c.example/"), Some(1));
+        assert!(matches!(found.items[1], HistoryItem::Row(0)));
         assert!(layout_history(&refs, "nothing", noon).rows.is_empty());
     }
 
@@ -891,6 +878,129 @@ mod tests {
         assert!(matches_query("i", &["İSTANBUL"]));
     }
 
+    fn edit(history: &mut Arc<History>, step: usize, clock: &mut i64) {
+        const HOUR: i64 = 3_600_000;
+        let pages = [
+            ("https://a.example/", "Rust ΟΣ"),
+            ("https://xn--mnchen-3ya.de/", "İstanbul"),
+            ("https://b.example", ""),
+        ];
+        let (url, title) = pages[step % 3];
+        let history = Arc::make_mut(history);
+        match step / 3 {
+            0 => history.record_visit(url, title, None, *clock),
+            1 => {
+                *clock += 13 * HOUR;
+                history.record_visit(url, title, Some("icon"), *clock);
+            }
+            2 => {
+                history.remove(url);
+            }
+            3 => history.upsert(entry(url, "ΟΣΑ synced", *clock - 30 * HOUR)),
+            4 => {
+                history.set_title(url, "Renamed");
+            }
+            5 => {
+                history.remove_between(*clock - HOUR, *clock + 1);
+            }
+            6 => {
+                let urls = (0..[3, 65, 600][step % 3]).map(|i| format!("https://sync.example/{i}"));
+                urls.for_each(|url| history.upsert(entry(&url, "Rust", *clock - 20 * HOUR)));
+            }
+            7 => {
+                let mut kept: Vec<HistoryEntry> = history.entries().cloned().collect();
+                kept.reverse();
+                *history = History::from_entries(kept);
+            }
+            _ => history.clear(),
+        }
+    }
+
+    #[test]
+    fn history_index_follows_random_edits_and_searches_like_a_full_pass() {
+        const QUERIES: [&str; 13] = [
+            "",
+            "r",
+            "ru",
+            "rust",
+            "rust ex",
+            "exrust",
+            "ο",
+            "ΟΣ",
+            "ΟΣΑ",
+            "mün",
+            "münchen",
+            "i",
+            "i\u{307}s",
+        ];
+        let full = ardia_state::history::MAX_ENTRIES;
+        let runs = (1..=8u64).map(|seed| (seed, 0, 250, 25));
+        for (seed, pages, steps, edits) in runs.chain([(9, full, 12, 21)]) {
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut below = |n: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % n as u64) as usize
+            };
+            let mut clock = 1_795_000_000_000;
+            let page = |i| entry(&format!("https://old.example/{i}"), "Rust", i as i64 / 2);
+            let mut history = Arc::new(History::from_entries((0..pages).map(page)));
+            let mut index = HistoryIndex::default();
+            for _ in 0..steps {
+                for _ in 0..below(4) {
+                    edit(&mut history, below(edits), &mut clock);
+                }
+                index.sync(Some(&history));
+                let newest_first = entries_newest_first(Some(&history));
+                for _ in 0..3 {
+                    let query = QUERIES[below(QUERIES.len())];
+                    let expected = layout_history(&newest_first, query, clock);
+                    assert!(index.layout(query, clock) == expected, "{seed} {query:?}");
+                }
+            }
+            assert!(pages == 0 || history.get("https://old.example/1").is_none());
+        }
+    }
+
+    #[test]
+    fn history_rows_share_the_stored_entries() {
+        let page = |i: usize| entry(&format!("https://p{i}.example/"), "Rust", 1);
+        let history = Arc::new(History::from_entries((0..99).map(page)));
+        let mut index = HistoryIndex::default();
+        index.sync(Some(&history));
+        for query in ["", "ru"] {
+            let rows = index.layout(query, 2).rows;
+            assert_eq!(rows.len(), 99);
+            for row in rows {
+                assert!(std::ptr::eq(&*row.entry, history.get(&row.url).unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_longer_search_checks_only_the_earlier_matches() {
+        let page = |i: usize| entry(&format!("https://p{i}.example/"), "Rust", 1);
+        let mut history = Arc::new(History::from_entries((0..9).map(page)));
+        let mut index = HistoryIndex::default();
+        let mut rows_after = |before: &str, query: &str, visit: bool| {
+            index.sync(Some(&history));
+            index.layout(before, 2);
+            index.found.as_mut().unwrap().1.truncate(4);
+            if visit {
+                Arc::make_mut(&mut history).record_visit("https://p1.example/", "", None, 2);
+                index.sync(Some(&history));
+            }
+            index.layout(query, 2).rows.len()
+        };
+        assert_eq!(rows_after("ru", "rus", false), 4);
+        assert_eq!(rows_after("ru", "rust exa", false), 4);
+        assert_eq!(rows_after("rus", "ru", false), 9);
+        assert_eq!(rows_after("rust exa", "rust", false), 9);
+        assert_eq!(rows_after("ru", "exa ru", false), 9);
+        assert_eq!(rows_after("ru", "rus", true), 9);
+    }
+
     #[test]
     fn greek_final_sigma_matches_history_and_downloads() {
         let noon = Local
@@ -953,10 +1063,12 @@ mod tests {
     fn shown_rows_and_without_rows_handle_hundred_thousand_selected_rows() {
         let rows: Vec<HistoryRow> = (0..100_000)
             .map(|i| HistoryRow {
-                url: format!("https://site{}.example/{i}", i % 200),
-                title: format!("Page {i}"),
-                favicon: None,
-                last_visit: 1_700_000_000_000 - i as i64,
+                entry: entry(
+                    &format!("https://site{}.example/{i}", i % 200),
+                    &format!("Page {i}"),
+                    1_700_000_000_000 - i as i64,
+                )
+                .into(),
                 day: 0,
                 first: i == 0,
                 last: i == 99_999,

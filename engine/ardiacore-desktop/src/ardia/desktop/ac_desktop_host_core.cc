@@ -173,6 +173,10 @@ void DesktopHostCore::TabDestroyed(DesktopTabObserver* observer) {
 
 Browser* DesktopHostCore::CreateHostedBrowser(Profile* profile,
                                               TabStripModelObserver* observer) {
+  if (GetBrowserWindowCreationStatusForProfile(*profile) !=
+      BrowserWindowInterface::CreationStatus::kOk) {
+    return nullptr;
+  }
   profile->GetPrefs()->SetBoolean(prefs::kDownloadBubblePartialViewEnabled,
                                   false);
   Browser* browser = nullptr;

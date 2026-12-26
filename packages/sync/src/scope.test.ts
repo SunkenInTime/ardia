@@ -630,6 +630,34 @@ test("an idle Mac writes nothing and still clears the files its snapshot covers"
   assert.equal(folder.fileCount(), 20);
 });
 
+test("a device without a snapshot of its own removes what another device's snapshots cover, and keeps one of each", async () => {
+  const folder = new Folder();
+  const hour = 60 * 60_000;
+  const quiet: ScopeOptions = { pruneGrace: hour, compactAfterFiles: 1000 };
+  const writer = new Device("writer", folder, quiet);
+  const other = new Device("other", folder, quiet);
+  const kinds = () => [...folder.scope("s").values()].map((e) => (JSON.parse(e.payload) as { kind: string }).kind);
+  const snapshotOf = (device: Device) => compact(device.state, folder.transport(device.id), "s", device.id, folder.now, { ...quiet, pruneGrace: Infinity }, true);
+  for (let i = 0; i < 6; i++) {
+    writer.store.set(`x:${i}`, i);
+    await writer.sync();
+    if (i % 3 === 2) await snapshotOf(writer);
+  }
+  await other.sync();
+  await snapshotOf(writer);
+  await other.sync();
+  assert.deepEqual(kinds().sort(), [...Array(6).fill("log"), ...Array(3).fill("snapshot")]);
+  folder.now += hour - 1;
+  await other.sync();
+  assert.equal(folder.fileCount(), 9);
+  folder.now += 1;
+  await other.sync();
+  assert.deepEqual(kinds(), ["snapshot", "snapshot"]);
+  const joining = new Device("joining", folder, quiet);
+  await joining.sync();
+  assert.deepEqual(snapshot(joining), snapshot(writer));
+});
+
 function barrier(count: number) {
   let arrived = 0;
   let release!: () => void;

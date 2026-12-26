@@ -1,0 +1,21 @@
+id: own-program-started-in-test
+valid:
+  - '#[test] fn runs() { crate::spawn::spawn(&mut Command::new(&tool)).unwrap(); }'
+  - '#[test] fn runs() { let mut tool = std::process::Command::new(&path); crate::spawn::spawn(&mut tool).unwrap(); }'
+  - '#[test] fn runs() { Command::new("sh").arg(&path).status().unwrap(); }'
+  - '#[test] fn runs() { Command::new(std::env::current_exe().unwrap()).status().unwrap(); }'
+  - '#[test] fn runs() { let exe = std::env::current_exe().unwrap(); Command::new(&exe).status().unwrap(); }'
+  - 'fn start(tool: &Path) { Command::new(tool).spawn().unwrap(); }'
+  - '#[test] fn runs() { let mut tool = Command::new(&path); retry_busy(|| tool.spawn(), |_| {}).unwrap(); }'
+  - '#[cfg(test)] mod tests { fn start(path: &Path) -> io::Result<Child> { let mut tool = Command::new(path); crate::spawn::spawn(&mut tool) } }'
+  - '#[test] fn runs() { let exe = std::env::current_exe().unwrap(); let folder = tempdir().unwrap(); for _ in 0..2 { Command::new(&exe).arg(folder.path()).status().unwrap(); } }'
+invalid:
+  - '#[test] fn runs() { Command::new(&tool).spawn().unwrap(); }'
+  - '#[cfg(test)] mod tests { fn run(tool: &Path) { let mut run = std::process::Command::new(tool); run.output().unwrap(); } }'
+  - '#[test] fn runs() { crate::spawn::spawn(&mut Command::new(&tool)).unwrap(); Command::new(&other).spawn().unwrap(); }'
+  - '#[test] fn runs() { let mut good = Command::new(&tool); crate::spawn::spawn(&mut good).unwrap(); let mut bad = Command::new(&other); bad.spawn().unwrap(); }'
+  - '#[test] fn runs() { let exe = std::env::current_exe().unwrap(); Command::new(&exe).status().unwrap(); Command::new(&tool).status().unwrap(); }'
+  - '#[test] fn runs() { let mut tool = Command::new(&path); tool.spawn().unwrap(); retry_busy(|| tool.spawn(), |_| {}).unwrap(); }'
+  - '#[test] fn runs() { let exe = std::env::current_exe().unwrap(); let exe = dir.join("prog"); Command::new(&exe).status().unwrap(); }'
+  - '#[test] fn runs() { { let exe = std::env::current_exe().unwrap(); } let exe = dir.join("prog"); Command::new(&exe).status().unwrap(); }'
+  - '#[test] fn runs() { let exe = std::env::current_exe().unwrap(); { let exe = dir.join("prog"); Command::new(&exe).status().unwrap(); } }'

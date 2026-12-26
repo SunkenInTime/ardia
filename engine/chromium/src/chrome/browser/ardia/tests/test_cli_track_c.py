@@ -42,6 +42,39 @@ class CliTrackCTests(unittest.TestCase):
             "track c interceptor scenarios passed",
         )
 
+    def test_a_queued_dialog_takes_the_clients_answer_and_never_waits_without_one(self):
+        source = (ROOT / "ac_cli_tab_interceptors.cc").read_text()
+
+        def member(signature):
+            start = source.index("  " + signature)
+            line = source.index("\n", start)
+            if source[start:line].endswith("}"):
+                return source[start:line]
+            return source[start:source.index("\n  }", start) + 4]
+
+        begins = source.index("  explicit TabInterceptorHost(")
+        constructor = source[begins:source.index("\n\n", begins)]
+        self.assertIn("content::DevToolsAgentHost::AddObserver(this);", constructor)
+        public = [member(signature) for signature in (
+            "~TabInterceptorHost(", "void SetPolicy(", "bool AnswerDialog(", "bool HandleJavaScriptDialog(",
+            "void DevToolsAgentHostDetached(", "void CancelDialogs(", "void WebContentsDestroyed(",
+            "void DidFinishNavigation(",
+        )]
+        private = [member("struct PendingDialog {") + ";"] + [member(signature) for signature in (
+            "bool QueuesDialogs(", "void EvictAnsweredDialogIfFull(", "void HandleDialog(", "void OnDialogTimeout(",
+            "bool EndDialog(", "void CancelAllPendingDialogs(", "void MarkAnswered(",
+        )]
+        public, private = ([part.replace("TabInterceptorHost", "DialogHost") for part in parts]
+                           for parts in (public, private))
+        with tempfile.TemporaryDirectory() as directory:
+            for name, parts in (("public", public), ("private", private)):
+                (pathlib.Path(directory) / f"dialog_host_{name}.inc").write_text("\n\n".join(parts) + "\n")
+            self.run_binary(
+                [TRACK_C_STUBS / "dialog_queue_scenarios.cc"],
+                [directory, TRACK_C_STUBS, FASTPATHS_STUBS, ARDIACORE, ROOT.parents[2]],
+                "track c dialog queue scenarios passed",
+            )
+
     def test_mac_close_uses_the_browser_dialog_until_the_user_answers(self):
         delegate = (ARDIACORE / "ardia/core/ac_web_contents_delegate.mm").read_text()
         signature = "ACWebContentsDelegate::GetJavaScriptDialogManager("
@@ -173,6 +206,9 @@ int main() {
         gpui_return = linux_host.index("if (ardiacore::StartLinuxAppHost()) return;")
         for hook in (
             "ardia::InstallCliTabInterceptors();",
+            "ardia::InstallCliNetworkRing();",
+            "ardia::InstallCliVisibleTabs();",
+            "ardia::InstallCliConsoleRing();",
             "ardiacore::InstallLinuxAgentPermissionPrompts();",
             "g_ardia_will_create_subresource_url_loader_factory =",
             "g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;",

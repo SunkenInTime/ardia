@@ -342,5 +342,5 @@ fn page_menus_are_unknown_and_choose_stays_out_of_the_catalog() {
         assert!(names.iter().any(|n| n == name), "{name} is listed");
     }
     assert!(!names.iter().any(|n| n == "menus.choose"));
-    assert!(crate::control_protocol::is_method("menus.choose"));
+    assert!(table::find("menus.choose").is_some());
 }

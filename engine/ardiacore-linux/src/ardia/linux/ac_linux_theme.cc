@@ -16,9 +16,9 @@ LinuxTheme::~LinuxTheme() { Reset(); }
 
 base::DictValue LinuxTheme::Snapshot() const {
   auto* contents = lease_ ? lease_->contents() : nullptr;
-  auto color = contents ? contents->GetThemeColor() : std::nullopt;
-  if (!color && contents && sampled_ && sampled_document_.AsRenderFrameHostIfValid() == contents->GetPrimaryMainFrame())
+  if (contents && sampled_ && sampled_document_.AsRenderFrameHostIfValid() == contents->GetPrimaryMainFrame())
     return base::DictValue().Set("themeColor", sampled_->first).Set("themeColorSource", sampled_->second);
+  auto color = contents ? contents->GetThemeColor() : std::nullopt;
   if (!color) return base::DictValue().Set("themeColor", base::Value()).Set("themeColorSource", base::Value());
   return base::DictValue().Set("themeColor", base::StringPrintf("#%02x%02x%02x",
       SkColorGetR(*color), SkColorGetG(*color), SkColorGetB(*color))).Set("themeColorSource", "meta");

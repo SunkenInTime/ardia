@@ -151,7 +151,6 @@ fn test_module() -> HostModule {
             |_, responder| responder.reject("denied by host"),
         )
         .event("tick", "number")
-        .with_doc("tick", "Fires whenever the host ticks.")
 }
 
 const HOST_APP: &str = r#"
@@ -459,7 +458,7 @@ fn generated_dts_covers_ui_jsx_widgets_and_host_modules() {
         "export function add(a: number, b: number): number;",
         "export function later(value: string): Promise<string>;",
         "export const tick: { on(callback: (payload: number) => void): () => void };",
-        "/** Fires whenever the host ticks. */",
+        "/** A host module used by the ardia-shell tests. */",
     ] {
         assert!(dts.contains(needle), "missing {needle:?} in\n{dts}");
     }

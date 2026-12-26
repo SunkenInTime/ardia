@@ -85,7 +85,7 @@ Pick the single blessed primitive from `crates/ardia-ui/src/primitives/` before 
 | Close / dismiss `×` button | `CloseButton::new(id, p)` (solid/scrim, no glass on tiny `×`) | Inline `Icon::XMark` click handler |
 | Floating menu / popover container | `popover(id, p.glass, popover_width::*, p)` or `glass_panel(id, p.glass, radius::card(), p)` | Raw `liquid_glass()`, raw `visual_effect()`, or hardcoded `glass = true` |
 | Modal dialog / sheet | `Dialog::new` / `Dialog::sheet` + `panel_surface` (`SheetSize::Xs..Xl`) | Custom centered overlay card with bespoke scrim |
-| Menu item inside a popover | `MenuRow::new(id, title, p)` (plain hover/selected wash — **no** `.glass_fill()`) | Custom flex row inside popover or glass-on-glass row |
+| Menu item inside a popover | `MenuRow::new(id, title, p)` (plain hover/selected wash, no glass) | Custom flex row inside popover or glass-on-glass row |
 | Selectable list item (pages/panels) | `ListRow::new(id, p)` | Bespoke hover-tracked `div()` per page |
 | Form controls | `Toggle`, `Slider`, `Segmented`, `Checkbox`, `radio()`, `Select`, `PopUp`, `field_box` / `text_field_box` / `search_field_box` | Custom switches, selects, or input borders |
 | Tooltip | `tooltip(text, p)` (a `TooltipView` on a solid high-contrast plate, never Liquid Glass); `tooltip_above_plate_raw(text, p)` only where a GPUI tooltip cannot attach | A hand-built tooltip plate |

@@ -205,6 +205,7 @@ struct SearchFieldContent: View {
   let query: SearchQuery
   let wantsFocus: Bool
   let selectAllToken: Int
+  let landingToken: Int
   let fontScale: CGFloat
   let accent: Color
   let controls: SearchFieldControls
@@ -223,6 +224,7 @@ struct SearchFieldContent: View {
           wantsFocus: wantsFocus,
           selectsAllOnFocus: query.context.currentPage != nil,
           selectAllToken: selectAllToken,
+          landingToken: landingToken,
           fontSize: FixedFont.searchField.scaledSize(fontScale: fontScale),
           incognito: query.incognito,
           accent: accent,

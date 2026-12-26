@@ -1,6 +1,0 @@
-{
-  "source": "crates/ardia-state/src/persistence/windows.rs",
-  "stubs": {
-    "sync_dir": "tracked:#13612"
-  }
-}

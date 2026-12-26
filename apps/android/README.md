@@ -1,7 +1,8 @@
 # Ardia for Android
 
 The native app uses Compose, WebView and the Rust mobile core. The default build installs as Ardia Rust
-(`com.shivamhwp.ardiarust`) alongside Expo. The release workflow still ships Expo.
+(`com.shivamhwp.ardiarust`), beside the released app. `android-release.yml` ships this app as
+`com.ardia.browser.android`, in place of the older Expo app.
 
 ## Build
 
@@ -96,6 +97,13 @@ A page counts as using the camera or microphone from the moment it is allowed to
 after a call is over, because WebView doesn't report when a page stops capturing (`PagesInUse`, #13855). Such a page, or one
 playing an audio or video element aloud, is also never unloaded for memory (#14406). Sound made only with Web Audio
 isn't heard (#13833).
+
+## Retrying a download
+
+Retry opens the address in a background tab. `DownloadRetries` remembers which failed download the tab is for. Once the
+tab asks for the file it closes again and leaves the Archive, unless it showed a page before. The failed row goes when the
+retried download starts, not at the tap, so a declined retry can be tried again. iPhone does the same (`DownloadRetry.swift`),
+but keeps the last Incognito tab open: closing it ends Incognito, which deletes its downloads.
 
 ## Download addresses
 

@@ -21,10 +21,10 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/thread_pool.h"
+#include "chrome/browser/ardia/ac_container_clears.h"
 #include "chrome/browser/ardia/ac_storage_clears.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/ardia_container_note.h"
-#include "content/public/browser/browsing_data_filter_builder.h"
 #include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/site_instance.h"
@@ -32,10 +32,6 @@
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_contents.h"
 #include "crypto/hash.h"
-#include "mojo/public/cpp/bindings/callback_helpers.h"
-#include "services/network/public/mojom/clear_data_filter.mojom.h"
-#include "services/network/public/mojom/cookie_manager.mojom.h"
-#include "services/network/public/mojom/network_context.mojom.h"
 #include "ui/base/page_transition_types.h"
 
 namespace ardia {
@@ -93,81 +89,6 @@ content::StoragePartitionConfig DomainConfig(Profile* profile,
                                                  std::string(), false);
 }
 
-std::unique_ptr<content::BrowsingDataFilterBuilder> SiteFilter(
-    const std::string& domain) {
-  if (domain.empty()) {
-    return nullptr;
-  }
-  auto filter = content::BrowsingDataFilterBuilder::Create(
-      content::BrowsingDataFilterBuilder::Mode::kDelete);
-  filter->AddRegisterableDomain(domain);
-  return filter;
-}
-
-void ReportAllSucceeded(base::OnceCallback<void(bool)> done,
-                        std::vector<bool> outcomes) {
-  std::move(done).Run(std::ranges::find(outcomes, false) == outcomes.end());
-}
-
-void IgnoreOutcome(base::OnceClosure done, bool) {
-  std::move(done).Run();
-}
-
-void ClearPartition(content::StoragePartition* partition,
-                    uint32_t mask,
-                    bool cache,
-                    base::Time begin,
-                    base::Time end,
-                    const std::string& domain,
-                    base::OnceCallback<void(bool)> done) {
-  const std::unique_ptr<content::BrowsingDataFilterBuilder> filter =
-      SiteFilter(domain);
-  base::RepeatingCallback<void(bool)> barrier = base::BarrierCallback<bool>(
-      (mask ? 1 : 0) + (cache ? 2 : 0),
-      base::BindOnce(&ReportAllSucceeded, std::move(done)));
-  if (mask) {
-    partition->ClearData(mask, filter.get(), {},
-                         filter ? filter->BuildCookieDeletionFilter()
-                                : network::mojom::CookieDeletionFilter::New(),
-                         false, begin, end, base::BindOnce(barrier, true));
-  }
-  if (cache) {
-    partition->GetNetworkContext()->ClearHttpCache(
-        begin, end, filter ? filter->BuildNetworkServiceFilter() : nullptr,
-        mojo::WrapCallbackWithDropHandler(base::BindOnce(barrier, true),
-                                          base::BindOnce(barrier, false)));
-    partition->ClearCodeCaches(
-        begin, end,
-        filter ? filter->BuildUrlFilter()
-               : base::RepeatingCallback<bool(const GURL&)>(),
-        base::BindOnce(barrier, true));
-  }
-}
-
-void ClearNetworkData(content::StoragePartition* partition,
-                      base::OnceCallback<void(bool)> done) {
-  constexpr size_t kCalls = 9;
-  base::RepeatingCallback<void(bool)> barrier = base::BarrierCallback<bool>(
-      kCalls, base::BindOnce(&ReportAllSucceeded, std::move(done)));
-  const auto answer = [&barrier] {
-    return mojo::WrapCallbackWithDropHandler(base::BindOnce(barrier, true),
-                                             base::BindOnce(barrier, false));
-  };
-  network::mojom::NetworkContext* network = partition->GetNetworkContext();
-  network->CloseAllConnections(answer());
-  network->ClearHttpAuthCache(base::Time(), base::Time::Max(), nullptr,
-                              answer());
-  network->ClearCorsPreflightCache(nullptr, answer());
-  network->ClearReportingCacheReports(nullptr, answer());
-  network->ClearReportingCacheClients(nullptr, answer());
-  network->ClearNetworkErrorLogging(nullptr, answer());
-  network->ClearTrustTokenData(nullptr, answer());
-  network->ClearSharedDictionaryCache(base::Time(), base::Time::Max(), nullptr,
-                                      answer());
-  network->ClearNetworkingHistoryBetween(base::Time(), base::Time::Max(),
-                                         answer());
-}
-
 using OutcomesCallback = base::OnceCallback<void(std::vector<bool>)>;
 
 void AddOutcome(OutcomesCallback done, std::vector<bool> outcomes, bool added) {
@@ -179,14 +100,14 @@ void ClearNetworkDataOfLoaded(base::WeakPtr<Profile> profile,
                               content::StoragePartitionConfig config,
                               OutcomesCallback done,
                               std::vector<bool> outcomes) {
-  content::StoragePartition* loaded =
-      profile ? profile->GetStoragePartition(config, false) : nullptr;
+  content::StoragePartition* loaded = LoadedPartition(profile, config);
   if (!loaded) {
     AddOutcome(std::move(done), std::move(outcomes), false);
     return;
   }
-  ClearNetworkData(loaded, base::BindOnce(&AddOutcome, std::move(done),
-                                          std::move(outcomes)));
+  ClearNetworkData(
+      std::move(profile), loaded,
+      base::BindOnce(&AddOutcome, std::move(done), std::move(outcomes)));
 }
 
 void NoteDeletionOfLoaded(base::WeakPtr<Profile> profile,
@@ -252,10 +173,7 @@ void DropNoteUnlessCleared(base::WeakPtr<Profile> profile,
 }
 
 void ClearContainerDomains(base::WeakPtr<Profile> profile,
-                           uint32_t mask,
-                           bool clear_cache,
-                           base::Time begin,
-                           std::string site_domain,
+                           ContainerClearRequest request,
                            base::OnceCallback<void(bool)> done,
                            ContainersOnDisk on_disk) {
   if (!profile) {
@@ -290,8 +208,8 @@ void ClearContainerDomains(base::WeakPtr<Profile> profile,
       barrier.Run(false);
       continue;
     }
-    ClearPartition(
-        partition, mask, clear_cache, begin, base::Time::Max(), site_domain,
+    ClearPartitionAndNetworkState(
+        profile, partition, request,
         deleted ? base::BindOnce(&DropNoteUnlessCleared, profile, domain,
                                  barrier)
                 : base::OnceCallback<void(bool)>(barrier));
@@ -455,8 +373,8 @@ void ClearContainer(Profile* profile,
     std::move(done).Run(false);
     return;
   }
-  ClearPartition(partition, request.mask, request.cache, request.begin,
-                 request.end, request.domain, std::move(done));
+  ClearPartitionAndNetworkState(profile->GetWeakPtr(), partition, request,
+                                std::move(done));
 }
 
 void ClearContainerPartitionsWithOutcome(
@@ -465,10 +383,14 @@ void ClearContainerPartitionsWithOutcome(
     base::Time begin,
     const std::string& domain,
     base::OnceCallback<void(bool)> done) {
-  const uint32_t mask = PartitionMaskFor(remover_mask);
-  const bool clear_cache =
+  ContainerClearRequest request;
+  request.mask = PartitionMaskFor(remover_mask);
+  request.cache =
       (remover_mask & content::BrowsingDataRemover::DATA_TYPE_CACHE) != 0;
-  if (!profile || profile->IsOffTheRecord() || (!mask && !clear_cache)) {
+  request.begin = begin;
+  request.domain = domain;
+  if (!profile || profile->IsOffTheRecord() ||
+      (!request.mask && !request.cache)) {
     std::move(done).Run(true);
     return;
   }
@@ -477,18 +399,8 @@ void ClearContainerPartitionsWithOutcome(
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
       base::BindOnce(&FindContainersOnDisk, root),
-      base::BindOnce(&ClearContainerDomains, profile->GetWeakPtr(), mask,
-                     clear_cache, begin, domain, std::move(done)));
-}
-
-void ClearContainerPartitions(Profile* profile,
-                              uint64_t remover_mask,
-                              base::Time begin,
-                              const std::string& domain,
-                              base::OnceClosure done) {
-  ClearContainerPartitionsWithOutcome(
-      profile, remover_mask, begin, domain,
-      base::BindOnce(&IgnoreOutcome, std::move(done)));
+      base::BindOnce(&ClearContainerDomains, profile->GetWeakPtr(),
+                     std::move(request), std::move(done)));
 }
 
 void DeleteContainerPartition(Profile* profile,

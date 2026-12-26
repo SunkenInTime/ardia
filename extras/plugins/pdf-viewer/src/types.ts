@@ -10,7 +10,7 @@ export type RowSetting = 1 | 2 | 4 | 8 | "auto";
 export type SidebarTab = "pages" | "outline" | "notes" | "layers" | "info";
 export type Status = "idle" | "loading" | "password" | "ready" | "error";
 export type Granularity = "char" | "word" | "line";
-export type ErrorKind = "open" | "save" | "print" | "export" | "edit" | "ocr" | "find" | "attachment";
+export type ErrorKind = "open" | "save" | "print" | "export" | "edit" | "ocr" | "find" | "attachment" | "signature";
 
 export type DocInfo = {
   docId: string;

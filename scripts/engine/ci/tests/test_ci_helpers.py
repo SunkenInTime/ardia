@@ -1949,6 +1949,24 @@ class TimeoutTest(unittest.TestCase):
             self.assertEqual(exit_status.exception.code, 137)
 
 
+    def test_timeout_still_acts_on_a_signal_that_does_not_wake_its_wait(self):
+        missed = (
+            "import runpy, signal, sys, threading, time\n"
+            "threading.Thread(target=time.sleep, args=(60,), daemon=True).start()\n"
+            "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM, signal.SIGTERM})\n"
+            "sys.argv = sys.argv[1:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        unblocked = "import os, signal, sys; signal.pthread_sigmask(signal.SIG_SETMASK, []); os.execvp(sys.argv[1], sys.argv[1:])"
+        for seconds, stop, status in (("1", "", 124), ("60", "kill -TERM $PPID; ", 143)):
+            with self.subTest(status=status):
+                result = subprocess.run(
+                    [sys.executable, "-c", missed, str(CI / "bin/timeout"), seconds, sys.executable, "-c", unblocked, "sh", "-c", f"sleep 0.5; {stop}sleep 12; echo finished"],
+                    capture_output=True, text=True, timeout=60,
+                )
+                self.assertEqual((result.returncode, result.stdout), (status, ""), result.stderr)
+
+
 class TreePlatformTest(Scratch):
     def tree(self, *args):
         env = {k: v for k, v in os.environ.items() if not k.startswith("AC_")}

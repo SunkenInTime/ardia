@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+import contextlib
+import importlib.machinery
+import importlib.util
+import os
+import pathlib
+import re
+import shutil
+import sys
+
+HELP = """Builds Ardia.app for each side of a before/after film on CI's macOS, and builds the before side of one commit only once:
+later film runs download it.
+
+Supported runner: --runner macos only (macOS 27, arm64). before and after refuse every other system, including --runner macos-26
+and --runner macos-15.
+
+  scripts/agent/film-macos-app find --before REF             here: prints --download RUN/NAME, or nothing if none is kept
+  scripts/agent/film-macos-app before --before SHA --out DIR on the runner: the kept app, else a build that is kept
+  scripts/agent/film-macos-app after --out DIR               on the runner: builds the checkout the same way, never kept
+
+  before=$(git merge-base HEAD origin/main)
+  scripts/agent/run --ci --runner macos --artifact target/film $(scripts/agent/film-macos-app find --before "$before") -- \\
+    bash my-film.sh "$before"
+
+with these lines in my-film.sh:
+  scripts/agent/film-macos-app before --before "$1" --out target/before
+  scripts/agent/film-macos-app after --out target/after
+  scripts/agent/film-flow --scenario NAME --before target/before/Ardia.app --after target/after/Ardia.app --out target/film/film.mp4
+
+Each writes DIR/Ardia.app, a debug build. A before build checks its commit out in the runner's checkout, where the restored Cargo
+cache fits, and then puts the film's commit back. An app whose own engine isn't in its commit's prebuilt-engines.tsv gets the
+newest one there, so both sides film the same engine. A before app is kept for 3 days under a name made of its full commit, which pins the
+sources, toolchain and engine, and a hash of this script and film-linux-app, which hold the build command, flags and runner
+system. Only runs of main's Agent check workflow count, and a download that is missing, incomplete or altered is built again."""
+
+HERE = pathlib.Path(__file__).resolve().parent
+SHARED = HERE / "film-linux-app"
+BUILD = ("scripts/build-gpui-macos.sh", "--brand", "dev")
+BUILD_ENV = {
+    "CARGO_INCREMENTAL": "1",
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_DEV_OPT_LEVEL": "0",
+    "CARGO_PROFILE_DEV_CODEGEN_UNITS": "128",
+    "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS": "-C link-arg=-Wl,-no_deduplicate",
+}
+BUNDLE = "Ardia.app"
+ENGINES = "packages/ardiacore/prebuilt-engines.tsv"
+
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("film_linux_app", str(SHARED))
+film = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(film)
+
+
+@contextlib.contextmanager
+def in_place(sha, name):
+    if film.output("git", "status", "--porcelain", "--untracked-files=no"):
+        raise film.Problem("before is built in this checkout, and it has changed files; build before first, or commit them")
+    head = film.output("git", "rev-parse", "HEAD")
+    try:
+        film.output("git", "checkout", "-q", "--detach", sha)
+        times = film.target_dir() / "gpui-source-times.json"
+        film.output(sys.executable, "-I", film.ROOT / ".agent-check-tools/scripts/ci/gpui-cache-times.py", "restore", sha, times)
+        yield film.ROOT
+    finally:
+        film.output("git", "checkout", "-q", "--detach", head)
+
+
+def engine(tree):
+    key = film.output(tree / "engine/engine-key.sh", "--platform", "macos", "HEAD", cwd=tree)
+    rows = [line.split("\t") for line in (tree / ENGINES).read_text().splitlines() if re.match(r"[0-9a-f]{40}\t", line)]
+    if not rows:
+        raise film.Problem(f"{ENGINES} lists no engine")
+    row = next((row for row in rows if row[0] == key), rows[-1])
+    if row[0] != key:
+        print(f"film-macos-app: {ENGINES} has no engine {key[:12]}, so this app gets its newest, {row[0][:12]}; later engine changes aren't in the film", file=sys.stderr)
+    cache = pathlib.Path(os.environ["RUNNER_TEMP"]) / "film-macos-app-engines" / row[2]
+    cache.mkdir(parents=True, exist_ok=True)
+    (cache / "engine.tsv").write_text("\t".join([key, *row[1:3], (row[3:] or row)[0]]) + "\n")
+    return {"ARDIACORE_ENGINE_TABLE": str(cache / "engine.tsv"), "ARDIA_ENGINE_CACHE": str(cache)}
+
+
+def build(tree, target, env):
+    out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "film-macos-app-build"
+    film.output(*BUILD, "--out", out, cwd=tree, env={**env, **BUILD_ENV, **engine(tree), "CARGO_TARGET_DIR": str(target)})
+    return out / BUNDLE
+
+
+def keep(bundle, archive):
+    film.output("tar", "-cf", archive, "-C", bundle.parent, bundle.name)
+
+
+def place(built, out):
+    shutil.rmtree(out / BUNDLE, ignore_errors=True)
+    if built.is_dir():
+        shutil.move(str(built), str(out / BUNDLE))
+    else:
+        film.output("tar", "-xf", built, "-C", out.resolve())
+    return out / BUNDLE
+
+
+film.APP = film.App(
+    name="film-macos-app",
+    cpu="arm64",
+    runner="macos",
+    system=("Darwin", "arm64", "macos", "27"),
+    help=HELP,
+    recipe=(SHARED, __file__),
+    file="Ardia.app.tar",
+    checkout=in_place,
+    build=build,
+    keep=keep,
+    place=place,
+)
+
+if __name__ == "__main__":
+    sys.exit(film.main())

@@ -17,6 +17,7 @@ use crate::DirectXRenderer;
 /// fit it.
 pub(crate) fn release_tiles(renderer: &mut DirectXRenderer) {
     renderer.fast_frame.layers.clear();
+    renderer.fast_frame.frame_blur = Default::default();
 }
 
 #[cfg(test)]

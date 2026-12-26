@@ -5,11 +5,12 @@ use ardia_ui::UtilityWindowKind;
 use gpui::{AnyWindowHandle, App, Window};
 
 use crate::coordinator::AppCoordinator;
-use crate::shell::{DownloadsQuestion, Shell, ShellBackend, ShellMode};
+use crate::shell::{Shell, ShellBackend, ShellMode};
 
 impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Quit", "quit");
     const SHOW_ONBOARDING_INTRO: bool = false;
+    const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
 
     fn install_controls(cx: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {
         ardia_ui::alert::install_prompt_builder(cx);
@@ -26,25 +27,11 @@ impl ShellBackend for Shell {
     }
 
     fn utility_placement(
-        kind: UtilityWindowKind,
+        kind: ardia_ui::UtilityWindowKind,
         data_dir: Option<&std::path::Path>,
         cx: &App,
     ) -> Option<ardia_ui::UtilityPlacement> {
         crate::window_frames::saved_utility_placement(kind, data_dir, false, cx)
-    }
-
-    fn show_downloads(
-        question: &DownloadsQuestion,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> futures::channel::oneshot::Receiver<usize> {
-        ardia_ui::host::confirmation_prompt(
-            false,
-            &question.detail,
-            &question.leave,
-            &question.keep,
-        )
-        .show(window, cx, &question.title)
     }
 
     fn install_identity(_: &mut App) {}

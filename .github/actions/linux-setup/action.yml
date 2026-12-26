@@ -1,10 +1,6 @@
 name: Linux setup
 description: Installs the Ubuntu packages, Node and pnpm the Linux checks and package jobs need, then the workspace
 inputs:
-  packages:
-    description: Extra apt packages
-    required: false
-    default: ""
   cache-key:
     description: Part of the apt cache's key, for a job whose later steps install more with scripts/linux/apt-install.sh only on some runs
     required: false
@@ -27,12 +23,11 @@ runs:
       name: Ubuntu package cache key
       shell: bash
       env:
-        EXTRA_PACKAGES: ${{ inputs.packages }}
         CACHE_KEY: ${{ inputs.cache-key }}
       run: |
         set -euo pipefail
         . /etc/os-release
-        packages=$(printf '%s %s' "clang pkg-config patch fakeroot xz-utils unzip curl util-linux openssl dbus dbus-x11 libnss3-tools gnome-keyring python3-gi gir1.2-glib-2.0 libglib2.0-dev" "$EXTRA_PACKAGES" | tr -s '[:space:]' ' ')
+        packages="clang pkg-config patch fakeroot xz-utils unzip curl util-linux openssl dbus dbus-x11 libnss3-tools gnome-keyring python3-gi gir1.2-glib-2.0 libglib2.0-dev"
         list=$(tr ' ' '\n' <<<"$packages" | sed '/^$/d' | sort -u | sha256sum | cut -c1-16)
         { echo "prefix=apt-v1-$ID-$VERSION_ID-$(uname -m)-$GITHUB_JOB${CACHE_KEY:+-$CACHE_KEY}-$list-"; echo "week=$(date -u +%G-%V)"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
         echo "ARDIA_APT_CACHE=$HOME/.cache/ardia-apt" >> "$GITHUB_ENV"

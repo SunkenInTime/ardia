@@ -2,12 +2,22 @@ use std::path::Path;
 use std::sync::Arc;
 
 use ardia_state::{Action, BrowserStore, TabId};
+use ardia_ui::plugins::model::{PluginRemoval, RemovalIdentity};
 use parking_lot::Mutex;
 use serde_json::Value;
 
 use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
 use super::manager::ManagerConfig;
+use super::settings_route::Route;
 use super::ui::{UiOp, UiSink};
+
+impl Route<'_> {
+    pub fn remove(&self, name: &str, confirmed: &RemovalIdentity) -> PluginRemoval {
+        let manager = self.v3.expect("a plugin manager");
+        futures::executor::block_on(manager.remove_in_background(name, confirmed))
+            .expect("the removal answers")
+    }
+}
 
 impl ManagerConfig {
     pub fn isolated(

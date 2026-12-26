@@ -151,7 +151,11 @@ impl WatchHub {
 
     fn global() -> &'static Self {
         let hub = WATCH_HUB.get_or_init(|| WatchHub::new(read_memory_now()));
-        hub.start_with(platform::start_notifications, platform::read);
+        if cfg!(test) {
+            hub.start_with(|| true, || hub.snapshot());
+        } else {
+            hub.start_with(platform::start_notifications, platform::read);
+        }
         hub
     }
 
@@ -375,6 +379,17 @@ mod tests {
         assert!(!low_power_forced(true, Some("appMenu")));
         assert!(!low_power_forced(true, None));
         assert!(!low_power_forced(false, Some("lowPowerMode")));
+    }
+
+    #[test]
+    fn unit_tests_never_hear_about_this_machines_power() {
+        let hub = hub();
+        let heard = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&heard);
+        let _watch = hub.watch(Arc::new(move || seen.store(true, Ordering::SeqCst)));
+        hub.refresh_with(hub.power_reader.get().expect("a started hub"));
+        assert!(!heard.load(Ordering::SeqCst));
+        assert!(hub.snapshot().power_unread);
     }
 
     #[test]

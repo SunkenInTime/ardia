@@ -37,6 +37,11 @@ export function pressAsLinux(params) {
   return { ...params, actions };
 }
 
+function withoutNative(params) {
+  if (!Array.isArray(params?.actions)) return params;
+  return { ...params, actions: params.actions.map(({ native, ...action }) => action) };
+}
+
 export function screenPainted(grey) {
   let low = 255;
   let high = 0;
@@ -99,7 +104,7 @@ export async function stop(child, signal, timeoutMs = 10_000) {
 export function linuxDeps() {
   const recordings = new Map();
   return {
-    asPressed: pressAsLinux,
+    asPressed: (params) => withoutNative(pressAsLinux(params)),
     appVersion: () => {
       throw new Error("this scenario marks release notes as seen, which a Linux package can't be asked for yet");
     },

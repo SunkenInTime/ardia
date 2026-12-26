@@ -9,6 +9,7 @@ import {
   ACCEPTED_RISK_LISTS,
   annotationSkipMarkers,
   helpExempt,
+  jsOutputReadAtExit,
   jsRcShells,
   jsSkipMarkers,
   jsSleeps,
@@ -25,7 +26,7 @@ import {
 } from "../scripts/conventions/houseRules.mjs";
 import { embeddedToSource, scanHashSimple, scanMarkup, scanPowerShell, scanPython, scanShell, scanYaml } from "../scripts/conventions/scanners.mjs";
 
-const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
+const RULES = ["native-loops", "size", "env", "naming", "comments", "file-names", "bare-sleep", "bash-rc", "exit-output", "mkdir-lock", "mktemp-cd", "test-folder", "expiring-skip", "docker-digest"];
 const SIZE_CAP = { js: 400, native: 600 };
 const GENERATED = new Set([".github/pdd-kit/trust-gate.mjs"]);
 const ONE_INJECTED_SCRIPT = new Set(["packages/ardiacore/ios/page_script.js"]);
@@ -41,6 +42,9 @@ const ENGINE_ENV_READS = {
 
 const APP_SRC = "apps/browser/src/";
 const BASELINE_PATH = `${APP_SRC}conventions-baseline.json`;
+const tiedToOneRepository = spawnSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).stdout.trim().split("\n");
+for (const name of tiedToOneRepository) if (!name.startsWith("GIT_CONFIG_")) delete process.env[name];
+
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const ONLY_AT = process.argv.indexOf("--only");
 const ARGS = ONLY_AT >= 0 ? process.argv.slice(0, ONLY_AT) : process.argv;
@@ -477,7 +481,11 @@ function houseRules(path, src, lang, parts, add, markers) {
     for (const part of parts) if (part.lang === "js" && part.src === src) add("test-folder", path, [...part.code.matchAll(/\bmkdtemp(?:Sync)?\s*\(/g)].length);
   }
   if (TEST_FILE.test(path)) {
-    for (const part of parts) if (part.lang === "js") add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
+    for (const part of parts) {
+      if (part.lang !== "js") continue;
+      add("bash-rc", path, jsRcShells(part.code, part.codeAndStrings));
+      add("exit-output", path, jsOutputReadAtExit(part.code, part.codeAndStrings));
+    }
   }
   for (const part of parts) {
     if (part.lang !== "shell") continue;
@@ -885,6 +893,25 @@ if (ARGS.includes("--expired")) {
     assert.equal(rc('spawnSync("bash", ["-c", s], { env, encoding: "utf8" });\n'), 0);
     assert.equal(rc('spawnSync("sh", ["-c", s], { env: { A: "1" } });\n'), 0);
     assert.equal(rc('spawnSync("bash", ["-c", s], { env: { A: "1" } });\n', "scripts/ci/hello.mjs"), 0);
+  });
+  test("a test that collects a child's output and waits only for its exit counts (#16938)", () => {
+    const early = (wait, path = "scripts/ci/hello.test.mjs", listener = "(chunk) => (stderr += chunk)") =>
+      violationsOf(path, `test("a", async () => {\n  const child = spawn("a");\n  let stderr = "";\n  child.stderr.on("data", ${listener});\n  ${wait}\n  assert.match(stderr, /b/);\n});\n`)["exit-output"] ?? 0;
+    assert.equal(early('await once(child, "exit");'), 1);
+    assert.equal(early('const ended = once(child, "exit").then(([code]) => ({ code, stderr }));'), 1);
+    assert.equal(early('await new Promise((done) => child.on("exit", done));'), 1);
+    assert.equal(early('await once(child, "close");'), 0);
+    assert.equal(early('child.once("exit", note);\n  await once(child, "close");'), 0);
+    assert.equal(violationsOf("scripts/ci/hello.test.mjs", 'async function run() {\n  const child = spawn("a");\n  let said = "";\n  const closed = once(child, "close");\n  await new Promise((done) => {\n    child.stdout.on("data", (chunk) => {\n      said += chunk;\n    });\n    child.once("exit", () => closed.then(done));\n  });\n}\n')["exit-output"] ?? 0, 0);
+    const beside = (body) => `describe("all", () => {\nasync function other() {\n  const child = spawn("b");\n  await once(child, "close");\n}\n${body}\n});\n`;
+    assert.equal(violationsOf("scripts/ci/hello.test.mjs", beside('function start() {\n  const child = spawn("a");\n  let said = "";\n  child.stderr.on("data", (chunk) => {\n    said += chunk;\n  });\n  return once(child, "exit").then(() => said);\n}'))["exit-output"], 1, "another helper's close doesn't count");
+    const nested = (wait) => `async function run() {\n  const child = spawn("a");\n  let stderr = "";\n  child.stderr.on("data", (chunk) => (stderr += chunk));\n  async function other() {\n    const child = spawn("b");\n    await once(child, "close");\n  }\n  await once(child, "${wait}");\n  return stderr;\n}\n`;
+    assert.equal(violationsOf("scripts/ci/hello.test.mjs", nested("exit"))["exit-output"], 1, "nor does a nested helper's own child");
+    assert.equal(violationsOf("scripts/ci/hello.test.mjs", nested("close"))["exit-output"] ?? 0, 0);
+    assert.equal(early('const reap = async () => {\n    const child = spawn("b");\n    await once(child, "exit");\n  };\n  await once(child, "close");'), 0, "a nested helper's exit isn't this child's");
+    assert.equal(early('await once(other, "exit");\n  await finished(child);'), 0);
+    assert.equal(early('await once(child, "exit");', "scripts/ci/hello.test.mjs", "() => armed()"), 0);
+    assert.equal(early('await once(child, "exit");', "scripts/ci/hello.mjs"), 0);
   });
   test("a shell lock taken with a bare mkdir counts, since a SIGKILLed holder leaves it behind (#12194)", () => {
     const locks = (src) => violationsOf("scripts/hello.sh", `#!/bin/bash\n${src}`)["mkdir-lock"] ?? 0;
@@ -1700,6 +1727,20 @@ if (ARGS.includes("--expired")) {
     const files = git(["ls-files", "-z", "--", "apps/iphone/ArdiaUI/Sources", "apps/iphone/ArdiaRuntime/Sources"]).toString().split("\0").filter((path) => path.endsWith(".swift"));
     assert.ok(files.length > 100);
     assert.deepEqual(files.filter((path) => bare(readFileSync(REPO + path, "utf8"))), [], "call stopUnshownPage(ifCanStep:) first, as WebTab.goBack() does");
+  });
+  test("iPhone test suites that serve pages share a few turns, and clearing website data runs alone (#17283)", () => {
+    const clears = /\b(?:forgetStoredBrowsing|removeData)\b/, serves = /\b(?:\w*Server\(\)|NWListener|loadHTMLString|loadSimulatedRequest)/;
+    const unmarked = (text) => scanFile(text, "swift").code.split(/^(?=@Suite\b)/m).filter((suite) => {
+      const marks = suite.split(/\b(?:struct|class|actor|enum)\b/, 1)[0];
+      return marks.startsWith("@Suite") && (clears.test(suite) ? !marks.includes(".clearsWebsiteData") : serves.test(suite) && !marks.includes(".loadsPages"));
+    }).length;
+    assert.equal(unmarked('@Suite("a", .loadsPages)\nstruct A { let s = SiteServer() }\n@Suite("b")\nstruct B { let c = 1 }\n@Suite("c", .clearsWebsiteData)\nstruct C { func d() { forgetStoredBrowsing() } }'), 0);
+    assert.equal(unmarked('final class FileServer { let l: NWListener }\n@Suite("a")\nstruct A { let s = FileServer() }\n@Suite("b", .loadsPages)\nstruct B { func d() { forgetStoredBrowsing() } }'), 2);
+    assert.equal(unmarked('@Suite(\n  "a struct of pages",\n  .loadsPages\n)\nstruct A { let s = SiteServer() }\n@Suite(\n  .clearsWebsiteData\n)\n@MainActor\nstruct B { func d() { forgetStoredBrowsing() } }'), 0);
+    assert.equal(unmarked('@Suite(\n  "a"\n)\nstruct A { let s = SiteServer(), t = x.loadsPages }\n@Suite(\n  .loadsPages\n)\nstruct B { func d() { forgetStoredBrowsing() } }'), 2);
+    const files = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps/iphone/ArdiaRuntime/Tests"]).toString().split("\0").filter((path) => path.endsWith("Tests.swift") && existsSync(REPO + path));
+    assert.ok(files.length > 20);
+    assert.deepEqual(files.filter((path) => unmarked(readFileSync(REPO + path, "utf8"))), [], "add .loadsPages or .clearsWebsiteData to the suite: clearing website data hangs a Back in another suite, and many page suites at once run into their time limits");
   });
   test("the iPhone's Talk to Me notices are for the PhononCore release every iPhone package pins", () => {
     const { revision, version } = JSON.parse(readFileSync(REPO + "apps/iphone/ArdiaUI/Sources/ArdiaSettings/Resources/PhononCrateNotices.json", "utf8"));

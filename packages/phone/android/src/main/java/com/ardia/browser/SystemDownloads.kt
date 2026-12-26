@@ -241,7 +241,7 @@ class SystemDownloads(
                 }
             }
             publishWhileLive(entry, target!!, isLive)
-            return DownloadOutcome.Finished(name, target)
+            return DownloadOutcome.Finished(storedName(target!!) ?: name, target)
         } catch (error: DownloadRefused) {
             target?.let(::discard)
             return DownloadOutcome.Failed(name, error.failure)
@@ -302,13 +302,14 @@ class SystemDownloads(
             mimeType?.let { put(MediaStore.MediaColumns.MIME_TYPE, it) }
         }
         val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: return null
-        val stored = runCatching {
-            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-        }.getOrNull()
-        return uri to (stored ?: name)
+        return uri to (storedName(uri) ?: name)
     }
+
+    private fun storedName(uri: Uri): String? = runCatching {
+        resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
 
     private fun visibleNames(collection: Uri, requestedName: String): Set<String> {
         val base = requestedName.substringBeforeLast('.')

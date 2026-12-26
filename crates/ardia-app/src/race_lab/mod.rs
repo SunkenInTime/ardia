@@ -38,6 +38,21 @@ thread_local! {
     static OFFERS_WEBKIT: Cell<bool> = const { Cell::new(false) };
     pub(crate) static WEBKIT_PAGES: RefCell<std::collections::HashMap<TabId, String>> =
         RefCell::new(std::collections::HashMap::new());
+    static WEBKIT_REPLIES: RefCell<Vec<(TabId, serde_json::Value)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn note_webkit_reply(tab: &TabId, detail: &serde_json::Value) {
+    WEBKIT_REPLIES.with(|replies| replies.borrow_mut().push((tab.clone(), detail.clone())));
+}
+
+pub(crate) fn take_webkit_permissions(origin: &str) -> Vec<(TabId, String)> {
+    WEBKIT_REPLIES
+        .with(RefCell::take)
+        .into_iter()
+        .filter(|(_, detail)| detail["type"] == "permission" && detail["origin"] == origin)
+        .map(|(tab, detail)| (tab, detail["value"].as_str().unwrap_or_default().to_owned()))
+        .collect()
 }
 
 thread_local! {

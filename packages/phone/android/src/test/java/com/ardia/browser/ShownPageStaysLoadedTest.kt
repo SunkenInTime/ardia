@@ -61,6 +61,22 @@ class ShownPageStaysLoadedTest {
     }
 
     @Test
+    fun anUnloadedBackgroundTabAsksForItsAddressAgainWithoutBeingShown() {
+        engine.enterFront()
+        open("shown")
+        val waiting = open("waiting", inBackground = true)
+        engine.discardBackgroundPages()
+        idle()
+        assertFalse(waiting.isLive)
+        assertTrue(engine.loadBehind("waiting", "https://waiting.example/"))
+        idle()
+        assertTrue(waiting.isLive)
+        assertEquals("shown", engine.roster.mostRecent)
+        assertEquals(listOf("https://waiting.example/"), made.getValue("waiting").last().opened)
+        assertFalse(engine.loadBehind("closed", "https://closed.example/"))
+    }
+
+    @Test
     fun goingBackToAnUnloadedTabLoadsItAgain() {
         engine.enterFront()
         val first = open("first")

@@ -1217,7 +1217,8 @@ fn status_bubble(
 }
 
 fn pane_corners(div: gpui::Div, c: &Chrome) -> gpui::Div {
-    let corner = px(c.layout.frame.radius);
+    let corner = px(c.layout.page_corner_radius());
+    let div = div.continuous_corners();
     if c.layout.toolbar > 0.0 {
         div.rounded_bl(corner).rounded_br(corner)
     } else {

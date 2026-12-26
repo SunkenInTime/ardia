@@ -270,6 +270,13 @@ bool LinuxPageOptions::SetSplit(std::string_view modifier) {
   return true;
 }
 
+bool LinuxPageOptions::ApplyLinkKeys(const base::DictValue& args) {
+  bool changed = false;
+  if (const std::string* modifier = args.FindString("peek"); modifier && SetPeek(*modifier)) changed = true;
+  if (const std::string* modifier = args.FindString("split"); modifier && SetSplit(*modifier)) changed = true;
+  return changed;
+}
+
 std::string LinuxPageOptions::EffectiveSplit() const {
   return split == "alt" && peek != "alt" ? "alt" : "altShift";
 }
@@ -279,6 +286,10 @@ std::optional<std::string> LinuxPageOptions::ActionFor(std::string_view key) con
   if (key == peek) return std::string("peek");
   if (key == "altShift" || key == "altMeta" || key == EffectiveSplit()) return std::string("split");
   return std::nullopt;
+}
+
+base::DictValue LinuxPageOptions::LinkKeysConfig() const {
+  return base::DictValue().Set("peek", peek).Set("split", EffectiveSplit());
 }
 
 base::DictValue LinuxPageOptions::PeekConfig(bool other_sites) const {

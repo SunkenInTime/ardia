@@ -92,7 +92,7 @@ impl FileType {
             FileType::Mp3 => {
                 at(0, b"ID3") || matches!(bytes, [0xff, second, ..] if second & 0xe0 == 0xe0)
             }
-            FileType::M4a | FileType::Mp4 => at(4, b"ftyp"),
+            FileType::M4a | FileType::Mp4 => media_container(bytes),
             FileType::Wav => at(0, b"RIFF") && at(8, b"WAVE"),
             FileType::Ogg => at(0, b"OggS"),
             FileType::Flac => at(0, b"fLaC"),
@@ -101,11 +101,42 @@ impl FileType {
     }
 }
 
+const LONGEST_TYPE_BOX: u32 = 1024;
+
+fn media_container(bytes: &[u8]) -> bool {
+    let Some((&[a, b, c, d, b'f', b't', b'y', b'p'], rest)) = bytes.split_first_chunk() else {
+        return false;
+    };
+    let brand = match u32::from_be_bytes([a, b, c, d]) {
+        1 => rest.get(8..12),
+        size if (16..=LONGEST_TYPE_BOX).contains(&size) && size.is_multiple_of(4) => rest.get(..4),
+        _ => None,
+    };
+    match brand {
+        Some([b'i', b's', b'o', last]) => last.is_ascii_alphanumeric(),
+        Some([b'm', b'p', b'4', last] | [b'3', b'g', b'p', last]) => last.is_ascii_digit(),
+        Some(
+            b"M4A " | b"M4B " | b"M4V " | b"M4VH" | b"M4VP" | b"avc1" | b"dash" | b"MSNV" | b"mmp4",
+        ) => true,
+        _ => false,
+    }
+}
+
+fn starts_as_page_or_script(bytes: &[u8]) -> bool {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    match bytes.trim_ascii_start() {
+        [b'<', next, ..] => next.is_ascii_alphabetic() || matches!(next, b'!' | b'?' | b'/'),
+        [b'#', b'!', ..] => true,
+        _ => false,
+    }
+}
+
 fn plain_text(bytes: &[u8]) -> bool {
-    std::str::from_utf8(bytes).is_ok_and(|text| {
-        text.chars()
-            .all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r' | '\u{c}'))
-    })
+    !starts_as_page_or_script(bytes)
+        && std::str::from_utf8(bytes).is_ok_and(|text| {
+            text.chars()
+                .all(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r' | '\u{c}'))
+        })
 }
 
 fn hidden_character(c: char) -> bool {
@@ -116,10 +147,22 @@ fn hidden_character(c: char) -> bool {
         )
 }
 
+const RESERVED_IN_NAMES: [char; 7] = [':', '*', '?', '"', '<', '>', '|'];
+
 #[must_use]
 pub fn clean_name(raw: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or_default();
-    let visible: String = last.chars().filter(|c| !hidden_character(*c)).collect();
+    let visible: String = last
+        .chars()
+        .filter(|c| !hidden_character(*c))
+        .map(|c| {
+            if RESERVED_IN_NAMES.contains(&c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
     let name = visible
         .trim_start_matches(|c: char| c == '.' || c.is_whitespace())
         .trim_end();
@@ -164,7 +207,16 @@ pub fn shareable_place(file: &[&str], home: &[&str]) -> bool {
     if home.is_empty() || name.is_empty() {
         return false;
     }
-    let under = |place: &[&str]| folders.starts_with(place);
+    let under = |place: &[&str]| {
+        if drive_of(place).is_none() {
+            return folders.starts_with(place);
+        }
+        folders.len() >= place.len()
+            && folders
+                .iter()
+                .zip(place)
+                .all(|(folder, part)| folder.eq_ignore_ascii_case(part))
+    };
     let open = |parts: &[&str]| !parts.iter().any(|p| p.starts_with(['.', '$']));
     if under(home) {
         let rest = file.get(home.len()..).unwrap_or_default();
@@ -388,6 +440,92 @@ mod tests {
     }
 
     #[test]
+    fn a_media_file_needs_a_real_type_box() {
+        let file = |size: u32, brand: &[u8]| {
+            let mut bytes = size.to_be_bytes().to_vec();
+            bytes.extend(b"ftyp");
+            bytes.extend(brand);
+            bytes
+        };
+        for kind in [FileType::Mp4, FileType::M4a] {
+            for brand in [
+                b"isom", b"iso6", b"mp42", b"M4A ", b"M4V ", b"3gp5", b"dash",
+            ] {
+                assert!(kind.matches(&file(24, brand)), "{brand:?}");
+            }
+            assert!(kind.matches(&file(1, b"\0\0\0\0\0\0\0\x20isom")));
+            assert!(!kind.matches(b"<b> ftyp</b>") && !kind.matches(b"<b> ftypisom"));
+            for size in [0, 2, 15, 18, LONGEST_TYPE_BOX + 4, u32::MAX] {
+                assert!(!kind.matches(&file(size, b"isom")), "{size}");
+            }
+            for brand in [&b"heic"[..], b"avif", b"</b>", b"iso", b""] {
+                assert!(!kind.matches(&file(24, brand)), "{brand:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_that_starts_as_a_page_or_a_script_is_refused() {
+        for text in [
+            "<script>alert(1)</script>",
+            "<!DOCTYPE html><p>",
+            "<?xml version='1.0'?><svg/>",
+            "  \n\t<html>",
+            "\u{feff}<b>",
+            "\u{feff} </p>",
+            "#!/bin/sh\nrm",
+        ] {
+            assert!(!FileType::Text.matches(text.as_bytes()), "{text}");
+        }
+        for text in [
+            "# Notes",
+            "<3 this",
+            "a < b",
+            "Use <script> with care",
+            "",
+            "#",
+        ] {
+            assert!(FileType::Text.matches(text.as_bytes()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_windows_reads_as_a_path_is_not_a_name() {
+        let hash = "0".repeat(64);
+        let id = "abcdefghijklmnopqrstuvwx27";
+        for raw in [
+            "C:report.pdf",
+            "report.pdf:hidden.pdf",
+            "a|b.pdf",
+            "a?.pdf",
+            "<b>.pdf",
+        ] {
+            let name = clean_name(raw);
+            assert!(!name.contains(RESERVED_IN_NAMES), "{name}");
+            assert_eq!(FileRecord::checked(raw, "pdf", 8, &hash, id), None, "{raw}");
+            assert!(
+                FileRecord::checked(&name, "pdf", 8, &hash, id).is_some(),
+                "{name}"
+            );
+        }
+        assert_eq!(clean_name("C:report.pdf"), "C-report.pdf");
+        assert_eq!(clean_name("report.pdf"), "report.pdf");
+    }
+
+    #[test]
+    fn a_windows_home_matches_in_any_case_and_others_only_exactly() {
+        let file = ["c:", "users", "A", "Documents", "x.pdf"];
+        assert!(shareable_place(&file, &["C:", "Users", "a"]));
+        assert!(!shareable_place(
+            &["c:", "users", "b", "x.pdf"],
+            &["C:", "Users", "a"]
+        ));
+        let private = ["c:", "users", "a", "appdata", "x.pdf"];
+        assert!(!shareable_place(&private, &["C:", "Users", "a"]));
+        assert!(!shareable_place(&["Home", "a", "x.pdf"], &["home", "a"]));
+    }
+
+    #[test]
     fn a_record_is_taken_only_when_every_field_is_in_bounds() {
         let hash = "0123456789abcdef".repeat(4);
         let of = |name: &str, kind: &str, size: u64, hash: &str, blob: &str| {
@@ -425,15 +563,18 @@ mod tests {
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(14)]
-fn markup_and_programs_never_pass_as_a_viewer_type() {
+fn pages_scripts_and_programs_never_pass_as_a_viewer_type() {
     let bytes: [u8; 12] = kani::any();
-    let program = bytes[0] == b'<'
-        || bytes.starts_with(b"#!")
-        || bytes.starts_with(b"MZ")
-        || bytes.starts_with(b"\x7fELF");
-    kani::assume(program);
-    kani::assume(!bytes[4..].starts_with(b"ftyp"));
     let kind = FileType::ALL[kani::any_where(|i: &usize| *i < FileType::ALL.len())];
-    kani::assume(kind != FileType::Text);
+    if kind == FileType::Text {
+        kani::assume(starts_as_page_or_script(&bytes));
+    } else {
+        kani::assume(
+            bytes[0] == b'<'
+                || bytes.starts_with(b"#!")
+                || bytes.starts_with(b"MZ")
+                || bytes.starts_with(b"\x7fELF"),
+        );
+    }
     assert!(!kind.matches(&bytes));
 }

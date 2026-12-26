@@ -34,7 +34,7 @@ pub use menu::*;
 pub use native_tooltip::*;
 pub(crate) use navigation::NavigationCapsule;
 pub use notice::*;
-pub use page_variants::{LinkTone, SWATCH_PRESS_OPACITY, choice_fill};
+pub use page_variants::{LinkTone, SWATCH_PRESS_OPACITY};
 pub use surfaces::*;
 
 pub type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;

@@ -7,6 +7,12 @@ use std::time::Duration;
 
 pub(super) const SHORTEST_WAITING_STOP: Duration = HELD;
 
+impl FolderWatcher {
+    pub(crate) fn open_watches(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        self.live_streams()
+    }
+}
+
 pub(super) fn watch_and_write(
     watcher: &FolderWatcher,
     file: &Path,
@@ -230,4 +236,52 @@ fn icloud_metadata_touches_never_wake_a_changed_paths_watcher() {
         .recv_timeout(EVENT_CEILING)
         .expect("a content change must wake sync");
     assert_eq!(reported, vec![file.to_str().unwrap().to_owned()]);
+}
+
+#[test]
+fn every_dropped_batch_tells_a_changed_paths_watcher_to_look_everywhere() {
+    const MUST_SCAN: u32 = 0x1;
+    const USER_DROPPED: u32 = 0x2;
+    const KERNEL_DROPPED: u32 = 0x4;
+    const ITEM_MODIFIED: u32 = 0x0000_1000;
+    const ITEM_IS_FILE: u32 = 0x0001_0000;
+    let (dir, folder) = tmp_sub("Ardia Sync");
+    let real = fs::canonicalize(&folder).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let tx = parking_lot::Mutex::new(tx);
+    let watcher = FolderWatcher::with_changed_paths(
+        Duration::from_millis(25),
+        Box::new(move |paths| {
+            let _ = tx.lock().send(paths);
+        }),
+    );
+    watcher.watch(vec![folder.to_str().unwrap().to_owned()]);
+    assert!(watcher.watching());
+    watcher.detach_stream();
+    while rx.try_recv().is_ok() {}
+    let told = |events: Vec<(std::path::PathBuf, u32)>| {
+        let (done, handled) = mpsc::channel();
+        watcher.deliver_on_its_queue(events, move || done.send(()).unwrap());
+        handled.recv_timeout(EVENT_CEILING).unwrap();
+        rx.try_iter().collect::<Vec<_>>()
+    };
+    let everywhere = vec![Vec::<String>::new()];
+    let file = real.join("chain/scope/one.nns");
+    let named = (file.clone(), ITEM_MODIFIED | ITEM_IS_FILE);
+    for round in 0..3 {
+        for (dropped, flags) in [
+            (real.clone(), MUST_SCAN),
+            (real.join("chain"), MUST_SCAN | USER_DROPPED),
+            ("/".into(), MUST_SCAN | KERNEL_DROPPED),
+        ] {
+            let alone = vec![(dropped.clone(), flags)];
+            assert_eq!(told(alone), everywhere, "round {round}, {dropped:?}");
+            let beside = vec![named.clone(), (dropped, flags)];
+            assert_eq!(told(beside), everywhere, "round {round}, beside a file");
+        }
+    }
+    let elsewhere = fs::canonicalize(dir.path()).unwrap().join("Other");
+    assert!(told(vec![(elsewhere, MUST_SCAN)]).is_empty());
+    let file = file.to_str().unwrap().to_owned();
+    assert_eq!(told(vec![named]), vec![vec![file]]);
 }

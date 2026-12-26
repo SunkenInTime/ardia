@@ -19,10 +19,6 @@ pub const LITTLE_ARDIA_MIN_SIZE: [f32; 2] = [420.0, 300.0];
 pub const LITTLE_ARDIA_MAX_SHARE: f32 = 0.8;
 pub const LITTLE_ARDIA_BAR_HEIGHT: f32 = 38.0;
 
-pub fn card_inset() -> f32 {
-    crate::dev_tokens::f32_or(crate::dev_tokens::TokenSlot::CardInset, CARD_INSET)
-}
-
 pub fn window_corner_radius() -> f32 {
     crate::dev_tokens::f32_or(
         crate::dev_tokens::TokenSlot::WindowCornerRadius,
@@ -130,10 +126,6 @@ impl PageFrame {
     pub fn card_left_at(&self, dock_progress: f32, sidebar_width: f32) -> f32 {
         self.inset
             + (self.docked_card_left(sidebar_width) - self.inset) * dock_progress.clamp(0.0, 1.0)
-    }
-
-    pub fn edge_watch_band(&self) -> f32 {
-        PEEK_EDGE_STRIP
     }
 
     pub fn peek_hold_width(&self, sidebar_width: f32) -> f32 {
@@ -578,28 +570,6 @@ pub mod toolbar {
         }
     }
 
-    pub fn live_row(compact: bool) -> ToolbarRow {
-        use crate::dev_tokens::{TokenSlot, f32_or};
-        let stock = themed_row(compact);
-        let slot = if compact {
-            TokenSlot::ToolbarCompactHeight
-        } else {
-            TokenSlot::ToolbarRegularHeight
-        };
-        ToolbarRow {
-            height: f32_or(slot, stock.height),
-            ..stock
-        }
-    }
-
-    pub fn regular_height() -> f32 {
-        live_row(false).height
-    }
-
-    pub fn compact_height() -> f32 {
-        live_row(true).height
-    }
-
     pub fn compact_lift(row: &ToolbarRow) -> f32 {
         ((REGULAR.center - row.center) * 2.0).round() / 2.0
     }
@@ -630,18 +600,6 @@ pub mod panel {
     pub const SEPARATOR_GAP: f32 = 5.0;
     pub const POPOVER_MARGIN: f32 = 8.0;
     pub const NATIVE_POINTER_CLEARANCE: f32 = 48.0;
-
-    pub fn inset() -> f32 {
-        crate::dev_tokens::f32_or(crate::dev_tokens::TokenSlot::PanelInset, INSET)
-    }
-
-    pub fn radius() -> f32 {
-        crate::dev_tokens::f32_or(crate::dev_tokens::TokenSlot::PanelRadius, RADIUS)
-    }
-
-    pub fn row_height() -> f32 {
-        crate::dev_tokens::f32_or(crate::dev_tokens::TokenSlot::PanelRowHeight, ROW_HEIGHT)
-    }
 }
 
 pub mod command_bar {
@@ -657,17 +615,6 @@ pub mod tab_strip {
     pub const ITEM_HEIGHT: f32 = 32.0;
     pub const EDGE_FADE: f32 = 88.0;
     pub const GROUP_GAP: f32 = 8.0;
-
-    pub fn card_top() -> f32 {
-        crate::dev_tokens::f32_or(crate::dev_tokens::TokenSlot::TabStripCardTop, CARD_TOP)
-    }
-
-    pub fn item_height() -> f32 {
-        crate::dev_tokens::f32_or(
-            crate::dev_tokens::TokenSlot::TabStripItemHeight,
-            ITEM_HEIGHT,
-        )
-    }
 }
 
 pub mod split_target {
@@ -835,8 +782,6 @@ mod tests {
             PageFrame::default_window(9.0).docked_card_left(190.0),
             190.0
         );
-        assert_eq!(PageFrame::default_window(4.0).edge_watch_band(), 3.0);
-        assert_eq!(PageFrame::default_window(12.0).edge_watch_band(), 3.0);
         assert_eq!(PageFrame::default_window(9.0).peek_hold_width(190.0), 239.0);
     }
 

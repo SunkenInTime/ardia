@@ -1,0 +1,8 @@
+{
+  "source": "crates/ardia-app/src/plugins/programs/os/platform/windows.rs",
+  "stubs": {
+    "browser_launcher": "desktop-only:windows-programs-start-directly",
+    "is_ardia_launcher": "desktop-only:windows-programs-start-directly",
+    "same_file": "desktop-only:windows-launchers-are-script-files-not-links"
+  }
+}

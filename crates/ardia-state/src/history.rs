@@ -3,7 +3,7 @@ use crate::model::Millis;
 use crate::omnibox::suggest::PageRow;
 use rows::Rows;
 pub(crate) use rows::key as page_key;
-pub use rows::same_entry;
+pub use rows::{SharedEntry, same_entry};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -115,15 +115,6 @@ pub struct HistoryEntry {
 }
 
 impl HistoryEntry {
-    pub fn frecency(&self, now: Millis) -> f64 {
-        ardia_browsing_core::history::frecency_score(
-            self.visits,
-            self.last_visit,
-            &self.visit_times,
-            now,
-        )
-    }
-
     pub fn row(&self) -> PageRow<'_> {
         PageRow {
             url: &self.url,
@@ -285,6 +276,26 @@ impl History {
         self.entries.values()
     }
 
+    pub fn slots(&self) -> usize {
+        self.entries.slots()
+    }
+
+    pub fn slot_of(&self, url: &str) -> Option<usize> {
+        self.entries.slot_of(url)
+    }
+
+    pub fn entry_at(&self, slot: usize) -> Option<&HistoryEntry> {
+        self.entries.entry_at(slot)
+    }
+
+    pub fn share(&self, slot: usize) -> Option<SharedEntry> {
+        self.entries.share(slot)
+    }
+
+    pub fn entries_with_slots(&self) -> impl Iterator<Item = (usize, &HistoryEntry)> {
+        self.entries.entries_with_slots()
+    }
+
     pub fn rows(&self) -> impl Iterator<Item = PageRow<'_>> {
         self.entries.values().map(HistoryEntry::row)
     }
@@ -420,22 +431,7 @@ mod tests {
     }
 
     #[test]
-    fn frecency_handles_extreme_visit_ages() {
-        let mut entry = HistoryEntry {
-            url: "a".into(),
-            title: String::new(),
-            favicon: None,
-            visits: 1,
-            last_visit: -1,
-            visit_times: Vec::new(),
-        };
-        assert_eq!(entry.frecency(i64::MAX), 10.0);
-        entry.visit_times.push(i64::MAX);
-        assert_eq!(entry.frecency(i64::MIN), 10.0);
-    }
-
-    #[test]
-    fn frecency_prefers_recent_frequent_pages() {
+    fn search_and_removal_by_time_find_the_right_entries() {
         let fresh = HistoryEntry {
             url: "a".into(),
             title: String::new(),
@@ -449,7 +445,6 @@ mod tests {
             visit_times: vec![NOW - 200 * DAY_MS],
             ..fresh.clone()
         };
-        assert!(fresh.frecency(NOW) > stale.frecency(NOW));
         let mut history = History::from_entries([
             stale,
             HistoryEntry {

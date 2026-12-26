@@ -507,7 +507,7 @@ pub fn overlay(c: &Chrome, strip_bottom: f32) -> Option<AnyElement> {
                 .position(point(gpui::px(left * scale), gpui::px(top * scale)))
                 .child(animated),
         )
-        .with_priority(2)
+        .with_priority(crate::window::overlay_layers::POPOVER_PRIORITY)
         .into_any_element(),
     )
 }

@@ -56,6 +56,8 @@ pub mod page {
     #[cfg(any(test, kani))]
     mod first_load;
     #[cfg(test)]
+    mod history_step;
+    #[cfg(test)]
     mod picture_queue;
     #[cfg_attr(windows, path = "windows/mod.rs")]
     mod platform;

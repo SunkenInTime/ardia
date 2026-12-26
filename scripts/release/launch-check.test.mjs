@@ -81,7 +81,7 @@ import { join } from "node:path";
 const events = ${JSON.stringify(events)};
 export async function launch(app, opts) {
   if (!existsSync(join(opts.data, "approval"))) throw new Error("approval missing before launch");
-  appendFileSync(events, \`launch:\${app}:\${opts.js}:\${opts.ready}\\n\`);
+  appendFileSync(events, \`launch:\${app}\\n\`);
   writeFileSync(join(opts.data, "instance.json"), JSON.stringify({ pid: 4242, port: 49152 }));
   return { pid: 4242, port: 49152, data: opts.data, log: join(opts.data, "app.out.log") };
 }
@@ -142,7 +142,7 @@ process.exit(process.env.FAKE_PREMAIN_FAIL === "1" ? 1 : 0);
   assert.deepEqual(log.slice(0, 6), [
     `premain:${join(fixture, "Ardia.app")}`,
     "seed",
-    `launch:${join(fixture, "Ardia.app")}:none:false`,
+    `launch:${join(fixture, "Ardia.app")}`,
     "features:49152:macos:90:true",
     "quit:true",
     `codesign:--verify --deep --strict ${join(fixture, "Ardia.app")}`,

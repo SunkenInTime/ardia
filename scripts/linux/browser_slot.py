@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
 import fcntl
 import os
 import signal
@@ -63,7 +64,10 @@ def run_holding_slot(command, slot_fd):
 
     for signum in FORWARDED_SIGNALS:
         signal.signal(signum, forward)
-    code = child.wait()
+    code = None
+    while code is None:
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            code = child.wait(timeout=0.2)
     return 128 - code if code < 0 else code
 
 

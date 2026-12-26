@@ -6,7 +6,9 @@ use dispatch2::{DispatchQoS, DispatchQueue, DispatchRetained, GlobalQueueIdentif
 
 use crate::coordinator::AppCoordinator;
 use crate::platform::scroll_zoom_device_kinds::{DeviceKinds, answer, trackpad_without_waiting};
-use crate::scroll_zoom::{Phase, Scroll, ScrollDevice, arm, coordinator, scrolled, wheel_delta};
+use crate::scroll_zoom::{
+    Phase, Scroll, ScrollDevice, arm, coordinator, note_control, scrolled, wheel_delta,
+};
 
 fn tab_in_window(
     window: &objc2::runtime::AnyObject,
@@ -305,16 +307,16 @@ pub fn install(coordinator_ref: Weak<AppCoordinator>) {
                 event.as_ptr()
             }
             NSEventType::FlagsChanged => {
-                let command = shown
-                    .modifierFlags()
-                    .contains(NSEventModifierFlags::Command);
+                let modifiers = shown.modifierFlags();
+                let command = modifiers.contains(NSEventModifierFlags::Command);
+                note_control(modifiers.contains(NSEventModifierFlags::Control));
                 arm(command, command.then(tab_under_mouse).flatten());
                 event.as_ptr()
             }
             NSEventType::ScrollWheel => {
-                let command = shown
-                    .modifierFlags()
-                    .contains(NSEventModifierFlags::Command);
+                let modifiers = shown.modifierFlags();
+                let command = modifiers.contains(NSEventModifierFlags::Command);
+                note_control(modifiers.contains(NSEventModifierFlags::Control));
                 let raw_phase = shown.phase();
                 let momentum = shown.momentumPhase() != NSEventPhase::empty();
                 let phase = if raw_phase.intersects(NSEventPhase::Began | NSEventPhase::MayBegin) {

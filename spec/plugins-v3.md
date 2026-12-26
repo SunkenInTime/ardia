@@ -5,7 +5,7 @@ legacy manifest 2 plugin host. Code: `crates/ardia-app/src/plugins/v3/`.
 
 ## Where plugins live
 
-- `<data>/Plugins/<id>/plugin.json` (installed copies, `Manager::install_from`)
+- `<data>/Plugins/<id>/plugin.json` (installed copies)
 - `~/.config/ardia/plugins/<id>/plugin.json` (development folders, shared with manifest 2)
 
 Discovery only takes folders whose `plugin.json` says `"manifest": 3`, and manifest 2 discovery

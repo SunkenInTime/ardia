@@ -686,8 +686,8 @@ Painted nightly section of `apps/videos/README.md`. For Remotion use the paired 
 (composition `fixes-<id>`, like `fixes-0245n3`; footage in `apps/videos/public/footage/fixes-<id>`, filmed in hidden
 instances, captured by pid). A film is data, never a copied folder. In `apps/videos/scripts/fixes`:
 
-1. `sessions-<id>.mjs` writes the sessions the scenes start from, with `writeSession` and the shared tabs, profiles and
-   titles from `sessions-lib.mjs` and the stand-in sites in `stand-ins.mjs`.
+1. `sessions-<id>.mjs` writes the sessions the scenes start from, with `writeSession`, the shared profile and
+   the demo settings from `sessions-lib.mjs`, and the sites with their titles from `stand-ins.mjs`.
 2. `fixes-<id>.json` lists the segments (scene, title, body, cam, lead, tail; `dropEvents` for recorded event kinds the
    film shouldn't draw). Scenes are `scenes/<name>.mjs`; `gpui-run.mjs <scene>…` films them on both GPUI builds
    (`BEFORE_APP`, `AFTER_APP`, the DMGs' apps) with the frame tap, and `film-<id>.sh` runs the whole film

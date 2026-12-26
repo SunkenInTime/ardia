@@ -2,6 +2,7 @@ name: Rust
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths: &rust
       - "packages/core-rs/**"
       - "packages/sync/tests/fixtures/**"
@@ -20,6 +21,7 @@ on:
       - "scripts/lib/cargo-path.sh"
       - "scripts/linux/update-helper-test.sh"
       - "scripts/linux/package.py"
+      - "scripts/linux/interruptible.py"
       - "scripts/linux/linux_formats.py"
       - "scripts/linux/linux_formats_test.py"
       - "scripts/linux/runtime_files.py"
@@ -31,7 +33,6 @@ on:
       - "packages/import/ios/Core/**"
       - "scripts/windows/windows-update.pem"
       - "scripts/windows/sign-update.mjs"
-      - "scripts/windows/sign-update.test.mjs"
       - "scripts/security/hostile-inputs.mjs"
       - ".github/workflows/rust.yml"
       - ".github/actions/tune-runner/**"
@@ -50,7 +51,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: rust-${{ github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -65,7 +66,7 @@ env:
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -97,7 +98,7 @@ jobs:
   changes:
     name: Rust check scope
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -105,10 +106,27 @@ jobs:
       pull-requests: read
     outputs:
       core_linux: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.core_linux == 'true' }}
-      core_macos: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.core_macos == 'true' }}
+      core_boringssl: ${{ (steps.filter.outcome != 'success' || steps.filter.outputs.core_linux == 'true') && (steps.labels.outputs.land == 'true' || steps.filter.outcome != 'success' || steps.filter.outputs.crypto_or_boringssl == 'true') }}
+      core_macos: ${{ (steps.filter.outcome != 'success' || steps.filter.outputs.core_macos == 'true') && (steps.labels.outputs.land == 'true' || steps.filter.outcome != 'success' || steps.filter.outputs.apple_ffi == 'true') }}
       core_windows: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.core_windows == 'true' }}
       update_helper: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.update_helper == 'true' }}
     steps:
+      - id: labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          land=true
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            labels=$LABELS
+            if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+            fi
+            land=false
+            case "$labels" in *'"land"'* | *'"full-ci"'*) land=true ;; esac
+          fi
+          echo "land=$land" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
         if: github.event_name == 'push'
@@ -196,6 +214,13 @@ jobs:
               - "scripts/ci/rustup.sh"
               - "scripts/ci/tune-runner.sh"
               - "scripts/lib/cargo-path.sh"
+            crypto_or_boringssl:
+              - "packages/core-rs/crates/ardia-crypto/**"
+              - "packages/core-rs/tests/boringssl/**"
+            apple_ffi:
+              - "packages/core-rs/crates/ardia-apple-ffi/**"
+              - "packages/core-rs/include/**"
+              - "packages/import/ios/Core/**"
 
   core-linux:
     name: core-rs (ubuntu-latest)
@@ -244,7 +269,6 @@ jobs:
             /scripts/linux/
             /scripts/security/hostile-inputs.mjs
             /scripts/windows/sign-update.mjs
-            /scripts/windows/sign-update.test.mjs
             /scripts/windows/windows-update.pem
             /scripts/lib/cargo-path.sh
       - uses: ./.github/actions/tune-runner
@@ -387,9 +411,13 @@ jobs:
         run: |
           cargo nextest run --locked --all-features --config-file ../../.config/nextest.toml --profile ci
           cargo test --locked --all-features --doc
-      - name: Release static libraries
+      - name: Release static libraries and FFI exports
         run: |
+          set -euo pipefail
           cargo build --locked --release -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi -p ardia-update-verify
+          python3 -I tests/check_exports.py
+          cargo build --locked --profile release-fast --all-targets -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
+          python3 -I tests/check_exports.py --profile release-fast
           cargo build --locked -p ardia-ffi
       - name: Static library smoke, sync keys, updater and import cross-checks
         run: bash ../../scripts/ci/core-smoke.sh linux
@@ -409,11 +437,7 @@ jobs:
           key: core-rs-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/tests/boringssl/Cargo.lock') }}
 
   core-linux-exports:
-    name: core-rs exports (${{ matrix.suite }})
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [ffi, workspace]
+    name: core-rs exports (workspace)
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_linux == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -467,11 +491,11 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/core-rs/target
-          key: core-rs-exports${{ matrix.suite == 'workspace' && '-workspace' || '' }}-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/Cargo.toml') }}
+          key: core-rs-exports-workspace-v3-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/core-rs/Cargo.lock', 'packages/core-rs/Cargo.toml') }}
           restore-keys: |
-            core-rs-exports${{ matrix.suite == 'workspace' && '-workspace' || '' }}-v3-${{ runner.os }}-
+            core-rs-exports-workspace-v3-${{ runner.os }}-
             core-rs-v3-${{ runner.os }}-
-            core-rs-exports${{ matrix.suite == 'workspace' && '-workspace' || '' }}-v2-${{ runner.os }}-
+            core-rs-exports-workspace-v2-${{ runner.os }}-
             core-rs-v2-${{ runner.os }}-
             core-rs-${{ runner.os }}-
       - name: Reuse Cargo artifacts for unchanged sources
@@ -519,20 +543,7 @@ jobs:
           [ "$rustup_rc" -eq 0 ] || exit "$rustup_rc"
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
           rustc --version && cargo --version
-      - name: Exports match headers (ffi)
-        if: matrix.suite == 'ffi'
-        run: |
-          set -euo pipefail
-          cargo build --locked --release -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
-          python3 -I tests/check_exports.py
-      - name: Exports match headers (ffi-all-targets)
-        if: matrix.suite == 'ffi'
-        run: |
-          set -euo pipefail
-          cargo build --locked --profile release-fast --all-targets -p ardia-ffi -p ardia-update-ffi -p ardia-import-ffi -p ardia-apple-ffi
-          python3 -I tests/check_exports.py --profile release-fast
       - name: Exports match headers (workspace-all-features)
-        if: matrix.suite == 'workspace'
         run: |
           set -euo pipefail
           cargo build --locked --profile release-fast --workspace --all-targets --all-features
@@ -555,7 +566,7 @@ jobs:
   core-linux-boringssl:
     name: core-rs BoringSSL (ubuntu-latest)
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_linux == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.core_boringssl == 'true' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 30
     env:

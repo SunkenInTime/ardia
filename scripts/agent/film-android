@@ -29,6 +29,7 @@ A scenario is a text file with one step per line:
   tap LABEL      tap the first thing whose text or accessibility label starts with LABEL
   hold LABEL     press and hold such a thing, which opens its menu
   expect LABEL   fail unless such a thing is on screen; absent LABEL fails if one is
+  drag X,Y X,Y   drag a finger slowly between two spots, given in percent of the screen's width and height
   type TEXT      type into the focused field; enter presses Enter
   back, home     press Back or Home
   recents        open recent apps. Press home first: straight from an app the launcher shows it live, not its picture
@@ -56,9 +57,10 @@ PREPARE_SOURCE = pathlib.Path(__file__).resolve().parent / "film-android-prepare
 PORT = "5556"
 BLACKSMITH_RUNNER = "blacksmith-8vcpu-ubuntu-2404"
 ALONE = {"enter", "back", "home", "recents", "stop", "launch", "shade", "unshade"}
-WITH_VALUE = {"setting", "open", "tap", "hold", "expect", "absent", "type", "wait", "shot"}
-VALUES = {"setting": r"[A-Z][A-Z0-9_]*", "open": r"https?://[^\s'\"\\$`;&|<>()]+", "type": r"[A-Za-z0-9 .,:/@_-]+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+"}
+WITH_VALUE = {"setting", "open", "tap", "hold", "drag", "expect", "absent", "type", "wait", "shot"}
+VALUES = {"setting": r"[A-Z][A-Z0-9_]*", "open": r"https?://[^\s'\"\\$`;&|<>()]+", "type": r"[A-Za-z0-9 .,:/@_-]+", "drag": r"(100|\d\d?),(100|\d\d?) (100|\d\d?),(100|\d\d?)", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+"}
 LONGEST_FILM = 170
+DRAG_MILLIS = 1200
 TEST_RUNNER = """
 android.defaultConfig.testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 dependencies {
@@ -177,6 +179,12 @@ class Device:
             self.shell(f"cmd statusbar {'expand-notifications' if verb == 'shade' else 'collapse'}")
         elif verb == "type":
             self.shell(f"input text '{value.replace(' ', '%s')}'")
+        elif verb == "drag":
+            screen = re.search(r"\bcur=(\d+)x(\d+)", self.shell("dumpsys window displays"))
+            if not screen:
+                return "Android didn't say how large the screen is"
+            spots = [int(percent) * (int(size) - 1) // 100 for percent, size in zip(re.findall(r"\d+", value), screen.groups() * 2)]
+            self.shell(f"input swipe {' '.join(map(str, spots))} {DRAG_MILLIS}")
         elif verb == "wait":
             until(lambda: False, float(value))
             return None
@@ -226,13 +234,17 @@ def install_sdk(sdk, api):
     return image
 
 
+def graphics(image):
+    return "swangle_indirect" if image.startswith("system-images;android-35;") else "swiftshader_indirect"
+
+
 def boot(sdk, image, device):
     os.environ.pop("XDG_CONFIG_HOME", None)
     home = pathlib.Path.home() / ".android"
     os.environ.update(ANDROID_EMULATOR_HOME=str(home), ANDROID_AVD_HOME=str(home / "avd"))
     (home / "avd").mkdir(parents=True, exist_ok=True)
     run([sdk / "cmdline-tools/latest/bin/avdmanager", "create", "avd", "-f", "-n", "film", "-k", image, "-d", "pixel_5"], OUT / "avd.log", input=b"no\n")
-    emulator = subprocess.Popen([sdk / "emulator/emulator", "-avd", "film", "-port", PORT, "-no-window", "-gpu", "swiftshader_indirect", "-no-snapshot", "-noaudio", "-no-boot-anim", "-memory", "3072"], stdout=open(OUT / "emulator.log", "w"), stderr=subprocess.STDOUT)
+    emulator = subprocess.Popen([sdk / "emulator/emulator", "-avd", "film", "-port", PORT, "-no-window", "-gpu", graphics(image), "-no-snapshot", "-noaudio", "-no-boot-anim", "-memory", "3072"], stdout=open(OUT / "emulator.log", "w"), stderr=subprocess.STDOUT)
     until(lambda: emulator.poll() is not None or device.shell("getprop sys.boot_completed", 10, may_fail=True).strip() == "1", 300)
     if emulator.poll() is None and device.shell("getprop sys.boot_completed", 10, may_fail=True).strip() == "1":
         return emulator

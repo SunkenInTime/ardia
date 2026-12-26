@@ -63,7 +63,7 @@ fn toggle(desk: &Desk, cx: &mut TestAppContext) -> Option<bool> {
     let flipped = cx.update(|cx| {
         desk.handle
             .update(cx, |_, window, _| {
-                crate::window_roles::toggle_keep_on_top(window)
+                crate::host_window::toggle_keep_on_top(window)
             })
             .expect("the window is open")
     });

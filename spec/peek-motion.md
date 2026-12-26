@@ -142,8 +142,9 @@ shrank as a plain zoom from the click (#12591). The Genie is back on the Mac wit
 
 ## Failure scenarios
 
-Written before the implementation. Each names how it breaks and the check in `apps/browser/scripts/peek-hybrid-test.mjs`
-that catches it. Every check writes its geometry, identity and frame trace to the run's `peek-hybrid.json`.
+Written before the first implementation. Each names how it breaks and what a check has to see. The check names are from
+the old app's hybrid Peek test, which is gone with it: nothing runs them by these names now. The current app's Peek
+tests are in `crates/ardia-ui/src/content/peek_motion.rs` and `crates/ardia-ui/src/tests/peek_*.rs`.
 
 | # | Failure | How it shows | Check |
 | --- | --- | --- | --- |

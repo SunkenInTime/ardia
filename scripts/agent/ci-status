@@ -20,8 +20,8 @@ hour for every agent on the Mac together, plus about one call for each watched r
 
 A PR is green when the latest result of every check (per workflow and check name) passed, red when one failed or was
 cancelled with nothing after it, and pending otherwise; Land's own jobs are replaced or serve other PRs too, so only the Land gate check
-counts, and a PR whose Land job started before the gate wrote its check is pending; a PR with more than 100 checks is never called green from a
-partial list. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
+counts, and a PR whose Land job started before the gate wrote its check is pending; a PR with more than 200 checks is never called green from a
+partial list. The gate is always red on a PR without the land label, so there --until done leaves it out and says so. A wait never answers for another head: --head names the commit; without it, when the PR's branch is
 the one checked out here (or the branch it tracks) and the PR isn't from a fork, the wait is for this checkout's HEAD, and otherwise it trusts only
 checks fetched after it started, so the result from before a push is never returned. A head reads green only from checks
 fetched at least AC_CI_SETTLE seconds (default 120) after it was first seen (by the poller, or by this reader when an
@@ -66,6 +66,7 @@ SMALLEST_RUN_ID = 10**9
 LONGEST_PAUSE = 300
 LAND_WORKFLOW = "Land"
 LAND_GATE = "Land gate"
+LAND_LABEL = "land"
 PENDING = {"PENDING", "EXPECTED", "QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED"}
 FAILING = {"FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 PASSING = {"SUCCESS", "SKIPPED", "NEUTRAL"}
@@ -181,7 +182,9 @@ def query(repo, detailed):
     owner, name = repo.split("/", 1)
     details = "".join(
         f"""w{number}: pullRequest(number: {number}) {{ {PR_FIELDS}
-          statusCheckRollup {{ state contexts(first: 100) {{ {COUNTS} pageInfo {{ hasNextPage }} nodes {{ {CHECK_FIELDS} }} }} }}
+          labels(first: 100) {{ nodes {{ name }} }}
+          statusCheckRollup {{ state contexts(first: 100) {{ {COUNTS} totalCount pageInfo {{ hasNextPage }} nodes {{ {CHECK_FIELDS} }} }}
+            newest: contexts(last: 100) {{ nodes {{ {CHECK_FIELDS} }} }} }}
           reviewThreads(first: 100) {{ pageInfo {{ hasNextPage }} nodes {{ isResolved }} }} }}"""
         for number in detailed
     )
@@ -210,6 +213,18 @@ def check_of(node):
     return {"workflow": workflow, "name": node.get("name"), "state": state or "PENDING", "at": node.get("completedAt") or node.get("startedAt") or "", "url": node.get("detailsUrl")}
 
 
+def every_check(rollup):
+    contexts = (rollup or {}).get("contexts") or {}
+    first = contexts.get("nodes") or []
+    if not (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return first, False
+    newest = ((rollup or {}).get("newest") or {}).get("nodes") or []
+    missing = (contexts.get("totalCount") or 0) - len(first)
+    if not 0 < missing <= len(newest):
+        return first, True
+    return first + newest[-missing:], False
+
+
 def pr_entry(node, fetched_at, previous=None, requested_at=None):
     rollup = node.get("statusCheckRollup")
     entry = {
@@ -229,8 +244,10 @@ def pr_entry(node, fetched_at, previous=None, requested_at=None):
     contexts = (rollup or {}).get("contexts") or {}
     threads = node.get("reviewThreads")
     if "nodes" in contexts or threads is not None:
-        entry["checks"] = [check_of(item) for item in contexts.get("nodes") or []]
-        entry["checks_partial"] = bool((contexts.get("pageInfo") or {}).get("hasNextPage"))
+        nodes, entry["checks_partial"] = every_check(rollup)
+        entry["checks"] = [check_of(item) for item in nodes]
+        if node.get("labels") is not None:
+            entry["land_asked"] = any(label["name"] == LAND_LABEL for label in node["labels"].get("nodes") or [])
         entry["unresolved_threads"] = sum(1 for thread in (threads or {}).get("nodes") or [] if not thread.get("isResolved"))
         entry["threads_partial"] = bool(((threads or {}).get("pageInfo") or {}).get("hasNextPage"))
         entry["detailed_at"] = fetched_at
@@ -407,11 +424,11 @@ def check_verdict(states_in_order):
     return "green" if latest in PASSING else "red"
 
 
-def pr_verdict(entry, head=None):
+def pr_verdict(entry, head=None, without_gate=False):
     if head and not (entry.get("head") or "").startswith(head):
         return "pending"
     first_read = HEADS_FIRST_READ.setdefault(entry.get("head"), time.time())
-    verdict = checks_verdict(entry)
+    verdict = checks_verdict(entry, without_gate)
     if verdict == "green":
         seen = entry.get("head_seen_at") or first_read
         fetched = entry.get("detailed_at") or entry.get("fetched_at") or 0
@@ -420,21 +437,24 @@ def pr_verdict(entry, head=None):
     return verdict
 
 
-def checks_verdict(entry):
+def checks_verdict(entry, without_gate=False):
     checks = entry.get("checks")
     current = time.time() - (entry.get("detailed_at") or 0) < STALE_AFTER
     if checks is not None and current and not entry.get("checks_partial"):
         latest = {}
         shared = [item for item in checks if item.get("workflow") == LAND_WORKFLOW and item["name"] != LAND_GATE]
-        judged = [item for item in checks if item not in shared]
+        judged = [item for item in checks if item not in shared and not (without_gate and item["name"] == LAND_GATE)]
         for check in sorted(judged, key=lambda item: (item["state"] in PENDING, item.get("at") or "")):
             latest.setdefault((check.get("workflow") or "", check["name"]), []).append(check["state"])
         verdicts = {check_verdict(states) for states in latest.values()}
-        if shared and not any(item["name"] == LAND_GATE for item in checks):
+        if shared and not without_gate and not any(item["name"] == LAND_GATE for item in checks):
             verdicts.add("pending")
         if "red" in verdicts:
             return "red"
         return "pending" if "pending" in verdicts or not verdicts else "green"
+    if without_gate:
+        listed = [item for item in checks or [] if item["name"] != LAND_GATE and item.get("workflow") != LAND_WORKFLOW]
+        return "red" if any(item["state"] in FAILING for item in listed) else "pending"
     tally = entry.get("counts", {})
     if any(tally.get(state.lower()) for state in FAILING) or entry.get("rollup") in ("FAILURE", "ERROR"):
         return "red"
@@ -451,17 +471,19 @@ def run_verdict(run):
     return "green" if run.get("conclusion") in ("success", "skipped") else "red"
 
 
-def show_pr(entry, as_json):
+def show_pr(entry, as_json, without_gate=False):
     if as_json:
-        print(json.dumps(entry, indent=2))
+        print(json.dumps({**entry, "land_gate_left_out": without_gate}, indent=2))
         return
     tally = ", ".join(f"{state} {count}" for state, count in sorted(entry.get("counts", {}).items()))
     threads = entry.get("unresolved_threads", "?")
     if entry.get("threads_partial"):
         threads = f"{threads}+"
     print(f"#{entry['number']} {entry.get('title') or ''}")
-    print(f"  head {(entry.get('head') or '')[:12]} ({entry.get('branch')}), {pr_verdict(entry)}, rollup {entry.get('rollup')}, merge {entry.get('merge_state')}")
-    print(f"  checks: {tally or 'none'}{' (more than 100: verdict from the counts)' if entry.get('checks_partial') else ''}; unresolved threads: {threads}")
+    print(f"  head {(entry.get('head') or '')[:12]} ({entry.get('branch')}), {pr_verdict(entry, without_gate=without_gate)}, rollup {entry.get('rollup')}, merge {entry.get('merge_state')}")
+    print(f"  checks: {tally or 'none'}{' (more than 200: verdict from the counts)' if entry.get('checks_partial') else ''}; unresolved threads: {threads}")
+    if without_gate:
+        print(f"  the {LAND_GATE} is left out: the PR has no {LAND_LABEL} label yet")
     for check in entry.get("checks") or []:
         if check["state"] not in PASSING:
             label = f"{check['workflow']} / {check['name']}" if check.get("workflow") else check["name"]
@@ -640,11 +662,14 @@ def main():
         checked_out = entry.get("cross_repo") is False and entry.get("branch") in local_branches
         return local_head if waiting and checked_out else None
 
+    def leaves_gate_out(entry):
+        return waiting and args.until == "done" and entry.get("land_asked") is False
+
     def wait_verdict(entry):
         head = awaited_head(entry)
         if head is None and waiting and entry.get("requested_at", entry.get("detailed_at", 0)) < wait_started:
             return "pending"
-        return pr_verdict(entry, head)
+        return pr_verdict(entry, head, leaves_gate_out(entry))
 
     entry, code = follow(paths, f"pr-{key}", detailed_entry, wait_verdict, args.until, deadline_at, waiting, f"#{key}")
     head = awaited_head(entry) if entry else None
@@ -653,7 +678,7 @@ def main():
     if code == 124 and entry is None:
         print(f"ci-status: #{key} never showed up within {args.deadline:.0f}s", file=sys.stderr)
     elif code in (0, 1, 124) and entry is not None:
-        show_pr(entry, args.json)
+        show_pr(entry, args.json, leaves_gate_out(entry))
     return code
 
 

@@ -83,6 +83,7 @@ tarball, .deb, .rpm, AppImage and this Flatpak. Everything in it is free softwar
 - `--talk-name=org.freedesktop.FileManager1`: Show in Folder for downloads.
 - `--talk-name=org.freedesktop.ScreenSaver`: keep the screen awake during video playback.
 - `--system-talk-name=org.freedesktop.UPower`: battery state for Memory Saver and power-aware throttling.
+- `--system-talk-name=org.freedesktop.GeoClue2`: the position of a site the user allows to see their location.
 - `--own-name=org.mpris.MediaPlayer2.chromium.*`: Chromium registers its media session as
   `org.mpris.MediaPlayer2.chromium.instance<pid>`. The name is fixed in Chromium, not derived from the app id, so the
   default `org.mpris.MediaPlayer2.dev.ardia.Ardia.*` grant doesn't cover it. org.chromium.Chromium holds the same

@@ -2,28 +2,12 @@
   "$schema": "https://turbo.build/schema.json",
   "ui": "tui",
   "tasks": {
-    "build": {
-      "dependsOn": [
-        "^build"
-      ],
-      "outputs": [
-        "dist/**"
-      ]
-    },
     "typecheck": {
       "dependsOn": [
         "^typecheck"
       ]
     },
-    "test": {
-      "dependsOn": [
-        "^build"
-      ]
-    },
-    "test:portable": {
-      "dependsOn": [
-        "^build"
-      ]
-    }
+    "test": {},
+    "test:portable": {}
   }
 }

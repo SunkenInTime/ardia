@@ -4,8 +4,8 @@ use serde_json::{Value, json};
 
 use super::documents::{map_bitbucket, map_confluence, map_drive, map_notion};
 use super::github::{
-    CheckTone, PrBadge, detail_nodes, details_query, latest_checks, listing_of, parse_rfc3339,
-    pr_badge, pr_item, sectioned, summarize_checks, with_stacks,
+    CheckTone, detail_nodes, details_query, latest_checks, listing_of, parse_rfc3339, pr_item,
+    sectioned, summarize_checks, with_stacks,
 };
 use super::query::{PullRequestQuery, UnknownTerm};
 use super::*;
@@ -255,7 +255,7 @@ fn rows_page_sections_and_stacks() {
 }
 
 #[test]
-fn checks_and_badges() {
+fn checks_are_summed_up_by_their_worst_state() {
     let check = |state| PullRequestCheck {
         name: "ci".into(),
         state,
@@ -273,11 +273,6 @@ fn checks_and_badges() {
         summarize_checks(&[check(CheckState::Success), check(CheckState::Pending)]).map(|s| s.tone),
         Some(CheckTone::Pending)
     );
-    let mut info = pr("x", "r", "h", "b", 1).pr.expect("pr");
-    info.review = Some(ReviewState::Approved);
-    assert_eq!(pr_badge(&info), Some(PrBadge::Approved));
-    info.mergeable = Mergeable::Conflicting;
-    assert_eq!(pr_badge(&info), Some(PrBadge::Conflict));
 }
 
 fn minute(at: u32) -> String {

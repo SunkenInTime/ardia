@@ -269,6 +269,27 @@ fn layer_is_top_down(view: &NSView) -> bool {
     }
 }
 
+fn show_sublayer_changes_at_once(view: &NSView) {
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![view, layer] };
+    let Some(layer) = layer else {
+        return;
+    };
+    unsafe {
+        let delegate: *mut AnyObject = msg_send![&*layer, delegate];
+        let actions: *mut AnyObject = msg_send![&*layer, actions];
+        if !delegate.is_null() || !actions.is_null() {
+            return;
+        }
+        let nothing: Retained<AnyObject> = msg_send![class!(NSNull), null];
+        let actions: Retained<AnyObject> = msg_send![
+            class!(NSDictionary),
+            dictionaryWithObject: &*nothing,
+            forKey: objc2_foundation::ns_string!("sublayers")
+        ];
+        let _: () = msg_send![&*layer, setActions: &*actions];
+    }
+}
+
 fn clear_view_warp(view: &NSView) {
     let layer: *mut AnyObject = unsafe { msg_send![view, layer] };
     let container = unsafe { view.superview() };
@@ -1009,6 +1030,7 @@ fn register_attachment(
     warming: bool,
 ) -> Box<dyn Any> {
     clear_view_warp(&view);
+    show_sublayer_changes_at_once(&view);
     let attached = AttachedView {
         id,
         view,
@@ -3740,9 +3762,11 @@ fn offer_key_down_before_native_view(
     else {
         return false;
     };
-    let handled = callback(key_down);
-    window_state.lock().native_views.key_down_before_callback = Some(callback);
-    handled
+    super::gesture_present::answer_key(window_state, || {
+        let handled = callback(key_down);
+        window_state.lock().native_views.key_down_before_callback = Some(callback);
+        handled
+    })
 }
 
 /// Dispatches a key press that no native view used, and returns whether GPUI used it.
@@ -3750,7 +3774,9 @@ fn offer_key_down_before_native_view(
 /// This skips the input method handling a key press gets when the GPUI view
 /// has keyboard input, because the native view has already done its own.
 fn pass_key_down_to_gpui(window_state: &Rc<Mutex<MacWindowState>>, key_down: KeyDownEvent) -> bool {
-    pass_input_to_gpui(window_state, PlatformInput::KeyDown(key_down))
+    super::gesture_present::answer_key(window_state, || {
+        pass_input_to_gpui(window_state, PlatformInput::KeyDown(key_down))
+    })
 }
 
 /// Dispatches input in GPUI, and returns whether GPUI used it.

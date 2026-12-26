@@ -95,7 +95,6 @@ pub struct PinnedCopy {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Check {
     Stamp,
-    Tree,
     Full,
 }
 
@@ -356,10 +355,6 @@ impl Store {
         self.verify(name, sha, if fresh { Check::Full } else { Check::Stamp })
     }
 
-    pub fn launch_copy(&self, name: &str, sha: &str) -> Result<VerifiedCopy, CopyProblem> {
-        self.verify(name, sha, Check::Tree)
-    }
-
     fn verify(&self, name: &str, sha: &str, check: Check) -> Result<VerifiedCopy, CopyProblem> {
         if !is_name(name) || !is_sha(sha) {
             return Err(CopyProblem::Gone);
@@ -381,18 +376,16 @@ impl Store {
             .and_then(|known| known.pinned.clone());
         let verified = match known {
             Some(pinned) => Ok(pinned),
-            None => self.matches_archive(name, sha, &folder, check != Check::Tree),
+            None => self.matches_archive(name, sha, &folder),
         };
         let mut stamps = VERIFIED_STAMPS.lock();
         let kept = stamps.entry(path.clone()).or_default().under(self.limits);
         match verified {
             Ok(_) => {
-                if check != Check::Tree {
-                    let settled = stamp
-                        .iter()
-                        .all(|(_, entry)| asked_at.sees_every_change_after(entry.changed_at));
-                    kept.stamp = settled.then_some(stamp);
-                }
+                let settled = stamp
+                    .iter()
+                    .all(|(_, entry)| asked_at.sees_every_change_after(entry.changed_at));
+                kept.stamp = settled.then_some(stamp);
                 Ok(VerifiedCopy { path })
             }
             Err(problem) => {
@@ -453,9 +446,8 @@ impl Store {
         name: &str,
         sha: &str,
         folder: &Folder,
-        recheck: bool,
     ) -> Result<Arc<Pinned>, CopyProblem> {
-        let pinned = self.pinned(name, sha, recheck)?;
+        let pinned = self.pinned(name, sha, true)?;
         let found = digest_lines(walk_copy(folder, &self.limits, Some(&pinned))?.lines);
         if found == pinned.payload {
             Ok(pinned)

@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { REPO, scope, suiteFiles, triggerGlobs } from "./linux-fixture-scope.mjs";
+import { REPO, scope, suiteFiles, triggered, triggerGlobs } from "./linux-fixture-scope.mjs";
 
 const fake = new Map([
   ["engine/ardiacore-linux/tests/test_keys.py", "(REPO / 'crates/ardia-ui/src/keybindings.rs').read_text()"],
@@ -59,6 +59,13 @@ test("a change whose only fixture inputs are crate sources, suite test entries, 
   assert.equal(scope(["engine/ardiacore-linux/tests/orphan.mjs"], fake, fakeWithTests), null, "a non-entry helper file runs every fixture");
   assert.equal(scope(["engine/ardiacore-linux/tests/test_deleted.py"], fake, fakeWithTests), null, "a deleted test file runs every fixture");
   assert.equal(scope(["engine/patches/build/tests/test_deleted.py"], fake, fakeWithTests), null, "a deleted test file in any suite runs every fixture");
+});
+
+test("a path the workflow leaves out can't widen a scoped change", () => {
+  const globs = ["scripts/linux/**", "!scripts/linux/**/*.test.mjs", "crates/ardia-ui/src/keybindings.rs"];
+  assert.deepEqual(["scripts/linux/a.sh", "scripts/linux/a.test.mjs", "scripts/linux/lib/b.test.mjs", "spec/a.md"].map((path) => triggered(globs, path)), [true, false, false, false]);
+  assert.deepEqual(scope(["crates/ardia-ui/src/keybindings.rs", "scripts/linux/a.test.mjs"], fake, globs), ["engine/ardiacore-linux/tests/test_keys.py"]);
+  assert.equal(scope(["crates/ardia-ui/src/keybindings.rs", "scripts/linux/a.sh"], fake, globs), null);
 });
 
 test("any other fixture input runs every Linux engine fixture", () => {

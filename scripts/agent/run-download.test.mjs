@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -27,7 +27,9 @@ writeFileSync(
   `#!/bin/bash
 echo "$*" >> "${ghLog}"
 case "$*" in
-  "auth token" | "run download"*) ;;
+  "auth token") ;;
+  "run download 5150 "*) bash -c "$FAKE_DOWNLOAD" download "\${!#}" ;;
+  "run download"*) ;;
   *dispatches*) echo '{"workflow_run_id": 5150, "html_url": "https://example.invalid/runs/5150"}' ;;
   *"actions/runs/5150 --jq .html_url") echo https://example.invalid/runs/5150 ;;
   *"actions/runs/5150 --jq"*) echo "completed success" ;;
@@ -90,7 +92,7 @@ const git = (...args) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "
 if (process.platform !== "win32") {
   mkdirSync(join(repo, "scripts", "agent"), { recursive: true });
   mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
-  copyFileSync(join(here, "run"), join(repo, "scripts", "agent", "run"));
+  for (const name of ["run", "deadline"]) copyFileSync(join(here, name), join(repo, "scripts", "agent", name));
   copyFileSync(join(here, "../lib/current-copy.sh"), join(repo, "scripts", "lib", "current-copy.sh"));
   execFileSync("git", ["init", "-q", "--bare", "-b", "main", join(scratch, "origin.git")]);
   git("init", "-q", "-b", "main");
@@ -100,16 +102,18 @@ if (process.platform !== "win32") {
   git("push", "-q", "-u", "origin", "main");
 }
 
+const packed = join(scratch, "packed.tgz");
 function agentRun(...args) {
+  const extra = typeof args[0] === "object" ? args.shift() : {};
   rmSync(ghLog, { force: true });
   const result = spawnSync(join(repo, "scripts", "agent", "run"), args, {
     cwd: repo,
     encoding: "utf8",
     timeout: 60_000,
-    env: env({ AC_RUN_FIRST_POLL: "0", AC_RUN_HOSTS: "", AC_RUN_MIN_FREE_GB: "0" }),
+    env: env({ AC_RUN_FIRST_POLL: "0", AC_RUN_HOSTS: "", AC_RUN_MIN_FREE_GB: "0", ...extra }),
   });
   const calls = existsSync(ghLog) ? readFileSync(ghLog, "utf8").split("\n") : [];
-  return { ...result, dispatch: calls.find((line) => line.includes("dispatches")) };
+  return { ...result, downloads: calls.filter((line) => line.startsWith("run download 5150 ")).map((line) => line.split(" ").at(-1)), dispatch: calls.find((line) => line.includes("dispatches")) };
 }
 
 test("--download sends every artifact to CI, and a run without it still suits a workflow that has no such input", notWindows, () => {
@@ -132,4 +136,86 @@ test("--download refuses other places to run and anything but RUN_ID/NAME", notW
     assert.match(stderr, /--download/);
     assert.equal(dispatch, undefined);
   }
+});
+
+function fetchArtifact(FAKE_DOWNLOAD, { keeps = false } = {}) {
+  const tries = join(scratch, "tries");
+  rmSync(tries, { force: true });
+  rmSync(join(repo, "sent"), { recursive: true, force: true });
+  const source = join(scratch, "sent");
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, "out.txt"), "whole\n");
+  execFileSync("tar", ["-czf", packed, "-C", source, "."]);
+  const result = agentRun({ FAKE_DOWNLOAD: `echo try >> "${tries}"; first() { [ "$(grep -c "" "${tries}")" = 1 ]; }; send() { cp "${packed}" "$1/artifact.tgz"; }; ${FAKE_DOWNLOAD}`, AC_RUN_DOWNLOAD_TIMEOUT: "2" }, "--runner", "ubuntu", "--artifact", "sent", "--", "true");
+  const out = join(repo, "sent", "out.txt");
+  for (const folder of result.downloads) {
+    assert.equal(existsSync(keeps ? join(folder, "artifact.tgz") : folder), keeps, `${folder} is ${keeps ? "gone or empty" : "left behind"}`);
+    rmSync(folder, { recursive: true, force: true });
+  }
+  assert.equal(new Set(result.downloads).size, result.downloads.length, "each try gets its own folder");
+  return { ...result, out: existsSync(out) && readFileSync(out, "utf8") };
+}
+
+test("an artifact download that hangs is stopped with what it started, cleaned up and tried once more", notWindows, () => {
+  const pid = join(scratch, "hung.pid");
+  const { status, stderr, downloads, out } = fetchArtifact(`if first; then echo part > "$1/artifact.tgz"; echo part > "$1/half"; sleep 300 & echo $! > "${pid}"; wait; else send "$1"; fi`);
+  assert.equal(status, 0, stderr);
+  assert.equal(downloads.length, 2);
+  assert.match(stderr, /the artifact didn't download \(it took over 2s\); trying once more/);
+  assert.equal(out, "whole\n");
+  assert.throws(() => process.kill(Number(readFileSync(pid, "utf8")), 0), { code: "ESRCH" });
+});
+
+test("a failed artifact download is tried once more, and only once", notWindows, () => {
+  const once = fetchArtifact('if first; then echo part > "$1/artifact.tgz"; echo "error downloading agent-check: connection reset" >&2; exit 1; fi; send "$1"');
+  assert.equal(once.downloads.length, 2);
+  assert.match(once.stderr, /\(error downloading agent-check: connection reset\); trying once more/);
+  assert.equal(once.out, "whole\n");
+  const never = fetchArtifact("sleep 300");
+  assert.equal(never.status, 0, "the command itself passed");
+  assert.equal(never.downloads.length, 2);
+  assert.match(never.stderr, /the run passed but its artifact didn't download: gh run download 5150 -n agent-check-/);
+  assert.equal(never.out, false);
+});
+
+test("an artifact that can't be unpacked isn't called in place, and its download is kept", notWindows, () => {
+  const broken = {
+    "a cut-off archive": 'head -c 60 "$0.whole" > "$1/artifact.tgz"',
+    "a file where the folder goes": `send "$1"; echo mine > "${join(repo, "sent")}"`,
+  };
+  for (const [what, download] of Object.entries(broken)) {
+    const { status, stderr, downloads } = fetchArtifact(download.replace("$0.whole", packed), { keeps: true });
+    assert.equal(status, 1, `${what}: ${stderr}`);
+    assert.equal(downloads.length, 1, `${what}: ${stderr}`);
+    assert.ok(stderr.includes(`couldn't unpack the artifact into ${join(repo, "sent")}, so what is there may be incomplete; the download is in ${downloads[0]}/artifact.tgz`) || stderr.includes(`couldn't unpack the artifact into ${repo},`), `${what}: ${stderr}`);
+    assert.doesNotMatch(stderr, /artifact in |CI run passed:/, what);
+  }
+  rmSync(join(repo, "sent"), { recursive: true, force: true });
+});
+
+test("an artifact that downloads at once isn't fetched again, and one that doesn't exist isn't asked for twice", notWindows, () => {
+  const good = fetchArtifact('send "$1"');
+  assert.deepEqual([good.downloads.length, good.out], [1, "whole\n"]);
+  assert.doesNotMatch(good.stderr, /trying once more/);
+  const missing = fetchArtifact('echo "no valid artifacts found to download" >&2; exit 1');
+  assert.equal(missing.downloads.length, 1);
+});
+
+test("an edit of the same length as what was committed in the same second still reaches CI", notWindows, () => {
+  const [limit, index] = [join(repo, "limit.txt"), join(repo, ".git", "index")];
+  const second = Math.floor(Date.now() / 1000) - 60;
+  const write = (text) => {
+    writeFileSync(limit, text);
+    utimesSync(limit, second, second);
+  };
+  git("config", "core.trustctime", "false");
+  write("10\n");
+  git("add", "limit.txt");
+  git("commit", "-q", "-m", "limit");
+  write("20\n");
+  utimesSync(index, second, second);
+  const { status, stderr, dispatch } = agentRun("--ci", "--runner", "ubuntu", "--", "true");
+  assert.equal(status, 0, stderr);
+  const sent = dispatch.match(/inputs\[sha\]=([0-9a-f]{40})/)[1];
+  assert.equal(execFileSync("git", ["-C", repo, "show", `${sent}:limit.txt`], { encoding: "utf8" }), "20\n");
 });

@@ -125,29 +125,6 @@ pub(super) fn open_stream(
     Ok(json!({ "id": id }))
 }
 
-fn resolved_socket_path(path: &std::path::Path) -> std::path::PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
-    }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(real_parent) = std::fs::canonicalize(parent)
-    {
-        return real_parent.join(name);
-    }
-    path.to_path_buf()
-}
-
-fn validated_unix_socket_path(path: &str) -> Result<std::path::PathBuf, String> {
-    if path.is_empty() || path.contains('\0') {
-        return Err("socket path isn't valid".into());
-    }
-    Ok(resolved_socket_path(std::path::Path::new(path)))
-}
-
-pub fn unix_socket_refusal(path: &str, _data_dir: Option<&std::path::Path>) -> Option<String> {
-    validated_unix_socket_path(path).err()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,25 +160,5 @@ mod tests {
         server.join().unwrap();
         assert_eq!(open.close_all(), 1);
         assert!(send_on(&open, &[json!(id), json!("x")]).is_err());
-    }
-
-    #[test]
-    fn unix_socket_validation_only_rejects_empty_and_nul_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let data_dir = dir.path().join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-        let control = data_dir.join(crate::control_protocol::SOCKET_NAME);
-        std::fs::write(&control, b"").unwrap();
-        assert_eq!(
-            unix_socket_refusal(control.to_str().unwrap(), Some(&data_dir)),
-            None
-        );
-        assert!(unix_socket_refusal("", Some(&data_dir)).is_some());
-        assert!(unix_socket_refusal("\0abstract", Some(&data_dir)).is_some());
-        let external = dir.path().join("plugin-helper.sock");
-        assert_eq!(
-            unix_socket_refusal(external.to_str().unwrap(), Some(&data_dir)),
-            None
-        );
     }
 }

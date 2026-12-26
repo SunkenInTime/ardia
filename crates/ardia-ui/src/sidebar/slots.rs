@@ -159,7 +159,8 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
     let surface = c;
     let ink = c.ink();
     let c = &ink;
-    mouse_buttons::switch_profiles(div().id("sidebar-body"), c)
+    div()
+        .id("sidebar-body")
         .size_full()
         .flex()
         .flex_col()
@@ -179,6 +180,7 @@ fn native_sidebar_body(c: &Chrome, window: &Window) -> AnyElement {
                 drops.drop(dropped, window, cx)
             }
         })
+        .children(mouse_buttons::profile_step_area(c))
         .child(list_motion::pass_probe(&window_key))
         .child(stray_gestures(window_key, swipe))
         .map(|this| {

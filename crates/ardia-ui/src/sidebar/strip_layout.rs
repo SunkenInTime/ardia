@@ -519,23 +519,6 @@ pub(crate) fn shown_tabs(m: &Member, active: &TabId) -> Vec<TabId> {
     }
 }
 
-impl StripLayout {
-    pub fn tab_width(
-        &self,
-        tab: &TabId,
-        active: &TabId,
-        needs_title: &dyn Fn(&TabId) -> bool,
-    ) -> f32 {
-        if tab == active {
-            self.widths.selected
-        } else if needs_title(tab) {
-            self.widths.titled
-        } else {
-            self.widths.chip
-        }
-    }
-}
-
 pub fn member_width(m: &Member, widths: TabWidths, active: &TabId, measures: &Measures) -> f32 {
     let tab_width = |t: &TabId| {
         if t == active {

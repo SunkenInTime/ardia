@@ -86,8 +86,10 @@ struct LinuxPageOptions {
   bool selection_popover = true;
   bool SetPeek(std::string_view modifier);
   bool SetSplit(std::string_view modifier);
+  bool ApplyLinkKeys(const base::DictValue& args);
   std::string EffectiveSplit() const;
   std::optional<std::string> ActionFor(std::string_view key) const;
+  base::DictValue LinkKeysConfig() const;
   base::DictValue PeekConfig(bool other_sites = false) const;
   base::DictValue PageConfig(bool main, bool block_autoplay = false, bool other_sites = false,
                              std::optional<int> embed_input_age_ms = std::nullopt) const;

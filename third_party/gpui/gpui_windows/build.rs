@@ -39,6 +39,7 @@ mod shader_compilation {
             "subpixel_sprite",
             "polychrome_sprite",
             "native_view",
+            "frame_blur",
         ];
 
         let jobs: Vec<(String, String, String, &'static str)> = modules

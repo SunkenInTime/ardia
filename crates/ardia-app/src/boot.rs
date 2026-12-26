@@ -1,30 +1,13 @@
 use crate::platform::boot as platform;
 
-#[cfg(any(unix, windows))]
 mod ipc;
-#[cfg(not(any(unix, windows)))]
-mod ipc {
-    use super::{AppCoordinator, Arc, LaunchConfig};
-
-    pub(super) fn start_ipc(config: &LaunchConfig, _: &Arc<AppCoordinator>) {
-        if config.startup.ipc {
-            log::warn!("the ardia command's control socket needs Ardia on macOS or Linux for now");
-        }
-    }
-}
 
 #[cfg(windows)]
 #[path = "boot/windows.rs"]
 mod handoff;
-#[cfg(not(windows))]
-mod handoff {
-    pub(super) fn retry_after_handoff(
-        _: &super::LaunchConfig,
-        _: i32,
-    ) -> std::io::Result<Option<crate::instance::InstanceLock>> {
-        Ok(None)
-    }
-}
+#[cfg(unix)]
+#[path = "boot/unix.rs"]
+mod handoff;
 
 mod shutdown;
 pub use shutdown::*;
@@ -168,7 +151,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         log::warn!("the last starts didn't finish, so the session opens with its tabs unloaded");
     }
     if let Some(problem) = problem {
-        log::warn!("couldn't bring back the session the launch guard set aside: {problem}");
+        log::warn!("couldn't fully bring back the session the launch guard set aside: {problem}");
     }
     if let SessionSource::Backup { age_days, .. } = &report.source {
         RESTORED_BACKUP_DAYS.store(*age_days, std::sync::atomic::Ordering::Relaxed);

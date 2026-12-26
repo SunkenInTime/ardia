@@ -105,6 +105,8 @@ source_set("host") {
     "ac_desktop_link_to_copy.h",
     "ac_desktop_page_channel.cc",
     "ac_desktop_page_channel.h",
+    "ac_desktop_swipe_back.cc",
+    "ac_desktop_swipe_back.h",
     "ac_desktop_pip.h",
     "ac_desktop_pip_captions.cc",
     "ac_desktop_pip_captions.h",

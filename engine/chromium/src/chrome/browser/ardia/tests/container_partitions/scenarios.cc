@@ -136,10 +136,10 @@ void ClearsSkipAContainerWhoseFolderIsBeingDeleted() {
     ardia::DeleteContainerPartition(&profile, "work",
                                     [&deleted](bool ok) { deleted = ok; });
     bool cleared = false;
-    ardia::ClearContainerPartitions(
+    ardia::ClearContainerPartitionsWithOutcome(
         &profile, content::BrowsingDataRemover::DATA_TYPE_COOKIES,
         base::Time(), site_clear ? "example.com" : "",
-        [&cleared] { cleared = true; });
+        [&cleared](bool) { cleared = true; });
     Expect(cleared, scenario, "the clear finishes");
     Expect(!IsLoaded(profile, "work"), scenario,
            "the clear never loads the container being deleted");
@@ -162,9 +162,9 @@ void ClearsReachAContainerAgainOnceItsDeletionFinished() {
   ardia::DeleteContainerPartition(&profile, "work", [](bool) {});
   profile.RunQueuedFolderDeletes();
   fake::ContainerFoldersOnDisk().insert(ardia::ContainerPartitionDomain("work"));
-  ardia::ClearContainerPartitions(
+  ardia::ClearContainerPartitionsWithOutcome(
       &profile, content::BrowsingDataRemover::DATA_TYPE_COOKIES, base::Time(),
-      "", [] {});
+      "", [](bool) {});
   Expect(IsLoaded(profile, "work"), scenario,
          "a folder that is not being deleted is cleared as before");
 }
@@ -187,9 +187,9 @@ void ADroppedCacheReplyFailsTheDeletionButStillFinishesIt() {
          "the deletion finishes and reports that the cache was not cleared");
   Profile same_profile_path;
   fake::ContainerFoldersOnDisk() = {ardia::ContainerPartitionDomain("work")};
-  ardia::ClearContainerPartitions(
+  ardia::ClearContainerPartitionsWithOutcome(
       &same_profile_path, content::BrowsingDataRemover::DATA_TYPE_COOKIES,
-      base::Time(), "", [] {});
+      base::Time(), "", [](bool) {});
   Expect(IsLoaded(same_profile_path, "work"), scenario,
          "a later clear reaches the container again");
 }
@@ -232,15 +232,14 @@ void ADroppedCacheReplyFailsAProfileWideClear() {
   fake::NetworkServiceDropsReplies() = false;
   Expect(cleared == false, scenario,
          "the clear finishes and reports that the cache was not cleared");
-  bool site_clear_finished = false;
+  std::optional<bool> site_cleared;
   fake::NetworkServiceDropsReplies() = true;
-  ardia::ClearContainerPartitions(&profile, cookies_and_cache, base::Time(),
+  ardia::ClearContainerPartitionsWithOutcome(&profile, cookies_and_cache, base::Time(),
                                   "example.com",
-                                  [&site_clear_finished] {
-                                    site_clear_finished = true;
-                                  });
+                                  [&site_cleared](bool ok) { site_cleared = ok; });
   fake::NetworkServiceDropsReplies() = false;
-  Expect(site_clear_finished, scenario, "a site clear still finishes");
+  Expect(site_cleared == false, scenario,
+         "a site clear finishes too and reports that the cache was not cleared");
   ardia::ClearContainerPartitionsWithOutcome(
       &profile, cookies_and_cache, base::Time(), "",
       [&cleared](bool ok) { cleared = ok; });
@@ -267,6 +266,7 @@ bool IsNoted(std::string_view container) {
 void StartWithoutNotes() {
   fake::ContainerNotes().clear();
   fake::ContainerFoldersOnDisk().clear();
+  network::mojom::HstsFiles().clear();
 }
 
 std::optional<bool> Delete(Profile& profile, std::string_view container) {
@@ -673,7 +673,7 @@ void DeletingAnUnloadedContainerNeverLoadsIt() {
 }
 
 void ADeletionAlwaysAnswersWhenTheNetworkServiceGoesAway() {
-  constexpr int kNetworkCalls = 10;
+  constexpr int kNetworkCalls = 14;
   for (const bool comes_back : {false, true}) {
     for (int answered = 0; answered <= kNetworkCalls; ++answered) {
       const std::string scenario =
@@ -718,6 +718,181 @@ void ADeletionAnswersWhenItsProfileClosesFirst() {
          "the deletion answers once and reports that it didn't finish");
 }
 
+constexpr uint32_t kCookies = content::StoragePartition::REMOVE_DATA_MASK_COOKIES;
+
+void ClearWork(Profile& profile, bool whole_profile, const ardia::ContainerClearRequest& request,
+               const std::function<void(bool)>& done) {
+  if (!whole_profile) {
+    return ardia::ClearContainer(&profile, "work", request, done);
+  }
+  using Remover = content::BrowsingDataRemover;
+  const uint64_t kinds = (request.mask & kCookies ? Remover::DATA_TYPE_COOKIES : 0) |
+                         (request.mask & ~kCookies ? Remover::DATA_TYPE_LOCAL_STORAGE : 0) |
+                         (request.cache ? Remover::DATA_TYPE_CACHE : 0);
+  ardia::ClearContainerPartitionsWithOutcome(&profile, kinds, request.begin, request.domain, done);
+}
+
+void AClearReachesTheNetworkDataThatBelongsToIt() {
+  const std::set<std::string> kWithCookies = {"HTTP sign-ins", "reports",      "report clients",
+                                              "error logging", "trust tokens", "shared dictionaries"};
+  const std::set<std::string> kWithCache = {"preflight answers", "shared dictionaries"};
+  const base::Time yesterday = base::Time::Now() - base::Minutes(24 * 60);
+  for (const bool whole_profile : {false, true}) {
+    for (const int kinds : {1, 2, 3, 4}) {
+      for (const std::string& site : {std::string(), std::string("example.com")}) {
+        for (const base::Time begin : {base::Time(), yesterday}) {
+          const bool cookies = kinds & 1;
+          const bool cache = kinds & 2;
+          const std::string scenario = std::string("clearing ") + (whole_profile ? "a profile" : "a container") +
+                                       (cookies ? ", site data" : "") + (cache ? ", cache" : "") +
+                                       (kinds == 4 ? ", only local storage" : "") +
+                                       (site.empty() ? "" : ", one site") + (begin == yesterday ? ", since yesterday" : "");
+          StartWithoutNotes();
+          Profile profile;
+          NetworkOf(profile, "work").FillWithData();
+          NetworkOf(profile, "").FillWithData();
+          ardia::ContainerClearRequest request;
+          request.mask = cookies ? kCookies : kinds == 4 ? content::StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE : 0;
+          request.cache = cache;
+          request.begin = begin;
+          request.domain = site;
+          std::optional<bool> cleared;
+          ClearWork(profile, whole_profile, request, [&cleared](bool ok) { cleared = ok; });
+          Expect(cleared == true, scenario, "it succeeds");
+          std::set<std::string> wanted;
+          if (cookies) {
+            wanted.insert(kWithCookies.begin(), kWithCookies.end());
+          }
+          if (cache) {
+            wanted.insert(kWithCache.begin(), kWithCache.end());
+          }
+          if (cache && site.empty()) {
+            wanted.insert("networking history");
+          }
+          std::set<std::string> reached;
+          for (const auto& call : NetworkOf(profile, "work").clears) {
+            const bool timed = call.kind == "HTTP sign-ins" || call.kind == "shared dictionaries";
+            if (call.kind == "networking history" && !(call.begin == begin)) {
+              continue;
+            }
+            reached.insert(call.kind);
+            Expect(call.one_site == !site.empty(), scenario, call.kind + ": only the site that was asked for");
+            Expect(!timed || (call.begin == begin && call.end == base::Time::Max()), scenario,
+                   call.kind + ": only the time that was asked for");
+          }
+          Expect(reached == wanted, scenario, "it reaches exactly the network data that belongs to it");
+          Expect(NetworkOf(profile, "work").has_open_connections, scenario, "open pages keep their connections");
+          Expect(NetworkOf(profile, "").clears.empty(), scenario, "the regular profile's network data isn't touched here");
+        }
+      }
+    }
+  }
+}
+
+void AClearedContainerDoesntReadItsOldHstsEntriesBack() {
+  const base::Time old = base::Time::Now() - base::Minutes(48 * 60);
+  const base::Time recent = base::Time::Now() - base::Minutes(5);
+  const base::Time yesterday = base::Time::Now() - base::Minutes(24 * 60);
+  const base::Time now = base::Time::Now();
+  const network::mojom::HstsEntries all = {{"old.test", old}, {"recent.test", recent}, {"now.test", now}};
+  struct Range {
+    const char* name;
+    base::Time begin;
+    base::Time end;
+    network::mojom::HstsEntries left;
+  };
+  const Range kRanges[] = {
+      {"all time", base::Time(), base::Time::Max(), {}},
+      {"since yesterday", yesterday, base::Time::Max(), {{"old.test", old}}},
+      {"until yesterday", base::Time(), yesterday, {{"recent.test", recent}, {"now.test", now}}},
+      {"the last minute", base::Time::Now() - base::Minutes(1), base::Time::Max(), {{"old.test", old}, {"recent.test", recent}}},
+  };
+  for (const bool whole_profile : {false, true}) {
+    for (const std::string when : {"", ", while the old HSTS entries are still being read", ", while that reading ends in between"}) {
+      const bool read_before = when.empty();
+      for (const Range& range : kRanges) {
+        if (whole_profile && !(range.end == base::Time::Max())) {
+          continue;
+        }
+        const std::string scenario = std::string("clearing ") + (whole_profile ? "a profile" : "a container") + ", " + range.name +
+                                     when;
+        StartWithoutNotes();
+        const std::string domain = ardia::ContainerPartitionDomain("work");
+        fake::ContainerFoldersOnDisk() = {domain};
+        network::mojom::HstsFiles()[domain] = all;
+        Profile profile;
+        if (read_before) {
+          NetworkOf(profile, "work").FinishReadingHsts();
+        }
+        NetworkOf(profile, "work").hsts_read_ends_early = when.ends_with("in between");
+        ardia::ContainerClearRequest request;
+        request.cache = true;
+        request.begin = range.begin;
+        request.end = range.end;
+        std::optional<bool> cleared;
+        ClearWork(profile, whole_profile, request, [&cleared](bool ok) { cleared = ok; });
+        Expect(cleared == true, scenario, "it succeeds");
+        NetworkOf(profile, "work").FinishReadingHsts();
+        Expect(NetworkOf(profile, "work").hsts == range.left, scenario, "the running container has only the other entries");
+        Expect(network::mojom::HstsFiles()[domain] == range.left, scenario, "and so does its file");
+      }
+    }
+  }
+}
+
+void AClearFailsWhenItCantTellWhenTheMarkerWasSeen() {
+  StartWithoutNotes();
+  Profile profile;
+  NetworkOf(profile, "work").hsts_state_lacks_times = true;
+  ardia::ContainerClearRequest request;
+  request.cache = true;
+  std::optional<bool> cleared;
+  ardia::ClearContainer(&profile, "work", request, [&cleared](bool ok) { cleared = ok; });
+  Expect(cleared == false, "an HSTS state without times", "the clear reports a failure instead of saving nothing");
+}
+
+void AClearAlwaysAnswersWhenTheNetworkServiceGoesAway() {
+  constexpr int kNetworkCalls = 13;
+  for (const bool whole_profile : {false, true}) {
+    for (const bool comes_back : {false, true}) {
+      for (int answered = 0; answered <= kNetworkCalls; ++answered) {
+        const std::string scenario = std::string("clearing ") + (whole_profile ? "a profile" : "a container") +
+                                     " while the network service " + (comes_back ? "restarts" : "goes away") + " after " +
+                                     std::to_string(answered) + " answers";
+        StartWithoutNotes();
+        Profile profile;
+        NetworkOf(profile, "work").FillWithData();
+        fake::NextNetworkOutage() = fake::NetworkOutage{answered, comes_back};
+        ardia::ContainerClearRequest request;
+        request.mask = kCookies;
+        request.cache = true;
+        std::vector<bool> answers;
+        ClearWork(profile, whole_profile, request, [&answers](bool ok) { answers.push_back(ok); });
+        fake::NextNetworkOutage().reset();
+        Expect(answers == std::vector{answered == kNetworkCalls}, scenario,
+               "it answers once, and reports success only when every call was answered");
+      }
+    }
+  }
+}
+
+void AClearAnswersWhenItsProfileClosesFirst() {
+  for (const bool whole_profile : {false, true}) {
+    const std::string scenario = std::string("a profile that closes while ") + (whole_profile ? "it" : "a container") + " is cleared";
+    StartWithoutNotes();
+    Profile profile;
+    NetworkOf(profile, "work").FillWithData();
+    ardia::ContainerClearRequest request;
+    request.mask = kCookies;
+    std::vector<bool> answers;
+    fake::ClearsWait() = true;
+    ClearWork(profile, whole_profile, request, [&answers](bool ok) { answers.push_back(ok); });
+    profile.Close();
+    fake::FinishWaitingClears();
+    Expect(answers == std::vector{false}, scenario, "the clear answers once and reports that it didn't finish");
+  }
+}
+
 }
 
 int main() {
@@ -746,6 +921,11 @@ int main() {
   DeletingAnUnloadedContainerNeverLoadsIt();
   ADeletionAlwaysAnswersWhenTheNetworkServiceGoesAway();
   ADeletionAnswersWhenItsProfileClosesFirst();
+  AClearReachesTheNetworkDataThatBelongsToIt();
+  AClearedContainerDoesntReadItsOldHstsEntriesBack();
+  AClearFailsWhenItCantTellWhenTheMarkerWasSeen();
+  AClearAlwaysAnswersWhenTheNetworkServiceGoesAway();
+  AClearAnswersWhenItsProfileClosesFirst();
   if (failures) {
     std::printf("%d container partition scenario(s) failed\n", failures);
     return EXIT_FAILURE;

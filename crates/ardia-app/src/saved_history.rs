@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ardia_engine::BrowserEngine;
+use ardia_engine::{BrowserEngine, EngineError};
 use ardia_state::TabId;
+use ardia_state::closed::{HistoryKeys, drop_history_keys_in_use};
 use ardia_state::omnibox::url::same_page;
 use ardia_state::tabs::Tab;
 use serde_json::{Value, json};
@@ -135,6 +136,97 @@ impl AppCoordinator {
             runtime.engine.pending_restore = None;
         }
         current
+    }
+
+    pub(crate) fn forget_closed_histories(&self, mut keys: HistoryKeys) {
+        let state = self.store().snapshot();
+        drop_history_keys_in_use(&state, &mut keys);
+        let mut folders: BTreeMap<String, HistoryKeys> = BTreeMap::new();
+        for (profile, key) in keys {
+            let folder = crate::reconcile::canonical_profile_folder(&state, &profile);
+            folders.entry(folder).or_default().push((profile, key));
+        }
+        for (folder, keys) in folders {
+            self.forget_closed_histories_in(folder, keys);
+        }
+    }
+
+    fn forget_closed_histories_in(&self, folder: String, mut keys: HistoryKeys) {
+        let Some(engine) = self.engine().filter(|engine| engine.is_started()) else {
+            return;
+        };
+        let open = keys
+            .iter()
+            .filter_map(|(profile, _)| self.engine_profile(profile))
+            .find(|id| engine.profile_info(*id).is_ok_and(|info| !info.destroyed));
+        if open.is_none() && crate::idle_profiles::folder_known_missing(engine.as_ref(), &folder) {
+            return;
+        }
+        let me = self.weak();
+        self.spawn(async move {
+            let loaded = match open {
+                Some(profile) => Ok(profile),
+                None if me.upgrade().is_none_or(|app| app.is_shutting_down()) => {
+                    log::info!(
+                        "Ardia is quitting: cleared closed tabs stay in an unopened profile"
+                    );
+                    return;
+                }
+                None => engine.load_profile(&folder).await,
+            };
+            let profile = match loaded {
+                Ok(profile) => profile,
+                Err(problem) => {
+                    log::warn!("cleared closed tabs stay in an unopened profile: {problem}");
+                    return;
+                }
+            };
+            let path = match (me.upgrade(), engine.profile_info(profile)) {
+                (Some(app), Ok(info)) => {
+                    let state = app.store().snapshot();
+                    drop_history_keys_in_use(&state, &mut keys);
+                    keys.retain(|(_, key)| {
+                        state.tab(key).is_none()
+                            || app.saves_no_history(&info.path, &TabId::new(key))
+                    });
+                    Some(info.path)
+                }
+                (None, _) => return,
+                (Some(_), Err(problem)) => {
+                    log::warn!("cleared closed tabs stay in an unreadable profile: {problem}");
+                    None
+                }
+            };
+            if let Some(path) = path
+                && !keys.is_empty()
+            {
+                let keys: Vec<&str> = keys.iter().map(|(_, key)| key.as_str()).collect();
+                let forgotten = engine.call_service(
+                    "ac_tab_restore_forget_keys",
+                    &path,
+                    &json!({ "keys": keys }).to_string(),
+                );
+                match forgotten.await {
+                    Ok(_) => {}
+                    Err(EngineError::MissingService(_)) => {
+                        log::debug!("this engine can't forget closed tabs by key");
+                    }
+                    Err(problem) => {
+                        log::warn!("the engine kept cleared closed tabs: {problem}");
+                    }
+                }
+            }
+            if open.is_none()
+                && let Some(me) = me.upgrade()
+            {
+                me.leave_to_idle_sweep(folder, profile);
+            }
+        });
+    }
+
+    fn saves_no_history(&self, folder: &str, tab: &TabId) -> bool {
+        self.engine_tab(tab).is_none()
+            && matches!(history_file(Path::new(folder), tab).try_exists(), Ok(false))
     }
 
     pub(crate) fn finish_reopen_restore(
@@ -270,11 +362,14 @@ impl AppCoordinator {
 }
 
 #[cfg(test)]
+mod forget_tests;
+#[cfg(test)]
 mod quit_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_state::actions::Action;
 
     #[cfg(unix)]
     #[test]
@@ -324,6 +419,235 @@ mod tests {
             None
         );
         assert_eq!(saved_state(b"not json", "https://x.com/home", "g1"), None);
+    }
+
+    fn forgotten(world: &crate::tab_lifecycle::tests::World) -> Vec<Vec<String>> {
+        world.pump();
+        let calls = world.engine.calls().into_iter();
+        calls
+            .filter_map(|call| match call {
+                ardia_engine::mock::MockCall::Service {
+                    name,
+                    profile_dir,
+                    args,
+                } if name == "ac_tab_restore_forget_keys" => {
+                    assert!(!profile_dir.is_empty());
+                    serde_json::from_value(args["keys"].clone()).ok()
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn close(world: &crate::tab_lifecycle::tests::World, tab: &TabId) {
+        world.app.dispatch_quietly(Action::CloseTabs {
+            tabs: vec![tab.clone()],
+            last_closes_window: false,
+        });
+        world.pump();
+    }
+
+    fn clear(world: &crate::tab_lifecycle::tests::World) {
+        let cleared = Action::ClearRecentlyClosed { window: None };
+        world.app.dispatch_action(cleared).expect("a clear");
+    }
+
+    #[test]
+    fn a_clear_tells_the_engine_once_and_never_names_an_open_sleeping_tab() {
+        let world = crate::tab_lifecycle::tests::World::new(2);
+        world
+            .engine
+            .set_service_handler("ac_tab_restore_forget_keys", |_, _| {
+                Ok(json!({ "tabs": 1 }))
+            });
+        let [closed, asleep] = [&world.hidden[0], &world.hidden[1]];
+        world.app.dispatch_quietly(Action::SleepTabs {
+            tabs: vec![asleep.clone()],
+        });
+        close(&world, closed);
+        clear(&world);
+        assert_eq!(forgotten(&world), [[closed.to_string()]]);
+        clear(&world);
+        assert_eq!(forgotten(&world).len(), 1, "nothing was left to clear");
+    }
+
+    #[test]
+    fn keys_that_came_back_into_use_before_the_call_are_left_out() {
+        for reopened in [false, true] {
+            let world = crate::tab_lifecycle::tests::World::new(1);
+            world
+                .engine
+                .set_service_handler("ac_tab_restore_forget_keys", |_, _| {
+                    Ok(json!({ "tabs": 1 }))
+                });
+            let tab = world.hidden[0].clone();
+            close(&world, &tab);
+            let before = world.app.store().snapshot();
+            let waiting = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let queue = waiting.clone();
+            world
+                .app
+                .attach_spawner(move |task| queue.borrow_mut().push(task));
+            clear(&world);
+            assert_eq!(forgotten(&world), Vec::<Vec<String>>::new());
+            if reopened {
+                world.app.store().edit(|state| {
+                    let mut next = state.clone();
+                    next.closed = before.closed.clone();
+                    Some((next, ()))
+                });
+                world
+                    .app
+                    .dispatch_quietly(Action::ReopenClosed { window: None });
+                assert!(world.app.store().snapshot().closed.tabs.is_empty());
+            }
+            for task in waiting.take() {
+                let _ = futures::FutureExt::now_or_never(task);
+            }
+            let named = if reopened {
+                vec![]
+            } else {
+                vec![vec![tab.to_string()]]
+            };
+            assert_eq!(forgotten(&world), named, "reopened: {reopened}");
+        }
+    }
+
+    #[test]
+    fn a_tab_that_waits_for_the_engines_answer_during_a_clear_keeps_its_history() {
+        let world = crate::tab_lifecycle::tests::World::new(2);
+        let engine = &world.engine;
+        engine.set_service_handler("ac_tab_restore_forget_keys", |_, _| {
+            Ok(json!({ "tabs": 1 }))
+        });
+        engine.set_service_handler("ac_tab_restore_forget", |_, _| Ok(json!({})));
+        engine.set_service_handler("ac_tab_restore_take", |_, _| {
+            Ok(json!({
+                "state": r#"["https://before.example/","https://hidden-0.example/"]"#,
+                "entry": 41,
+            }))
+        });
+        let [returning, closed] = [&world.hidden[0], &world.hidden[1]];
+        close(&world, closed);
+        close(&world, returning);
+        let state = world.app.store().snapshot();
+        let gone = ardia_state::closed::recently_closed_to_clear(&state, None);
+        let keys = ardia_state::closed::history_keys_of(&state, &gone);
+        engine.gate().hold_services(&["ac_tab_restore_take"]);
+        world
+            .app
+            .dispatch_quietly(Action::ReopenClosed { window: None });
+        world.pump();
+        let held = engine.gate().held();
+        assert_eq!(held.len(), 1, "the tab waits for its history");
+        clear(&world);
+        world.app.forget_closed_histories(keys);
+        let named = forgotten(&world);
+        assert_eq!(named, [[closed.to_string()], [closed.to_string()]]);
+        assert!(engine.gate().release(held[0].id));
+        world.app.poll_parked();
+        world.pump();
+        let state = world.app.store().snapshot();
+        let back = state
+            .tabs
+            .values()
+            .find(|tab| tab.url == "https://hidden-0.example/")
+            .expect("the tab is back");
+        let page = world.app.engine_tab(&back.id).expect("a page");
+        assert_eq!(engine.navigation_entries(page).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_closed_pin_is_named_only_when_it_has_no_saved_history_of_its_own() {
+        for saved in [false, true] {
+            let world = crate::tab_lifecycle::tests::World::new(1);
+            let dir = tempfile::tempdir().unwrap();
+            world.engine.set_profile_root(dir.path().to_string_lossy());
+            world.app.bridge.lock().profile_paths.clear();
+            world
+                .engine
+                .set_service_handler("ac_tab_restore_forget_keys", |_, _| {
+                    Ok(json!({ "tabs": 1 }))
+                });
+            let pin = world.hidden[0].clone();
+            world.app.dispatch_quietly(Action::SetPin {
+                tab: pin.clone(),
+                pin: Some(ardia_state::model::TabPin::Row),
+            });
+            close(&world, &pin);
+            let state = world.app.store().snapshot();
+            assert!(
+                state.tab(pin.as_str()).is_some(),
+                "a closed pin stays listed"
+            );
+            assert_eq!(state.closed.tabs.len(), 1);
+            if saved {
+                let file = history_file(&dir.path().join("Default"), &pin);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "{}").unwrap();
+            }
+            clear(&world);
+            let named = if saved {
+                vec![]
+            } else {
+                vec![vec![pin.to_string()]]
+            };
+            assert_eq!(forgotten(&world), named);
+        }
+    }
+
+    #[test]
+    fn a_clear_opens_a_sleeping_profile_but_never_once_ardia_is_quitting() {
+        for quitting in [false, true] {
+            let world = crate::tab_lifecycle::tests::World::new(1);
+            let (app, engine) = (&world.app, &world.engine);
+            let dir = tempfile::tempdir().unwrap();
+            engine.set_profile_root(dir.path().to_string_lossy());
+            app.bridge.lock().profile_paths.clear();
+            engine.set_service_handler("ac_tab_restore_forget_keys", |_, _| {
+                Ok(json!({ "tabs": 1 }))
+            });
+            let made = app.dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            });
+            let work = made.unwrap().profile.unwrap();
+            let state = app.store().snapshot();
+            let folder = crate::reconcile::canonical_profile_folder(&state, &work);
+            let path = dir.path().join(folder);
+            std::fs::create_dir_all(&path).unwrap();
+            let path = path.to_string_lossy().into_owned();
+            assert!(!engine.profile_loaded_at(&path), "the profile is asleep");
+            let waiting = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let queue = waiting.clone();
+            app.attach_spawner(move |task| queue.borrow_mut().push(task));
+            app.forget_closed_histories(vec![(work, "closed".into())]);
+            if quitting {
+                app.quit_now();
+            }
+            for task in waiting.take() {
+                let _ = futures::FutureExt::now_or_never(task);
+            }
+            assert_eq!(engine.profile_loaded_at(&path), !quitting);
+            let named = if quitting {
+                vec![]
+            } else {
+                vec![vec!["closed".to_owned()]]
+            };
+            assert_eq!(forgotten(&world), named, "quitting: {quitting}");
+        }
+    }
+
+    #[test]
+    fn an_engine_without_the_call_is_left_alone() {
+        let world = crate::tab_lifecycle::tests::World::new(1);
+        close(&world, &world.hidden[0]);
+        clear(&world);
+        world.pump();
+        let state = world.app.store().snapshot();
+        assert!(state.closed.tabs.is_empty());
+        assert!(state.windows.values().all(|w| w.chrome.toasts.is_empty()));
     }
 
     #[test]

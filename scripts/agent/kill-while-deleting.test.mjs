@@ -27,7 +27,7 @@ async function run(fault, ...more) {
     const child = spawn(process.execPath, [here("kill-while-deleting.mjs"), "--app", appIn(home, "libardia_app.so"), "--jobs", "4", "--report", join(home, "report.json"), ...more], { env: { ...process.env, HOME: home, FAKE_ARDIA: fault, KILL_WHILE_DELETING_PACE: "0.25" } });
     let said = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { said += chunk; });
-    const status = await new Promise((done) => { child.once("exit", done); });
+    const status = await new Promise((done) => { child.once("close", done); });
     return { status, said, report: JSON.parse(readFileSync(join(home, "report.json"), "utf8")), kept: readdirSync(home).filter((name) => name.startsWith(".ardia-kill-")), cases: readdirSync(home).filter((name) => name.startsWith(".ardia-kill-")).flatMap((name) => readdirSync(join(home, name))).filter((name) => /^c\d+$/.test(name)) };
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -90,7 +90,7 @@ test("a build that could open the real profile is refused before anything starts
     const child = spawn(process.execPath, [here("kill-while-deleting.mjs"), "--app", app], { env: { ...process.env, HOME: home } });
     let said = "";
     child.stderr.on("data", (chunk) => { said += chunk; });
-    assert.equal(await new Promise((done) => { child.once("exit", done); }), 64);
+    assert.equal(await new Promise((done) => { child.once("close", done); }), 64);
     assert.match(said, /Nothing was started/);
     assert.deepEqual(readdirSync(home), ["app"]);
   } finally {
@@ -114,7 +114,7 @@ test("a home folder too long for the control socket is refused before the app st
     const child = spawn(process.execPath, [here("kill-while-deleting.mjs"), "--app", appIn(home, "libardia_app.so")], { env: { ...process.env, HOME: long } });
     let said = "";
     child.stderr.on("data", (chunk) => { said += chunk; });
-    assert.notEqual(await new Promise((done) => { child.once("exit", done); }), 0);
+    assert.notEqual(await new Promise((done) => { child.once("close", done); }), 0);
     assert.match(said, /too long for Ardia's control socket/);
     assert.deepEqual(readdirSync(long), []);
   } finally {
@@ -149,6 +149,6 @@ test("wrong usage says how to use it and starts nothing", async () => {
   const child = spawn(process.execPath, [here("kill-while-deleting.mjs"), "--app", "/nowhere"]);
   let said = "";
   child.stderr.on("data", (chunk) => { said += chunk; });
-  assert.equal(await new Promise((done) => { child.once("exit", done); }), 64);
+  assert.equal(await new Promise((done) => { child.once("close", done); }), 64);
   assert.match(said, /usage: node scripts\/agent\/kill-while-deleting\.mjs/);
 });

@@ -23,6 +23,8 @@ ardia_sources = [
   "ac_cli_console_ring.h",
   "ac_component_extension_storage.cc",
   "ac_console_allowance.h",
+  "ac_container_clears.cc",
+  "ac_container_clears.h",
   "ac_container_partitions.cc",
   "ac_container_partitions.h",
   "ac_container_partition_ops.cc",
@@ -196,6 +198,7 @@ if (!is_mac) {
 if (!is_win) {
   ardia_sources += [
     "ac_local_storage.cc",
+    "ac_native_hosts.h",
     "ac_passwords_page.cc",
     "ac_sync_owner.cc",
   ]

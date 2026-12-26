@@ -23,4 +23,5 @@ pub struct PageUpdate {
     pub fullscreen: Option<bool>,
     pub requested: Option<String>,
     pub history_taken: bool,
+    pub opened_by_page: Option<bool>,
 }

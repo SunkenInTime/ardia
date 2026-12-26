@@ -5,9 +5,6 @@ use crate::json::{self, Fields};
 use crate::model::Millis;
 use crate::omnibox::typed_redirects::{self, TypedRedirects};
 use crate::persistence::{DataDir, Limits, PersistError, version_field, versioned};
-use crate::settings::SettingsPatch;
-use crate::shortcuts::{Platform, Shortcut};
-use crate::sync::{self, SyncDoc};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -30,7 +27,6 @@ pub const SHARED_FOLDERS_VERSION: u64 = 1;
 pub const PINS_BACKUP: &str = "pins-backup.json";
 pub const PINS_BACKUP_VERSION: u64 = 1;
 pub const MAX_PIN_BACKUPS: usize = 20;
-pub const CONFIG: &str = "config.json";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocRead {
@@ -452,27 +448,6 @@ pub fn save_bookmarks<'a>(
     .map(|written| written.is_some())
 }
 
-pub fn load_sync(dir: &DataDir) -> SyncDoc {
-    usable(read_versioned(
-        dir,
-        sync::DOCUMENT,
-        "v",
-        sync::DOCUMENT_VERSION,
-    ))
-    .map(|doc| SyncDoc::from_value(&Value::Object(doc)))
-    .unwrap_or_default()
-}
-
-pub fn save_sync(dir: &DataDir, doc: &SyncDoc) -> Result<bool, PersistError> {
-    write_versioned(
-        dir,
-        sync::DOCUMENT,
-        "v",
-        sync::DOCUMENT_VERSION,
-        doc.to_value(),
-    )
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Onboarding {
@@ -621,79 +596,6 @@ pub fn load_pin_backups(dir: &DataDir) -> Vec<PinBackup> {
     backups
 }
 
-pub fn append_pin_backup(dir: &DataDir, backup: PinBackup) -> Result<bool, PersistError> {
-    let mut backups = pin_backups_in_file(dir, PINS_BACKUP);
-    backups.push(backup);
-    let over = backups.len().saturating_sub(MAX_PIN_BACKUPS);
-    backups.drain(..over);
-    write_versioned(
-        dir,
-        PINS_BACKUP,
-        "version",
-        PINS_BACKUP_VERSION,
-        serde_json::json!({ "backups": backups }),
-    )
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ConfigFile {
-    pub theme: Option<String>,
-    pub settings: SettingsPatch,
-    pub rejected: Vec<String>,
-}
-
-pub fn load_config(dir: &DataDir, platform: Platform) -> Option<ConfigFile> {
-    let config = DataDir::new(dir.config_dir());
-    let value = config.read_json(CONFIG, Limits::CONFIG).ok()??;
-    let mut out = ConfigFile {
-        theme: value
-            .get("theme")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        ..ConfigFile::default()
-    };
-    for (key, raw) in value
-        .get("settings")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-    {
-        let allowed = crate::settings::Settings::info(key).is_some_and(|info| info.config_file);
-        if !allowed {
-            out.rejected.push(key.clone());
-            continue;
-        }
-        let value = if key == "shortcuts" {
-            shortcuts_from_config(raw, platform)
-        } else {
-            Some(raw.clone())
-        };
-        match value {
-            Some(value) => out.settings.0.push((key.clone(), value)),
-            None => out.rejected.push(key.clone()),
-        }
-    }
-    Some(out)
-}
-
-fn shortcuts_from_config(raw: &Value, platform: Platform) -> Option<Value> {
-    let fields = raw.as_object()?;
-    let mut out = Fields::new();
-    for (id, combo) in fields {
-        let stored = match combo {
-            Value::String(text) if text.trim().is_empty() => vec![String::new()],
-            Value::String(text) => Shortcut::parse_combo(text, platform)?.to_stored(),
-            Value::Array(parts) => parts
-                .iter()
-                .map(|p| p.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()?,
-            _ => return None,
-        };
-        out.insert(id.clone(), serde_json::to_value(stored).ok()?);
-    }
-    Some(Value::Object(out))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -832,44 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn sync_documents_use_their_short_version_field() {
-        let (_t, data) = dir();
-        assert!(!load_sync(&data).enabled);
-        let doc = SyncDoc {
-            enabled: true,
-            folder: Some("/tmp/sync".into()),
-            ..SyncDoc::default()
-        };
-        assert!(save_sync(&data, &doc).unwrap());
-        let raw = data
-            .read_json(sync::DOCUMENT, Limits::DOCUMENT)
-            .unwrap()
-            .unwrap();
-        assert_eq!(raw["v"], json!(1));
-        assert!(raw.get("version").is_none());
-        assert_eq!(load_sync(&data), doc);
-    }
-
-    #[test]
-    fn config_files_take_allowlisted_settings_and_combo_shortcuts() {
-        let (_t, data) = dir();
-        std::fs::create_dir_all(data.config_dir()).unwrap();
-        std::fs::write(data.config_dir().join(CONFIG), r#"{"theme": "nord", "settings": {"tabLayout": "top", "cliControl": true, "shortcuts": {"newTab": "cmd+shift+n", "reopenClosedTab": ""}}}"#).unwrap();
-        let config = load_config(&data, Platform::Mac).unwrap();
-        assert_eq!(config.theme.as_deref(), Some("nord"));
-        assert_eq!(config.rejected, vec!["cliControl"]);
-        assert_eq!(config.settings.get("tabLayout"), Some(&json!("top")));
-        assert_eq!(
-            config.settings.get("shortcuts"),
-            Some(&json!({"newTab": ["n", "shift", "command"], "reopenClosedTab": [""]}))
-        );
-        assert_eq!(
-            load_config(&DataDir::new(data.root().join("nope")), Platform::Mac),
-            None
-        );
-    }
-
-    #[test]
     fn small_documents_tolerate_garbage() {
         let (_t, data) = dir();
         for name in [
@@ -888,19 +752,6 @@ mod tests {
         assert_eq!(load_onboarding(&data), None);
         data.write_atomic(LINK_SOURCES, br#"{"version": 1, "apps": [{"bundleId": "com.a", "name": "A"}, {"bundleId": "COM.A", "name": "A2"}, {"name": " "}]}"#).unwrap();
         assert_eq!(load_recent_apps(&data).len(), 1);
-        for i in 0..25 {
-            append_pin_backup(
-                &data,
-                PinBackup {
-                    at: i,
-                    dropped: IndexMap::new(),
-                    pins: IndexMap::new(),
-                },
-            )
-            .unwrap();
-        }
-        let backups = load_pin_backups(&data);
-        assert_eq!((backups.len(), backups[0].at), (MAX_PIN_BACKUPS, 5));
     }
 
     #[test]

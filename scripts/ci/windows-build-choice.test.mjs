@@ -61,6 +61,43 @@ test("each app choice runs only its own build", () => {
   assert.deepEqual(runs({ event: "workflow_dispatch", build: "arm64-app", version: "1.2.3" }), ["gpui-arm64-build", "identity"]);
 });
 
+test("an x64 app is smoke tested exactly once: on the build runner without installers, in its own job with them", () => {
+  const smokes = (id) => jobs[id].steps.some((step) => step.name === "Smoke test and Peek clicks");
+  assert.deepEqual(Object.keys(jobs).filter(smokes), ["gpui-x64-build", "gpui-x64-smoke"]);
+  const folded = (version, full) => holds(jobs["gpui-x64-build"].env.SMOKE.replace(/&& 'true' \|\| 'false'/, ""), {
+    needs: { identity: { outputs: { full } } }, inputs: { version }, github: {},
+  });
+  for (const event of ["pull_request", "push"]) {
+    for (const full of ["true", "false", "", undefined]) {
+      const ran = runs({ event, scope: { full, arm64_build: "false" } });
+      assert.ok(ran.includes("gpui-x64-build"));
+      assert.equal(Number(folded("", full)) + Number(ran.includes("gpui-x64-smoke")), 1, `${event} full=${full}`);
+      assert.equal(ran.includes("gpui-x64"), full === "true", "packaging needs its own runner only for installers");
+    }
+  }
+  assert.equal(folded("1.2.3", "true"), false);
+  assert.equal(folded("1.2.3", "false"), false, "a release never smoke tests on the build runner");
+  assert.ok(runs({ event: "workflow_call", version: "1.2.3" }).includes("gpui-x64-smoke"));
+});
+
+test("the build runner checks the same app the same way as the packaging jobs, after its cache and binaries are saved", () => {
+  const build = jobs["gpui-x64-build"].steps;
+  const at = (match) => build.findIndex(match);
+  const same = (find, job) => assert.equal(build.find(find).run, jobs[job].steps.find(find).run);
+  same((step) => step.id === "prep", "gpui-x64");
+  same((step) => step.id === "assemble", "gpui-x64");
+  same((step) => step.name === "Smoke test and Peek clicks", "gpui-x64-smoke");
+  assert.ok(build.find((step) => step.name === "Verify every DLL dependency").run.includes("dependency-check.ps1"));
+  const sources = at((step) => step.env?.PACKAGE_SOURCES);
+  assert.equal(build[sources].env.PACKAGE_SOURCES, jobs["gpui-x64"].steps.find((step) => step.uses?.startsWith("actions/checkout@")).with["sparse-checkout"]);
+  assert.ok(at((step) => step.with?.name === "windows-x64-bins") < at((step) => step.uses === "./.github/actions/rust-cache-save"), "waiting runners get the binaries before the cache is packed");
+  assert.ok(at((step) => step.uses === "./.github/actions/rust-cache-save") < sources);
+  assert.ok(sources < at((step) => step.uses === "./.github/actions/ubo"));
+  const checks = build.slice(sources, at((step) => step.id === "build-failed"));
+  for (const step of checks) assert.match(step.if, /env\.SMOKE == 'true'|steps\.prep\.outputs\.engine_ok == 'true'|steps\.assemble\.outcome == 'success'/);
+  for (const name of ["smoke-gpui-windows-${{ env.SLUG }}", "peek-clicks-windows-${{ env.SLUG }}"]) assert.ok(build.some((step) => step.with?.name === name), name);
+});
+
 test("the app builds keep the artifact names the recorder downloads", () => {
   const uploads = (id) => jobs[id].steps.map((step) => step.with?.name).filter(Boolean);
   assert.ok(uploads("gpui-x64-build").includes("windows-x64-bins"));
@@ -71,6 +108,28 @@ const PLATFORMS = [
   { of: jobs, built: { "gpui-x64-build": "package_build", "gpui-x64": "package_build", "gpui-arm64-build": "arm64_build", "gpui-arm64": "arm64_build" } },
   { of: linux, built: { "gpui-x64": "package_build" } },
 ];
+
+test("a job that waits for a build's binaries never runs without that build", () => {
+  const waiting = Object.keys(jobs).filter((id) => jobs[id].steps.some((step) => step.env?.BINS));
+  assert.deepEqual(waiting.sort(), ["gpui-arm64", "gpui-arm64-update", "gpui-x64", "gpui-x64-smoke", "gpui-x64-update"]);
+  const answers = ["true", "false", "", undefined];
+  let checked = 0;
+  for (const event of ["pull_request", "push", "workflow_call", "workflow_dispatch"]) {
+    for (const build of [undefined, "", "everything", "x64-app", "arm64-app"]) {
+      for (const version of ["", "1.2.3"]) {
+        for (const full of answers) for (const package_build of answers) for (const arm64_build of answers) {
+          const ran = runs({ event, build, version, scope: { full, package_build, arm64_build } });
+          for (const id of waiting.filter((name) => ran.includes(name))) {
+            checked += 1;
+            assert.ok(ran.includes(`gpui-${jobs[id].env.SLUG}-build`), `${id} waits for a build that ${event} build=${build} version=${version} skips`);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(checked > 1000);
+  for (const id of waiting) assert.ok(!jobs[id].needs.some((name) => name.endsWith("-build")), `${id} sets up while the build runs`);
+});
 
 test("the update jobs run only with their installer checks", () => {
   for (const event of ["pull_request", "push"]) {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { equalBytes, fromBase64, fromUtf8, toBase64, toBase64Url, utf8 } from "../src/bytes.ts";
+import { fromBase64, fromUtf8, toBase64, toBase64Url, utf8 } from "../src/bytes.ts";
 import { KDF_ITERATIONS, VaultCryptoError, authSecret, deriveAccountKeys, itemAad, keyAad, newKdf, newVaultKey, open, openItem, pad, sealItem, unpad, unwrapVaultKey, validKdf, wrapVaultKey } from "../src/crypto.ts";
 import type { ItemHeader, KdfParams } from "../src/crypto.ts";
 import { base32Decode, base32Encode, counterBytes, parseTotp, totpAt, truncate } from "../src/totp.ts";
@@ -32,18 +32,18 @@ test("byte helpers round-trip UTF-8 and base64 like Node does", () => {
   assert.equal(toBase64Url(bytes), Buffer.from(bytes).toString("base64url"));
   assert.deepEqual([...fromBase64(Buffer.from(bytes).toString("base64url"))], [...bytes]);
   assert.throws(() => fromBase64("a$b"));
-  assert.ok(equalBytes(utf8("a"), utf8("a")));
-  assert.ok(!equalBytes(utf8("a"), utf8("b")));
+  assert.deepEqual(utf8("a"), utf8("a"));
+  assert.notDeepEqual(utf8("a"), utf8("b"));
 });
 
 test("the master password derives the same auth and wrapping keys every time, and they differ", async () => {
   const first = await deriveAccountKeys(backend, "correct horse battery staple", KDF);
   const again = await deriveAccountKeys(backend, "correct horse battery staple", KDF);
   const other = await deriveAccountKeys(backend, "correct horse battery stapler", KDF);
-  assert.ok(equalBytes(first.authKey, again.authKey));
-  assert.ok(equalBytes(first.wrapKey, again.wrapKey));
-  assert.ok(!equalBytes(first.authKey, first.wrapKey));
-  assert.ok(!equalBytes(first.authKey, other.authKey));
+  assert.deepEqual(first.authKey, again.authKey);
+  assert.deepEqual(first.wrapKey, again.wrapKey);
+  assert.notDeepEqual(first.authKey, first.wrapKey);
+  assert.notDeepEqual(first.authKey, other.authKey);
   assert.equal(authSecret(first.authKey).length, 43);
   assert.ok(!authSecret(first.authKey).includes("correct"));
 });
@@ -51,7 +51,7 @@ test("the master password derives the same auth and wrapping keys every time, an
 test("passwords are NFKC-normalized so the same characters typed differently unlock the vault", async () => {
   const composed = await deriveAccountKeys(backend, "café-ﬁle", KDF);
   const decomposed = await deriveAccountKeys(backend, "café-file", KDF);
-  assert.ok(equalBytes(composed.wrapKey, decomposed.wrapKey));
+  assert.deepEqual(composed.wrapKey, decomposed.wrapKey);
 });
 
 test("kdf settings are refused when weak, malformed or from an unknown algorithm", async () => {
@@ -73,7 +73,7 @@ test("the vault key wraps and unwraps only with the right key, user and version"
   const wrong = await deriveAccountKeys(backend, "wrong password entirely", KDF);
   const vaultKey = await newVaultKey(backend);
   const wrapped = await wrapVaultKey(backend, keys.wrapKey, vaultKey, "user-1", 1);
-  assert.ok(equalBytes(await unwrapVaultKey(backend, keys.wrapKey, wrapped, "user-1", 1), vaultKey));
+  assert.deepEqual(await unwrapVaultKey(backend, keys.wrapKey, wrapped, "user-1", 1), vaultKey);
   await rejectsWith(unwrapVaultKey(backend, wrong.wrapKey, wrapped, "user-1", 1), "tampered");
   await rejectsWith(unwrapVaultKey(backend, keys.wrapKey, wrapped, "user-2", 1), "tampered");
   await rejectsWith(unwrapVaultKey(backend, keys.wrapKey, wrapped, "user-1", 2), "tampered");

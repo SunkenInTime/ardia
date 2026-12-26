@@ -9,9 +9,11 @@ const HELP = `Turn the log of an Agent check run into what an agent needs to rea
 
 Saves the command's whole output, without colours, in <file> and prints its last 120 lines. With --failed it first
 prints the failure lines that come before those, each with its line number in <file>. GitHub labels every step of
-some logs "UNKNOWN STEP"; the command's output is then found by the line that starts it.`;
+some logs "UNKNOWN STEP"; the command's output is then found by the line that starts it. Exits 3 when the log
+holds no output of the command.`;
 
 export const TAIL_LINES = 120;
+export const NO_OUTPUT = 3;
 export const MAX_FAILURES = 40;
 const MAX_WIDTH = 300;
 const COMMAND_STARTS = /^exec bash -c "\$AGENT_COMMAND"$/;
@@ -57,7 +59,7 @@ export function digest(output, { failed }) {
 function main(args) {
   const save = args[args.indexOf("--save") + 1];
   const output = commandOutput(readFileSync(0, "utf8"));
-  if (!output.length) return 1;
+  if (!output.length) return NO_OUTPUT;
   mkdirSync(dirname(save), { recursive: true });
   writeFileSync(save, `${output.join("\n")}\n`);
   console.log(digest(output, { failed: args.includes("--failed") }).join("\n"));

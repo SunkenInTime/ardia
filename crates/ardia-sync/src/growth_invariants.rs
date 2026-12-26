@@ -329,7 +329,7 @@ fn pair(a: &Node, b: &Node, folder: &Path) {
 }
 
 fn head_of(engine: &SyncEngine) -> super::store::Head {
-    engine.store.as_ref().unwrap().lock().head().clone()
+    engine.store_in_use().unwrap().lock().head().clone()
 }
 
 fn sample_of(cycle: usize, engine: &SyncEngine, vault: Option<&Path>) -> GrowthSample {
@@ -663,7 +663,7 @@ fn persistent_apply_refusal_stays_o1_across_50_cycles_and_10_relaunches() {
             h_count <= 1,
             "relaunch {r} held {h_count} batches for recoverable prefix h:"
         );
-        for unextracted in ["bm:", "pws:"] {
+        for (unextracted, most) in [("bm:", 0), ("pws:", 2)] {
             let count = head.scopes[&scope_name]
                 .applying
                 .iter()
@@ -671,7 +671,7 @@ fn persistent_apply_refusal_stays_o1_across_50_cycles_and_10_relaunches() {
                 .filter(|batch| batch.p == unextracted)
                 .count();
             assert!(
-                count <= 2,
+                count <= most,
                 "relaunch {r} held {count} batches for prefix {unextracted}"
             );
         }
@@ -703,6 +703,69 @@ fn persistent_apply_refusal_stays_o1_across_50_cycles_and_10_relaunches() {
     assert_eq!(b.store.snapshot().history_of(&default).unwrap().len(), 60);
     assert_eq!(b.data.lock().logins.len(), 4);
     healed.shutdown();
+}
+
+fn visited_history(pages: usize, last_visit: i64) -> History {
+    let page = |i| HistoryEntry {
+        last_visit,
+        visit_times: vec![last_visit],
+        ..history_entry(i, last_visit)
+    };
+    History::from_entries((0..pages).map(page))
+}
+
+#[test]
+fn refused_history_whose_visits_keep_changing_does_not_pile_up() {
+    const PAGES: usize = 10;
+    const ROUNDS: usize = 20;
+    reset_monotonic();
+    let folder = tempfile::tempdir().unwrap();
+    let a = node("Changing A");
+    let b = node("Changing B");
+    pair(&a, &b, folder.path());
+    let default = ProfileId::default_profile();
+    let scope = profile_scope_of(&b.engine);
+    let set_history = |node: &Node, history: Option<History>| {
+        let mut next = (*node.store.snapshot()).clone();
+        let engine = next.engine_profile(&default);
+        let all = Arc::make_mut(&mut next.history);
+        match history {
+            Some(history) => drop(all.insert(engine, Arc::new(history))),
+            None => drop(all.shift_remove(&engine)),
+        }
+        node.store.replace(next);
+    };
+    let held = || -> usize {
+        let head = head_of(&b.engine);
+        let batches = head.scopes[&scope].applying.iter().flatten();
+        batches.filter(|b| b.p == "h:").map(|b| b.k.len()).sum()
+    };
+    b.fake.failing.lock().push("ac_history_add".into());
+    let start = ardia_state::store::now_ms() - 86_400_000;
+    let visited = |round: usize| start + round as i64 * 600_000;
+
+    set_history(&b, None);
+    set_history(&a, Some(visited_history(PAGES, visited(0))));
+    a.engine.run_cycle_now(false, false);
+    b.engine.run_cycle_now(false, false);
+    assert_eq!(held(), 0, "history that isn't loaded yet waits");
+    set_history(&b, Some(History::from_entries(Vec::new())));
+
+    for round in 1..=ROUNDS {
+        set_history(&a, Some(visited_history(PAGES, visited(round))));
+        a.engine.run_cycle_now(false, false);
+        advance_monotonic(NATIVE_SAVE_MS);
+        b.engine.run_cycle_now(false, false);
+        let held = held();
+        assert!((PAGES..=4 * PAGES).contains(&held), "round {round}: {held}");
+    }
+
+    b.fake.failing.lock().clear();
+    b.engine.run_cycle_now(false, false);
+    let state = b.store.snapshot();
+    let history = state.history_of(&default).unwrap();
+    assert_eq!(history.len(), PAGES);
+    assert!(history.entries().all(|e| e.last_visit == visited(ROUNDS)));
 }
 
 #[test]
@@ -1115,6 +1178,7 @@ fn duplicate_history_batches(count: usize, keys_per_batch: usize, now: i64) -> V
             k: k.clone(),
             settled: HashSet::new(),
             superseded: HashSet::new(),
+            elsewhere: Default::default(),
         })
         .collect()
 }
@@ -1259,6 +1323,7 @@ fn growing_history_batches(count: usize, first_keys: usize, now: i64) -> Vec<App
             k: (0..first_keys + n).map(step).collect(),
             settled: HashSet::new(),
             superseded: HashSet::new(),
+            elsewhere: Default::default(),
         })
         .collect()
 }
@@ -2162,6 +2227,7 @@ fn growth_bound_invariant_catches_single_duplicate_batch_per_cycle() {
             k: step.clone(),
             settled: HashSet::new(),
             superseded: HashSet::new(),
+            elsewhere: Default::default(),
         };
         let base = store.head().id;
         let setup = store.head().setup.clone();

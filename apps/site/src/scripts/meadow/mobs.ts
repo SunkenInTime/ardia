@@ -1,6 +1,7 @@
 import { CAMERA_HEIGHT, type Framing, GRASS_FAR, HEIGHT_MIN, HEIGHT_RANGE, TERRAIN_FAR, TERRAIN_NEAR, TERRAIN_SLOPE, TERRAIN_WIDTH } from "./layout.ts";
 import { farBankDepth, lakeDistance, type Lake } from "./lake.ts";
 import { lookFrom, multiply, perspective } from "./matrix.ts";
+import { valueNoise } from "./noise.ts";
 
 export const MOB_FLOATS = 24;
 export const MOB_CONTACTS = 16;
@@ -428,7 +429,6 @@ export const MOB_CUBE = (() => {
   return vertices;
 })();
 
-const fract = (value: number) => value - Math.floor(value);
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 const smooth = (edge0: number, edge1: number, x: number) => {
   const t = clamp01((x - edge0) / (edge1 - edge0));
@@ -469,31 +469,6 @@ function meadowGroup(kind: Kind, time: number, night: number) {
 
 const angleDelta = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 const turnToward = (from: number, to: number, limit: number) => from + Math.max(-limit, Math.min(limit, angleDelta(from, to)));
-
-function hash12(x: number, y: number) {
-  let a = fract(x * 0.1031);
-  let b = fract(y * 0.1031);
-  let c = a;
-  const d = a * (b + 33.33) + b * (c + 33.33) + c * (a + 33.33);
-  a += d;
-  b += d;
-  c += d;
-  return fract((a + b) * c);
-}
-
-function valueNoise(x: number, y: number) {
-  const cx = Math.floor(x);
-  const cy = Math.floor(y);
-  const fx = x - cx;
-  const fy = y - cy;
-  const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
-  const uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
-  const a = hash12(cx, cy);
-  const b = hash12(cx + 1, cy);
-  const c = hash12(cx, cy + 1);
-  const d = hash12(cx + 1, cy + 1);
-  return (a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy) * 2 - 1;
-}
 
 export function meadowHeight(x: number, z: number) {
   const near = 0.16 * valueNoise(x * 0.09, z * 0.09) + 0.07 * valueNoise(x * 0.33 + 7, z * 0.33 + 7);
@@ -1082,7 +1057,7 @@ export class Mobs {
     }
   }
 
-  private ground(x: number, z: number) {
+  ground(x: number, z: number) {
     const meadow = meadowHeight(x, z);
     if (z < MEADOW_EDGE || !this.terrain) return meadow;
     return meadow + (this.baked(x, z) - meadow) * this.hillScale;

@@ -4,8 +4,11 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
+mod backend;
 mod capture_fixtures;
+mod downloads;
 mod extension_tabs;
+mod leaving;
 pub mod navigation;
 mod page_chrome;
 mod services;
@@ -73,7 +76,7 @@ pub enum MockCall {
 }
 
 enum LeaveAsker {
-    Tab(Responder<bool>),
+    Tab(leaving::AskedTab),
     Window(EngineWindowId),
 }
 
@@ -124,12 +127,15 @@ struct MockState {
     windows: BTreeMap<EngineWindowId, MockWindow>,
     tabs: BTreeMap<EngineTabId, MockTab>,
     calls: Vec<MockCall>,
+    clipboard: Option<backend::MockClipboard>,
     scroll_observer: bool,
     auto_pip: bool,
     pip_close_pauses_video: bool,
     forced_adoptions: HashMap<EngineTabId, Adoption>,
     held_closes: HashSet<EngineTabId>,
+    going_tabs: HashSet<EngineTabId>,
     held_window_closes: HashSet<EngineWindowId>,
+    agreed_closes: Vec<(EngineTabId, i32)>,
     unlistable_windows: HashSet<EngineWindowId>,
     video_upscaling: bool,
     pages_pick_display_media: bool,
@@ -159,6 +165,8 @@ struct MockState {
     redirects: HashMap<String, String>,
     profile_info_errors: HashMap<EngineProfileId, EngineError>,
     idle_unload_error: Option<EngineError>,
+    kept_data: Vec<BrowsingDataKind>,
+    forgotten_downloads: Vec<String>,
     defer_tab_opens: bool,
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
     defer_component_loads: bool,
@@ -485,15 +493,6 @@ impl MockBrowserEngine {
         let engine = Self::new();
         engine.run_with_args(&[]).expect("the mock always starts");
         engine
-    }
-
-    pub fn reporting(self, backend: EngineBackend) -> Self {
-        self.report_backend(backend);
-        self
-    }
-
-    pub fn report_backend(&self, backend: EngineBackend) {
-        *self.reported_backend.write() = backend;
     }
 
     fn install_builtin_services(&self) {
@@ -847,33 +846,6 @@ impl MockBrowserEngine {
             state.held_window_closes.insert(window);
         } else {
             state.held_window_closes.remove(&window);
-        }
-    }
-
-    pub fn leave_prompts(&self) -> Vec<EngineTabId> {
-        self.state.lock().leave_prompts.keys().copied().collect()
-    }
-
-    pub fn answer_leave_prompt(&self, tab: EngineTabId, leave: bool) -> bool {
-        let asker = self.state.lock().leave_prompts.remove(&tab);
-        match asker {
-            None => false,
-            Some(LeaveAsker::Tab(responder)) => {
-                responder.send(Ok(leave));
-                true
-            }
-            Some(LeaveAsker::Window(window)) if leave => {
-                if let Ok(entry) = self.state.lock().tab(tab) {
-                    entry.info.asks_before_leaving = false;
-                }
-                let _ = self.window_command(window, WindowCommand::Close);
-                true
-            }
-            Some(LeaveAsker::Window(window)) => {
-                self.bus
-                    .publish(EngineEvent::WindowCloseCancelled { window });
-                true
-            }
         }
     }
 
@@ -1396,7 +1368,11 @@ impl BrowserEngine for MockBrowserEngine {
         if let Some(profile) = state.profiles.get_mut(&id) {
             profile.released = false;
         }
-        Reply::ok(id)
+        drop(state);
+        let kind = crate::mock_gate::HeldKind::LoadProfile {
+            folder: directory_name.to_owned(),
+        };
+        self.gate.pass(kind, Reply::ok(id))
     }
 
     fn off_the_record_profile(&self, profile: EngineProfileId) -> Reply<EngineProfileId> {
@@ -1539,7 +1515,9 @@ impl BrowserEngine for MockBrowserEngine {
         state
             .calls
             .push(MockCall::ClearBrowsingData(profile, kinds.to_vec()));
-        if kinds.contains(&BrowsingDataKind::History) {
+        if kinds.contains(&BrowsingDataKind::History)
+            && !state.kept_data.contains(&BrowsingDataKind::History)
+        {
             let cutoff_all = since_ms.is_none();
             for tab in state
                 .tabs
@@ -1553,7 +1531,11 @@ impl BrowserEngine for MockBrowserEngine {
                 tab.info.can_go_forward = false;
             }
         }
-        Reply::ok(())
+        let dir = state.profile(profile).map(|p| p.info.path.clone());
+        let answer = state.answer_clear(kinds);
+        drop(state);
+        self.clear_ended_downloads(&dir.unwrap_or_default(), kinds, since_ms);
+        self.held_clear("clearBrowsingData", Reply::ready(answer))
     }
 
     fn clear_container(
@@ -1574,11 +1556,13 @@ impl BrowserEngine for MockBrowserEngine {
             kinds.to_vec(),
             origin.map(str::to_owned),
         ));
-        Reply::ok(())
+        drop(state);
+        self.held_clear("container_clear", Reply::ok(()))
     }
 
     fn delete_container(&self, profile: EngineProfileId, container: &str) -> Reply<()> {
-        Reply::ready(self.answer_container_delete(profile, container))
+        let answer = self.answer_container_delete(profile, container);
+        self.held_clear("container_delete", Reply::ready(answer))
     }
 
     fn app_window_closed(&self, native: u64) {
@@ -1670,6 +1654,13 @@ impl BrowserEngine for MockBrowserEngine {
                 WindowCommand::Close if state.held_window_closes.contains(&window) => {}
                 WindowCommand::Close => {
                     let tabs = state.window(window)?.tabs.clone();
+                    if tabs.iter().any(|tab| state.held_closes.contains(tab)) {
+                        state.calls.push(MockCall::Window(window, command));
+                        drop(state);
+                        self.bus
+                            .publish(EngineEvent::WindowCloseCancelled { window });
+                        return Ok(());
+                    }
                     let app_asks = matches!(
                         self.backend(),
                         EngineBackend::Linux | EngineBackend::Windows
@@ -1955,17 +1946,6 @@ impl BrowserEngine for MockBrowserEngine {
             .collect())
     }
 
-    fn chrome_window_id(
-        &self,
-        window: EngineWindowId,
-        profile: EngineProfileId,
-    ) -> EngineResult<i32> {
-        let mut state = self.state.lock();
-        state.window(window)?;
-        state.profile(profile)?;
-        Ok((window.get() * 1000 + profile.get()) as i32)
-    }
-
     fn execute_chrome_command(
         &self,
         window: EngineWindowId,
@@ -1979,7 +1959,11 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn tab_info(&self, tab: EngineTabId) -> EngineResult<TabInfo> {
-        Ok(self.state.lock().tab(tab)?.info.clone())
+        let mut state = self.state.lock();
+        if state.going_tabs.contains(&tab) {
+            return Err(EngineError::UnknownTab(tab));
+        }
+        Ok(state.tab(tab)?.info.clone())
     }
 
     fn native_view_handle(&self, tab: EngineTabId) -> EngineResult<NativeView> {
@@ -2091,6 +2075,10 @@ impl BrowserEngine for MockBrowserEngine {
                 }
                 TabCommand::Focus => events.push(EngineEvent::FocusGained { tab }),
                 TabCommand::Close if state.held_closes.contains(&tab) => {}
+                TabCommand::CloseNow if state.held_closes.contains(&tab) => {
+                    state.going_tabs.insert(tab);
+                }
+                TabCommand::Close | TabCommand::CloseNow if state.closes_after_answer(tab) => {}
                 TabCommand::Close | TabCommand::CloseNow => state.remove_tab(tab, &mut events),
                 TabCommand::Find { text, .. } => {
                     let entry = state.tab(tab)?;
@@ -2512,12 +2500,19 @@ impl BrowserEngine for MockBrowserEngine {
         Ok(self.state.lock().tab(tab)?.info.asks_before_leaving)
     }
 
+    fn close_agreed(&self, tab: EngineTabId, document: i32) -> EngineResult<()> {
+        self.state.lock().agreed_closes.push((tab, document));
+        self.close_now(tab)
+    }
+
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
         let mut state = self.state.lock();
+        let asks_already = state.leave_prompts.contains_key(&tab);
         match state.tab(tab) {
+            Ok(_) if asks_already => Reply::ok(false),
             Ok(entry) if entry.info.asks_before_leaving => {
                 let (responder, reply) = Reply::channel();
-                state.leave_prompts.insert(tab, LeaveAsker::Tab(responder));
+                state.leave_prompts.insert(tab, LeaveAsker::tab(responder));
                 reply
             }
             Ok(_) => Reply::ok(true),
@@ -2968,6 +2963,13 @@ mod tests {
         );
         assert!(entries.last().unwrap().current);
         assert!(!engine.tab_info(tab).unwrap().can_go_forward);
+        let history = [BrowsingDataKind::History];
+        for (kept, left) in [(&history[..], 3), (&[][..], 1)] {
+            engine.keep_data(kept);
+            let cleared = block_on(engine.clear_browsing_data(profile, &history, None));
+            assert_eq!(cleared.is_ok(), kept.is_empty());
+            assert_eq!(engine.navigation_entries(tab).unwrap().len(), left);
+        }
     }
 
     #[test]
@@ -3512,6 +3514,15 @@ mod tests {
         let mut leave = engine.ask_before_leaving(tab);
         assert!(engine.answer_leave_prompt(tab, true));
         assert_eq!(leave.try_take(), Some(Ok(true)));
+        for (close, leaves) in [(false, true), (true, false), (true, true)] {
+            let _asked = engine.ask_before_leaving(tab);
+            if close {
+                engine.close_now(tab).unwrap();
+            }
+            assert!(engine.live_tabs().contains(&tab), "a page that asks stays");
+            assert!(engine.answer_leave_prompt(tab, leaves));
+            assert_eq!(engine.live_tabs().contains(&tab), !(close && leaves));
+        }
         assert!(!engine.answer_leave_prompt(tab, true));
         assert!(
             engine

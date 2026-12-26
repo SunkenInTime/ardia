@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import java.time.Duration
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -26,6 +27,9 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], application = Application::class, qualifiers = "w400dp-h800dp-xxxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LetterIconTest {
+    @get:Rule
+    val frames = ComposeFrames()
+
     private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
 
     private fun inkRows(circle: Int): List<Int> {

@@ -40,7 +40,9 @@ mod move_tabs;
 mod new_tab_command;
 mod peek;
 mod pin_homes;
+mod pin_keys;
 mod pin_mirror;
+mod pinning;
 mod placement;
 mod profile_moves;
 mod profile_ops;
@@ -53,6 +55,7 @@ mod shown_counts;
 mod split_beside;
 mod split_ops;
 mod split_origins;
+mod split_placeholder;
 mod sync_mark;
 mod tab_mirror;
 mod tab_ops;
@@ -134,6 +137,7 @@ pub struct Tx<'a> {
     sidebar_moves: HashSet<TabId>,
     window_restore: Option<WindowRestore>,
     batch_tail: Option<(TabId, usize)>,
+    order_held: bool,
     noted_tabs: HashSet<TabId>,
     noted_tabs_len: usize,
     noted_groups: HashSet<GroupId>,
@@ -211,6 +215,7 @@ impl<'a> Tx<'a> {
             sidebar_moves: HashSet::new(),
             window_restore: None,
             batch_tail: None,
+            order_held: false,
             noted_tabs: HashSet::new(),
             noted_tabs_len: 0,
             noted_groups: HashSet::new(),
@@ -830,7 +835,7 @@ impl<'a> Tx<'a> {
             }
             Action::SplitLinkTab { tab, page } => self.split_link_tab(&tab, &page),
             Action::ReplaceSplitPane { pane, tab } => self.replace_split_pane(&pane, &tab),
-            Action::PutTabInPane { pane, tab } => self.put_tab_in_pane(&pane, &tab),
+            Action::PutTabInPane { pane, tab } => self.drop_into_pane(&pane, &tab),
             Action::RemoveEmptySplitPane { tab } => self.remove_empty_split_pane(&tab),
             Action::CreateProfile { name, color, icon } => {
                 self.create_profile(&name, color, icon, None).map(|_| ())
@@ -937,11 +942,19 @@ impl<'a> Tx<'a> {
             Action::DismissToast { window, id } => self.dismiss_toast(window, id),
             Action::UpsertDownload { download } => self.upsert_download(download),
             Action::RemoveDownload { id } => self.remove_download(id),
+            Action::RemoveDownloads { ids } => self.remove_downloads(ids),
             Action::NoteEngineDownloadsListed(listing) => {
                 self.note_engine_downloads_listed(listing)
             }
             Action::ForgetEngineRemovals { ids } => self.forget_engine_removals(ids),
             Action::ClearDownloads { window } => self.clear_downloads(window),
+            Action::ClearDownloadAddresses {
+                engine_profile,
+                since,
+                until,
+            } => self.clear_download_addresses(&engine_profile, since, until),
+            Action::KeepDownloadAddresses(of, since) => self.keep_download_addresses(&of, since),
+            Action::SettleDownloadAddresses(ids) => self.settle_download_addresses(&ids),
             Action::RecordVisit {
                 profile,
                 url,
@@ -1090,7 +1103,7 @@ impl BrowserState {
         tx.window_restore = restore;
         tx.settle_pins(prev, moved);
         tx.pages_into_splits(prev);
-        tx.mirror_tabs(prev);
+        tx.settle_shared_tabs(prev);
         tx.unshare_tabs(prev);
         tx.pinned_tabs_leave_live(prev);
         tx.expand_pins_on_pin(prev);
@@ -1144,6 +1157,7 @@ impl BrowserState {
         ) {
             out.changes.note(Topics::CHROME, false);
         }
+        crate::closed::settle_closed_tabs(next, &prev.closed);
         crate::closed::fingerprint_fresh_clears(next, prev);
         if crate::pin_tables::settle_pin_tables(next, prev) {
             out.changes.note(Topics::PINS, false);

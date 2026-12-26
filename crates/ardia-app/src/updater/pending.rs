@@ -53,6 +53,14 @@ pub fn clear_install_when_ready() {
     INSTALL_WHEN_READY.with(|flag| flag.set(InstallRequest::None));
 }
 
+pub fn drop_install_queued_on_a_check() {
+    INSTALL_WHEN_READY.with(|flag| {
+        if matches!(flag.get(), InstallRequest::Pending(Some(_))) {
+            flag.set(InstallRequest::None);
+        }
+    });
+}
+
 pub fn clear_install_when_ready_for(session: Option<u64>) {
     INSTALL_WHEN_READY.with(|flag| {
         if flag.get() == InstallRequest::Pending(session) {

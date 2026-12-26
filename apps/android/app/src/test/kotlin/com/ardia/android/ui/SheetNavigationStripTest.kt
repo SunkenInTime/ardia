@@ -19,9 +19,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import java.time.Duration
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -34,12 +39,22 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], application = Application::class, qualifiers = "w400dp-h800dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SheetNavigationStripTest {
-    private val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+    @get:Rule
+    val frames = ComposeFrames()
 
-    private fun solidRows(top: Int, navigation: Int, scroll: Int?): Int {
+    private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+    private val activity = controller.get()
+
+    @After
+    fun closeTheActivitySoTheNextTestRedraws() {
+        controller.pause().stop().destroy()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun solidRows(top: Int, navigation: Int, scroll: Int?, buttons: Int = navigation): Int {
         activity.setContent {
             Box(Modifier.fillMaxSize().background(Color.White)) {
-                val sheet = Modifier.offset(y = top.dp).fillMaxWidth().solidNavigationStrip(Color.Blue, navigation)
+                val sheet = Modifier.offset(y = top.dp).fillMaxWidth().solidNavigationStrip(Color.Blue)
                 Box(if (scroll == null) sheet else sheet.verticalScroll(ScrollState(scroll))) {
                     Box(Modifier.fillMaxWidth().height(CONTENT.dp).background(Color.Red))
                 }
@@ -47,6 +62,12 @@ class SheetNavigationStripTest {
         }
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
         val view = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navigation))
+            .setInsets(WindowInsetsCompat.Type.tappableElement(), Insets.of(0, 0, 0, buttons))
+            .build()
+        ViewCompat.dispatchApplyWindowInsets(view, insets)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
         val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
         val rows = (0 until picture.height).map { picture.getPixel(picture.width / 2, it) }
         val solid = rows.takeLastWhile { it == Color.Blue.toArgb() }.size
@@ -68,13 +89,23 @@ class SheetNavigationStripTest {
     }
 
     @Test
-    fun everySheetThatCanRestHalfOpenDrawsTheStrip() {
+    fun rowsShowBehindTheGestureHandleWhereverTheSheetRests() {
+        for (top in listOf(0, 100, 400, 700)) {
+            for (scroll in listOf(null, 0, 200)) {
+                assertEquals("top=$top scroll=$scroll", 0, solidRows(top, navigation = 48, scroll, buttons = 0))
+                assertEquals("the insets reach the sheet, top=$top scroll=$scroll", 48, solidRows(top, navigation = 48, scroll))
+            }
+        }
+    }
+
+    @Test
+    fun everySheetRunsToTheBottomOfTheScreenAndDrawsTheStrip() {
         val open = File("src/main/kotlin/com/ardia/android").walkTopDown().filter { it.extension == "kt" }.flatMap { file ->
             file.readText().split(Regex("""(?m)^(?=(?:private |internal )?fun )"""))
-                .filter { "ModalBottomSheet(" in it && "skipPartiallyExpanded = true" !in it && ".solidNavigationStrip(" !in it }
+                .filter { "ModalBottomSheet(" in it && (".solidNavigationStrip(" !in it || "contentWindowInsets = { sheetInsets() }" !in it) }
                 .map { "${file.name}: ${it.lineSequence().first()}" }
         }.toList()
-        assertEquals("Add Modifier.solidNavigationStrip(...) to the sheet's content, or open it fully.", emptyList<String>(), open)
+        assertEquals("Pass contentWindowInsets = { sheetInsets() } to the sheet and add Modifier.solidNavigationStrip(...) to its content.", emptyList<String>(), open)
     }
 
     private companion object {

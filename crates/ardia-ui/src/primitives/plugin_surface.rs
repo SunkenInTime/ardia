@@ -180,6 +180,74 @@ pub(crate) fn host_border_overlay(radius: f32, p: &Palette) -> AnyElement {
         .into_any_element()
 }
 
+struct PluginLayerCap {
+    max_priority: Option<usize>,
+    child: AnyElement,
+}
+
+impl Element for PluginLayerCap {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        match self.max_priority {
+            Some(max_priority) => window.with_deferred_priority_cap(max_priority, |window| {
+                self.child.prepaint(window, cx);
+            }),
+            None => window.without_deferred_priority_cap(|window| {
+                self.child.prepaint(window, cx);
+            }),
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+pub(crate) fn plugin_layer_cap(max_priority: usize, child: AnyElement) -> AnyElement {
+    PluginLayerCap {
+        max_priority: Some(max_priority),
+        child,
+    }
+    .into_any_element()
+}
+
+pub(crate) fn uncapped_chrome(child: AnyElement) -> AnyElement {
+    PluginLayerCap {
+        max_priority: None,
+        child,
+    }
+    .into_any_element()
+}
+
 pub(crate) fn dock_card(
     glass_id: SharedString,
     radius: f32,

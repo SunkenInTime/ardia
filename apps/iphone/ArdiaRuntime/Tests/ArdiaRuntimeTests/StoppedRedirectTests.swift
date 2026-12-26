@@ -6,7 +6,7 @@ import WebKit
 @testable import ArdiaRuntime
 @testable import ArdiaWeb
 
-@Suite("Stop ends a load that a redirect moved to another site", .serialized, .timeLimit(.minutes(2)))
+@Suite("Stop ends a load that a redirect moved to another site", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct StoppedRedirectTests {
   static func waitUntil(_ what: String, seconds: Double = 30, _ isTrue: () -> Bool) async throws {
     let deadline = Date.now.addingTimeInterval(seconds)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::permissions::PERMISSION_DENY;
 
 define_class!(
         #[unsafe(super(NSObject))]
@@ -45,7 +46,9 @@ define_class!(
                 with_safety(self, |s| {
                     s.strict_url = s.pending_block_pages.committed_strict_url(navigation);
                 });
+                compare_with_history(self, web, navigation);
                 self.on_commit(web, self.finish_site_data_navigation(navigation));
+                finish_history_step(self);
             }
 
             #[unsafe(method(webView:didFinishNavigation:))]
@@ -91,6 +94,7 @@ define_class!(
                 self.track_stop(StoppedLoad::settled);
                 with_safety(self, |s| s.pending_block_pages.clear());
                 self.ivars().early_stop.borrow_mut().process_gone();
+                self.ivars().history_step.take();
                 let listed = unsafe { web.backForwardList().currentItem() }.is_some();
                 if listed && !self.ivars().first_load.waiting() {
                     self.ivars().asked_address.take();
@@ -248,6 +252,17 @@ crate::context_menu::mac::present(
                     return;
                 }
                 ask_capture(self, origin, vec!["location".into()], handler.copy());
+            }
+
+            #[unsafe(method(_webView:queryPermission:forOrigin:completionHandler:))]
+            fn permission_query(
+                &self,
+                _web: &WKWebView,
+                name: &NSString,
+                origin: &AnyObject,
+                handler: &block2::DynBlock<dyn Fn(isize)>,
+            ) {
+                answer_permission_query(self, name, origin, handler.copy());
             }
 
             #[unsafe(method(_webView:requestDisplayCapturePermissionForOrigin:initiatedByFrame:withSystemAudio:decisionHandler:))]
@@ -421,6 +436,12 @@ crate::context_menu::mac::present(
                 handler: &block2::DynBlock<dyn Fn(isize, *mut AnyObject)>,
             ) {
                 answer_challenge(self, challenge, handler.copy());
+            }
+
+            #[unsafe(method(_webView:willGoToBackForwardListItem:inPageCache:))]
+            fn heading_for(&self, _web: &AnyObject, entry: &WKBackForwardListItem, _cached: Bool) {
+                let mut history_step = self.ivars().history_step.borrow_mut();
+                history_step.heading_for(entry.retain());
             }
 
             #[unsafe(method(_webView:didFindMatches:forString:withMatchIndex:))]

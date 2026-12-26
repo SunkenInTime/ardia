@@ -1,4 +1,5 @@
 pub mod model;
+mod shortcuts;
 pub mod view;
 
 #[cfg(test)]

@@ -97,7 +97,7 @@ pub(crate) fn clipboard_write_args(text: &str) -> String {
 }
 
 pub(crate) fn place_args(view: u64, placement: &NativeViewFrame, seq: u64) -> String {
-    json!({
+    let mut args = json!({
         "view": view.to_string(),
         "seq": seq.to_string(),
         "x": placement.frame.origin.x,
@@ -109,8 +109,17 @@ pub(crate) fn place_args(view: u64, placement: &NativeViewFrame, seq: u64) -> St
         "clipWidth": placement.visible.size.width,
         "clipHeight": placement.visible.size.height,
         "scale": placement.scale,
-    })
-    .to_string()
+    });
+    let radii = placement.radii;
+    if radii != gpui::Corners::default() {
+        args["radii"] = json!([
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left
+        ]);
+    }
+    args.to_string()
 }
 
 static DISPLAY_DISPATCH_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
@@ -158,6 +167,27 @@ pub(crate) fn clipboard_write_refusal(json: &str) -> Option<String> {
         .ok()?
         .get("error")
         .map(Value::to_string)
+}
+
+const ROUNDS_PAGES: &str = "ArdiaShell.roundPageCorners";
+
+thread_local! {
+    static PAGE_CORNERS: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+fn rounds_pages(info: &str) -> bool {
+    serde_json::from_str::<Value>(info).is_ok_and(|info| {
+        info["capabilities"]
+            .as_array()
+            .is_some_and(|listed| listed.iter().any(|item| item == ROUNDS_PAGES))
+    })
+}
+
+unsafe extern "C" fn host_described(_context: *mut c_void, json: *const c_char) {
+    if !json.is_null() {
+        let info = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+        PAGE_CORNERS.set(Some(rounds_pages(&info)));
+    }
 }
 
 fn parse_tab_drop(json: &str) -> Option<(u64, f32, f32)> {
@@ -332,15 +362,15 @@ impl TableLoop {
         args: &str,
         window: u64,
         reply: unsafe extern "C" fn(*mut c_void, *const c_char),
-    ) {
+    ) -> bool {
         let Some(host_call) = self.host_call else {
-            return;
+            return false;
         };
         if self.stopped.get() {
-            return;
+            return false;
         }
         let (Ok(verb), Ok(args)) = (CString::new(verb), CString::new(args)) else {
-            return;
+            return false;
         };
         unsafe {
             host_call(
@@ -351,6 +381,7 @@ impl TableLoop {
                 std::ptr::null_mut(),
             )
         };
+        true
     }
 
     fn watch_for_due_notices(&self) {
@@ -551,6 +582,17 @@ impl HostLoop for TableLoop {
         );
     }
 
+    fn rounds_page_corners(&self) -> bool {
+        if self.wayland_display.is_none() {
+            return false;
+        }
+        if PAGE_CORNERS.get().is_none() {
+            PAGE_CORNERS.set(Some(false));
+            self.call_host("host.info", "{}", 0, host_described);
+        }
+        PAGE_CORNERS.get() == Some(true)
+    }
+
     fn watch_native_views(&self, notice: Box<dyn FnMut(NativeViewNotice)>) {
         if self.stopped.get() || self.wayland_display.is_none() {
             return;
@@ -578,16 +620,14 @@ impl HostLoop for TableLoop {
         self.call_host("page.attached", &args.to_string(), window, ignore_reply);
     }
 
-    fn write_clipboard_text(&self, text: String) {
-        if self.wayland_display.is_none() {
-            return;
-        }
-        self.call_host(
-            "engine.op",
-            &clipboard_write_args(&text),
-            0,
-            clipboard_written,
-        );
+    fn write_clipboard_text(&self, text: String) -> bool {
+        self.wayland_display.is_some()
+            && self.call_host(
+                "engine.op",
+                &clipboard_write_args(&text),
+                0,
+                clipboard_written,
+            )
     }
 
     fn window_closing(&self, window: u64) {
@@ -657,6 +697,14 @@ mod tests {
             parse_notice(r#"{"page":"9","event":"committed","seq":"41"}"#),
             Some(NativeViewNotice::Committed(9, 41))
         );
+        assert_eq!(
+            parse_notice(r#"{"page":"9","event":"pointer_locked"}"#),
+            Some(NativeViewNotice::PointerLock(9, true))
+        );
+        assert_eq!(
+            parse_notice(r#"{"page":"9","event":"pointer_unlocked"}"#),
+            Some(NativeViewNotice::PointerLock(9, false))
+        );
         for odd in [
             r#"{"page":"9","event":"committed"}"#,
             r#"{"page":"9","event":"committed","seq":"0"}"#,
@@ -679,6 +727,21 @@ mod tests {
     }
 
     #[test]
+    fn only_an_engine_that_says_it_rounds_pages_gets_them_at_the_windows_edge() {
+        assert!(rounds_pages(
+            r#"{"capabilities":["ArdiaShell.extensionWindows","ArdiaShell.roundPageCorners"]}"#
+        ));
+        for older in [
+            r#"{"capabilities":["ArdiaShell.extensionWindows"]}"#,
+            r#"{"capabilities":"ArdiaShell.roundPageCorners"}"#,
+            r#"{"error":"not started"}"#,
+            "",
+        ] {
+            assert!(!rounds_pages(older), "{older}");
+        }
+    }
+
+    #[test]
     fn a_page_is_placed_with_its_frame_and_a_clip_relative_to_that_frame() {
         let placement = NativeViewFrame {
             frame: gpui::Bounds {
@@ -690,6 +753,7 @@ mod tests {
                 size: gpui::size(300, 600),
             },
             scale: 1.5,
+            radii: gpui::Corners::default(),
         };
         let args: Value = serde_json::from_str(&place_args(77, &placement, 12)).unwrap();
         assert_eq!(args["view"], "77");
@@ -708,6 +772,18 @@ mod tests {
             [&json!(100), &json!(0), &json!(300), &json!(600)]
         );
         assert_eq!(args["scale"], 1.5);
+        assert!(args.get("radii").is_none(), "a square view says nothing");
+        let popup = NativeViewFrame {
+            radii: gpui::Corners {
+                top_left: 12.0,
+                top_right: 11.0,
+                bottom_right: 10.0,
+                bottom_left: 9.0,
+            },
+            ..placement
+        };
+        let args: Value = serde_json::from_str(&place_args(77, &popup, 13)).unwrap();
+        assert_eq!(args["radii"], json!([12.0, 11.0, 10.0, 9.0]));
     }
 
     #[test]

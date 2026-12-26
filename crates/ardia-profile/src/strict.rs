@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::names::FrameSlot;
+use crate::raw_lock::RawLock;
 use crate::record::PresentedFrame;
 
 pub const ENV: &str = "ARDIA_STRICT";
@@ -513,11 +514,15 @@ pub fn snapshot_json() -> Value {
     serde_json::json!({ "compiled": false, "enabled": false })
 }
 
-pub struct Mutex<T: ?Sized>(parking_lot::Mutex<T>);
+type SharedMutex<T> = parking_lot::lock_api::Mutex<RawLock, T>;
+
+pub type MutexGuard<'a, T> = parking_lot::lock_api::MutexGuard<'a, RawLock, T>;
+
+pub struct Mutex<T: ?Sized>(SharedMutex<T>);
 
 impl<T> Mutex<T> {
     pub const fn new(value: T) -> Self {
-        Mutex(parking_lot::const_mutex(value))
+        Mutex(SharedMutex::new(value))
     }
 
     pub fn into_inner(self) -> T {
@@ -528,13 +533,13 @@ impl<T> Mutex<T> {
 impl<T: ?Sized> Mutex<T> {
     #[cfg_attr(debug_assertions, track_caller)]
     #[inline]
-    pub fn lock(&self) -> parking_lot::MutexGuard<'_, T> {
+    pub fn lock(&self) -> MutexGuard<'_, T> {
         lock(|| self.0.lock())
     }
 }
 
 impl<T: ?Sized> std::ops::Deref for Mutex<T> {
-    type Target = parking_lot::Mutex<T>;
+    type Target = SharedMutex<T>;
 
     fn deref(&self) -> &Self::Target {
         &self.0

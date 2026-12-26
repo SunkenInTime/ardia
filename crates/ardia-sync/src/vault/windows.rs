@@ -5,13 +5,29 @@ use ardia_state::sync_engine::{
     sync_core::{is_tag, vault},
 };
 
-pub(crate) fn held(found: &std::fs::Metadata) -> (u64, u64) {
-    use std::os::windows::fs::MetadataExt;
+#[derive(PartialEq, Eq)]
+pub(crate) struct Held {
+    file: Option<(u64, u128)>,
+    created: u64,
+    away: u32,
+}
+
+pub(crate) fn held(path: &std::path::Path, found: &std::fs::Metadata) -> Held {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const OFFLINE: u32 = 0x0000_1000;
     const RECALL_ON_OPEN: u32 = 0x0004_0000;
     const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-    let away = found.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS);
-    (found.creation_time(), u64::from(away))
+    let unread = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path);
+    Held {
+        file: unread.and_then(|file| file_identity(&file)).ok(),
+        created: found.creation_time(),
+        away: found.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS),
+    }
 }
 
 impl Vault {

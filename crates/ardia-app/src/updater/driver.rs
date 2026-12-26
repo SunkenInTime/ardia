@@ -370,7 +370,7 @@ define_class!(
                 }
                 self.ivars().pending_install.reject();
                 crate::update_prewarm::reject();
-                super::clear_staged_for_skip(build.unwrap_or_default());
+                updater::clear_staged_for_skip(build.unwrap_or_default());
                 skip_keeping_skips(reply);
                 updater::settle_now();
                 updater::notify_updates();

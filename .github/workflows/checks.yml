@@ -120,7 +120,7 @@ jobs:
       pin: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.pin == 'true' }}
       vault: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.vault == 'true' }}
       translate: ${{ steps.filter.outcome != 'success' || steps.filter.outputs.translate == 'true' }}
-      repo_shards: ${{ steps.shard-plan.outcome == 'success' && ((steps.shard-plan.outputs.repo_shards == '[1]' && '[1]') || (steps.shard-plan.outputs.repo_shards == '[1,2]' && '[1, 2]') || (steps.shard-plan.outputs.repo_shards == '[1,2,3]' && '[1, 2, 3]') || '[1, 2, 3, 4]') || '[1, 2, 3, 4]' }}
+      repo_shards: ${{ steps.shard-plan.outcome == 'success' && contains(fromJSON('["[1]", "[1,2]", "[1,2,3]", "[1,2,3,4]", "[1,2,3,4,5]", "[1,2,3,4,5,6]", "[1,2,3,4,5,6,7]", "[1,2,3,4,5,6,7,8]", "[1,2,3,4,5,6,7,8,9]", "[1,2,3,4,5,6,7,8,9,10]"]'), steps.shard-plan.outputs.repo_shards) && steps.shard-plan.outputs.repo_shards || '[1,2,3,4,5,6,7,8,9,10]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
@@ -134,6 +134,7 @@ jobs:
             /scripts/lint-pipefail-readers.mjs
             /extras/raycast-ardia/src/scripts.test.ts
             /scripts/**/*.test.mjs
+            /scripts/gpui-invariants/*.mjs
             /engine/*.test.mjs
             /packages/ardiacore/tests/*.test.mjs
             /apps/site/src/**/*.test.ts
@@ -274,6 +275,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          RUN_DOCS: ${{ steps.filter.outputs.docs }}
+          RUN_PIN: ${{ steps.filter.outputs.pin }}
         run: node scripts/ci/select-root-tests.mjs --plan
 
   check:
@@ -381,7 +384,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changes.outputs.repo_shards || '[1, 2, 3, 4]') }}
+        shard: ${{ fromJSON(needs.changes.outputs.repo_shards || '[1,2,3,4,5,6,7,8,9,10]') }}
     steps:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
@@ -389,7 +392,7 @@ jobs:
         timeout-minutes: 6
         with:
           persist-credentials: false
-          filter: blob:none
+          filter: blob:limit=300k
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -446,6 +449,7 @@ jobs:
             .github/vouch/engine.test.cjs \
             .github/stale/stale.test.cjs \
             .github/cla/cla.test.cjs \
+            .github/quota/quota.test.cjs \
             .github/land/gate.test.cjs \
             .github/land/ui-surface.test.cjs \
             .github/land/json-merge.test.cjs \

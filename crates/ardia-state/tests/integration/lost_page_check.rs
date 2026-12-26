@@ -1,4 +1,4 @@
-use crate::common::{World, lost_for_good, lost_pages};
+use crate::common::{World, lost_for_good, lost_pages, reloaded};
 use ardia_state::actions::{Action, PageUpdate};
 use ardia_state::ids::{TabId, WindowId};
 use ardia_state::model::{Orientation, PageKind, TabPin};
@@ -1074,5 +1074,125 @@ fn a_page_that_goes_on_or_is_followed_is_not_lost() {
         let (tab, url) = (p.copy(0), Some(OTHER.into()));
         let step = Step::take(p.w, Action::SetPinnedUrl { tab, url });
         assert_eq!(step.explained(), [], "{kind:?}");
+    }
+}
+
+#[test]
+fn closing_a_pin_with_many_other_tabs_keeps_its_page_in_the_list() {
+    for kind in KINDS {
+        for others in [49, 50, 60] {
+            for pin_last in [false, true] {
+                let why = format!("{kind:?}, {others} others, the pin closes last: {pin_last}");
+                let mut w = World::new();
+                let window = w.open();
+                let pin = w.open_tab(&window, HOME);
+                match kind {
+                    Kind::Row => drop(w.set_pin(&pin, Some(TabPin::Row))),
+                    Kind::TopApp => drop(w.set_pin(&pin, Some(TabPin::TILE))),
+                    Kind::FolderTab => drop(w.act(Action::GroupTabs {
+                        tabs: vec![pin.clone()],
+                        name: "Docs".into(),
+                        pinned: true,
+                    })),
+                }
+                w.open_tab(&window, FRONT);
+                go_to(&mut w, &pin, PAGE);
+                let mut tabs: Vec<TabId> = (0..others)
+                    .map(|i| w.open_tab(&window, &format!("https://other{i}.example/")))
+                    .collect();
+                tabs.insert(if pin_last { others } else { 0 }, pin);
+                let step = Step::take(w, close(tabs));
+                assert_eq!(step.explained(), [], "{why}");
+                assert!(step.holds(PAGE), "{why}");
+                let kept = listed(&step.w.state);
+                assert!(kept.len() > others, "{why}: {}", kept.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn separate_closes_still_push_the_oldest_page_off_the_list() {
+    for in_the_same_millisecond in [1, 2, 51] {
+        let mut w = World::new();
+        let window = w.open();
+        let first = w.open_tab(&window, PAGE);
+        let others: Vec<TabId> = (0..50)
+            .map(|i| w.open_tab(&window, &format!("https://other{i}.example/")))
+            .collect();
+        let moment = w.now;
+        for (at, tab) in std::iter::once(first).chain(others).enumerate() {
+            if at < in_the_same_millisecond {
+                w.now = moment;
+            }
+            w.act(close(vec![tab]));
+        }
+        let entries = &w.state.closed.tabs;
+        let same = entries
+            .iter()
+            .filter(|c| c.closed_at == entries[0].closed_at);
+        assert_eq!(same.count(), in_the_same_millisecond.max(2) - 1);
+        let kept = listed(&w.state);
+        assert_eq!(kept.len(), 50, "{in_the_same_millisecond}");
+        assert!(!kept.contains(&PAGE), "{in_the_same_millisecond}");
+    }
+}
+
+#[test]
+fn a_page_listed_while_loading_drops_the_oldest_closed_tab() {
+    for closed_before in [3, 50] {
+        let mut w = World::new();
+        let one = w.open();
+        let pin = w.open_tab(&one, "https://home.test/");
+        w.set_pin(&pin, Some(TabPin::TILE));
+        for n in 0..closed_before {
+            let tab = w.open_tab(&one, &format!("https://closed.test/{n}"));
+            w.act(Action::CloseTabs {
+                tabs: vec![tab],
+                last_closes_window: false,
+            });
+        }
+        let two = w.open();
+        let copy = w
+            .order(&two)
+            .into_iter()
+            .find(|id| w.state.tabs[id].pin_key() == pin.as_str())
+            .unwrap();
+        w.act(Action::FocusWindow { window: one });
+        let tab = Arc::make_mut(Arc::make_mut(&mut w.state.tabs).get_mut(&copy).unwrap());
+        tab.pinned_url = Some("https://old-home.test/".into());
+        tab.url = PAGE.into();
+        let loaded = reloaded(&w.state, w.now + 1);
+        let listed: Vec<_> = loaded
+            .closed
+            .tabs
+            .iter()
+            .map(|c| c.tab.url.as_str())
+            .collect();
+        assert_eq!(listed.last(), Some(&PAGE), "{listed:?}");
+        assert_eq!(listed.len(), (closed_before + 1).min(50));
+        let oldest = (closed_before + 1).saturating_sub(50);
+        assert_eq!(listed[0], format!("https://closed.test/{oldest}"));
+    }
+}
+
+#[test]
+fn starting_fresh_with_a_full_list_drops_the_oldest_closed_tab() {
+    for closed_before in [0, 49, 50] {
+        let mut w = World::new();
+        let window = w.open();
+        let pin = w.open_tab(&window, HOME);
+        w.set_pin(&pin, Some(TabPin::TILE));
+        for n in 0..closed_before {
+            let tab = w.open_tab(&window, &format!("https://closed.test/{n}"));
+            w.act(close(vec![tab]));
+        }
+        w.open();
+        w.set_setting("restoreSession", false);
+        go_to(&mut w, &pin, PAGE);
+        let loaded = reloaded(&w.state, w.now + 1);
+        let kept = listed(&loaded);
+        assert_eq!(kept.last(), Some(&PAGE), "{closed_before}");
+        assert_eq!(kept.len(), (closed_before + 1).min(50), "{closed_before}");
     }
 }

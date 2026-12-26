@@ -44,6 +44,13 @@ impl PageOverlayBook {
         true
     }
 
+    fn show_link_address(&mut self, tab: &TabId, text: &str, from_bottom: Option<f64>) -> bool {
+        self.edit(tab, |page| {
+            page.status = (!text.is_empty()).then(|| hover_status(text));
+            page.status_at_top = page.status.is_some() && status_at_top(from_bottom);
+        })
+    }
+
     pub fn apply(
         &mut self,
         tab: &TabId,
@@ -52,10 +59,7 @@ impl PageOverlayBook {
         from_bottom: Option<f64>,
     ) -> bool {
         match event {
-            EngineEvent::StatusText { text, .. } => self.edit(tab, |page| {
-                page.status = (!text.is_empty()).then(|| hover_status(text));
-                page.status_at_top = page.status.is_some() && status_at_top(from_bottom);
-            }),
+            EngineEvent::StatusText { text, .. } => self.show_link_address(tab, text, from_bottom),
             EngineEvent::RendererGone { status, .. } if !quitting => self.edit(tab, |page| {
                 let gone = if status == "launchFailed" {
                     PageGone::LaunchFailed { can_restart: false }
@@ -126,6 +130,13 @@ impl AppCoordinator {
 
     pub(crate) fn forget_page_overlay(&self, tab: &TabId) {
         self.change_page_overlays(|book| book.forget(tab));
+    }
+
+    pub(crate) fn note_webkit_link_address(&self, tab: &TabId, text: &str) {
+        let from_bottom = (!text.is_empty())
+            .then(|| crate::popup_host::with_bridge(|host| host.pointer_from_bottom(self, tab)))
+            .flatten();
+        self.change_page_overlays(|book| book.show_link_address(tab, text, from_bottom));
     }
 
     pub(crate) fn note_page_overlay(&self, event: &EngineEvent) {

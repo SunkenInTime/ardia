@@ -1,0 +1,26 @@
+id: loaded-page-from-engine-tab-id
+valid:
+  - |
+    fn can_sleep(state: &BrowserState, tab: &Tab) -> bool {
+        ardia_state::engines::has_loaded_page(state, tab) && !tab.url.is_empty()
+    }
+  - |
+    fn report(id: String) -> PageUpdate {
+        PageUpdate { engine_tab_id: Some(Some(id)), ..PageUpdate::default() }
+    }
+  - |
+    #[cfg(test)]
+    mod tests {
+        fn unbound(tab: &Tab) -> bool {
+            tab.live.engine_tab_id.is_none()
+        }
+    }
+invalid:
+  - |
+    fn can_sleep(tab: &Tab) -> bool {
+        tab.live.engine_tab_id.is_some() && !tab.url.is_empty()
+    }
+  - |
+    fn loaded(tab: &Tab) -> bool {
+        matches!(&tab.live.engine_tab_id, Some(_))
+    }

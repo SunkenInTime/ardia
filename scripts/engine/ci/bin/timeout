@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import contextlib
 import os
 import signal
 import subprocess
@@ -42,7 +43,10 @@ signal.signal(signal.SIGALRM, expire)
 signal.setitimer(signal.ITIMER_REAL, max(args.seconds, 1e-6))
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(sig, forward)
-status = child.wait()
+status = None
+while status is None:
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        status = child.wait(timeout=0.2)
 signal.setitimer(signal.ITIMER_REAL, 0)
 if timeout_status is not None:
     sys.exit(timeout_status)

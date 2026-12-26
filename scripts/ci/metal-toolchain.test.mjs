@@ -110,14 +110,14 @@ test("the native and bundle jobs defer installation until compilation for comple
   for (const name of ["scripts", "third_party", "Cargo.lock", "rust-toolchain.toml"]) symlinkSync(join(repo, name), join(dir, name));
   const env = {
     ...process.env, PATH: `${bin}:${process.env.PATH}`, XCODE: "27A1", METAL_STAMP: stamp,
-    RUNNER_OS: "macOS", RECORD_TIMES: "false",
+    RUNNER_OS: "macOS", TIMES_FILE: "target/gpui-source-times.json",
     RUNNER_TEMP: dir, GITHUB_WORKSPACE: dir, GITHUB_PATH: join(dir, "paths"),
   };
   const run = (step) => execFileSync("bash", ["-ec", step.run], { cwd: dir, env, encoding: "utf8" });
   const out = join(dir, "target/debug/build/gpui_apple/abcd/out");
   mkdirSync(out, { recursive: true });
   for (const name of ["shaders.metallib", "shaders.stamp"]) writeFileSync(join(out, name), "shader");
-  run(save);
+  run({ run: `python3() { [[ "$*" == *gpui-cache-times.py* ]] || command python3 "$@"; }\n${save.run}` });
   assert.match(run(check), /Found cached GPUI Metal shaders/);
   assert.deepEqual(read("calls"), []);
   const fallback = join(readFileSync(env.GITHUB_PATH, "utf8").trim(), "xcrun");

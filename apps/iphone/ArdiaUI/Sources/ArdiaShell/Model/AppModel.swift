@@ -269,8 +269,18 @@ public final class AppModel {
   }
 
   public func closeTab(id: String, by mover: Mover = .person) {
+    close(id, by: mover, after: nil)
+  }
+
+  public func closeTab(id: String, goingBackTo earlier: String?) {
+    let goesBack = tabs.selectedId == id && (earlier == nil || tabs.tabs.contains { $0.id == earlier })
+    close(id, by: .app, after: goesBack ? .select(id: earlier) : nil)
+  }
+
+  private func close(_ id: String, by mover: Mover, after first: CoreTabAction?) {
     let previous = tabs.selectedId
     do {
+      if let first { tabs = try core.apply(first, nowMs: wallClockMs()) }
       tabs = try core.apply(.close(id: id), nowMs: wallClockMs())
       send(.tabsChanged(selectedHasPage: tabs.selected?.hasPage == true), by: mover)
       followSelection(from: previous)

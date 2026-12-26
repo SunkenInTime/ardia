@@ -11,8 +11,19 @@ impl ThreadRole {
     }
 
     pub fn try_apply(self) -> std::io::Result<()> {
-        crate::native::set_thread_role(self)
+        crate::native::set_thread_role(self)?;
+        RUNS_LOW.set(self == ThreadRole::Utility);
+        Ok(())
     }
+}
+
+thread_local! {
+    static RUNS_LOW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline]
+pub fn runs_low() -> bool {
+    RUNS_LOW.get()
 }
 
 pub fn background<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {

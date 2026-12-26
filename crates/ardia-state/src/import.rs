@@ -1,3 +1,4 @@
+use ardia_fs::fs_modes::{NO_WAIT, OpenFlags as _};
 use ardia_import_core::{
     BookmarkNode, ImportError, MAX_INPUT_BYTES, ProfileFile, chromium_bookmarks, netscape_bookmarks,
 };
@@ -20,14 +21,10 @@ pub enum Capped {
 }
 
 fn open_without_waiting(path: &Path) -> std::io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
-    options.open(path)
+    fs::OpenOptions::new()
+        .read(true)
+        .open_flags(NO_WAIT)
+        .open(path)
 }
 
 fn not_a_file() -> std::io::Error {

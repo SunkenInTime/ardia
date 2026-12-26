@@ -3,9 +3,13 @@ mod mac;
 mod scripts;
 
 pub use mac::{
-    attach, blocking_enabled, configure, forget_strict_passes, host_trusted, is_filtering,
-    loads_waiting, pass_strict, settings_changed, start, state, strict_blocks, user_filters_text,
+    attach, configure, enter_if_requested, forget_strict_passes, host_trusted, is_filtering,
+    loads_waiting, pass_strict, settings_changed, start, state, strict_blocks, unfinished_saves,
+    user_filters_text,
 };
+
+#[cfg(any(test, feature = "test-hooks"))]
+pub use mac::use_user_filters;
 
 pub fn when_ready(seconds: f64, then: Box<dyn FnOnce()>) {
     let held = ardia_profile::gate::hold(ardia_profile::gate::Gate::ContentRules);

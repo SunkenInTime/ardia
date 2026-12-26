@@ -1,9 +1,14 @@
+use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Weak};
 
+use ardia_engine::EngineResult;
 use ardia_engine::macos::menu::{
-    MenuBar, MenuBookmark, MenuBookmarks, MenuContext, MenuEntry, ProfileEntry, dia_menu_bar,
+    ItemEnabled, MenuBar, MenuBookmark, MenuBookmarks, MenuContext, MenuEntry, ProfileEntry,
+    SharedBookmarks, dia_menu_bar,
 };
+use ardia_state::bookmarks::BookmarkTree;
 use ardia_state::{BrowserState, TabId};
 
 use crate::coordinator::AppCoordinator;
@@ -52,11 +57,7 @@ impl AppCoordinator {
     }
 }
 
-fn menu_bookmark_rows(
-    tree: &ardia_state::bookmarks::BookmarkTree,
-    folder: &str,
-    depth: usize,
-) -> Vec<MenuBookmark> {
+fn menu_bookmark_rows(tree: &BookmarkTree, folder: &str, depth: usize) -> Vec<MenuBookmark> {
     use ardia_state::bookmarks::BookmarkNode;
     tree.children(folder)
         .iter()
@@ -84,13 +85,32 @@ fn menu_bookmark_rows(
 
 pub const RECENT_BOOKMARKS_SHOWN: usize = 5;
 
-pub fn menu_bookmarks(state: &BrowserState) -> MenuBookmarks {
-    use ardia_state::bookmarks::BookmarkNode;
+thread_local! {
+    static LAST_BOOKMARKS: RefCell<Option<(Weak<BookmarkTree>, SharedBookmarks)>> =
+        const { RefCell::new(None) };
+}
+
+pub fn menu_bookmarks(state: &BrowserState) -> SharedBookmarks {
     let window = focused_window(state);
     let profile = crate::menu_marks::bookmark_profile(state, window.as_ref());
     let Some(tree) = state.bookmarks_of(&profile) else {
-        return MenuBookmarks::default();
+        return SharedBookmarks::default();
     };
+    let source = Arc::downgrade(tree);
+    LAST_BOOKMARKS.with_borrow_mut(|last| {
+        if let Some((from, rows)) = last
+            && from.ptr_eq(&source)
+        {
+            return rows.clone();
+        }
+        let rows = SharedBookmarks::from(menu_rows(tree));
+        *last = Some((source, rows.clone()));
+        rows
+    })
+}
+
+fn menu_rows(tree: &BookmarkTree) -> MenuBookmarks {
+    use ardia_state::bookmarks::BookmarkNode;
     let (bar, other) = (tree.bar(), tree.other());
     let mut recent: Vec<(ardia_state::Millis, MenuBookmark)> = tree
         .nodes()
@@ -181,7 +201,7 @@ pub fn menu_context(
         bookmarks: if state.settings.show_bookmarks {
             menu_bookmarks(state)
         } else {
-            MenuBookmarks::default()
+            SharedBookmarks::default()
         },
         bookmarks_hidden: !state.settings.show_bookmarks,
         show_onboarding: cfg!(debug_assertions),
@@ -199,6 +219,66 @@ pub fn signature(context: &MenuContext) -> u64 {
     context.bookmarks.hash(&mut hasher);
     context.bookmarks_hidden.hash(&mut hasher);
     hasher.finish()
+}
+
+pub fn stores_greying(command: &str) -> bool {
+    crate::menu_marks::HIDDEN_WHEN_DISABLED.contains(&command)
+        || (command != ardia_state::commands::Command::FindInPage.id()
+            && crate::app_commands::is_settings_menu_command(command, None))
+}
+
+#[derive(Default)]
+pub struct Greying {
+    places: Vec<ItemEnabled>,
+    sent: Vec<Option<bool>>,
+    changes: Vec<(usize, ItemEnabled)>,
+}
+
+impl Greying {
+    pub fn installed(&mut self, bar: &MenuBar) {
+        self.places = bar.command_places();
+        self.sent = vec![None; self.places.len()];
+    }
+
+    pub fn compare(&mut self, available: &dyn Fn(&str, Option<&str>) -> bool) {
+        self.changes = self
+            .places
+            .iter()
+            .zip(&self.sent)
+            .enumerate()
+            .filter_map(|(index, (place, sent))| {
+                let enabled = place.enabled && available(&place.command, place.arg.as_deref());
+                (*sent != Some(enabled)).then(|| {
+                    let change = ItemEnabled {
+                        enabled,
+                        ..place.clone()
+                    };
+                    (index, change)
+                })
+            })
+            .collect();
+    }
+
+    pub fn send(
+        &mut self,
+        set: impl FnOnce(&[ItemEnabled]) -> EngineResult<()>,
+    ) -> EngineResult<()> {
+        let (places, items): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.changes).into_iter().unzip();
+        if items.is_empty() {
+            return Ok(());
+        }
+        set(&items)?;
+        for (place, item) in places.into_iter().zip(items) {
+            self.sent[place] = Some(item.enabled);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn places(&self) -> usize {
+        self.places.len()
+    }
 }
 
 pub fn marks_signature(marks: &crate::menu_marks::MenuMarks) -> u64 {

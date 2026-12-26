@@ -511,6 +511,58 @@ fn an_extension_run_over_a_peek_gets_the_peek_and_not_the_page_underneath() {
 }
 
 #[test]
+fn no_command_leaves_an_extension_popup_over_the_bar_or_panel_it_opens() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    for kind in [WindowKind::Main, WindowKind::LittleArdia] {
+        for &command in ardia_state::commands::Command::ALL {
+            let config = CoordinatorConfig {
+                background: true,
+                ..CoordinatorConfig::default()
+            };
+            let h = Harness::new(config, |engine| {
+                extensions_engine(engine);
+                engine.set_extension_popup("alpha", Some("chrome-extension://alpha/popup.html"));
+            });
+            let window = h.open_window(kind, Some("https://page.example/"));
+            h.loaded_extensions(&window);
+            let tab = h.active();
+            h.app
+                .extension_command(ardia_ui::host::ExtensionCommand::ExecuteAction {
+                    tab: tab.clone(),
+                    extension_id: "alpha".into(),
+                    anchor: None,
+                });
+            h.app.pump();
+            assert!(h.app.extension_popup(&window).is_some());
+            let key = command.key();
+            let ran = h.app.run_command(key, None);
+            if command == ardia_state::commands::Command::Cast {
+                h.report_cast(&tab, 7);
+            }
+            let state = h.app.store().snapshot();
+            let Some(shown) = state.window(window.as_str()) else {
+                continue;
+            };
+            if command == ardia_state::commands::Command::Downloads {
+                assert!(ran.is_ok(), "{ran:?} in {kind:?}");
+                assert_eq!(shown.chrome.popover, Some(Popover::Downloads));
+            }
+            if command == ardia_state::commands::Command::Cast {
+                assert_eq!(shown.chrome.popover, Some(Popover::Cast(tab, 7)));
+            }
+            let opened = shown.chrome.command_bar.open
+                || matches!(&shown.chrome.popover, Some(popover)
+                    if !matches!(popover, Popover::Custom(name) if name.starts_with("command:")));
+            assert!(
+                !opened || h.app.extension_popup(&window).is_none(),
+                "{key} in {kind:?} opened {:?} under the extension's popup",
+                shown.chrome.popover
+            );
+        }
+    }
+}
+
+#[test]
 fn incognito_popup_reorder_and_side_panel_extensions() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         engine.set_service_handler("ac_extensions_list", |_, _| {

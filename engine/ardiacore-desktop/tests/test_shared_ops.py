@@ -2100,6 +2100,40 @@ class ScopedAutofillManagersObservation {
 }
 #endif
 ''',
+    'extensions/common/extension_id.h': r'''
+#ifndef EXTENSIONS_COMMON_EXTENSION_ID_H_
+#define EXTENSIONS_COMMON_EXTENSION_ID_H_
+#include <string>
+namespace extensions { using ExtensionId = std::string; }
+#endif
+''',
+    'components/tabs/public/tab_interface.h': r'''
+#ifndef COMPONENTS_TABS_PUBLIC_TAB_INTERFACE_H_
+#define COMPONENTS_TABS_PUBLIC_TAB_INTERFACE_H_
+namespace content { class WebContents; }
+namespace tabs {
+class TabInterface {
+ public:
+  explicit TabInterface(content::WebContents* contents) : contents_(contents) {}
+  content::WebContents* GetContents() const { return contents_; }
+
+ private:
+  content::WebContents* contents_;
+};
+}
+#endif
+''',
+    'chrome/browser/ui/browser_window/public/browser_window_interface.h': r'''
+#ifndef BROWSER_WINDOW_INTERFACE_H_
+#define BROWSER_WINDOW_INTERFACE_H_
+#include "components/tabs/public/tab_interface.h"
+class BrowserWindowInterface {
+ public:
+  tabs::TabInterface* GetActiveTabInterface() { return active_; }
+  tabs::TabInterface* active_ = nullptr;
+};
+#endif
+''',
     'extensions/common/extension.h': r'''
 #ifndef EXTENSIONS_COMMON_EXTENSION_H_
 #define EXTENSIONS_COMMON_EXTENSION_H_
@@ -2174,12 +2208,16 @@ bool ArdiaMainFrameHandlesEnterPictureInPicture(WebContents*);
 #define ARDIA_CORE_AC_HOOKS_H_
 #include "ardia/core/ac_content_hooks.h"
 #include "extensions/browser/extension_install_prompt_client.h"
+#include "extensions/common/extension_id.h"
+class BrowserWindowInterface;
 class Profile;
 namespace content { class WebContents; }
 namespace extensions { class InstallPromptData; }
 inline bool (*g_ardia_extension_install_prompt)(
     Profile*, content::WebContents*, const extensions::InstallPromptData&,
     extensions::ExtensionInstallPromptClient::DoneCallback*) = nullptr;
+inline bool (*g_ardia_extension_side_panel)(
+    BrowserWindowInterface*, content::WebContents*, const extensions::ExtensionId&, bool) = nullptr;
 #endif
 ''',
     'ardia/desktop/ac_desktop_engine_api.h': r'''
@@ -2499,6 +2537,7 @@ TEST_MAIN = r'''
 #include "ardia/desktop/ac_desktop_app_links.h"
 #include "ardia/desktop/ac_desktop_pip_captions.h"
 #include "ardia/desktop/ac_desktop_engine_ops.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "ardia/desktop/ac_desktop_host_core.h"
 #include "ardia/desktop/ac_desktop_leave_question.h"
 #include "ardia/desktop/ac_desktop_media_policy.h"
@@ -3175,6 +3214,49 @@ void TestEngineOpsAndInstallPrompt() {
     assert(*emitted[3].FindString("requestId") == dying_req);
 
     UninstallDesktopExtensionInstallPrompt();
+  }
+
+  {
+    std::vector<base::DictValue> emitted;
+    assert(g_ardia_extension_side_panel == nullptr);
+    InstallDesktopExtensionSidePanel(base::BindRepeating([&](base::DictValue ev) {
+      emitted.push_back(std::move(ev));
+    }));
+    const std::string id = "abcdefghijklmnopabcdefghijklmnop";
+    content::WebContents shown(&default_profile, 40);
+    content::WebContents behind(&default_profile, 41);
+    content::WebContents foreign(&default_profile, 42);
+    DesktopTabObserver shown_obs;
+    shown_obs.key_ = "shown";
+    DesktopTabObserver behind_obs;
+    behind_obs.key_ = "behind";
+    DesktopTabObserver released_obs;
+    DesktopTabObserver::All()[&shown] = &shown_obs;
+    DesktopTabObserver::All()[&behind] = &behind_obs;
+    tabs::TabInterface active(&shown);
+    BrowserWindowInterface window;
+    window.active_ = &active;
+    const auto last = [&](const std::string& key, bool open) {
+      const base::DictValue* panel = emitted.back().FindDict("panel");
+      return *emitted.back().FindString("event") == "extensionSidePanel" &&
+             *emitted.back().FindString("key") == key && *panel->FindString("extensionId") == id &&
+             panel->FindBool("open") == open;
+    };
+    assert(g_ardia_extension_side_panel(&window, nullptr, id, true));
+    assert(emitted.size() == 1 && last("shown", true));
+    assert(g_ardia_extension_side_panel(&window, &behind, id, true));
+    assert(emitted.size() == 2 && last("behind", true));
+    assert(g_ardia_extension_side_panel(&window, nullptr, id, false));
+    assert(emitted.size() == 3 && last("shown", false));
+    assert(g_ardia_extension_side_panel(&window, &foreign, id, true));
+    DesktopTabObserver::All()[&foreign] = &released_obs;
+    assert(g_ardia_extension_side_panel(&window, &foreign, id, true));
+    window.active_ = nullptr;
+    assert(g_ardia_extension_side_panel(&window, nullptr, id, true));
+    assert(g_ardia_extension_side_panel(nullptr, nullptr, id, true));
+    assert(emitted.size() == 3);
+    UninstallDesktopExtensionSidePanel();
+    assert(g_ardia_extension_side_panel == nullptr);
   }
 
   assert(!DispatchDesktopEngineOp("unknownEngineOp", base::DictValue(), hooks).has_value());

@@ -1,11 +1,10 @@
 use std::time::{Duration, Instant};
 
-use ardia_theme::motion::{CubicBezier, PEEK_IN_MS, ease_in_out_cubic, ease_out_cubic};
+use ardia_theme::motion::{CubicBezier, PEEK_IN_MS, ease_out_cubic};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Curve {
     EaseOut,
-    EaseInOut,
     EaseInQuad,
     EaseInOutQuad,
     DockSlide,
@@ -59,7 +58,6 @@ impl Curve {
         let t = t.clamp(0.0, 1.0);
         match self {
             Curve::EaseOut => ease_out_cubic(f64::from(t)) as f32,
-            Curve::EaseInOut => ease_in_out_cubic(f64::from(t)) as f32,
             Curve::EaseInQuad => t * t,
             Curve::EaseInOutQuad => {
                 if t < 0.5 {
@@ -256,7 +254,7 @@ mod tests {
         peek.go(
             0.0,
             Duration::from_millis(150),
-            Curve::EaseInOut,
+            Curve::EaseInOutQuad,
             start + Duration::from_millis(75),
         );
         assert!((peek.value(start + Duration::from_millis(75)) - mid).abs() < 1e-5);

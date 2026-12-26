@@ -30,6 +30,10 @@ void InstallDesktopExtensionInstallPrompt(
 
 void UninstallDesktopExtensionInstallPrompt();
 
+void InstallDesktopExtensionSidePanel(DesktopBridgeEventEmitter emit);
+
+void UninstallDesktopExtensionSidePanel();
+
 void ResolveDesktopExtensionInstall(const std::string& request_id,
                                     bool accepted);
 

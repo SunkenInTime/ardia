@@ -145,7 +145,11 @@ fn run_job(inner: &Inner, job: &Job) -> io::Result<()> {
     {
         return super::sync_folder(super::folder_of(&job.path));
     }
-    (inner.write)(&job.path, &job.bytes, job.options)
+    let write = match (job.unless_valid, super::NAME_FLUSH) {
+        (Some(_), super::NameFlush::File) => super::replace,
+        _ => inner.write,
+    };
+    write(&job.path, &job.bytes, job.options)
 }
 
 fn work(inner: &Inner) {

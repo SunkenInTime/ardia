@@ -2,9 +2,6 @@ mod browsing_data;
 mod dialogs;
 mod file_icons;
 
-#[cfg(not(any(unix, windows)))]
-#[path = "library_actions/fallback.rs"]
-mod files;
 #[cfg(unix)]
 #[path = "library_actions/unix.rs"]
 mod files;
@@ -12,7 +9,6 @@ mod files;
 #[path = "library_actions/windows.rs"]
 mod files;
 
-pub use browsing_data::browsing_data_kinds;
 pub use file_icons::*;
 pub(crate) use files::exclusive_rename_path;
 use files::{identity_without_following, open_without_following, regular_file_identity};

@@ -5,7 +5,7 @@ import Testing
 import WebKit
 @testable import ArdiaRuntime
 
-@Suite("Night Shade starts from the site's own state", .serialized, .timeLimit(.minutes(2)))
+@Suite("Night Shade starts from the site's own state", .serialized, .loadsPages, .timeLimit(.minutes(2)))
 struct NightShadeStartTests {
   let defaults: UserDefaults
   let sites: SiteStore

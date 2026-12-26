@@ -82,15 +82,6 @@ fn removable_shares_with(
     Some(stale)
 }
 
-pub fn shares_its_data(
-    doc: &SyncDoc,
-    scopes: &Scopes,
-    state: &BrowserState,
-    sync_id: &str,
-) -> bool {
-    removable_shares(doc, scopes, state, sync_id).is_none()
-}
-
 pub fn shares_its_data_with(
     doc: &SyncDoc,
     scopes: &Scopes,

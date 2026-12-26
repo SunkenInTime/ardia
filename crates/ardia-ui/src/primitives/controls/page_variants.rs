@@ -124,14 +124,3 @@ impl super::Slider {
         Self::custom_track(id, label, value).px(px(thumb / 2.))
     }
 }
-
-pub fn choice_fill<E: Styled + InteractiveElement + gpui::prelude::FluentBuilder>(
-    el: E,
-    rest: gpui::Hsla,
-    lit: gpui::Hsla,
-    selected: bool,
-    interactive: bool,
-) -> E {
-    el.bg(if selected { lit } else { rest })
-        .when(interactive, |el| el.hover(move |style| style.bg(lit)))
-}

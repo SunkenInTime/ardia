@@ -41,6 +41,8 @@ public final class WebSession {
   @ObservationIgnored public var sites: SiteStore?
   @ObservationIgnored public var configureWebView: ((WKWebView, Bool) -> Void)?
   @ObservationIgnored public var prepareNavigation: ((WKWebView, String?, Bool) -> Void)?
+  @ObservationIgnored public var retryStarted: ((_ failed: String, _ started: UUID) -> Void)?
+  @ObservationIgnored public var emptyTabClosed: ((String) -> Void)?
   @ObservationIgnored public var opensAppLinks: () -> Bool = { false }
   @ObservationIgnored public var openUniversalLink: (URL) async -> Bool = { url in
     await UIApplication.shared.open(url, options: [.universalLinksOnly: true])
@@ -133,7 +135,9 @@ public final class WebSession {
     haptics = model.haptics
     model.selectedTabLoader = { [weak self, weak model] validated in
       guard let self, let model, let selected = model.selectedTab, let url = NavigationPolicy.pageLink(validated.url) else { return false }
-      self.tab(for: selected).load(url)
+      let tab = self.tab(for: selected)
+      tab.retry = nil
+      tab.load(url)
       return true
     }
     model.pageCommands = self

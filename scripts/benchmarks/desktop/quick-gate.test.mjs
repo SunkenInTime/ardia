@@ -8,6 +8,7 @@ import { isAlive } from "../../lib/pid.mjs";
 import { SOCKET, socketPathLimit } from "./gpui-driver.mjs";
 import { findPreviousNightly } from "./quick-gate-previous.mjs";
 import { PAGE_SIZE } from "./stable-gate-previous.mjs";
+import "../../lib/scratch-git.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const TYPICAL_LONG_HOME_BYTES = "/Users/".length + 20;

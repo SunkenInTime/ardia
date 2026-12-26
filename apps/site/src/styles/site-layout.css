@@ -27,11 +27,7 @@
     padding-top: calc(var(--navbar-height) + var(--section)) !important;
   }
 
-  :root:not([data-look]) :is(main > :has(+ .paint.edge), main:has(+ .paint.edge) > :last-child) {
-    padding-bottom: calc(var(--section) + var(--edge)) !important;
-  }
-
-  main > .voices:has(+ .used-by) {
+  main > #voices {
     padding-bottom: 0 !important;
   }
 }

@@ -170,6 +170,8 @@ case "input":
     if let at, at != last, overOwnWindow(at) { over += 1 }
   }
   printJSON(["inputSecs": Double(input) * tick, "overWindowSecs": Double(over) * tick])
+case "cancapture":
+  printJSON(["allowed": CGPreflightScreenCaptureAccess()])
 case "canpost":
   printJSON(["allowed": CGPreflightPostEventAccess()])
 case "postkeys":

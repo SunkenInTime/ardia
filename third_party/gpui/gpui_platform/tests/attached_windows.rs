@@ -11,11 +11,11 @@ fn main() {
 mod windows_host {
     use gpui::{
         AppContext as _, Bounds, ContentMask, Context, DispatchEventResult, FocusHandle,
-        Focusable as _, HitboxId, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-        NativeView, NativeViewId, PaintNativeView, ParentElement as _, Platform, PlatformInput,
-        PlatformWindow, Render, ScaledPixels, Scene, Styled as _, Window, WindowBounds,
-        WindowControlArea, WindowHandle, WindowId, WindowKind, WindowOptions, WindowParams, div,
-        point, px, size,
+        Focusable as _, HitboxId, HoveredPage, Hsla, InteractiveElement as _, IntoElement,
+        KeyBinding, NativeView, NativeViewId, PaintNativeView, ParentElement as _, Platform,
+        PlatformInput, PlatformWindow, Render, ScaledPixels, Scene, Styled as _, Window,
+        WindowBounds, WindowControlArea, WindowHandle, WindowId, WindowKind, WindowOptions,
+        WindowParams, div, point, px, size,
     };
     use gpui_platform::windows_pre_translate_message;
     use gpui_windows::WindowsPlatform;
@@ -160,6 +160,7 @@ mod windows_host {
         closing_a_window_hands_its_page_and_host_popups_back(&platform);
         a_closed_window_still_reports_its_last_place(&platform);
         a_closed_window_reports_no_pointer_before_it_is_destroyed(&platform);
+        a_closed_window_still_reports_its_last_place(&platform);
         gpui_draws_over_pages(&platform);
         a_window_opened_without_focus_stays_behind(&platform);
         quit_asks_the_host(&platform, &quit_requested);
@@ -999,6 +1000,101 @@ mod windows_host {
         inputs.borrow_mut().clear();
     }
 
+    fn page_hover_follows_the_pointer(
+        platform: &Rc<dyn Platform>,
+        (hwnd, page): (HWND, HWND),
+        crossings: &dyn Fn() -> Vec<Option<HoveredPage>>,
+        inside: [i32; 4],
+    ) {
+        let over = Some(HoveredPage::AtCursor);
+        let on_page: [i32; 2] = inside[..2].try_into().unwrap();
+        let raise = |window: HWND, on_top: HWND, more: SET_WINDOW_POS_FLAGS| unsafe {
+            let flags = SWP_NOMOVE | SWP_NOACTIVATE | more;
+            SetWindowPos(window, Some(on_top), 0, 0, 120, 120, flags).expect("a raised window")
+        };
+        let heard = || {
+            pump_for(Duration::from_millis(80));
+            crossings()
+        };
+        let show = |window: HWND, what: &str| {
+            raise(window, HWND_TOPMOST, SWP_SHOWWINDOW);
+            pointer_over(window, [20, 20], window, what);
+            let moved = client_lparam([20, 20]);
+            unsafe { PostMessageW(Some(window), WM_MOUSEMOVE, WPARAM(0), moved) }.unwrap();
+        };
+        let away = || {
+            place_under_cursor(hwnd, [-300, -300]);
+        };
+        raise(hwnd, HWND_TOPMOST, SWP_NOSIZE);
+        away();
+        heard();
+
+        pointer_over(hwnd, on_page, page, "a page inside the window");
+        let moved = client_lparam(on_page);
+        for _ in 0..2 {
+            unsafe { PostMessageW(Some(page), WM_MOUSEMOVE, WPARAM(0), moved) }.unwrap();
+        }
+        assert_eq!(
+            heard(),
+            [over],
+            "GPUI hears once that a page has the pointer"
+        );
+        assert!(leave_tracked_for(page), "Windows reports when it leaves");
+        away();
+        assert_eq!(heard(), [None], "the page never asked for that report");
+
+        let popup = create_test_window(WS_POPUP, Some(hwnd));
+        let foreign = create_test_window(WS_POPUP, None);
+        show(
+            popup,
+            "a page in a window of its own, as the engine makes them",
+        );
+        assert_eq!(heard(), [over]);
+        show(foreign, "another window");
+        assert_eq!(
+            heard(),
+            [None],
+            "a window of the app that is no page ends it"
+        );
+
+        let (other, other_hwnd) = open_window(platform, 90);
+        let others = Rc::new(RefCell::new(Vec::new()));
+        other.on_input(Box::new({
+            let others = others.clone();
+            move |input| {
+                if let PlatformInput::NativeViewPointer(crossed) = input {
+                    others.borrow_mut().push(crossed.page);
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        let other_popup = create_test_window(WS_POPUP, Some(other_hwnd));
+        show(popup, "the first window's page");
+        assert_eq!(heard(), [over]);
+        show(other_popup, "the second window's page");
+        assert_eq!(
+            heard(),
+            [None],
+            "the window the pointer came from hears it left"
+        );
+        assert_eq!(others.borrow_mut().split_off(0), [over]);
+        let late = LPARAM(0);
+        unsafe { PostMessageW(Some(popup), WM_MOUSELEAVE, WPARAM(0), late) }.unwrap();
+        assert_eq!(heard(), []);
+        assert_eq!(others.borrow().len(), 0, "a late leave ends no other hover");
+
+        for window in [other_popup, foreign, popup] {
+            unsafe { DestroyWindow(window) }.expect("the test's own window closes");
+        }
+        drop(other);
+        unsafe {
+            let flags = SWP_NOSIZE | SWP_NOACTIVATE;
+            SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 40, 40, 0, 0, flags)
+                .expect("the test window goes back")
+        };
+        heard();
+    }
+
     fn place_under_cursor(window: HWND, client: [i32; 2]) -> Option<HWND> {
         let mut cursor = POINT::default();
         unsafe { GetCursorPos(&mut cursor) }.ok()?;
@@ -1174,6 +1270,19 @@ mod windows_host {
                 .any(|input| matches!(input, PlatformInput::MouseUp(_))),
             "GPUI hears the release of a press it heard"
         );
+
+        let crossings = || {
+            inputs
+                .borrow_mut()
+                .drain(..)
+                .filter_map(|input| match input {
+                    PlatformInput::NativeViewPointer(crossed) => Some(crossed.page),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        page_hover_follows_the_pointer(platform, (hwnd, page), &crossings, inside);
+        page_messages();
 
         inputs.borrow_mut().clear();
         let covered = device([120., 90., 0., 0.], scale);
@@ -1525,6 +1634,28 @@ mod windows_host {
         pump_until(
             || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
             "the closed window to be destroyed",
+        );
+    }
+
+    fn a_closed_window_still_reports_its_last_place(platform: &Rc<dyn Platform>) {
+        let (window, hwnd) = open_window(platform, 6);
+        let opened = window.window_bounds();
+        unsafe { SetWindowPos(hwnd, None, 90, 70, 640, 420, SWP_NOZORDER | SWP_NOACTIVATE) }
+            .expect("the window moves");
+        let moved = window.window_bounds();
+        assert_ne!(moved, opened, "a moved window reports its new place");
+        unsafe { _ = ShowWindow(hwnd, SW_MAXIMIZE) };
+        let maximized = window.window_bounds();
+        assert_eq!(maximized, WindowBounds::Maximized(moved.get_bounds()));
+        unsafe { SendMessageW(hwnd, WM_CLOSE, None, None) };
+        pump_until(
+            || !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "the closed window to be destroyed",
+        );
+        assert_eq!(
+            window.window_bounds(),
+            maximized,
+            "a destroyed window keeps the place it had when it closed"
         );
     }
 

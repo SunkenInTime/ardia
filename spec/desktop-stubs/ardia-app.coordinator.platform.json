@@ -20,6 +20,7 @@
     "safari_access": "desktop-only:safari-exists-only-on-macos",
     "set_meadow_alpha": "desktop-only:intro-meadow-is-drawn-only-on-macos",
     "settings_pane_shown": "desktop-only:sparkle-is-the-macos-updater",
+    "space_switches": "desktop-only:macos-full-screen-spaces",
     "will_exit_page_full_screen": "desktop-only:mission-control-spaces",
     "window_sight": "desktop-only:macos-full-screen-spaces"
   }

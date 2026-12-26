@@ -99,7 +99,7 @@ pub fn render(
                     .children(rows),
             ),
     )
-    .with_priority(6)
+    .with_priority(crate::window::overlay_layers::POPUP_PRIORITY)
     .into_any_element()
 }
 

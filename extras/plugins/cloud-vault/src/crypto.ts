@@ -150,8 +150,22 @@ export async function sealItem(backend: CryptoBackend, vaultKey: Uint8Array, hea
   }
 }
 
-export async function openItem(backend: CryptoBackend, vaultKey: Uint8Array, header: ItemHeader, envelope: string): Promise<unknown> {
-  const padded = await open(backend, vaultKey, envelope, itemAad(header));
+export const OPEN_BATCH_SIZE = 128;
+
+function parseEnvelopeParts(envelope: string): { iv: Uint8Array; ciphertext: Uint8Array } {
+  let raw: Uint8Array;
+  try {
+    raw = fromBase64(envelope);
+  } catch {
+    throw new VaultCryptoError("format", "the envelope isn't base64");
+  }
+  if (raw.length < 1 + IV_BYTES + TAG_BYTES || raw[0] !== ENVELOPE_VERSION) {
+    throw new VaultCryptoError("format", "the envelope's version or size is wrong");
+  }
+  return { iv: raw.slice(1, 1 + IV_BYTES), ciphertext: raw.slice(1 + IV_BYTES) };
+}
+
+function decodePaddedItem(padded: Uint8Array): unknown {
   const plain = unpad(padded);
   wipe(padded);
   try {
@@ -161,6 +175,60 @@ export async function openItem(backend: CryptoBackend, vaultKey: Uint8Array, hea
   } finally {
     wipe(plain);
   }
+}
+
+export async function openItem(backend: CryptoBackend, vaultKey: Uint8Array, header: ItemHeader, envelope: string): Promise<unknown> {
+  const padded = await open(backend, vaultKey, envelope, itemAad(header));
+  return decodePaddedItem(padded);
+}
+
+export type OpenedItemResult = { ok: true; value: unknown } | { ok: false; error: unknown };
+
+export async function openItemsBatch(
+  backend: CryptoBackend,
+  vaultKey: Uint8Array,
+  entries: Array<{ header: ItemHeader; envelope: string }>,
+): Promise<OpenedItemResult[]> {
+  if (!backend.openMany || entries.length <= 1) {
+    const out: OpenedItemResult[] = [];
+    for (const entry of entries) {
+      try {
+        out.push({ ok: true, value: await openItem(backend, vaultKey, entry.header, entry.envelope) });
+      } catch (error) {
+        out.push({ ok: false, error });
+      }
+    }
+    return out;
+  }
+  const results = new Array<OpenedItemResult>(entries.length);
+  const validIndices: number[] = [];
+  const batch: Array<{ iv: Uint8Array; ciphertext: Uint8Array; aad: Uint8Array }> = [];
+  for (let i = 0; i < entries.length; i++) {
+    try {
+      const parts = parseEnvelopeParts(entries[i].envelope);
+      validIndices.push(i);
+      batch.push({ iv: parts.iv, ciphertext: parts.ciphertext, aad: itemAad(entries[i].header) });
+    } catch (error) {
+      results[i] = { ok: false, error };
+    }
+  }
+  if (batch.length > 0) {
+    const opened = await backend.openMany(vaultKey, batch);
+    for (let j = 0; j < validIndices.length; j++) {
+      const idx = validIndices[j];
+      const item = opened[j];
+      if (!item.ok) {
+        results[idx] = { ok: false, error: new VaultCryptoError("tampered", "the envelope failed authentication") };
+        continue;
+      }
+      try {
+        results[idx] = { ok: true, value: decodePaddedItem(item.data) };
+      } catch (error) {
+        results[idx] = { ok: false, error };
+      }
+    }
+  }
+  return results;
 }
 
 export const TOMBSTONE_MARK = "acv1-tombstone";

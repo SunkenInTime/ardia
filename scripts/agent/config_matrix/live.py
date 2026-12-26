@@ -45,7 +45,6 @@ OWNER_CONFIGS = [
     {"layout": "sidebar", "sidebar": "docked", "minimalism": "off", "theme": "dark", "page": "site", "address": "sidebar"},
 ]
 COLORS = ["#e8553f", "#f2b632", "#3fae5a", "#2f7de1", "#8f4fd6", "#e0e0e0", "#333333", "#1aa3a3"]
-CHIP_ROW = {"inset": 14, "height": 32, "below": 14, "add": 181, "go": 99, "mic": 32, "mic_gap": 8}
 CHIP_TOLERANCE = {"tint": 6.0, "rim": (0.6, 1.6), "band": 10.0}
 FRAME_BUDGET_MS = 1000 / 120
 FOLD_MS = 150

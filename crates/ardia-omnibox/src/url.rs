@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 mod app_route;
 
 pub use app_route::{AppRoute, app_url_route};
@@ -484,10 +485,6 @@ fn strip_javascript_scheme(text: &str) -> (&str, bool) {
             return (out, stripped_any);
         }
     }
-}
-
-pub fn without_javascript_scheme(text: &str) -> &str {
-    strip_javascript_scheme(text).0
 }
 
 pub fn fixup_url(raw: &str) -> Option<String> {
@@ -1017,6 +1014,14 @@ pub fn same_address(a: &str, b: &str) -> bool {
     address_key(a) == address_key(b)
 }
 
+pub fn page_form(url: &str) -> (bool, Cow<'_, str>) {
+    let page = url.split_once('#').map_or(url, |(page, _)| page);
+    match app_url_for_display(page) {
+        Some(app) => (true, Cow::Owned(app)),
+        None => (false, Cow::Borrowed(page)),
+    }
+}
+
 pub fn same_page(a: &str, b: &str) -> bool {
     let a = a.split_once('#').map_or(a, |(page, _)| page);
     let b = b.split_once('#').map_or(b, |(page, _)| page);
@@ -1465,7 +1470,7 @@ mod tests {
             assert_eq!(
                 classify_paste(pasted),
                 Some(PasteAction::Search(
-                    without_javascript_scheme(pasted.trim()).trim().into()
+                    strip_javascript_scheme(pasted.trim()).0.trim().into()
                 )),
                 "{pasted}"
             );

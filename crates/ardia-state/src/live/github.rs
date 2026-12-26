@@ -498,7 +498,6 @@ pub enum CheckTone {
     Success,
     Failure,
     Pending,
-    Neutral,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -554,38 +553,4 @@ pub fn summarize_checks(checks: &[PullRequestCheck]) -> Option<CheckSummary> {
         ));
     }
     Some(summary("All checks have passed".into(), CheckTone::Success))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrBadge {
-    Conflict,
-    Failing,
-    ChangesRequested,
-    Pending,
-    Approved,
-    Passed,
-}
-
-pub fn pr_badge(pr: &PullRequestInfo) -> Option<PrBadge> {
-    if pr.mergeable == Mergeable::Conflicting {
-        return Some(PrBadge::Conflict);
-    }
-    let summary = summarize_checks(&pr.checks);
-    let tone = summary.as_ref().map(|s| s.tone);
-    if tone == Some(CheckTone::Failure) {
-        return Some(PrBadge::Failing);
-    }
-    if pr.review == Some(ReviewState::ChangesRequested) {
-        return Some(PrBadge::ChangesRequested);
-    }
-    if tone == Some(CheckTone::Pending) {
-        return Some(PrBadge::Pending);
-    }
-    if pr.review == Some(ReviewState::Approved) {
-        return Some(PrBadge::Approved);
-    }
-    if tone == Some(CheckTone::Success) {
-        return Some(PrBadge::Passed);
-    }
-    None
 }

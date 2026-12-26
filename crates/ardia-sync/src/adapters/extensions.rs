@@ -996,7 +996,7 @@ impl Adapter for ExtensionsAdapter {
     }
 
     fn apply_waits(&self) -> bool {
-        !data_engine::profile_open(&self.cx, &self.profile)
+        data_engine::writes_wait(&self.cx, &self.profile, "extensions")
     }
 
     fn apply(
@@ -1009,7 +1009,7 @@ impl Adapter for ExtensionsAdapter {
             return false;
         };
         let (intents, unreadable) = self.intents_state();
-        let held = || records.held();
+        let held = || records.held() || self.cx.host.owed_a_write(&self.profile, "extensions");
         let ids: IndexSet<String> = changed
             .iter()
             .filter(|k| is_state_key(k))
@@ -1056,7 +1056,7 @@ pub fn reconcile(cx: &CycleContext, profile: &ProfileId, visible: &IndexMap<Stri
     };
     let (intents, unreadable) = adapter.intents_state();
     let now = ardia_state::store::now_ms();
-    let held = || cx.host.quitting();
+    let held = || cx.host.quitting() || cx.host.owed_a_write(profile, "extensions");
     for (key, record) in visible {
         if !is_state_key(key) || extension_state(Some(record)).is_none() {
             continue;

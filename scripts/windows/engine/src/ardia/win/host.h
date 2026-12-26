@@ -216,6 +216,8 @@ class Host : public TabStripModelObserver,
                     bool background);
   void ApplyWantedKeyboard(HWND parent);
   void CheckPageKeyboard(HWND window);
+  bool IsUsersParent(HWND parent);
+  void ActivateFrontPage(HWND parent);
   std::string KeyboardPage() const;
   void CloseSparePages();
   void CloseBrowser(Browser* browser);
@@ -254,6 +256,8 @@ class Host : public TabStripModelObserver,
   uint64_t next_attach_generation_ = 0;
   std::set<HWND> automation_parents_;
   std::map<HWND, std::string> keyboard_wanted_;
+  std::map<HWND, std::string> front_pages_;
+  HWND users_parent_ = nullptr;
   std::set<HWND> fullscreen_pages_;
   std::set<HWND> leaving_fullscreen_;
   std::set<HWND> put_back_pending_;

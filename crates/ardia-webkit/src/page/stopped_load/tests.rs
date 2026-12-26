@@ -17,9 +17,9 @@ const ENDED: Event = Event::Stop {
     still_loading: false,
 };
 
-fn expected(history: &[Event]) -> (bool, bool) {
+fn expected(history: &[Event]) -> (bool, bool, bool) {
     let Some(start) = history.iter().rposition(|event| *event == Event::Started) else {
-        return (false, false);
+        return (false, false, false);
     };
     let load = &history[start + 1..];
     let filled = load
@@ -41,13 +41,13 @@ fn expected(history: &[Event]) -> (bool, bool) {
     let owes = filled < load.len()
         && !dropped
         && (since_newer(load.len())..filled).any(|at| load[at] == STILL);
-    (!over && dropped, !over && owes)
+    (!over && dropped, !over && owes, !over && !dropped)
 }
 
 fn walk(load: StoppedLoad, history: &mut Vec<Event>, left: usize, seen: &mut usize) {
     *seen += 1;
     assert_eq!(
-        (load.dropped(), load.owes_stop()),
+        (load.dropped(), load.owes_stop(), load.unshown()),
         expected(history),
         "{history:?}"
     );

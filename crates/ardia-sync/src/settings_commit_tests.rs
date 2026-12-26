@@ -14,13 +14,26 @@ use super::store::durable::{read_capped, read_regular_capped};
 use super::vault::PlainFolders;
 use super::{Durable, RealFs, SETTING_EDITS_REFUSED, SyncEngine, choices};
 
-struct CappedReads {
+pub(super) struct CappedReads {
     cap: AtomicU64,
     refuse_steps: std::sync::atomic::AtomicBool,
+    confirmed: parking_lot::Mutex<Option<Vec<u8>>>,
 }
 
 impl CappedReads {
-    fn lower_to(&self, cap: u64) {
+    pub(super) fn uncapped() -> Arc<CappedReads> {
+        Arc::new(CappedReads {
+            cap: AtomicU64::new(RealFs.read_cap()),
+            refuse_steps: std::sync::atomic::AtomicBool::new(false),
+            confirmed: Default::default(),
+        })
+    }
+
+    pub(super) fn confirm_only_the_state_now_in(&self, root: Option<&Path>) {
+        *self.confirmed.lock() = root.map(|root| std::fs::read(root.join("CURRENT")).unwrap());
+    }
+
+    pub(super) fn lower_to(&self, cap: u64) {
         self.cap.store(cap, Ordering::SeqCst);
     }
 }
@@ -34,6 +47,9 @@ impl Durable for CappedReads {
     }
     fn read_cap(&self) -> u64 {
         self.cap.load(Ordering::SeqCst)
+    }
+    fn read_up_to(&self, path: &Path, cap: u64) -> std::io::Result<Option<Vec<u8>>> {
+        read_capped(path, cap.min(self.read_cap()))
     }
     fn list(&self, dir: &Path) -> std::io::Result<Vec<String>> {
         RealFs.list(dir)
@@ -60,6 +76,11 @@ impl Durable for CappedReads {
         RealFs.rename(from, to)
     }
     fn fsync_dir(&self, dir: &Path) -> std::io::Result<()> {
+        let current = std::fs::read(dir.join("CURRENT")).ok();
+        let confirmed = self.confirmed.lock();
+        if confirmed.is_some() && current.is_some() && *confirmed != current {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
         RealFs.fsync_dir(dir)
     }
     fn remove(&self, path: &Path) -> std::io::Result<()> {
@@ -78,7 +99,7 @@ impl Durable for CappedReads {
 
 const SMALL_CAP: u64 = 64 * 1024;
 
-fn engine(data: &Path, fs: Arc<CappedReads>) -> Arc<SyncEngine> {
+pub(super) fn engine(data: &Path, fs: Arc<CappedReads>) -> Arc<SyncEngine> {
     let store = Arc::new(BrowserStore::in_memory(
         BrowserState::from_session(
             SessionData::fresh(LoadOptions::default()),
@@ -114,6 +135,7 @@ fn set_up(
     let fs = Arc::new(CappedReads {
         cap: AtomicU64::new(RealFs.read_cap()),
         refuse_steps: std::sync::atomic::AtomicBool::new(false),
+        confirmed: Default::default(),
     });
     let on = engine(data.path(), fs.clone());
     on.turn_on(&folder.path().to_string_lossy()).unwrap();
@@ -140,7 +162,7 @@ fn bulky_scope(records: usize) -> ScopeState {
     state
 }
 
-fn pend_a_bulk_scope_change(engine: &SyncEngine) {
+pub(super) fn pend_a_bulk_scope_change(engine: &SyncEngine) {
     engine
         .inner
         .lock()
@@ -187,7 +209,7 @@ fn a_setting_beside_a_bulk_change_over_the_read_cap_survives_quit_and_relaunch()
 
 #[test]
 fn a_setting_whose_own_step_is_refused_is_never_shown_as_applied() {
-    let _started = ardia_telemetry::test_client::start_shared(true);
+    let _started = ardia_telemetry::test_client::start_isolated(true);
     refused_counted();
     let (data, _folder, fs, on) = set_up(SMALL_CAP);
     fs.lower_to(64);
@@ -212,7 +234,7 @@ fn a_setting_whose_own_step_is_refused_is_never_shown_as_applied() {
 
 #[test]
 fn a_setting_that_crashes_while_it_is_saved_never_holds_up_the_next_one_or_a_quit() {
-    let _started = ardia_telemetry::test_client::start_shared(true);
+    let _started = ardia_telemetry::test_client::start_isolated(true);
     refused_counted();
     let (data, _folder, fs, on) = set_up(SMALL_CAP);
     let synced = |engine: &SyncEngine, kind: &str| engine.doc.lock().types.get(kind).copied();
@@ -234,6 +256,33 @@ fn a_setting_that_crashes_while_it_is_saved_never_holds_up_the_next_one_or_a_qui
     drop(on);
     let relaunched = engine(data.path(), fs);
     assert_eq!(synced(&relaunched, "bookmarks"), Some(false));
+}
+
+fn queue_a_setting_that_queues_a_refused_one(on: &Arc<SyncEngine>) {
+    let me = Arc::clone(on);
+    on.queue_setting_edit(
+        |_| {},
+        move |_, _| {
+            me.queue_setting_edit(|_| {}, |_, _| false, None);
+            true
+        },
+        None,
+    );
+    assert!(on.setting_edits_saved());
+}
+
+#[test]
+fn a_setting_queued_while_another_is_saved_is_counted_where_the_first_one_is() {
+    let _started = ardia_telemetry::test_client::start_isolated(true);
+    refused_counted();
+    let (_data, _folder, _fs, on) = set_up(SMALL_CAP);
+    queue_a_setting_that_queues_a_refused_one(&on);
+    assert_eq!(refused_counted(), 1);
+    {
+        let _nothing = ardia_telemetry::counts::counting_nothing();
+        queue_a_setting_that_queues_a_refused_one(&on);
+    }
+    assert_eq!(refused_counted(), 0);
 }
 
 #[test]
@@ -421,6 +470,7 @@ fn a_setting_saved_while_the_old_sync_files_wait_writes_only_that_setting() {
     let fs = Arc::new(CappedReads {
         cap: AtomicU64::new(RealFs.read_cap()),
         refuse_steps: std::sync::atomic::AtomicBool::new(false),
+        confirmed: Default::default(),
     });
     let waiting = engine(data.path(), fs);
     assert!(waiting.inner.lock().writer.deferred());

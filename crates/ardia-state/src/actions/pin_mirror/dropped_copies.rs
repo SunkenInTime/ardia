@@ -52,7 +52,10 @@ fn replaced_by_pictures(
     authored: &BrowserState,
     settled: &BrowserState,
 ) -> Vec<Arc<Tab>> {
-    let was_open = |id: &TabId| before.tabs.get(id).is_some_and(|t| t.page.has_page());
+    let was_open = |id: &TabId| {
+        let was = before.tabs.get(id);
+        was.is_some_and(|t| t.page.has_page() || t.page.kind == PageKind::Idle)
+    };
     let is_picture = |id: &TabId| {
         let now = settled.tabs.get(id);
         now.is_some_and(|t| crate::pin_share::holder_of_page(Some(t)).is_some())
@@ -88,7 +91,7 @@ impl BrowserState {
     }
 }
 
-fn is_untouched(tab: &Tab) -> bool {
+pub(in crate::actions) fn is_untouched(tab: &Tab) -> bool {
     !was_opened(tab) && is_at_home(tab)
 }
 

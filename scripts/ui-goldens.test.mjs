@@ -13,6 +13,29 @@ function scratch(t, folder, files) {
   return root;
 }
 
+function linuxPlatformFeatures(manifest) {
+  const forLinux = /^(?:target\.'cfg\((?:unix|target_os = "linux")\)'\.)?dev-dependencies$/;
+  return manifest.replaceAll("\r\n", "\n").split(/^\[(?=[^[])/m).slice(1).flatMap((section) => {
+    const end = section.indexOf("]\n");
+    if (!forLinux.test(section.slice(0, end))) return [];
+    const [, features = ""] = section.slice(end).match(/^gpui_platform = \{[^#\n]*?features = \[([^\]]*)\]/m) ?? [];
+    return [...features.matchAll(/"([^"]+)"/g)].map(([, feature]) => feature);
+  });
+}
+
+test("a Linux build of the pictures has the features that draw text", () => {
+  const manifest = readFileSync(new URL("../crates/ardia-ui/Cargo.toml", import.meta.url), "utf8");
+  const features = linuxPlatformFeatures(manifest);
+  for (const feature of ["wayland", "x11"]) {
+    assert.ok(features.includes(feature), `ardia-ui's tests don't ask for ${feature} on Linux; with neither wayland nor x11, GPUI draws no text there`);
+  }
+  assert.deepEqual(linuxPlatformFeatures(manifest.replaceAll(/\r?\n/g, "\r\n")), features, "Windows line endings read the same");
+  assert.deepEqual(linuxPlatformFeatures('[dev-dependencies]\ngpui_platform = { features = ["wayland"] } # once features = ["x11"]\n'), ["wayland"], "a comment asks for nothing");
+  const macOnly = manifest.replace("[target.'cfg(unix)'.dev-dependencies]", "[target.'cfg(target_os = \"macos\")'.dev-dependencies]");
+  assert.notEqual(macOnly, manifest);
+  assert.deepEqual(linuxPlatformFeatures(macOnly), [], "features asked for on another OS don't reach Linux");
+});
+
 test("the review page shows before, after and diff, and marks a new image", (t) => {
   const root = scratch(t, "out", ["a.after.png", "a.before.png", "a.diff.png", "b.after.png", "notes.txt"]);
   const images = changedImages(join(root, "out"));

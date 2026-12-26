@@ -2,6 +2,7 @@ use crate::host_window::{self, conformance::coordinator};
 
 #[gpui::test]
 fn linux_geometry_follows_gpui_bounds_and_visibility(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     use ardia_ui::UiHost;
 
     let app = coordinator("hw-linux");
@@ -27,6 +28,7 @@ fn linux_geometry_follows_gpui_bounds_and_visibility(cx: &mut gpui::TestAppConte
 
 #[gpui::test]
 fn linux_maximize_wakes_the_pump_and_a_plain_resize_does_not(cx: &mut gpui::TestAppContext) {
+    let _threads = crate::test_fixtures::AppThreads::may_wake_windows(cx);
     use ardia_ui::UiHost;
     use std::sync::atomic::Ordering;
 

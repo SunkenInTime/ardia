@@ -12,7 +12,6 @@ use crate::global_hotkey::driver;
 use crate::global_hotkey::registry::{GlobalShortcut, Registry};
 use crate::global_hotkey::search::{HotKeyRole, HotKeys, WantedKeys};
 use crate::global_hotkey::{self, Chord, LayoutCodes};
-use crate::main_thread::mac::app_active;
 pub(crate) use crate::main_thread::mac::app_in_front;
 use ardia_state::shortcuts::ShiftLayer;
 
@@ -192,9 +191,9 @@ const NOT_HANDLED: i32 = -9874;
 struct HotKey {
     coordinator: Weak<AppCoordinator>,
     background: bool,
+    active: Option<bool>,
     registry: Registry<usize>,
     handler: bool,
-    watching: bool,
     layout: Option<Vec<Option<String>>>,
     wanted: Option<WantedKeys>,
 }
@@ -297,20 +296,42 @@ fn install_handler(installed: &mut bool) {
 fn watch_activation() {
     use crate::note_center::{Center, Queue, observe_forever};
     let names = [
-        (Center::App, "NSApplicationDidBecomeActiveNotification"),
-        (Center::App, "NSApplicationDidResignActiveNotification"),
-        (Center::Distributed, INPUT_SOURCE_CHANGED),
+        (
+            Center::App,
+            "NSApplicationDidBecomeActiveNotification",
+            Some(true),
+        ),
+        (
+            Center::App,
+            "NSApplicationDidResignActiveNotification",
+            Some(false),
+        ),
+        (Center::Distributed, INPUT_SOURCE_CHANGED, None),
     ];
-    for (center, name) in names {
-        let layout_changed = name == INPUT_SOURCE_CHANGED;
-        let block = RcBlock::new(move |_: NonNull<AnyObject>| {
-            if layout_changed {
-                let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
-                reset_input_source(coordinator.as_deref());
-            }
-            refresh();
-        });
+    for (center, name, active) in names {
+        let block = RcBlock::new(move |_: NonNull<AnyObject>| heard(active));
         observe_forever(center, name, Queue::Main, &block);
+    }
+}
+
+fn heard(active: Option<bool>) {
+    if active.is_some() {
+        HOT_KEY.with(|h| h.borrow_mut().active = active);
+    } else {
+        let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
+        reset_input_source(coordinator.as_deref());
+    }
+    refresh();
+}
+
+fn active_now() -> bool {
+    #[cfg(test)]
+    {
+        tests::MACOS_SAYS_ACTIVE.get()
+    }
+    #[cfg(not(test))]
+    {
+        crate::main_thread::mac::app_active()
     }
 }
 
@@ -341,7 +362,7 @@ fn refresh() {
         return;
     };
     let state = coordinator.store().snapshot();
-    let active = app_active();
+    let active = HOT_KEY.with(|h| h.borrow().active) == Some(true);
     let keys = wanted_keys(&state, active);
     let claims = HOT_KEY.with(|h| {
         let mut hot_key = h.borrow_mut();
@@ -376,16 +397,21 @@ pub(crate) fn sync(coordinator: &AppCoordinator) {
     if MainThreadMarker::new().is_none() {
         return;
     }
-    let first = HOT_KEY.with(|h| {
-        let mut hot_key = h.borrow_mut();
-        hot_key.coordinator = coordinator.weak();
-        hot_key.background = coordinator.config.background;
-        !std::mem::replace(&mut hot_key.watching, true)
-    });
-    if first {
+    if start(coordinator) {
         watch_activation();
     }
     refresh();
+}
+
+fn start(coordinator: &AppCoordinator) -> bool {
+    HOT_KEY.with(|h| {
+        let mut hot_key = h.borrow_mut();
+        hot_key.coordinator = coordinator.weak();
+        hot_key.background = coordinator.config.background;
+        let first = hot_key.active.is_none();
+        hot_key.active.get_or_insert_with(active_now);
+        first
+    })
 }
 
 pub fn works_from_other_apps() -> bool {
@@ -408,11 +434,121 @@ pub(crate) fn input_source_changed(coordinator: &AppCoordinator) {
 #[cfg(test)]
 mod tests {
     use super::{
-        HOT_KEY, HotKeys, WantedKeys, hold_shift_layer, live_layout, live_shift_layer,
-        reset_input_source, shift_layer_epoch,
+        Carbon, HOT_KEY, HotKey, HotKeys, Registry, WantedKeys, heard, hold_shift_layer,
+        live_layout, live_shift_layer, refresh, reset_input_source, shift_layer_epoch, start,
     };
-    use crate::global_hotkey::{LAYOUT_KEY_CODES, key_code};
+    use crate::global_hotkey::{LAYOUT_KEY_CODES, LayoutCodes, key_code};
     use ardia_state::shortcuts::Key;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static MACOS_SAYS_ACTIVE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn the_shortcuts_are_there_exactly_while_the_last_message_says_another_app_is_active() {
+        use std::sync::Arc;
+
+        use ardia_state::settings::SettingsPatch;
+
+        #[derive(Clone, Copy, Debug)]
+        enum Event {
+            BecameActive,
+            ResignedActive,
+            Refresh,
+            SyncedAgain,
+        }
+        const EVENTS: [Event; 4] = [
+            Event::BecameActive,
+            Event::ResignedActive,
+            Event::Refresh,
+            Event::SyncedAgain,
+        ];
+        const LONGEST: u32 = 4;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let ids = ardia_state::ids::IdGen::with_launch("shortcut-activation");
+        let app = crate::AppCoordinator::new(
+            Arc::new(crate::test_fixtures::fresh_store(ids)),
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::CoordinatorConfig {
+                background: true,
+                ..Default::default()
+            },
+        );
+        app.dispatch_quietly(ardia_state::Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("littleArdiaShortcutFromAnyApp", true)
+                .set(
+                    "shortcuts",
+                    serde_json::json!({ "searchWithLittleArdia": ["s", "control", "option", "command"] }),
+                ),
+            from_sync: false,
+        });
+        let layout = live_layout();
+        let state = app.store().snapshot();
+        let while_away = HotKeys::wanted(&state, false, &mut LayoutCodes::new(|| layout.clone()));
+        assert!(while_away.little.is_some() && while_away.search.is_some());
+        let held = |keys| {
+            let mut registry = Registry::<usize>::default();
+            registry.sync(&mut Carbon { handler: &mut true }, keys, true);
+            format!("{registry:?}")
+        };
+        let (away, active) = (held(while_away), held(HotKeys::default()));
+        assert_ne!(away, active);
+
+        let choices = EVENTS.len() * 2;
+        for says_active_at_start in [false, true] {
+            for length in 0..=LONGEST {
+                for run in 0..choices.pow(length) {
+                    HOT_KEY.with(|h| {
+                        *h.borrow_mut() = HotKey {
+                            layout: Some(layout.clone()),
+                            ..HotKey::default()
+                        }
+                    });
+                    MACOS_SAYS_ACTIVE.set(says_active_at_start);
+                    assert!(start(&app));
+                    refresh();
+                    let mut is_active = says_active_at_start;
+                    let mut trace = Vec::new();
+                    let mut rest = run;
+                    for _ in 0..=length {
+                        let now = HOT_KEY.with(|h| format!("{:?}", h.borrow().registry));
+                        assert_eq!(
+                            now,
+                            if is_active { &active } else { &away }.as_str(),
+                            "active at the start: {says_active_at_start}, then {trace:?}"
+                        );
+                        if trace.len() == length as usize {
+                            break;
+                        }
+                        let event = EVENTS[rest % choices / 2];
+                        let says_active = rest % 2 == 1;
+                        rest /= choices;
+                        trace.push((event, says_active));
+                        MACOS_SAYS_ACTIVE.set(says_active);
+                        match event {
+                            Event::BecameActive => {
+                                is_active = true;
+                                heard(Some(true));
+                            }
+                            Event::ResignedActive => {
+                                is_active = false;
+                                heard(Some(false));
+                            }
+                            Event::Refresh => refresh(),
+                            Event::SyncedAgain => {
+                                assert!(!start(&app), "the messages are watched once");
+                                refresh();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HOT_KEY.with(|h| *h.borrow_mut() = HotKey::default());
+    }
 
     #[test]
     fn wanted_keys_stay_until_settings_profiles_or_activation_change() {

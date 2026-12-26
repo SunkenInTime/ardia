@@ -26,6 +26,8 @@ tasks.withType<Test>().configureEach {
         phonePackage.resolve("ios/ArdiaKit/Sources/ArdiaBrowser/Blocking/Scriptlets"),
         phonePackage.resolve("ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia"),
         repository.resolve("apps/iphone/ArdiaRuntime/Sources/ArdiaRuntime/NightShade.swift"),
+        repository.resolve("apps/iphone/ArdiaUI/Sources/ArdiaSearch/Model/SearchOutcome.swift"),
+        repository.resolve("apps/iphone/ArdiaUI/Sources/ArdiaWeb/Policy/NavigationPolicy.swift"),
         repository.resolve("apps/iphone/ArdiaUI/Sources/ArdiaWeb/Summary/ReadableContent.swift"),
         phonePackage.resolve("android/src/main"),
         repository.resolve("packages/sync/src/companion"),

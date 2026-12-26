@@ -1,7 +1,7 @@
 # Conventions
 
 How Ardia's code is laid out and written. `apps/browser/src/conventions.test.mjs` enforces the repository-wide rules (see
-[The check](#the-check)) and `scripts/gpui-invariants.test.mjs` enforces the GPUI/Rust desktop invariants; the rest is
+[The check](#the-check)) and `scripts/gpui-invariants.test.mjs` enforces the GPUI/Rust desktop invariants (new ones: one file each in `scripts/gpui-invariants/`); the rest is
 on review.
 
 ## Backwards compatibility: migrations only
@@ -112,9 +112,10 @@ Desktop persistence lives in `crates/ardia-state` (with schema-versioned JSON do
   `.mac`, `.desktop`, `.web`, `.native`).
 - At most 400 lines per TS/TSX file (`apps/browser/src`, `packages/*/src`), 600 per native file (`crates/**/*.rs`,
   `packages/phone` for Android's Kotlin and Java, `engine/ardiacore/src`,
-  `engine/chromium/src`). Tests, fixtures and generated files are exempt, and so is
-  `packages/ardiacore/ios/page_script.js` (injected as one closure into every frame so its helpers share builtins
-  captured before page code runs).
+  `engine/chromium/src`). Tests, fixtures and generated files are exempt, and so are
+  the page scripts, `crates/ardia-engine/src/page_script.js` (the Mac app's) and `packages/ardiacore/ios/page_script.js`
+  (the Linux engine's copy), each injected as one closure into every frame so its helpers share builtins captured
+  before page code runs.
 - One type per native file, named after it.
 - No comments (`AGENTS.md` › Hard rules), in any source, script or config file the repository owns, including comments
   inside injected page JS and shader source held in strings. Allowed: license headers, shebangs, tool directives
@@ -205,7 +206,7 @@ any other read in those files still counts:
 `.github/workflows/conventions.yml` on every pull request and push to `main` (plain `node`, no install, no paths
 filter), alongside `scripts/gpui-invariants.test.mjs` for GPUI/Rust invariants. Every rule above `comments` covers
 `apps/browser/src`, `packages/*/{src,ios}` and `engine/{ardiacore,chromium}/src`. `comments`, `bare-sleep`, `bash-rc`,
-`mkdir-lock`, `mktemp-cd` and `expiring-skip` cover every file git tracks in a language the scanners read
+`exit-output`, `mkdir-lock`, `mktemp-cd` and `expiring-skip` cover every file git tracks in a language the scanners read
 (`apps/browser/scripts/conventions/scanners.mjs` and `apps/browser/scripts/conventions/houseRules.mjs`): JS/TS (and
 `tsconfig*.json`), Swift, C/C++/Objective-C/Mojo/Java, Kotlin and Gradle, Rust, CSS, shell (by extension or shebang),
 PowerShell, Python, YAML (in a workflow or `action.yml`, `run:` as the shell that step uses and an
@@ -228,6 +229,7 @@ The suite also verifies that backticked repository paths under `crates/`, `scrip
 | `file-names` | a file name breaking the PascalCase/camelCase rule |
 | `bare-sleep` | a sleep that no loop bounds by a count or a deadline: `sleep N` in shell (and in a workflow's `run:` block), `Start-Sleep`, `time.sleep`/`asyncio.sleep`, and in JS tests `await sleep(…)`, `await new Promise((r) => setTimeout(r, N))`, `timers/promises`' `setTimeout` or a local helper that waits its argument. A sleep inside a `for … in`/`for … of` loop, a loop whose header reads a deadline (`deadline`, `SECONDS`, `Date.now()`, `time.monotonic()`, `attempts`, …) or compares a counter that the loop's update clause or body advances, or a loop whose body reads one on a line that breaks, exits, returns or throws, is a bounded poll and doesn't count (`for ((;;))` and `while true` with no such line are open-ended); in JS a zero delay (`await sleep(0)`, `setTimeout(r, 0)`) is a tick, not a wait, and doesn't count. Wait on the condition instead: `scripts/agent/await` in shell, a deadline loop elsewhere. `scripts/agent/await` itself and `infra/` (services, whose sleep is a schedule) are exempt |
 | `bash-rc` | in a JS test, a `spawnSync`/`spawn`/`execFileSync`/`execFile` of `bash` whose `env` is an inline literal with no spread, without `"--norc"`. Node hands the child a socket for stdin and a bare `env` drops `SHLVL`, so bash sources `~/.bashrc` (the runner's, through the password database when `HOME` is unset), whose output lands in the test's stderr: a macOS runner's `brew shellenv` printed `Error: $HOME must be set to run brew.` and failed a release |
+| `exit-output` | in a JS test, a child process whose stdout or stderr the test collects (`+=` in a `data` listener) and whose end the function that starts it waits for only as `exit`. Node can emit `exit` before the last output has been read, so under load the message under test is missing (#16938). Wait for `close`; a test that must not wait for a grandchild holding the pipe keeps `exit` beside it for the status alone |
 | `mkdir-lock` | in shell (and a workflow's `run:` block, and any script string a `bash -c`/`sh -c` runs, inline or through the variable it was assigned to), a `mkdir` without `-p` used as the condition of `if`, `elif`, `while` or `until`, or silenced with `2>/dev/null` and followed by `&&` or `||` (other than `|| true`/`|| :`): a lock directory that only its holder's trap removes, so a SIGKILLed or powered-off holder leaves it behind and every later caller waits on it or fails until someone removes it by hand (#12140, #12194, #12208). Take a kernel lock that dies with its holder instead: `scripts/agent/locked`, or `lockf -k` on macOS and `flock` on Linux around the critical command. A lock held for a whole session (`scripts/dev-hot`) is an `flock` on a shell fd, opened on a file in a folder only the caller writes (never shared `/tmp`, where another user can plant a symlink), opened with `O_NOFOLLOW`, never unlinked and written only through that fd, with `N<&-` on every long-lived child so nothing outlives the shell holding it |
 | `mktemp-cd` | in shell (as for `mkdir-lock`), a `cd` or `pushd` straight into the output of `mktemp`: if `mktemp` fails, `cd ""` stays in the current folder, and a clean-up that deletes "the work folder" deletes the checkout (#14590). Make the folder first, stop if that fails, then resolve it: `made="$(mktemp -d …)" \|\| exit 1`, `work="$(cd "${made:?}" && pwd -P)" \|\| exit 1`, then set the trap. The clean-up deletes only a folder whose name starts with the script's own prefix |
 | `test-folder` | in `scripts/release/*.test.mjs`, a direct `mkdtempSync` or `mkdtemp`: such folders pile up on shared and developers' Macs (#14622). `testFolder(prefix, parent)` from `scripts/lib/test-folder.mjs` deletes them when the test file ends, unless `ARDIA_KEEP_TEST_FOLDERS=1` |

@@ -55,7 +55,7 @@ pub fn present(
     let asked = parent.and_then(|handle| {
         handle
             .update(cx, |_, window, cx| {
-                if window.has_active_prompt() {
+                if window.has_open_dialog() {
                     return None;
                 }
                 let answer = window.prompt(
@@ -140,10 +140,21 @@ mod tests {
 
     #[gpui::test]
     fn a_question_counts_as_shown_only_when_a_window_draws_it(cx: &mut gpui::TestAppContext) {
+        a_second_question_is_not_shown(cx, false);
+    }
+
+    #[gpui::test]
+    fn a_question_never_waits_behind_a_native_dialog(cx: &mut gpui::TestAppContext) {
+        a_second_question_is_not_shown(cx, true);
+    }
+
+    fn a_second_question_is_not_shown(cx: &mut gpui::TestAppContext, native: bool) {
         let _scope = crate::control_scope::ControlScope::isolated();
         let _started = crate::telemetry::test_client::start_isolated(true);
         let (app, _) = settling_rig_in(None);
-        cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+        if !native {
+            cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
+        }
         let id = ardia_state::WindowId::new("w");
         let window: gpui::AnyWindowHandle = cx.add_window(|_, _| gpui::Empty).into();
         app.bridge.lock().gpui.insert(id.clone(), window);

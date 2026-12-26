@@ -114,6 +114,7 @@ jobs:
           --drop-prefix gpui-linux-v3-
           --drop-prefix gpui-macos-v2-
           --drop-prefix gpui-macos-v3-
+          --drop-prefix gpui-macos-v4-
           --drop-prefix gpui-macos-clippy-v3-
           --drop-prefix gpui-bundle-macos-v2-
           --drop-prefix gpui-release-target-arm64-v3-
@@ -146,6 +147,7 @@ jobs:
           --newest-only nextest-v1-Windows-X64-
           --drop-prefix kani-tool-v1-
           --drop-prefix kani-cargo-v1-
+          --drop-prefix kani-cargo-v2-
           --drop-prefix kani-target-v1-
           --drop-prefix pdd-kit-verus-v1-
           --prefer-main pdd-kit-verus-v2-Linux-X64-

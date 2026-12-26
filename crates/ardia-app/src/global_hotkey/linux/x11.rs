@@ -261,7 +261,13 @@ fn listen(
                 }
                 if presses.pressed(grab.role, u64::from(key.time)) {
                     let (role, ticket) = (grab.role, grab.ticket);
-                    hop(coordinator, move |app| pressed(app, role, ticket, None));
+                    hop(coordinator, move |app| {
+                        let closed_the_bar = role == HotKeyRole::Search
+                            && gpui_platform::x11_popup_lost_keyboard_since(key.time);
+                        if !closed_the_bar {
+                            pressed(app, role, ticket, None);
+                        }
+                    });
                 }
             }
             Event::KeyRelease(key) => {

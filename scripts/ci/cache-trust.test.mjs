@@ -101,16 +101,19 @@ test("a matching main lock skips the immutable PR key and only a miss enables th
 
 test("GPUI macOS native and lint jobs share main caches under the Rust save policy", () => {
   const { jobs } = parse(readFileSync(new URL("../../.github/workflows/gpui.yml", import.meta.url), "utf8"));
-  for (const [id, prefix] of [["macos", "gpui-macos-v3"], ["macos-lint", "gpui-macos-clippy-v3"]]) {
+  for (const [id, prefix] of [["macos", "gpui-macos-v4"], ["macos-lint", "gpui-macos-clippy-v3"]]) {
     const { steps } = jobs[id];
     const rust = steps.find((step) => step.uses === "./.github/actions/rust-env");
     assert.equal(rust.with.cache_prefix, prefix, id);
     assert.equal(rust.with.cache_window_hours, undefined, id);
     assert.equal(rust.with.fallback_cache_prefix, undefined, id);
     const save = steps.find((step) => step.uses === "./.github/actions/rust-cache-save");
-    for (const key of ["key_prefix", "lock", "save", "main_scope"]) {
+    for (const key of ["key_prefix", "lock", "main_scope"]) {
       assert.equal(save.with[key], "${{ steps.env.outputs." + key + " }}", `${id}.${key}`);
     }
+    assert.equal(save.with.save, id === "macos"
+      ? "${{ steps.env.outputs.save == 'true' && steps.incremental.outputs.staged == 'true' }}"
+      : "${{ steps.env.outputs.save }}", `${id}.save`);
   }
 });
 
@@ -282,6 +285,19 @@ test("Linux and Windows workflows guard every actions/cache/save step to refs/he
   }
 });
 
+test("only main marks the Windows app cache as saved", () => {
+  const read = (name) => parse(readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8"));
+  const record = read("windows.yml").jobs["gpui-x64-build"].steps.find((step) => step.id === "cache-saved");
+  const condition = record.if.replace("success()", "true").replace("env.PACKAGE_BUILD", "'true'").replace("inputs.version", "''");
+  const on = (ref, event, save = "true") => evaluate(condition.replace("github.ref", `'${ref}'`).replace("steps.env.outputs.save", `'${save}'`), event);
+  assert.equal(on("refs/heads/main", "pull_request"), false);
+  assert.equal(on("refs/heads/topic", "workflow_dispatch"), false);
+  for (const event of ["push", "workflow_dispatch"]) {
+    assert.equal(on("refs/heads/main", event), true);
+    assert.equal(on("refs/heads/main", event, "false"), false, "an exact cache hit saves nothing");
+  }
+});
+
 test("Linux install containers save on main pushes and allow main dispatches for deb only", () => {
   const { steps } = parse(readFileSync(new URL("../../.github/workflows/linux.yml", import.meta.url), "utf8")).jobs["gpui-install"];
   const restore = steps.find((step) => step.id === "distro-cache");
@@ -364,9 +380,9 @@ test("the check sees this repository's untrusted events, reusable calls and comp
   const breach = (workflows, actions = {}) => checkTexts({ workflows, actions });
   const real = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
   assert.ok(breach({ "w.yml": real(".github/workflows/rust.yml").replace("github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'", "steps.cache.outputs.cache-hit != 'true'") }).some((p) => /rust\.yml|w\.yml/.test(p) && /cache save/.test(p)), "rust.yml's core-rs save is what keeps pull requests out");
-  const action = real(".github/actions/core-rs-xcframework/action.yml").replace("github.event_name == 'push' && ", "");
-  assert.ok(breach({ "w.yml": workflow(PR, "      - uses: ./.github/actions/core-rs-xcframework") }, { ".github/actions/core-rs-xcframework": action }).some((p) => /core-rs-xcframework/.test(p)), "a composite action is checked against the events of the step that uses it");
-  assert.deepEqual(breach({ "w.yml": workflow("  push:", "      - uses: ./.github/actions/core-rs-xcframework") }, { ".github/actions/core-rs-xcframework": action }), [], "a push caller lets the composite action save");
+  const action = real(".github/actions/ubo-seed/action.yml").replace(" && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call')", "");
+  assert.ok(breach({ "w.yml": workflow(PR, "      - uses: ./.github/actions/ubo-seed") }, { ".github/actions/ubo-seed": action }).some((p) => /ubo-seed/.test(p)), "a composite action is checked against the events of the step that uses it");
+  assert.deepEqual(breach({ "w.yml": workflow("  push:", "      - uses: ./.github/actions/ubo-seed") }, { ".github/actions/ubo-seed": action }), [], "a push caller lets the composite action save");
 });
 
 test("an event comparison counts only where it decides the condition", () => {

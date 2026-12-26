@@ -24,10 +24,29 @@ fn with_book<T>(run: impl FnOnce(&mut Book) -> T) -> T {
 }
 
 pub fn rule_answer(rules: &Value, kind: &str) -> Option<bool> {
-    match rules.get(kind)?.get("value")?.as_str()? {
+    value_answer(rules.get(kind)?.get("value")?.as_str()?)
+}
+
+fn value_answer(value: &str) -> Option<bool> {
+    match value {
         "allow" => Some(true),
         "block" => Some(false),
         _ => None,
+    }
+}
+
+pub fn note_saved(profile: &str, origin: &str, saved: Option<(&str, &str)>) {
+    if site_settings::is_private(profile) {
+        return;
+    }
+    for kind in TRACKED {
+        match saved {
+            Some((changed, value)) if changed == kind => {
+                note(profile, origin, kind, value_answer(value));
+            }
+            Some(_) => {}
+            None => note(profile, origin, kind, None),
+        }
     }
 }
 
@@ -119,6 +138,27 @@ pub fn forget_profile(profile: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_saved_answer_changes_only_its_own_kind_and_never_a_private_window() {
+        let (profile, site) = ("saved-test", "https://saved.example");
+        note(profile, site, "camera", Some(true));
+        note_saved(profile, site, Some((NOTIFICATIONS, "block")));
+        assert_eq!(answer(profile, site, NOTIFICATIONS), Some(false));
+        assert_eq!(answer(profile, site, "camera"), Some(true));
+        note_saved(profile, site, Some((NOTIFICATIONS, "default")));
+        assert_eq!(answer(profile, site, NOTIFICATIONS), None);
+        note_saved(profile, site, None);
+        assert_eq!(answer(profile, site, "camera"), None);
+        let private = "incognito:saved-test@saved-base";
+        assert!(site_settings::is_private(private));
+        note(private, site, "camera", Some(false));
+        note_saved(private, site, Some(("camera", "allow")));
+        assert_eq!(answer(private, site, "camera"), Some(false));
+        note_saved(private, site, None);
+        assert_eq!(answer(private, site, "camera"), Some(false));
+        forget_profile(profile);
+    }
 
     #[test]
     fn chromium_rules_become_answers() {

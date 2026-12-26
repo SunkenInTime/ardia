@@ -42,6 +42,8 @@ pub enum DevtoolsOp {
     },
 }
 
+const SETTING_SAVE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub trait V3Env: Send + Sync {
     fn state(&self) -> Option<Arc<BrowserState>>;
 
@@ -86,6 +88,10 @@ pub trait V3Env: Send + Sync {
 
     fn turn_on_control(&self) -> Result<(), String> {
         Err("Command Line control is unavailable".into())
+    }
+
+    fn turn_off_control(&self) -> Result<(), String> {
+        Ok(())
     }
 
     fn theme_stale(&self) {}
@@ -456,6 +462,25 @@ impl V3Env for CoordinatorV3Env {
                 )
                 .map_err(|problem| problem.to_string())?;
             c.restore_migrated_control()
+        })
+        .unwrap_or_else(|| Err("Ardia is closing".into()))
+    }
+
+    fn turn_off_control(&self) -> Result<(), String> {
+        self.with(|c| {
+            let off = ardia_state::settings::SettingsPatch::new()
+                .set(crate::program_control::CONTROL_KEY, false);
+            c.store()
+                .dispatch(Action::UpdateSettings {
+                    patch: off,
+                    from_sync: false,
+                })
+                .map_err(|problem| problem.to_string())?;
+            c.sync_control_server();
+            let saved = c.store().flush(SETTING_SAVE_DEADLINE);
+            saved
+                .then_some(())
+                .ok_or_else(|| "the setting wasn't saved".into())
         })
         .unwrap_or_else(|| Err("Ardia is closing".into()))
     }

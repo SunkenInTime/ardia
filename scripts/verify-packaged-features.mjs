@@ -1139,7 +1139,7 @@ async function launchScratch(options, scratch) {
   seedSession(dataDir);
   if (options.platform === "macos") {
     const { launch } = await devtoolsLib();
-    scratch.instance = await launch(options.app, { data: dataDir, port: cdpPort, js: "none", ready: false, env: { [RUN_MARKER]: marker } });
+    scratch.instance = await launch(options.app, { data: dataDir, port: cdpPort, env: { [RUN_MARKER]: marker } });
     const socket = join(dataDir, SOCKET_NAME);
     const opened = await pollUntil(() => existsSync(socket), { timeoutMs: 90_000, everyMs: 250 });
     if (!opened.settled) throw new Error(`${options.app} opened no control socket within 90 s`);

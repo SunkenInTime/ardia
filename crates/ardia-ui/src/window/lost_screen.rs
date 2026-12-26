@@ -47,13 +47,13 @@ enum Phase {
     Landing(Instant),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Home<Display> {
     display: Display,
     space_switches: u64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LostScreen<Display> {
     home: Option<Home<Display>>,
     lost: Option<Display>,
@@ -73,6 +73,13 @@ impl<Display> Default for LostScreen<Display> {
 impl<Display: Copy + PartialEq> LostScreen<Display> {
     pub fn busy(&self) -> bool {
         self.phase != Phase::Quiet
+    }
+
+    pub fn settled(&self, display: Option<Display>, space_switches: u64) -> bool {
+        self.busy()
+            || self.home.is_some_and(|home| {
+                display == Some(home.display) && space_switches == home.space_switches
+            })
     }
 
     pub fn note(
@@ -240,6 +247,73 @@ mod tests {
             screen.step(glance(WindowSight::Hidden, true, true), awake + SETTLE),
             Step::Leave
         );
+    }
+
+    #[test]
+    fn a_note_while_settled_never_changes_anything() {
+        const SIGHTS: [WindowSight; 3] =
+            [WindowSight::Shown, WindowSight::Hidden, WindowSight::Unsure];
+        type Act = Box<dyn Fn(&mut LostScreen<u8>, Instant)>;
+        let mut acts: Vec<Act> = Vec::new();
+        let mut looks = Vec::new();
+        for display in [None, Some(DESK), Some(LAPTOP)] {
+            for space_switches in [0, 1] {
+                for sight in SIGHTS {
+                    for listed in [false, true] {
+                        let look = Glance {
+                            space_switches,
+                            ..glance(sight, true, true)
+                        };
+                        looks.push((display, look, listed));
+                        acts.push(Box::new(move |screen, _| {
+                            screen.note(display, look, |_| listed)
+                        }));
+                    }
+                }
+                if let Some(display) = display {
+                    acts.push(Box::new(move |screen, now| {
+                        screen.removed(display, space_switches, now);
+                    }));
+                }
+            }
+            if let Some(display) = display {
+                acts.push(Box::new(move |screen, _| screen.added(display)));
+            }
+        }
+        for sight in SIGHTS {
+            for full in [false, true] {
+                acts.push(Box::new(move |screen, now| {
+                    screen.step(glance(sight, full, true), now);
+                }));
+            }
+        }
+        acts.push(Box::new(|screen, _| {
+            screen.note(Some(DESK), glance(WindowSight::Shown, false, true), |_| {
+                true
+            })
+        }));
+        const LONG: u32 = 3;
+        let began = Instant::now();
+        let (mut settled, mut open) = (0, 0);
+        for run in 0..acts.len().pow(LONG) {
+            let (mut screen, mut now, mut rest) = (LostScreen::default(), began, run);
+            for _ in 0..LONG {
+                now += Duration::from_millis(2_500);
+                acts[rest % acts.len()](&mut screen, now);
+                rest /= acts.len();
+            }
+            for (display, look, listed) in &looks {
+                if !screen.settled(*display, look.space_switches) {
+                    open += 1;
+                    continue;
+                }
+                settled += 1;
+                let mut noted = screen.clone();
+                noted.note(*display, *look, |_| *listed);
+                assert_eq!(noted, screen, "run {run}, {display:?}, {look:?}");
+            }
+        }
+        assert!(settled > 0 && open > 0);
     }
 
     #[derive(Clone, Copy, Debug)]

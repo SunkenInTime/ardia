@@ -2,6 +2,7 @@ name: Kani
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "crates/**"
       - "packages/core-rs/**"
@@ -18,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: kani-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: kani-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -26,7 +27,7 @@ env:
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -52,11 +53,15 @@ jobs:
   plan:
     name: which proofs run
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
     outputs:
-      jobs: ${{ steps.plan.outputs.jobs }}
+      jobs: ${{ steps.reuse.outputs.matrix || steps.plan.outputs.jobs }}
     steps:
       - name: Parallel checkout
         run: sudo git config --system checkout.workers 0 2>/dev/null || git config --global checkout.workers 0
@@ -74,6 +79,9 @@ jobs:
             /packages/core-rs/
             /third_party/gpui/
             /scripts/ci/kani*
+            /scripts/ci/check-reuse.mjs
+            /scripts/ci/gpui-reuse.mjs
+            /scripts/ci/matrix-reuse.mjs
             /scripts/lib/cargo-path.sh
             /.github/workflows/kani.yml
       - if: github.event_name != 'pull_request'
@@ -88,10 +96,41 @@ jobs:
         name: Suites this change can affect
         env:
           BASE: ${{ github.event_name == 'pull_request' && '--base HEAD^1' || '--all' }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           read -ra scope <<<"$BASE"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            labels=$LABELS
+            if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+            fi
+            case "$labels" in
+              *'"land"'* | *'"full-ci"'*) ;;
+              *) scope+=(--pr-blocking) ;;
+            esac
+          fi
           jobs="$(node scripts/ci/kani.mjs plan "${scope[@]}")"
           echo "jobs=$jobs" | tee -a "$GITHUB_OUTPUT"
+      - name: Record what each job covers
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          MATRIX: ${{ steps.plan.outputs.jobs }}
+        run: node scripts/ci/matrix-reuse.mjs kani --record
+      - id: reuse
+        name: Find jobs that already passed on this commit
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MATRIX: ${{ steps.plan.outputs.jobs }}
+        run: node scripts/ci/matrix-reuse.mjs kani
 
   prove:
     name: Kani (${{ matrix.job.name }})
@@ -158,8 +197,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: kani-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock') }}
-          restore-keys: kani-cargo-v1-Linux-X64-
+          key: kani-cargo-v2-Linux-X64-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock') }}
+          restore-keys: kani-cargo-v2-Linux-X64-
       - id: target-cache
         if: matrix.job.target_cache != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -204,7 +243,12 @@ jobs:
             ~/.cargo/bin/kani
             ~/.rustup/toolchains/nightly-*
           key: kani-tool-v1-Linux-X64-${{ env.KANI_VERSION }}
-      - if: ${{ success() && steps.cargo-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      - name: Fetch every crate either workspace locks
+        if: ${{ success() && steps.cargo-cache.outputs.cache-hit != 'true' && matrix.job.name == 'state' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        run: |
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path packages/core-rs/Cargo.toml
+      - if: ${{ success() && steps.cargo-cache.outputs.cache-hit != 'true' && matrix.job.name == 'state' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -212,4 +256,4 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: kani-cargo-v1-Linux-X64-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock') }}
+          key: kani-cargo-v2-Linux-X64-${{ hashFiles('Cargo.lock', 'packages/core-rs/Cargo.lock') }}

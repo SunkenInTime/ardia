@@ -27,6 +27,7 @@ GH_TOKEN (actions: read) and GITHUB_REPOSITORY come from the job. Downloads foll
 import argparse
 import atexit
 import concurrent.futures
+import contextlib
 import datetime
 import email.utils
 import errno
@@ -38,6 +39,7 @@ import os
 import pathlib
 import random
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -80,6 +82,7 @@ URL_REFRESH_AFTER_ERRORS = 2
 RETRYABLE_HTTP_CODES = {408, 429}
 LOCAL_FS_ERRNOS = {errno.ENOSPC, errno.EBADF, errno.EROFS, errno.EACCES, errno.EPERM, errno.EFBIG}
 TRANSIENT_ERRORS = (urllib.error.URLError, http.client.HTTPException, OSError, TimeoutError)
+SIGNAL_CHECK_SECONDS = 0.2
 SLEEP = time.sleep
 NOW = time.time
 UNIFORM = random.uniform
@@ -253,6 +256,38 @@ def open_blob(location, headers=None, timeout=120):
         request = urllib.request.Request(location, headers=headers or {}) if headers else location
         return urllib.request.urlopen(request, timeout=timeout)
     return _BLOB_POOL.open(location, headers=headers, timeout=timeout)
+
+
+def completed(futures):
+    pending = set(futures)
+    while pending:
+        done, pending = concurrent.futures.wait(pending, timeout=SIGNAL_CHECK_SECONDS, return_when="FIRST_COMPLETED")
+        yield from done
+
+
+def result_of(future):
+    while not future.done():
+        concurrent.futures.wait([future], timeout=SIGNAL_CHECK_SECONDS)
+    return future.result(timeout=0)
+
+
+def join_all(threads):
+    for thread in threads:
+        while thread.is_alive():
+            thread.join(timeout=SIGNAL_CHECK_SECONDS)
+
+
+@contextlib.contextmanager
+def worker_pool(workers):
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
+    interrupted = False
+    try:
+        yield pool
+    except KeyboardInterrupt:
+        interrupted = True
+        raise
+    finally:
+        pool.shutdown(wait=not interrupted, cancel_futures=interrupted)
 
 
 class LocalFilesystemError(OSError):
@@ -482,9 +517,9 @@ def token():
     return value
 
 
-def api_request(path):
+def api_request(path, accept="application/vnd.github+json"):
     return urllib.request.Request(f"{API}{path}", headers={
-        "Authorization": f"Bearer {token()}", "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token()}", "Accept": accept,
         "User-Agent": f"ardia-engine-ci ({REPO})", "X-GitHub-Api-Version": "2022-11-28"})
 
 
@@ -586,8 +621,8 @@ class SignedUrl:
 def redirect_location(artifact, sleep=None, uniform=None, now=None):
     wait = SLEEP if sleep is None else sleep
     opener = urllib.request.build_opener(NoRedirect)
-    path = f"/repos/{REPO}/actions/artifacts/{artifact['id']}/zip"
-    request = api_request(path)
+    path = artifact.get("path") or f"/repos/{REPO}/actions/artifacts/{artifact['id']}/zip"
+    request = api_request(path, "application/octet-stream" if "/releases/assets/" in path else "application/vnd.github+json")
     rate_budget = RATE_LIMIT_BUDGET
     for attempt in range(API_ATTEMPTS):
         try:
@@ -734,9 +769,9 @@ def ranged_download(url, tmp, sleep=None, uniform=None):
     except OSError as error:
         raise LocalFilesystemError(error) from error
     spans = [(start, min(start + CHUNK, size) - 1) for start in range(0, size, CHUNK)]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=STREAMS_PER_FILE) as pool:
+    with worker_pool(STREAMS_PER_FILE) as pool:
         for future in [pool.submit(fetch_range, url, tmp.fileno(), a, b, sleep, uniform) for a, b in spans]:
-            future.result()
+            result_of(future)
 
 
 class RangeReader(io.RawIOBase):
@@ -774,7 +809,7 @@ class RangeReader(io.RawIOBase):
             if block not in self.blocks:
                 end = min(block + self.block_size, self.size) - 1
                 self.blocks[block] = self.pool.submit(fetch_range, self.url, None, block, end)
-        data = memoryview(self.blocks[start].result())
+        data = memoryview(result_of(self.blocks[start]))
         chunk = data[self.offset - start:self.offset - start + len(buffer)]
         buffer[:len(chunk)] = chunk
         self.offset += len(chunk)
@@ -830,7 +865,7 @@ def download(artifact, dest):
         with io.BufferedReader(RangeReader(url, size, shared_pool)) as source:
             extract(source, artifact, dest, digests=digests)
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=STREAMS_PER_FILE) as pool:
+        with worker_pool(STREAMS_PER_FILE) as pool:
             with io.BufferedReader(RangeReader(url, size, pool)) as source:
                 extract(source, artifact, dest, digests=digests)
     run_id = (artifact.get("workflow_run") or {}).get("id", "unknown")
@@ -1220,8 +1255,7 @@ class StreamUnpacker:
     def finish(self):
         with self.lock:
             threads = list(self.threads)
-        for thread in threads:
-            thread.join()
+        join_all(threads)
         with self.lock:
             if self.error is not None:
                 raise self.error
@@ -1233,8 +1267,7 @@ class StreamUnpacker:
         self._terminate_procs()
         with self.lock:
             threads = list(self.threads)
-        for thread in threads:
-            thread.join()
+        join_all(threads)
         clear_unpack_root(self.root, self.parts)
 
 
@@ -1321,18 +1354,19 @@ def fetch_snapshot_parts(index, parts, branch, reusable=None, digests_by_folder=
     fatal_error = None
     recoverable_errors = []
     part_workers = PARALLEL_PARTS_STREAMING if unpacker is not None else PARALLEL_PARTS
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_STREAMS) as stream_pool, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=part_workers) as pool:
+    with worker_pool(MAX_CONCURRENT_STREAMS) as stream_pool, worker_pool(part_workers) as pool:
         futures = {
             pool.submit(fetch_part_with_pool, fetch_artifact, key, dest, branch, stream_pool): (folder, key, dest)
             for folder, key, dest in to_fetch
         }
-        for future in concurrent.futures.as_completed(futures):
+        for future in completed(futures):
             folder, key, dest = futures[future]
             try:
-                part_digests = future.result()
+                part_digests = future.result(timeout=0)
             except concurrent.futures.CancelledError:
                 continue
+            except KeyboardInterrupt:
+                raise
             except BaseException as error:
                 shutil.rmtree(dest, ignore_errors=True)
                 if reusable is not None:
@@ -1353,6 +1387,8 @@ def fetch_snapshot_parts(index, parts, branch, reusable=None, digests_by_folder=
                 if unpacker is not None and fatal_error is None and not recoverable_errors:
                     try:
                         unpacker.on_part_ready(folder, dest, part_digests)
+                    except KeyboardInterrupt:
+                        raise
                     except BaseException as error:
                         for pending in futures:
                             pending.cancel()
@@ -1371,8 +1407,7 @@ def fetch_parts(index_file, parts, branch):
     jobs = [(f"base-{i}", key, parts / f"base-{i}") for i, key in enumerate(index["base"]["keys"], 1)]
     jobs += [(PART_DIRS[part], index[part]["key"], parts / PART_DIRS[part]) for part in ("overlay", "out", "listing")]
     digests_by_folder = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_CONCURRENT_STREAMS) as stream_pool, \
-            concurrent.futures.ThreadPoolExecutor(max_workers=PARALLEL_PARTS) as pool:
+    with worker_pool(MAX_CONCURRENT_STREAMS) as stream_pool, worker_pool(PARALLEL_PARTS) as pool:
         futures = [
             (folder, pool.submit(fetch_part_with_pool, fetch, key, dest, branch, stream_pool))
             for folder, key, dest in jobs
@@ -1380,7 +1415,9 @@ def fetch_parts(index_file, parts, branch):
         first_error = None
         for folder, future in futures:
             try:
-                digests_by_folder[folder] = future.result()
+                digests_by_folder[folder] = result_of(future)
+            except KeyboardInterrupt:
+                raise
             except BaseException as error:
                 if first_error is None:
                     first_error = error
@@ -1561,4 +1598,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
+        signal.raise_signal(signal.SIGINT)

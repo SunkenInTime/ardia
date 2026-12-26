@@ -1,8 +1,6 @@
-use std::sync::Arc;
-
 use gpui::{
-    Background, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, RenderImage, Rgba,
-    Styled, canvas, div, img, linear_color_stop, linear_gradient, point, prelude::*,
+    Background, Bounds, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Rgba, Styled,
+    canvas, div, linear_color_stop, linear_gradient, point, prelude::*,
 };
 
 use crate::scale::px;
@@ -46,11 +44,6 @@ pub fn glow_color(color: Hsla) -> Option<Hsla> {
     })
 }
 
-pub enum GlowHue {
-    Image(Arc<RenderImage>),
-    Color(Hsla),
-}
-
 pub(super) fn specular(alpha: f32) -> Hsla {
     crate::primitives::theme_bridge::hsla(ardia_theme::tokens::SPECULAR).opacity(alpha)
 }
@@ -72,13 +65,7 @@ pub(super) fn rim_gradient(dark: bool) -> Background {
     vertical(specular(top), specular(bottom), 1.)
 }
 
-pub fn glass_glow(
-    radius: f32,
-    rim_width: f32,
-    dark: bool,
-    hue: Option<GlowHue>,
-    big: Bounds<Pixels>,
-) -> gpui::Div {
+pub fn glass_glow(radius: f32, rim_width: f32, dark: bool, hue: Option<Hsla>) -> gpui::Div {
     let (sheen_top, hue_opacity) = if dark {
         (SHEEN_TOP_DARK, HUE_OPACITY_DARK)
     } else {
@@ -100,18 +87,7 @@ pub fn glass_glow(
                     .continuous_corners()
                     .overflow_hidden()
                     .opacity(hue_opacity)
-                    .map(|layer| match hue {
-                        GlowHue::Color(color) => layer.bg(color),
-                        GlowHue::Image(image) => layer.child(
-                            img(image)
-                                .absolute()
-                                .left(big.origin.x)
-                                .top(big.origin.y)
-                                .w(big.size.width)
-                                .h(big.size.height)
-                                .object_fit(gpui::ObjectFit::Cover),
-                        ),
-                    }),
+                    .bg(hue),
             )
         })
         .child(

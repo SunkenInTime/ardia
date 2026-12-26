@@ -1547,7 +1547,6 @@ pub struct KeyCap {
     editing: bool,
     empty: bool,
     hovered: bool,
-    hover_group: Option<SharedString>,
     scale: f32,
     p: Palette,
 }
@@ -1574,7 +1573,6 @@ impl KeyCap {
             editing: false,
             empty: false,
             hovered: false,
-            hover_group: None,
             scale: 1.0,
             p: *p,
         }
@@ -1587,11 +1585,6 @@ impl KeyCap {
 
     pub fn empty(mut self, empty: bool) -> Self {
         self.empty = empty;
-        self
-    }
-
-    pub fn hover_group(mut self, group: SharedString) -> Self {
-        self.hover_group = Some(group);
         self
     }
 

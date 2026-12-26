@@ -97,6 +97,18 @@ test("the command's exit status comes back, and a signal death exits 128 plus th
   assert.notEqual(slot(["--dir", dir]).status, 0);
 });
 
+test("a stop that doesn't wake the wait for the command still reaches it", () => {
+  const missed = `import runpy, signal, sys, threading, time
+threading.Thread(target=time.sleep, args=(60,), daemon=True).start()
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")`;
+  const command = "import os, signal, sys, time; signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM}); time.sleep(0.5); os.kill(os.getppid(), signal.SIGTERM); time.sleep(12); print('finished')";
+  const run = spawnSync("python3", ["-c", missed, slotScript, "--dir", join(scratch, "missed"), "--slots", "1", "--", "python3", "-c", command], { encoding: "utf8", timeout: 60_000 });
+  assert.equal(run.status, 143, run.stderr);
+  assert.equal(run.stdout, "");
+});
+
 test("with two slots no more than two commands ever run at once, and every one still runs", async () => {
   const { codes, counts } = await runJobs("two", 2, 5, 2);
   assert.deepEqual(codes, [0, 0, 0, 0, 0]);

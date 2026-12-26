@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ardia_state::BrowserState;
-use ardia_state::shortcuts::{Key, Platform, Shortcut};
+use ardia_state::shortcuts::{Key, Shortcut};
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, WindowId};
 
@@ -165,7 +165,7 @@ pub fn wanted_in(
     if app_active || !state.settings.little_ardia_shortcut_from_any_app {
         return None;
     }
-    let map = state.shortcut_map(Platform::current());
+    let map = state.current_shortcut_map();
     let shortcut = map.primary(COMMAND)?;
     chord_in(shortcut, codes)
 }
@@ -266,14 +266,14 @@ pub fn landed(keyed: bool, app_in_front: bool) -> bool {
 mod tests {
     use super::{
         AppCoordinator, BrowserState, COMMAND, Chord, Duration, Key, LANDING_CHECK,
-        LAYOUT_KEY_CODES, MOD_COMMAND, MOD_OPTION, Platform, Shortcut, chord, key_code, landed,
+        LAYOUT_KEY_CODES, MOD_COMMAND, MOD_OPTION, Shortcut, chord, key_code, landed,
         main_keys_shift_layer, wanted,
     };
     use ardia_state::actions::Action;
     use ardia_state::ids::IdGen;
     use ardia_state::persistence::session::{LoadOptions, SessionData};
     use ardia_state::settings::SettingsPatch;
-    use ardia_state::shortcuts::Modifiers;
+    use ardia_state::shortcuts::{Modifiers, Platform};
 
     const US_KEYS: [(u16, char); 47] = [
         (0x00, 'a'),

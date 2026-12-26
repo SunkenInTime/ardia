@@ -138,18 +138,9 @@ fn the_base_palette_takes_the_file_roles_and_counts_a_revision() {
 }
 
 #[test]
-fn plugin_pages_get_the_old_css_tokens() {
-    let css = plugin_page_css(&tokens::DARK);
-    assert!(css.starts_with(":root {\n  color-scheme: dark;\n"));
-    assert!(css.contains("  --ardia-text-primary: #FFFFFF;\n"));
-    assert!(css.contains("  --ardia-background: #12121280;\n"));
-    assert!(css.contains("  --ardia-tab-selected-shadow-radius: 15;\n"));
-    assert!(!css.contains("--ardia-tab-selected-border:"));
-    assert!(css.contains(
-        "html, body { margin: 0; padding: 0; background: var(--ardia-background, Canvas); color: var(--ardia-text, CanvasText); }"
-    ));
-    assert!(css.contains("a { color: var(--ardia-accent, LinkText); }"));
-    assert!(css.ends_with("::selection { background: var(--ardia-selection, Highlight); }\n"));
-    assert!(plugin_page_css(&tokens::LIGHT).contains("color-scheme: light;"));
-    assert_eq!(ROLE_NAMES.len(), css_roles(&tokens::DARK).len() - 1);
+fn every_role_name_has_a_slot() {
+    let mut roles = tokens::DARK;
+    for name in ROLE_NAMES {
+        assert!(slot(&mut roles, name).is_some(), "{name}");
+    }
 }

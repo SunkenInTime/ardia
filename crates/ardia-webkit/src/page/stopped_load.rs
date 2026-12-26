@@ -59,6 +59,10 @@ impl StoppedLoad {
         lost
     }
 
+    pub fn unshown(self) -> bool {
+        matches!(self.stage, Stage::Provisional | Stage::HandedOver)
+    }
+
     pub fn dropped(self) -> bool {
         self.stage == Stage::Dropped
     }

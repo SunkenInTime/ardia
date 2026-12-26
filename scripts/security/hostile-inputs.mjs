@@ -146,7 +146,6 @@ export const HOSTILE_VALUES = [...HOSTILE_STRINGS, ...named("type", WRONG_TYPES)
 
 export const LINE_TERMINATORS = /[\n\r\f\v\u0085\u2028\u2029]/;
 
-export const UBLOCK_LINE_BREAK = /[\n\r]/;
 
 export function embedded(value, before = "", after = "") {
   return [value, `${before}${value}`, `${value}${after}`, `${before}${value}${after}`];

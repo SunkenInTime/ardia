@@ -23,12 +23,7 @@ pub struct Oklab {
     pub b: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ColorSpace {
-    Srgb,
-    DisplayP3,
-}
-
+#[cfg(test)]
 const LINEAR_P3_TO_SRGB: [[f64; 3]; 3] = [
     [1.224_940_176_280_559_8, -0.224_940_176_280_559_96, 0.0],
     [-0.042_056_954_709_688_16, 1.042_056_954_709_688, 0.0],
@@ -109,10 +104,6 @@ impl RgbaColor {
         self.r.is_finite() && self.g.is_finite() && self.b.is_finite() && self.a.is_finite()
     }
 
-    pub fn clamped(self) -> Self {
-        Self::new(unit(self.r), unit(self.g), unit(self.b), unit(self.a))
-    }
-
     pub fn quantized(self) -> Self {
         Self::from(self.to_u8())
     }
@@ -159,10 +150,6 @@ impl RgbaColor {
     pub fn to_hex_rgb(self) -> String {
         let [r, g, b, _] = self.to_u8();
         format!("#{r:02X}{g:02X}{b:02X}")
-    }
-
-    pub fn premultiplied(self) -> Self {
-        Self::new(self.r * self.a, self.g * self.a, self.b * self.a, self.a)
     }
 
     pub fn over(self, under: Self) -> Self {
@@ -266,19 +253,12 @@ impl RgbaColor {
         Self::new(r as f32, g as f32, b as f32, a as f32)
     }
 
-    pub fn convert(self, from: ColorSpace, to: ColorSpace) -> Self {
-        match (from, to) {
-            (ColorSpace::Srgb, ColorSpace::DisplayP3) => self.srgb_to_display_p3(),
-            (ColorSpace::DisplayP3, ColorSpace::Srgb) => self.display_p3_to_srgb(),
-            _ => self,
-        }
-    }
-
     pub fn srgb_to_display_p3(self) -> Self {
         self.through(&LINEAR_SRGB_TO_P3)
     }
 
-    pub fn display_p3_to_srgb(self) -> Self {
+    #[cfg(test)]
+    pub(crate) fn display_p3_to_srgb(self) -> Self {
         self.through(&LINEAR_P3_TO_SRGB)
     }
 

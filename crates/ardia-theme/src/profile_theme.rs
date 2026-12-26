@@ -953,7 +953,6 @@ pub struct ProfileLook<'a> {
 pub enum FieldSurface {
     NtpBarSolid,
     Field,
-    Panel,
     PopoverField,
 }
 
@@ -962,7 +961,6 @@ impl FieldSurface {
         match self {
             FieldSurface::NtpBarSolid => roles.ntp_bar_solid,
             FieldSurface::Field => roles.field,
-            FieldSurface::Panel => roles.panel,
             FieldSurface::PopoverField => popover_field_surface(roles),
         }
     }

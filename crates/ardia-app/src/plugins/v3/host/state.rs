@@ -380,16 +380,14 @@ mod watch;
 use watch::StateWatch;
 use watch::watch_state;
 
-pub fn module_with_watch(ctx: &Arc<PluginCtx>, watch: bool) -> HostModule {
-    if watch {
-        watch_state(ctx);
-    }
+pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
     let snap_ctx = Arc::clone(ctx);
     let layout_ctx = Arc::clone(ctx);
     let since_ctx = Arc::clone(ctx);
     let cursor_ctx = Arc::clone(ctx);
     let version_ctx = Arc::clone(ctx);
     HostModule::new(MODULE)
+        .on_first_load(super::when_loaded(ctx, watch_state))
         .doc("Full Ardia browser state snapshots, window layouts, durable event catch-up, and commit delta events.")
         .sync_fn(
             "snapshot",

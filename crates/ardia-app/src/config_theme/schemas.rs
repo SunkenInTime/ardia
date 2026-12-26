@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use ardia_state::commands::COMMANDS;
+use ardia_state::platform::current_default_sources;
 use ardia_state::settings::{COMMAND_BAR_START_MAX_TABS, RETIRED_SETTING_KEYS, Settings};
-use ardia_state::shortcuts::{Platform, default_sources};
 use parking_lot::Mutex;
 use serde_json::{Map, Value, json};
 
@@ -49,7 +49,7 @@ fn setting_specs() -> Map<String, Value> {
             json!(COMMAND_BAR_START_MAX_TABS);
     }
     if let Some(shortcuts) = specs.get_mut("shortcuts") {
-        let commands: Vec<String> = default_sources(Platform::current(), &[])
+        let commands: Vec<String> = current_default_sources(&[])
             .into_iter()
             .map(|source| source.id)
             .collect();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { FILMING, checkPublishedSum, filmsMainWindow, onHostedRunner, prepareDat
 
 const recorder = readFileSync(new URL("../windows/film-gpui.ps1", import.meta.url), "utf8");
 const adapter = readFileSync(new URL("./film-flow-windows.mjs", import.meta.url), "utf8");
-const realStepsOf = (name) => SCENARIOS[name].actions.filter(({ type }) => type === "rpc").flatMap((action) => realSteps(action) ?? []);
+const realStepsOf = (name, { asPressed } = windowsDeps()) => SCENARIOS[name].actions.filter(({ type }) => type === "rpc").flatMap(({ method, params }) => realSteps({ method, params: asPressed(params) }) ?? []);
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), "film-windows-"));
@@ -73,7 +73,7 @@ test("only a swipe is refused, because Windows has none to film", () => {
   assert.deepEqual(refused, ["swipe-history"]);
 });
 
-test("the recorder refuses a data folder that could be a real profile, and sharing that could leave the machine", { skip: spawnSync("pwsh", ["-v"]).error && "needs pwsh" }, (t) => {
+test("the recorder refuses a data folder that could be a real profile, and sharing that could leave the machine", { skip: spawnSync("pwsh", ["-v"]).error && "needs pwsh" }, async (t) => {
   const [root, other] = [scratch(t), scratch(t)];
   const [temp, app] = [join(root, "temp"), join(root, "app")];
   const made = (path) => (mkdirSync(path, { recursive: true }), path);
@@ -83,21 +83,33 @@ test("the recorder refuses a data folder that could be a real profile, and shari
   writeFileSync(join(root, "steps.txt"), 'setting appearance "light"\n');
   const refusal = (data, endpoint = "", runnerTemp = temp) => {
     const args = ["-NoProfile", "-File", fileURLToPath(new URL("../windows/film-gpui.ps1", import.meta.url)), "-App", app, "-Plan", join(root, "plan.json"), "-Scenario", join(root, "steps.txt"), "-Side", "before", "-Out", join(root, "out"), "-Data", data];
-    const done = spawnSync("pwsh", args, { encoding: "utf8", env: { ...process.env, TMPDIR: own, TMP: own, TEMP: own, RUNNER_TEMP: runnerTemp, ARDIA_TEST_TELEMETRY_ENDPOINT: endpoint } });
-    assert.notEqual(done.status, 0);
-    return done.stderr.replace(/\x1b\[[\d;]*m/g, "").replace(/\s*\n[\s|]*/g, " ");
+    const child = spawn("pwsh", args, { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: own, TMP: own, TEMP: own, RUNNER_TEMP: runnerTemp, ARDIA_TEST_TELEMETRY_ENDPOINT: endpoint } });
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+    return new Promise((resolve, reject) => child.once("error", reject).once("close", (status) => {
+      try {
+        assert.notEqual(status, 0);
+        resolve(stderr.replace(/\x1b\[[\d;]*m/g, "").replace(/\s*\n[\s|]*/g, " "));
+      } catch (error) {
+        reject(error);
+      }
+    }));
   };
   const good = made(join(temp, "good"));
   writeFileSync(join(good, "session.json"), "{}");
   const linked = made(join(temp, "linked"));
   symlinkSync(other, join(linked, "Chromium"), "junction");
   symlinkSync(other, join(temp, "link"), "junction");
-  for (const data of [other, temp, join(temp, "..", "app"), made(join(temp, "a", "b")), linked, join(temp, "link")]) assert.match(refusal(data), /directly in RUNNER_TEMP/, data);
-  assert.match(refusal(good, "", ""), /directly in RUNNER_TEMP/);
-  assert.match(refusal(good), /put the settings in there/);
-  const sharing = made(join(temp, "sharing"));
+    const sharing = made(join(temp, "sharing"));
   writeFileSync(join(sharing, "telemetry.json"), '{"sharing":true}');
-  for (const endpoint of ["", "https://ardia.dev/t", "http://127.0.0.1.example.com/", "http://localhost:1@example.com/", "http://LOCALHOST:9000/otel"]) assert.match(refusal(sharing, endpoint), /must be a local http address/, endpoint);
+  const refused = [
+    ...[other, temp, join(temp, "..", "app"), made(join(temp, "a", "b")), linked, join(temp, "link")].map((data) => [/directly in RUNNER_TEMP/, data]),
+    [/directly in RUNNER_TEMP/, good, "", ""],
+    [/put the settings in there/, good],
+    ...["", "https://ardia.dev/t", "http://127.0.0.1.example.com/", "http://localhost:1@example.com/", "http://LOCALHOST:9000/otel"].map((endpoint) => [/must be a local http address/, sharing, endpoint]),
+  ];
+  const checks = await Promise.allSettled(refused.map(async ([why, ...given]) => assert.match(await refusal(...given), why, given.join(" "))));
+  assert.deepEqual(checks.flatMap(({ reason }) => reason?.message ?? []), []);
   assert.deepEqual(readdirSync(own).filter((name) => name.startsWith("ardia-film-")), [], "a refused folder leaves no copy");
 });
 

@@ -1,8 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ardia_engine::{BrowserEngine, EngineTabId};
-use ardia_state::pin_handoff::{CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PinHandoffs};
+use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId};
+use ardia_state::pin_handoff::{
+    CAPTURE_DEADLINE, HandoffRequest, PAINT_DEADLINE, PictureRequest, PinHandoffs, SECOND_LOOK,
+};
 use ardia_state::splits::SplitSide;
 use ardia_state::{Action, BrowserState, TabId, WindowId};
 use ardia_ui::host_data::HostTopics;
@@ -17,6 +19,7 @@ use crate::links::LinkTab;
 pub type Handoffs = PinHandoffs<Arc<Image>>;
 
 pub const STILL_QUALITY: u8 = 80;
+const MISSING_PICTURE_DEADLINE: Duration = Duration::from_secs(10);
 
 pub fn still_from_reply(reply: &Value) -> Option<Arc<Image>> {
     let data = reply.get("data")?.as_str()?;
@@ -27,13 +30,17 @@ pub fn still_from_reply(reply: &Value) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(ImageFormat::Jpeg, bytes)))
 }
 
-async fn capture_still(engine: Arc<dyn BrowserEngine>, tab: EngineTabId) -> Option<Arc<Image>> {
+async fn capture_still(
+    engine: Arc<dyn BrowserEngine>,
+    tab: EngineTabId,
+    deadline: Duration,
+) -> Option<Arc<Image>> {
     let reply = engine
         .devtools_call(
             tab,
             "Page.captureScreenshot",
             Some(json!({ "format": "jpeg", "quality": STILL_QUALITY, "captureBeyondViewport": false })),
-            CAPTURE_DEADLINE,
+            deadline,
         )
         .await;
     match reply {
@@ -102,7 +109,9 @@ impl AppCoordinator {
         let me = self.weak();
         self.spawn(async move {
             let picture = match capture {
-                Some((engine, engine_tab)) => capture_still(engine, engine_tab).await,
+                Some((engine, engine_tab)) => {
+                    capture_still(engine, engine_tab, CAPTURE_DEADLINE).await
+                }
                 None => None,
             };
             if let Some(me) = me.upgrade() {
@@ -128,14 +137,22 @@ impl AppCoordinator {
         if let Some(picture) = picture
             && current
         {
-            let holder_stays = now
-                .tab(request.holder.as_str())
-                .is_some_and(|t| t.window_id == request.source);
+            let holder = now.tab(request.holder.as_str());
+            let holder_stays = holder.is_some_and(|t| t.window_id == request.source);
             {
                 let mut bridge = self.bridge.lock();
-                bridge
-                    .pin_handoffs
-                    .keep_frame(&request.copy, Arc::clone(&picture));
+                if let Some(holder) = holder {
+                    let while_loading = holder.live.loading
+                        || begun
+                            .tab(request.holder.as_str())
+                            .is_some_and(|t| t.live.loading);
+                    bridge.pin_handoffs.keep_frame(
+                        &request.copy,
+                        holder,
+                        while_loading,
+                        Arc::clone(&picture),
+                    );
+                }
                 if request.on_screen && holder_stays {
                     bridge.pin_handoffs.bridge(&request, picture);
                 }
@@ -209,7 +226,13 @@ impl AppCoordinator {
                 self.open_interrupted_link(link, &begun, background);
             }
         }
-        let unbridged = self.bridge.lock().pin_handoffs.unbridge(&request);
+        let unbridged = {
+            let mut bridge = self.bridge.lock();
+            if !activated {
+                bridge.pin_handoffs.page_stayed(&now, &request);
+            }
+            bridge.pin_handoffs.unbridge(&request)
+        };
         if unbridged {
             self.signal.emit(HostTopics::PAGE);
         }
@@ -217,6 +240,73 @@ impl AppCoordinator {
         for batch in batches {
             self.release_link_batch(batch, true);
         }
+        self.take_missing_pictures();
+    }
+
+    pub(crate) fn note_pictured_page_event(&self, event: &EngineEvent) {
+        if let EngineEvent::LoadingChanged { tab, loading: true } = event {
+            let mut bridge = self.bridge.lock();
+            if let Some(holder) = bridge.tabs.by_right(tab).cloned() {
+                bridge.pin_handoffs.note_load_began(&holder);
+            }
+        }
+    }
+
+    pub(crate) fn take_missing_pictures(&self) {
+        let state = self.store.snapshot();
+        let missing = {
+            let mut bridge = self.bridge.lock();
+            if bridge.pin_handoffs.needs_no_pictures(&state) {
+                return;
+            }
+            bridge.pin_handoffs.missing_pictures(&state)
+        };
+        for request in missing {
+            if self.engine_tab(&request.holder).is_none() {
+                continue;
+            }
+            let request = self.bridge.lock().pin_handoffs.ask_picture(request);
+            if request.loading {
+                let first = request.clone();
+                self.later_under(
+                    "ardia-pin-second-look",
+                    crate::counted::token(),
+                    SECOND_LOOK,
+                    move |me| me.look_again(&first),
+                );
+            }
+            self.take_missing_picture(request);
+        }
+    }
+
+    fn look_again(&self, first: &PictureRequest) {
+        let state = self.store.snapshot();
+        let again = self.bridge.lock().pin_handoffs.look_again(&state, first);
+        if let Some(request) = again {
+            self.take_missing_picture(request);
+        }
+    }
+
+    fn take_missing_picture(&self, request: PictureRequest) {
+        let Some((engine, engine_tab)) = self.engine().zip(self.engine_tab(&request.holder)) else {
+            return;
+        };
+        let me = self.weak();
+        self.spawn(async move {
+            let picture = capture_still(engine, engine_tab, MISSING_PICTURE_DEADLINE).await;
+            let Some((me, picture)) = me.upgrade().zip(picture) else {
+                return;
+            };
+            let state = me.store.snapshot();
+            let kept = me
+                .bridge
+                .lock()
+                .pin_handoffs
+                .picture_answered(&state, &request, picture);
+            if kept {
+                me.signal.emit(HostTopics::PAGE);
+            }
+        });
     }
 
     fn open_interrupted_link(&self, mut link: LinkTab, begun: &BrowserState, background: bool) {
@@ -272,6 +362,7 @@ impl AppCoordinator {
                 let background = background && state.windows.contains_key(&link.destination);
                 let origin = crate::links::LinkOrigin {
                     return_to: None,
+                    pointer: None,
                     activation: if background {
                         ardia_engine::LinkActivation::Background
                     } else {

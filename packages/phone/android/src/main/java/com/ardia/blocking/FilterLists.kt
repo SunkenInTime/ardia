@@ -144,6 +144,7 @@ class FilterLists(
     @Volatile
     private var record: FilterBuildRecord
     private val states = HashMap<String, FilterListState>()
+    private val downloads = HashMap<String, Any>()
     private var isUpdating = false
     private var isOffline = false
     private var lastUpdated: Long?
@@ -701,10 +702,14 @@ class FilterLists(
     private suspend fun download(ids: List<String>, allowExpensive: Boolean, force: Boolean): Boolean {
         if (ids.isEmpty() || isDemo) return false
         isUpdating = true
+        val mark = Any()
         var changed = false
         var offline = false
         try {
             for (id in ids) {
+                if (sourceUrls(id).isEmpty()) continue
+                val wanted = customList(id)
+                downloads[id] = mark
                 states[id] = FilterListState.Downloading
                 publish()
                 var outcome: FilterListState? = FilterListState.Failed(DownloadMessages.GENERIC)
@@ -712,6 +717,10 @@ class FilterLists(
                     try {
                         val previous = if (force || !sourceFile(id).isFile) null else record.lists[id]
                         val fetched = fetch(url, previous, allowExpensive)
+                        if (customList(id) !== wanted || downloads[id] !== mark) {
+                            outcome = null
+                            break
+                        }
                         if (fetched == null) {
                             if (previous != null) {
                                 record = record.copy(lists = record.lists + (id to previous.copy(downloadedAt = clock())))
@@ -723,7 +732,7 @@ class FilterLists(
                         val previousGeneration = sourceGenerations[id] ?: 0L
                         val nextGeneration = bumpSourceGeneration(id)
                         try {
-                            withContext(Dispatchers.IO) { writeText(sourceFile(id), fetched.text) }
+                            writeText(sourceFile(id), fetched.text)
                         } catch (error: Throwable) {
                             if (sourceGenerations[id] == nextGeneration) sourceGenerations[id] = previousGeneration
                             throw error
@@ -736,7 +745,7 @@ class FilterLists(
                         outcome = null
                         break
                     } catch (cancelled: CancellationException) {
-                        states.remove(id)
+                        if (downloads.remove(id, mark)) states.remove(id)
                         throw cancelled
                     } catch (error: NetworkUnavailableException) {
                         offline = true
@@ -746,10 +755,12 @@ class FilterLists(
                         outcome = FilterListState.Failed(DownloadMessages.forError(error))
                     }
                 }
-                if (outcome == null) states.remove(id) else states[id] = outcome
+                if (!downloads.remove(id, mark)) continue
+                if (outcome == null || customList(id) !== wanted) states.remove(id) else states[id] = outcome
             }
         } finally {
-            isUpdating = false
+            downloads.values.removeAll { it === mark }
+            isUpdating = downloads.isNotEmpty()
             isOffline = offline
             saveRecord()
             lastUpdated = record.lists.values.mapNotNull { it.downloadedAt }.maxOrNull()
@@ -780,8 +791,10 @@ class FilterLists(
     private fun enabledIds(): List<String> =
         catalog.lists.map { it.id }.filter { it in selection } + custom.map { it.id }.filter { it in selection }
 
+    private fun customList(id: String): CustomFilterList? = custom.firstOrNull { it.id == id }
+
     private fun sourceUrls(id: String): List<String> =
-        catalog.lists.firstOrNull { it.id == id }?.urls ?: custom.firstOrNull { it.id == id }?.let { listOf(it.url) }.orEmpty()
+        catalog.lists.firstOrNull { it.id == id }?.urls ?: customList(id)?.let { listOf(it.url) }.orEmpty()
 
     private fun updateAfterDays(id: String): Long = (catalog.lists.firstOrNull { it.id == id }?.updateAfter ?: 5).toLong()
 

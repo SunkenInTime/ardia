@@ -41,11 +41,21 @@ impl<'c> Ranked<'c> {
 pub(super) struct Floors {
     pub(super) place: f64,
     pub(super) enter: f64,
+    pub(super) inline: f64,
 }
 
 impl Floors {
     pub(super) const NONE: Self = Self {
         place: f64::NEG_INFINITY,
         enter: f64::NEG_INFINITY,
+        inline: f64::NEG_INFINITY,
     };
+
+    pub(super) fn enter_for(self, completable: bool) -> f64 {
+        if completable {
+            self.enter.min(self.inline)
+        } else {
+            self.enter
+        }
+    }
 }

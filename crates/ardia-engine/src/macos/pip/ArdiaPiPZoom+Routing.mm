@@ -11,6 +11,7 @@ using namespace ardia_pip;
 @implementation ArdiaPiPZoom (Routing)
 
 static __weak NSWindow *gZoomGesture;
+static bool gScrollHeldCommand;
 static ardia_pip_zoom::PinchLock gPinchLock;
 static NSTimer *gPinchStall;
 static NSInteger gSeenEventWindow, gSeenRoutedTo, gSeenPinches;
@@ -169,12 +170,14 @@ static long StandInCoverAt(long own, long standIn, long topmost) {
   BOOL command = (event.modifierFlags & NSEventModifierFlagCommand) != 0;
   NSEventPhase phase = event.phase, momentum = event.momentumPhase;
   BOOL wheel = phase == NSEventPhaseNone && momentum == NSEventPhaseNone;
-  if (wheel || (phase & (NSEventPhaseBegan | NSEventPhaseMayBegin))) gZoomGesture = nil;
+  const BOOL fresh = wheel || (phase & (NSEventPhaseBegan | NSEventPhaseMayBegin)) != 0;
+  const bool starts = ardia_pip_zoom::StartsScrollZoom(gScrollHeldCommand, fresh, command);
+  if (fresh) gZoomGesture = nil;
   NSWindow *window = gZoomGesture;
   const NSPoint pointer = PointerOf(event);
   if (!ardia_pip_zoom::UsablePointer({pointer.x, pointer.y})) return window != nil;
   if (!window) {
-    if (!command) return NO;
+    if (!starts) return NO;
     window = [self windowUnder:pointer];
   }
   if (!window || ![self zooms:window] || ![self enabled]) return NO;

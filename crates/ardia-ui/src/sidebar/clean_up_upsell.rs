@@ -106,14 +106,15 @@ pub fn undo_actions(
     window: &ardia_state::WindowId,
     arg: &str,
 ) -> Vec<Action> {
-    let wanted: Vec<&str> = arg.split(',').filter(|s| !s.is_empty()).collect();
+    let wanted: std::collections::HashSet<&str> =
+        arg.split(',').filter(|s| !s.is_empty()).collect();
     state
         .cleaned_tabs_for(window.as_str())
         .iter()
         .filter(|c| {
             c.tab_id
                 .as_ref()
-                .is_some_and(|t| wanted.contains(&t.as_str()))
+                .is_some_and(|t| wanted.contains(t.as_str()))
         })
         .map(|c| Action::RestoreClosed {
             id: c.id.clone(),
@@ -179,12 +180,13 @@ fn cached_candidates(c: &Chrome, window_key: &str, now: i64) -> Vec<ardia_state:
 pub fn upsell(c: &Chrome) -> Option<AnyElement> {
     let now = ardia_state::store::now_ms();
     let window_key = c.window.id.as_str();
-    let candidates = cached_candidates(c, window_key, now);
-    let Some(count) = shown_count(
-        candidates.len(),
-        upsell_wanted(c.state),
-        DECLINED.with(Cell::get),
-    ) else {
+    let (wanted, declined) = (upsell_wanted(c.state), DECLINED.with(Cell::get));
+    let candidates = if wanted && !declined {
+        cached_candidates(c, window_key, now).len()
+    } else {
+        0
+    };
+    let Some(count) = shown_count(candidates, wanted, declined) else {
         SHOWN_NOTED.with(|noted| noted.set(false));
         return None;
     };

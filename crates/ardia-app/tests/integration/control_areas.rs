@@ -1,6 +1,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
@@ -11,7 +12,7 @@ use ardia_app::{AppCoordinator, CoordinatorConfig};
 use ardia_engine::{BrowserEngine, MockBrowserEngine};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::settings::SettingsPatch;
-use ardia_state::{TabId, WindowId};
+use ardia_state::{Interest, TabId, Topics, WindowId};
 use serde_json::{Value, json};
 
 use crate::common::fresh_store;
@@ -777,6 +778,39 @@ fn downloads_list_and_clear_answer_like_the_old_socket() {
     assert_eq!(
         rig.result("downloads.clear", json!({})),
         json!({ "removed": 0 })
+    );
+    for (id, state) in [
+        ("one", "finished"),
+        ("two", "failed"),
+        ("running", "downloading"),
+    ] {
+        let row = json!({ "id": id, "state": state });
+        rig.app
+            .dispatch_action(Action::UpsertDownload {
+                download: Box::new(serde_json::from_value(row).expect("a download")),
+            })
+            .expect("listed");
+    }
+    let changes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&changes);
+    let _counting = rig
+        .app
+        .store()
+        .subscribe(Interest::Topics(Topics::DOWNLOADS), move |_| {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
+    assert_eq!(
+        rig.result("downloads.clear", json!({})),
+        json!({ "removed": 2 })
+    );
+    assert_eq!(
+        rig.result("downloads.list", json!({}))["items"][0]["id"],
+        "running"
+    );
+    assert_eq!(
+        changes.load(Ordering::Relaxed),
+        1,
+        "the list changes once, however many rows it had"
     );
     assert_eq!(
         rig.error("downloads.list", json!({ "state": "lost" })),

@@ -42,7 +42,6 @@ bounds = mark.getbbox()
 mark.crop(bounds).save(OUT / "mark-trim.png")
 glyph = silhouette(base)
 glyph = glyph.crop(glyph.getbbox())
-fit(glyph, 512, 1).save(OUT / "new-tab-mark-512.png")
 
 for scale in (1, 2, 3):
     suffix = "" if scale == 1 else f"@{scale}x"

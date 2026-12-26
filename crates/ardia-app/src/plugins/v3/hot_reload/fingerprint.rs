@@ -3,6 +3,8 @@ use std::io::Read;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use ardia_fs::file_id::{self, FileId};
+
 pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_DEPTH: usize = 16;
 pub const HASHED_BYTES: u64 = 256 * 1024;
@@ -13,6 +15,7 @@ pub struct Stamp {
     pub len: u64,
     pub modified_ns: u128,
     pub digest: u64,
+    pub undigested: Option<FileId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -41,15 +44,16 @@ fn stamp(path: &Path, meta: &std::fs::Metadata) -> Stamp {
         .ok()
         .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
-    let digest = if meta.len() <= HASHED_BYTES {
-        digest(path)
+    let (digest, undigested) = if meta.len() <= HASHED_BYTES {
+        (digest(path), None)
     } else {
-        0
+        (0, file_id::entry(path).ok().and_then(|(_, id)| id))
     };
     Stamp {
         len: meta.len(),
         modified_ns,
         digest,
+        undigested,
     }
 }
 
@@ -189,6 +193,28 @@ mod tests {
         assert_eq!(
             Fingerprint::scan(dir.path()).changed_since(&before),
             vec!["main.ts"]
+        );
+    }
+
+    #[test]
+    fn a_replaced_file_too_big_to_digest_is_seen_at_the_same_length_and_times() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir_in(dir.path().parent().unwrap()).unwrap();
+        let [file, other] = [&dir, &outside].map(|at| at.path().join("bundle.js"));
+        let length = usize::try_from(HASHED_BYTES).unwrap() + 1;
+        std::fs::write(&file, "a".repeat(length)).unwrap();
+        std::fs::write(&other, "b".repeat(length)).unwrap();
+        file_id::give_the_same_times([&file, &other]);
+        let before = Fingerprint::scan(dir.path());
+        assert!(
+            Fingerprint::scan(dir.path())
+                .changed_since(&before)
+                .is_empty()
+        );
+        std::fs::rename(&other, &file).unwrap();
+        assert_eq!(
+            Fingerprint::scan(dir.path()).changed_since(&before),
+            vec!["bundle.js"]
         );
     }
 

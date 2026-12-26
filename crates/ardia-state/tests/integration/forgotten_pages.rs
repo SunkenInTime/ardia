@@ -60,14 +60,15 @@ fn world(sync_tabs: bool) -> World {
     let profiles = Arc::make_mut(&mut w.state.profiles);
     Arc::make_mut(profiles.get_mut("default").unwrap()).sync_tabs = sync_tabs;
     w.state.closed = Arc::new(ClosedLists {
-        tabs: vec![tab("gone", "default"), tab("kept", "default")],
+        tabs: vec![tab("gone", "default"), tab("kept", "default")].into(),
         windows: vec![
             window("w-mixed", &["gone", "kept"]),
             window("w-gone", &["gone"]),
-        ],
-        groups: vec![group("mixed", &["gone", "kept"]), group("all", &["gone"])],
-        deleted_groups: vec![group("deleted", &["kept", "gone"])],
-        cleaned_tabs: vec![tab("gone", "default"), tab("kept", "default")],
+        ]
+        .into(),
+        groups: vec![group("mixed", &["gone", "kept"]), group("all", &["gone"])].into(),
+        deleted_groups: vec![group("deleted", &["kept", "gone"])].into(),
+        cleaned_tabs: vec![tab("gone", "default"), tab("kept", "default")].into(),
         private_cleaned: Default::default(),
     });
     w
@@ -184,7 +185,8 @@ fn a_range_goes_by_the_last_visit_and_else_by_when_the_tab_was_last_shown() {
                 shown("unknownold", now - 2 * HOUR),
                 shown("unknownnew", now),
                 closed_only,
-            ],
+            ]
+            .into(),
             ..ClosedLists::default()
         });
         if while_the_engine_runs {
@@ -234,8 +236,9 @@ fn pages_that_got_too_old_other_profiles_and_blank_tabs_lose_nothing() {
     closed.tabs = vec![
         tab("gone", work.as_str()),
         tab("gone", "incognito:1@default"),
-    ];
-    closed.windows = vec![blank];
+    ]
+    .into();
+    closed.windows = vec![blank].into();
     let before = (closed.tabs.clone(), closed.windows.clone());
     for action in single() {
         w.act(action);
@@ -312,7 +315,8 @@ fn a_page_the_engine_removed_first_is_judged_by_its_visits_from_before() {
         tabs: vec![
             entry("loaded", Some(T0 - 2 * HOUR)),
             entry("yesterday", None),
-        ],
+        ]
+        .into(),
         ..ClosedLists::default()
     });
     let removed = Removed::Visited {

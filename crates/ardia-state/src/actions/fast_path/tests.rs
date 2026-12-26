@@ -118,6 +118,14 @@ fn eligible_tabs_skip_structural_settlement() {
             },
         }));
     }
+    let page_made = Action::UpdatePage {
+        tab: state.tabs.keys().next().unwrap().clone(),
+        update: PageUpdate {
+            opened_by_page: Some(true),
+            ..Default::default()
+        },
+    };
+    assert!(!state.is_fast_live_update(&page_made));
     let shared = fixture(15);
     for (id, tab) in shared.tabs.iter() {
         assert!(!shared.is_fast_activate(&Action::ActivateTab { tab: id.clone() }));

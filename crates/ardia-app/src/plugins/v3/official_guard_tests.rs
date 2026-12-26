@@ -110,7 +110,7 @@ fn migration_writes_one_grant_with_every_opt_in_off() {
             && grants.has(super::grants::Grant::TabViewport)
             && grants.has(super::grants::Grant::WebViewOrigins)
     );
-    let data = tempfile::tempdir().unwrap();
+    let data = crate::test_folders::tempdir().unwrap();
     let mut failing = GrantBook::load(data.path());
     let folder = data.path().join(super::grants::GRANTS_FOLDER);
     let _refused = ardia_fs::durable::refuse_writes_to(&folder.join(super::grants::GRANTS_FILE));
@@ -181,7 +181,7 @@ fn a_removal_that_cannot_forget_the_approval_says_so_instead_of_calling_it_clean
         .join(super::grants::GRANTS_FOLDER)
         .join(super::grants::GRANTS_FILE);
     std::fs::remove_file(&grants).unwrap();
-    std::fs::create_dir_all(grants.join("blocked")).unwrap();
+    crate::test_folders::create_dir_all(grants.join("blocked")).unwrap();
 
     let removal = manager.remove_confirmed_official("cli", &identity);
 
@@ -257,10 +257,10 @@ fn legacy_cleanup_never_removes_a_launcher_v3_took_over() {
     let old = legacy_launcher(&legacy, "cli", "ardia");
     let new = legacy_launcher(&current, "cli", "ardia");
     for target in [&old, &new] {
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        crate::test_folders::create_dir_all(target.parent().unwrap()).unwrap();
         write_script(target, "ardia");
     }
-    std::fs::create_dir_all(&legacy.bin_dir).unwrap();
+    crate::test_folders::create_dir_all(&legacy.bin_dir).unwrap();
     let entry = launcher(&bench.scratch, "ardia");
     symlink(&old, &entry).unwrap();
     let Ok(bin) = Bin::open(&legacy, false) else {
@@ -453,7 +453,7 @@ fn an_update_during_safe_mode_waits_without_withdrawing_commands() {
 fn corrupted_receipts_refuse_install_instead_of_overwriting_existing_receipts() {
     let bench = bench();
     let receipts = super::official::receipts_path(&bench.data);
-    std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
+    crate::test_folders::create_dir_all(receipts.parent().unwrap()).unwrap();
     std::fs::write(&receipts, "{not json").unwrap();
     let good = archive("1.0.0", "");
     bench.manager.set_official_catalog(vec![entry(&good, None)]);
@@ -470,7 +470,7 @@ fn corrupted_receipts_refuse_install_instead_of_overwriting_existing_receipts() 
 fn a_local_plugin_in_data_root_blocks_official_install_without_being_changed() {
     let bench = bench();
     let local = bench.data.join("Plugins").join("cli");
-    std::fs::create_dir_all(&local).unwrap();
+    crate::test_folders::create_dir_all(&local).unwrap();
     std::fs::write(
         local.join("plugin.json"),
         r#"{"manifest":3,"id":"cli","name":"Local CLI","version":"0.1.0","main":"main.js"}"#,
@@ -596,4 +596,31 @@ fn startup_heals_verified_official_plugin_with_stale_approved_hash() {
         expected_hash
     );
     second.shutdown();
+}
+
+#[test]
+fn removing_your_own_plugin_leaves_its_secrets_as_they_are() {
+    let bench = bench();
+    let secrets = crate::plugins::secrets::PluginSecrets::isolated(bench.data.clone());
+    secrets.set("v3.mine", "token", "still here").unwrap();
+    let dir = bench.data.join("Plugins").join("mine");
+    write_plugin(
+        &dir,
+        &programs_manifest("mine", "1.0.0", &tool("mine"), ""),
+        &["mine"],
+    );
+    enable(&bench.manager, "mine");
+    let identity = bench.manager.user_removal_identity("mine").unwrap();
+
+    let removal =
+        futures::executor::block_on(bench.manager.remove_in_background("mine", &identity)).unwrap();
+
+    assert!(removal.removed, "{removal:?}");
+    assert!(removal.secrets.is_none());
+    assert!(!dir.exists());
+    assert_eq!(
+        secrets.get("v3.mine", "token").unwrap().as_deref(),
+        Some("still here")
+    );
+    bench.manager.shutdown();
 }

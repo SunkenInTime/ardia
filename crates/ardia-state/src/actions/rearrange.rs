@@ -33,9 +33,10 @@ impl Tx<'_> {
             }
         }
         if let Some(w) = self.window_mut(&from.window) {
+            let placed: HashSet<&TabId> = to.tabs.iter().map(|t| &t.id).collect();
             let mut wanted = to.tabs.iter().map(|t| t.id.clone());
             for id in &mut w.tab_ids {
-                if to.tabs.iter().any(|t| t.id == *id)
+                if placed.contains(&*id)
                     && let Some(next) = wanted.next()
                 {
                     *id = next;

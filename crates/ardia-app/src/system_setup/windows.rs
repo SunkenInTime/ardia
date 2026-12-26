@@ -23,7 +23,9 @@ pub mod desktop {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    use crate::system_setup::{LoginStatus, SystemCalls, WINDOWS_DEFAULT_APPS, is_windows_default};
+    use crate::system_setup::{
+        LoginStatus, SystemCalls, WINDOWS_DEFAULT_APPS, is_windows_default, windows_choice,
+    };
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -54,9 +56,7 @@ pub mod desktop {
     }
 
     fn current_choice(scheme: &str) -> Option<String> {
-        shell_choice(scheme)
-            .or_else(|| user_choice(scheme, "UserChoiceLatest"))
-            .or_else(|| user_choice(scheme, "UserChoice"))
+        windows_choice(shell_choice(scheme), |key| user_choice(scheme, key))
     }
 
     fn user_choice(scheme: &str, leaf: &str) -> Option<String> {

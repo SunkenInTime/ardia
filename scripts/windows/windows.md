@@ -73,7 +73,7 @@ for a shutdown, so Windows would stop at "Closing 1 app" until everything is unp
 temporary folder is `Updates\unpack`, which is deleted before and after each run.
 An installer Windows refuses to start leaves a note in the update settings, and the next launch says so in a
 toast. It never starts while
-Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s for Ardia to exit, stops without changing
+Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s (`/waitlimit=` can only shorten it, for CI's Arm64 checks) for Ardia to exit, stops without changing
 anything when it is still running or another program keeps its files from being replaced, and otherwise installs and
 starts it again. A program that only reads them and allows a replacement, such as a virus scanner, doesn't stop it: for a file
 somebody has open, it checks that Windows opens it for replacing and would delete a temporary second name for it, which
@@ -284,11 +284,12 @@ The bullets below that name the React Native app describe what it did, for an up
   nothing is left held if the window closes mid-drag. A loop entered from inside a Chromium task is left alone.
 - A launch while the previous Ardia on the same profile is still closing waits for it to end (up to 45 s) instead of
   handing its command line to a browser that is shutting down, or starting a second browser on the same profile once
-  that one has let go of Chromium's process singleton (which happens before its shutdown is over: the old process
-  then still writes its profile). The quitting browser signals it from `QuitApp` and from its main parts' end
+  that one has let go of Chromium's process singleton (which happens before its shutdown is over: the old process then
+  still writes its profile). The quitting browser signals it from `QuitApp` and from its main parts' end
   (`launch_guard.cc`, named objects under `Local\ArdiaBrowser.<hash of the user data folder>`); a launch while it runs
-  normally isn't held. Without this, Chromium's own singleton took the closing browser for a hung one and killed it
-  (`RESULT_CODE_HUNG`) before it had written its profile. The launch log says how long a start waited.
+  normally isn't held, and a cancelled quit takes the signal back (`QuitWasCancelled`). Without this, Chromium's own
+  singleton took the closing browser for a hung one and killed it (`RESULT_CODE_HUNG`) before it had written its
+  profile. The launch log says how long a start waited.
 - When the app can't start inside the engine (its library doesn't load, it has no `ArdiaAppStart`, or that refuses),
   the engine shows why in a message box (none in a hidden instance), writes it to the launch log as
   `app start failed: <reason>`, and quits from inside the run loop, so the process exits 0. It used to call
@@ -394,7 +395,8 @@ The bullets below that name the React Native app describe what it did, for an up
   shows the new page before hiding the old. Each is placed, scaled and shaped on its own (bounds, corner radius,
   holes); pages do not overlap, because the UI cuts a hole in a page where another surface, such as the Peek card,
   sits over it. Owned windows, they minimize and move with the app window, and a press in any of them is that page's
-  `pagePress`.
+  `pagePress`. In Split View that press also selects the half it lands in, whichever button made it, and leaves the
+  keyboard where the press put it: in the page or in its docked DevTools.
 - The keyboard follows the user between the app's own windows, as the Mac's follows Chromium's tab activation.
   A page never takes the keyboard because it shows. When a window's shown tab changes (a tab switch, a numbered tab,
   closing the tab, a pane focus) or the user opens a Peek, the app asks that tab's (or the Peek's) page to follow, as the

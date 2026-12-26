@@ -1503,6 +1503,94 @@ process.stdout.write(JSON.stringify(out));
         );
     }
 
+    const SKIP_HARNESS: &str = r#"
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+const [world, page] = process.argv.slice(1).map((path) => readFileSync(path, "utf8"));
+const skipped = (duration, timeline, actions = [], shown = true, ended = 0) => {
+  const asked = [], timers = [], posted = [];
+  class Node { get isConnected() { return true; } }
+  class MediaElement extends Node { addEventListener() {} play() {} }
+  class Session { setActionHandler() {} setPositionState() {} }
+  class Navigator {}
+  class MediaError {}
+  const mediaSession = Object.assign(new Session(), { playbackState: "playing", metadata: null });
+  const video = Object.assign(new MediaElement(), { tagName: "VIDEO", paused: false, ended: false, muted: false, volume: 1, currentTime: 60, duration, playbackRate: 1, videoWidth: 640 });
+  const document = Object.assign(new EventTarget(), { readyState: "complete", querySelectorAll: (s) => (shown && (s === "video" || s === "video, audio") ? [video] : []), body: null, documentElement: {} });
+  const window = { document, addEventListener() {}, location: { protocol: "https:", hostname: "example.test", origin: "https://example.test" }, navigator: Object.assign(new Navigator(), { mediaSession }), Navigator, performance: { now: () => 0 }, setTimeout: (run) => timers.push(run), requestAnimationFrame() {}, Node, Event, CustomEvent, DOMException, MediaError, MouseEvent: Event, EventTarget, HTMLMediaElement: MediaElement, HTMLVideoElement: MediaElement, webkit: { messageHandlers: { ardia: { postMessage: (m) => posted.push(m) } } } };
+  window.window = window.parent = window.top = window;
+  runInNewContext(world, window);
+  runInNewContext(page, window);
+  for (const name of actions) mediaSession.setActionHandler(name, (details) => asked.push([details.action, details.seekOffset]));
+  for (const state of timeline) mediaSession.setPositionState(...state);
+  window.__ardia.media("seekBy", 15);
+  const ahead = video.currentTime;
+  window.__ardia.media("seekBy", -15);
+  while (timers.length) timers.shift()();
+  const report = posted.filter((m) => m.kind === "nowPlaying").at(-1)?.data;
+  if (!ended) return [ahead, video.currentTime, asked, report && [report.duration, report.endless]];
+  video.duration = ended;
+  document.dispatchEvent(Object.defineProperty(new Event("durationchange"), "target", { value: video }));
+  while (timers.length) timers.shift()();
+  const { duration: length, endless: still } = posted.filter((m) => m.kind === "nowPlaying").at(-1).data;
+  return [report.endless, length, still];
+};
+const site = ["seekforward", "seekbackward"];
+const endless = [[{ duration: Infinity, position: 60 }]];
+const cleared = [...endless, []];
+const rewindable = [[{ duration: 3600, position: 3000 }]];
+process.stdout.write(JSON.stringify([
+  skipped(Infinity, []),
+  skipped(Infinity, [], site),
+  skipped(90, endless),
+  skipped(90, endless, site),
+  skipped(90, endless, site, false),
+  skipped(120, []),
+  skipped(120, cleared),
+  skipped(Infinity, rewindable, site),
+  skipped(Infinity, [], [], true, 3600),
+]));
+"#;
+
+    #[test]
+    fn the_world_script_never_skips_a_live_stream_and_still_skips_what_can_be_rewound() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = dir.path().join("world.js");
+        std::fs::write(&script, crate::services::WORLD_SCRIPT.as_str()).expect("script");
+        let page = dir.path().join("page_media.js");
+        std::fs::write(&page, crate::services::PAGE_MEDIA_SCRIPT.as_str()).expect("script");
+        let output = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", SKIP_HARNESS])
+            .args([&script, &page])
+            .output()
+            .expect("node runs both scripts");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let out: Value = serde_json::from_slice(&output.stdout).expect("json");
+        assert_eq!(
+            out,
+            json!([
+                [60, 60, [], [null, true]],
+                [60, 60, [], [null, true]],
+                [60, 60, [], [90, true]],
+                [60, 60, [], [90, true]],
+                [60, 60, [], null],
+                [75, 60, [], [120, false]],
+                [75, 60, [], [120, false]],
+                [
+                    60,
+                    60,
+                    [["seekforward", 15], ["seekbackward", 15]],
+                    [3600, false]
+                ],
+                [true, 3600, false],
+            ])
+        );
+    }
+
     #[test]
     fn autoplay_next_reopen_user_dismiss_unload_commit_and_frame_scoping() {
         let mut p = pip();

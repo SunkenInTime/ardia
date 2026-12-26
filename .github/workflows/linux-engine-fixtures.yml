@@ -2,6 +2,7 @@ name: Linux engine fixtures
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths: &linux
       - "apps/browser/assets/**"
       - "apps/browser/official-plugins.json"
@@ -15,6 +16,7 @@ on:
       - "packages/*/package.json"
       - "packages/*/tsconfig.json"
       - "packages/ardiacore/scripts/**"
+      - "crates/ardia-app-host/src/host_loop.rs"
       - "crates/ardia-app/src/content_blocker/scripts.rs"
       - "crates/ardia-app/src/control_signals.rs"
       - "crates/ardia-app/src/control_signals/**"
@@ -67,9 +69,32 @@ on:
       - "scripts/ci/tsx-test-loader.mjs"
       - "scripts/ci/linux-fixture-scope.mjs"
       - "scripts/linux/**"
+      - "!scripts/linux/**/*.test.mjs"
+      - "!scripts/linux/**/test_*.py"
+      - "!scripts/linux/linux_formats_test.py"
+      - "!scripts/linux/crash-report-test.sh"
+      - "!scripts/linux/main-thread-waits.sh"
+      - "!scripts/linux/reauth-check.mjs"
+      - "!scripts/linux/rustc-threads.sh"
+      - "!scripts/linux/smoke-gpui-fixtures.mjs"
       - "apps/site/public/rpm/**"
       - "infra/site/nginx.conf"
-      - "scripts/lib/**"
+      - "scripts/lib/cargo-path.sh"
+      - "scripts/lib/control-start.mjs"
+      - "scripts/lib/engine-fresh.sh"
+      - "scripts/lib/engine-newer.py"
+      - "scripts/lib/launchservices.sh"
+      - "scripts/lib/packages.cjs"
+      - "scripts/lib/paths.sh"
+      - "scripts/lib/pid.mjs"
+      - "scripts/lib/release-note.mjs"
+      - "scripts/lib/releases.sh"
+      - "scripts/lib/scratch-git.mjs"
+      - "scripts/lib/scratch_git.py"
+      - "scripts/lib/ublock-pinned.mjs"
+      - "scripts/lib/warm-seed.sh"
+      - "scripts/lib/worktree-deps.mjs"
+      - "scripts/lib/worktree-push.mjs"
       - "scripts/agent/locked"
       - "scripts/release/official-plugins.py"
       - ".claude/skills/release/scripts/publish.sh"
@@ -105,8 +130,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: linux-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  group: linux-${{ (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') || github.event_name == 'push' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main') }}
 
 permissions:
   contents: read
@@ -121,7 +146,7 @@ env:
 
 jobs:
   gate:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && (github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -148,15 +173,16 @@ jobs:
   scope:
     name: Linux engine fixture scope
     needs: gate
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'land' || github.event.label.name == 'full-ci') && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
+      checks: read
     outputs:
       only: ${{ steps.scope.outputs.only }}
-      shards: ${{ steps.shards.outputs.shards }}
+      shards: ${{ steps.reuse.outputs.matrix || steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         timeout-minutes: 6
@@ -189,17 +215,52 @@ jobs:
       - id: shards
         env:
           ONLY: ${{ steps.scope.outputs.only }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           if [ -n "$ONLY" ]; then
             echo "shards=[1]" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            labels=$LABELS
+            if [ "${GITHUB_RUN_ATTEMPT:-1}" != 1 ] && [ -n "${PR:-}" ]; then
+              labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name]') || exit 1
+            fi
+            case "$labels" in
+              *'"full-ci"'* | *'"land"'*) echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT" ;;
+              *)
+                echo "::notice::Unscoped Linux engine fixtures wait for land or full-ci on pull requests"
+                echo "shards=[]" >> "$GITHUB_OUTPUT"
+                ;;
+            esac
           else
             echo "shards=[1,2,3,4,5]" >> "$GITHUB_OUTPUT"
           fi
+      - name: Record what each job covers
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          MATRIX: ${{ steps.shards.outputs.shards }}
+          ONLY: ${{ steps.scope.outputs.only }}
+        run: node scripts/ci/matrix-reuse.mjs fixtures --record
+      - id: reuse
+        name: Find jobs that already passed on this commit
+        if: github.event_name == 'pull_request' && github.event.action == 'labeled' && github.run_attempt == 1
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MATRIX: ${{ steps.shards.outputs.shards }}
+          ONLY: ${{ steps.scope.outputs.only }}
+        run: node scripts/ci/matrix-reuse.mjs fixtures
 
   checks:
     name: Linux engine fixtures
     needs: [gate, scope]
-    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && needs.scope.result == 'success' }}
+    if: ${{ !cancelled() && (needs.gate.result == 'skipped' || (needs.gate.result == 'success' && needs.gate.outputs.run == 'true')) && needs.scope.result == 'success' && needs.scope.outputs.shards != '[]' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 45
     strategy:
@@ -226,6 +287,7 @@ jobs:
             /apps/cli/install.sh
             /apps/site/public/rpm/
             /apps/site/src/content/release-notes/
+            /crates/ardia-app-host/src/host_loop.rs
             /crates/ardia-app/src/*.rs
             /crates/ardia-app/src/content_blocker/scripts.rs
             /crates/ardia-app/src/control_signals/

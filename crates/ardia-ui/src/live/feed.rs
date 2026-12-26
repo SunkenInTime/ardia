@@ -210,7 +210,6 @@ pub fn folder_data(live: &LiveState, f: &LiveFolder, paused_minutes: Option<i64>
                     .map(|s| (id.clone(), completion(*s)))
             })
             .collect(),
-        completed_shown: completed.len(),
         completed,
         status,
     }

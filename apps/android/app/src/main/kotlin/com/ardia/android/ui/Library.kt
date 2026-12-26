@@ -657,8 +657,7 @@ private fun DownloadList(browser: Browser, confirmDeleteAll: Boolean, onConfirme
                             if (record.sourceUrl.isEmpty()) {
                                 browser.notice("Ardia can’t retry this one. Download it again from its page.")
                             } else {
-                                browser.openTab(record.sourceUrl, TabOrigin.TYPED, isPrivate = false, select = false)
-                                scope.launch { runCatching { browser.store.downloads.remove(listOf(record.id)) } }
+                                browser.retryDownload(record)
                             }
                         }) { Text("Retry") }
                     },

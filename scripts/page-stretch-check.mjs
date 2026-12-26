@@ -141,7 +141,7 @@ try {
   servers.push(await serve(pagePort, "127.0.0.1"));
   servers.push(await serve(framePort, "::"));
   inst = await launch(app, {
-    data, port: cdpPort, js: "none", ready: false, onboarded: true,
+    data, port: cdpPort, onboarded: true,
     session: gpuiSeedSession(`http://127.0.0.1:${pagePort}/`, { warnBeforeQuitting: false }),
     files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } },
     env: { ARDIA_TEST_INPUT: "1" },

@@ -405,6 +405,62 @@ mod tests {
     }
 
     #[test]
+    fn a_webkit_tab_with_typed_text_outlives_every_clean_up() {
+        use ardia_ui::sidebar::clean_up_upsell::clean_up_now;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = crate::tab_lifecycle::tests::World::new(3);
+        let store = world.app.store();
+        let window = store.snapshot().tabs[&world.front].window_id.clone();
+        let [written, left, read] = [&world.hidden[0], &world.hidden[1], &world.hidden[2]];
+        let listed = |tab: &TabId| store.snapshot().tabs.contains_key(tab);
+        for tab in [written, left] {
+            world.app.on_webkit_message(
+                tab,
+                crate::webkit::services::PageMessage {
+                    kind: "typed".into(),
+                    data: serde_json::Value::Null,
+                    frame: "webkit".into(),
+                    main_frame: true,
+                    origin: None,
+                    autofill: false,
+                    page_url: None,
+                },
+            );
+        }
+        world.app.webkit_services_committed(left);
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("cleanUpInactiveTabsAfterMinutes", 60.0),
+                from_sync: false,
+            })
+            .expect("settings");
+        let later = now_ms() + 2 * HOUR;
+        let timer = start_on(&world.app, Box::new(move || later)).unwrap();
+        eventually("the other old tabs to be cleaned up by the timer", || {
+            world.pump();
+            !listed(left) && !listed(read)
+        });
+        assert!(listed(written), "the timer keeps the typed text");
+        drop(timer);
+
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("cleanUpInactiveTabsAfterMinutes", 0.0001),
+                from_sync: false,
+            })
+            .expect("settings");
+        std::thread::sleep(Duration::from_millis(50));
+        clean_up_now(&*world.app, &window);
+        world.pump();
+        assert!(listed(written), "so does Clean Up Tabs");
+        world.app.webkit_services_committed(written);
+        clean_up_now(&*world.app, &window);
+        world.pump();
+        assert!(!listed(written), "a page left behind holds no text");
+    }
+
+    #[test]
     fn a_tab_with_typed_text_outlives_every_clean_up() {
         use ardia_ui::sidebar::clean_up_upsell::{UNDO_PREFIX, can_undo, clean_up_now};
 

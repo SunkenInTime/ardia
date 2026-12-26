@@ -144,13 +144,21 @@ pub fn restore(
 pub fn fit_to_displays(options: &mut WindowOptions, cx: &App) {
     let displays: Vec<(DisplayId, Display)> = cx
         .displays()
-        .iter()
-        .map(|display| {
-            let shape = Display {
-                bounds: fit_rect(display.bounds()),
-                visible: fit_rect(display.visible_bounds()),
-            };
-            (display.id(), shape)
+        .into_iter()
+        .flat_map(|display| {
+            let id = display.id();
+            display
+                .monitor_bounds()
+                .into_iter()
+                .map(move |(monitor, visible)| {
+                    (
+                        id,
+                        Display {
+                            bounds: fit_rect(monitor),
+                            visible: fit_rect(visible),
+                        },
+                    )
+                })
         })
         .collect();
     fit_among(

@@ -316,7 +316,30 @@ fn run_disk_op(op: DiskOp, disk: &Disk, writer: &mut DiskWriter) {
         }
         DiskOp::RetryWipes => {}
         DiskOp::Flush(done) => {
+            writer.reset();
             let _ = done.send(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flushed_journal_is_closed_and_written_to_again_later() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("journal.jsonl");
+        let (disk, mut writer) = (Disk::default(), DiskWriter::default());
+        for line in ["first", "second"] {
+            let (path, lines) = (path.clone(), vec![line.to_owned()]);
+            run_disk_op(DiskOp::Append { path, lines }, &disk, &mut writer);
+            assert!(writer.file.is_some());
+            let (done, flushed) = mpsc::channel();
+            run_disk_op(DiskOp::Flush(done), &disk, &mut writer);
+            flushed.try_recv().unwrap();
+            assert!(writer.file.is_none(), "the journal stays open after a quit");
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n");
     }
 }

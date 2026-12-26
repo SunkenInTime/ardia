@@ -294,7 +294,7 @@ pub const TEST_ONLY_SWITCHES: &[&str] = &[
     "--remote-allow-origins",
 ];
 
-fn is_cocoa_default(arg: &str) -> bool {
+pub fn is_cocoa_default(arg: &str) -> bool {
     let mut chars = arg.chars();
     chars.next() == Some('-')
         && chars.next().is_some_and(|c| c.is_ascii_alphabetic())

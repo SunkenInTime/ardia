@@ -4,7 +4,13 @@ use serde_json::{Map, Value, json};
 
 use super::source_maps::text;
 
+mod kept;
+
+use kept::Ev;
+pub use kept::Trace;
+
 pub const MAX_TRACE_EVENTS: usize = 1_000_000;
+pub const MAX_TRACE_BYTES: usize = 512 * 1024 * 1024;
 const MAX_URL: usize = 2048;
 const NAVIGATION_SLACK_US: f64 = 1_000.0;
 const MAX_LISTED: usize = 10;
@@ -73,55 +79,18 @@ fn http(url: &str) -> bool {
     lower.starts_with("http:") || lower.starts_with("https:")
 }
 
-#[derive(Clone, Debug)]
-pub struct Ev {
-    name: String,
-    ph: String,
-    ts: f64,
-    dur: f64,
-    pid: f64,
-    tid: f64,
-    args: Value,
-}
+const TASKS: [&str; 2] = ["RunTask", "ThreadControllerImpl::RunTask"];
 
-impl Ev {
-    fn data(&self) -> Option<&Value> {
-        self.args.get("data")
-    }
+const THREAD_NAME: &str = "thread_name";
 
-    fn frame(&self) -> Option<String> {
-        text(self.args.get("frame"), 256).or_else(|| text(field(self.data(), "frame"), 256))
-    }
-}
-
-fn normalized(raw: &Value) -> Option<Ev> {
-    let fields = raw.as_object()?;
-    let name = text(fields.get("name"), 256).filter(|s| !s.is_empty())?;
-    let ts = num(fields.get("ts"))?;
-    Some(Ev {
-        name,
-        ph: text(fields.get("ph"), 4).unwrap_or_default(),
-        ts,
-        dur: num(fields.get("dur")).unwrap_or(0.0).max(0.0),
-        pid: num(fields.get("pid")).unwrap_or(0.0),
-        tid: num(fields.get("tid")).unwrap_or(0.0),
-        args: fields
-            .get("args")
-            .filter(|a| a.is_object())
-            .cloned()
-            .unwrap_or_else(|| json!({})),
-    })
-}
-
-pub fn trace_events_of(input: &Value) -> (Vec<Value>, bool) {
-    let list = input
-        .as_array()
-        .or_else(|| input.get("traceEvents").and_then(Value::as_array));
-    let list = list.map_or(&[][..], Vec::as_slice);
-    if list.len() > MAX_TRACE_EVENTS {
-        (list[..MAX_TRACE_EVENTS].to_vec(), true)
-    } else {
-        (list.to_vec(), false)
+pub fn trace_events_of(input: Value) -> Vec<Value> {
+    match input {
+        Value::Array(list) => list,
+        Value::Object(mut fields) => match fields.remove("traceEvents") {
+            Some(Value::Array(list)) => list,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
     }
 }
 
@@ -189,10 +158,7 @@ fn target_frames_of(events: &[Ev], main_frame: &Option<String>) -> HashSet<Strin
             id.filter(|s| !s.is_empty()),
             parent.filter(|s| !s.is_empty()),
         ) {
-            let list = children.entry(parent).or_default();
-            if !list.contains(&id) {
-                list.push(id);
-            }
+            children.entry(parent).or_default().push(id);
         }
     };
     for ev in events {
@@ -220,7 +186,7 @@ fn target_frames_of(events: &[Ev], main_frame: &Option<String>) -> HashSet<Strin
         if !frames.insert(frame.clone()) {
             continue;
         }
-        queue.extend(children.get(&frame).cloned().unwrap_or_default());
+        queue.extend(children.remove(&frame).unwrap_or_default());
     }
     frames
 }
@@ -292,16 +258,15 @@ fn key(pid: f64, tid: f64) -> String {
     format!("{}:{}", js_text(pid), js_text(tid))
 }
 
-fn build_model(raw: &[Value]) -> Model {
-    let mut events: Vec<Ev> = raw.iter().filter_map(normalized).collect();
+fn build_model(mut events: Vec<Ev>) -> Model {
     events.sort_by(|a, b| a.ts.total_cmp(&b.ts));
     let mut main_threads = HashSet::new();
     let mut main_frame: Option<String> = None;
     let mut main_pid: Option<f64> = None;
     for ev in &events {
-        if ev.ph == "M"
-            && ev.name == "thread_name"
-            && ev.args.get("name") == Some(&json!("CrRendererMain"))
+        if ev.ph == 'M'
+            && ev.name == THREAD_NAME
+            && ev.arg("name").and_then(Value::as_str) == Some("CrRendererMain")
         {
             main_threads.insert(key(ev.pid, ev.tid));
         }
@@ -356,7 +321,7 @@ fn build_model(raw: &[Value]) -> Model {
         events = events
             .into_iter()
             .filter_map(|mut ev| {
-                if ev.ph == "M" {
+                if ev.ph == 'M' {
                     return Some(ev);
                 }
                 if ev.ts >= from && ev.ts < until {
@@ -372,7 +337,7 @@ fn build_model(raw: &[Value]) -> Model {
     let origin = navigation
         .as_ref()
         .map(|nav| nav.ts)
-        .or_else(|| events.iter().find(|ev| ev.ph != "M").map(|ev| ev.ts))
+        .or_else(|| events.iter().find(|ev| ev.ph != 'M').map(|ev| ev.ts))
         .unwrap_or(0.0);
     let end = events
         .iter()
@@ -445,7 +410,8 @@ fn lcp_of(model: &Model) -> Option<Lcp> {
                 image_urls.insert(node.to_bits(), url);
             }
         }
-        if ev.ts < model.origin
+        if !ev.name.starts_with("largestContentfulPaint::")
+            || ev.ts < model.origin
             || !for_navigation(model, ev)
             || model.main_pid.is_some_and(|pid| ev.pid != pid)
         {
@@ -787,7 +753,7 @@ fn interactions_of(model: &Model) -> Vec<Interaction> {
     let mut order: Vec<u64> = Vec::new();
     let mut by_id: HashMap<u64, Interaction> = HashMap::new();
     for ev in &model.events {
-        if ev.name != "EventTiming" || (ev.ph != "b" && ev.ph != "X") || ev.ts < model.origin {
+        if ev.name != "EventTiming" || (ev.ph != 'b' && ev.ph != 'X') || ev.ts < model.origin {
             continue;
         }
         if model.main_pid.is_some_and(|pid| ev.pid != pid) {
@@ -925,9 +891,9 @@ fn long_tasks_of(model: &Model) -> Vec<&Ev> {
         .events
         .iter()
         .filter(|ev| {
-            ev.ph == "X"
+            ev.ph == 'X'
                 && ev.ts >= model.origin
-                && (ev.name == "RunTask" || ev.name == "ThreadControllerImpl::RunTask")
+                && TASKS.contains(&ev.name)
                 && ev.dur > LONG_TASK_US
                 && (model.main_threads.is_empty()
                     || model.main_threads.contains(&key(ev.pid, ev.tid)))
@@ -938,15 +904,12 @@ fn long_tasks_of(model: &Model) -> Vec<&Ev> {
 
 fn attribution(model: &Model, task: &Ev) -> Value {
     let mut best: Option<&Ev> = None;
-    for ev in &model.events {
+    let from = model.events.partition_point(|ev| ev.ts < task.ts);
+    for ev in &model.events[from..] {
         if ev.ts > task.ts + task.dur {
             break;
         }
-        if ev.ts < task.ts
-            || ev.pid != task.pid
-            || ev.tid != task.tid
-            || !ATTRIBUTABLE.contains(&ev.name.as_str())
-        {
+        if ev.pid != task.pid || ev.tid != task.tid || !ATTRIBUTABLE.contains(&ev.name) {
             continue;
         }
         if best.is_none_or(|b| ev.dur > b.dur) {
@@ -1163,9 +1126,9 @@ fn rank(rating: &str) -> u8 {
     }
 }
 
-pub fn analyze_trace(input: &Value) -> Value {
-    let (raw, truncated) = trace_events_of(input);
-    let model = build_model(&raw);
+pub fn analyze_trace(trace: Trace) -> Value {
+    let truncated = trace.truncated;
+    let model = build_model(trace.events);
     let fcp = fcp_of(&model);
     let lcp = lcp_of(&model);
     let doc = document_request(&model);

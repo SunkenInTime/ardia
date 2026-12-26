@@ -148,39 +148,53 @@ impl Drop for DirectoryStream {
     }
 }
 
+impl DirectoryStream {
+    fn open(dir: impl AsFd) -> io::Result<Self> {
+        let copy = owned_fd(posix::listing_copy(dir.as_fd().as_raw_fd()))?;
+        let stream = unsafe { libc::fdopendir(copy.as_raw_fd()) };
+        let stream =
+            DirectoryStream(std::ptr::NonNull::new(stream).ok_or_else(io::Error::last_os_error)?);
+        let _ = copy.into_raw_fd();
+        Ok(stream)
+    }
+
+    fn names_matching(
+        &mut self,
+        limit: usize,
+        mut keep: impl FnMut(&OsStr) -> bool,
+    ) -> io::Result<Vec<OsString>> {
+        let mut names = Vec::new();
+        while names.len() < limit {
+            posix::clear_errno();
+            let entry = unsafe { libc::readdir(self.0.as_ptr()) };
+            if entry.is_null() {
+                let problem = io::Error::last_os_error();
+                if problem.raw_os_error().is_some_and(|code| code != 0) {
+                    return Err(problem);
+                }
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                let entry_name = OsStr::from_bytes(name.to_bytes());
+                if keep(entry_name) {
+                    names.push(entry_name.to_owned());
+                }
+            }
+        }
+        Ok(names)
+    }
+}
+
 pub fn read_dir_names_matching(
     dir: impl AsFd,
     limit: usize,
-    mut keep: impl FnMut(&OsStr) -> bool,
+    keep: impl FnMut(&OsStr) -> bool,
 ) -> io::Result<Vec<OsString>> {
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let copy = owned_fd(posix::listing_copy(dir.as_fd().as_raw_fd()))?;
-    let stream = unsafe { libc::fdopendir(copy.as_raw_fd()) };
-    let stream =
-        DirectoryStream(std::ptr::NonNull::new(stream).ok_or_else(io::Error::last_os_error)?);
-    let _ = copy.into_raw_fd();
-    let mut names = Vec::new();
-    while names.len() < limit {
-        posix::clear_errno();
-        let entry = unsafe { libc::readdir(stream.0.as_ptr()) };
-        if entry.is_null() {
-            let problem = io::Error::last_os_error();
-            if problem.raw_os_error().is_some_and(|code| code != 0) {
-                return Err(problem);
-            }
-            break;
-        }
-        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-        if name.to_bytes() != b"." && name.to_bytes() != b".." {
-            let entry_name = OsStr::from_bytes(name.to_bytes());
-            if keep(entry_name) {
-                names.push(entry_name.to_owned());
-            }
-        }
-    }
-    Ok(names)
+    DirectoryStream::open(dir)?.names_matching(limit, keep)
 }
 
 pub fn read_dir_names_limited(dir: impl AsFd, limit: usize) -> io::Result<Vec<OsString>> {
@@ -389,6 +403,22 @@ mod tests {
             fstat_at(&root, "sub").unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn a_failing_directory_read_is_an_error_not_a_short_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..600 {
+            std::fs::write(dir.path().join(format!("entry-{index}")), b"1").unwrap();
+        }
+        let folder = open_dir(dir.path()).unwrap();
+        assert_eq!(read_dir_names(&folder).unwrap().len(), 600);
+
+        let mut stream = DirectoryStream::open(&folder).unwrap();
+        let null = File::open("/dev/null").unwrap();
+        let under = unsafe { libc::dirfd(stream.0.as_ptr()) };
+        assert_eq!(unsafe { libc::dup2(null.as_raw_fd(), under) }, under);
+        assert!(stream.names_matching(usize::MAX, |_| true).is_err());
     }
 
     #[test]

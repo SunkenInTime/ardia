@@ -95,19 +95,6 @@ fn closing_the_selected_tab_archives_it_and_selects_its_neighbour() {
 }
 
 #[test]
-fn tab_before_prefers_the_same_kind_in_use_order() {
-    let (mut data, a, b, c) = three();
-    select(&mut data, &a.id, 4);
-    select(&mut data, &c.id, 5);
-    assert_eq!(data.tab_before(&c.id).unwrap().id, a.id);
-    let (private, _) = open(&mut data, "https://p.example/", 6, true, None);
-    assert_eq!(data.tab_before(&private.id).unwrap().id, c.id);
-    select(&mut data, &c.id, 7);
-    assert_eq!(data.tab_before(&c.id).unwrap().id, a.id);
-    assert_ne!(data.tab_before(&c.id).unwrap().id, b.id);
-}
-
-#[test]
 fn closing_the_last_tab_leaves_nothing_selected() {
     let mut data = TabsData::default();
     let (only, _) = open(&mut data, "https://a.example/", 1, false, None);
@@ -554,45 +541,6 @@ fn shared_tabs_are_idempotent_by_key() {
         )
         .is_none()
     );
-}
-
-#[test]
-fn search_tabs_ignores_case_and_accents_and_finds_incognito() {
-    let tab = Tab {
-        id: "x".into(),
-        url: "https://cafe.example/".into(),
-        title: "Café Crème".into(),
-        created_ms: 0,
-        last_active_ms: 0,
-        archived_at_ms: None,
-        position: 0.0,
-        space_id: None,
-        favicon_url: None,
-        theme_color: None,
-        snapshot_file: None,
-        origin: TabOrigin::Typed,
-        received_key: None,
-        received_from_device: None,
-        pinned_key: None,
-        is_private: true,
-    };
-    assert!(tab_matches_query(&tab, "creme"));
-    assert!(tab_matches_query(&tab, "CAFÉ"));
-    assert!(tab_matches_query(&tab, "incognito"));
-    assert!(!tab_matches_query(&tab, "tea"));
-}
-
-#[test]
-fn pinned_tabs_match_by_key_then_address() {
-    let (data, a, _, _) = three();
-    let mut open_tabs = data.open;
-    open_tabs[0].pinned_key = Some("pin".into());
-    let (found, kind) =
-        tab_for_remote(&open_tabs, "https://elsewhere.example/", None, Some("pin")).unwrap();
-    assert_eq!(found.id, a.id);
-    assert_eq!(kind, PinnedMatchKind::MovedOn);
-    let (_, kind) = tab_for_remote(&open_tabs, "https://b.example/", None, None).unwrap();
-    assert_eq!(kind, PinnedMatchKind::SameAddress);
 }
 
 #[derive(Clone, Debug)]

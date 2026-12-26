@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import "./lib/scratch-git.mjs";
+
+const setForAnotherRepository = execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).trim().split("\n");
+for (const name of [...setForAnotherRepository, "ARDIA_DESIGN_BASE"]) delete process.env[name];
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const notWindows = { skip: process.platform === "win32" && "drives a bash script" };
+
+function lint(t, brokenRule, ...args) {
+  const tree = mkdtempSync(join(tmpdir(), "lint-patterns-"));
+  t.after(() => rmSync(tree, { recursive: true, force: true }));
+  mkdirSync(join(tree, "scripts"));
+  mkdirSync(join(tree, "bin"));
+  mkdirSync(join(tree, "crates"));
+  cpSync(join(root, "scripts/lint-patterns.sh"), join(tree, "scripts/lint-patterns.sh"));
+  cpSync(join(root, "tools/lint-rules/design-system.cjs"), join(tree, "tools/lint-rules/design-system.cjs"));
+  execFileSync("git", ["init", "-q", tree]);
+  execFileSync("git", ["-C", tree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+  writeFileSync(
+    join(tree, "bin/ast-grep"),
+    `#!/bin/bash
+echo "$1" >> "${join(tree, "calls")}"
+if [ "$1" = test ]; then
+  echo "PASS a-good-rule  ..."
+  [ -z "${brokenRule}" ] || { echo "FAIL ${brokenRule}  .M"; exit 4; }
+fi
+`,
+  );
+  chmodSync(join(tree, "bin/ast-grep"), 0o755);
+  const result = spawnSync("bash", [join(tree, "scripts/lint-patterns.sh"), ...args, "crates"], { encoding: "utf8", env: { ...process.env, PATH: `${join(tree, "bin")}:${process.env.PATH}` } });
+  const calls = join(tree, "calls");
+  return { ...result, calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [] };
+}
+
+test("a rule that fails its own test fails the lint, with or without --test", notWindows, (t) => {
+  for (const args of [[], ["--test"]]) {
+    const { status, stdout, stderr, calls } = lint(t, "a-new-rule", ...args);
+    assert.equal(status, 1, stderr);
+    assert.match(stdout, /^FAIL a-new-rule/m);
+    assert.doesNotMatch(stdout, /PASS/);
+    assert.match(stderr, /fails its own test/);
+    assert.deepEqual(calls, ["test"], "nothing is scanned with a broken rule");
+  }
+});
+
+test("with every rule test passing the lint goes on to scan, with or without --test", notWindows, (t) => {
+  for (const args of [[], ["--test"]]) {
+    const { status, stdout, stderr, calls } = lint(t, "", ...args);
+    assert.equal(status, 0, stderr);
+    assert.match(stdout, /lint-patterns: 0 error\(s\)/);
+    assert.deepEqual(calls, ["test", "scan"]);
+  }
+});

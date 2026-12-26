@@ -217,62 +217,6 @@ pub struct SharedTab {
     pub selecting: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PinnedMatchKind {
-    Tied,
-    MovedOn,
-    SameAddress,
-}
-
-#[must_use]
-pub fn tab_for_remote<'a>(
-    open: &'a [Tab],
-    url: &str,
-    space_id: Option<&str>,
-    pinned_key: Option<&str>,
-) -> Option<(&'a Tab, PinnedMatchKind)> {
-    let in_space: Vec<&Tab> = open
-        .iter()
-        .filter(|t| t.space_id.as_deref() == space_id)
-        .collect();
-    if let Some(key) = pinned_key {
-        let tied = in_space
-            .iter()
-            .filter(|t| t.pinned_key.as_deref() == Some(key))
-            .fold(None, |best: Option<&Tab>, tab| match best {
-                Some(best) if best.last_active_ms >= tab.last_active_ms => Some(best),
-                _ => Some(tab),
-            });
-        if let Some(tied) = tied {
-            let kind = if tied.url == url {
-                PinnedMatchKind::Tied
-            } else {
-                PinnedMatchKind::MovedOn
-            };
-            return Some((tied, kind));
-        }
-    }
-    in_space
-        .into_iter()
-        .find(|t| t.url == url && (pinned_key.is_none() || t.pinned_key.is_none()))
-        .map(|t| (t, PinnedMatchKind::SameAddress))
-}
-
-#[must_use]
-pub fn tab_matches_query(tab: &Tab, query: &str) -> bool {
-    let needle = ardia_browsing_core::text::fold_diacritics(query.trim());
-    if needle.is_empty() {
-        return true;
-    }
-    let title = if tab.is_private {
-        format!("Incognito {}", tab.title)
-    } else {
-        tab.title.clone()
-    };
-    ardia_browsing_core::text::fold_diacritics(&title).contains(&needle)
-        || ardia_browsing_core::text::fold_diacritics(&tab.url).contains(&needle)
-}
-
 mod archive;
 mod arrange;
 mod lifecycle;

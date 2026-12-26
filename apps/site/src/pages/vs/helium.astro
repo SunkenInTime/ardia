@@ -8,6 +8,7 @@ import Closing from "../../components/Closing.astro";
 import Footer from "../../components/Footer.astro";
 import { BENCH_METHOD } from "../../data/bench";
 import { compareAgainst } from "../../data/benchCompare";
+import { highlight, including, result } from "../../data/highlights";
 import { aboutArdiaPage, breadcrumbs, faqPageJsonLd } from "../../data/jsonLd";
 
 const home = homeUrl(Astro.site);
@@ -25,10 +26,15 @@ const description =
   "Compare Ardia and Helium on tabs, privacy, extensions and sync. See measured startup time, memory use and power consumption on the same Mac.";
 
 const highlights = [
-  { figure: launchWin?.deltaText ?? "1.6× faster", label: `Cold launch to window (${launchWin?.ardiaText} vs ${launchWin?.rivalText})` },
-  ...(mem1 ? [{ figure: mem1.deltaText, label: `1 tab open (${mem1.ardiaText} vs ${mem1.rivalText})` }] : []),
-  { figure: powerScroll?.deltaText ?? "46% less power", label: `Active scrolling (${powerScroll?.ardiaText} vs ${powerScroll?.rivalText})` },
-  { figure: powerSwitch?.deltaText ?? "21% less power", label: `Tab switching (${powerSwitch?.ardiaText} vs ${powerSwitch?.rivalText})` },
+  ...highlight(launchWin, "Cold launch to window"),
+  ...highlight(mem1, "1 tab open"),
+  ...highlight(powerScroll, "Active scrolling"),
+  ...highlight(powerSwitch, "Tab switching"),
+];
+const results = [
+  ...result(launchWin, "cold launch"),
+  ...result(mem1, "at 1 tab"),
+  ...(powerScroll ? [`${powerScroll.deltaText} while scrolling`] : []),
 ];
 
 const featureRows = [
@@ -50,7 +56,7 @@ const faq = [
   },
   {
     question: "How does Ardia perform against Helium?",
-    answer: `On ${cmp.machine} (${cmp.date}), Ardia beat Helium in ${cmp.wins} of ${cmp.total} interleaved tests — including ${launchWin?.deltaText} cold launch (${launchWin?.ardiaText} vs ${launchWin?.rivalText})${mem1 ? `, ${mem1.deltaText} at 1 tab (${mem1.ardiaText} vs ${mem1.rivalText})` : ""} and ${powerScroll?.deltaText} while scrolling.`,
+    answer: `On ${cmp.machine} (${cmp.date}), Ardia beat Helium in ${cmp.wins} of ${cmp.total} interleaved tests${including(results, "en-GB")}.`,
   },
   {
     question: "What does Ardia add to Helium’s foundation?",

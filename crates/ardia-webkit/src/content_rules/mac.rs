@@ -20,13 +20,20 @@ use super::scripts::Scripts;
 use ardia_content_rules::compile_guard::{self, CompileMarker};
 use ardia_content_rules::user_filters::{self, Bisect, RejectedUserFilters, UserFilters};
 use ardia_content_rules::{
-    Bundled, FOLDER, Settings, assemble, complete_set, host_of, identifiers, key, note_change,
-    read_settings, stale, trusted, wanted_rulesets, write_settings,
+    Bundled, FOLDER, Settings, assemble, complete_set, filter_files, host_of, identifiers, key,
+    note_change, read_settings, stale, trusted, wanted_rulesets,
 };
 
+mod compiling;
+mod helper;
 mod isolation;
+mod saves;
 mod submission;
+use compiling::compile_lists;
+pub use helper::enter_if_requested;
 use isolation::isolate_uncompiled;
+use saves::{remove_marker, save_marker, save_rejected, save_settings};
+pub use saves::{unfinished_saves, use_user_filters, user_filters_text};
 use submission::Gather;
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -133,7 +140,9 @@ struct Blocker {
     user_files: Option<UserFiles>,
     begin_waiting: bool,
     user_edited: bool,
-    compile_marker: Option<CompileMarker>,
+    compile_guard: compile_guard::Guard,
+    turns: saves::InOrder,
+    helper_ends: Option<CompileMarker>,
 }
 
 #[derive(Default)]
@@ -144,17 +153,10 @@ struct UserFiles {
 }
 
 fn read_user_files(base: &Path) -> UserFiles {
-    let user = std::fs::read(base.join("user-filters.json"))
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default();
-    let rejected = std::fs::read(base.join("user-filters-rejected.json"))
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok());
     let _ = std::fs::create_dir_all(base.join("Store"));
     UserFiles {
-        user,
-        rejected,
+        user: filter_files::read(base),
+        rejected: filter_files::read_rejected(base),
         compile_marker: compile_guard::read(base),
     }
 }
@@ -260,7 +262,7 @@ fn begin() {
 
 fn finish_begin(b: &mut Blocker, files: UserFiles) {
     load_settings(b);
-    b.compile_marker = files.compile_marker;
+    b.compile_guard = compile_guard::Guard::new(files.compile_marker);
     b.bundled = b.rules_directory.as_deref().and_then(Bundled::read);
     if b.base.is_some() {
         if !b.user_edited {
@@ -271,15 +273,10 @@ fn finish_begin(b: &mut Blocker, files: UserFiles) {
             b.last_error = Some(message);
         }
     }
-    b.store = b.base.as_ref().and_then(|base| {
-        let folder = base.join("Store");
-        let url = NSURL::fileURLWithPath_isDirectory(
-            &NSString::from_str(&folder.to_string_lossy()),
-            true,
-        );
-        let mtm = MainThreadMarker::new()?;
-        unsafe { WKContentRuleListStore::storeWithURL(Some(&url), mtm) }
-    });
+    b.store = b
+        .base
+        .as_ref()
+        .and_then(|base| compiling::open_store(&base.join("Store")));
 }
 
 pub fn attach(controller: &WKUserContentController) {
@@ -335,49 +332,6 @@ pub fn strict_blocks(url: &str, initiator: Option<&str>, store: &str) -> bool {
     })
 }
 
-pub fn user_filters_text(text: String) {
-    let carried = crate::counted::carried();
-    std::thread::spawn(move || {
-        let _counting = carried.enter();
-        let empty = text.trim().is_empty();
-        let parsed = if empty {
-            UserFilters::default()
-        } else {
-            user_filters::parse(&text)
-        };
-        on_main(move || use_user_filters(parsed));
-    });
-}
-
-fn use_user_filters(parsed: UserFilters) {
-    let base = with(|b| {
-        if parsed.digest == b.user.digest {
-            return None;
-        }
-        b.user_edited = true;
-        b.user = parsed.clone();
-        Some(b.base.clone())
-    });
-    let Some(base) = base else {
-        return;
-    };
-    if let Some(base) = base {
-        std::thread::spawn(move || {
-            let _ = std::fs::create_dir_all(&base);
-            let file = base.join("user-filters.json");
-            if parsed == UserFilters::default() {
-                let _ = std::fs::remove_file(file);
-            } else if let Ok(data) = serde_json::to_vec(&parsed) {
-                let _ = std::fs::write(file, data);
-            }
-        });
-    }
-    if with(|b| b.began) {
-        reselect();
-        apply_all();
-    }
-}
-
 pub fn pass_strict(url: &str, store: &str) {
     let host = host_of(url);
     if host.is_empty() {
@@ -419,13 +373,6 @@ pub fn is_filtering() -> bool {
     with(|b| b.settings.enabled && !b.lists.is_empty())
 }
 
-pub fn blocking_enabled() -> bool {
-    with(|b| {
-        load_settings(b);
-        b.settings.enabled
-    })
-}
-
 pub fn when_ready(seconds: f64, then: Box<dyn FnOnce()>) {
     begin();
     if with(|b| (b.ready && b.extras_ready) || !b.configured) {
@@ -464,6 +411,7 @@ pub fn state() -> Value {
             "rulesets": wanted_rulesets(b.bundled.as_ref(), &b.settings),
             "allowedHosts": b.settings.allowed_hosts,
             "compileMs": b.last_compile_ms,
+            "helperLists": helper::stored_lists(),
             "error": b.last_error,
             "version": b.bundled.as_ref().map(|x| x.version.clone()).unwrap_or_default(),
             "strictHosts": b.active.as_ref().map_or(0, |e| e.strict.host_count()),
@@ -491,14 +439,12 @@ pub fn settings_changed(info: Value) {
             return None;
         }
         b.settings = next.clone();
-        Some((b.base.clone(), next, b.began))
+        Some((next, b.began))
     });
-    let Some((base, next, began)) = changed else {
+    let Some((next, began)) = changed else {
         return;
     };
-    if let Some(base) = base {
-        std::thread::spawn(move || write_settings(&base, &next));
-    }
+    save_settings(next);
     if began {
         reselect();
         apply_all();
@@ -770,7 +716,7 @@ fn look_up(identifiers: Vec<String>, wanted: String, rulesets: Vec<String>) {
                     Some(list) => {
                         g.found.insert(index, list);
                     }
-                    None => g.failure = Some("missing".into()),
+                    None => g.failure = Some(compiling::Failure::Refused("missing".into())),
                 }
                 g.left -= 1;
                 g.left == 0
@@ -800,142 +746,50 @@ fn look_up(identifiers: Vec<String>, wanted: String, rulesets: Vec<String>) {
 }
 
 fn compile(rulesets: Vec<String>, wanted: String) {
+    if with(|b| b.desired_key != wanted) {
+        with(|b| b.loading_key = None);
+        reselect();
+        return;
+    }
     let (Some(_), Some(directory)) = (store(), with(|b| b.rules_directory.clone())) else {
         finish_loading(wanted, None);
         return;
     };
-    let Some(attempt) = with(|b| compile_guard::next_attempt(b.compile_marker.as_ref(), &wanted))
-    else {
-        log::warn!("[blocker] skipping WebKit rules {wanted}: earlier compiles never finished");
-        with(|b| b.last_error = Some(compile_guard::GAVE_UP.into()));
-        finish_loading(wanted, None);
-        return;
-    };
-    let base = with(|b| {
-        b.compile_marker = Some(attempt.clone());
-        b.base.clone()
-    });
     let started = Instant::now();
     let user = with(|b| user_filters::user_key(&b.user, b.rejected_user.as_ref()).1);
     let carried = crate::counted::carried();
     std::thread::spawn(move || {
         let _counting = carried.enter();
-        if let Some(base) = base {
-            compile_guard::write(&base, &attempt);
-        }
         let encoded = assemble(&rulesets, &directory, &user);
         on_main(move || compile_lists(rulesets, wanted, encoded, started, user));
     });
 }
 
-fn compile_finished(wanted: &str) {
-    let base = with(|b| {
-        if b.compile_marker
-            .as_ref()
-            .is_some_and(|marker| marker.key == wanted)
-        {
-            b.compile_marker = None;
-        }
-        b.base.clone()
+fn compile_again(rulesets: Vec<String>, wanted: String) {
+    app_compile_ended(&wanted);
+    let ended = with(|b| {
+        b.helper_ends = compile_guard::next_attempt(b.helper_ends.as_ref(), &wanted);
+        b.helper_ends.as_ref().map(|ends| ends.attempts)
     });
-    if let Some(base) = base {
-        compile_guard::clear(&base, wanted);
-    }
-}
-
-fn compile_lists(
-    rulesets: Vec<String>,
-    wanted: String,
-    encoded: Vec<String>,
-    started: Instant,
-    user: Vec<ardia_content_rules::packer::NetworkRule>,
-) {
-    let user = Rc::new(user);
-    let Some(store) = store() else {
-        compile_finished(&wanted);
-        return;
-    };
-    if encoded.is_empty() {
-        compile_finished(&wanted);
-        with(|b| b.last_error = Some(format!("no rules for {}", rulesets.join(","))));
+    let given_up = ended.is_none_or(|ended| ended >= compile_guard::MOST_UNFINISHED_ATTEMPTS);
+    if given_up && with(|b| b.desired_key == wanted) {
+        with(|b| b.last_error = Some(compiling::Failure::Ended.to_string()));
         finish_loading(wanted, None);
         return;
     }
-    let total = encoded.len();
-    let names = Rc::new(identifiers(&wanted, total));
-    let gather = Gather::new(total);
-    let submit = move |index: usize, json: &str, finished: submission::Submission| {
-        let gather = gather.clone();
-        let wanted = wanted.clone();
-        let all_names = names.clone();
-        let rulesets = rulesets.clone();
-        let user = user.clone();
-        let finished = RefCell::new(Some(finished));
-        let handler = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
-            if let Some(finished) = finished.borrow_mut().take() {
-                finished();
-            }
-            let done = {
-                let mut g = gather.borrow_mut();
-                match unsafe { Retained::retain(list) } {
-                    Some(list) => {
-                        g.found.insert(index, list);
-                    }
-                    None => {
-                        if g.failure.is_none() {
-                            let text = unsafe { error.as_ref() }
-                                .map(|e| e.localizedDescription().to_string())
-                                .unwrap_or_else(|| "failed".into());
-                            g.failure = Some(text);
-                        }
-                    }
-                }
-                g.left -= 1;
-                g.left == 0
-            };
-            if !done {
-                return;
-            }
-            compile_finished(&wanted);
-            let ms = started.elapsed().as_secs_f64() * 1000.0;
-            with(|b| b.last_compile_ms = ms);
-            let (failure, lists) = {
-                let mut g = gather.borrow_mut();
-                let lists: Vec<_> = (0..total).filter_map(|i| g.found.remove(&i)).collect();
-                (g.failure.take(), lists)
-            };
-            if let Some(failure) = failure {
-                log::warn!("[blocker] WebKit rules didn't compile: {failure}");
-                if !user.is_empty() {
-                    isolate_uncompiled(user.to_vec(), failure, wanted.clone());
-                    return;
-                }
-                with(|b| b.last_error = Some(failure));
-                finish_loading(wanted.clone(), None);
-                return;
-            }
-            log::info!(
-                "[blocker] WebKit rules for {} compiled in {ms:.0} ms",
-                rulesets.join(",")
-            );
-            let previous = with(|b| {
-                b.last_error = user_filters::rejection_message(&b.user, b.rejected_user.as_ref());
-                b.lists_key.clone()
-            });
-            finish_loading(wanted.clone(), Some(lists));
-            if with(|b| b.lists_key == wanted) {
-                remove_stale(all_names.iter().cloned().collect(), previous);
-            }
-        });
-        unsafe {
-            store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
-                Some(&NSString::from_str(&names[index])),
-                Some(&NSString::from_str(json)),
-                Some(&handler),
-            )
-        };
-    };
-    submission::submit_lists(encoded, submit);
+    compile(rulesets, wanted);
+}
+
+fn rules_loaded(wanted: &str) {
+    if with(|b| b.compile_guard.finished(wanted)) {
+        remove_marker();
+    }
+}
+
+fn app_compile_ended(wanted: &str) {
+    if with(|b| b.compile_guard.ended(wanted)) {
+        remove_marker();
+    }
 }
 
 fn remove_stale(current: BTreeSet<String>, previous: String) {
@@ -958,10 +812,15 @@ fn remove_stale(current: BTreeSet<String>, previous: String) {
 }
 
 fn finish_loading(wanted: String, made: Option<Vec<Retained<WKContentRuleList>>>) {
+    if made.is_some() {
+        rules_loaded(&wanted);
+    }
     let install_now = with(|b| {
         b.loading_key = None;
         if made.is_none() {
             b.failed_key = Some(wanted.clone());
+        } else {
+            b.helper_ends = None;
         }
         wanted == b.desired_key
     });

@@ -1,7 +1,5 @@
 use super::*;
-use ardia_engine::BrowsingDataKind;
 use ardia_state::actions::Action;
-use ardia_ui::ClearBrowsingData;
 
 #[test]
 fn archives_are_told_apart_from_other_downloads() {
@@ -236,20 +234,6 @@ fn download_progress_is_counted_each_time_a_running_download_shows_new_numbers()
 }
 
 #[test]
-fn site_data_clears_cookies_and_cache() {
-    let request = ClearBrowsingData {
-        history: false,
-        site_data: true,
-        since: None,
-        started_at: 0,
-    };
-    assert_eq!(
-        browsing_data_kinds(&request),
-        vec![BrowsingDataKind::SiteData, BrowsingDataKind::Cache]
-    );
-}
-
-#[test]
 fn an_unverifiable_supplied_trash_landing_fails_closed() {
     let _started = crate::telemetry::test_client::start(true);
     let dir = tempfile::tempdir().expect("dir");
@@ -316,4 +300,12 @@ fn an_unverifiable_supplied_trash_landing_fails_closed() {
         "a move nothing can check never stands for an unrecorded download"
     );
     assert_eq!(taken(TRASH_LANDING_UNKNOWN), 1);
+}
+
+#[test]
+fn a_refused_clear_never_waits_for_an_app_that_is_gone() {
+    use futures::FutureExt;
+    let gone = std::sync::Weak::new();
+    let waited = AppCoordinator::engine_events_applied(&gone).now_or_never();
+    assert_eq!(waited, Some(()));
 }

@@ -31,7 +31,9 @@ use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::new_tab_pages::stale_home_placeholder;
 
 mod back;
+mod confirm;
 mod home;
+mod sleep;
 
 pub use back::confirm_for_back;
 use back::{LeftPages, MoveKey};
@@ -100,6 +102,7 @@ pub struct ConfirmRequest {
     pub confirm: String,
     pub cancel: String,
     pub destructive: bool,
+    pub keeps_open_dialog: bool,
 }
 
 impl ConfirmRequest {
@@ -188,6 +191,7 @@ pub struct WebKitBook {
     left_pages: Vec<LeftPages>,
     real_can_go_back: HashMap<TabId, bool>,
     webkit_sites: HashMap<TabId, String>,
+    typed_in: HashSet<TabId>,
     pub(crate) profile_binding_epochs: HashMap<ProfileId, u64>,
     pub(crate) committed_sites: super::site_sync::WebKitVisits,
     policies_loaded: bool,
@@ -430,7 +434,7 @@ impl AppCoordinator {
         bridge.webkit.reported_urls.remove(tab);
         bridge.webkit.webkit_sites.remove(tab);
         bridge.clear_tab_icon(tab);
-        bridge.take_theme_stale(tab);
+        bridge.leave_page_theme(tab);
         drop(bridge);
         self.clear_recorded_visit(tab);
         self.mark_dirty();
@@ -488,7 +492,8 @@ impl AppCoordinator {
                 .collect()
         };
         for tab in gone {
-            self.close_webkit_page(&tab);
+            self.forget_webkit_page(&tab);
+            self.leave_webkit_page(&tab);
             let mut bridge = self.bridge.lock();
             bridge.webkit.offers.remove(&tab);
             bridge.webkit.pending_moves.remove(&tab);
@@ -562,25 +567,6 @@ impl AppCoordinator {
             .stores
             .get(&listed.id)
             .is_some_and(|bound| *bound != wanted)
-    }
-
-    fn webkit_page_rests(&self, listed: &ardia_state::tabs::Tab, shown: &HashSet<TabId>) -> bool {
-        if shown.contains(&listed.id) {
-            return false;
-        }
-        match listed.page.kind {
-            ardia_state::model::PageKind::Frozen { .. } => true,
-            ardia_state::model::PageKind::Asleep => {
-                if self.tab_in_use(listed) {
-                    log::info!("{} stays awake: it's busy", listed.id);
-                    self.mark_page_awake(listed);
-                    false
-                } else {
-                    true
-                }
-            }
-            _ => false,
-        }
     }
 
     pub(crate) fn webkit_views(&self, tab: &TabId) -> Option<HostTabView> {
@@ -927,7 +913,8 @@ impl AppCoordinator {
                 held,
                 url,
                 background,
-            } => self.adopt_webkit_popup(&listed, &held, url, background),
+                click,
+            } => self.adopt_webkit_popup(&listed, &held, url, background, click),
             WebKitEvent::WindowClose => {
                 let _ = self.dispatch_action(Action::CloseTabs {
                     tabs: vec![tab],
@@ -951,23 +938,6 @@ impl AppCoordinator {
             }
             WebKitEvent::ProtectedMedia { .. } | WebKitEvent::Unsaved(_) => {}
         }
-    }
-
-    fn adopt_webkit_popup(
-        &self,
-        opener: &ardia_state::tabs::Tab,
-        held: &str,
-        url: String,
-        background: bool,
-    ) {
-        self.adopt_held_tab(
-            opener.window_id.clone(),
-            opener.profile_id.clone(),
-            Some(opener.id.clone()),
-            held,
-            url,
-            background,
-        );
     }
 
     pub(crate) fn adopt_held_tab(
@@ -1005,8 +975,12 @@ impl AppCoordinator {
         if by_page && !background {
             self.note_link_tab_in_front(&window, &made, "foreground");
         }
+        self.give_held_page(&made, held, &url);
+    }
+
+    pub(super) fn give_held_page(&self, made: &TabId, held: &str, url: &str) {
         let state = self.store().snapshot();
-        match self.webkit_spec(&state, &made) {
+        match self.webkit_spec(&state, made) {
             Some(spec) if !page::held_in_store(held, &spec.profile, spec.private) => {
                 log::info!(
                     "{made} opens fresh: its WebKit popup belongs to another profile's store"
@@ -1027,7 +1001,7 @@ impl AppCoordinator {
                 if page::adopt_held(held, spec).is_none() {
                     log::debug!("{made} couldn't take its WebKit popup");
                 } else {
-                    self.arrived_on_first_page(&made, &url);
+                    self.arrived_on_first_page(made, url);
                 }
             }
             None => page::drop_held(held),
@@ -2044,32 +2018,6 @@ impl AppCoordinator {
         )
     }
 
-    pub(crate) fn ask_confirmation(
-        &self,
-        window: Option<WindowId>,
-        question: ardia_ui::host::Confirmation,
-        cancel: &str,
-    ) -> oneshot::Receiver<bool> {
-        let (answer, reply) = oneshot::channel();
-        let id = {
-            let mut bridge = self.bridge.lock();
-            bridge.webkit.next_confirm += 1;
-            let id = bridge.webkit.next_confirm;
-            bridge.webkit.confirms.insert(id, answer);
-            id
-        };
-        self.effect(ShellEffect::Confirm(ConfirmRequest {
-            id,
-            window,
-            title: question.title,
-            message: question.message,
-            confirm: question.confirm,
-            cancel: cancel.to_owned(),
-            destructive: question.destructive,
-        }));
-        reply
-    }
-
     pub fn unanswered_confirm(&self, id: u64) {
         let waiting = self.bridge.lock().webkit.confirms.remove(&id);
         if waiting.is_some() {
@@ -2906,6 +2854,7 @@ pub(super) fn retain_open_webkit_tabs(book: &mut WebKitBook, state: &BrowserStat
     book.left_pages.retain(|left| open(&left.tab));
     book.real_can_go_back.retain(|tab, _| open(tab));
     book.webkit_sites.retain(|tab, _| open(tab));
+    book.typed_in.retain(open);
     book.cooling.retain(open);
     book.pending_moves.retain(|tab, _| open(tab));
     book.last_moved.retain(|tab, _| open(tab));

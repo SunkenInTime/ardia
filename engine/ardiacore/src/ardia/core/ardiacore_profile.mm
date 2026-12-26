@@ -17,10 +17,7 @@
 #include "base/strings/sys_string_conversions.h"
 #include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/time/time.h"
-#include "chrome/browser/ardia/ac_storage_clears.h"
 #include "chrome/browser/ardia/ac_container_partitions.h"
-#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
 #include "chrome/browser/profiles/profile.h"
@@ -28,7 +25,6 @@
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
-#include "content/public/browser/browsing_data_remover.h"
 #include "content/public/browser/spare_render_process_host_manager.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
@@ -79,47 +75,6 @@ void SetBoolPref(Profile* profile, const char* name, bool value) {
     profile->GetPrefs()->SetBoolean(name, value);
   }
 }
-
-class BrowsingDataDone : public content::BrowsingDataRemover::Observer {
- public:
-  BrowsingDataDone(content::BrowsingDataRemover* remover,
-                   void (^completion)(void),
-                   base::WeakPtr<Profile> profile,
-                   uint64_t mask,
-                   base::Time begin)
-      : completion_(completion),
-        profile_(std::move(profile)),
-        mask_(mask),
-        begin_(begin) {
-    observation_.Observe(remover);
-  }
-  void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
-    observation_.Reset();
-    if (!profile_) {
-      Finish();
-      return;
-    }
-    ardia::ClearContainerPartitions(
-        profile_.get(), mask_, begin_, std::string(),
-        base::BindOnce(&BrowsingDataDone::Finish, base::Unretained(this)));
-  }
-
-  void Finish() {
-    if (completion_) {
-      completion_();
-    }
-    delete this;
-  }
-
- private:
-  void (^completion_)(void);
-  base::WeakPtr<Profile> profile_;
-  uint64_t mask_;
-  base::Time begin_;
-  base::ScopedObservation<content::BrowsingDataRemover,
-                          content::BrowsingDataRemover::Observer>
-      observation_{this};
-};
 
 }
 
@@ -293,53 +248,6 @@ bool IsProfileDeleting(const Profile* profile) {
                                   ? prefetch::PreloadPagesState::kStandardPreloading
                                   : prefetch::PreloadPagesState::kNoPreloading);
   }
-}
-
-- (void)clearBrowsingData:(NSArray<NSString*>*)types
-                    since:(NSDate*)since
-               completion:(void (^)(void))completion {
-  uint64_t mask = 0;
-  for (NSString* type in types) {
-    if ([type isEqualToString:@"history"]) {
-      mask |= chrome_browsing_data_remover::DATA_TYPE_HISTORY;
-    } else if ([type isEqualToString:@"siteData"]) {
-      mask |= chrome_browsing_data_remover::DATA_TYPE_SITE_DATA;
-    } else if ([type isEqualToString:@"cache"]) {
-      mask |= content::BrowsingDataRemover::DATA_TYPE_CACHE;
-    } else if ([type isEqualToString:@"downloads"]) {
-      mask |= content::BrowsingDataRemover::DATA_TYPE_DOWNLOADS;
-    }
-  }
-  if (!_profile || !mask) {
-    if (completion) {
-      completion();
-    }
-    return;
-  }
-  const bool fences =
-      (mask & (content::BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE |
-              content::BrowsingDataRemover::DATA_TYPE_COOKIES)) != 0;
-  if (fences) {
-    ardia::StateFor<ardia::StorageClears>(_profile.get()).BeganEverySite();
-  }
-  base::WeakPtr<Profile> fenced = fences ? _profile : base::WeakPtr<Profile>();
-  void (^finished)(void) = completion;
-  completion = ^{
-    if (fenced) {
-      ardia::StateFor<ardia::StorageClears>(fenced.get()).EndedEverySite();
-    }
-    if (finished) {
-      finished();
-    }
-  };
-  content::BrowsingDataRemover* remover = _profile->GetBrowsingDataRemover();
-  const base::Time begin =
-      since ? base::Time::FromSecondsSinceUnixEpoch(since.timeIntervalSince1970)
-            : base::Time();
-  remover->RemoveAndReply(begin, base::Time::Max(), mask,
-                          content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
-                          new BrowsingDataDone(remover, completion, _profile,
-                                               mask, begin));
 }
 
 - (void)clearContainer:(NSString*)container

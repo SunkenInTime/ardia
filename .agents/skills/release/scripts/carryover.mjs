@@ -6,7 +6,6 @@ import { launch, listenerPids, sleep, uboIdOf } from "../../../../scripts/lib/in
 import { openFilesOfTree } from "../../../../scripts/lib/open-files.mjs";
 
 const [phase, app, home, port, origin, extra, out] = process.argv.slice(2);
-const here = path.dirname(new URL(import.meta.url).pathname);
 const bundleId = execFileSync("/usr/libexec/PlistBuddy", ["-c", "Print :CFBundleIdentifier", `${app}/Contents/Info.plist`]).toString().trim();
 const docs = path.join(home, "Library/Application Support", bundleId);
 let instance = null;
@@ -21,7 +20,7 @@ if (previousBuild && !fs.existsSync(path.join(docs, "onboarding.json")))
 async function start(scratchDataDir, logName) {
   try {
     instance = await launch(app, {
-      data: docs, port, js: "none", ready: false, probe: true, log: path.join(path.dirname(path.resolve(out)), logName),
+      data: docs, port, probe: true, log: path.join(path.dirname(path.resolve(out)), logName),
       env: { HOME: home, CFFIXED_USER_HOME: home, ...(scratchDataDir ? {} : { ARDIA_DATA_DIR: null }) }, test: { reauth: "granted" },
       switches: "--disable-backgrounding-occluded-windows", args: previousBuild ? ["--mute-audio"] : [],
     });

@@ -16,20 +16,15 @@ use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
 use crate::fs_modes::{EntryKind, EntryStamp};
 pub use crate::is_cloud_placeholder_attributes;
+pub use crate::swaps::is_staged_write;
+use crate::swaps::staged_name;
+
+#[path = "beneath/swap_wait.rs"]
+mod swap_wait;
 
 const READ_DIRECTORY: u32 = fs::FILE_LIST_DIRECTORY | fs::FILE_TRAVERSE | fs::FILE_READ_ATTRIBUTES;
 const SHARING: u32 = fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE;
 const MAX_NAME: usize = 255;
-const STAGED_WRITE_PREFIX: &str = ".replace-";
-
-pub fn is_staged_write(name: &str) -> bool {
-    name.strip_prefix(STAGED_WRITE_PREFIX).is_some_and(|rest| {
-        rest.len() == 32
-            && rest
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    })
-}
 
 pub struct Folder {
     file: File,
@@ -582,6 +577,17 @@ impl Folder {
         disposition: u32,
         kind: u32,
     ) -> io::Result<File> {
+        self.open_entry_shared(name, access, disposition, kind, SHARING)
+    }
+
+    fn open_entry_shared(
+        &self,
+        name: &str,
+        access: u32,
+        disposition: u32,
+        kind: u32,
+        sharing: u32,
+    ) -> io::Result<File> {
         let mut name = name_utf16(name)?;
         let byte_len = (2 * name.len()) as u16;
         let name = win::UNICODE_STRING {
@@ -606,7 +612,7 @@ impl Folder {
                 &mut result,
                 null(),
                 fs::FILE_ATTRIBUTE_NORMAL,
-                SHARING,
+                sharing,
                 disposition,
                 nt::FILE_SYNCHRONOUS_IO_NONALERT | nt::FILE_OPEN_REPARSE_POINT | kind,
                 null(),
@@ -670,12 +676,6 @@ impl Folder {
             nt::FILE_OPEN_IF,
             nt::FILE_NON_DIRECTORY_FILE,
         )
-    }
-
-    pub fn read_bounded(&self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
-        absent(self.open_regular(name))?
-            .map(|file| contents(file, limit))
-            .transpose()
     }
 
     pub fn read_path_bounded(&self, relative: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -840,7 +840,7 @@ impl Folder {
         if self.metadata_at(name)?.is_some_and(|meta| !meta.is_file()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let staged = format!("{STAGED_WRITE_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let staged = staged_name(name, uuid::Uuid::new_v4().as_u64_pair().1);
         let mut file = self.entry(
             &staged,
             fs::FILE_GENERIC_WRITE | fs::DELETE,
@@ -1164,7 +1164,7 @@ mod tests {
 
     #[test]
     fn only_the_exact_staged_write_names_count_as_leftovers() {
-        let staged = format!("{STAGED_WRITE_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let staged = staged_name("current", uuid::Uuid::new_v4().as_u64_pair().1);
         assert!(is_staged_write(&staged));
         assert!(!is_staged_write(".replace-"));
         assert!(!is_staged_write(

@@ -81,23 +81,6 @@ fn build_bookmarks(n: usize) -> (BookmarkTree, BookmarkId) {
     (tree, big_folder)
 }
 
-fn reference_frecency(entry: &HistoryEntry, now: Millis) -> f64 {
-    let weight = |at: Millis| match (now - at) / DAY_MS {
-        0..=3 => 100.0,
-        4..=13 => 70.0,
-        14..=30 => 50.0,
-        31..=89 => 30.0,
-        _ => 10.0,
-    };
-    let samples: Vec<Millis> = if entry.visit_times.is_empty() {
-        vec![entry.last_visit]
-    } else {
-        entry.visit_times.clone()
-    };
-    let mean = samples.iter().map(|&at| weight(at)).sum::<f64>() / samples.len() as f64;
-    mean * f64::from(entry.visits.max(1))
-}
-
 fn reference_recent(history: &History, limit: usize) -> Vec<String> {
     let mut list: Vec<&HistoryEntry> = history.entries().collect();
     list.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
@@ -127,7 +110,7 @@ fn linear_find_url<'a>(tree: &'a BookmarkTree, url: &str) -> Option<&'a Bookmark
 }
 
 #[test]
-fn history_top_sites_recent_search_and_frecency_match_reference_with_ties_and_unicode() {
+fn history_recent_and_search_match_reference_with_ties_and_unicode() {
     let mut entries = Vec::new();
     for i in 0..600 {
         let bucket = (i % 15) as i64;
@@ -154,46 +137,6 @@ fn history_top_sites_recent_search_and_frecency_match_reference_with_ties_and_un
         });
     }
     let history = History::from_entries(entries);
-
-    for entry in history.entries() {
-        assert_eq!(
-            entry.frecency(NOW).to_bits(),
-            reference_frecency(entry, NOW).to_bits()
-        );
-    }
-
-    for delta in [
-        -5 * DAY_MS,
-        -DAY_MS - 1,
-        -DAY_MS,
-        -DAY_MS + 1,
-        -1,
-        0,
-        1,
-        4 * DAY_MS - 1,
-        4 * DAY_MS,
-        14 * DAY_MS - 1,
-        14 * DAY_MS,
-        31 * DAY_MS - 1,
-        31 * DAY_MS,
-        90 * DAY_MS - 1,
-        90 * DAY_MS,
-        200 * DAY_MS,
-    ] {
-        let probe = HistoryEntry {
-            url: "https://boundary.example/".into(),
-            title: String::new(),
-            favicon: None,
-            visits: 3,
-            last_visit: NOW - delta,
-            visit_times: vec![NOW - delta],
-        };
-        assert_eq!(
-            probe.frecency(NOW).to_bits(),
-            reference_frecency(&probe, NOW).to_bits(),
-            "frecency boundary delta={delta}"
-        );
-    }
 
     for limit in [0, 1, 5, 20, 256, 300, 1000] {
         let got_recent: Vec<String> = history

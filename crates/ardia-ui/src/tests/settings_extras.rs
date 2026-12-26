@@ -15,6 +15,7 @@ use crate::host::{
 use crate::mock::{HostCall, MockUiHost};
 use crate::msg::Msg;
 use crate::onboarding::setup_code::{self, SetupChoices};
+use crate::plugins::model::{PluginRemoval, SecretsLeft};
 use crate::settings::SettingsWindowView;
 use crate::settings::subpages::Detail;
 use crate::{UiHost, bind_global_keybindings};
@@ -558,6 +559,90 @@ fn your_plugin_keeps_its_switch_while_the_official_one_of_the_same_name_is_not_i
     }
 }
 
+fn remove_with_a_slow_secret_store(
+    cx: &mut TestAppContext,
+    reason: Option<&str>,
+    answer: Option<&str>,
+) {
+    let host = MockUiHost::fresh();
+    host.set_official_plugins(
+        Some(vec![installed_cli(None)]),
+        Some("An install was asked for.".into()),
+    );
+    host.set_plugin_details(details());
+    host.set_confirm_answer(true);
+    let finish = host.hold_plugin_removal();
+    let handle = settings(cx, host.clone());
+    let said = |cx: &mut TestAppContext| {
+        handle.read_view(cx, |view, _| {
+            view.extras.official_failures.get("cli").cloned()
+        })
+    };
+    click(cx, handle.into(), "settings-pane:Plugins");
+    click(cx, handle.into(), "official:cli");
+    send(cx, handle, "settings:extras:remove:cli");
+    cx.run_until_parked();
+    handle.read_view(cx, |view, _| {
+        assert_eq!(view.extras.removing, ["cli"]);
+        assert_eq!(view.detail(), Some(&Detail::Plugin("cli".into())));
+    });
+    send(cx, handle, "settings:extras:install:cli");
+    send(cx, handle, "settings:extras:open:demo");
+    handle.read_view(cx, |view, _| {
+        assert!(view.extras.official_failures.is_empty());
+        assert_eq!(view.detail(), Some(&Detail::Plugin("demo".into())));
+    });
+
+    let (tell, left) = futures::channel::oneshot::channel();
+    let mut others = details();
+    others.retain(|detail| detail.name != "cli");
+    host.set_plugin_details(others);
+    finish
+        .send(PluginRemoval {
+            removed: true,
+            reason: reason.map(str::to_owned),
+            secrets: Some(SecretsLeft {
+                meanwhile: "They may still be there.".into(),
+                left,
+            }),
+        })
+        .unwrap();
+    cx.run_until_parked();
+    handle.read_view(cx, |view, _| {
+        assert!(view.extras.removing.is_empty());
+        assert_eq!(view.detail(), Some(&Detail::Plugin("demo".into())));
+    });
+    let with = |text: Option<&str>| {
+        let parts: Vec<&str> = reason.into_iter().chain(text).collect();
+        (!parts.is_empty()).then(|| parts.join(" "))
+    };
+    assert_eq!(said(cx), with(None), "a quick answer needs no warning");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10));
+    cx.run_until_parked();
+    assert_eq!(said(cx), with(Some("They may still be there.")));
+    tell.send(answer.map(str::to_owned)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(said(cx), with(answer));
+}
+
+#[gpui::test]
+fn settings_stays_usable_while_a_plugin_is_removed_and_says_later_what_was_left(
+    cx: &mut TestAppContext,
+) {
+    remove_with_a_slow_secret_store(cx, None, Some("The keyring refused."));
+}
+
+#[gpui::test]
+fn a_warning_about_waiting_secrets_goes_away_once_they_are_cleared(cx: &mut TestAppContext) {
+    remove_with_a_slow_secret_store(cx, None, None);
+}
+
+#[gpui::test]
+fn clearing_the_secrets_keeps_what_else_went_wrong(cx: &mut TestAppContext) {
+    remove_with_a_slow_secret_store(cx, Some("Its approval is still there."), None);
+}
+
 fn installed_cli(example: Option<&str>) -> OfficialPlugin {
     OfficialPlugin {
         name: "cli".into(),
@@ -753,7 +838,6 @@ fn a_plugin_that_failed_to_start_reads_on_can_be_turned_off_and_says_why(cx: &mu
 fn the_plugins_pane_has_no_second_access_switch_but_keeps_the_inspector(cx: &mut TestAppContext) {
     let (_, handle) = plugins_pane(cx);
     assert!(!shown(cx, handle.into(), "plugins-access"));
-    assert!(!shown(cx, handle.into(), "access-card:cli"));
     assert!(shown(cx, handle.into(), "plugins-inspector"));
 }
 

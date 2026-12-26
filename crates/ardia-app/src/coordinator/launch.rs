@@ -123,6 +123,8 @@ impl AppCoordinator {
         if !ardia_fs::durable::start_saving() {
             log::warn!("the thread that saves files couldn't start yet");
         }
+        #[cfg(test)]
+        crate::test_fixtures::app_starts();
         self.sync_control_server();
         self.load_last_tab_policy();
         self.report_cli_active_tab();

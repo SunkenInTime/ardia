@@ -1,12 +1,11 @@
 import { createFileRoute } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { PageHeader, Panel, Stat } from "@/components/blocks";
-import { DataTable } from "@/components/data-table";
+import { DataTable, VersionCell } from "@/components/data-table";
 import { FreezesPanel } from "@/components/freezes-panel";
 import { TrendSheetProvider, TrendTarget, type TrendOption, type TrendSpec } from "@/components/perf-trend";
 import { QuantileRows } from "@/components/quantiles";
 import { ListSkeleton, Loaded, StatsSkeleton, TableSkeleton, useRange, useSection } from "@/components/section";
-import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { rangeSentence } from "@/lib/compare";
 import { formatExact, formatMs } from "@/lib/format";
@@ -222,16 +221,7 @@ function Versions({ rows }: { rows: Row[] }) {
           key: "version",
           header: "Version",
           sort: (r) => r.version,
-          cell: (r) => (
-            <span className="flex items-center gap-1.5 font-mono text-[12px] whitespace-nowrap">
-              {r.version}
-              {r.nightly ? (
-                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
-                  nightly
-                </Badge>
-              ) : null}
-            </span>
-          ),
+          cell: (r) => <VersionCell version={r.version} nightly={r.nightly} />,
         },
         { key: "launches", header: "Launches", align: "right", sort: (r) => r.launch?.count ?? 0, cell: (r) => formatExact(r.launch?.count ?? 0) },
         ...METRICS.map((m) => ({ key: m.key, header: m.header, align: "right" as const, sort: (r: Row) => m.pick(r)?.p50 ?? -1, cell: (r: Row) => cell(r, m) })),

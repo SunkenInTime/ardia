@@ -10,6 +10,7 @@ pub(crate) use host::{post_plugin_frame, post_plugin_scripts};
 pub mod autofill;
 pub mod context_menu;
 pub mod link_menu;
+pub mod links;
 pub mod logins;
 pub mod media;
 pub mod notifications;

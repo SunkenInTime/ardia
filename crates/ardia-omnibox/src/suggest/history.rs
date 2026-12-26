@@ -101,6 +101,110 @@ impl SuggestionIndex {
         Some(new_hosts)
     }
 
+    pub fn refresh_redirect_rows(
+        &mut self,
+        old_rows: &[PageRow<'_>],
+        new_rows: &[PageRow<'_>],
+    ) -> Option<()> {
+        if self.order.is_some() || self.history.len() + self.suffix.len() > 256 {
+            return None;
+        }
+        let same_row = |a: &PageRow<'_>, b: &PageRow<'_>| {
+            a.url == b.url
+                && a.title == b.title
+                && a.favicon == b.favicon
+                && a.visits == b.visits
+                && a.last_visit == b.last_visit
+        };
+        let old_by_url: std::collections::HashMap<&str, &PageRow<'_>> =
+            old_rows.iter().map(|r| (r.url, r)).collect();
+        let new_urls: HashSet<&str> = new_rows.iter().map(|r| r.url).collect();
+        if old_rows.iter().any(|r| !new_urls.contains(r.url)) {
+            return None;
+        }
+        let changed: Vec<&PageRow<'_>> = new_rows
+            .iter()
+            .filter(|r| !old_by_url.get(r.url).is_some_and(|old| same_row(old, r)))
+            .collect();
+        if changed.is_empty() {
+            return Some(());
+        }
+        let mut key_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::with_capacity(new_rows.len());
+        for row in new_rows {
+            *key_counts.entry(super::page_key(row.url)).or_insert(0) += 1;
+        }
+        let mut pending = Vec::with_capacity(changed.len());
+        let has_mark_suffix = self.suffix.iter().flat_map(|r| r.clone()).any(|i| {
+            self.pages
+                .get(i)
+                .is_some_and(|p| !self.redirect_keys.contains(p.key.as_ref()))
+        });
+        for row in changed {
+            let saved = SavedRow::of(row);
+            let key = saved.key();
+            if key_counts.get(key.as_ref()).copied().unwrap_or(0) > 1 {
+                return None;
+            }
+            let slash = saved.slash();
+            let at = self.by_key.get(&key).copied();
+            if at.is_none() && has_mark_suffix {
+                return None;
+            }
+            let in_history = at.is_some_and(|i| self.history.iter().any(|r| r.contains(&i)));
+            if in_history {
+                let i = at?;
+                if old_by_url.contains_key(row.url)
+                    && self.pages.get(i)?.url.as_ref() != row.url
+                    && self.visits_at.contains_key(&slash)
+                {
+                    return None;
+                }
+                pending.push((at, true, None, key, slash, saved));
+                continue;
+            }
+            let mut c = Candidate::from_saved(&saved, row.last_visit, key.clone());
+            if let Some(i) = at {
+                let old = self.pages.get(i)?;
+                if old.url != saved.url
+                    && (super::with_root_slash(&old.url) != slash.as_ref()
+                        || old.host_lower != c.host_lower)
+                {
+                    return None;
+                }
+                if old.bookmarked {
+                    c.bookmarked = true;
+                    if let Some(mark) = self
+                        .duplicate_marks
+                        .get(&c.key)
+                        .or_else(|| self.marks_at.get(&slash))
+                    {
+                        c.merge_mark(&Candidate::from_saved(mark, 0, c.key.clone()), &slash);
+                    }
+                }
+            }
+            pending.push((at, false, Some(c), key, slash, saved));
+        }
+        for (at, in_history, candidate, key, slash, saved) in pending {
+            self.redirect_keys.insert(key);
+            if in_history {
+                self.visits_at.entry(slash).or_insert(saved);
+                continue;
+            }
+            let c = candidate?;
+            if let Some(i) = at {
+                self.filters.set(i, &c, false);
+                *self.pages.get_mut(i)? = c;
+                self.visits_at.insert(slash, saved);
+            } else {
+                let idx = self.push(c);
+                self.append_suffix(idx);
+                self.visits_at.entry(slash).or_insert(saved);
+            }
+        }
+        Some(())
+    }
+
     fn append_history(&mut self, at: usize) {
         if let Some(last) = self.history.last_mut()
             && last.end == at
@@ -108,6 +212,16 @@ impl SuggestionIndex {
             last.end += 1;
         } else {
             self.history.push(at..at + 1);
+        }
+    }
+
+    fn append_suffix(&mut self, at: usize) {
+        if let Some(last) = self.suffix.last_mut()
+            && last.end == at
+        {
+            last.end += 1;
+        } else {
+            self.suffix.push(at..at + 1);
         }
     }
 }
@@ -280,5 +394,109 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn redirect_deltas_match_full_rebuilds_across_history_and_bookmarks() {
+        let history = [row("https://hist.test/"), row("https://both.test/")];
+        let marks = [
+            PageRow {
+                title: "Marked",
+                ..row("https://marked.test/")
+            },
+            PageRow {
+                title: "BothMark",
+                ..row("https://both.test/")
+            },
+        ];
+        let build = |redirects: &[PageRow<'_>]| {
+            SuggestionIndex::build_with_redirects(
+                history.iter().copied(),
+                redirects.iter().copied(),
+                marks.iter().copied(),
+            )
+        };
+        let mut redirects = vec![row("https://r0.test/")];
+        let mut index = build(&redirects);
+        let engines = built_in_engines();
+        let options = SuggestOptions::new(&engines[0], 500);
+        let steps = [
+            PageRow {
+                title: "Brand New",
+                visits: 1,
+                last_visit: 200,
+                ..row("https://new-r.test/")
+            },
+            PageRow {
+                title: "Marked Redirect",
+                visits: 2,
+                last_visit: 210,
+                ..row("https://marked.test/")
+            },
+            PageRow {
+                title: "In History",
+                visits: 3,
+                last_visit: 220,
+                ..row("https://hist.test/")
+            },
+            PageRow {
+                title: "Updated R0",
+                visits: 5,
+                last_visit: 230,
+                ..row("https://r0.test/")
+            },
+        ];
+        for step in steps {
+            let prev = redirects.clone();
+            if let Some(slot) = redirects.iter_mut().find(|r| r.url == step.url) {
+                *slot = step;
+            } else {
+                redirects.push(step);
+            }
+            let full = build(&redirects);
+            if step.url == "https://new-r.test/" {
+                assert!(index.refresh_redirect_rows(&prev, &redirects).is_none());
+                index = full.clone();
+            } else {
+                assert!(index.refresh_redirect_rows(&prev, &redirects).is_some());
+                assert_eq!(index, full);
+            }
+            for q in ["r", "new", "marked", "hist", "both", "updated"] {
+                assert_eq!(
+                    build_suggestions(q, &index, &[], &options),
+                    build_suggestions(q, &full, &[], &options)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn bench_refresh_redirect_rows_50k() {
+        if std::env::var_os("ARDIA_BULK_BENCH").is_none() {
+            return;
+        }
+        let urls: Vec<String> = (0..50_000)
+            .map(|i| format!("https://site-{i}.example/p/{i}"))
+            .collect();
+        let history: Vec<PageRow<'_>> = urls.iter().map(|u| row(u)).collect();
+        let old_r = vec![row("https://gmail.com/")];
+        let new_r = vec![row("https://gmail.com/"), row("https://docs.new/")];
+        let mut index = SuggestionIndex::build_with_redirects(
+            history.iter().copied(),
+            old_r.iter().copied(),
+            std::iter::empty(),
+        );
+        let t0 = std::time::Instant::now();
+        let full = SuggestionIndex::build_with_redirects(
+            history.iter().copied(),
+            new_r.iter().copied(),
+            std::iter::empty(),
+        );
+        let full_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t1 = std::time::Instant::now();
+        assert!(index.refresh_redirect_rows(&old_r, &new_r).is_some());
+        let inc_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(index, full);
+        eprintln!("BENCH #9 redirect refresh 50k (ms): full={full_ms:.2} incremental={inc_ms:.4}");
     }
 }

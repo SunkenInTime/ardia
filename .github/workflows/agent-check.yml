@@ -46,7 +46,7 @@ jobs:
       contents: read
     env:
       CARGO_TERM_COLOR: never
-      CARGO_INCREMENTAL: ${{ inputs.runner == 'ubuntu' && '1' || '0' }}
+      CARGO_INCREMENTAL: ${{ (inputs.runner == 'ubuntu' || inputs.runner == 'macos') && '1' || '0' }}
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
@@ -77,8 +77,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          limit=$(command -v timeout || command -v gtimeout || true)
           for wanted in $AGENT_DOWNLOAD_LIST; do
-            gh run download "${wanted%%/*}" -R "$GITHUB_REPOSITORY" -n "${wanted#*/}" -D "$RUNNER_TEMP/agent-downloads/$wanted"
+            ${limit:+"$limit" 600} gh run download "${wanted%%/*}" -R "$GITHUB_REPOSITORY" -n "${wanted#*/}" -D "$RUNNER_TEMP/agent-downloads/$wanted" || [[ "$wanted" == */film-linux-app-* || "$wanted" == */film-macos-app-* ]]
           done
       - name: Line endings as committed
         if: runner.os == 'Windows'
@@ -134,7 +135,7 @@ jobs:
       - id: cargo-cache
         if: inputs.runner == 'macos'
         env:
-          PREFIX: gpui-macos-v3
+          PREFIX: gpui-macos-v4
           XCODE: ${{ steps.xcode.outputs.build }}
         run: |
           channel=""
@@ -223,6 +224,9 @@ jobs:
           python-version: "3.12"
       - name: Reuse Cargo artifacts for unchanged sources
         run: |
+          if [[ -d target/macos-incremental ]]; then
+            rm -rf target/debug/incremental && mkdir -p target/debug && mv target/macos-incremental target/debug/incremental
+          fi
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
           "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" "${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
@@ -269,6 +273,25 @@ jobs:
           name: agent-check-${{ inputs.nonce }}
           path: ${{ runner.temp }}/artifact.tgz
           retention-days: 1
+      - name: Find the before build to keep for later films
+        id: film
+        if: ${{ !cancelled() && !github.event.repository.fork && (inputs.runner == 'ubuntu' || inputs.runner == 'macos') && steps.command.outcome != 'skipped' }}
+        run: |
+          for kept in "$RUNNER_TEMP"/film-linux-app/*/manifest.json "$RUNNER_TEMP"/film-macos-app/*/manifest.json; do
+            folder=$(dirname "$kept")
+            name=$(basename "$folder")
+            if [[ -f "$kept" && "$name" =~ ^film-(linux-app-x64|macos-app-arm64)-[0-9a-f]{40}-[0-9a-f]{16}$ ]]; then printf 'name=%s\npath=%s\n' "$name" "$folder" >> "$GITHUB_OUTPUT"; fi
+          done
+      - name: Keep the before build for later films
+        if: ${{ !cancelled() && steps.film.outputs.name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.film.outputs.name }}
+          path: ${{ steps.film.outputs.path }}
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 3
       - name: Discard local sticky disk writes
         if: always() && steps.sticky_reader.outcome == 'success'
         run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux

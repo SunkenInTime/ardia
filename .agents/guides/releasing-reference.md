@@ -144,7 +144,7 @@ phones a build that isn't a release says Dev.
   makes the App Store version for the build's version, attaches the build, sets What's New, checks the listing and
   the App Review contact and notes, and submits for App Review. The release stays manual: the owner presses Release
   in App Store Connect once Apple approves it.
-- **Android.** The Expo app's release version is its versionName, and its versionCode is major × 100,000,000 + minor ×
+- **Android.** The app's release version is its versionName, and its versionCode is major × 100,000,000 + minor ×
   1,000,000 + patch × 1,000 plus the nightly number, or 999 for a stable (0.2.47-nightly.2 is 2047002, 0.2.47 is
   2047999; `apps/android/scripts/android-version.ts`). A build without one is Dev. It ships as an APK on GitHub Releases
   through `android-release.yml`, as a draft prerelease `android-v<version>` that only the owner publishes

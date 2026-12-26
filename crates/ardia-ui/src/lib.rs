@@ -176,20 +176,25 @@ pub fn open_little_ardia_window(
         "window {} is not a Little Ardia window",
         target.window_id
     );
-    let visible = cx
-        .primary_display()
-        .map(|display| {
-            let bounds = display.bounds();
-            [f32::from(bounds.size.width), f32::from(bounds.size.height)]
-        })
-        .unwrap_or([1512.0, 949.0]);
+    let display = (target.host_window.is_none())
+        .then(|| window::opening_display::OpeningDisplay::choose(target.from_link, cx))
+        .flatten();
+    let visible = display
+        .map(|display| display.bounds.size)
+        .or_else(|| Some(cx.primary_display()?.bounds().size))
+        .map_or([1512.0, 949.0], |size| {
+            [f32::from(size.width), f32::from(size.height)]
+        });
     let size_points = little_ardia::little_bounds(state.settings.little_ardia_size, visible);
-    if !little.frame.as_ref().is_some_and(|frame| frame.is_valid())
-        && little_ardia::fits_below_saved(size_points, state.settings.little_ardia_size)
-    {
+    let has_frame = little.frame.as_ref().is_some_and(|frame| frame.is_valid());
+    if !has_frame && little_ardia::fits_below_saved(size_points, state.settings.little_ardia_size) {
         ardia_telemetry::counts::count("little_ardia_fits_below_saved_size");
     }
-    let bounds = window::frame_bounds(little.frame.as_ref(), size_points, cx);
+    let display = display.filter(|_| !has_frame);
+    let bounds = match display {
+        Some(display) => display.centered(size(px(size_points[0]), px(size_points[1]))),
+        None => window::frame_bounds(little.frame.as_ref(), size_points, cx),
+    };
     let mut options = window::window_options(window::WindowSpec {
         bounds,
         class: window::WindowClass::Little,
@@ -206,6 +211,9 @@ pub fn open_little_ardia_window(
         resizable: true,
         deep_color: false,
     });
+    if let Some(display) = display {
+        display.place(&mut options);
+    }
     options.kind = window::little_ardia_kind(host.opens_as_child_popup(&target.window_id), cx);
     options.window_decorations = Some(window::client_frame::wanted_decorations(
         state.settings.window_buttons,
@@ -344,7 +352,10 @@ pub fn bring_forward_utility(handle: AnyWindowHandle, activate: bool, cx: &mut A
         .is_ok()
 }
 
-pub fn open_plugin_inspector_window(cx: &mut App) -> anyhow::Result<AnyWindowHandle> {
+pub fn open_plugin_inspector_window(
+    host: Arc<dyn UiHost>,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
     let options = utility_options(
         window::WindowClass::Main,
         plugins::inspector::TITLE,
@@ -353,11 +364,11 @@ pub fn open_plugin_inspector_window(cx: &mut App) -> anyhow::Result<AnyWindowHan
         true,
         cx,
     );
-    let handle = cx.open_window(options, |window, cx| {
+    let handle = cx.open_window(options, move |window, cx| {
         profiled::watch_window(ardia_profile::FrameSlot::Settings, window, cx);
         crate::window_health::watch_frames(window);
         dead_click::watch(window, None, Surface::Inspector);
-        cx.new(plugins::inspector::PluginInspectorView::new)
+        cx.new(|cx| plugins::inspector::PluginInspectorView::new(host, window, cx))
     })?;
     Ok(handle.into())
 }

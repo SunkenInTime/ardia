@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { webcrypto } from "node:crypto";
+import { createEngine } from "../ext/engine.js";
+import { rpcBackend } from "../src/backend.ts";
 import type { CryptoBackend } from "../src/backend.ts";
 import type { Login } from "../src/items.ts";
 import { syncNow } from "../src/sync.ts";
@@ -200,4 +203,28 @@ test("recording a fill again within a day neither decrypts nor writes the vault 
   assert.equal(await a.vault.touchLastUsed(saved.id, time.now()), true);
   assert.equal(seen.writes, 1);
   assert.equal((a.vault.items.get(saved.id)?.data as Login).lastUsedAt, time.now());
+});
+
+test("unlock batches item decryption over the crypto bridge and isolates damaged items", async () => {
+  const server = new FakeServer();
+  const a = await device(server, "batch@example.com", true);
+  const count = 300;
+  for (let i = 0; i < count; i++) await a.vault.save("login", login(`Site ${i}`, `pw-${i}`));
+  await syncNow(a.vault, a.api);
+  const badId = Object.keys(a.vault.state.envelopes)[10];
+  a.vault.state.envelopes[badId] = { ...a.vault.state.envelopes[badId], data: "AAAA" };
+
+  const run = createEngine(webcrypto);
+  const calls: Record<string, number> = {};
+  const counting = rpcBackend(async (op, args) => {
+    calls[op] = (calls[op] ?? 0) + 1;
+    return run(op, args);
+  });
+  const reopened = new Vault(counting, a.storage, structuredClone(a.vault.state));
+  await reopened.unlock(PASSWORD);
+
+  assert.equal(reopened.items.size, count - 1);
+  assert.equal(reopened.damaged.has(badId), true);
+  assert.equal(calls.open ?? 0, 1);
+  assert.equal(calls.openMany, Math.ceil(count / 128));
 });

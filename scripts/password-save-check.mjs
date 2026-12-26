@@ -29,7 +29,7 @@ try {
   writeGpuiAccess(data);
   const session = gpuiSeedSession(`${origin}/form`, { appearance: "light", warnBeforeQuitting: false });
   session.profiles.default.passwordManager = "ardia";
-  instance = await launch(app, { data, js: "none", ready: false, onboarded: true, session });
+  instance = await launch(app, { data, onboarded: true, session });
   control = await GpuiControl.open(data);
   page = await instance.page(t => t.url === `${origin}/form` && t.title === "Sign in");
   await page.eval('document.readyState === "complete" || new Promise(resolve => addEventListener("load", () => resolve(true)))');

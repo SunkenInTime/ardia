@@ -272,6 +272,5 @@ mod tests {
             assert_eq!(label_style.text.font_weight, Some(FontWeight::MEDIUM));
             assert_eq!(label_style.padding.left, Some(px(space::ML).into()));
         }
-        assert_eq!(TINTED_PRESSED_OPACITY, opacity::STRONG);
     }
 }

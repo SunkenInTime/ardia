@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use ardia_fs::file_id::{self, FileId};
+
 const MAX_REMEMBERED: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,16 +12,18 @@ pub(super) struct ContentIdentity {
     len: u64,
     modified: Option<SystemTime>,
     created: Option<SystemTime>,
+    id: Option<FileId>,
 }
 
 impl ContentIdentity {
     pub(super) fn of(path: &Path) -> Option<Self> {
-        let meta = std::fs::symlink_metadata(path).ok()?;
+        let (meta, id) = file_id::entry(path).ok()?;
         Some(Self {
             directory: meta.is_dir(),
             len: meta.len(),
             modified: meta.modified().ok(),
             created: meta.created().ok(),
+            id,
         })
     }
 }

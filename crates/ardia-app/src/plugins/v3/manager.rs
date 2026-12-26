@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_shell::{DirectorySource, RuntimeConfig, ShellRuntime, ThemePalette};
@@ -50,8 +52,11 @@ mod shown;
 mod updates;
 #[path = "manager_upgrade.rs"]
 pub mod upgrade;
+#[path = "manager_work.rs"]
+pub(super) mod work;
 
 use entry::{Entry, still_approved};
+use work::{Work, WorkGuard};
 
 pub use ops::theme_info;
 pub use safe::Inspected;
@@ -88,11 +93,14 @@ pub struct Manager {
     lifecycle: Mutex<()>,
     launch: safe::LaunchGate,
     stopped: AtomicBool,
-    pending_work: AtomicUsize,
+    work: Work,
     folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
     journal: Arc<super::event_journal::EventJournal>,
     journal_watch: Mutex<Option<super::env::Guard>>,
     profile_gate: Arc<host::storage::ProfileStoreGate>,
+    clearing: Arc<crate::plugins::secrets::Clearing>,
+    #[cfg(test)]
+    removal_watch: removal::Watched,
     file_image_limiter: Arc<crate::shell::ImageFetchLimiter>,
     image_budgets: Mutex<BTreeMap<String, Arc<super::image_loader::PluginImageBudget>>>,
     cdp_routes: Arc<host::cdp::Routes>,
@@ -110,21 +118,6 @@ pub struct Manager {
     tree_hashes_before: AtomicUsize,
     #[cfg(test)]
     hashes_during_discovery: AtomicUsize,
-}
-
-struct WorkGuard(Arc<Manager>);
-
-impl WorkGuard {
-    fn enter(manager: &Arc<Manager>) -> Self {
-        manager.pending_work.fetch_add(1, Ordering::AcqRel);
-        WorkGuard(Arc::clone(manager))
-    }
-}
-
-impl Drop for WorkGuard {
-    fn drop(&mut self) {
-        self.0.pending_work.fetch_sub(1, Ordering::AcqRel);
-    }
 }
 
 impl Manager {
@@ -149,7 +142,9 @@ impl Manager {
             &config.data_dir,
             config.persist_grants,
         ));
-        let (shown, asked) = shown::Shown::new(super::official::read_receipts(&config.data_dir));
+        let work = Work::default();
+        let receipts = super::official::read_receipts(&config.data_dir);
+        let (shown, asked) = shown::Shown::new(receipts, work.reads.clone());
         #[cfg(test)]
         let tree_hashes_before = crate::plugins::official::tree_hashes_so_far();
         let manager = Arc::new(Manager {
@@ -163,11 +158,14 @@ impl Manager {
             lifecycle: Mutex::new(()),
             launch: safe::LaunchGate::default(),
             stopped: AtomicBool::new(false),
-            pending_work: AtomicUsize::new(0),
+            work,
             folder_watch: Mutex::new(None),
             journal,
             journal_watch: Mutex::new(None),
             profile_gate: Arc::default(),
+            clearing: Arc::default(),
+            #[cfg(test)]
+            removal_watch: removal::Watched::default(),
             file_image_limiter: crate::shell::ImageFetchLimiter::new(
                 super::image_loader::MAX_CONCURRENT_FILE_IMAGE_LOADS,
             ),
@@ -198,10 +196,6 @@ impl Manager {
     }
 
     #[cfg(test)]
-    pub fn settled(&self) -> bool {
-        self.pending_work.load(Ordering::Acquire) == 0
-    }
-
     #[cfg(test)]
     pub fn theme_snapshot(&self) -> (ThemeInfo, Option<ThemePalette>, u64) {
         let pushed = self.palette.read();
@@ -228,6 +222,7 @@ impl Manager {
     pub fn start(self: &Arc<Self>) {
         {
             let _serial = self.lifecycle.lock();
+            let _turn = self.folders().replace();
             super::official::interrupted::repair(&self.config.data_dir, &self.official_root());
         }
         let started = Instant::now();
@@ -537,6 +532,7 @@ impl Manager {
             cdp_routes: Arc::clone(&self.cdp_routes),
             journal: Arc::clone(&self.journal),
             profile_gate: Arc::clone(&self.profile_gate),
+            clearing: Arc::clone(&self.clearing),
         });
         let pillars = if pillars::wanted(&manifest) {
             match Pillars::new(&ctx, &self.pillar_shared) {

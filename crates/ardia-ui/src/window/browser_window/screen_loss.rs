@@ -47,7 +47,12 @@ impl BrowserWindowView {
     }
 
     pub(super) fn note_full_screen_display(&mut self, window: &Window, cx: &Context<Self>) {
+        let display = window.display(cx).map(|display| display.id());
         let glance = if window.is_fullscreen() {
+            let switches = self.host.space_switches();
+            if self.screen_loss.screen.settled(display, switches) {
+                return;
+            }
             self.glance(window)
         } else {
             Glance {
@@ -58,7 +63,6 @@ impl BrowserWindowView {
                 for_page: false,
             }
         };
-        let display = window.display(cx).map(|display| display.id());
         self.screen_loss.screen.note(display, glance, |id| {
             cx.displays().iter().any(|display| display.id() == id)
         });
@@ -74,7 +78,7 @@ impl BrowserWindowView {
             DisplayEvent::Added(display) => self.screen_loss.screen.added(display),
             DisplayEvent::Removed(display) => {
                 let now = cx.background_executor().now();
-                let switches = self.host.window_sight(window).space_switches;
+                let switches = self.host.space_switches();
                 if self.screen_loss.screen.removed(display, switches, now) {
                     log::info!("full screen: the window's screen went away");
                     self.follow_lost_screen(window, cx);

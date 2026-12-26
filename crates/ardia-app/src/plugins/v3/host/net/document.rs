@@ -10,6 +10,7 @@ use super::{
     DEFAULT_TIMEOUT, Handle, MAX_TIMEOUT, PluginCtx, STOPPED, checked_url, client_builder,
     connections, fetch::describe, header_list, text_arg,
 };
+use crate::fs_modes::UnixMode as _;
 
 pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -30,11 +31,12 @@ impl PendingFile {
     fn new(path: &Path) -> Result<Self, String> {
         let parent = path.parent().ok_or("a file needs a parent directory")?;
         let temporary = parent.join(format!(".ardia-{}.tmp", uuid::Uuid::new_v4()));
-        let mut options = File::options();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(&temporary).map_err(|e| e.to_string())?;
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .unix_mode(0o600)
+            .open(&temporary)
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             file,
             temporary: TemporaryPath(temporary),

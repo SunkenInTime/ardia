@@ -1,7 +1,7 @@
 use crate::common::{World, check_invariants, pages_taken_from_the_front, reloaded};
 use ardia_state::actions::{Action, PageUpdate, ProfilePatch, Topics};
 use ardia_state::ids::{ProfileId, TabId, WindowId};
-use ardia_state::model::{PageKind, TabPin};
+use ardia_state::model::{Orientation, PageKind, TabPin};
 use ardia_state::splits::SplitSide;
 use std::sync::Arc;
 
@@ -380,30 +380,151 @@ fn a_click_on_a_pinned_tab_still_moves_its_page_to_that_window() {
 
 #[test]
 fn a_folder_tab_loses_no_page_whether_its_split_ends_in_one_window_or_in_both() {
-    for stays_in_window_one in [true, false] {
+    for loaded_in_window_one in [true, false] {
         for how in [End::Exit, End::Remove] {
-            let why = format!("{stays_in_window_one} {how:?}");
+            let why = format!("both halves loaded in window one: {loaded_in_window_one}, {how:?}");
             let mut p = App::started(Kind::FolderTab);
             let half = p.split_in_window_two(B);
             let mine = p.go(&p.one.clone(), A);
-            if stays_in_window_one {
+            if loaded_in_window_one {
                 p.load_split_of(&mine);
             }
             p.end(&half, how);
-            let split = p.w.state.split_of(mine.as_str());
-            assert_eq!(split.is_some(), stays_in_window_one, "{why}");
+            assert!(p.w.state.split_of(mine.as_str()).is_none(), "{why}");
+            assert!(p.w.state.split_of(half.as_str()).is_none(), "{why}");
             assert!(p.is_open(A), "{why}");
-            assert_eq!(p.is_open(B), stays_in_window_one, "{why}");
-            let listed: &[&str] = if stays_in_window_one { &[] } else { &[B] };
-            assert_eq!(p.listed(), listed, "{why}");
-            if !stays_in_window_one {
-                p.w.act(Action::ReopenClosed { window: None });
-                let mut tabs = p.w.state.tabs.values();
-                let back = tabs.find(|t| t.url == B).expect("the page is back");
-                assert!(!p.w.state.in_pinned_container(back.id.as_str()), "{why}");
+            assert!(!p.is_open(B), "{why}");
+            assert_eq!(p.listed(), [B], "{why}");
+            p.w.act(Action::ReopenClosed { window: None });
+            let mut tabs = p.w.state.tabs.values();
+            let back = tabs.find(|t| t.url == B).expect("the page is back");
+            assert!(!p.w.state.in_pinned_container(back.id.as_str()), "{why}");
+        }
+    }
+}
+
+impl App {
+    fn drag_into_split(&mut self, onto: &TabId) {
+        self.w.act(Action::DropIntoSplit {
+            tab: self.leave.clone(),
+            anchor: onto.clone(),
+            side: SplitSide::Right,
+        });
+        self.load(&self.leave.clone());
+    }
+
+    fn splits_in(&self, window: &WindowId) -> usize {
+        let splits = self.w.state.splits.values();
+        splits.filter(|v| v.window_id == *window).count()
+    }
+}
+
+#[test]
+fn a_split_with_a_dragged_tab_ends_in_every_window_and_loses_no_page() {
+    for kind in KINDS {
+        for how in [End::Exit, End::Remove] {
+            for loaded_in_window_one in [true, false] {
+                let why = format!("{kind:?}, {how:?}, loaded: {loaded_in_window_one}");
+                let mut p = App::started(kind);
+                let two = p.two.clone();
+                let half = p.go(&two, B);
+                p.drag_into_split(&half);
+                let shared = usize::from(kind != Kind::TopApp);
+                assert_eq!(p.splits_in(&p.one), shared, "{why}: as before");
+                let mine = p.go(&p.one.clone(), A);
+                if loaded_in_window_one {
+                    p.load_split_of(&mine);
+                }
+                p.focus(&two);
+                p.end(&half, how);
+                assert_eq!(p.splits_in(&p.one), 0, "{why}");
+                assert_eq!(p.splits_in(&p.two), 0, "{why}");
+                for url in [A, B, LEAVE] {
+                    assert!(p.is_open(url) || p.listed().contains(&url), "{why}: {url}");
+                }
+                assert!(p.is_open(B), "{why}: the page where it ended stays");
+                assert!(!p.is_open(A), "{why}: one page for each pinned tab");
+                assert_eq!(p.listed(), [A], "{why}");
             }
         }
     }
+}
+
+impl App {
+    fn copy_of(&self, key: &TabId, window: &WindowId) -> TabId {
+        let mut tabs = self.w.order(window).into_iter();
+        let copy = tabs.find(|t| self.w.state.tabs[t].pin_key() == key.as_str());
+        copy.expect("every window has the pin")
+    }
+
+    fn pinned(&mut self, url: &str, pin: TabPin) -> TabId {
+        let one = self.one.clone();
+        self.focus(&one);
+        let tab = self.w.open_tab(&one, url);
+        self.w.set_pin(&tab, Some(pin));
+        self.w.act(Action::ActivateTab { tab: tab.clone() });
+        self.load(&tab);
+        tab
+    }
+}
+
+#[test]
+fn a_split_of_a_pinned_and_an_ordinary_tab_stays_when_a_shared_one_ends() {
+    let mut p = App::started(Kind::FolderTab);
+    let (one, two) = (p.one.clone(), p.two.clone());
+    let row = p.pinned("https://row.example/", TabPin::Row);
+    p.w.act(Action::OpenSplitPane {
+        window: one.clone(),
+        side: SplitSide::Right,
+        url: Some("https://beside.example/".into()),
+    });
+    assert_eq!([p.splits_in(&one), p.splits_in(&two)], [1, 0]);
+    let half = p.go(&two, B);
+    p.drag_into_split(&half);
+    p.end(&half, End::Exit);
+    assert!(p.w.state.split_of(row.as_str()).is_some());
+    assert_eq!([p.splits_in(&one), p.splits_in(&two)], [1, 0]);
+}
+
+#[test]
+fn a_split_with_a_top_app_stays_when_the_top_app_is_unpinned_elsewhere() {
+    let mut p = App::started(Kind::Row);
+    let (one, two) = (p.one.clone(), p.two.clone());
+    let app = p.pinned("https://app.example/", TabPin::TILE);
+    let tabs = vec![app.clone(), p.copy(&one)];
+    p.w.act(Action::SplitTabs {
+        tabs,
+        orientation: Orientation::Horizontal,
+    });
+    p.load_split_of(&app);
+    assert_eq!([p.splits_in(&one), p.splits_in(&two)], [1, 0]);
+    p.focus(&two);
+    let copy = p.copy_of(&app, &two);
+    p.w.set_pin(&copy, None);
+    assert!(
+        p.w.state.tabs[&app].pin.is_none(),
+        "it left the pins here too"
+    );
+    assert!(p.w.state.split_of(app.as_str()).is_some());
+    check_invariants(&p.w.state);
+}
+
+#[test]
+fn a_shared_split_stays_a_split_when_both_halves_are_unpinned_elsewhere() {
+    let mut p = App::started(Kind::Row);
+    let (one, two) = (p.one.clone(), p.two.clone());
+    let half = p.go(&two, B);
+    p.drag_into_split(&half);
+    let mine = p.go(&one, A);
+    p.load_split_of(&mine);
+    p.focus(&two);
+    p.w.act(Action::PinTabs {
+        tabs: vec![half.clone()],
+        pin: None,
+    });
+    assert!(p.w.state.tabs[&mine].pin.is_none());
+    assert_eq!([p.splits_in(&one), p.splits_in(&two)], [1, 1]);
+    check_invariants(&p.w.state);
 }
 
 #[test]

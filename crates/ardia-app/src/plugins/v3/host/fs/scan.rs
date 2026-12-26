@@ -2,15 +2,7 @@ use std::sync::Arc;
 
 use crate::folder_watch::OnChange;
 
-pub(super) fn for_watcher(scan: OnChange) -> Result<OnChange, String> {
-    if ardia_platform::OsKind::current().is_mac() {
-        Ok(scan)
-    } else {
-        coalesced(scan)
-    }
-}
-
-fn coalesced(scan: OnChange) -> Result<OnChange, String> {
+pub(super) fn coalesced(scan: OnChange) -> Result<OnChange, String> {
     let (send, recv) = std::sync::mpsc::sync_channel::<std::sync::Weak<OnChange>>(1);
     let scan = Arc::new(scan);
     crate::counted::thread_under("ardia-plugin-fs-scan", crate::counted::token(), move || {

@@ -84,7 +84,6 @@ impl Tx<'_> {
             selected,
             replacement,
             fingerprint: 0,
-            cleared_at: self.now,
         };
         Arc::make_mut(&mut self.s.cleared).insert(window.clone(), snapshot);
         Ok(cleared.len())
@@ -102,10 +101,11 @@ impl Tx<'_> {
         {
             return Err(ActionError::Invalid("the window changed since the clear"));
         }
+        let listed: HashSet<&EntryId> = self.s.closed.tabs.iter().map(|c| &c.id).collect();
         if !snapshot
             .closed_entry_ids
             .iter()
-            .all(|id| self.s.closed.tabs.iter().any(|c| c.id == *id))
+            .all(|id| listed.contains(id))
         {
             Arc::make_mut(&mut self.s.cleared).shift_remove(window);
             return Err(ActionError::Invalid(
@@ -113,19 +113,20 @@ impl Tx<'_> {
             ));
         }
         Arc::make_mut(&mut self.s.cleared).shift_remove(window);
-        let closed = self.closed_mut();
-        closed
-            .tabs
-            .retain(|c| !snapshot.closed_entry_ids.contains(&c.id));
+        let reopened: HashSet<&EntryId> = snapshot.closed_entry_ids.iter().collect();
+        self.closed_mut().tabs.retain(|c| !reopened.contains(&c.id));
+        let mut place: HashMap<&TabId, usize> = HashMap::new();
+        for (at, id) in snapshot.tab_order.iter().enumerate() {
+            place.entry(id).or_insert(at);
+        }
         let mut restored = Vec::new();
+        self.order_held = true;
         for entry in &snapshot.entries {
             let original = entry
                 .tab_id
                 .clone()
                 .filter(|id| !self.s.tabs.contains_key(id));
-            let index = original
-                .as_ref()
-                .and_then(|id| snapshot.tab_order.iter().position(|t| t == id));
+            let index = original.as_ref().and_then(|id| place.get(id).copied());
             let Ok(new) = self.new_tab(
                 window,
                 NewTab {
@@ -161,6 +162,7 @@ impl Tx<'_> {
             };
             restored.push(id);
         }
+        self.order_held = false;
         let back: HashSet<TabId> = restored
             .iter()
             .filter(|t| {
@@ -236,9 +238,8 @@ impl Tx<'_> {
             }
         }
         if let Some(w) = self.window_mut(window) {
-            let order = &snapshot.tab_order;
             w.tab_ids
-                .sort_by_key(|t| order.iter().position(|o| o == t).unwrap_or(usize::MAX));
+                .sort_by_key(|t| place.get(t).copied().unwrap_or(usize::MAX));
         }
         self.reorder_window(window);
         if let Some(selected) = snapshot

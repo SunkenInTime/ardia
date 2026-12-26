@@ -81,6 +81,65 @@ fn a_share_whose_bind_fails_to_save_reports_not_saved() {
     );
 }
 
+const ONE_KEPT: &str =
+    r#"{"folders":{"default":{"kept":{"path":"/kept","base":[],"addedAt":1}}},"version":1}"#;
+
+fn bind_another(data: &Path) -> bool {
+    let (store, _) = mac("w");
+    let folders = SharedFolders::new(data, true, store, Weak::new());
+    folders.bind(&ProfileId::new("default"), "added", "/added", None)
+}
+
+fn keys_saved(data: &Path) -> Vec<String> {
+    let mut keys: Vec<String> = load_folders(data)
+        .unwrap()
+        .into_keys()
+        .map(|(_, key)| key)
+        .collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn a_damaged_or_newer_file_survives_a_bind() {
+    let damaged = &ONE_KEPT[..ONE_KEPT.len() - 20];
+    let newer = ONE_KEPT.replace(r#""version":1"#, r#""version":2"#);
+    for on_disk in [damaged, "", "[1, 2, 3]", newer.as_str()] {
+        let data = tempfile::tempdir().unwrap();
+        let doc = data.path().join(DOC);
+        std::fs::write(&doc, on_disk).unwrap();
+        assert!(load_folders(data.path()).is_err(), "{on_disk}");
+        assert!(!bind_another(data.path()), "{on_disk}: it says it saved");
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), on_disk);
+    }
+}
+
+#[test]
+fn a_file_that_cant_be_read_survives_a_bind() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = tempfile::tempdir().unwrap();
+    let doc = data.path().join(DOC);
+    std::fs::write(&doc, ONE_KEPT).unwrap();
+    std::fs::set_permissions(&doc, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = std::fs::read(&doc).is_ok();
+    assert_eq!(bind_another(data.path()), readable_anyway);
+    std::fs::set_permissions(&doc, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(keys_saved(data.path()).contains(&"kept".to_owned()));
+}
+
+#[test]
+fn a_damaged_file_comes_back_from_its_last_good_copy_and_a_bind_adds_to_it() {
+    let data = tempfile::tempdir().unwrap();
+    let doc = data.path().join(DOC);
+    std::fs::write(&doc, ONE_KEPT).unwrap();
+    assert!(bind_another(data.path()));
+    assert_eq!(keys_saved(data.path()), ["added", "kept"]);
+    std::fs::write(&doc, "{").unwrap();
+    assert_eq!(keys_saved(data.path()), ["kept"]);
+    assert!(bind_another(data.path()));
+    assert_eq!(keys_saved(data.path()), ["added", "kept"]);
+}
+
 #[test]
 fn a_confirmed_profile_move_keeps_the_group_and_only_then_detaches_the_folder() {
     let data = tempfile::tempdir().unwrap();
@@ -209,7 +268,7 @@ fn two_macs_share_one_directory() {
         links_in(&store_a, &group_a),
         vec![("Docs".to_owned(), "https://docs.example/".to_owned())]
     );
-    let reloaded = load_folders(data_a.path());
+    let reloaded = load_folders(data_a.path()).unwrap();
     assert_eq!(reloaded.len(), 1);
     b.unbind(&profile, &key_b);
     assert!(b.statuses().is_empty());
@@ -317,7 +376,7 @@ fn a_quit_still_waits_for_a_change_that_is_being_saved() {
     release.send(()).unwrap();
     assert!(folders.stop_by(Instant::now() + GIVE_UP).finished);
     assert!(bind.join().unwrap());
-    assert_eq!(load_folders(data.path()).len(), 1);
+    assert_eq!(load_folders(data.path()).unwrap().len(), 1);
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -1,0 +1,19 @@
+id: chromium-tab-as-any-page
+language: rust
+severity: error
+message: "engine_tab() only knows Chromium pages, so on the Mac this calls an open WebKit page missing"
+note: "Ask has_loaded_page(tab) whether a tab has a page (#16829). Use engine_tab() only to get the Chromium tab itself. An op that is meant for Chromium alone belongs in tools/lint-rules/allow.txt."
+files:
+  - crates/ardia-app/src/control_*.rs
+  - crates/ardia-app/src/control_ops/**/*.rs
+  - crates/ardia-app/src/ipc.rs
+  - crates/ardia-app/src/scripting.rs
+rule:
+  all:
+    - any:
+        - pattern: $APP.engine_tab($TAB).is_some()
+        - pattern: $APP.engine_tab($TAB).is_none()
+        - kind: macro_invocation
+          regex: '\.engine_tab\([^()]*\)\s*\.is_(some|none)\(\)'
+    - not:
+        matches: in-test-code

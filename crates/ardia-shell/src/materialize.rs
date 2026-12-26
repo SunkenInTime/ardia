@@ -83,7 +83,7 @@ impl Materializer<'_> {
                 self.finish(element, index, node, style)
             }
             NodeKind::Image(source) => {
-                let resolved = match (resolve_image_source(source), self.image_loader) {
+                let resolved = match (source.resolved(), self.image_loader) {
                     (Some(kind), Some(loader)) => loader(kind),
                     (Some(ImageKind::Asset(asset)), None) => Some(gpui::ImageSource::from(asset)),
                     (Some(ImageKind::Inline(image)), None) => Some(gpui::ImageSource::from(image)),

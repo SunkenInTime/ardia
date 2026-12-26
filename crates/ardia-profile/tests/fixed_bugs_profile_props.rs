@@ -42,8 +42,6 @@ proptest! {
         let after = hist.snapshot();
         let delta = after.since(&baseline);
         prop_assert_eq!(delta.count, second.len() as u64);
-        let floor = 100_000u64;
-        prop_assert!(delta.count_at_least_us(floor) <= delta.count);
     }
 
     #[test]

@@ -19,6 +19,7 @@ use crate::window_frames::{
 };
 
 const PLACES_FILE: &str = "window-places.json";
+const X11_COMPOSITOR: &str = "X11";
 
 #[derive(Default)]
 struct Places {
@@ -126,6 +127,120 @@ pub fn saved_utility_placement(
     })
 }
 
+fn note_utility(path: &Path, key: &'static str, frame: Frame) {
+    PLACES.with_borrow_mut(|folders| {
+        let places = folders.entry(path.to_owned()).or_default();
+        places.unsaved.insert(key, frame);
+    });
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum PendingX11 {
+    Armed(Frame),
+    Deferred(Frame),
+}
+
+struct UtilityWatch {
+    path: PathBuf,
+    key: &'static str,
+    x11: bool,
+    last: Option<Frame>,
+    pending_x11: Option<PendingX11>,
+    save_later: Option<Task<()>>,
+}
+
+impl UtilityWatch {
+    fn observe_bounds(&mut self, visible: bool, normal: Option<Frame>) -> bool {
+        if !visible {
+            return false;
+        }
+        let Some(frame) = normal else {
+            self.last = None;
+            if self.x11 {
+                self.pending_x11 = None;
+                self.save_later = None;
+            }
+            return false;
+        };
+        if self.x11 {
+            if self.pending_x11 == Some(PendingX11::Armed(frame))
+                || (self.pending_x11.is_none() && self.last == Some(frame))
+            {
+                return false;
+            }
+            self.pending_x11 = Some(PendingX11::Armed(frame));
+        } else {
+            if self.last == Some(frame) {
+                return false;
+            }
+            self.last = Some(frame);
+            note_utility(&self.path, self.key, frame);
+        }
+        true
+    }
+
+    fn confirm_x11(&mut self, visible: bool, normal: Option<Frame>) {
+        if !visible {
+            if let Some(PendingX11::Armed(frame)) = self.pending_x11 {
+                self.pending_x11 = Some(PendingX11::Deferred(frame));
+            }
+            return;
+        }
+        self.pending_x11 = None;
+        match normal {
+            Some(frame) => {
+                if self.last != Some(frame) {
+                    self.last = Some(frame);
+                    note_utility(&self.path, self.key, frame);
+                }
+            }
+            None => {
+                self.last = None;
+            }
+        }
+    }
+
+    fn resume_x11(&mut self, visible: bool) -> bool {
+        if !self.x11 || !visible {
+            return false;
+        }
+        let Some(PendingX11::Deferred(frame)) = self.pending_x11 else {
+            return false;
+        };
+        self.pending_x11 = Some(PendingX11::Armed(frame));
+        true
+    }
+
+    fn confirm_for_close(&mut self, window: &Window) {
+        if !self.x11 || self.pending_x11.is_none() {
+            return;
+        }
+        window.confirm_window_bounds();
+        self.confirm_x11(true, normal_frame(window));
+    }
+
+    fn flush_on_release(&mut self) {
+        if let Some(PendingX11::Armed(frame) | PendingX11::Deferred(frame)) =
+            self.pending_x11.take()
+            && self.last != Some(frame)
+        {
+            self.last = Some(frame);
+            note_utility(&self.path, self.key, frame);
+        }
+        flush_utilities();
+    }
+}
+
+fn normal_frame(window: &Window) -> Option<Frame> {
+    if window.is_fullscreen() {
+        return None;
+    }
+    match saved_frame::placement(window.window_bounds()) {
+        Some((frame, false)) => Some(frame),
+        _ => None,
+    }
+}
+
 pub fn remember_utility_frame(
     window: &mut Window,
     kind: UtilityWindowKind,
@@ -139,33 +254,67 @@ pub fn remember_utility_frame(
         return;
     };
     let path = dir.join(PLACES_FILE);
-    let mut last = saved_frame::placement(window.window_bounds());
-    cx.new(|cx: &mut Context<Option<Task<()>>>| {
+    let initial = normal_frame(window);
+    let x11 = cx.compositor_name() == X11_COMPOSITOR;
+    cx.new(|cx: &mut Context<UtilityWatch>| {
         let lives_with_the_window = cx.entity();
-        cx.on_release(|_, _| flush_utilities()).detach();
-        cx.observe_window_bounds(window, move |save_later, window, cx| {
-            let _ = &lives_with_the_window;
-            if !window.is_visible() || window.is_fullscreen() {
-                return;
-            }
-            let placed = saved_frame::placement(window.window_bounds());
-            let Some((frame, false)) = placed else {
-                return;
+        cx.on_release(|watch, _| watch.flush_on_release()).detach();
+        let schedule =
+            |watch: &mut UtilityWatch, window: &Window, cx: &mut Context<UtilityWatch>| {
+                let handle = window.window_handle();
+                let x11 = watch.x11;
+                watch.save_later = Some(cx.spawn(async move |watch, cx| {
+                    cx.background_executor().timer(AUX_FRAME_SAVE_DELAY).await;
+                    if x11 {
+                        let _ = cx.update_window(handle, |_, window, cx| {
+                            let _ = watch.update(cx, |watch, _| {
+                                let visible = window.is_visible();
+                                if visible {
+                                    window.confirm_window_bounds();
+                                }
+                                watch.confirm_x11(visible, normal_frame(window));
+                            });
+                        });
+                    }
+                    flush_utilities();
+                }));
             };
-            if std::mem::replace(&mut last, placed) == placed {
-                return;
-            }
-            PLACES.with_borrow_mut(|folders| {
-                let places = folders.entry(path.clone()).or_default();
-                places.unsaved.insert(key, frame);
-            });
-            *save_later = Some(cx.spawn(async move |_, cx| {
-                cx.background_executor().timer(AUX_FRAME_SAVE_DELAY).await;
+        if x11 {
+            let weak_for_close = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let _ = weak_for_close.update(cx, |watch, _| watch.confirm_for_close(window));
                 flush_utilities();
-            }));
+                true
+            });
+            let handle_for_quit = window.window_handle();
+            cx.on_app_quit(move |watch, cx| {
+                let _ = handle_for_quit.update(cx, |_, window, _| watch.confirm_for_close(window));
+                flush_utilities();
+                async {}
+            })
+            .detach();
+            cx.observe_window_visibility(window, move |watch, visibility, window, cx| {
+                if watch.resume_x11(visibility.is_visible()) {
+                    schedule(watch, window, cx);
+                }
+            })
+            .detach();
+        }
+        cx.observe_window_bounds(window, move |watch, window, cx| {
+            let _ = &lives_with_the_window;
+            if watch.observe_bounds(window.is_visible(), normal_frame(window)) {
+                schedule(watch, window, cx);
+            }
         })
         .detach();
-        None
+        UtilityWatch {
+            path,
+            key,
+            x11,
+            last: initial,
+            pending_x11: None,
+            save_later: None,
+        }
     });
 }
 
@@ -411,5 +560,135 @@ mod tests {
         assert_eq!(settings.origin, None);
         assert_eq!(settings.size, [1920.0, 480.0]);
         assert_eq!(saved(IMPORT, dir.path(), false, cx), None);
+    }
+
+    #[gpui::test]
+    fn maximizing_shortly_after_resizing_keeps_the_queued_normal_frame(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = window_at(SETTINGS, dir.path(), [40.0, 60.0, 1000.0, 700.0], cx);
+        cx.simulate_unconfirmed_window_bounds(
+            window,
+            WindowBounds::Maximized(Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(1920.0), px(1080.0)),
+            )),
+        );
+        cx.simulate_window_resize(window, size(px(1920.0), px(1080.0)));
+        cx.executor().advance_clock(AUX_FRAME_SAVE_DELAY);
+        cx.run_until_parked();
+        restart(dir.path());
+
+        let settings = saved(SETTINGS, dir.path(), true, cx).unwrap();
+        assert_eq!(settings.origin, Some([40.0, 60.0]));
+        assert_eq!(settings.size, [1000.0, 700.0]);
+    }
+
+    #[test]
+    fn x11_watch_confirms_adjustments_and_defers_while_obscured() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PLACES_FILE);
+        let key = aux_frame_key(SETTINGS).unwrap();
+        let initial = Frame::new(10.0, 20.0, 900.0, 600.0);
+        let pre = Frame::new(40.0, 60.0, 1000.0, 700.0);
+        let confirmed = Frame::new(50.0, 70.0, 1020.0, 720.0);
+        let maximized = Frame::new(0.0, 0.0, 1920.0, 1080.0);
+        let queued =
+            || PLACES.with_borrow(|all| all.get(&path).and_then(|p| p.unsaved.get(key).copied()));
+
+        let mut watch = UtilityWatch {
+            path: path.clone(),
+            key,
+            x11: true,
+            last: Some(initial),
+            pending_x11: None,
+            save_later: None,
+        };
+
+        assert!(watch.observe_bounds(true, Some(pre)));
+        assert_eq!(queued(), None);
+        watch.confirm_x11(false, Some(pre));
+        assert_eq!(queued(), None);
+        assert!(!watch.resume_x11(false));
+        assert!(watch.resume_x11(true));
+
+        watch.confirm_x11(true, Some(confirmed));
+        assert_eq!(queued(), Some(confirmed));
+        assert!(watch.observe_bounds(true, Some(pre)));
+        watch.confirm_x11(true, Some(pre));
+        assert_eq!(queued(), Some(pre));
+
+        assert!(watch.observe_bounds(true, Some(maximized)));
+        assert_eq!(queued(), Some(pre));
+        assert!(!watch.observe_bounds(true, None));
+        assert_eq!(queued(), Some(pre));
+        PLACES.take();
+    }
+
+    #[gpui::test]
+    fn closing_an_x11_window_before_the_delay_saves_normal_bounds_only(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(PLACES_FILE);
+        let key = aux_frame_key(SETTINGS).unwrap();
+        let initial = Frame::new(10.0, 20.0, 900.0, 600.0);
+        let resized = Frame::new(40.0, 60.0, 1000.0, 700.0);
+        let window: AnyWindowHandle = cx
+            .update(|cx| {
+                cx.open_window(
+                    gpui::WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(40.0), px(60.0)),
+                            size(px(1000.0), px(700.0)),
+                        ))),
+                        ..Default::default()
+                    },
+                    |_, cx| cx.new(|_| Blank),
+                )
+            })
+            .unwrap()
+            .into();
+
+        let mut watch = UtilityWatch {
+            path,
+            key,
+            x11: true,
+            last: Some(initial),
+            pending_x11: None,
+            save_later: None,
+        };
+        assert!(watch.observe_bounds(true, Some(resized)));
+        window
+            .update(cx, |_, window, _| watch.confirm_for_close(window))
+            .unwrap();
+        flush_utilities();
+        restart(dir.path());
+        let settings = saved(SETTINGS, dir.path(), true, cx).unwrap();
+        assert_eq!(settings.origin, Some([40.0, 60.0]));
+        assert_eq!(settings.size, [1000.0, 700.0]);
+
+        let maximized = Frame::new(0.0, 0.0, 1920.0, 1080.0);
+        assert!(watch.observe_bounds(true, Some(maximized)));
+        cx.simulate_unconfirmed_window_bounds(
+            window,
+            WindowBounds::Maximized(Bounds::new(
+                point(px(0.0), px(0.0)),
+                size(px(1920.0), px(1080.0)),
+            )),
+        );
+        window
+            .update(cx, |_, window, _| watch.confirm_for_close(window))
+            .unwrap();
+        watch.flush_on_release();
+        restart(dir.path());
+        let settings = saved(SETTINGS, dir.path(), true, cx).unwrap();
+        assert_eq!(settings.origin, Some([40.0, 60.0]));
+        assert_eq!(settings.size, [1000.0, 700.0]);
+
+        let moved = Frame::new(80.0, 90.0, 1040.0, 720.0);
+        assert!(watch.observe_bounds(true, Some(moved)));
+        watch.flush_on_release();
+        restart(dir.path());
+        let settings = saved(SETTINGS, dir.path(), true, cx).unwrap();
+        assert_eq!(settings.origin, Some([80.0, 90.0]));
+        assert_eq!(settings.size, [1040.0, 720.0]);
     }
 }

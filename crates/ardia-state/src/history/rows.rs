@@ -39,6 +39,40 @@ impl BlockRows {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct SharedEntry {
+    block: Block,
+    at: u8,
+}
+
+impl Deref for SharedEntry {
+    type Target = HistoryEntry;
+
+    fn deref(&self) -> &HistoryEntry {
+        self.block[usize::from(self.at)]
+            .as_ref()
+            .expect("shared history slot is live")
+    }
+}
+
+impl PartialEq for SharedEntry {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl From<HistoryEntry> for SharedEntry {
+    fn from(entry: HistoryEntry) -> Self {
+        SharedEntry {
+            block: Arc::new(BlockRows {
+                rows: vec![Some(entry)],
+                oldest: OnceLock::new(),
+            }),
+            at: 0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Rows {
     blocks: Vec<Block>,
@@ -91,6 +125,35 @@ impl Rows {
 
     pub fn len(&self) -> usize {
         self.len
+    }
+
+    pub fn slots(&self) -> usize {
+        self.slots
+    }
+
+    pub fn slot_of(&self, url: &str) -> Option<usize> {
+        self.position(url)
+    }
+
+    pub fn entry_at(&self, slot: usize) -> Option<&HistoryEntry> {
+        self.blocks.get(slot / BLOCK)?.get(slot % BLOCK)?.as_ref()
+    }
+
+    pub fn share(&self, slot: usize) -> Option<SharedEntry> {
+        self.entry_at(slot)?;
+        Some(SharedEntry {
+            block: Arc::clone(&self.blocks[slot / BLOCK]),
+            at: (slot % BLOCK) as u8,
+        })
+    }
+
+    pub fn entries_with_slots(&self) -> impl Iterator<Item = (usize, &HistoryEntry)> {
+        self.blocks.iter().enumerate().flat_map(|(b, block)| {
+            block
+                .iter()
+                .enumerate()
+                .filter_map(move |(i, row)| row.as_ref().map(|e| (b * BLOCK + i, e)))
+        })
     }
 
     pub fn values(&self) -> impl Iterator<Item = &HistoryEntry> {

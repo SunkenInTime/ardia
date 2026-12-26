@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use ardia_engine::NativeViewHandle;
+use ardia_engine::{NativeViewHandle, ViewToken};
 use ardia_state::TabId;
 use gpui::{
-    App, Corners, FocusHandle, Focusable, Global, Hsla, NativeView, Pixels, Window, WindowId,
+    App, Corners, FocusHandle, Focusable, Global, Hsla, NativeView, NativeViewId, Pixels, Window,
+    WindowId,
 };
 
 use crate::keybindings::RunReservedCommand;
@@ -483,6 +484,11 @@ impl NativeViews {
             .and_then(|owned| owned.corners)
     }
 
+    pub fn page_token(&self, tab: &TabId) -> Option<ViewToken> {
+        let pointer = self.slots.get(&(tab.clone(), false))?;
+        ViewToken::from_raw(*pointer as u64)
+    }
+
     pub fn view_of(&self, tab: &TabId, owner: WindowId, cx: &App) -> Option<NativeView> {
         let pointer = self.slots.get(&(tab.clone(), false))?;
         cx.try_global::<NativeOwners>()?
@@ -490,6 +496,23 @@ impl NativeViews {
             .get(pointer)
             .filter(|owned| owned.window == owner)
             .map(|owned| owned.view.clone())
+    }
+
+    pub fn views_where(
+        &self,
+        owner: WindowId,
+        wanted: impl Fn(&TabId) -> bool,
+        cx: &App,
+    ) -> Vec<(NativeViewId, NativeView)> {
+        self.slots
+            .iter()
+            .filter(|((tab, _), _)| wanted(tab))
+            .filter_map(|((tab, _), pointer)| {
+                let page = self.view_of(tab, owner, cx)?;
+                let owned = cx.try_global::<NativeOwners>()?.views.get(pointer)?;
+                (owned.window == owner).then(|| (page.id(), owned.view.clone()))
+            })
+            .collect()
     }
 
     pub fn owner_of(handle: NativeViewHandle, cx: &App) -> Option<WindowId> {

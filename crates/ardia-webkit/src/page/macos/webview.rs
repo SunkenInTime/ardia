@@ -5,6 +5,19 @@ thread_local! {
     pub(super) static PLAIN_ESCAPE_PENDING: RefCell<HashSet<usize>> = RefCell::new(HashSet::new());
 }
 
+fn text_panels_exist() -> bool {
+    let Some(panel) = AnyClass::get(c"NSSpellingPanel") else {
+        return true;
+    };
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let windows: Retained<NSArray<AnyObject>> = msg_send![&*app, windows];
+        windows
+            .iter()
+            .any(|window| msg_send![&*window, isKindOfClass: panel])
+    }
+}
+
 fn event_is_plain_escape(event: &NSEvent) -> bool {
     let is_key_down = event.r#type() == NSEventType::KeyDown;
     let is_repeat = is_key_down && event.isARepeat();
@@ -92,6 +105,22 @@ define_class!(
                 dialog_takes_focus_from(self);
             }
             became
+        }
+
+        #[unsafe(method(validateUserInterfaceItem:))]
+        fn validate_user_interface_item(&self, item: &AnyObject) -> Bool {
+            let action: Option<Sel> = unsafe { msg_send![item, action] };
+            let asks = action.is_some_and(|action| {
+                asks_whether_a_text_panel_shows(&action.name().to_string_lossy())
+            });
+            if !asks || text_panels_exist() {
+                return unsafe { msg_send![super(self), validateUserInterfaceItem: item] };
+            }
+            unsafe {
+                let editable: Retained<AnyObject> = msg_send![class!(NSMenuItem), new];
+                let _: () = msg_send![&*editable, setAction: sel!(checkSpelling:)];
+                msg_send![super(self), validateUserInterfaceItem: &*editable]
+            }
         }
 
         #[unsafe(method(mouseDown:))]

@@ -174,6 +174,10 @@ impl AppCoordinator {
                 self.effect(ShellEffect::OpenUtility(UtilityWindowKind::Onboarding));
                 ran
             }
+            BridgeCommand::App(Command::PluginInspector) => {
+                self.effect(ShellEffect::OpenUtility(UtilityWindowKind::PluginInspector));
+                ran
+            }
             BridgeCommand::App(Command::NewTab) => {
                 let window = need_window()?;
                 let outcome = self
@@ -183,7 +187,7 @@ impl AppCoordinator {
                     })
                     .map_err(|e| e.to_string())?;
                 if let Some(created) = outcome.tab {
-                    self.dispatch_quietly(Action::SetCommandBar {
+                    self.dispatch_action(Action::SetCommandBar {
                         window,
                         state: CommandBarState {
                             open: true,
@@ -191,7 +195,8 @@ impl AppCoordinator {
                             new_tab: Some(NewTabTarget::Into(created)),
                             placement: CommandBarPlacementState::Centred,
                         },
-                    });
+                    })
+                    .map_err(|e| e.to_string())?;
                 }
                 ran
             }

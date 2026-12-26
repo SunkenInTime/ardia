@@ -349,13 +349,11 @@ pub(crate) fn note_installing_build(build: String) {
     INSTALLING.with(|installing| *installing.borrow_mut() = Some(build));
 }
 
-pub fn staged_skipped_by_user(build: Option<String>) {
-    log::info!("[updater] the update was skipped in the updater's window");
-    platform::reject_prewarm();
+pub fn clear_staged_for_skip(build: String) {
     set_install_when_ready(false);
-    let staged_build = STAGED.with(|staged| staged.borrow_mut().take().map(|staged| staged.build));
+    STAGED.with(|staged| *staged.borrow_mut() = None);
     STAGED_ACTION.with(|action| *action.borrow_mut() = None);
-    if let Some(build) = build.or(staged_build) {
+    if !build.is_empty() {
         mark_skip_sent(build);
     }
     set_pending(None);

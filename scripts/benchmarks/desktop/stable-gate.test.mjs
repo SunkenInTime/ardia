@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { GATE_ROWS } from "./gate-verdict.mjs";
 import { GPUI_PHASES } from "./gpui-driver.mjs";
 import { findPreviousStable, PAGE_SIZE, previousStable } from "./stable-gate-previous.mjs";
+import "../../lib/scratch-git.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const macOnly = { skip: process.platform !== "darwin" && "stable-gate.sh unpacks with ditto and reads plists with PlistBuddy" };
@@ -285,13 +286,13 @@ test("INT or TERM from the lock stops the running bench's whole group, sweeps it
       });
       let stderr = "";
       gate.stderr.on("data", (d) => (stderr += d));
-      const exited = new Promise((resolve) => gate.on("exit", (status, how) => resolve({ status, how })));
+      const closed = new Promise((resolve) => gate.on("close", (status, how) => resolve({ status, how })));
       for (let i = 0; i < 200 && !existsSync(roundPid); i++) await new Promise((r) => setTimeout(r, 100));
       assert.ok(existsSync(roundPid), `${signal}: round 1 never started: ${stderr}`);
       const bench = Number(readFileSync(roundPid, "utf8").trim());
       assert.ok(alive(bench), `${signal}: the bench isn't running`);
       gate.kill(signal);
-      const { status } = await exited;
+      const { status } = await closed;
       assert.equal(status, code, `${signal}: ${stderr}`);
       assert.ok(!alive(bench), `${signal}: the bench (pid ${bench}) still runs after the gate exited`);
       assert.match(stderr, new RegExp(`stopped by ${signal}; the bench and its app instances are gone`));

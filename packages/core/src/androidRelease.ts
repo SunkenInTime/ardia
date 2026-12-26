@@ -38,5 +38,3 @@ export function androidRelease(text: string): AndroidRelease {
   if (problem !== null) throw new Error(problem);
   return parseAndroidRelease(text)!;
 }
-
-export const compareAndroidReleases = (a: AndroidRelease, b: AndroidRelease) => a.code - b.code;

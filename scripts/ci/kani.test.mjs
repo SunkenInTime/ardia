@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { requirePackage } from "../lib/packages.cjs";
 import { cfgHolds, declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesses.mjs";
-import { REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, slowProofs, suiteHarnesses, trackedFiles } from "./kani.mjs";
+import { PR_BLOCKING_SUITES, REGISTRY, REPO, affectedSuites, checkCoverage, ciJobs, judge, kaniCommand, parseResults, readRegistry, runSuites, slowProofs, suiteHarnesses, trackedFiles } from "./kani.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -252,6 +252,9 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
     "/packages/core-rs/",
     "/third_party/gpui/",
     "/scripts/ci/kani*",
+    "/scripts/ci/check-reuse.mjs",
+    "/scripts/ci/gpui-reuse.mjs",
+    "/scripts/ci/matrix-reuse.mjs",
     "/scripts/lib/cargo-path.sh",
     "/.github/workflows/kani.yml",
   ]);
@@ -295,6 +298,12 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   assert.ok(targetSave, "configured suites save their lean target cache on main");
   assert.match(String(targetSave.if), /matrix\.job\.save_target_cache/);
   assert.match(String(targetSave.if), /github\.ref == 'refs\/heads\/main'/);
+  const cargoSave = proveSteps.findIndex((step) => String(step.uses).startsWith("actions/cache/save@") && String(step.with.key).startsWith("kani-cargo-"));
+  const fetchAll = proveSteps[cargoSave - 1];
+  assert.match(fetchAll.run, /^cargo fetch --locked\ncargo fetch --locked --manifest-path packages\/core-rs\/Cargo\.toml$/m, "the job that saves the crates holds both lockfiles' crates");
+  assert.equal(fetchAll.if, proveSteps[cargoSave].if);
+  const cratesSavedBy = String(fetchAll.if).match(/matrix\.job\.name == '([^']+)'/)?.[1];
+  assert.ok(ciJobs(readRegistry().suites).some((job) => job.name === cratesSavedBy), "one job saves the crates, so a small suite can't win the key with its own few");
   const install = proveSteps.find((step) => step.name === "Install Kani");
   assert.equal(install.if, "steps.kani-cache.outputs.cache-hit != 'true'");
   const suites = readRegistry().suites;
@@ -321,7 +330,7 @@ test("the workflow installs the registry's Kani and starts on every folder a pro
   for (const suite of suites.filter((entry) => entry.targetCache)) {
     assert.equal(targetArg(suite), `target/kani/${suite.targetCache}`, `${suite.name} targetDir matches targetCache`);
   }
-  for (const prefix of ["kani-tool-v1-", "kani-cargo-v1-", "kani-target-v1-"]) {
+  for (const prefix of ["kani-tool-v1-", "kani-cargo-v2-", "kani-target-v1-"]) {
     assert.ok(cachesWorkflow.includes(`--drop-prefix ${prefix}`), `caches.yml drops ${prefix}`);
   }
 });
@@ -436,4 +445,12 @@ test("runSuites writes summaries and collects all failures in suite order", asyn
   });
   await assert.rejects(run, /^Error: first failed\nsecond failed$/);
   assert.equal(readFileSync(summaryPath, "utf8"), "### first\n### second\n");
+});
+
+test("kani.yml gates non-blocking suites on unlabelled PRs and runs all suites on land, full-ci and schedule", () => {
+  assert.deepEqual([...PR_BLOCKING_SUITES].sort(), ["desktop-transitions", "state"]);
+  const text = readFileSync(join(REPO, ".github/workflows/kani.yml"), "utf8");
+  assert.match(text, /types: \[opened, synchronize, reopened, labeled\]/);
+  assert.match(text, /scope\+=\(--pr-blocking\)/);
+  assert.match(text, /\*'"land"'\* \| \*'"full-ci"'\*\)/);
 });

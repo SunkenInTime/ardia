@@ -128,23 +128,3 @@ export function groupAlive(pgid, deps) {
   const second = scan();
   return second !== "gone" && second !== "zombies";
 }
-
-export const signalable = (pid) => validPid(pid) && signalState(pid) === "running";
-
-export function signalableFrom(pidFile) {
-  try {
-    return signalable(Number(readFileSync(pidFile, "utf8").trim()));
-  } catch {
-    return false;
-  }
-}
-
-export function trySignal(pid, sig, report = (text) => process.stderr.write(`${text}\n`)) {
-  try {
-    process.kill(pid, sig);
-    return true;
-  } catch (error) {
-    report(`couldn't send ${sig} to pid ${pid}: ${error?.code ?? error?.message ?? error}`);
-    return false;
-  }
-}

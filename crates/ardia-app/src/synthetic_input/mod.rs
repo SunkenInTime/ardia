@@ -6,6 +6,7 @@ use serde_json::Value;
 
 pub(crate) mod key_codes;
 pub(crate) mod parser;
+use crate::ipc::ControlError;
 use crate::platform::synthetic_input as platform;
 
 pub use parser::parse;
@@ -13,6 +14,7 @@ pub use platform::{deliver_through_appkit, post_native_scrolls};
 
 pub const TEST_INPUT_ENV: &str = "ARDIA_TEST_INPUT";
 pub const MAX_STEPS: usize = 256;
+const NATIVE_INPUT_REFUSAL: &str = "Nothing was sent: \"native\": true, insert_text, mark_text, unmark_text and focus_view are macOS only. Send ordinary steps without \"native\" instead.";
 
 pub const IMPORT_WINDOW: &str = "import";
 pub const SETTINGS_WINDOW: &str = "settings";
@@ -115,6 +117,15 @@ pub struct NativeScroll {
     pub modifiers: Modifiers,
     pub phase: gpui::ScrollPhase,
     pub momentum: gpui::ScrollPhase,
+}
+
+pub(crate) fn requested(params: &Value) -> Result<Vec<Step>, ControlError> {
+    let steps = parse(params).map_err(|problem| ControlError::new("bad_request", problem))?;
+    let native = |step: &Step| step.native().is_some() || step.goes_through_appkit_text_input();
+    if !platform::DELIVERS_NATIVE_INPUT && steps.iter().any(native) {
+        return Err(ControlError::new("refused", NATIVE_INPUT_REFUSAL));
+    }
+    Ok(steps)
 }
 
 pub(crate) fn needs_appkit_sequence(steps: &[Step]) -> bool {

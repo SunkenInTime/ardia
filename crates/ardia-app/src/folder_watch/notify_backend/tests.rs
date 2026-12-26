@@ -8,6 +8,45 @@ use std::time::{Duration, Instant};
 
 static WATCH_REBUILD_STRESS: Mutex<()> = Mutex::new(());
 
+pub(super) struct OpenWatch(Arc<std::sync::atomic::AtomicUsize>);
+
+impl OpenWatch {
+    pub(super) fn note(shared: &Shared) -> Arc<Self> {
+        shared.open.fetch_add(1, Ordering::AcqRel);
+        Arc::new(OpenWatch(Arc::clone(&shared.open)))
+    }
+}
+
+impl Drop for OpenWatch {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl FolderWatcher {
+    pub(crate) fn open_watches(&self) -> Arc<std::sync::atomic::AtomicUsize> {
+        Arc::clone(&self.shared.open)
+    }
+}
+
+#[test]
+fn a_watch_counts_as_open_until_it_has_let_go_of_its_folder() {
+    let (dir, plugins) = tmp_sub("data/plugins");
+    let data = dir.path().join("data");
+    let watcher = FolderWatcher::new(Box::new(|_| {}));
+    let open = watcher.open_watches();
+    assert_eq!(open.load(Ordering::Acquire), 0);
+    watcher.watch(vec![to_s(&plugins)]);
+    assert_eq!(open.load(Ordering::Acquire), 1);
+    drop(watcher);
+    let until = Instant::now() + Duration::from_secs(60);
+    while open.load(Ordering::Acquire) != 0 {
+        assert!(Instant::now() < until, "the watch never let go");
+        std::thread::yield_now();
+    }
+    fs::rename(&data, dir.path().join("moved")).unwrap();
+}
+
 fn to_s(path: &Path) -> String {
     path.to_str().unwrap().to_owned()
 }
@@ -995,6 +1034,13 @@ fn seen_content_reports_unchanged_only_for_a_repeated_identity() {
     fs::write(&file, b"one two").unwrap();
     assert!(!seen.unchanged(&file, identity()));
     assert!(seen.unchanged(&file, identity()));
+    let other = folder.join("two.nns");
+    fs::write(&other, b"two one").unwrap();
+    ardia_fs::file_id::give_the_same_times([&file, &other]);
+    assert!(!seen.unchanged(&file, identity()));
+    assert!(seen.unchanged(&file, identity()));
+    fs::rename(&other, &file).unwrap();
+    assert!(!seen.unchanged(&file, identity()), "a replaced file");
     seen.forget(&folder);
     assert!(!seen.unchanged(&file, identity()));
     fs::remove_file(&file).unwrap();

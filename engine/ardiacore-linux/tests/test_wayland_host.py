@@ -3,7 +3,7 @@ import re
 import tempfile
 import unittest
 
-from support import compile_and_run, ROOT, REPO, LINUX
+from support import compile_and_run, inline_body, ROOT, REPO, LINUX
 
 PATCH = REPO / 'engine/patches/chromium-linux-wayland-hosted-pages.patch'
 
@@ -153,6 +153,16 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('return false;', popup)
         self.assertIn('host_xdg_surface()', popup)
 
+
+    def test_a_refused_popup_closes_through_its_widget_so_the_browser_keeps_running(self):
+        popup = '\n'.join(line for line in file_sections(PATCH.read_text())[
+            'ui/ozone/platform/wayland/host/wayland_popup.cc'] if not line.startswith('@@'))
+        self.assertIn('   if (!CreateShellPopup() && weak_this) {\n-    Close();\n+    OnCloseRequest();\n     return;', popup)
+        for patch in PATCH.parent.glob('*.patch'):
+            for path, lines in file_sections(patch.read_text()).items():
+                if path.startswith('ui/ozone/platform/wayland/host/'):
+                    added = '\n'.join(line[1:] for line in lines if line.startswith('+'))
+                    self.assertNotRegex(added, r'(?<![.\w>:])Close\s*\(\s*\)\s*;', f'{patch.name}: {path}')
 
     def test_the_shared_libwayland_links_one_exported_copy_of_its_sources(self):
         gn = added_lines(PATCH.read_text(), 'third_party/wayland/BUILD.gn')
@@ -339,6 +349,38 @@ int main() {
         self.assertIn('":wayland_util_static"', group)
         self.assertIn(':wayland_util_static', gn[gn.index('deps = [ "//third_party/expat" ]'):])
 
+    def test_a_resized_page_waits_for_its_content_before_every_new_size(self):
+        source = (LINUX / 'ac_linux_wayland_host.cc').read_text()
+        helper = source[source.index('void ResizeWithPageContent('):]
+        helper = helper[:helper.index('\n}\n')]
+        self.assertIn('view->SetShouldUseDefaultDeadlineOnResize(true);', helper)
+        place = source[source.index('bool PlaceWaylandPage('):]
+        place = place[:place.index('\n}\n')]
+        self.assertEqual(place.count('ArdiaWaylandHostedSetGeometry('), 1)
+        self.assertLess(place.index('ResizeWithPageContent(browser);'), place.index('ArdiaWaylandHostedSetGeometry('))
+
+    def test_a_page_takes_the_round_corners_the_app_asks_for_and_the_host_says_it_can(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        place = inline_body(host, 'bool ApplyPlacement(')
+        self.assertLess(place.index('PlaceWaylandPage('), place.index('RoundWaylandPage('))
+        self.assertIn('hosted.corners = PageCornersArg(args, *placement);', host)
+        view = inline_body(host, 'base::DictValue PlaceExtensionView(')
+        self.assertRegex(view, r'SetCornerRadii\(gfx::ScaleRoundedCorners\(\s*corners, 1\.f / linux_app::WaylandUiScale\(native\)\)\);')
+        self.assertIn('hosted->applied_state().ui_scale', patched_function(
+            PATCH.read_text(), 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc', 'float ArdiaWaylandHostedUiScale('))
+        source = (LINUX / 'ac_linux_wayland_host.cc').read_text()
+        start = source.index('void RoundWaylandPage(')
+        with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory, 'round_page.inc').write_text(source[start:source.index('\n}\n', start) + 3])
+            self.assertEqual(compile_and_run(self, 'round-page', [ROOT / 'tests/round_page_scale_test.cc'],
+                                             extra_includes=[directory]), 'ok\n')
+        info = inline_body(host, 'base::DictValue HostInfo() const')
+        self.assertRegex(info, r'if \(IsRunningOnWayland\(\)\) \{\s*capabilities\.Append\(linux_app::kRoundPageCornersCapability\);')
+        loop = (REPO / 'crates/ardia-app-host/src/host_loop.rs').read_text()
+        keys = (LINUX / 'ac_linux_wayland_keys.h').read_text()
+        name = re.search(r'kRoundPageCornersCapability\[\] =\s*"([^"]+)"', keys).group(1)
+        self.assertIn(f'const ROUNDS_PAGES: &str = "{name}";', loop)
+
     def test_page_popups_anchor_on_the_placed_frame_not_its_visible_part(self):
         source = (LINUX / 'ac_linux_wayland_host.cc').read_text()
         place = source[source.index('bool PlaceWaylandPage('):]
@@ -352,6 +394,17 @@ int main() {
         show = host[host.index('base::DictValue ShowTab('):]
         show = show[:show.index('\n  }\n')]
         self.assertLess(show.index('PlacePage('), show.index('ApplyPlacement(browser, hosted, parent)'))
+
+    def test_page_popups_open_at_the_pointer_at_every_desktop_text_scale(self):
+        cc = 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc'
+        patch = PATCH.read_text()
+        offset = patched_function(patch, cc, 'gfx::Vector2d WaylandHostedWindow::GetWindowGeometryOffsetInDIP(')
+        self.assertIn('#include "ui/gfx/geometry/vector2d_conversions.h"', added_lines(patch, cc))
+        with tempfile.TemporaryDirectory() as directory:
+            pathlib.Path(directory, 'hosted_offset.inc').write_text(offset)
+            output = compile_and_run(self, 'popup-text-scale', [ROOT / 'tests/popup_text_scale_test.cc'],
+                                     extra_includes=[directory])
+        self.assertEqual(output, 'ok\n')
 
     def test_a_deleted_line_that_looks_like_a_file_header_keeps_later_additions(self):
         patch = (
@@ -375,6 +428,13 @@ int main() {
         self.assertIn('waiting for the app to attach', show)
         self.assertLess(show.index('AppAttachedPage'), show.index('PlacePage('))
 
+    def test_a_page_put_back_after_a_failed_move_gets_its_placement_again(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        show = host[host.index('base::DictValue ShowTab('):]
+        show = show[:show.index('\n  }\n')]
+        failed = show[show.index('const bool restored ='):show.index('return ErrorDict("could not place the page window");')]
+        self.assertRegex(failed, r'PlacePage\(page_xid, hosted\.parent, hosted\.place, browser,')
+        self.assertRegex(failed, r'if \(!restored\) \{\s*HidePage\(browser, hosted, false\);\s*\} else if \(IsRunningOnWayland\(\)\) \{\s*ApplyPlacement\(browser, hosted, hosted\.parent\);\s*\}')
 
     def test_a_page_focused_before_its_first_show_gets_the_keyboard_once_shown(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()

@@ -18,8 +18,14 @@ spec.loader.exec_module(checker)
 HARNESS = pathlib.Path(__file__).resolve().parent / "canvas_noise"
 HELPER = "third_party/blink/renderer/core/helium_noise/canvas_noising_helper.cc"
 LIMITS_PATCH = "chromium-helium-canvas-noise-keeps-channel-limits.patch"
-PIXEL_CODE = ("int GetSignedNoiseValue(", "bool IsChannelAtLimit(", "void HeliumNoisePixel(",
-              "uint8_t QuantizeFloatChannel(", "void HeliumNoiseFloatPixel(")
+BLOCKS_PATCH = "chromium-helium-canvas-noise-in-blocks.patch"
+PIXEL_CODE = ("int GetSignedNoiseValue(", "int GetNonZeroSignedNoiseValue(", "RgbNoise GetSmoothRgbNoiseVector(",
+              "RgbNoise GetFullRgbNoiseVector(", "RgbNoise GetRgbNoiseVector(", "uint64_t MixCanvasCoordinateSeed(",
+              "bool IsChannelAtLimit(", "void HeliumNoisePixel(", "uint8_t QuantizeFloatChannel(",
+              "std::array<uint8_t, 4u> QuantizeFloatPixel(", "uint32_t QuantizedFloatPixelValue(",
+              "void HeliumNoiseFloatPixel(", "base::span<uint8_t, kPixelBytes> GetPixel(",
+              "size_t CheckedPixelStorageSize(", "Vector<uint32_t> QuantizePixels(")
+READ_LOOPS = ("wtf_size_t PixelIndex(", "void HeliumNoisePixelBuffer(")
 REQUIRED = tuple(name for name in PIXEL_CODE if name != "bool IsChannelAtLimit(")
 WARNINGS = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-const-variable", "-Wno-unused-function"]
 SANITIZERS = ["-g", "-O2", "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
@@ -39,12 +45,12 @@ def pixel_code(source):
     if unfinished:
         raise AssertionError(f"{HELPER}: a constant spans lines, which pixel_code doesn't read: {unfinished[0]}")
     functions, found, body = [], set(), None
-    for line in lines:
+    for previous, line in zip(["", *lines], lines):
         if body is None:
             signature = next((name for name in PIXEL_CODE if line.startswith(name)), None)
             if signature:
                 found.add(signature)
-                body = [line]
+                body = [previous, line] if previous.startswith("template ") else [line]
             continue
         body.append(line)
         if line == "}":
@@ -54,6 +60,15 @@ def pixel_code(source):
     if missing or body is not None:
         raise AssertionError(f"{HELPER}: can't find whole functions {missing or [body[0]]}")
     return "\n".join(constants) + "\n\n" + "\n\n".join(functions) + "\n"
+
+
+def read_code(source):
+    lines = source.splitlines()
+    first, last = (next((n for n, line in enumerate(lines) if line.startswith(name)), None) for name in READ_LOOPS)
+    if first is None or last is None or first > last:
+        raise AssertionError(f"{HELPER}: can't find the code from {READ_LOOPS[0]!r} to {READ_LOOPS[1]!r}")
+    end = lines.index("}", last) + 1
+    return pixel_code(source) + "\n" + "\n".join(lines[first:end]) + "\n"
 
 
 def read_member(tarball, path):
@@ -96,7 +111,7 @@ def build_and_run(test, before, after, directory):
     generated = directory / "generated"
     generated.mkdir()
     (generated / "before.inc").write_text(pixel_code(before))
-    (generated / "after.inc").write_text(pixel_code(after))
+    (generated / "after.inc").write_text(read_code(after))
     executable = directory / "canvas_noise_limits"
     compiled = subprocess.run(
         [compiler(), "-std=c++20", *WARNINGS, *SANITIZERS, "-I", str(HARNESS), "-I", str(generated),
@@ -106,6 +121,7 @@ def build_and_run(test, before, after, directory):
     result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=300)
     test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
     test.assertIn("canvas noise limits: ", result.stdout)
+    test.assertIn("reads compared with the plain loop: ", result.stdout)
     return result.stdout
 
 
@@ -114,19 +130,10 @@ class CanvasNoiseLimitsTests(unittest.TestCase):
         source = "\n".join([
             "constexpr int kMaxAlphaNoise = 1;",
             "using RgbNoise = std::array<int, 3>;",
-            "int GetSignedNoiseValue(HeliumNoiseHash& hash, int max_abs_noise) {",
-            "  return 0;",
-            "}",
             "int Unrelated() {",
             "  return 1;",
             "}",
-            "void HeliumNoisePixel(base::span<uint8_t, 4> pixel) {",
-            "}",
-            "uint8_t QuantizeFloatChannel(float channel_value) {",
-            "  return 0;",
-            "}",
-            "void HeliumNoiseFloatPixel(base::span<float, 4> pixel) {",
-            "}",
+            *(f"{name}) {{\n}}" for name in PIXEL_CODE),
         ])
         code = pixel_code(source)
         self.assertIn("constexpr int kMaxAlphaNoise = 1;\nusing RgbNoise", code)
@@ -144,7 +151,7 @@ class CanvasNoiseLimitsTests(unittest.TestCase):
             for platform in ("linux", "mac"):
                 with self.subTest(platform=platform):
                     before, after, touching = helper_versions(platform, scratch)
-                    self.assertEqual(touching, [LIMITS_PATCH])
+                    self.assertEqual(touching, [LIMITS_PATCH, BLOCKS_PATCH])
                     self.assertNotEqual(before, after)
                     if (before, after) in tested.values():
                         continue

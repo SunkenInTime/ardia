@@ -3,6 +3,7 @@ package com.ardia.android.ui
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -43,7 +46,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,15 +71,16 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ardia.android.browse.Browser
-import com.ardia.android.browse.SearchSession
 import com.ardia.android.reading.BrowseForMeRow
 import com.ardia.android.theme.MaterialType
 import com.ardia.browser.SystemTrust
@@ -85,7 +92,6 @@ import com.ardia.design.Radius
 import com.ardia.design.SemanticColors
 import com.ardia.design.Spacing
 import com.ardia.design.TextRole
-import com.ardia.mobile.CancelToken
 import com.ardia.mobile.RemoteSuggestions
 import com.ardia.mobile.SearchScopeInfo
 import com.ardia.mobile.InputKind
@@ -95,9 +101,9 @@ import com.ardia.mobile.SuggestOptions
 import com.ardia.mobile.Suggestion
 import com.ardia.mobile.ViewPinnedTile
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
@@ -135,14 +141,12 @@ private suspend fun remoteSuggestions(browser: Browser, query: String): RemoteSu
     }
 }
 
-private const val REMOTE_SUGGESTION_PAUSE_MS = 160L
-
 @Composable
-fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<Float, *>, onVoiceSearch: () -> Unit = {}) {
+internal fun SearchSheet(browser: Browser, search: OpenSearch, progress: Animatable<Float, *>, onVoiceSearch: () -> Unit, leaving: Boolean) {
+    val (session, incognito) = search
     val scheme = MaterialTheme.colorScheme
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val incognito by browser.incognito.collectAsState()
     val snapshot by browser.snapshot.collectAsState()
     val selected by browser.selectedTab.collectAsState()
     val syncState = syncStateOf(rememberAndroidSync())
@@ -176,8 +180,11 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
     val fieldAtStart = remember(session.serial) { mutableStateOf<Rect?>(null) }
     val stageOrigin = remember { mutableStateOf(Offset.Zero) }
     val focus = remember { FocusRequester() }
+    val dismiss: () -> Unit = { closing = true }
+    val pull = rememberSearchPull(session.serial, dismiss)
     LaunchedEffect(session.serial, closing) {
         if (closing) {
+            pull.close()
             keyboard?.hide()
             progress.animateTo(0f, BrowserMotion.fade.spec())
             if (browser.search.value?.serial == session.serial) browser.cancelSearch()
@@ -187,8 +194,9 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
             progress.animateTo(1f, SearchMorph.openSpec(reduceMotion))
         }
     }
-    val dismiss: () -> Unit = { closing = true }
-    BackHandler(onBack = dismiss)
+    LaunchedEffect(session.serial, leaving) { if (leaving) pull.close() }
+    OpensWithItsKeyboard(session.serial, pull, reduceMotion)
+    BackHandler(enabled = !leaving, onBack = dismiss)
     fun showLocal(query: String, items: List<Suggestion>, completion: String): Boolean {
         if (!address.complete(query, completion)) return false
         results = results?.followedBy(query, items) { it.rowKey() } ?: SearchRows(query, items)
@@ -215,43 +223,41 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
         address.endScope()
         warm(address.typed)
     }
-    LaunchedEffect(session.serial, typed, incognito, address.preventInline, searchScope) {
-        val query = typed
-        if (searchScope != null) return@LaunchedEffect
-        if (query.isBlank()) {
+    SuggestWhileOpen(
+        search = search,
+        leaving = closing || leaving,
+        query = typed,
+        preventInline = address.preventInline,
+        scope = searchScope,
+        clear = {
             results = null
             offered = null
-            return@LaunchedEffect
-        }
-        val token = CancelToken()
-        try {
-            if (results?.query != query) {
+        },
+        local = { token ->
+            if (results?.query == typed) {
+                true
+            } else {
                 val local = withContext(Dispatchers.Default) {
                     runCatching {
-                        browser.store.omnibox.suggestWarm(query, options(browser, selected?.id, selected?.url, address.preventInline, noRemote))
+                        browser.store.omnibox.suggestWarm(typed, options(browser, selected?.id, selected?.url, address.preventInline, noRemote))
                     }.getOrNull()
-                } ?: browser.store.suggest(query, options(browser, selected?.id, selected?.url, address.preventInline, noRemote), token)
-                if (!showLocal(query, local.items, local.completion)) return@LaunchedEffect
+                } ?: browser.store.suggest(typed, options(browser, selected?.id, selected?.url, address.preventInline, noRemote), token)
+                showLocal(typed, local.items, local.completion)
             }
-            if (!incognito) {
-                delay(REMOTE_SUGGESTION_PAUSE_MS)
-                val remote = remoteSuggestions(browser, query)
-                if (remote.queries.isNotEmpty() || remote.sites.isNotEmpty()) {
-                    val merged = browser.store.suggest(query, options(browser, selected?.id, selected?.url, address.preventInline, remote), token)
-                    results?.takeIf { it.query == query }?.let { results = it.copy(merged = merged.items) }
-                } else {
-                    results?.takeIf { it.query == query }?.let { results = it.copy(held = emptyList()) }
-                }
+        },
+        remote = { token ->
+            val remote = remoteSuggestions(browser, typed)
+            if (remote.queries.isNotEmpty() || remote.sites.isNotEmpty()) {
+                val merged = browser.store.suggest(typed, options(browser, selected?.id, selected?.url, address.preventInline, remote), token)
+                results?.takeIf { it.query == typed }?.let { results = it.copy(merged = merged.items) }
+            } else {
+                results?.takeIf { it.query == typed }?.let { results = it.copy(held = emptyList()) }
             }
-        } catch (cancelled: CancellationException) {
-            token.cancel()
-            throw cancelled
-        } catch (error: Exception) {
-            token.cancel()
-            results = results?.takeIf { it.query == query }?.copy(held = emptyList())
-        }
-    }
-    val submit = { text: String ->
+        },
+        failed = { results = results?.takeIf { it.query == typed }?.copy(held = emptyList()) },
+    )
+    val submit = submit@{ text: String ->
+        if (browser.search.value?.serial != session.serial) return@submit
         val active = searchScope
         val url = if (active != null && text.isNotBlank()) browser.store.omnibox.scopedSearchUrl(active, text.trim()) else null
         if (url != null) browser.go(url, TabOrigin.SEARCH) else browser.submit(text)
@@ -262,7 +268,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
             .onGloballyPositioned { stageOrigin.value = it.positionInRoot() }
             .drawWithContent {
                 val t = progress.value
-                drawRect(scheme.scrim, alpha = SearchMorph.scrimAlpha(t))
+                drawRect(scheme.scrim, alpha = SearchMorph.scrimAlpha(t) * SearchDismiss.scrimShare(pull.pull))
                 drawContent()
                 if (anchored && t < 1f) {
                     val field = fieldBounds.value ?: anchor
@@ -281,6 +287,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .pullsDown(pull)
                 .graphicsLayer {
                     translationY = if (reduceMotion || (anchored && !closing)) 0f else SearchMorph.riseOffset(progress.value, size.height)
                     alpha = if (reduceMotion || closing) progress.value.coerceIn(0f, 1f) else SearchMorph.panelAlpha(progress.value)
@@ -292,7 +299,7 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
             shape = Corners.top(Radius.panel),
             color = scheme.surfaceContainerLow,
         ) {
-            Column(Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
+            Column(Modifier.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars).union(WindowInsets(bottom = pull.heldRoom)))) {
                 Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 12.dp, bottom = 8.dp).size(32.dp, 4.dp).clip(CircleShape).background(scheme.onSurfaceVariant.copy(alpha = 0.4f)))
                 if (incognito && typed.isBlank() && searchScope == null) {
                     Row(Modifier.padding(horizontal = 28.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -423,6 +430,50 @@ fun SearchSheet(browser: Browser, session: SearchSession, progress: Animatable<F
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun rememberSearchPull(serial: Long, onDismiss: () -> Unit): SearchPull {
+    val scope = rememberCoroutineScope()
+    val screen by rememberUpdatedState(LocalDensity.current)
+    val ime = WindowInsets.ime
+    val target = WindowInsets.imeAnimationTarget
+    val window = LocalWindowInfo.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
+    val reduceMotion by rememberUpdatedState(LocalReduceMotion.current)
+    return remember(serial) {
+        SearchPull(scope, object : SearchPullHost {
+            override val density get() = screen.density
+            override val height get() = window.containerSize.height.toFloat()
+            override val keyboardRoom get() = ime.getBottom(screen)
+
+            override fun hideKeyboard() {
+                keyboard?.hide()
+            }
+
+            override fun showKeyboard() {
+                keyboard?.show()
+            }
+
+            override fun dismiss() {
+                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                onDismiss()
+            }
+
+            override suspend fun glide(from: Float, to: Float, move: (Float) -> Unit) =
+                animate(from, to, animationSpec = BrowserMotion.returnSpec(reduceMotion)) { value, _ -> move(value) }
+
+            override suspend fun keyboardBack(room: Int) {
+                withTimeoutOrNull(SearchDismiss.KEYBOARD_RETURN_MILLIS) { snapshotFlow { ime.getBottom(screen) }.first { it >= room } }
+            }
+
+            override suspend fun keyboardOpens(room: Int) = withContext(Dispatchers.Main) {
+                untilKeyboardStands(room, { ime.getBottom(screen) }, { target.getBottom(screen) })
+            }
+        })
     }
 }
 

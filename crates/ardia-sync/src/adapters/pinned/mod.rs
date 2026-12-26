@@ -5,6 +5,7 @@ pub mod extract;
 mod homes;
 pub mod open_tabs;
 pub mod small;
+mod told_pages;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -325,6 +326,15 @@ pub fn windows_home_first(s: &BrowserState, home: Option<&WindowId>) -> Vec<Arc<
             .collect(),
         None => all,
     }
+}
+
+fn keys_in_use(s: &BrowserState) -> HashSet<String> {
+    let mut keys: HashSet<String> = s.tabs.keys().map(|k| k.to_string()).collect();
+    keys.extend(s.tabs.values().map(|t| t.pin_key().to_owned()));
+    for park in s.persisted.parked_pins.values() {
+        keys.extend(park.tabs.iter().map(|p| p.id.clone()));
+    }
+    keys
 }
 
 pub fn choices(s: &BrowserState, profile: &ProfileId) -> Map<String, Value> {

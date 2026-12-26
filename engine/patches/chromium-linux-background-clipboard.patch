@@ -1,0 +1,20 @@
+A Linux instance started hidden (ARDIA_BACKGROUND=1, true or yes, or --background) keeps its pages' copies to itself:
+the browser process gets Chromium's in-memory ClipboardNonBacked instead of the X11 or Wayland clipboard, so a copy or
+a selection in a page never replaces the person's clipboard or primary selection, and a paste never reads them. The
+app's own copies reach the same clipboard through writeClipboardText. BasicStartupComplete
+(chromium-linux-launch-config.patch) turns those launches, and the app's internal --ardia-background, into
+--ardia-private-clipboard before the first ui::Clipboard is made. It is a switch of its own because --ardia-background
+also decides where Sync keys are stored. Without the switch nothing changes.
+
+--- a/ui/base/clipboard/clipboard_factory_ozone.cc
++++ b/ui/base/clipboard/clipboard_factory_ozone.cc
+@@ -30,6 +30,9 @@
+   }
+   return clipboard;
+ #else
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch("ardia-private-clipboard")) {
++    return new ClipboardNonBacked;
++  }
+   // On Linux Desktop, Ozone's Clipboard impl is always used.
+   if (OzonePlatform::GetInstance()->GetPlatformClipboard()) {
+     return new ClipboardOzone;

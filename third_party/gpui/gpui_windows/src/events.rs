@@ -30,6 +30,7 @@ pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
 pub(crate) const WM_GPUI_PRESENTABILITY_CHANGED: u32 = WM_USER + 11;
 pub(crate) const WM_GPUI_ATTACHED_QUIT: u32 = WM_USER + 12;
+pub(crate) const WM_GPUI_PAGE_POINTER: u32 = WM_USER + 13;
 
 pub(crate) const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 const TOUCH_HOLD_TIMER_ID: usize = 2;
@@ -198,6 +199,7 @@ impl WindowsWindowInner {
             WM_POINTERCAPTURECHANGED => self.handle_finger_lost_msg(handle, wparam),
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
             WM_GPUI_PRESENTABILITY_CHANGED => self.handle_presentability_changed(wparam),
+            WM_GPUI_PAGE_POINTER => self.handle_page_pointer(wparam),
             WM_GPUI_CURSOR_STYLE_CHANGED
             | WM_GPUI_FORCE_UPDATE_WINDOW
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
@@ -487,6 +489,7 @@ impl WindowsWindowInner {
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE);
         self.restore_cursor_after_hide();
+        self.pointer_over_page(HWND::default());
 
         let x = lparam.signed_loword() as f32;
         let y = lparam.signed_hiword() as f32;
@@ -662,7 +665,9 @@ impl WindowsWindowInner {
             modifiers: current_modifiers(),
             layout: 0,
         };
-        let handled = gpui::with_native_key(key, || !func(input).propagate);
+        let handled = gpui::with_native_key(key, || {
+            !gpui::dispatch_native_key(false, any_shift_names(wparam), || func(input)).propagate
+        });
 
         self.state.callbacks.input.set(Some(func));
 
@@ -1841,6 +1846,10 @@ impl Drop for ImeContext {
     }
 }
 
+fn any_shift_names(wparam: WPARAM) -> Vec<String> {
+    vec![format!("virtual key {}", wparam.loword())]
+}
+
 fn handle_key_event<F>(
     wparam: WPARAM,
     lparam: LPARAM,
@@ -2288,7 +2297,7 @@ mod tests {
     use windows::core::PCWSTR;
 
     #[test]
-    fn a_committed_ime_result_is_never_left_for_windows_to_type_again() {
+    fn a_committed_ime_composition_is_never_left_for_windows_to_type_again() {
         let (result, comp) = (GCS_RESULTSTR.0, GCS_COMPSTR.0);
         for (lparam, committed, marked, answer) in [
             (result | comp, Some(()), Some(()), Some(0)),

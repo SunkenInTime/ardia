@@ -16,6 +16,7 @@ use crate::counted::token;
 use crate::link_activation::*;
 use crate::main_thread::mac::{app, app_active, app_in_front, on_main_thread};
 
+mod here;
 mod order;
 mod raise;
 mod stage_manager;
@@ -202,6 +203,7 @@ pub fn little_opened(coordinator: &AppCoordinator, window: &ardia_state::WindowI
         };
         let visible: bool = unsafe { msg_send![&*window, isVisible] };
         if visible && with(|order| order.activation) == scheduled_in {
+            here::bring(&window);
             if summoned {
                 activate_summoned(&window);
             } else {
@@ -216,9 +218,6 @@ fn activate_summoned(window: &AnyObject) {
     if app.is_null() || app_in_front() {
         return;
     }
-    ardia_engine::macos::platform::bring_little_window_here(ardia_engine::NativeWindowHandle(
-        std::ptr::from_ref(window).cast_mut().cast(),
-    ));
     let now = Instant::now();
     with(|order| {
         order.shortcut_at = Some(now);

@@ -23,6 +23,8 @@ Packaging jobs with several installs keep the shared package lists instead.
 
 The Release workflow calls Linux separately for x64 and arm64. Full CI runs both CPUs. To check one CPU
 manually, dispatch Linux with `cpu=arm64` or `cpu=x64` (default). Leave the version empty for a smoke build.
+Add `build=app` to stop after `linux-ci-bins-<cpu>`, which is all that filming needs. It skips the script, verify and
+install jobs, so it proves nothing about the packages. A run with a version ignores it.
 Engine CI cross-compiles Linux arm64 on main and records its own SHA-256 in
 `packages/ardiacore/prebuilt-engines-linux-arm64.tsv`. Wait for the row for the release commit's Linux
 engine key. Releases require that exact key for each CPU. After a self-update policy change, wait for
@@ -52,11 +54,11 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 
 | Piece | What it does |
 | --- | --- |
-| [`.github/workflows/linux-engine-fixtures.yml`](../.github/workflows/linux-engine-fixtures.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then one free `ubuntu-24.04` job for scoped pull requests or five for the full suite |
-| [`.github/actions/linux-setup`](../.github/actions/linux-setup/action.yml) | Ubuntu packages for the fixtures (clang, dbus, NSS tools, gnome-keyring, PyGObject), Node 24, pnpm and `pnpm install --frozen-lockfile`. Packages go through [`scripts/linux/apt-install.sh`](apt-install.sh): no Recommends, and the package lists and `.deb`s a run fetched are kept in the actions cache (one entry per job and package list, renewed weekly), so a run installs them without the Ubuntu mirror and updates the lists only when they no longer suffice. Node and pnpm setup overlap apt on the sync shard. Workspace installation and sandbox setup wait for apt. Pull requests and exact cache hits skip repacking the cache |
+| [`.github/workflows/linux-engine-fixtures.yml`](../../.github/workflows/linux-engine-fixtures.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then one free `ubuntu-24.04` job for scoped pull requests or five for the full suite |
+| [`.github/actions/linux-setup`](../../.github/actions/linux-setup/action.yml) | Ubuntu packages for the fixtures (clang, dbus, NSS tools, gnome-keyring, PyGObject), Node 24, pnpm and `pnpm install --frozen-lockfile`. Packages go through [`scripts/linux/apt-install.sh`](apt-install.sh): no Recommends, and the package lists and `.deb`s a run fetched are kept in the actions cache (one entry per job and package list, renewed weekly), so a run installs them without the Ubuntu mirror and updates the lists only when they no longer suffice. Node and pnpm setup overlap apt on the sync shard. Workspace installation and sandbox setup wait for apt. Pull requests and exact cache hits skip repacking the cache |
 | [`scripts/engine/linux-fixtures.sh`](../engine/linux-fixtures.sh) | Runs the bootstrap test and the Python engine suites. `--shard I/N` selects a subset, and the suites and fixture modules share one `--jobs` pool, longest estimated task first. Split import tests by class because each class compiles a private binary. Keep the single Zen class intact. Shared desktop operations and the CLI sanitizer scenarios use a private directory per method, so each method can run separately. When updating weights, use the task timings in the fixture logs from a full matrix run. A Chromium-side test that compiles C++ scenarios under ASan/UBSan builds them through [`sanitized_scenarios.py`](../../engine/chromium/src/chrome/browser/ardia/tests/sanitized_scenarios.py): one object per source in parallel, each with its own 180 s budget, at `-O0` unless the scenario binary's runtime needs `-O1`, so no single serial `-O2` compile of many sources outruns its budget while it shares the runner with every other fixture module |
 | [`scripts/linux/publish-engine.sh`](publish-engine.sh) | Builder side: stages, strips and archives an engine from a Chromium out dir; `--upload` publishes it and adds its table row |
-| [`packages/ardiacore/prebuilt-engines-linux.tsv`](../packages/ardiacore/prebuilt-engines-linux.tsv) | `key<TAB>tag<TAB>sha256` for each Linux engine published in ardia-browser/ardia, and a fourth field, the key it was published under, when that engine's sources are this key's (rows carried over when the key changed) |
+| [`packages/ardiacore/prebuilt-engines-linux.tsv`](../../packages/ardiacore/prebuilt-engines-linux.tsv) | `key<TAB>tag<TAB>sha256` for each Linux engine published in ardia-browser/ardia, and a fourth field, the key it was published under, when that engine's sources are this key's (rows carried over when the key changed) |
 | `packages/ardiacore/scripts/fetch-engine.sh --arch linux-x86_64` | Dispatches to [`scripts/linux/fetch-engine.sh`](fetch-engine.sh); the Mac path is unchanged |
 | [`scripts/linux/runtime_files.py`](runtime_files.py) | The one runtime allowlist used by publishing, fetching and packaging, and the safe archive unpacker |
 | [`scripts/linux/smoke.mjs`](smoke.mjs) | Strict smoke gate for a packaged tarball |
@@ -70,6 +72,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle, or CI's exported OSTree repository, in Ubuntu 24.04 and Fedora 43 containers; `--drm` also plays Widevine video in the first |
 | [`scripts/linux/drm-check.mjs`](drm-check.mjs) | Proves a package plays Widevine video: the component updater installs the CDM, and after a restart [`widevine-check.html`](widevine-check.html) plays Shaka's "Angel One" stream |
 | [`scripts/linux/reauth-check.mjs`](reauth-check.mjs) | Proves a package without the polkit policy asks for the login password before it shows the sync recovery phrase ([Reauth check](#reauth-check)) |
+| [`scripts/linux/location-check.mjs`](location-check.mjs) | Proves a site the user allows gets the position GeoClue reports, and a blocked one never reaches GeoClue ([Location check](#location-check)) |
 | [`scripts/linux/keyring-session`](keyring-session) | Runs a command in its own D-Bus session with a login keyring already unlocked by a throwaway password, as a desktop login leaves it. Both the X11 and Wayland smokes and the reauth check launch Ardia through it: in a bare `dbus-run-session`, gnome-keyring asks `gcr-prompter` to create the keyring, which can't open a display and holds Chromium's Secret Service lookup for 9 to 17 s (#12876) |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
 
@@ -248,7 +251,8 @@ package job red after almost every merge.
      the 4.0 ABI is, `apt purge` leaves nothing); a failure blocks CI or drops the release .deb.
   6. Upload the packages, their SHA-256 files and `provenance.txt` as the `linux` artifact, and the smoke report,
      videos and recorder logs for 14 days. Unversioned CI keeps X11 results in `smoke-gpui-linux-<cpu>` and
-     Wayland results in `smoke-gpui-linux-<cpu>-wayland` so both survive a failure. A re-run attempt uploads under
+     Wayland results in `smoke-gpui-linux-<cpu>-wayland` so both survive a failure. When the run records
+     main-thread waits, the login password and location results are in `reauth-linux-x64` and `reauth-linux-x64-wayland`. A re-run attempt uploads under
      the same name plus `-attempt-<n>`, so a passing re-run never replaces the failed attempt's logs, `sway.log` and
      video. A failed Wayland full-screen stage says whether sway still holds Ardia's window in full screen and lists
      the page's full-screen changes and viewports in order, with page-clock times.
@@ -258,7 +262,8 @@ package job red after almost every merge.
   that `engine/engine-key.sh --platform linux --paths` reads from the working tree.
   The weekly AlmaLinux and Fedora RPM caches keep distribution repository metadata alongside the RPMs
   when both fit in 250 MiB. On an exact hit DNF tries the cached tools and dependencies first, then refreshes
-  from mirrors if needed. The signed Ardia repository always refreshes for each test scenario.
+  from mirrors if needed, retrying failed downloads for a bounded time (`scripts/linux/rpm-install-test.sh --help`).
+  The signed Ardia repository always refreshes for each test scenario.
   The Flatpak jobs use `package.py --fast --flatpak-repo` to export `dev.ardia.Ardia//stable` to a local
   `bare-user-only` OSTree repository. This skips archive compression, debug extension generation and the bundle's
   LZMA compression. Releases keep the default export format, including when `release.sh` defers bundling.
@@ -342,6 +347,16 @@ The smoke's debugging port or pipe also keeps the profile loaded, so it can't sh
 ([testing.md](../../.agents/guides/testing.md#test-instances)).
 
 A headless smoke can't cover focus, GPU, keyring or desktop dialogs; the [reauth check](#reauth-check) covers the keyring and the login-password dialog.
+
+## Location check
+
+`node scripts/linux/location-check.mjs --package <tar.xz|.deb|.rpm|.AppImage> --out <dir>` launches the packaged app
+against a system bus of its own with [`fake_geoclue.py`](fake_geoclue.py) on it, allows location for one loopback origin
+and blocks it for another. The allowed page must get the fake position twice, GeoClue must hear the desktop id `ardia`
+and city accuracy followed by exact accuracy, and nothing may reach GeoClue for the blocked page. It needs `dbus-daemon`
+and `python3-gi`. A test that only reads the source missed that the desktop app returned from `StartLinuxHost` before the
+provider was installed (#12417). CI passes `--allow-old-engine` when the package's engine isn't this commit's own; it only
+excuses a provider that was never installed (error 2 twice, GeoClue never asked).
 
 ## Reauth check
 

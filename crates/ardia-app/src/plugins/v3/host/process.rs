@@ -4,9 +4,6 @@ pub mod os;
 #[cfg(windows)]
 #[path = "process_windows.rs"]
 pub mod os;
-#[cfg(not(any(unix, windows)))]
-#[path = "process/unsupported.rs"]
-pub mod os;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

@@ -840,6 +840,49 @@ fn the_keyboard_reaches_scrolls_to_and_picks_every_profile(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn the_focused_pill_stays_in_the_tray_when_the_shown_one_is_pushed_along(cx: &mut TestAppContext) {
+    let (host, handle, mut v) = settings(cx, |host| {
+        add_profiles(host, &MORE_THAN_THE_TRAY_FITS);
+        let state = host.store().snapshot();
+        let window = state.main_window_for(None).cloned().expect("a main window");
+        let profile = state.profile_order[4].clone();
+        host.dispatch(Action::SwitchProfile { window, profile });
+    });
+    let ids = host.store().snapshot().profile_order.clone();
+    draw_requested_frames(handle, &mut v);
+    tab_into_the_tray(handle, &mut v);
+    ringed_and_shown(&mut v, &ids[0]);
+    let tray = bounds(&mut v, "profile-tray");
+    let shown = pill_bounds(&mut v, &ids[4]);
+    assert!(sits_inside(shown, tray));
+
+    rename(&host, &ids[1], A_LONG_NAME);
+    draw_requested_frames(handle, &mut v);
+    let pushed = pill_bounds(&mut v, &ids[4]);
+    assert!(
+        pushed.right() - pill_bounds(&mut v, &ids[0]).left() > tray.size.width,
+        "the rename has to push the shown pill too far along to fit beside the focused one"
+    );
+    ringed_and_shown(&mut v, &ids[0]);
+
+    swipe_tray(handle, &mut v, tray.center(), -60., 0.);
+    let shown = pill_bounds(&mut v, &ids[4]);
+    assert!(sits_inside(shown, tray));
+    let before = pill_bounds(&mut v, &ids[2]).size.width;
+    rename(&host, &ids[2], A_LONG_NAME);
+    draw_requested_frames(handle, &mut v);
+    let growth = pill_bounds(&mut v, &ids[2]).size.width - before;
+    assert!(shown.right() + growth > tray.right());
+    let focused = pill_bounds(&mut v, &ids[0]);
+    assert_eq!(ring(&mut v), Some(focused));
+    assert!(!sits_inside(focused, tray));
+    assert!(
+        sits_inside(pill_bounds(&mut v, &ids[4]), tray),
+        "a focused pill the user scrolled away stopped the tray from following the shown one"
+    );
+}
+
+#[gpui::test]
 fn profile_icon_picker_shared_top_apps_and_new_tab_url(cx: &mut TestAppContext) {
     let (host, handle, mut v) = settings(cx, |h| {
         add_profiles(h, &["Side"]);

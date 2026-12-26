@@ -831,6 +831,36 @@ struct SearchGeometryTests {
     #expect(!SearchMorph.reselectsOnLanding(landed: true, editsPage: true, opened: "", typed: ""))
   }
 
+  @Test func `only a selection the person changed after focus and the first select all counts as a move`() {
+    var watch = CursorWatch()
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(!watch.moved)
+    watch.arm(focused: false)
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(!watch.moved)
+    watch.focusBegan()
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(!watch.moved)
+    watch.arm(focused: true)
+    watch.selectionChanged(coversText: true, ours: false)
+    watch.selectionChanged(coversText: false, ours: true)
+    #expect(!watch.moved)
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(watch.moved)
+  }
+
+  @Test func `a cursor moved before the search closed does not stop the reselect after it reopens`() {
+    var watch = CursorWatch()
+    watch.focusBegan()
+    watch.arm(focused: true)
+    watch.selectionChanged(coversText: false, ours: false)
+    #expect(watch.moved)
+    watch.focusBegan()
+    #expect(!watch.moved && !watch.armed)
+    watch.arm(focused: true)
+    #expect(!watch.moved)
+  }
+
   @Test func `clear and voice accessories share one slot width and center distance to incognito`() throws {
     #expect(SearchGeometry.accessorySlot == HitTarget.minimum)
     #expect(SearchGeometry.accessoryLead == Spacing.small)

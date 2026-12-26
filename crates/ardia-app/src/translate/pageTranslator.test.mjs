@@ -239,6 +239,31 @@ const pageTest = (name, body, html = LONG_PAGE) =>
     await body(await browser.page(html));
   });
 
+const ENGLISH_MENU = `<nav>${"<a>Weather and travel news</a> ".repeat(60)}</nav>`;
+const GERMAN_TEXT = `<main>${"<p>Die Wetterlage bleibt in den kommenden Tagen wechselhaft.</p>".repeat(200)}</main>`;
+
+pageTest("the sample is spread over the whole page, so a menu in another language is only a part of it", async (page) => {
+  const { lang, parts, active, born } = await page.call("sample");
+  assert.deepEqual([lang, active, parts.length], ["de", false, 5]);
+  assert.ok(Math.abs(born - Date.now()) < 60000);
+  assert.ok(parts.every((part) => part.length === 500));
+  assert.match(parts[0], /^Weather and travel news/);
+  for (const part of parts.slice(1)) assert.match(part, /Wetterlage/);
+  assert.match(parts[4], /wechselhaft\. $/);
+}, `<!doctype html><html lang="de"><body>${ENGLISH_MENU}${GERMAN_TEXT}</body></html>`);
+
+pageTest("a short page is sampled once and an empty one not at all", async (page) => {
+  assert.deepEqual((await page.call("sample")).parts, ["Nur ein Satz. "]);
+  await page.eval("document.body.replaceChildren(); true");
+  assert.deepEqual((await page.call("sample")).parts, []);
+}, "<!doctype html><html><body><p>Nur ein Satz.</p></body></html>");
+
+pageTest("an emoji on the edge of a part never breaks the sample", async (page) => {
+  const { parts } = await page.call("sample");
+  assert.equal(parts.length, 5);
+  assert.ok(parts.every((part) => part.length === 500 && part.isWellFormed()));
+}, `<!doctype html><html><body><p>${"a".repeat(499)}😀${"b".repeat(2000)}</p></body></html>`);
+
 pageTest("the first pass stops at the screen and the next pass takes the whole page", async (page) => {
   assert.equal(await page.call("start", TOKEN), true);
   const first = await page.batch(24, 60, true);

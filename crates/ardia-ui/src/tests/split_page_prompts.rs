@@ -2,10 +2,9 @@ use ardia_state::model::Orientation;
 use ardia_state::{Action, PageUpdate, TabId};
 use gpui::TestAppContext;
 
-use super::support::send_and_park as send;
-use crate::msg::Msg;
+use crate::host_data::HostTopics;
+use crate::site::SitePage;
 use crate::site::model::{PageSelection, PermissionAsk, SelectionRect};
-use crate::site::{SiteMsg, SitePage};
 use crate::tests::support::{Browser, SteppedClock};
 use crate::window::layout::Rect;
 
@@ -66,7 +65,8 @@ fn selection_bar_follows_the_selection_into_the_focused_pane(cx: &mut TestAppCon
             },
         }),
     );
-    send(&browser, cx, Msg::Site(SiteMsg::SelectionChanged));
+    browser.host.signal().emit(HostTopics::SITE);
+    cx.run_until_parked();
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();

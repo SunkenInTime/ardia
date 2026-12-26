@@ -22,7 +22,6 @@ use serde_json::Value;
 use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
 use fetch::{fetch_init, run_fetch};
 use stream::open_stream;
-pub use stream::unix_socket_refusal;
 use websocket::open_socket;
 
 pub const MODULE: &str = "ardia/net";

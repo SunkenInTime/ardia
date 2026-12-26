@@ -620,6 +620,35 @@ export default function Good(_props, cx) {
 }
 
 #[gpui::test]
+fn a_host_module_starts_once_when_a_module_first_imports_it(app: &mut TestAppContext) {
+    let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = |name: &str| {
+        let starts = std::sync::Arc::clone(&starts);
+        HostModule::new(name)
+            .sync_fn("ready", Signature::new().returns("string"), |_| {
+                Ok(json!("yes"))
+            })
+            .on_first_load(move || {
+                starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+    };
+    let app_js = r#"import { ready } from "ardia/used";
+import { text } from "ardia/ui";
+export default () => text(`ready ${ready()}`);"#;
+    let runtime = spawn(
+        config(&[("app.js", app_js), ("again.js", app_js)])
+            .host_module(count("ardia/used"))
+            .host_module(count("ardia/unused")),
+    );
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 0);
+    for file in ["app.js", "again.js"] {
+        let (view, mut cx) = open(app, &runtime, MountSpec::new(file));
+        wait_for_text(&view, &mut cx, "ready yes");
+        assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
+
+#[gpui::test]
 fn host_module_export_named_dunder_host_imports_and_runs(app: &mut TestAppContext) {
     let module = HostModule::new("ardia/reserved").sync_fn(
         "__host",

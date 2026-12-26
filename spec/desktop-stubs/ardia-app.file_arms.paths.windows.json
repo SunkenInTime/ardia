@@ -1,0 +1,7 @@
+{
+  "source": "crates/ardia-app/src/file_arms/paths/windows.rs",
+  "stubs": {
+    "private_folder": "tracked:#13556",
+    "resolved": "tracked:#13556"
+  }
+}

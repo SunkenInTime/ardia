@@ -3,7 +3,7 @@ import Foundation
 import Testing
 import WebKit
 
-@Suite("Page zoom", .serialized, .timeLimit(.minutes(5)))
+@Suite("Page zoom", .serialized, .loadsPages, .timeLimit(.minutes(5)))
 struct PageZoomTests {
   @Test("A page that forbids zooming can still be pinched, as in Safari", arguments: ["user-scalable=no", "maximum-scale=1"])
   func pinchWorksWhereThePageForbidsIt(limit: String) async throws {

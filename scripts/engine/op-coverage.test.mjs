@@ -12,7 +12,7 @@ const camel = (name) => name[0].toLowerCase() + name.slice(1);
 const snakeToCamel = (name) => name.replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase());
 const sortedUnique = (items) => [...new Set(items)].sort();
 const sameKeys = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-const ALLOWED_STATUSES = new Set(["tracked", "macOS-only", "linux-only"]);
+const ALLOWED_STATUSES = new Set(["tracked", "macOS-only", "linux-only", "windows-only"]);
 const ALLOWED_SCHEMA_PLATFORM_STATUSES = new Set(["supported", "tracked", "macOS-only", "linux-only"]);
 const ENVELOPE_KEYS = new Set(["op", "key"]);
 const SERVICES_NOT_WRITTEN_YET = new Map([["ac_tab_resolve_password", 13139]]);
@@ -33,12 +33,16 @@ const DESKTOP_HOSTS_ONLY_OPS = new Map([
     "window.extensionShortcut",
     "offers a key the app didn't use to extensions; on macOS the engine owns the window and sees every key itself",
   ],
+  [
+    "profile.clearBrowsingData",
+    "macOS calls the ac_browsing_data_clear service behind it directly",
+  ],
 ]);
 const EXTENSION_VIEW_ONLY_OPS = new Set(["setPopupMaxHeight"]);
 const ALLOWED_DESKTOP_VERBS = new Set(["tab.op", "tab.call", "tab.close", "tab.show"]);
 const ALLOWED_MACOS_DISPATCHES = new Set(["TabOps", "tabAsync", "ffi", "alias"]);
 const OUT_OF_SCOPE_TAB_HANDLERS = {
-  macTabOps: new Set(["info", "pageWindowDragDocumentCurrent", "popupFeatures"]),
+  macTabOps: new Set(["closeAgreed", "info", "pageWindowDragDocumentCurrent", "popupFeatures"]),
   macTabAsync: new Set(["captureFrame", "pageWindowDragHit"]),
   sharedTabCalls: new Set(["setFrozen"]),
   winMethods: new Set([
@@ -217,6 +221,7 @@ export function extractDeclaredOps() {
     "crates/ardia-engine/src/desktop_ops.rs",
     "crates/ardia-engine/src/desktop.rs",
     "crates/ardia-engine/src/desktop/extension_requests.rs",
+    "crates/ardia-engine/src/desktop/clipboard.rs",
     "crates/ardia-engine/src/wire_engine/mod.rs",
   ]) {
     const code = production(read(file));
@@ -379,7 +384,8 @@ function extractRustRouting() {
     }
   }
   const linuxOnlyRustOps = new Set();
-  for (const fn of extractFnBlocks(desktopCode)) {
+  const clipboardCode = production(read("crates/ardia-engine/src/desktop/clipboard.rs"));
+  for (const fn of [...extractFnBlocks(desktopCode), ...extractFnBlocks(clipboardCode)]) {
     if (!/self\.backend\(\)\s*!=\s*EngineBackend::Linux[\s\S]*?EngineError::Unsupported/.test(fn.body)) {
       continue;
     }
@@ -968,9 +974,15 @@ test("DesktopEngine ops and engine services stay covered on macOS, Linux, and Wi
       (op) =>
         !macHandled.has(op) &&
         !DESKTOP_HOSTS_ONLY_OPS.has(op) &&
-        allowlist.windows?.[op]?.status !== "linux-only",
+        allowlist.windows?.[op]?.status !== "linux-only" &&
+        allowlist.linux?.[op]?.status !== "windows-only",
     )
     .sort();
+  for (const [op, entry] of Object.entries(allowlist.linux)) {
+    if (entry.status !== "windows-only") continue;
+    assert.ok(windows.handled.has(op), `${op} is windows-only but the Windows host doesn't handle it`);
+    assert.ok(!macHandled.has(op), `macOS now handles ${op}; it is not windows-only any more`);
+  }
   assert.deepEqual(
     macMissing,
     [],
@@ -1035,6 +1047,17 @@ test("the service name check refuses a made-up service and an exception that is 
     () => validateNamedServices(["ac_tracing_begin"], defined, known),
     /remove these from SERVICES_NOT_WRITTEN_YET.*ac_tab_resolve_password/,
   );
+});
+
+test("desktop hosts open new tabs in the container the app asked for", () => {
+  for (const file of [
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc",
+    "scripts/windows/engine/src/ardia/win/host.cc",
+  ]) {
+    const calls = [...stripComments(read(file)).matchAll(/\bOpenNewTab\s*\(\s*([^()]{0,60})/g)].map((m) => m[1]);
+    assert.ok(calls.length > 0, `${file} no longer opens tabs through DesktopHostCore::OpenNewTab`);
+    for (const args of calls) assert.match(args, /^browser,\s*key,\s*url,\s*container,/, `${file} drops the requested container`);
+  }
 });
 
 const extractJsonMacroKeys = (objBody) => {

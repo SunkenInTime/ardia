@@ -162,7 +162,7 @@ export function SignatureDrawer(props: { doc: DocumentStore; registry: Registry;
           <div class="flex flex-col gap-1.5">
             <div class="text-xs text-muted font-medium">Saved</div>
             {registry.signatures.map((signature) => (
-              <SavedRow signature={signature} onPlace={() => place(signature, false)} onRemove={() => void registry.removeSignature(signature.id)} />
+              <SavedRow signature={signature} onPlace={() => place(signature, false)} onRemove={() => void doc.removeSignature(signature.id)} />
             ))}
           </div>
         ) : null}

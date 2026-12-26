@@ -144,6 +144,10 @@ function mount() {
   }, { signal });
   window.addEventListener("hashchange", () => navigate(location.hash), { signal });
   window.addEventListener("scroll", scroll, { passive: true, signal });
+  const leave = () => stage.toggleAttribute("data-elsewhere", demo.hasAttribute("data-engaged") && !demo.hasAttribute("data-host-hero"));
+  const pages = new MutationObserver(leave);
+  pages.observe(demo, { attributes: true, attributeFilter: ["data-engaged", "data-host-hero"] });
+  leave();
   const observer = new ResizeObserver(measure);
   const layout = new MutationObserver(measure);
   layout.observe(demo, { attributes: true, attributeFilter: ["data-toolbar"] });
@@ -157,6 +161,8 @@ function mount() {
     root.removeAttribute("data-takeover");
     observer.disconnect();
     layout.disconnect();
+    pages.disconnect();
+    stage.removeAttribute("data-elsewhere");
     cancelAnimationFrame(tick);
     viewport.style.removeProperty("transform");
     viewport.style.removeProperty("clip-path");

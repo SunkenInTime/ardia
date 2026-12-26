@@ -793,6 +793,46 @@ test("a child whose readable environment lacks the run marker is never adopted",
   assert.equal(alive(bystander.pid), true);
 });
 
+for (const [parent, ppidOf] of [["init", () => 1], ["the run's root", (root) => root]]) {
+  test(`a main process first seen without the run marker, in the run's own group under ${parent}, is stopped with SIGKILL when SIGTERM isn't enough`, async (t) => {
+    const main = spawn(process.execPath, ["-e", 'process.on("SIGTERM", () => {}); process.on("SIGUSR2", () => process.exit(7)); setInterval(() => {}, 60000); console.log("ready")'], { stdio: ["ignore", "pipe", "ignore"], detached: true });
+    t.after(() => main.kill("SIGKILL"));
+    const exited = once(main, "exit");
+    await once(main.stdout, "data");
+    const root = 4_000_003;
+    let looks = 0;
+    const table = () => {
+      looks += 1;
+      return [
+        { pid: process.pid, ppid: 1, pgid: process.pid, zombie: false, started: "1" },
+        ...(looks <= 2 ? [{ pid: root, ppid: process.pid, pgid: main.pid, zombie: false, started: "2" }] : []),
+        ...(looks > 1 && main.exitCode === null && main.signalCode === null ? [{ pid: main.pid, ppid: ppidOf(root), pgid: main.pid, zombie: false, started: "3" }] : []),
+      ];
+    };
+    const marks = () => ({ marked: new Set([root]), unmarked: new Set([main.pid]) });
+    await watchProcessFamily(root, { marker: "run", table, marks, everyMs: 60_000 }).stop(200);
+    main.kill("SIGUSR2");
+    assert.deepEqual(await exited, [null, "SIGKILL"]);
+  });
+}
+
+test("a stranger without the run marker in a reused group number is never signalled", async (t) => {
+  const stranger = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { stdio: "ignore", detached: true });
+  t.after(() => stranger.kill("SIGKILL"));
+  await once(stranger, "spawn");
+  const root = 4_000_004;
+  let reused = false;
+  const table = () => [
+    { pid: process.pid, ppid: 1, pgid: process.pid, zombie: false, started: "1" },
+    reused ? { pid: stranger.pid, ppid: 1, pgid: stranger.pid, zombie: false, started: "3" } : { pid: root, ppid: process.pid, pgid: stranger.pid, zombie: false, started: "2" },
+  ];
+  const marks = () => ({ marked: new Set([root]), unmarked: new Set([stranger.pid]) });
+  const family = watchProcessFamily(root, { marker: "run", table, marks, everyMs: 60_000 });
+  reused = true;
+  await family.stop(200);
+  assert.equal(alive(stranger.pid), true);
+});
+
 test("a composited launch runs the launcher through composited-start, which keeps its arguments", (t) => {
   const [command, args] = launchCommand({ launcher: "/opt/ardia/ardia", args: ["--no-onboarding"], xvfb: true, compositor: true });
   assert.equal(command, "xvfb-run");
@@ -887,7 +927,7 @@ async function compositedStart(t, compositorBody, launcherBody, options) {
   child.stderr.on("data", (chunk) => {
     stderr += chunk;
   });
-  const ended = once(child, "exit").then(([code, signal]) => ({ code, signal, stderr }));
+  const ended = once(child, "close").then(([code, signal]) => ({ code, signal, stderr }));
   t.after(() => child.kill("SIGKILL"));
   return { child, ended, ...setup };
 }
@@ -969,6 +1009,29 @@ test("a compositor that exits while the launcher runs stops the launcher and fai
   assert.equal(code, 71, stderr);
   assert.match(stderr, /xcompmgr exited while the command ran/);
   assert.equal(alive(launcher), false, "the launcher outlived its compositor");
+});
+
+function blockUntilEnded(pid) {
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (const until = Date.now() + 10_000; Date.now() < until; Atomics.wait(pause, 0, 0, 1)) {
+    if (/^\d+ \(.*\) Z /s.test(readFileSync(`/proc/${pid}/stat`, "utf8"))) return;
+  }
+  throw new Error(`process ${pid} never ended`);
+}
+
+test("the wrapper's last message is read even when its end is noticed first", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
+  const waitsToBeTold = ": > OWNED\nwhile kill -0 $PPID && [ ! -e LAUNCHED.go ]; do sleep 0.02; done";
+  const run = await compositedStart(t, waitsToBeTold, "echo $$ > LAUNCHED\nexec sleep 30");
+  await appears(run.launched);
+  const other = spawn("sh", ["-c", "echo ready"], { stdio: ["ignore", "pipe", "ignore"] });
+  other.stdout.once("data", () => {
+    writeFileSync(`${run.launched}.go`, "");
+    blockUntilEnded(run.child.pid);
+  });
+  blockUntilEnded(other.pid);
+  const { code, stderr } = await endsWithin(run.ended, 8000);
+  assert.equal(code, 71, stderr);
+  assert.match(stderr, /xcompmgr exited while the command ran/);
 });
 
 test("a signal during startup ends the wrapper and stops the compositor it started", async (t) => {
@@ -1166,14 +1229,19 @@ test("the X11 menu check fails when the click that closes the menu also reaches 
   assert.equal(results.length, 1);
 });
 
-function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesField = false, keyReachesField = false }) {
+function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesField = false, keyReachesField = false, freeKeyReachesField = false }) {
   const outRoot = makeTempDir(t);
   const presses = [];
   const chords = [];
   const settings = [];
   let bar = false;
+  let free = false;
   const events = [];
   const server = { events: (type) => events.filter((event) => event.type === type) };
+  const freeKeys = () => {
+    chords.push("free");
+    free = true;
+  };
   const click = (point, button) => {
     presses.push({ ...point, button });
     if (pageClickClosesBar) bar = false;
@@ -1182,7 +1250,7 @@ function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesF
   const keys = (chord) => {
     chords.push(chord);
     bar = settings.some((values) => values.newTabOpens === "commandBar");
-    if (chordReachesField || (keyReachesField && chord === "z")) events.push({ type: "input", seq: events.length });
+    if (chordReachesField || (chord === "z" && (keyReachesField || (free && freeKeyReachesField)))) events.push({ type: "input", seq: events.length });
   };
   const setSettings = async (values) => {
     settings.push(values);
@@ -1198,7 +1266,7 @@ function x11CommandBarRun(t, { pageClickClosesBar, pageClicks = 1, chordReachesF
     return screen;
   };
   const results = [];
-  const run = verifyX11CommandBar({ display: { DISPLAY: ":99" }, server, outRoot, page: PAGE_RECT, scale: 1, results, setSettings, tools: { capture, click, keys, stageTimeoutMs: 600 } });
+  const run = verifyX11CommandBar({ display: { DISPLAY: ":99" }, server, outRoot, page: PAGE_RECT, scale: 1, results, setSettings, tools: { capture, click, keys, freeKeys, stageTimeoutMs: 600 } });
   return { run, results, presses, chords, settings, outRoot };
 }
 
@@ -1206,11 +1274,14 @@ test("the X11 command bar check opens the bar with Ctrl+T and passes once a clic
   const { run, results, presses, chords, settings, outRoot } = x11CommandBarRun(t, { pageClickClosesBar: true });
   await run;
   assert.deepEqual(settings, [{ newTabOpens: "commandBar" }]);
-  assert.deepEqual(chords, ["ctrl+t", "z"]);
-  assert.deepEqual(presses, [{ ...fieldPress(PAGE_RECT, 1), button: 1 }, { ...pagePressAway(PAGE_RECT), button: 1 }]);
+  assert.deepEqual(chords, ["ctrl+t", "z", "free", "ctrl+t", "z"], "the second round frees the keyboard right before Ctrl+T");
+  const round = [{ ...fieldPress(PAGE_RECT, 1), button: 1 }, { ...pagePressAway(PAGE_RECT), button: 1 }];
+  assert.deepEqual(presses, [...round, ...round]);
   assert.match(results[0], /^PASS {2}command bar: Ctrl\+T over the page opened the command bar over it on X11, covering 40000 of the page's pixels/);
   assert.match(results[1], /^PASS {2}command bar: a click on the page at \(990,775\) closed it and the page shows whole again, and the page took that click once/);
-  assert.ok(existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.open)) && existsSync(join(outRoot, X11_COMMAND_BAR_SHOTS.pageClick)));
+  assert.match(results[2], /^PASS {2}command bar: Ctrl\+T over the page while no window held the keyboard opened the command bar/);
+  assert.equal(results.length, 4);
+  for (const shot of Object.values(X11_COMMAND_BAR_SHOTS)) assert.ok(existsSync(join(outRoot, shot)), shot);
   assert.equal(existsSync(join(outRoot, "x11-frame.ppm")), false, "the raw frame is cleaned up");
 });
 
@@ -1231,6 +1302,12 @@ test("the X11 command bar check fails when the click reaches the page other than
     assert.rejects(typed.run, /command bar: a key typed in the open command bar/),
     assert.rejects(leaked.run, /command bar: a key typed in the open command bar .* reached that field \(#13230\)/),
   ]);
+});
+
+test("the X11 command bar check fails when a key reaches the page only while no window holds the keyboard (#16482)", async (t) => {
+  const { run, results } = x11CommandBarRun(t, { pageClickClosesBar: true, freeKeyReachesField: true });
+  await assert.rejects(run, /command bar: a key typed in the open command bar .* reached that field, after Ctrl\+T while no window held the keyboard \(#16482\)/);
+  assert.equal(results.length, 3, "the round with the page holding the keyboard passed first");
 });
 
 test("displayLaunch loads the probe extension in the first launch only, with the switch Chromium needs for --load-extension", () => {

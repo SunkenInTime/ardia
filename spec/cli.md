@@ -32,10 +32,9 @@ is what Ardia does for it: how it ships, how it's installed, and the contract th
   and `ardia-cli-<version>-windows-{x64,arm64}.tar.gz` (tag `cli-v<version>`), then `official-plugins.py pin cli
   <version>` here pins all four alongside the macOS and Linux ones. After a release pins them, every later
   `pin cli` requires them.
-- **`apps/cli/install.sh`** is the one file of the command kept here: the engine's Linux packaging test
-  (`engine/patches/build/tests/test_linux_release.py`) reads it, and moving it would change the engine key. It is a copy
-  of the pinned release's `install.sh`; when the engine is next rebuilt, that test can read the fetched installer and
-  the copy can go.
+- **`apps/cli/install.sh`** is the one file of the command kept here: `scripts/linux/package.py` puts it in the Linux
+  packages. It is a copy of the pinned release's `install.sh`, and `scripts/release/official-plugins.py check` fails
+  when it isn't.
 
 ## Installing it
 

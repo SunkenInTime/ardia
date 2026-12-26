@@ -863,6 +863,37 @@ class FlatpakTests(unittest.TestCase):
                 fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     @unittest.skipUnless(pathlib.Path('/proc/self/stat').exists(), 'needs /proc')
+    def test_an_interrupt_that_does_not_wake_the_wait_for_the_builder_still_stops_it(self):
+        code = (
+            'import runpy, signal, subprocess, sys, threading\n'
+            'formats = runpy.run_path(sys.argv[1])["run_flatpak_builder"].__globals__\n'
+            'signal.signal(signal.SIGINT, signal.default_int_handler)\n'
+            'wait, waiting = subprocess.Popen.wait, []\n'
+            'def entered(process, timeout=None):\n'
+            '    if not waiting:\n'
+            '        waiting.append(process)\n'
+            '        print("waiting")\n'
+            '        threading.Timer(0.5, signal.raise_signal, (signal.SIGINT,)).start()\n'
+            '    return process and wait(process, timeout)\n'
+            'class Progress:\n'
+            '    def match(self, line):\n'
+            '        entered(None)\n'
+            'formats["FLATPAK_BUILDER_PROGRESS"] = Progress()\n'
+            'subprocess.Popen.wait = entered\n'
+            'try:\n'
+            '    formats["run_flatpak_builder"]([sys.executable, "-c", sys.argv[2]])\n'
+            '    print("not interrupted")\n'
+            'except KeyboardInterrupt:\n'
+            '    print("interrupted")\n'
+        )
+        for quiet in ('os.close(1)', 'print("started", flush=True)'):
+            with self.subTest(quiet=quiet):
+                builder = f'import os, sys, time; {quiet}; time.sleep(15); print("finished", file=sys.stderr)'
+                result = run(sys.executable, '-IBc', code, formats.__file__, builder)
+                self.assertEqual(result.stdout, 'waiting\ninterrupted\n', result.stderr)
+                self.assertNotIn('finished', result.stderr)
+
+    @unittest.skipUnless(pathlib.Path('/proc/self/stat').exists(), 'needs /proc')
     def test_stopping_a_wrapped_builder_stops_the_child_its_wrapper_does_not_signal(self):
         wrapper = subprocess.Popen(['sh', '-c', 'sleep 60 & echo $!; wait'], stdout=subprocess.PIPE, text=True)
         child = int(wrapper.stdout.readline())

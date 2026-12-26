@@ -52,7 +52,7 @@ fn stamp_and_see(root: &Path, mut see: impl FnMut(&std::fs::Metadata)) -> Option
                 format!("{relative}/{leaf}")
             };
             let path = root.join(&name);
-            let meta = std::fs::symlink_metadata(&path).ok()?;
+            let (meta, id) = ardia_fs::file_id::entry(&path).ok()?;
             if meta.is_dir() && !is_reparse(&meta) {
                 entries.push(TreeEntryStamp {
                     name: name.clone(),
@@ -64,7 +64,7 @@ fn stamp_and_see(root: &Path, mut see: impl FnMut(&std::fs::Metadata)) -> Option
                 let executable = pinned_executable(u64::from(mode_of(&meta)), KEEPS_EXECUTE_BITS);
                 entries.push(TreeEntryStamp {
                     name,
-                    kind: file_stamp_kind(&meta, executable),
+                    kind: file_stamp_kind(&meta, id, executable),
                 });
             } else {
                 return None;
@@ -232,4 +232,24 @@ pub fn discard(path: &Path) {
         path.to_path_buf()
     };
     let _ = std::fs::remove_dir_all(doomed);
+}
+
+#[cfg(test)]
+mod replaced_tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_file_of_the_same_length_and_times_changes_the_tree() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join("kit");
+        std::fs::create_dir(&root).unwrap();
+        let [file, other] = [root.join("main.js"), scratch.path().join("other")];
+        std::fs::write(&file, "three").unwrap();
+        std::fs::write(&other, "seven").unwrap();
+        ardia_fs::file_id::give_the_same_times([&file, &other]);
+        let before = tree_stamp(&root).unwrap();
+        assert_eq!(tree_stamp(&root).unwrap(), before);
+        std::fs::rename(&other, &file).unwrap();
+        assert_ne!(tree_stamp(&root).unwrap(), before);
+    }
 }

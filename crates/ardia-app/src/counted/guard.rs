@@ -34,10 +34,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "control_doorbell/prompt.rs present executor",
         "token-captured",
     ),
-    (
-        "control_doorbell/coordinator.rs settle_control_ask_off_main thread",
-        "token-captured",
-    ),
     ("control_events.rs queue_for thread", "per-event"),
     ("control_events.rs start_idle_thread thread", "per-event"),
     (
@@ -235,10 +231,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("telemetry/mod.rs warm_off_main thread", "no-telemetry"),
     ("text_services.rs install_commands executor", "per-event"),
     ("webkit/certs.rs save_transport thread", "no-telemetry"),
-    (
-        "webkit/content_rules/mac.rs compile_lists block",
-        "no-telemetry",
-    ),
     ("webkit/content_rules/mac.rs load block", "no-telemetry"),
     ("webkit/content_rules/mac.rs look_up block", "no-telemetry"),
     (
@@ -262,23 +254,23 @@ const REVIEWED: &[(&str, &str)] = &[
         "no-telemetry",
     ),
     (
-        "webkit/content_rules/mac.rs settings_changed thread",
+        "webkit/content_rules/mac/compiling.rs answer_once block",
         "no-telemetry",
     ),
     (
-        "webkit/content_rules/mac.rs use_user_filters thread",
+        "webkit/content_rules/mac/helper.rs start thread",
         "no-telemetry",
     ),
     (
-        "webkit/content_rules/mac/isolation.rs reject_user thread",
-        "no-telemetry",
-    ),
-    (
-        "webkit/content_rules/mac/isolation.rs step block",
+        "webkit/content_rules/mac/helper.rs until_the_end_of thread",
         "no-telemetry",
     ),
     (
         "webkit/content_rules/mac/isolation.rs step block",
+        "no-telemetry",
+    ),
+    (
+        "webkit/content_rules/mac/saves.rs unfinished_saves thread",
         "no-telemetry",
     ),
     (

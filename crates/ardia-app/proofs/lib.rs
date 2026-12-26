@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 
 extern crate self as ardia_ui;
+extern crate self as ardia_update_core;
+extern crate self as parking_lot;
 
 mod app;
 mod clock;
@@ -32,6 +34,6 @@ mod sources;
 #[path = "../../ardia-ui/src/updater_types.rs"]
 mod updater_types;
 
-pub use app::{OnboardingRecord, host, keybindings};
-pub(crate) use app::{desktop_update_worker, net, windows_updates};
+pub use app::{Mutex, OnboardingRecord, Version, host, keybindings};
+pub(crate) use app::{counted, desktop_update_worker, net, windows_updates};
 pub(crate) use app::{link_clicks, mouse_gestures, mouse_shortcuts, peek_links};

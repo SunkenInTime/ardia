@@ -24,6 +24,15 @@ impl AppCoordinator {
             "loginSubmit" if message.main_frame => self.webkit_login_submitted(tab, &message),
             "notification" if message.main_frame => self.webkit_notification(tab, &message),
             "mediaFault" => self.webkit_media_fault(tab, &message),
+            "scroll" if message.main_frame => self.note_scroll_direction(tab, &message.data),
+            "typed" => self.webkit_typed_in(tab),
+            "status" => {
+                let text = message.data.get("text").and_then(serde_json::Value::as_str);
+                self.note_webkit_link_address(tab, text.unwrap_or_default());
+            }
+            "selection" if message.main_frame => {
+                self.note_page_selection(tab, &message.data.to_string());
+            }
             _ => {}
         }
     }
@@ -71,14 +80,19 @@ impl AppCoordinator {
     }
 
     pub(crate) fn webkit_services_committed(&self, tab: &TabId) {
+        ardia_ui::host::UiHost::reveal_toolbar(self, tab);
+        self.note_webkit_link_address(tab, "");
+        self.note_page_selection(tab, "null");
         self.webkit_media_committed(tab);
         self.webkit_share_notification_permission(tab);
         self.webkit_logins_committed(tab);
+        self.webkit_typing_left(tab);
     }
 
     pub(crate) fn webkit_services_closed(&self, tab: &TabId) {
         forget_frames(tab);
         self.webkit_logins_closed(tab);
+        self.webkit_typing_left(tab);
         self.webkit_media_closed(tab);
         self.forget_page_overlay(tab);
     }
@@ -89,6 +103,70 @@ pub use crate::platform::webkit_host::page_url;
 
 #[cfg(test)]
 mod tests {
+    use crate::tab_lifecycle::tests::World;
+
+    fn says(world: &World, kind: &str, data: serde_json::Value, main_frame: bool) {
+        assert!(super::OWNED_KINDS.contains(&kind), "{kind}");
+        world.app.on_webkit_message(
+            &world.front,
+            super::PageMessage {
+                kind: kind.into(),
+                data,
+                frame: "webkit".into(),
+                main_frame,
+                origin: None,
+                autofill: false,
+                page_url: None,
+            },
+        );
+    }
+
+    #[test]
+    fn a_webkit_page_shows_the_address_of_the_link_under_the_pointer() {
+        let world = World::new(1);
+        let shown = || world.app.page_overlay_of(&world.front).status;
+        let link = serde_json::json!({ "text": "https://example.com/a" });
+        for main_frame in [true, false] {
+            says(&world, "status", link.clone(), main_frame);
+            assert_eq!(shown().as_deref(), Some("https://example.com/a"));
+            says(
+                &world,
+                "status",
+                serde_json::json!({ "text": "" }),
+                main_frame,
+            );
+            assert_eq!(shown(), None);
+        }
+        let secret = serde_json::json!({ "text": "otpauth://totp/me?secret=ABC" });
+        says(&world, "status", secret, true);
+        assert_eq!(shown().as_deref(), Some("otpauth:"));
+        says(&world, "status", serde_json::json!(7), true);
+        assert_eq!(shown(), None);
+        says(&world, "status", link, true);
+        world.app.webkit_services_committed(&world.front);
+        assert_eq!(shown(), None, "another page opened");
+    }
+
+    #[test]
+    fn a_webkit_page_offers_to_search_the_selected_text() {
+        let world = World::new(1);
+        let selected = || {
+            let selection = world.app.page_selection_for(&world.front);
+            selection.map(|selection| (selection.text, selection.rect.y))
+        };
+        let rect = serde_json::json!({ "x": 10, "y": 20, "width": 30, "height": 8 });
+        let words = serde_json::json!({ "text": " two words ", "rect": rect });
+        says(&world, "selection", words.clone(), false);
+        assert_eq!(selected(), None, "a frame's rectangle isn't the page's");
+        says(&world, "selection", words.clone(), true);
+        assert_eq!(selected(), Some(("two words".into(), 20.0)));
+        says(&world, "selection", serde_json::Value::Null, true);
+        assert_eq!(selected(), None);
+        says(&world, "selection", words, true);
+        world.app.webkit_services_committed(&world.front);
+        assert_eq!(selected(), None, "another page opened");
+    }
+
     fn fault(origin: &str, reason: &str) -> super::PageMessage {
         super::PageMessage {
             kind: "mediaFault".into(),

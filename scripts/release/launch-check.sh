@@ -82,7 +82,7 @@ const { launch } = await import(pathToFileURL(lib).href);
 const { seedSession, main, SOCKET_NAME, CHECK_CLIENT_NAME } = await import(pathToFileURL(verifier).href);
 seedSession(data);
 const start = Date.now();
-const instance = await launch(app, { data, js: "none", ready: false, arch, startTimeout: Number(timeout) * 1000 });
+const instance = await launch(app, { data, arch, startTimeout: Number(timeout) * 1000 });
 console.log("Launch to owned DevTools port:", Date.now() - start, "ms");
 try {
   const client = join(realpathSync(clientDir), CHECK_CLIENT_NAME);

@@ -1,0 +1,21 @@
+id: shared-lock-without-priority
+language: rust
+severity: error
+message: "[ardia perf] the coordinator's bridge and the store's commit lock must be ardia_profile::strict locks"
+note: "The main thread and low-priority workers share these locks. On macOS and Windows a strict::Mutex lends the waiting thread's priority to the thread that holds it; a parking_lot or std lock doesn't."
+files:
+  - crates/ardia-app/src/coordinator.rs
+  - crates/ardia-state/src/store.rs
+rule:
+  kind: field_declaration
+  all:
+    - has:
+        field: name
+        regex: ^(bridge|committing)$
+    - has:
+        field: type
+        regex: Mutex<
+    - not:
+        has:
+          field: type
+          regex: ^ardia_profile::strict::Mutex<

@@ -5,6 +5,7 @@ use ardia_state::model::EffectiveLayout;
 use ardia_state::omnibox::resolve_input;
 use ardia_state::settings::CommandBarPlacement;
 use ardia_state::splits::SplitSide;
+use ardia_state::tab_share::copy_here;
 use ardia_state::windows::{CommandBarPlacementState, NewTabTarget, Popover, WindowKind};
 use ardia_state::{Action, BrowserState, TabId};
 use gpui::{ClipboardItem, Context, Window};
@@ -381,7 +382,9 @@ impl BrowserWindowView {
         match outcome {
             Outcome::Stay => {}
             Outcome::Close => self.close_panel(window, cx),
-            Outcome::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Outcome::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
             Outcome::Remove(url) => {
                 let profile = self
                     .state
@@ -435,6 +438,7 @@ impl BrowserWindowView {
                 super::organize::run_command(self, &id, window, cx);
             }
             Outcome::Switch { tab, .. } => {
+                let tab = copy_here(&self.host.store().snapshot(), &self.window_id, tab);
                 self.dismiss_bar(window, cx);
                 let forward =
                     crate::switch_tab::window_to_bring_forward(&self.host.store().snapshot(), &tab);

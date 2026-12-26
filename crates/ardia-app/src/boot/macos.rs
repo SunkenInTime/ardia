@@ -26,6 +26,10 @@ pub mod hosted_input;
 #[path = "../note_center.rs"]
 pub mod note_center;
 
+pub fn enter_content_rules_if_requested() {
+    crate::webkit::content_rules::enter_if_requested(crate::platform::ending::end_process);
+}
+
 pub(crate) fn configure_prewarm() {
     crate::update_prewarm::configure(cli::prewarm_env_at_launch());
 }

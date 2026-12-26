@@ -926,6 +926,12 @@ begin
   RemoveDir(StagingFolder);
 end;
 
+function WaitLimit: Integer;
+begin
+  Result := StrToIntDef(ExpandConstant('{param:waitlimit|30000}'), 30000);
+  if (Result < 0) or (Result > 30000) then Result := 30000;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Waited: Integer;
@@ -950,7 +956,7 @@ begin
   end;
   Waited := 0;
   Blocked := RelaunchAsked and AppBlocksUpdate;
-  while Blocked and (Waited < 30000) do
+  while Blocked and (Waited < WaitLimit) do
   begin
     Sleep(250);
     Waited := Waited + 250;
@@ -958,7 +964,7 @@ begin
   end;
   if Blocked then
   begin
-    Log('Ardia was still running, or another program kept its files from being replaced, for 30 s, so the update stops without changing it');
+    Log('Ardia was still running, or another program kept its files from being replaced, for ' + IntToStr(Waited) + ' ms, so the update stops without changing it');
     Result := InUseText;
     if VersionComplete then ReopenArdia;
     Exit;

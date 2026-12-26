@@ -257,18 +257,14 @@ fn candidates_with(
         .collect();
     let mut out: HashSet<TabId> = HashSet::new();
     if include_duplicates {
-        let mut by_page: Vec<(PageKey<'_>, Vec<&Tab>)> = Vec::new();
+        let mut by_page: HashMap<PageKey<'_>, Vec<&Tab>> = HashMap::new();
         for t in &tabs {
             if t.url.is_empty() {
                 continue;
             }
-            let key = same_page_key(&t.url);
-            match by_page.iter_mut().find(|(k, _)| *k == key) {
-                Some((_, same)) => same.push(t),
-                None => by_page.push((key, vec![t])),
-            }
+            by_page.entry(same_page_key(&t.url)).or_default().push(t);
         }
-        for (_, same) in &by_page {
+        for same in by_page.values() {
             if same.len() < 2 {
                 continue;
             }

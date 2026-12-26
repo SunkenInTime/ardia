@@ -22,7 +22,7 @@ pub const INSET: f32 = ardia_theme::tokens::space::XL;
 pub const BUTTON: f32 = icon_button::TOOLBAR.box_size;
 pub const GLYPH: f32 = bar_button::ICON_GLYPH;
 pub const GLYPH_DROP: f32 = 1.5;
-pub const PANEL_PRIORITY: usize = 3;
+pub const PANEL_PRIORITY: usize = crate::window::overlay_layers::MODAL_PRIORITY;
 pub const PANEL_GAP_ABOVE_BUTTON: f32 = space::M;
 pub const PANEL_PAD: f32 = ardia_theme::tokens::space::XL;
 

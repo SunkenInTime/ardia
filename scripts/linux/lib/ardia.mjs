@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { groupAlive } from "../../lib/pid.mjs";
 import { CDP_CONNECT_TIMEOUT, CdpError, connectCdp, evaluate, fetchJson } from "./cdp.mjs";
-import { currentSignal, js, pause, throwIfCancelled, until, whenCancelled } from "./util.mjs";
+import { js, pause, until, whenCancelled } from "./util.mjs";
 
 export const SHELL_PREFIX = "chrome://ardia/";
 
@@ -75,31 +75,28 @@ function settleUnlessCancelled(promise, signal) {
   });
 }
 
-async function connectWhileAlive(app, url, { deadline, connect, signal = currentSignal() }) {
+async function connectWhileAlive(app, url, { deadline, connect }) {
   const exit = new AbortController();
   void app.whenExited.then(() => exit.abort(new Error(app.exitReason() ?? "the browser exited")));
-  const cancelled = signal ? AbortSignal.any([signal, exit.signal]) : exit.signal;
   const exitedError = (lastError) => new Error(`CDP connection aborted: ${app.exitReason()}${lastError ? `; last error: ${lastError.message}` : ""}`);
   let lastError = null;
   for (let attempt = 0; ; attempt++) {
     if (app.exitReason()) throw exitedError(lastError);
-    throwIfCancelled(signal);
     const remaining = deadline - Date.now();
     if (attempt > 0 && remaining <= 0) throw new Error(`CDP connection did not open within the start timeout after ${attempt} attempts: ${lastError.message}`);
     const timeout = attempt === 0 ? Math.max(STARTUP_CONNECT_FIRST_ATTEMPT, Math.min(CDP_CONNECT_TIMEOUT, remaining)) : Math.min(CDP_CONNECT_TIMEOUT, remaining);
-    const connecting = Promise.resolve().then(() => connect(url, { timeout, signal: cancelled }));
-    const outcome = await settleUnlessCancelled(connecting, cancelled);
-    const stopped = cancelled.aborted || Boolean(app.exitReason());
+    const connecting = Promise.resolve().then(() => connect(url, { timeout, signal: exit.signal }));
+    const outcome = await settleUnlessCancelled(connecting, exit.signal);
+    const stopped = exit.signal.aborted || Boolean(app.exitReason());
     if (outcome.session && !stopped) return outcome.session;
     if (outcome.session || outcome.aborted) void connecting.then((session) => session.close(), () => {}).catch(() => {});
     if (app.exitReason()) throw exitedError(lastError);
-    if (signal?.aborted) throw signal.reason;
-    if (stopped) throw cancelled.reason;
+    if (stopped) throw exit.signal.reason;
     lastError = outcome.error;
     const wait = Math.min(STARTUP_CONNECT_RETRY_DELAY, deadline - Date.now());
     if (wait <= 0) continue;
     try {
-      await pause(wait, cancelled);
+      await pause(wait, exit.signal);
     } catch (error) {
       if (app.exitReason()) throw exitedError(lastError);
       throw error;
@@ -127,11 +124,9 @@ export async function launchArdia({ executable, uiDir, scratch, background = tru
     const [port, path] = active.trim().split("\n");
     app.port = Number(port);
     const browser = await connectWhileAlive(app, `ws://127.0.0.1:${port}${path}`, { deadline, connect: connectImpl });
-    const signal = currentSignal();
-    if (app.exitReason() || signal?.aborted) {
+    if (app.exitReason()) {
       await browser.close().catch(() => {});
-      if (app.exitReason()) throw new Error(`CDP connection aborted: ${app.exitReason()}`);
-      throw signal.reason;
+      throw new Error(`CDP connection aborted: ${app.exitReason()}`);
     }
     app.browser = browser;
     return app;

@@ -8,32 +8,25 @@ use windows_sys::Win32::System::Recovery::{
 };
 
 use crate::shell::{
-    AnyWindowHandle, App, AppCoordinator, Arc, DownloadsQuestion, Shell, ShellBackend, ShellMode,
-    UtilityWindowKind, WINDOWS_APP_ID, WINDOWS_APP_NAME, Window, WindowId, WindowKind,
+    AnyWindowHandle, App, AppCoordinator, Arc, Shell, ShellBackend, ShellMode, UtilityWindowKind,
+    WINDOWS_APP_ID, WINDOWS_APP_NAME, Window, WindowId, WindowKind,
 };
 
 impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Exit", "exit");
     const SHOW_ONBOARDING_INTRO: bool = false;
+    const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = true;
 
     fn install_identity(cx: &mut App) {
         cx.set_app_identity(WINDOWS_APP_ID, WINDOWS_APP_NAME);
     }
 
     fn utility_placement(
-        kind: ardia_ui::UtilityWindowKind,
+        kind: UtilityWindowKind,
         data_dir: Option<&std::path::Path>,
         cx: &App,
     ) -> Option<ardia_ui::UtilityPlacement> {
         crate::window_frames::saved_utility_placement(kind, data_dir, true, cx)
-    }
-
-    fn show_downloads(
-        question: &DownloadsQuestion,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> futures::channel::oneshot::Receiver<usize> {
-        question.prompt(window, cx)
     }
 
     fn install_controls(_: &mut App, _: ShellMode, _: &Arc<AppCoordinator>) {}

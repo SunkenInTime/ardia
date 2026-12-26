@@ -164,4 +164,8 @@ pub(crate) fn window_sight(
     Default::default()
 }
 
+pub(crate) fn space_switches() -> u64 {
+    0
+}
+
 pub(crate) fn settings_pane_shown(_: Option<&'static str>) {}

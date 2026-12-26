@@ -253,15 +253,6 @@ impl LiveHub {
         Ok(start)
     }
 
-    pub fn finish_github_device(
-        &self,
-        client_id: &str,
-        start: &DeviceStart,
-        cancel: &AtomicBool,
-    ) -> Result<(), LiveError> {
-        self.finish_github_device_unless(client_id, start, cancel, None)
-    }
-
     pub(crate) fn finish_github_device_unless(
         &self,
         client_id: &str,

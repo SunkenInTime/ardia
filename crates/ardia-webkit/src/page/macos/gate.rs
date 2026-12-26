@@ -40,13 +40,21 @@ impl StepTarget for OpeningPage {
             return;
         };
         let list = unsafe { self.web.backForwardList() };
-        let back = unsafe { list.backItem() }.map(|item| item_url(&item));
-        let forward = unsafe { list.forwardItem() }.map(|item| item_url(&item));
+        let target = match step {
+            Step::Back | Step::LeaveError => unsafe { list.backItem() },
+            Step::Forward => unsafe { list.forwardItem() },
+            Step::ReachMissedEntry => delegate.ivars().history_step.borrow().missed().cloned(),
+            Step::Reload { .. } | Step::ProceedThroughError => None,
+        };
+        if target.is_some() && delegate.ivars().stopped_load.get().unshown() {
+            stop_load(&delegate, &self.web);
+        }
+        let entry = target.as_deref().map(item_url);
         let shown = Some(current_url(&self.web));
         let (sent, asked) = unsafe {
             match step {
-                Step::Back => (self.web.goBack(), back),
-                Step::Forward => (self.web.goForward(), forward),
+                Step::Back => (self.web.goBack(), entry),
+                Step::Forward => (self.web.goForward(), entry),
                 Step::Reload { from_origin } => match take_error_reload(&delegate) {
                     Some(url) => (start_loading(&self.web, &url), Some(url)),
                     None if !has_document(&self.web) => {
@@ -63,10 +71,18 @@ impl StepTarget for OpeningPage {
                     None if from_origin => (self.web.reloadFromOrigin(), shown),
                     None => (self.web.reload(), shown),
                 },
-                Step::LeaveError if self.web.canGoBack() => (self.web.goBack(), back),
+                Step::LeaveError if self.web.canGoBack() => (self.web.goBack(), entry),
                 Step::LeaveError => {
                     leave_error(&delegate);
                     (start_loading(&self.web, "about:blank"), None)
+                }
+                Step::ReachMissedEntry => {
+                    let sent = target
+                        .as_deref()
+                        .and_then(|item| self.web.goToBackForwardListItem(item));
+                    let mut history_step = delegate.ivars().history_step.borrow_mut();
+                    history_step.repairing(sent.clone());
+                    (sent, entry)
                 }
                 Step::ProceedThroughError => match take_proceed(&delegate) {
                     Some(url) => (start_loading(&self.web, &url), Some(url)),
@@ -79,6 +95,45 @@ impl StepTarget for OpeningPage {
         }
         note_asked(&delegate, asked.filter(|_| sent.is_some()));
         note_sent(&delegate, sent);
+    }
+}
+
+pub(super) fn note_history_step(delegate: &PageDelegate, action: &WKNavigationAction) {
+    if unsafe { action.navigationType() } != WKNavigationType::BackForward {
+        return;
+    }
+    let asked = unsafe { action.request() }.URL();
+    let navigation = main_frame_navigation(action)
+        .and_then(|navigation| unsafe { Retained::retain(navigation.cast_mut()) });
+    if let Some(navigation) = navigation {
+        delegate.ivars().history_step.borrow_mut().asked(
+            navigation,
+            |one, other| std::ptr::eq(&**one, &**other),
+            |item| asked == Some(unsafe { item.URL() }),
+        );
+    }
+}
+
+pub(super) fn compare_with_history(
+    delegate: &PageDelegate,
+    web: &WKWebView,
+    navigation: Option<&WKNavigation>,
+) {
+    let listed = unsafe { web.backForwardList().currentItem() };
+    delegate.ivars().history_step.borrow_mut().committed(
+        |asked| navigation.is_some_and(|committed| std::ptr::eq(&**asked, committed)),
+        |item| {
+            listed.as_ref().map(Retained::as_ptr) != Some(Retained::as_ptr(item))
+                && shown_address(web) == Some(unsafe { item.URL() })
+        },
+    );
+}
+
+pub(super) fn finish_history_step(delegate: &PageDelegate) {
+    let missed = delegate.ivars().history_step.borrow().missed().is_some();
+    if missed && !delegate.ivars().first_load.waiting() {
+        ardia_telemetry::counts::count("webkit_history_steps_repaired");
+        queue_delegate_step(delegate, Step::ReachMissedEntry);
     }
 }
 

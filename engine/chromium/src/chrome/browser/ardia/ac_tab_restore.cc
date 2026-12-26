@@ -2,12 +2,14 @@
 
 #include "chrome/browser/ardia/ac_tab_restore.h"
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
@@ -31,6 +33,7 @@ using tab_restore_internal::PackNavigations;
 
 using sessions::tab_restore::Entry;
 using sessions::tab_restore::Group;
+using sessions::tab_restore::Split;
 using sessions::tab_restore::Tab;
 using sessions::tab_restore::Type;
 using sessions::tab_restore::Window;
@@ -62,6 +65,11 @@ void Collect(const Entry& entry, std::vector<Candidate>* out) {
       break;
     case Type::GROUP:
       for (const auto& tab : static_cast<const Group&>(entry).tabs) {
+        out->push_back({tab.get(), false});
+      }
+      break;
+    case Type::SPLIT:
+      for (const auto& tab : static_cast<const Split&>(entry).tabs) {
         out->push_back({tab.get(), false});
       }
       break;
@@ -113,6 +121,52 @@ void Forget(sessions::TabRestoreService* service, SessionID entry) {
       return;
     }
   }
+}
+
+bool IsForgotten(const Tab& tab, const base::flat_set<std::string>& keys) {
+  bool forgotten = false;
+  for (const auto& navigation : tab.navigations) {
+    auto it = navigation.extended_info_map().find(kTabKey);
+    if (it == navigation.extended_info_map().end() || it->second.empty()) {
+      continue;
+    }
+    if (!keys.contains(it->second)) {
+      return false;
+    }
+    forgotten = true;
+  }
+  return forgotten;
+}
+
+void ForgetKeys(sessions::TabRestoreService* service,
+                const base::flat_set<std::string>& keys,
+                Reply reply) {
+  std::vector<Candidate> candidates;
+  for (const auto& entry : service->entries()) {
+    Collect(*entry, &candidates);
+  }
+  int tabs = 0;
+  std::vector<const sessions::SerializedNavigationEntry*> pages;
+  for (const auto& candidate : candidates) {
+    if (!IsForgotten(*candidate.tab, keys)) {
+      continue;
+    }
+    ++tabs;
+    for (const auto& navigation : candidate.tab->navigations) {
+      pages.push_back(&navigation);
+    }
+  }
+  const base::flat_set<const sessions::SerializedNavigationEntry*> forgotten(
+      std::move(pages));
+  service->DeleteNavigationEntries(base::BindRepeating(
+      [](const base::flat_set<const sessions::SerializedNavigationEntry*>&
+             forgotten,
+         const sessions::SerializedNavigationEntry& page) {
+        return forgotten.contains(&page);
+      },
+      std::cref(forgotten)));
+  service->DeleteLastSession();
+  reply.Send(base::DictValue().Set("tabs", tabs));
 }
 
 class WhenLoaded : public sessions::TabRestoreServiceObserver {
@@ -204,4 +258,40 @@ AC_PROFILE_CALL(ac_tab_restore_forget) {
   ardia::Forget(service, SessionID::FromSerializedValue(
                              static_cast<SessionID::id_type>(entry)));
   call.TakeReply().Send(base::DictValue());
+}
+
+AC_PROFILE_CALL(ac_tab_restore_forget_keys) {
+  const base::ListValue* given = call.args().FindList("keys");
+  if (!given) {
+    return call.TakeReply().Error("no keys");
+  }
+  std::vector<std::string> keys;
+  for (const base::Value& key : *given) {
+    if (key.is_string() && !key.GetString().empty()) {
+      keys.push_back(key.GetString());
+    }
+  }
+  if (keys.empty()) {
+    return call.TakeReply().Send(base::DictValue().Set("tabs", 0));
+  }
+  sessions::TabRestoreService* service = ardia::ServiceFor(call.profile());
+  if (!service) {
+    return call.TakeReply().Error("no tab restore service");
+  }
+  ardia::WhenLoaded::Run(
+      service,
+      base::BindOnce(
+          [](base::WeakPtr<Profile> profile,
+             base::flat_set<std::string> keys, Reply reply) {
+            auto* service =
+                profile ? ardia::ServiceFor(profile.get()) : nullptr;
+            if (!service) {
+              return reply.Error("profile went away");
+            }
+            ardia::tab_restore_internal::ForgetTabHistories(profile.get(),
+                                                             keys);
+            ardia::ForgetKeys(service, keys, std::move(reply));
+          },
+          call.profile()->GetWeakPtr(),
+          base::flat_set<std::string>(std::move(keys)), call.TakeReply()));
 }

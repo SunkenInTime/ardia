@@ -29,7 +29,6 @@ pub enum SyncAction {
     ChooseGoogleDrive {
         cleanup: bool,
     },
-    SetFolder(String),
     FolderInfo(Option<String>),
     AddRemoteProfile(String),
     RemoveRemoteProfile(String),

@@ -7,7 +7,7 @@ use ardia_state::downloads::{
 use serde_json::{Value, json};
 
 use super::kit::{
-    bad, didnt, failed, later, no_window, now, or_done, page, profile_arg, refused, shown,
+    bad, didnt, failed, later, no_window, now, or_done, page_of, profile_arg, refused, shown,
 };
 use super::schema;
 use super::table::{Done, SocketMethod, method};
@@ -47,19 +47,17 @@ fn row(d: &Download) -> Value {
     row
 }
 
-fn own_downloads(s: &BrowserState) -> Vec<Download> {
+fn own_downloads(s: &BrowserState) -> impl Iterator<Item = &Download> {
     s.downloads
         .items()
         .iter()
         .filter(|d| download_session(s, d).is_none())
-        .cloned()
-        .collect()
 }
 
 fn download_of(s: &BrowserState, value: Option<&Value>) -> Result<Download, ControlError> {
     own_downloads(s)
-        .into_iter()
         .find(|d| value.and_then(Value::as_str) == Some(d.id.as_str()))
+        .cloned()
         .ok_or_else(|| no_window(format!("There's no download {}.", shown(value))))
 }
 
@@ -80,8 +78,7 @@ fn list(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
         None => None,
     };
     let wanted = p.get("state").and_then(Value::as_str);
-    let rows = own_downloads(&s)
-        .iter()
+    let rows: Vec<&Download> = own_downloads(&s)
         .filter(|d| {
             wanted_profile.as_ref().is_none_or(|(profile, dir)| {
                 download_belongs_to(&s, d, profile)
@@ -91,9 +88,8 @@ fn list(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> {
             })
         })
         .filter(|d| wanted.is_none_or(|w| state_name(d) == w))
-        .map(row)
         .collect();
-    Ok(page(rows, p))
+    Ok(page_of(rows, p, row))
 }
 
 fn in_progress(d: &Download) -> Option<String> {
@@ -254,16 +250,10 @@ fn remove(c: &AppCoordinator, _: u64, p: &Value) -> Result<Value, ControlError> 
 
 fn clear(c: &AppCoordinator, _: u64, _: &Value) -> Result<Value, ControlError> {
     let s = now(c);
-    let before = own_downloads(&s).len();
-    for d in own_downloads(&s)
-        .iter()
-        .filter(|d| d.state != DownloadState::Downloading)
-    {
-        let _ = c.dispatch_action(Action::RemoveDownload {
-            id: d.id.to_string(),
-        });
-    }
-    Ok(json!({ "removed": before - own_downloads(&now(c)).len() }))
+    let ids: Vec<_> = own_downloads(&s).map(|d| d.id.clone()).collect();
+    let before = ids.len();
+    let _ = c.dispatch_action(Action::RemoveDownloads { ids });
+    Ok(json!({ "removed": before - own_downloads(&now(c)).count() }))
 }
 
 fn settings_reply(value: &Value) -> Value {

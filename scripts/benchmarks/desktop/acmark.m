@@ -32,6 +32,7 @@ static NSMutableSet<NSNumber *> *gShownWindows;
 static os_unfair_lock gHookLock = OS_UNFAIR_LOCK_INIT;
 static _Atomic(IMP) gSetDevice;
 static _Atomic(IMP) gNextDrawable;
+static _Atomic(IMP) gSetContents;
 static _Atomic(IMP) gDrawablePresent;
 static _Atomic(BOOL) gDrawablePresentReady;
 static _Atomic(IMP) gPresentDrawable;
@@ -132,6 +133,21 @@ static id<CAMetalDrawable> MarkedNextDrawable(CAMetalLayer *layer, SEL selector)
   return drawable;
 }
 
+static void MarkedSetContents(CAMetalLayer *layer, SEL selector, id contents) {
+  IMP original = atomic_load_explicit(&gSetContents, memory_order_acquire);
+  if (original) ((void (*)(CAMetalLayer *, SEL, id))original)(layer, selector, contents);
+  if ([contents isKindOfClass:NSClassFromString(@"IOSurface")]) MarkPresentedLayer(layer);
+}
+
+static void HookSetContents(void) {
+  Method method = class_getInstanceMethod(CAMetalLayer.class, @selector(setContents:));
+  if (!method) return;
+  atomic_store_explicit(&gSetContents, method_getImplementation(method), memory_order_release);
+  if (!class_addMethod(CAMetalLayer.class, @selector(setContents:), (IMP)MarkedSetContents, method_getTypeEncoding(method))) {
+    method_setImplementation(method, (IMP)MarkedSetContents);
+  }
+}
+
 #define TURN_CAPACITY 65536
 static os_unfair_lock gTurnLock = OS_UNFAIR_LOCK_INIT;
 static double gTurnStart[TURN_CAPACITY];
@@ -223,6 +239,7 @@ static void MarkPremain(void) {
 static void MarkMetalFrames(void) {
   gShownWindows = [NSMutableSet set];
   HookDrawableClass(NSClassFromString(@"CAMetalDrawable"));
+  HookSetContents();
   Method setDevice = class_getInstanceMethod(CAMetalLayer.class, @selector(setDevice:));
   if (setDevice) {
     atomic_store_explicit(&gSetDevice, method_getImplementation(setDevice), memory_order_release);

@@ -56,6 +56,13 @@ fn headless() -> HeadlessAppContext {
     cx.text_system()
         .add_fonts(golden::fonts())
         .expect("the bundled fonts load");
+    assert!(
+        cx.text_system()
+            .all_font_names()
+            .iter()
+            .any(|family| family == "IBM Plex Sans"),
+        "this build has no text system, so the pictures would have no text"
+    );
     cx.update(bind_global_keybindings);
     cx
 }

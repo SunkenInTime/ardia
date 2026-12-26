@@ -14,7 +14,7 @@ use ardia_state::TabId;
 use ardia_state::tabs::Tab;
 use ardia_state::windows::WindowKind;
 use ardia_theme::layout::command_bar;
-use ardia_theme::motion::Spring;
+use ardia_theme::motion::{Spring, SpringCurve};
 use ardia_theme::profile_theme::ThemeFamily;
 use ardia_theme::winter_icon::{WinterIconThemeKey, WinterMarkLayer};
 use ardia_theme::{ProfileColor, RgbaColor};
@@ -167,7 +167,7 @@ pub fn geometry_with_heading(page: Rect, heading: bool, under: f32) -> NtpGeomet
 
 pub const SUN_DRIFT: f32 = 6.0;
 pub const INTRO_SPRING: Spring = Spring::SMOOTH;
-pub const INTRO_LENGTH: f64 = 1.6;
+const INTRO_AT_REST: f64 = 0.004;
 
 pub fn intro_layer(layer: MarkLayer) -> (f32, f64) {
     match layer {
@@ -177,11 +177,21 @@ pub fn intro_layer(layer: MarkLayer) -> (f32, f64) {
     }
 }
 
-pub fn intro_offsets(layer: MarkLayer, seconds: f64) -> (f32, f32) {
+fn intro_length(spring: SpringCurve) -> f64 {
+    MarkLayer::PAINT_ORDER
+        .map(|layer| {
+            let (hidden, delay) = intro_layer(layer);
+            delay + spring.settling_time(INTRO_AT_REST / f64::from(hidden))
+        })
+        .into_iter()
+        .fold(0.0, f64::max)
+}
+
+fn intro_offsets(spring: SpringCurve, layer: MarkLayer, seconds: f64) -> (f32, f32) {
     let (hidden, delay) = intro_layer(layer);
-    let rise = 1.0 - INTRO_SPRING.value(seconds - delay, 0.0) as f32;
+    let rise = 1.0 - spring.value(seconds - delay, 0.0) as f32;
     let drift = if layer == MarkLayer::Sun {
-        SUN_DRIFT * (1.0 - INTRO_SPRING.value(seconds - 0.25, 0.0) as f32)
+        SUN_DRIFT * rise
     } else {
         0.0
     };
@@ -239,12 +249,14 @@ struct MarkFrames {
 
 impl RenderOnce for Mark {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let spring = INTRO_SPRING.snapshot();
         let seconds = if cx.reduce_motion() {
-            INTRO_LENGTH
+            f64::INFINITY
         } else {
             intro_seconds(&self.tab, self.fresh)
         };
-        if seconds < INTRO_LENGTH {
+        let moving = seconds < intro_length(spring);
+        if moving {
             window.request_animation_frame();
         }
         let frames = window.use_keyed_state(
@@ -281,8 +293,8 @@ impl RenderOnce for Mark {
                     .into_iter()
                     .zip(frames.read(cx).shown.iter().flatten().cloned())
                     .map(move |(layer, image)| {
-                        let (x, y) = if seconds < INTRO_LENGTH {
-                            intro_offsets(layer, seconds)
+                        let (x, y) = if moving {
+                            intro_offsets(spring, layer, seconds)
                         } else {
                             (0.0, 0.0)
                         };
@@ -545,10 +557,10 @@ mod tests {
         assert!(!opened_just_now(10_000, 9_000));
         let restored = TabId::new("ntp-restored-or-swiped-to");
         assert!(intro_seconds(&restored, false) >= f64::from(power_up::PAGE_SECONDS));
-        assert!(intro_seconds(&restored, true) >= INTRO_LENGTH);
+        assert!(intro_seconds(&restored, true) >= intro_length(INTRO_SPRING.snapshot()));
         let opened = TabId::new("ntp-opened-now");
-        assert!(intro_seconds(&opened, true) < INTRO_LENGTH);
-        assert!(intro_seconds(&opened, false) < INTRO_LENGTH);
+        assert!(intro_seconds(&opened, true) < intro_length(INTRO_SPRING.snapshot()));
+        assert!(intro_seconds(&opened, false) < intro_length(INTRO_SPRING.snapshot()));
     }
 
     #[test]
@@ -575,16 +587,48 @@ mod tests {
 
     #[test]
     fn the_mark_layers_rise_in_order_and_settle() {
-        let (_, sun_start) = intro_offsets(MarkLayer::Sun, 0.0);
-        assert_eq!(sun_start, 80.0);
-        let (drift, _) = intro_offsets(MarkLayer::Sun, 0.0);
-        assert_eq!(drift, SUN_DRIFT);
-        let (_, front) = intro_offsets(MarkLayer::Front, 0.2);
-        let (_, back) = intro_offsets(MarkLayer::Back, 0.2);
+        let spring = INTRO_SPRING.snapshot();
+        let (drift, sun_start) = intro_offsets(spring, MarkLayer::Sun, 0.0);
+        assert_eq!((drift, sun_start), (SUN_DRIFT, 80.0));
+        let (_, front) = intro_offsets(spring, MarkLayer::Front, 0.2);
+        let (_, back) = intro_offsets(spring, MarkLayer::Back, 0.2);
         assert!(front < 48.0 && back > front * 0.5);
         for layer in MarkLayer::PAINT_ORDER {
-            let (x, y) = intro_offsets(layer, INTRO_LENGTH);
+            let (x, y) = intro_offsets(spring, layer, intro_length(spring));
             assert!(x.abs() < 0.5 && y.abs() < 0.5, "{layer:?}");
+        }
+    }
+
+    #[test]
+    fn the_mark_stops_asking_for_frames_as_soon_as_it_is_at_rest_at_every_motion_scale() {
+        const INVISIBLE: f32 = 0.01;
+        for response in [0.5, 1.0, 1.5, 2.0] {
+            for damping in [0.75, 1.0, 1.25, 1.5] {
+                let spring = Spring::new(
+                    INTRO_SPRING.response * response,
+                    (INTRO_SPRING.damping_ratio * damping).max(INTRO_SPRING.damping_ratio),
+                )
+                .snapshot();
+                let farthest = |from: f64| {
+                    (0..4_000)
+                        .map(|step| from + f64::from(step) / 1_000.0)
+                        .flat_map(|seconds| {
+                            MarkLayer::PAINT_ORDER
+                                .map(|layer| intro_offsets(spring, layer, seconds))
+                        })
+                        .fold(0.0_f32, |far, (x, y)| far.max(x.abs()).max(y.abs()))
+                };
+                let length = intro_length(spring);
+                assert!(
+                    farthest(length) < INVISIBLE,
+                    "response x{response}, damping x{damping}: the mark still moves {} pt after its last frame at {length} s",
+                    farthest(length)
+                );
+                assert!(
+                    farthest(length * 0.7) > INVISIBLE,
+                    "response x{response}, damping x{damping}: the window redraws a mark at rest until {length} s"
+                );
+            }
         }
     }
 

@@ -77,6 +77,10 @@ pub fn call_secret(
     }
 }
 
+pub fn writes_wait(cx: &CycleContext, profile: &ProfileId, kind: &str) -> bool {
+    cx.host.owed_a_write(profile, kind) || !profile_open(cx, profile)
+}
+
 pub fn profile_open(cx: &CycleContext, profile: &ProfileId) -> bool {
     if let Some(engine) = hooked(cx) {
         return engine.profile_open(profile);

@@ -618,6 +618,7 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
         WM_KEYDOWN | WM_SYSKEYDOWN if WINDOW_MENU_OPEN.get() => Route::Leave,
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let repeat = lparam & (1 << 30) != 0;
+            gpui::note_key_repeats(repeat);
             let again =
                 PAGE_KEYS.with_borrow_mut(|keys| keys.pressed_again(wparam & 0xFFFF, repeat));
             if let Some(route) = again {
@@ -686,6 +687,8 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
             Route::Redirect(owner)
         }
         WM_KEYUP | WM_SYSKEYUP => {
+            gpui::note_key_let_go();
+            gpui::note_key_is_up(format!("virtual key {}", wparam & 0xFFFF));
             PAGE_KEYS.with_borrow_mut(|keys| keys.release(target as isize, wparam & 0xFFFF))
         }
         WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => {
@@ -831,9 +834,9 @@ mod tests {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        ActivateKeyboardLayout, EnableWindow, GetKeyboardLayoutList, KLF_NOTELLSHELL,
-        LoadKeyboardLayoutW, MAPVK_VK_TO_VSC, MapVirtualKeyExW, SetKeyboardState,
-        UnloadKeyboardLayout, VK_OEM_5, VK_PACKET, VK_PROCESSKEY, VK_SPACE, VK_TAB,
+        ActivateKeyboardLayout, EnableWindow, KLF_NOTELLSHELL, LoadKeyboardLayoutW,
+        MAPVK_VK_TO_VSC, MapVirtualKeyExW, SetKeyboardState, VK_OEM_5, VK_PACKET, VK_PROCESSKEY,
+        VK_SPACE, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, PeekMessageW,
@@ -1017,6 +1020,9 @@ mod tests {
                 &mut queued as *mut MSG as LPARAM,
             )
         };
+        if queued.message == WM_NULL {
+            return (std::ptr::null_mut(), WM_NULL);
+        }
         (queued.hwnd, queued.message)
     }
 
@@ -1330,8 +1336,8 @@ mod tests {
         watch(ardia.owner as isize, handle, cx.to_async());
         keyboard_moves(true);
         FAKE_FOCUS.set(ardia.page as isize);
-        let german = Layout::load("00000407");
-        let layout_before = unsafe { ActivateKeyboardLayout(german.0, 0) };
+        let german = keyboard_layout("00000407");
+        let layout_before = unsafe { ActivateKeyboardLayout(german, 0) };
         let alt_gr: &[u16] = &[VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU];
         let q = 0x51;
         let dead_circumflex = VK_OEM_5;
@@ -1784,6 +1790,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_key_let_go_over_a_page_is_a_new_one_when_it_is_held_again(cx: &mut gpui::TestAppContext) {
+        let (closing, behind) = (browser(cx), browser(cx));
+        let ardia = hosted();
+        watch(ardia.owner as isize, behind, cx.to_async());
+        let runs = |cx: &mut gpui::TestAppContext, window: AnyWindowHandle, is_held| {
+            let press = gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("t").expect("a key"),
+                is_held,
+                prefer_character_input: false,
+            });
+            gpui::dispatch_native_key(false, vec![format!("virtual key {T}")], || {
+                cx.update_window(window, |_, window, cx| {
+                    window.dispatch_event(press, cx).propagate
+                })
+            })
+            .expect("the window is open")
+        };
+        assert!(runs(cx, closing, false));
+        cx.update_window(closing, |_, window, _| window.remove_window())
+            .expect("the window is open");
+        assert!(
+            !runs(cx, behind, true),
+            "still held since its window closed"
+        );
+        sent(ardia.page, WM_KEYUP, T, true);
+        assert!(runs(cx, behind, true), "held again, pressed over the page");
+        forget(behind);
+    }
+
+    #[gpui::test]
     fn a_claimed_key_is_released_where_it_went_and_its_modifiers_reach_ardia(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2155,54 +2191,39 @@ mod tests {
         });
     }
 
-    struct Layout(HKL, bool);
-
-    impl Layout {
-        fn load(id: &str) -> Self {
-            let mut before = [std::ptr::null_mut(); 64];
-            let count = unsafe { GetKeyboardLayoutList(before.len() as i32, before.as_mut_ptr()) };
-            let layout = unsafe { LoadKeyboardLayoutW(wide(id).as_ptr(), KLF_NOTELLSHELL) };
-            assert!(!layout.is_null(), "layout {id} loads");
-            let was_loaded = before[..usize::try_from(count).unwrap_or(0)].contains(&layout);
-            Self(layout, was_loaded)
-        }
+    fn keyboard_layout(id: &str) -> HKL {
+        let layout = unsafe { LoadKeyboardLayoutW(wide(id).as_ptr(), KLF_NOTELLSHELL) };
+        assert!(!layout.is_null(), "layout {id} loads");
+        layout
     }
 
-    impl Drop for Layout {
-        fn drop(&mut self) {
-            if !self.1 {
-                unsafe { UnloadKeyboardLayout(self.0) };
-            }
-        }
-    }
-
-    fn with_alt_gr(layout: &Layout, key: u16, keys: &[u16]) -> bool {
+    fn with_alt_gr(layout: HKL, key: u16, keys: &[u16]) -> bool {
         let mut state = [0u8; 256];
         for held in keys {
             state[usize::from(*held)] = 0x80;
         }
-        let scan = unsafe { MapVirtualKeyExW(u32::from(key), MAPVK_VK_TO_VSC, layout.0) };
-        alt_gr_types_text_on(layout.0, &state, u32::from(key), scan)
+        let scan = unsafe { MapVirtualKeyExW(u32::from(key), MAPVK_VK_TO_VSC, layout) };
+        alt_gr_types_text_on(layout, &state, u32::from(key), scan)
     }
 
     #[test]
     fn right_alt_is_alt_gr_only_where_the_layout_types_with_it() {
         let alt_gr = [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU];
-        let german = Layout::load("00000407");
+        let german = keyboard_layout("00000407");
         let q = 0x51;
         assert!(
-            with_alt_gr(&german, q, &alt_gr),
+            with_alt_gr(german, q, &alt_gr),
             "AltGr+Q types @ on a German layout, so it stays with the page"
         );
         assert!(
-            !with_alt_gr(&german, q, &[VK_MENU, VK_RMENU]),
+            !with_alt_gr(german, q, &[VK_MENU, VK_RMENU]),
             "right Alt without the Control Windows adds for AltGr is plain Alt"
         );
-        let us = Layout::load("00000409");
+        let us = keyboard_layout("00000409");
         assert!(
-            !with_alt_gr(&us, q, &alt_gr),
+            !with_alt_gr(us, q, &alt_gr),
             "on a US layout right Alt types nothing, so Ctrl+Alt+Q can be a shortcut"
         );
-        assert!(!with_alt_gr(&us, T, &alt_gr));
+        assert!(!with_alt_gr(us, T, &alt_gr));
     }
 }

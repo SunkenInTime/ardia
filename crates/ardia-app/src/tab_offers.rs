@@ -119,6 +119,7 @@ impl AppCoordinator {
         self.note_offered_link_click(&offer);
         match engine.adopt_offer(engine_window, &offer.id) {
             Ok(tab) => {
+                self.note_offered_plain_click(tab, offer.click);
                 let mut bridge = self.bridge.lock();
                 bridge.adopting_offers.insert(tab);
                 if held {
@@ -216,7 +217,13 @@ impl AppCoordinator {
             })
     }
 
-    pub(crate) fn shelter_private_tab(&self, tab: EngineTabId, known: &Owner, info: &TabInfo) {
+    pub(crate) fn shelter_private_tab(
+        &self,
+        tab: EngineTabId,
+        known: &Owner,
+        info: &TabInfo,
+        by_page: bool,
+    ) {
         let Some((window, Some(placeholder))) =
             self.open_window_for(WindowKind::Incognito, Some(known), info.profile)
         else {
@@ -230,11 +237,12 @@ impl AppCoordinator {
         log::info!("{tab} is private, so it moves to its own private window");
         self.mute_until_shown(tab);
         self.bridge.lock().strays.insert(window, tab);
-        if !info.url.is_empty() {
+        if by_page || !info.url.is_empty() {
             self.dispatch_quietly(Action::UpdatePage {
                 tab: placeholder,
                 update: PageUpdate {
-                    url: Some(info.url.clone()),
+                    opened_by_page: by_page.then_some(true),
+                    url: (!info.url.is_empty()).then(|| info.url.clone()),
                     title: (!info.title.is_empty()).then(|| info.title.clone()),
                     ..PageUpdate::default()
                 },

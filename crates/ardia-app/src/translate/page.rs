@@ -1,6 +1,7 @@
 use serde_json::Value;
 
 pub const INSTALL: &str = include_str!("page_translator.js");
+pub const OTHER_FRAME: &str = "other frame";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageOp {
@@ -32,7 +33,7 @@ pub fn translator_call(op: PageOp, args: &[Value]) -> String {
         _ => r#"if (!window[Symbol.for("ardia.translator")]) return "false";"#,
     };
     format!(
-        "(() => {{\n{install}\nreturn JSON.stringify(window[Symbol.for(\"ardia.translator\")].{}(...{args}));\n}})()",
+        "(() => {{\nif (window.top !== window) return \"{OTHER_FRAME}\";\n{install}\nreturn JSON.stringify(window[Symbol.for(\"ardia.translator\")].{}(...{args}));\n}})()",
         op.name()
     )
 }

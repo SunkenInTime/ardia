@@ -786,19 +786,32 @@ impl Drop for ChromeSurface {
 }
 
 #[derive(Clone, Default)]
-struct ChromeSurfaces(Rc<std::cell::RefCell<SmallVec<[ChromeSurface; 2]>>>);
+struct ChromeSurfaces {
+    shown: Rc<std::cell::RefCell<SmallVec<[ChromeSurface; 2]>>>,
+    leaving: Rc<Cell<bool>>,
+}
 
 impl ChromeSurfaces {
     fn is_bound(&self) -> bool {
-        !self.0.borrow().is_empty()
+        !self.leaving.get() && self.is_showing()
+    }
+
+    fn is_showing(&self) -> bool {
+        !self.shown.borrow().is_empty()
+    }
+
+    fn leave_with_the_next_frame(&self) {
+        self.drop_spares();
+        self.leaving.set(self.is_showing());
     }
 
     fn restore_queues(&self) {
-        drop(self.0.take());
+        self.leaving.set(false);
+        drop(self.shown.take());
     }
 
     fn drop_spares(&self) {
-        for frame in self.0.borrow_mut().iter_mut() {
+        for frame in self.shown.borrow_mut().iter_mut() {
             frame.spares.clear();
         }
     }
@@ -810,7 +823,7 @@ impl ChromeSurfaces {
         apple_gpu: bool,
     ) -> Option<ChromeTexture> {
         let spare = self
-            .0
+            .shown
             .borrow_mut()
             .iter_mut()
             .find(|frame| ptr::eq(&*frame.image.layer, layer))
@@ -831,6 +844,7 @@ impl ChromeSurfaces {
     fn present_frame(&self, frame: TransactionFrame) {
         let images = match frame {
             TransactionFrame::Queued(drawable, composited) => {
+                self.restore_queues();
                 drawable.present();
                 for drawable in composited {
                     drawable.present();
@@ -839,7 +853,8 @@ impl ChromeSurfaces {
             }
             TransactionFrame::Chrome(images) => images,
         };
-        let mut previous = self.0.take();
+        self.leaving.set(false);
+        let mut previous = self.shown.take();
         let mut current = SmallVec::new();
         for image in images {
             let surface = image.texture.iosurface().expect("IOSurface render target");
@@ -865,7 +880,7 @@ impl ChromeSurfaces {
             unsafe { frame.image.layer.setContents(Some((*surface).as_ref())) };
             current.push(frame);
         }
-        self.0.replace(current);
+        self.shown.replace(current);
     }
 }
 
@@ -1528,14 +1543,14 @@ impl MetalRenderer {
 
     #[allow(missing_docs)]
     pub fn set_chrome_transaction(&mut self, enabled: bool) {
-        if self.chrome_transaction != enabled {
-            self.chrome_transaction = enabled;
-            self.sync_transaction_mode();
-        }
+        self.chrome_transaction = enabled;
+        self.sync_transaction_mode();
     }
 
     fn transaction_enabled(&self) -> bool {
-        self.presents_with_transaction || self.chrome_transaction || self.chrome_surfaces.is_bound()
+        self.presents_with_transaction
+            || self.chrome_transaction
+            || self.chrome_surfaces.is_showing()
     }
 
     fn sync_transaction_mode(&self) {
@@ -1848,7 +1863,7 @@ impl MetalRenderer {
 
     #[allow(missing_docs)]
     pub fn release_chrome_surfaces(&mut self) {
-        self.chrome_surfaces.restore_queues();
+        self.chrome_surfaces.leave_with_the_next_frame();
         self.sync_transaction_mode();
     }
 
@@ -6241,6 +6256,66 @@ mod tests {
     }
 
     #[test]
+    fn letting_go_of_the_chrome_surfaces_shows_no_older_picture() -> Result<()> {
+        for stalled in [false, true] {
+            let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+            renderer.update_drawable_size(size(DevicePixels(32), DevicePixels(16)));
+            renderer.set_deferred_present_ready(Some(Arc::new(|| {})));
+            let layer = renderer.layer().context("the Metal layer")?.retain();
+            let queue = draw_chrome(&mut renderer, &layer)?;
+            renderer.set_chrome_transaction(true);
+            for _ in 0..3 {
+                draw_chrome(&mut renderer, &layer)?;
+            }
+            let current = draw_chrome(&mut renderer, &layer)?;
+            let shows = |picture: &objc2::runtime::AnyObject| {
+                unsafe { layer.contents() }.is_some_and(|now| ptr::eq(&*now, picture))
+            };
+            assert!(shows(&current) && !shows(&queue));
+
+            renderer.set_chrome_transaction(false);
+            renderer.release_chrome_surfaces();
+            assert!(!renderer.uses_chrome_surfaces() && !renderer.chrome_surfaces_bound());
+            assert!(shows(&current), "letting go put the old queue on screen");
+            assert!(layer.presentsWithTransaction());
+
+            if stalled {
+                let gpu = renderer.stall_gpu_queue()?;
+                let drawable = layer.nextDrawable().context("a drawable")?;
+                renderer.set_display_link_attached(true);
+                renderer.set_frame_drawable(Some(drawable));
+                let drawn = renderer.draw(&Scene::default());
+                let kept = shows(&current);
+                gpu.release();
+                assert!(kept, "the queue came back before its next frame was ready");
+                assert!(finished(drawn)?);
+                if let Some(present) = renderer.take_deferred_present() {
+                    assert!(shows(&current));
+                    present.present();
+                }
+                renderer.set_display_link_attached(false);
+            } else {
+                draw_chrome(&mut renderer, &layer)?;
+            }
+            assert!(shows(&queue), "the next frame goes through the queue again");
+            renderer.set_chrome_transaction(false);
+            assert!(!renderer.presents_in_transaction());
+            assert!(!layer.presentsWithTransaction());
+
+            renderer.set_chrome_transaction(true);
+            let bound = draw_chrome(&mut renderer, &layer)?;
+            renderer.release_chrome_surfaces();
+            let moved = draw_chrome(&mut renderer, &layer)?;
+            assert!(!ptr::eq(&*bound, &*moved) && !ptr::eq(&*moved, &*queue));
+            assert!(
+                renderer.chrome_surfaces_bound(),
+                "moving chrome binds again"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_hidden_window_keeps_exactly_its_current_chrome() -> Result<()> {
         #[derive(Clone, Copy, Debug)]
         enum Step {
@@ -6250,14 +6325,16 @@ mod tests {
             Show,
             Resize,
             Idle,
+            LetGo,
         }
-        const STEPS: [Step; 6] = [
+        const STEPS: [Step; 7] = [
             Step::Draw,
             Step::Hide,
             Step::HideMidFrame,
             Step::Show,
             Step::Resize,
             Step::Idle,
+            Step::LetGo,
         ];
         const LENGTH: u32 = 4;
         let tiny = size(DevicePixels(1), DevicePixels(1));
@@ -6285,60 +6362,75 @@ mod tests {
                             let layer = renderer.layer().context("the Metal layer")?.retain();
                             let queue = unsafe { layer.contents() };
                             for code in start..end {
-                                let steps: Vec<Step> = (0..LENGTH)
-                                    .map(|at| STEPS[code / STEPS.len().pow(at) % STEPS.len()])
-                                    .collect();
-                                let mut full = 0;
-                                renderer.set_drawable_size(sizes[full], true);
-                                for _ in 0..3 {
-                                    draw_chrome(&mut renderer, &layer)?;
-                                }
-                                let mut current = draw_chrome(&mut renderer, &layer)?;
-                                let mut shrunk = false;
-                                assert!(!renderer.chrome_surfaces.0.borrow()[0].spares.is_empty());
-                                for step in &steps {
-                                    match step {
-                                        Step::Draw if shrunk => {}
-                                        Step::Draw => current = draw_chrome(&mut renderer, &layer)?,
-                                        Step::Hide => renderer.set_drawable_size(tiny, true),
-                                        Step::HideMidFrame => {
-                                            let reading = renderer.sprite_atlas.gpu_reads().read();
-                                            renderer.set_drawable_size(tiny, true);
-                                            drop(reading);
-                                        }
-                                        Step::Idle => renderer.set_drawable_size(tiny, false),
-                                        Step::Show => renderer.set_drawable_size(sizes[full], true),
-                                        Step::Resize => {
-                                            full = 1 - full;
-                                            if !shrunk {
-                                                renderer.set_drawable_size(sizes[full], true);
+                                objc2::rc::autoreleasepool(|_| -> Result<()> {
+                                    let steps: Vec<Step> = (0..LENGTH)
+                                        .map(|at| STEPS[code / STEPS.len().pow(at) % STEPS.len()])
+                                        .collect();
+                                    let mut full = 0;
+                                    renderer.set_drawable_size(sizes[full], true);
+                                    for _ in 0..3 {
+                                        draw_chrome(&mut renderer, &layer)?;
+                                    }
+                                    let mut current = draw_chrome(&mut renderer, &layer)?;
+                                    let mut shrunk = false;
+                                    assert!(
+                                        !renderer.chrome_surfaces.shown.borrow()[0]
+                                            .spares
+                                            .is_empty()
+                                    );
+                                    for step in &steps {
+                                        match step {
+                                            Step::Draw if shrunk => {}
+                                            Step::Draw => {
+                                                current = draw_chrome(&mut renderer, &layer)?
+                                            }
+                                            Step::Hide => renderer.set_drawable_size(tiny, true),
+                                            Step::HideMidFrame => {
+                                                let reading =
+                                                    renderer.sprite_atlas.gpu_reads().read();
+                                                renderer.set_drawable_size(tiny, true);
+                                                drop(reading);
+                                            }
+                                            Step::Idle => renderer.set_drawable_size(tiny, false),
+                                            Step::Show => {
+                                                renderer.set_drawable_size(sizes[full], true)
+                                            }
+                                            Step::LetGo => renderer.release_chrome_surfaces(),
+                                            Step::Resize => {
+                                                full = 1 - full;
+                                                if !shrunk {
+                                                    renderer.set_drawable_size(sizes[full], true);
+                                                }
                                             }
                                         }
+                                        shrunk = match step {
+                                            Step::Hide | Step::HideMidFrame | Step::Idle => true,
+                                            Step::Show => false,
+                                            Step::Draw | Step::Resize | Step::LetGo => shrunk,
+                                        };
+                                        let shown = unsafe { layer.contents() }
+                                            .context("a hidden window went blank")?;
+                                        assert!(
+                                            ptr::eq(&*shown, &*current),
+                                            "{step:?} in {steps:?} replaced the current picture"
+                                        );
+                                        assert!(
+                                            !queue
+                                                .as_ref()
+                                                .is_some_and(|queue| ptr::eq(&*shown, &**queue))
+                                        );
+                                        let held = renderer.chrome_surfaces.shown.borrow();
+                                        assert_eq!(held.len(), 1, "{steps:?}");
+                                        assert!(
+                                            !matches!(
+                                                step,
+                                                Step::Hide | Step::HideMidFrame | Step::LetGo
+                                            ) || held[0].spares.is_empty(),
+                                            "{steps:?} keeps a spare picture it no longer needs"
+                                        );
                                     }
-                                    shrunk = match step {
-                                        Step::Hide | Step::HideMidFrame | Step::Idle => true,
-                                        Step::Show => false,
-                                        Step::Draw | Step::Resize => shrunk,
-                                    };
-                                    let shown = unsafe { layer.contents() }
-                                        .context("a hidden window went blank")?;
-                                    assert!(
-                                        ptr::eq(&*shown, &*current),
-                                        "{step:?} in {steps:?} replaced the current picture"
-                                    );
-                                    assert!(
-                                        !queue
-                                            .as_ref()
-                                            .is_some_and(|queue| ptr::eq(&*shown, &**queue))
-                                    );
-                                    let held = renderer.chrome_surfaces.0.borrow();
-                                    assert_eq!(held.len(), 1, "{steps:?}");
-                                    assert!(
-                                        !matches!(step, Step::Hide | Step::HideMidFrame)
-                                            || held[0].spares.is_empty(),
-                                        "{steps:?} keeps a spare picture while hidden"
-                                    );
-                                }
+                                    Ok(())
+                                })?;
                             }
                             Ok(())
                         })
@@ -6375,8 +6467,13 @@ mod tests {
             assert!(renderer.uses_chrome_surfaces());
             assert!(layer.presentsWithTransaction());
             renderer.is_apple_gpu = apple_gpu;
+            let current = unsafe { layer.contents() }.context("the current picture")?;
             renderer.set_drawable_size(tiny, hides);
             renderer.set_drawable_size(full, hides);
+            assert!(
+                unsafe { layer.contents() }.is_some_and(|shown| ptr::eq(&*shown, &*current)),
+                "coming back shows an older picture: Apple GPU {apple_gpu}, hidden {hides}"
+            );
             assert_eq!(
                 renderer.uses_chrome_surfaces(),
                 stays,
@@ -6417,7 +6514,7 @@ mod tests {
                 renderer.set_drawable_size(full, true);
                 for _ in 0..4 {
                     draw_chrome(&mut renderer, &layer)?;
-                    let held = renderer.chrome_surfaces.0.borrow();
+                    let held = renderer.chrome_surfaces.shown.borrow();
                     pictures.push(objc2::rc::Weak::from_retained(&held[0].image.texture));
                 }
                 renderer.set_drawable_size(tiny, true);

@@ -112,6 +112,8 @@ pub use manager::{Manager, ManagerConfig};
 
 use crate::coordinator::AppCoordinator;
 
+pub(crate) const NOT_REMOVED: &str = "The plugin couldn't be removed. Try again.";
+
 pub struct ThemeBell {
     rung: AtomicBool,
     waker: AtomicWaker,

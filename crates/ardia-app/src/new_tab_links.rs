@@ -232,12 +232,7 @@ impl AppCoordinator {
         disposition: &str,
         url: &str,
     ) -> LinkRoute {
-        let keys = click_keys(
-            &crate::peek_links::last_mouse_up(),
-            self.clock_now(),
-            crate::peek_links::peek_test_hooks(),
-        )
-        .filter(|_| self.opened_by_click(engine_tab, disposition));
+        let keys = self.keys_behind_link_tab(engine_tab, disposition);
         if opener.is_none() {
             return LinkRoute::Tab;
         }

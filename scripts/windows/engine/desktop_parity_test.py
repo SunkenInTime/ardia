@@ -14,6 +14,9 @@ RULE = REPO / 'tools/lint-rules/rules/desktop-host-reimplements-shared-op.yml'
 LAYER = REPO / 'engine/chromium/src/chrome/browser/ardia'
 SERIES = REPO / 'engine/patches/series'
 
+WINDOWS_ONLY_WINDOW_OPS = {
+    'pageInFront': 'only the Windows host keeps every visible page in its own Browser, so only it must hear which is in front',
+}
 LINUX_ONLY_ENGINE_OPS = {
     'askBeforeTerminating': 'Windows has no quit confirmation gate yet (#6646); it is a prompt op',
     'answerTerminate': 'answers the askBeforeTerminating prompt, so it lands with that gate (#6646)',
@@ -29,6 +32,11 @@ WINDOWS_ONLY_TAB_HOOKS = {
     'navigation_entries_display_urls': 'Linux keeps the default and lists the addresses a person would see',
     'set_frozen': 'Linux runs the shared fallback, which freezes the page through its WebContents',
     'stop_finding_clear_selection': 'Linux keeps the default and clears the selection when finding ends',
+}
+DESKTOP_EXTENSION_HOOK_GAPS = {
+    'g_ardia_extension_installed': "the desktop hosts keep Chromium's own install confirmation, which anchors to their Views",
+    'g_ardia_hidden_from_extensions': "the desktop hosts have no browser window of Ardia's own pages to hide",
+    'g_ardia_open_action_popup': 'an extension that opens its own popup is refused on Linux and Windows (#16206)',
 }
 BANNED_IN_HOSTS = ('ui::ScopedClipboardWriter', 'ui::Clipboard::GetForCurrentThread',
                    'TemplateURLServiceFactory::GetForProfile')
@@ -129,7 +137,10 @@ class DesktopHostParityTests(unittest.TestCase):
                     self.assertNotIn(banned, source)
 
     def test_hosts_keep_the_same_local_ops_apart_from_documented_gaps(self):
-        self.assertEqual(compared(self.linux_dispatch('Window'), 'op'), compared(self.win_dispatch('Window'), 'op'))
+        linux_window = compared(self.linux_dispatch('Window'), 'op')
+        win_window = compared(self.win_dispatch('Window'), 'op')
+        self.assertEqual(sorted(linux_window - win_window), [])
+        self.assertEqual(sorted(win_window - linux_window), sorted(WINDOWS_ONLY_WINDOW_OPS))
         linux_engine = compared(self.linux_dispatch('Engine'), 'op')
         win_engine = compared(self.win_dispatch('Engine'), 'op')
         self.assertEqual(sorted(win_engine - linux_engine), [])
@@ -143,6 +154,24 @@ class DesktopHostParityTests(unittest.TestCase):
         self.assertLess(page.index('SetBoolean(prefs::kSplitViewDragAndDropEnabled, false)'),
                         page.index('core_.CreateHostedBrowser('))
         self.assertEqual(self.win_host.count('CreateHostedBrowser('), 1)
+
+    def test_every_windows_method_that_opens_a_page_or_loads_a_profile_refuses_first_while_ardia_is_quitting(self):
+        methods = re.findall(r'^[^\s#}].*?\bHost::(\w+)\([^;{}]*\)[^;{}]*\{\n(.*?)^\}\n', self.win_host, re.S | re.M)
+        opening = {name: code for name, code in methods
+                   if re.search(r'\bOpenNewTab\(|DesktopExtensionView::Open\(|WebContents::Create\(', code)}
+        self.assertEqual(sorted(opening), ['CreateTabInProfile', 'FinishOpenExtensionView'])
+        for name, code in opening.items():
+            with self.subTest(method=name):
+                self.assertRegex(code, r'^  if \(IsQuitting\(\)\) \{\n[^{}]*Error\("Ardia is quitting"\)[^{}]*return;\n  \}\n')
+        loading = {name: code for name, code in methods if re.search(r'(?<!::)\bWithProfile\(', code)}
+        self.assertEqual(sorted(loading), ['CreateTab'])
+        for name, code in loading.items():
+            with self.subTest(method=name):
+                self.assertRegex(code.split('WithProfile(')[0],
+                                 r'\n  if \(IsQuitting\(\)\) \{\n[^{}]*Error\("Ardia is quitting"\)[^{}]*return;\n  \}\n')
+        self.assertIn('hooks.is_shutting_down = base::BindRepeating(&IsQuitting);',
+                      body(self.win_host, r'DesktopWindowOpHooks Host::WindowOpHooks\(\)'))
+        self.assertNotIn('CreateBrowserWindow(', self.win_host)
 
     def test_windows_wires_every_hook_linux_wires(self):
         self.assertIn('DispatchDesktopEngineOp(op, args, EngineOpHooks())', self.linux_dispatch('Engine'))
@@ -168,6 +197,28 @@ class DesktopHostParityTests(unittest.TestCase):
                 self.assertIn('ardia::desktop::InstallDesktopExtensionInstallPrompt(', start)
                 self.assertIn('Emit("bridge", std::move(event));', start)
                 self.assertIn('ardia::desktop::UninstallDesktopExtensionInstallPrompt();', stop)
+
+    def test_every_extension_hook_of_the_mac_app_is_owned_by_both_desktop_hosts(self):
+        declared = set(re.findall(r'\(\*(g_ardia_\w+)\)', (REPO / 'engine/ardiacore/src/ardia/core/ac_hooks.h').read_text()))
+        installs = r'\b(g_ardia_\w+)\s*=(?!=)'
+        mac = set()
+        for path in (REPO / 'engine/ardiacore/src/ardia/core').glob('*.mm'):
+            mac |= set(re.findall(installs, strip_comments(path.read_text())))
+        wanted = {name for name in declared & mac if 'extension' in name or 'action_popup' in name}
+        self.assertIn('g_ardia_extension_side_panel', wanted)
+        shared = strip_comments((DESKTOP / 'ac_desktop_engine_ops.cc').read_text())
+        for host, start, stop in (
+            ('linux', body(self.linux, r'bool StartLibrary\('), body(self.linux, r'void StopLibrary\(')),
+            ('windows', body(self.win_host, r'void Host::Start\(\)'), body(self.win_host, r'void Host::Stop\(\)')),
+        ):
+            owned = set(re.findall(installs, start))
+            for name in re.findall(r'ardia::desktop::Install(DesktopExtension\w+)\(', start):
+                self.assertIn(f'ardia::desktop::Uninstall{name}();', stop, f'{host} never lets go of {name}')
+                owned |= set(re.findall(installs, body(shared, rf'void Install{name}\(')))
+            with self.subTest(host=host):
+                self.assertEqual(sorted(wanted - owned), sorted(DESKTOP_EXTENSION_HOOK_GAPS))
+        for name, reason in DESKTOP_EXTENSION_HOOK_GAPS.items():
+            self.assertGreaterEqual(len(reason), 20, name)
 
     def test_windows_install_prompts_name_profiles_the_way_the_host_does(self):
         profiles = strip_comments((WIN / 'profiles.cc').read_text())

@@ -122,22 +122,6 @@ pub fn site_uses_webkit(
             }))
 }
 
-pub fn webkit_in_use(settings: &Settings, ledger: &Ledger, profile: &str) -> bool {
-    if !background_carry_enabled(settings) {
-        return false;
-    }
-    settings.engine_mode == EngineMode::Webkit
-        || settings
-            .website_engines
-            .values()
-            .any(|engine| *engine == PageEngine::Webkit)
-        || ledger.get(profile).is_some_and(|p| {
-            p.sites
-                .values()
-                .any(|entry| entry.at.get(PageEngine::Webkit).is_some())
-        })
-}
-
 pub fn needs_webkit_preflight(
     ledger: Option<&site_data::ProfileLedger>,
     site: &str,

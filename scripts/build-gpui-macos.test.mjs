@@ -278,13 +278,14 @@ exec /bin/mv "$@"
     const child = spawn("bash", args, { ...options, detached: true, stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
     child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
-    const exited = new Promise((resolve) => child.on("exit", (status, signal) => resolve({ status, signal, stderr })));
+    const exited = new Promise((resolve) => child.on("exit", (status, signal) => resolve({ status, signal })));
+    const closed = new Promise((resolve) => child.on("close", (status, signal) => resolve({ status, signal, stderr })));
     t.after(() => {
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {}
     });
-    return { child, exited };
+    return { child, exited, closed };
   };
   const appBinary = () => readFileSync(join(out, "Ardia.app/Contents/MacOS/ardia"), "utf8");
   const outEntries = () => readdirSync(out).sort();
@@ -323,7 +324,7 @@ test("a stale .ardia-app-swap folder an older killed build left behind does not 
 test("concurrent builds into one folder swap the app in one at a time, and all of them finish", onMac, async (t) => {
   const rig = swapRig(t);
   const builds = ["a", "b", "c"].map((name) => rig.start(name, 1.5));
-  const results = await Promise.all(builds.map((build) => build.exited));
+  const results = await Promise.all(builds.map((build) => build.closed));
   for (const result of results) assert.equal(result.status, 0, result.stderr);
   const swaps = rig.swaps();
   assert.equal(swaps.length, 6, swaps.join(", "));

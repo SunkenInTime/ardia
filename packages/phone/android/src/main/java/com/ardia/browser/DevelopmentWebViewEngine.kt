@@ -169,20 +169,27 @@ class DevelopmentWebViewEngine(
         shownPage.leaveFront()
     }
 
+    internal var isHostInFront: Boolean = true
+        private set
+
     fun hostStarted() {
+        isHostInFront = true
         webViewLifecycle.enterFront()
         sound.cameBack()
         mediaAway.cameBack()
         sound.soundChanged()
+        roster.allPages.forEach { it.hostStartedForFullscreenScroll() }
     }
 
     fun hostStopped() {
+        isHostInFront = false
         spare.discard()
         mediaAway.left()
         holdPlayingVideo(SystemClock.uptimeMillis())
         webViewLifecycle.leaveFront()
         sound.left()
         if (!mediaKeepsPlaying()) sound.pause()
+        roster.allPages.forEach { it.hostStoppedForFullscreenScroll() }
     }
 
     internal fun soundChanged() = sound.soundChanged()
@@ -241,6 +248,8 @@ class DevelopmentWebViewEngine(
     }
 
     override fun existing(id: String): Page? = roster.page(id)
+
+    fun loadBehind(id: String, url: String): Boolean = roster.page(id)?.also { it.load(url) }?.also { roster.prime(id) } != null
 
     private val mediaParking = PageMediaParking({ hostActivity() }, { pageSize })
 

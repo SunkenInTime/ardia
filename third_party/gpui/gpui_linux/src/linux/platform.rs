@@ -1182,6 +1182,10 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().primary_display()
     }
 
+    fn pointer_position(&self) -> Option<(gpui::DisplayId, gpui::Point<gpui::Pixels>)> {
+        self.connection.borrow().pointer_position()
+    }
+
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
         self.connection.borrow().displays()
     }
@@ -1240,11 +1244,15 @@ impl Platform for LinuxPlatform {
         let _ = (done_tx.send(Ok(None)), options);
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let identifier = self.connection.borrow().window_identifier();
+        let (identifier, picker) = {
+            let connection = self.connection.borrow();
+            (connection.window_identifier(), connection.picker_opened())
+        };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         self.foreground_executor()
             .spawn(async move {
+                let _picker = picker;
                 let title = if options.directories {
                     "Open Folder"
                 } else {
@@ -1297,7 +1305,10 @@ impl Platform for LinuxPlatform {
         let _ = (done_tx.send(Ok(None)), directory, suggested_name);
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
-        let identifier = self.connection.borrow().window_identifier();
+        let (identifier, picker) = {
+            let connection = self.connection.borrow();
+            (connection.window_identifier(), connection.picker_opened())
+        };
 
         #[cfg(any(feature = "wayland", feature = "x11"))]
         self.foreground_executor()
@@ -1306,6 +1317,7 @@ impl Platform for LinuxPlatform {
                 let suggested_name = suggested_name.map(|s| s.to_owned());
 
                 async move {
+                    let _picker = picker;
                     let mut request_builder =
                         ashpd::desktop::file_chooser::SaveFileRequest::default()
                             .identifier(identifier.await)
@@ -1579,7 +1591,7 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().write_to_primary(item)
     }
 
-    fn write_to_clipboard(&self, item: ClipboardItem) {
+    fn write_to_clipboard(&self, item: ClipboardItem) -> bool {
         self.connection.borrow().write_to_clipboard(item)
     }
 

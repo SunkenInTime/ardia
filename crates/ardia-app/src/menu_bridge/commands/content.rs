@@ -323,7 +323,7 @@ impl AppCoordinator {
             }
             Command::ReleaseNotes => self.open_release_notes(window),
             Command::ReportProblem => {
-                if crate::report::hub().is_some() {
+                if window.is_some() && crate::report::hub().is_some() {
                     return self.for_ui(window, command, arg);
                 }
                 self.open_in_tab(REPORT_PROBLEM_URL)?;

@@ -151,7 +151,7 @@ fn a_watch_that_ends_while_a_window_is_focused_shows_its_notice_and_clears_the_s
         ("watchUntil".to_owned(), json!(now - 1)),
         ("sharingUntil".to_owned(), json!(now - 1)),
     ]));
-    started.client.check_watch(now);
+    started.client.check_watch(|| now);
     let toasts = |store: &ardia_state::BrowserStore| {
         store
             .snapshot()

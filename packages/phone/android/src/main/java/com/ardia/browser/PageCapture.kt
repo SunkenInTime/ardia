@@ -180,6 +180,12 @@ internal object ExternalLauncher {
         .addCategory(Intent.CATEGORY_BROWSABLE)
         .addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
 
+    fun tappedLinkIntent(context: Context, url: String, version: Int = Build.VERSION.SDK_INT): Intent? {
+        if (version >= Build.VERSION_CODES.R) return appLinkIntent(url)
+        val chosen = context.packageManager.resolveActivity(discoveryIntent(url), PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        return chosen?.takeIf { it in nonBrowserPackages(context, url) }?.let { discoveryIntent(url).setPackage(it) }
+    }
+
     fun nonBrowserPackages(targetPackages: Iterable<String>, browserPackages: Set<String>, ownPackage: String): List<String> =
         targetPackages.filter { it.isNotEmpty() && it != ownPackage && it !in browserPackages }.distinct()
 

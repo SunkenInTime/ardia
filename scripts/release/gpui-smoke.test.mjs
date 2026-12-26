@@ -14,7 +14,7 @@ const portOf = (server) =>
     let stderr = "";
     server.stderr.on("data", (d) => (stderr += d));
     server.stdout.once("data", (d) => resolve(String(d).trim()));
-    server.once("exit", (code) => reject(new Error(`the test server exited (${code}) before it listened: ${stderr}`)));
+    server.once("close", (code) => reject(new Error(`the test server exited (${code}) before it listened: ${stderr}`)));
   });
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");

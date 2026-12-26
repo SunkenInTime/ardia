@@ -13,6 +13,16 @@ int main() {
   const Size minimum{280, 160}, maximum{1150, 700};
   const double aspect = 16.0 / 9.0;
 
+  bool heldCommand = false;
+  for (int pattern = 0; pattern < 16; ++pattern) {
+    bool wanted = true;
+    for (int i = 0; i < 4; ++i) {
+      const bool command = pattern & (1 << i);
+      wanted = wanted && command;
+      assert(StartsScrollZoom(heldCommand, i == 0, command) == wanted);
+    }
+  }
+
   PinchLock lock;
   auto began = StepPinch(lock, Phase::Changed, 40, false);
   assert(began.window == 40 && began.begin && began.apply && began.consume);

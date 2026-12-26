@@ -83,6 +83,8 @@ class LinuxPageChannel : public content::WebContentsObserver,
   void RefreshPageConfig();
   LinuxLinkTabMatch MatchLinkTab(std::string_view first_url, std::string_view current_url, bool hidden, int tries,
                                  bool in_place);
+  uint64_t PlainClick() const;
+  static bool TakePlainClick(uint64_t click);
   void Post(const std::string& kind, const std::string& json) override;
   void NotePageScript(const blink::DocumentToken& document, int32_t script_id) override;
   base::CallbackListSubscription AddPageVideoListener(base::RepeatingClosure listener);
@@ -149,6 +151,7 @@ void WatchLinuxShellInput(content::WebContents* shell);
 void SetLinuxInputActivityListener(base::RepeatingClosure listener);
 void NoteLinuxDragEnded(base::FunctionRef<bool(content::WebContents*)> in_window);
 bool SetLinuxPageOption(const std::string& route, const base::DictValue& input, std::string* error);
+base::DictValue ConfigureLinuxPageLinks(const base::DictValue& args);
 void RunLinuxPageEvaluation(content::RenderFrameHost* frame, const std::string& code,
                             base::OnceCallback<void(bool refused, std::optional<std::string> result)> done);
 

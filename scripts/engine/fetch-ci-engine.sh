@@ -18,11 +18,15 @@
 #                                     [--dest <dir> | --out <dir>] [--install]
 #   scripts/engine/fetch-ci-engine.sh -h | --help
 #
+# Files of 16 MB or more come in parallel byte ranges (scripts/engine/fetch_ranges.py), and as one gh download when that
+# doesn't work. Every checksum above is checked either way.
+#
 # ARDIA_ENGINES_REPO names another engines repository (default ardia-browser/engines); ARDIA_CI_REPO the repository
 # whose Engine CI runs --run reads (default ardia-browser/ardia).
 set -euo pipefail
 engines=${ARDIA_ENGINES_REPO:-ardia-browser/engines}
 ci_repo=${ARDIA_CI_REPO:-ardia-browser/ardia}
+parallel_from=$((16 * 1048576))
 root=$(cd "$(dirname "$0")/../.." && pwd)
 die() { echo "fetch-ci-engine: $*" >&2; exit 1; }
 pr="" run="" platform="" dest="" install=0
@@ -59,8 +63,19 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/files"
 archive=""
 
+ranges() {
+  local path=$1
+  shift
+  GH_TOKEN=$(gh auth token --hostname github.com) python3 -I -B "$root/scripts/engine/fetch_ranges.py" --path "$path" "$@" || {
+    local code=$?
+    [ "$code" != 130 ] || exit 130
+    [ "$code" = 4 ] || echo "fetch-ci-engine: the parallel download failed (exit $code, see above); using one slower gh download" >&2
+    return "$code"
+  }
+}
+
 fetch_pr() {
-  if ! gh release view "pr-$pr" -R "$engines" --json assets --jq '.assets[].name' >"$work/assets.txt" 2>"$work/error"; then
+  if ! gh release view "pr-$pr" -R "$engines" --json assets --jq '.assets[] | "\(.name) \(.apiUrl)"' >"$work/assets.txt" 2>"$work/error"; then
     if grep -qiE "not found|404" "$work/error"; then
       die "no engine for #$pr in $engines, or you can't see that repository yet: vouched contributors and maintainers get read access (accept the invitation GitHub emailed you)"
     fi
@@ -93,8 +108,12 @@ PY
   while read -r kind name asset sha size; do
     [ "$kind" = file ] || continue
     echo "downloading $name ($((size / 1048576)) MB)" >&2
-    gh release download "pr-$pr" -R "$engines" -p "$asset" -D "$work/files" || die "couldn't download $asset"
-    mv "$work/files/$asset" "$work/files/$name"
+    api=$(awk -v asset="$asset" '$1 == asset { print $2 }' "$work/assets.txt")
+    if [ "$size" -lt "$parallel_from" ] || ! [[ "/repos/${api#*/repos/}" =~ ^/repos/"$engines"/releases/assets/[0-9]+$ ]] ||
+      ! ranges "/repos/${api#*/repos/}" --out "$work/files/$name"; then
+      gh release download "pr-$pr" -R "$engines" -p "$asset" -D "$work/files" || die "couldn't download $asset"
+      mv "$work/files/$asset" "$work/files/$name"
+    fi
     [ "$(shasum -a 256 "$work/files/$name" | awk '{ print $1 }')" = "$sha" ] || die "$name doesn't match its SHA-256"
     case "$name" in
       *-symbols.* | *-source.* | *.sha256 | *.txt) ;;
@@ -124,8 +143,21 @@ print(d["headSha"], f"{run}-{d['attempt']}", re.sub(r"[^A-Za-z0-9._/-]", "?", d.
 PY
   read -r run_head run_attempt run_branch <"$work/run.tsv"
   echo "downloading engine-dev-$platform from run $run ($run_branch at ${run_head:0:12})" >&2
-  gh run download "$run" -R "$ci_repo" -n "engine-dev-$platform" -D "$work/files" >/dev/null 2>"$work/error" ||
-    die "run $run has no engine-dev-$platform artifact: that platform didn't build in it, it hasn't finished, or its 3-day retention ran out ($(head -1 "$work/error"))"
+  id="" size=0 sha="" got=1
+  read -r id size sha < <(gh api "repos/$ci_repo/actions/runs/$run/artifacts?name=engine-dev-$platform" \
+    --jq '[.artifacts[] | select(.expired | not)] | max_by(.created_at) // empty | "\(.id) \(.size_in_bytes) \(.digest // "" | ltrimstr("sha256:"))"' 2>/dev/null) || true
+  if [[ "$id" =~ ^[0-9]+$ && "$size" =~ ^[0-9]+$ ]] && [ "$size" -ge "$parallel_from" ]; then
+    got=0
+    ranges "/repos/$ci_repo/actions/artifacts/$id/zip" --out "$work/artifact.zip" ${sha:+--sha256 "$sha"} || got=$?
+    [ "$got" != 4 ] || die "the engine-dev-$platform artifact doesn't match the SHA-256 GitHub lists for it"
+    [ "$got" != 0 ] || python3 -I -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$work/artifact.zip" "$work/files" || got=1
+    rm -f "$work/artifact.zip"
+  fi
+  if [ "$got" != 0 ]; then
+    rm -rf "$work/files" && mkdir "$work/files"
+    gh run download "$run" -R "$ci_repo" -n "engine-dev-$platform" -D "$work/files" >/dev/null 2>"$work/error" ||
+      die "run $run has no engine-dev-$platform artifact: that platform didn't build in it, it hasn't finished, or its 3-day retention ran out ($(head -1 "$work/error"))"
+  fi
   record="$work/ci-engine-run.json"
   python3 -I - "$work/files" "$run" "$run_attempt" "$run_head" "$platform" "$record" >"$work/plan.tsv" 2>"$work/error" <<'PY' || die "$(tail -1 "$work/error")"
 import hashlib, json, os, re, stat, sys

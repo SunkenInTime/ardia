@@ -21,8 +21,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import warnings
+from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -33,6 +35,7 @@ PREBUILT = os.path.join(build.HERE, 'prebuilt.json')
 ENGINE_KEY = os.path.join(build.REPO, 'engine', 'engine-key.sh')
 TEST_PATHS = 'engine/engine-key.test-paths'
 CARRIED_BEFORE = '24a4654cd144e6b6418e3c13db34c7108922ad33'
+RETRY_AFTER = (2, 5)
 PIN_PATH = 'scripts/windows/engine/prebuilt.json'
 BASE = f'origin/{os.environ.get("GITHUB_BASE_REF") or "main"}'
 TABLES = {
@@ -43,16 +46,42 @@ TABLES = {
 }
 
 
-def git(*args, env=None):
-    return subprocess.run(['git', '-C', build.REPO, *args], capture_output=True, text=True, env=env)
+def git(*args, stdin=None, env=None):
+    return subprocess.run(['git', '-C', build.REPO, *args], input=stdin, capture_output=True, text=True, env=env)
+
+
+def read(*args, stdin=None):
+    for wait in (*RETRY_AFTER, None):
+        done = git(*args, stdin=stdin)
+        if done.returncode == 0:
+            return done.stdout
+        if wait is None:
+            raise AssertionError(f'git {" ".join(args)} failed {len(RETRY_AFTER) + 1} times: {done.stderr.strip()}')
+        time.sleep(wait)
+
+
+def fetch_old_tables(tables, since):
+    if git('config', '--get', 'remote.origin.promisor').stdout.strip() != 'true':
+        return
+    listed = read('rev-list', '--objects', '--missing=print', 'HEAD', since, '--', *tables).splitlines()
+    missing = [line[1:].split()[0] for line in listed if line.startswith('?')]
+    if missing:
+        read('-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
+             '--no-auto-maintenance', '--no-filter', '--stdin', 'origin', stdin='\n'.join(missing))
+
+
+def table_at(rev, table):
+    text = read('show', f'{rev}:{table}')
+    if not any(line and not line.startswith('#') for line in text.splitlines()):
+        raise AssertionError(f'{table} at {rev[:12]} has no rows')
+    return text
 
 
 def checkout_test_paths(text=None):
     if text is not None:
-        return subprocess.run(['git', '-C', build.REPO, 'hash-object', '-w', '--stdin'], input=text, capture_output=True,
-                              text=True).stdout.strip()
+        return read('hash-object', '-w', '--stdin', stdin=text).strip()
     if os.path.isfile(os.path.join(build.REPO, TEST_PATHS)):
-        return git('hash-object', '-w', '--', TEST_PATHS).stdout.strip()
+        return read('hash-object', '-w', '--', TEST_PATHS).strip()
     return None
 
 
@@ -62,9 +91,9 @@ def committed_test_paths(rev):
 
 def adding_commit(table, row):
     line = '\t'.join(row)
-    if line not in git('show', f'HEAD:{table}').stdout.splitlines():
+    if line not in read('show', f'HEAD:{table}').splitlines():
         return None
-    return git('log', '-n1', '--format=%H', '-S', line, 'HEAD', '--', table).stdout.strip() or None
+    return read('log', '-n1', '--format=%H', '-S', line, 'HEAD', '--', table).strip() or None
 
 
 def with_test_paths(commit, blob):
@@ -80,7 +109,10 @@ def with_test_paths(commit, blob):
             done = git(*step, env=env)
             if done.returncode != 0:
                 raise AssertionError(f'git {step[0]} failed: {done.stderr.strip()}')
-        return git('write-tree', '--missing-ok', env=env).stdout.strip()
+        done = git('write-tree', '--missing-ok', env=env)
+        if done.returncode != 0:
+            raise AssertionError(f'git write-tree failed: {done.stderr.strip()}')
+        return done.stdout.strip()
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -171,10 +203,14 @@ def rollback_problem(repo, source, base, before=None, keys_this_tree=lambda: Fal
 
 
 class CarriedRowTest(unittest.TestCase):
-    def before(self, table):
+    @classmethod
+    def setUpClass(cls):
         if git('cat-file', '-e', f'{CARRIED_BEFORE}^{{commit}}').returncode != 0:
-            self.fail(f'{CARRIED_BEFORE}, before which carried rows are not re-keyed, is not in this checkout: fetch its history (fetch-depth: 0)')
-        return git('show', f'{CARRIED_BEFORE}:{table}').stdout
+            raise AssertionError(f'{CARRIED_BEFORE}, before which carried rows are not re-keyed, is not in this checkout: fetch its history (fetch-depth: 0)')
+        fetch_old_tables(TABLES, CARRIED_BEFORE)
+
+    def before(self, table):
+        return table_at(CARRIED_BEFORE, table)
 
     def test_each_carried_row_since_the_rule_rekeys_its_built_engines_source_to_its_key(self):
         problems = []
@@ -216,6 +252,79 @@ class CarriedRowTest(unittest.TestCase):
         self.assertNotEqual(engine_key('macos', with_test_paths(source, checkout_test_paths(later))), key,
                             'the later test path must move the key, or this test proves nothing')
         self.assertEqual(carried_row_problems(table, 'macos', text, before, current_test_paths=later), [])
+
+
+class OldTableTest(unittest.TestCase):
+    TABLE = 'table.tsv'
+
+    def setUp(self):
+        self.scratch = tempfile.mkdtemp(prefix='prebuilt-tables-')
+        self.addCleanup(shutil.rmtree, self.scratch, True)
+        self.origin = os.path.join(self.scratch, 'origin')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.origin], check=True)
+        self.use(self.origin)
+        for name in ('uploadpack.allowFilter', 'uploadpack.allowAnySHA1InWant'):
+            read('config', name, 'true')
+        self.versions = ['', '# no rows\n', 'first\trow\n', 'first\trow\nsecond\trow\n']
+        self.commits = [self.commit(text) for text in self.versions]
+
+    def use(self, repo):
+        for patch in (mock.patch.object(build, 'REPO', repo), mock.patch.object(time, 'sleep')):
+            self.sleep = patch.start()
+            self.addCleanup(patch.stop)
+
+    def commit(self, text):
+        with open(os.path.join(build.REPO, self.TABLE), 'w') as f:
+            f.write(text)
+        read('add', self.TABLE)
+        read('-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'table')
+        return read('rev-parse', 'HEAD').strip()
+
+    def partial_clone(self):
+        clone = os.path.join(self.scratch, 'clone')
+        subprocess.run(['git', 'clone', '-q', '--no-checkout', '--filter=blob:none', f'file://{self.origin}', clone], check=True)
+        self.use(clone)
+
+    def object_of(self, commit):
+        blob = read('rev-parse', f'{commit}:{self.TABLE}').strip()
+        return os.path.join(build.REPO, '.git', 'objects', blob[:2], blob[2:])
+
+    def test_a_table_git_cannot_read_is_reported_with_gits_error(self):
+        os.remove(self.object_of(self.commits[2]))
+        with self.assertRaisesRegex(AssertionError, r'git show .* failed 3 times: (fatal|error): .+'):
+            table_at(self.commits[2], self.TABLE)
+        with self.assertRaisesRegex(AssertionError, r'git log .* failed 3 times: (fatal|error): .+'):
+            adding_commit(self.TABLE, ('first', 'row'))
+
+    def test_a_table_without_rows_is_refused(self):
+        for commit in self.commits[:2]:
+            with self.assertRaisesRegex(AssertionError, 'has no rows'):
+                table_at(commit, self.TABLE)
+
+    def test_one_failed_read_is_tried_again(self):
+        stored = self.object_of(self.commits[2])
+        os.rename(stored, stored + '.away')
+        self.sleep.side_effect = lambda _: os.rename(stored + '.away', stored)
+        self.assertEqual(table_at(self.commits[2], self.TABLE), self.versions[2])
+        self.sleep.assert_called_once_with(RETRY_AFTER[0])
+
+    def test_every_old_table_is_fetched_at_once_and_a_failed_fetch_is_tried_again(self):
+        self.partial_clone()
+        away = self.origin + '.away'
+        os.rename(self.origin, away)
+        self.sleep.side_effect = lambda _: os.rename(away, self.origin)
+        fetch_old_tables([self.TABLE], self.commits[2])
+        self.sleep.assert_called_once_with(RETRY_AFTER[0])
+        os.rename(self.origin, away)
+        self.assertEqual([read('show', f'{commit}:{self.TABLE}') for commit in self.commits], self.versions)
+        self.assertEqual(adding_commit(self.TABLE, ('first', 'row')), self.commits[2])
+        fetch_old_tables([self.TABLE], self.commits[2])
+
+    def test_old_tables_that_cannot_be_fetched_are_reported_with_gits_error(self):
+        self.partial_clone()
+        shutil.rmtree(self.origin)
+        with self.assertRaisesRegex(AssertionError, r'fetch .* failed 3 times: (fatal|error): .+'):
+            fetch_old_tables([self.TABLE], self.commits[2])
 
 
 class PrebuiltKeyTest(unittest.TestCase):

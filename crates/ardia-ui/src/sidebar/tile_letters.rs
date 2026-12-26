@@ -413,7 +413,7 @@ impl RenderOnce for LettersSlot {
                     .child(view),
             ),
         )
-        .with_priority(3)
+        .with_priority(crate::window::overlay_layers::MODAL_PRIORITY)
     }
 }
 

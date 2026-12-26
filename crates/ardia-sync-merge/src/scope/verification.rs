@@ -87,8 +87,7 @@ fn scope_ages_at_clock_extremes() {
                     "s",
                     &BTreeMap::from([("d".into(), 1)]),
                     now,
-                    1,
-                    false
+                    1
                 )
                 .is_empty(),
                 age >= 1

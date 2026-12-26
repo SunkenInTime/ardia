@@ -60,19 +60,29 @@ public final class CustomFilterLists {
   private(set) var failures: [String: FilterListRefusal] = [:]
   private(set) var downloading: Set<String> = []
 
-  @ObservationIgnored private let directory: URL?
+  @ObservationIgnored private let files: FilterListFiles
   @ObservationIgnored private let legacyDirectory: URL?
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private let download: @Sendable (URL) async throws -> Data
   @ObservationIgnored private var loadTask: Task<Void, Never>?
+  @ObservationIgnored private(set) var lastRemoval: Task<Void, Never>?
 
-  init(
+  convenience init(
     directory: URL?,
     legacyDirectory: URL? = nil,
     defaults: UserDefaults = UserDefaults(suiteName: SiteStore.suiteName) ?? .standard,
     download: @escaping @Sendable (URL) async throws -> Data = { try await FilterListDownload.fetch($0) }
   ) {
-    self.directory = directory
+    self.init(files: FilterListFiles(directory: directory), legacyDirectory: legacyDirectory, defaults: defaults, download: download)
+  }
+
+  init(
+    files: FilterListFiles,
+    legacyDirectory: URL?,
+    defaults: UserDefaults,
+    download: @escaping @Sendable (URL) async throws -> Data
+  ) {
+    self.files = files
     self.legacyDirectory = legacyDirectory
     self.defaults = defaults
     self.download = download
@@ -102,7 +112,7 @@ public final class CustomFilterLists {
     }
     let task = Task { @MainActor in
       let ids = self.entries.map(\.id)
-      let read = await Self.read(ids, directory: self.directory, legacy: self.legacyDirectory)
+      let read = await Self.read(ids, directory: self.files.directory, legacy: self.legacyDirectory)
       for (id, file) in read where self.entries.contains(where: { $0.id == id }) {
         if self.ruleTexts[id] == nil {
           self.ruleTexts[id] = file.text
@@ -132,7 +142,7 @@ public final class CustomFilterLists {
       return .failure(CustomFilterList.refusal(for: error))
     }
     guard !entries.contains(where: { $0.id == id }) else { return .failure(.alreadyAdded) }
-    guard await Self.write(text, id: id, directory: directory) else { return .failure(.couldNotSave) }
+    guard await files.change(.write(text), at: files.take(id)) else { return .failure(.couldNotSave) }
     entries.append(CustomListEntry(id: id, url: url, title: CustomFilterList.title(in: text, fallback: url)))
     ruleTexts[id] = text
     updated[id] = .now
@@ -148,8 +158,7 @@ public final class CustomFilterLists {
     updated[id] = nil
     failures[id] = nil
     save()
-    let directory = directory
-    Task { await Self.delete([id], directory: directory) }
+    deleteFiles([id])
   }
 
   func removeAll() {
@@ -160,19 +169,28 @@ public final class CustomFilterLists {
     updated = [:]
     failures = [:]
     save()
-    let directory = directory
-    Task { await Self.delete(ids, directory: directory) }
+    deleteFiles(ids)
+  }
+
+  private func deleteFiles(_ ids: [String]) {
+    let files = files
+    let turns = ids.map { files.take($0) }
+    lastRemoval = Task {
+      for turn in turns { await files.change(.delete, at: turn) }
+    }
   }
 
   func refresh() async {
     await load()
-    for entry in entries where !downloading.contains(entry.id) {
+    for entry in entries where !downloading.contains(entry.id) && ids.contains(entry.id) {
       downloading.insert(entry.id)
       defer { downloading.remove(entry.id) }
+      let turn = files.take(entry.id)
       do {
         let text = try await fetchText(entry.url)
-        guard entries.contains(where: { $0.id == entry.id }) else { continue }
-        if await Self.write(text, id: entry.id, directory: directory) {
+        let written = await files.change(.write(text), at: turn)
+        guard files.isLatest(turn) else { continue }
+        if written {
           ruleTexts[entry.id] = text
           updated[entry.id] = .now
           failures[entry.id] = nil
@@ -180,6 +198,7 @@ public final class CustomFilterLists {
           failures[entry.id] = .couldNotSave
         }
       } catch {
+        guard files.isLatest(turn) else { continue }
         failures[entry.id] = CustomFilterList.refusal(for: error)
       }
     }
@@ -216,23 +235,5 @@ public final class CustomFilterLists {
       }
     }
     return found
-  }
-
-  @concurrent
-  nonisolated static func write(_ text: String, id: String, directory: URL?) async -> Bool {
-    guard let directory else { return false }
-    do {
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-      try Data(text.utf8).write(to: directory.appending(path: id + ".txt"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  @concurrent
-  nonisolated static func delete(_ ids: [String], directory: URL?) async {
-    guard let directory else { return }
-    for id in ids { try? FileManager.default.removeItem(at: directory.appending(path: id + ".txt")) }
   }
 }

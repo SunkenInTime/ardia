@@ -19,7 +19,9 @@ impl AppCoordinator {
                 && first_power_due.swap(false, Ordering::AcqRel)
                 && let Some(coordinator) = me.upgrade()
             {
-                coordinator.post(move |coordinator| coordinator.take_over_first_power(system));
+                coordinator.post_effect_under(crate::counted::token(), move |coordinator| {
+                    coordinator.take_over_first_power(system)
+                });
             }
         }));
         let system = current_for_hub(Some(hub), forced);

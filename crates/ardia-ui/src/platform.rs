@@ -2,7 +2,6 @@ pub use ardia_state::platform::{
     ChromeBackground, ChromeProfile, FloatingWindowKind, InputBehavior, Platform,
     PlatformCapabilities, PlatformProfile,
 };
-pub use ardia_state::platform_copy::PlatformCopy;
 use gpui::{App, Global, WindowBackgroundAppearance, WindowKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,10 +30,6 @@ pub fn profile(cx: &App) -> PlatformProfile {
 
 pub fn capabilities(cx: &App) -> PlatformCapabilities {
     profile(cx).capabilities
-}
-
-pub fn copy(cx: &App) -> PlatformCopy {
-    PlatformCopy::for_os(current(cx))
 }
 
 pub const fn chrome_background_for(platform: Platform) -> WindowBackgroundAppearance {
@@ -73,7 +68,6 @@ mod tests {
             assert_eq!(cx.read(current), os);
             assert_eq!(cx.read(profile), PlatformProfile::for_os(os));
             assert_eq!(cx.read(capabilities), PlatformCapabilities::for_os(os));
-            assert_eq!(cx.read(copy), PlatformCopy::for_os(os));
         }
     }
 

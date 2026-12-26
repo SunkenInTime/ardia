@@ -25,6 +25,13 @@ impl AppCoordinator {
     }
 }
 
+pub(crate) fn asked_from_another_app(
+    background: bool,
+    opening: Option<&crate::little_handoff::Opening>,
+) -> bool {
+    !background && opening.is_some_and(crate::little_handoff::Opening::from_another_app)
+}
+
 pub(crate) fn present_browser(
     coordinator: &AppCoordinator,
     window: &WindowId,
@@ -69,7 +76,7 @@ fn present_browser_with(
     if presented_browser {
         flush_ca_transaction();
     }
-    if let Some(opening) = opening.filter(|o| o.from_link || o.summoned) {
+    if let Some(opening) = opening.filter(|o| o.from_another_app()) {
         crate::link_activation::little_opened(coordinator, window, opening.summoned);
     }
 }
@@ -77,6 +84,25 @@ fn present_browser_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_window_someone_asked_for_in_another_app_comes_to_the_front() {
+        let opening = |from_link, summoned| crate::little_handoff::Opening {
+            from_link,
+            summoned,
+            return_to: None,
+        };
+        for background in [false, true] {
+            assert!(!asked_from_another_app(background, None));
+            for (from_link, summoned) in [(false, false), (true, false), (false, true)] {
+                assert_eq!(
+                    asked_from_another_app(background, Some(&opening(from_link, summoned))),
+                    !background && (from_link || summoned),
+                    "background {background}, link {from_link}, shortcut {summoned}"
+                );
+            }
+        }
+    }
 
     #[gpui::test]
     fn subsequent_inactive_windows_order_natively_while_launch_window_uses_engine(

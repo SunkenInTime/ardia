@@ -13,7 +13,9 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[3]
 BUILD = ROOT / "engine/patches/build"
 sys.path.insert(0, str(BUILD))
+sys.path.insert(0, str(ROOT / "scripts/lib"))
 import pgo
+import scratch_git  # noqa: F401
 import stage
 
 

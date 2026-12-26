@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+import argparse
+import ast
+import base64
+import concurrent.futures
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+HELP = """Films a Linux change before and after in a real GNOME session (Wayland), with no Linux machine here. GNOME Shell runs
+headless on Blacksmith's Ubuntu 24.04 through scripts/agent/run --ci, with GNOME's own Text Editor open beside Ardia for
+comparison. Clicks, wheel turns and keys go through GNOME like a person's. The two recordings come back and are stitched
+side by side, before in red on the left, after in green on the right. Each step starts at the same moment on both sides.
+
+  scripts/agent/film-gnome --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF] [--dry-run]
+
+Each side is the x64 app that linux.yml already built, packaged with that commit's own scripts and its engine, or the
+nearest older published one, as the Linux workflow does. --after is a commit on GitHub whose Linux workflow uploaded
+linux-ci-bins-x64 (default: HEAD). --before defaults to the newest main commit at or before the merge base that has one,
+else the newest on main. Those builds are kept for one day. Takes about 5 minutes and one runner. Needs ffmpeg here to
+stitch.
+
+A scenario is a text file with one step per line. WINDOW is ardia, settings (Ardia's Settings) or editor.
+  setting KEY JSON      set an Ardia setting before it starts, such as: setting appearance "dark" (GNOME follows it)
+  place WINDOW X,Y WxH  move and size a window
+  focus WINDOW          bring a window to the front
+  maximize, tile, fullscreen, restore, close WINDOW
+                        change a window; tile stretches it to the full height, restore undoes all three
+  expect WINDOW         fail unless this window has the focus; absent WINDOW fails if it is open
+  move X,Y              move the pointer there
+  click X,Y [BUTTON]    click with the left, middle or right button
+  press X,Y [BUTTON]    press and hold a button; release [BUTTON] lets it go
+  wheel X,Y up|down [N] turn the wheel N notches there (default 1)
+  key CHORD             press keys, such as ctrl+comma, escape or f11
+  hold CHORD SECONDS    keep keys down that long, so they repeat, such as: hold ctrl+t 2
+  type TEXT             type into whatever has the focus
+  open URL              open a web address in Ardia, as another app would
+  scale FACTOR          set the display scale, such as 1.25 or 2
+  wait SECONDS          hold still
+  shot NAME             save a screenshot beside the video
+X,Y counts from the screen's corner; ardia:X,Y counts from that window's corner, and may be outside it.
+
+A step that fails on the after side, or Ardia closing by itself there, fails the run. On the before side both are only
+reported, since the bug may be what stops it. The screen is 1600x1000. It has no GPU and the recording takes only a few
+pictures a second, so motion timing isn't checked. --dry-run checks the scenario and names the two builds."""
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+OUT = ROOT / "target/film-gnome"
+REPO = "ardia-browser/ardia"
+BINS = "linux-ci-bins-x64"
+SCREEN = (1600, 1000)
+DRAWN_BYTES = 20_000
+SANDBOX_LIMIT = pathlib.Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+LONGEST = 180
+WINDOWS = {"ardia": "ardia", "settings": "ardia-settings", "editor": "org.gnome.TextEditor"}
+WINDOW = f"({'|'.join(WINDOWS)})"
+POINT = rf"({WINDOW}:-?\d+,-?\d+|\d+,\d+)"
+BUTTONS = {"left": 1, "middle": 2, "right": 3}
+BUTTON = f"({'|'.join(BUTTONS)})"
+KEYS = {
+    "ctrl": 0xFFE3, "shift": 0xFFE1, "alt": 0xFFE9, "super": 0xFFEB, "enter": 0xFF0D, "escape": 0xFF1B, "tab": 0xFF09, "space": 0x20,
+    "backspace": 0xFF08, "delete": 0xFFFF, "left": 0xFF51, "up": 0xFF52, "right": 0xFF53, "down": 0xFF54, "home": 0xFF50, "end": 0xFF57,
+    "pageup": 0xFF55, "pagedown": 0xFF56, "comma": 0x2C, "period": 0x2E, "slash": 0x2F, "minus": 0x2D, "equal": 0x3D,
+    **{f"f{n}": 0xFFBD + n for n in range(1, 13)}, **{key: ord(key) for key in "abcdefghijklmnopqrstuvwxyz0123456789"},
+}
+KEY = f"({'|'.join(sorted(KEYS, key=len, reverse=True))})"
+VERBS = {
+    "setting": r"\w+ +\S.*", "place": rf"{WINDOW} +{POINT} +\d+x\d+", "focus": WINDOW, "maximize": WINDOW, "tile": WINDOW, "fullscreen": WINDOW,
+    "restore": WINDOW, "close": WINDOW, "expect": WINDOW, "absent": WINDOW, "move": POINT, "click": rf"{POINT}( +{BUTTON})?",
+    "press": rf"{POINT}( +{BUTTON})?", "release": f"{BUTTON}?", "wheel": rf"{POINT} +(up|down)( +\d+)?", "key": rf"{KEY}(\+{KEY})*",
+    "hold": rf"{KEY}(\+{KEY})* +\d+(\.\d+)?", "type": r"[ -~]+", "open": r"https?://\S+", "scale": r"\d(\.\d+)?", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
+}
+PACKAGES = "gnome-shell gnome-text-editor adwaita-icon-theme fonts-cantarell libglib2.0-bin gsettings-desktop-schemas mesa-vulkan-drivers libgl1-mesa-dri libegl1 libnss3 libgbm1 libasound2t64 libgtk-3-0t64 xwayland ffmpeg"
+DEVICES = """global.film ??= (() => { const { Clutter } = imports.gi; const seat = Clutter.get_default_backend().get_default_seat();
+return { Clutter, pointer: seat.create_virtual_device(Clutter.InputDeviceType.POINTER_DEVICE), keys: seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE) }; })();
+const { Clutter, pointer, keys } = global.film; const now = global.get_current_time() * 1000;"""
+
+
+class Problem(Exception):
+    pass
+
+
+def parse_scenario(text):
+    settings, steps, held = {}, [], 0.0
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        verb, _, value = line.strip().partition(" ")
+        value = value.strip()
+        if verb not in VERBS:
+            raise Problem(f"line {number}: no step called {verb}")
+        if not re.fullmatch(VERBS[verb], value):
+            raise Problem(f"line {number}: {verb} can't take {value!r}")
+        if verb == "setting":
+            if steps:
+                raise Problem(f"line {number}: settings come before the first step")
+            name, value = value.split(None, 1)
+            try:
+                settings[name] = json.loads(value)
+            except ValueError as error:
+                raise Problem(f"line {number}: setting needs JSON after the name ({error})") from None
+            continue
+        held += float(value.split()[-1]) if verb in ("wait", "hold") else 0
+        steps.append((verb, value))
+    if not steps:
+        raise Problem("the scenario has no steps to film")
+    if held > LONGEST:
+        raise Problem(f"the scenario waits {held:g} s; keep it under {LONGEST} s")
+    return settings, steps
+
+
+def output(*command, cwd=None):
+    ran = subprocess.run(command, cwd=cwd or ROOT, text=True, capture_output=True)
+    if ran.returncode:
+        raise Problem(f"{' '.join(command[:3])} failed: {(ran.stderr or ran.stdout).strip()[-600:]}")
+    return ran.stdout.strip()
+
+
+def until(condition, seconds, what):
+    deadline, last = time.monotonic() + seconds, None
+    while time.monotonic() < deadline:
+        try:
+            found = condition()
+            if found:
+                return found
+        except (Problem, subprocess.TimeoutExpired) as error:
+            last = error
+        time.sleep(0.25)
+    raise Problem(f"{what} took over {seconds} s" + (f" ({last})" if last else ""))
+
+
+class Desktop:
+    def __init__(self, env, side, app, scratch):
+        self.env, self.side, self.app, self.scratch, self.launched = env, side, app, scratch, None
+
+    def call(self, name, path, method, *values):
+        ran = subprocess.run(["gdbus", "call", "--session", "-d", name, "-o", path, "-m", method, *values], env=self.env, capture_output=True, text=True, timeout=30)
+        if ran.returncode:
+            raise Problem(f"GNOME refused {method}: {ran.stderr.strip()[-300:]}")
+        return ran.stdout.strip()
+
+    def js(self, body):
+        said = self.call("org.gnome.Shell", "/org/gnome/Shell", "org.gnome.Shell.Eval", f"(() => {{ {body} }})()")
+        worked, value = re.fullmatch(r"\((true|false), (.*)\)", said, re.S).groups()
+        value = ast.literal_eval(value)
+        if worked != "true":
+            raise Problem(f"GNOME Shell couldn't do that: {value[:300]}")
+        return json.loads(value) if value else None
+
+    def picture(self, path, pointer="false"):
+        self.call("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot.Screenshot", pointer, "false", str(path))
+
+    def ready(self):
+        return self.js("if (Main.layoutManager._startingUp) return false; if (Main.overview.visible) Main.overview.hide(); return !Main.overview.visible;")
+
+    def drawn(self, name):
+        path = self.scratch / "drawn.png"
+        frame = map(str, self.shown(name)["frame"])
+        self.call("org.gnome.Shell.Screenshot", "/org/gnome/Shell/Screenshot", "org.gnome.Shell.Screenshot.ScreenshotArea", *frame, "false", str(path))
+        return path.stat().st_size > DRAWN_BYTES
+
+    def settle(self):
+        path = self.scratch / "settle.png"
+        last, since, deadline = None, time.monotonic(), time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.picture(path)
+            now = path.read_bytes()
+            if now != last:
+                last, since = now, time.monotonic()
+            elif time.monotonic() - since >= 0.3:
+                return
+
+    def windows(self):
+        return self.js("return global.get_window_actors().map(a => a.meta_window).filter(w => w.get_window_type() == 0).map(w => { const f = w.get_frame_rect(); return { name: w.get_wm_class(), frame: [f.x, f.y, f.width, f.height], focused: w.has_focus() }; });")
+
+    def window(self, name):
+        return next((window for window in self.windows() if window["name"] == WINDOWS[name]), None)
+
+    def shown(self, name):
+        window = self.window(name)
+        if not window:
+            raise Problem(f"there is no {name} window")
+        return window
+
+    def change(self, name, code):
+        until(lambda: self.window(name), 20, f"waiting for the {name} window")
+        self.js(f"const w = global.get_window_actors().map(a => a.meta_window).find(w => w.get_wm_class() == {json.dumps(WINDOWS[name])}); {code}")
+
+    def point(self, value):
+        name, _, at = value.rpartition(":")
+        x, y = map(int, at.split(","))
+        if not name:
+            return x, y
+        left, top = self.shown(name)["frame"][:2]
+        return left + x, top + y
+
+    def button(self, name, down):
+        self.js(f"{DEVICES} pointer.notify_button(now, {BUTTONS[name or 'left']}, {int(down)});")
+
+    def keys(self, values, seconds=0):
+        for state, order in ((1, values), (0, values[::-1])):
+            if not state and seconds:
+                self.wait(seconds)
+            for value in order:
+                self.js(f"{DEVICES} keys.notify_keyval(now, {value}, {state});")
+
+    def place(self, name, at, size):
+        (x, y), (width, height) = self.point(at), map(int, size.split("x"))
+        self.restore(name)
+
+        def sized():
+            self.change(name, f"w.move_resize_frame(true, {x}, {y}, {width}, {height});")
+            return self.shown(name)["frame"][2:] == [width, height]
+
+        try:
+            until(sized, 10, "sizing")
+        except Problem:
+            raise Problem(f"{name} is {self.shown(name)['frame'][2:]}, not {[width, height]}; it may not go that small") from None
+
+    def focus(self, name):
+        self.change(name, "w.activate(global.get_current_time());")
+        until(lambda: self.shown(name)["focused"], 10, f"focusing {name}")
+
+    def maximize(self, name):
+        self.change(name, "w.maximize(3);")
+
+    def tile(self, name):
+        self.change(name, "w.maximize(2);")
+
+    def fullscreen(self, name):
+        self.change(name, "w.make_fullscreen();")
+
+    def restore(self, name):
+        self.change(name, "w.unmake_fullscreen(); w.unmaximize(3);")
+
+    def close(self, name):
+        self.change(name, "w.delete(global.get_current_time());")
+        until(lambda: not self.window(name), 15, f"closing {name}")
+
+    def expect(self, name):
+        until(lambda: (self.window(name) or {}).get("focused"), 5, f"{name} getting the focus")
+
+    def absent(self, name):
+        until(lambda: not self.window(name), 5, f"{name} going away")
+
+    def move(self, at):
+        x, y = self.point(at)
+        self.js(f"{DEVICES} pointer.notify_absolute_motion(now, {x}, {y});")
+
+    def click(self, at, button=None):
+        self.press(at, button)
+        self.release(button)
+
+    def press(self, at, button=None):
+        self.move(at)
+        self.settle()
+        self.button(button, True)
+
+    def release(self, button=None):
+        self.button(button, False)
+
+    def wheel(self, at, way, notches="1"):
+        self.move(at)
+        for _ in range(int(notches)):
+            self.js(f"{DEVICES} pointer.notify_discrete_scroll(now, Clutter.ScrollDirection.{way.upper()}, Clutter.ScrollSource.WHEEL);")
+
+    def key(self, chord):
+        self.hold(chord, 0)
+
+    def hold(self, chord, seconds):
+        self.keys([KEYS[key] for key in chord.split("+")], float(seconds))
+
+    def type(self, text):
+        for letter in text:
+            self.keys([ord(letter)])
+
+    def open(self, url):
+        self.launched = subprocess.Popen([str(self.app), url], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+    def scale(self, factor):
+        display = ("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig")
+        state = self.call(*display, "org.gnome.Mutter.DisplayConfig.GetCurrentState")
+        serial = re.match(r"\(uint32 (\d+)", state)[1]
+        mode, offered = re.search(rf"\('({SCREEN[0]}x{SCREEN[1]}@[\d.]+)', .*?\[([\d., ]+)\]", state).groups()
+        nearest = min(map(float, offered.split(",")), key=lambda one: abs(one - float(factor)))
+        if abs(nearest - float(factor)) > 0.05:
+            raise Problem(f"GNOME offers the scales {offered}, not {factor}")
+        layout = f"[(0, 0, {nearest}, uint32 0, true, [('Meta-0', '{mode}', @a{{sv}} {{}})])]"
+        self.call(*display, "org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig", serial, "1", layout, "{}")
+        until(lambda: abs(self.js("return global.display.get_monitor_scale(0);") - nearest) < 0.01, 10, "scaling the display")
+
+    def step(self, verb, value):
+        getattr(self, verb)(*([value] if verb == "type" else value.split()))
+        self.settle()
+
+    def wait(self, seconds):
+        threading.Event().wait(float(seconds))
+
+    def shot(self, name):
+        self.picture(OUT / f"{self.side}-{name}.png")
+
+
+class Recorder(threading.Thread):
+    def __init__(self, desktop, folder):
+        super().__init__(daemon=True)
+        self.desktop, self.folder, self.taken, self.marks, self.over = desktop, folder, [], [], threading.Event()
+        folder.mkdir(parents=True)
+
+    def run(self):
+        while not self.over.is_set():
+            frame = self.folder / f"{len(self.taken):05}.png"
+            started = time.monotonic()
+            try:
+                self.desktop.picture(frame, "true")
+            except (Problem, subprocess.TimeoutExpired):
+                continue
+            if frame.is_file():
+                self.taken.append((frame, started))
+
+    def mark(self):
+        self.marks.append(time.monotonic())
+
+    def finish(self):
+        self.mark()
+        self.over.set()
+        self.join(40)
+
+
+def in_step(takes):
+    lengths = {}
+    for _, marks in takes.values():
+        for step, (start, end) in enumerate(zip(marks, marks[1:])):
+            lengths[step] = max(lengths.get(step, 0), end - start)
+    timed = {}
+    for side, (taken, marks) in takes.items():
+        shown, held = [], [frame for frame, when in taken if when < marks[0]][-1:]
+        held = held[0] if held else taken[0][0]
+        for step, length in sorted(lengths.items()):
+            at = 0.0
+            if step + 1 < len(marks):
+                for frame, when in taken:
+                    if marks[step] <= when < marks[step + 1]:
+                        shown.append((held, when - marks[step] - at))
+                        held, at = frame, when - marks[step]
+            shown.append((held, length - at))
+        timed[side] = [(frame, seconds) for frame, seconds in shown if seconds > 0] or [(held, 1.0)]
+    return timed
+
+
+def encode(frames, listing, video):
+    listing.write_text("".join(f"file '{frame}'\nduration {seconds:.3f}\n" for frame, seconds in frames) + f"file '{frames[-1][0]}'\n")
+    output("ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-vf", "fps=30", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", str(video))
+
+
+def package(side, sha, run, temp):
+    source, bins, app = temp / "source", temp / f"bins-{side}", temp / f"app-{side}"
+    output("git", "fetch", "--depth", "1", "origin", sha)
+    if not source.exists():
+        output("git", "worktree", "add", "--detach", str(source), sha)
+    output("git", "checkout", "--force", "--detach", sha, cwd=source)
+    bins.mkdir()
+    app.mkdir()
+    archive = pathlib.Path(os.environ["AGENT_DOWNLOADS"]) / run / BINS / "linux-bins.tar.zst"
+    output("tar", "-I", "zstd -d -T0", "-xf", str(archive), "-C", str(bins))
+    (bins / "ardia-update-verify").chmod(0o755)
+    engine = output("packages/ardiacore/scripts/fetch-engine.sh", "--arch", "linux-x86_64", "--nearest", "--deepen", cwd=source).splitlines()[-1]
+    output("python3", "scripts/linux/package.py", "--cpu", "x64", "--out", engine, "--app-lib", str(bins / "libardia_app_host.so"), "--version", "0.2.99", "--update-verify", str(bins / "ardia-update-verify"), "--destination", str(app / "app.tar.xz"), "--fast", "--allow-host-glibc", cwd=source)
+    output("tar", "-xf", str(app / "app.tar.xz"), "-C", str(app))
+    return next(app.rglob("bin/ardia"))
+
+
+def session(settings):
+    return {
+        "version": 2, "profileOrder": ["default"], "windowOrder": ["w1"], "focusedWindowId": "w1",
+        "profiles": {"default": {"id": "default", "name": "Personal", "color": "#007AFF", "icon": None, "createdAt": 1}},
+        "windows": [{"id": "w1", "profileId": "default", "incognito": False, "sidebarOpen": True, "frame": [80, 80, 1000, 640], "createdAt": 1, "tabIds": [], "activeTabIds": {}}],
+        **{name: [] for name in ("tabs", "groups", "splits", "closedTabs", "closedWindows", "closedGroups", "cleanedTabs")},
+        "settings": {"defaultProfileId": "default", "onboardingCompleted": True, "restoreSession": True, "warnBeforeQuitting": False, "warnBeforeClosingWindow": False, "warnBeforeClosingLastTab": False, **settings},
+    }
+
+
+def film(side, app, settings, steps, temp):
+    home, runtime, data = (temp / f"{kind}-{side}" for kind in ("home", "runtime", "data"))
+    for folder in (home, runtime, data):
+        folder.mkdir(mode=0o700)
+    (data / "session.json").write_text(json.dumps(session(settings)))
+    (data / "telemetry.json").write_text(json.dumps({"sharing": False, "installId": None, "decidedAt": 1, "askDoneAt": 1}))
+    env = {**os.environ, "HOME": str(home), "XDG_RUNTIME_DIR": str(runtime), "XDG_CURRENT_DESKTOP": "GNOME", "XDG_SESSION_TYPE": "wayland", "GSETTINGS_BACKEND": "keyfile", "LIBGL_ALWAYS_SOFTWARE": "1", "ARDIA_DATA_DIR": str(data), "RUST_LOG": "info"}
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    for schema, key, value in (
+        ("desktop.background", "picture-options", "none"), ("desktop.background", "primary-color", "#6fa8dc"), ("shell", "welcome-dialog-last-shown-version", "99"),
+        ("desktop.interface", "enable-animations", "false"), ("desktop.interface", "color-scheme", "prefer-dark" if settings.get("appearance") == "dark" else "default"),
+        ("desktop.session", "idle-delay", "0"), ("desktop.notifications", "show-banners", "false"), ("mutter", "auto-maximize", "false"), ("mutter", "experimental-features", "['scale-monitor-framebuffer']"),
+    ):
+        subprocess.run(["gsettings", "set", f"org.gnome.{schema}", key, value], env=env, check=True)
+    started, problems = [], []
+
+    def start(name, *command):
+        started.append(subprocess.Popen(command, env=env, stdout=open(OUT / f"{side}-{name}.log", "w"), stderr=subprocess.STDOUT, start_new_session=True))
+        return started[-1]
+
+    desktop, recorder = Desktop(env, side, app, runtime), None
+    try:
+        start("gnome-shell", "gnome-shell", "--headless", "--wayland", "--no-x11", "--unsafe-mode", "--virtual-monitor", f"{SCREEN[0]}x{SCREEN[1]}", "--wayland-display=film")
+        until(desktop.ready, 60, "starting GNOME Shell")
+        desktop.js(DEVICES)
+        recorder = Recorder(desktop, temp / f"frames-{side}")
+        recorder.start()
+        until(lambda: recorder.taken, 20, "starting the recording")
+        env["WAYLAND_DISPLAY"] = "film"
+        start("editor", "gnome-text-editor", "--standalone")
+        desktop.place("editor", "1180,600", "380x340")
+        ardia = start("ardia", str(app), "--no-onboarding")
+        until(lambda: desktop.window("ardia") and desktop.drawn("ardia"), 60, "starting Ardia")
+        desktop.place("ardia", "120,110", "1000x640")
+        desktop.focus("ardia")
+        until(desktop.ready, 10, "closing GNOME's overview")
+        desktop.settle()
+        early, closes = len(recorder.taken), False
+        until(lambda: len(recorder.taken) > early, 20, "recording the opened windows")
+        for verb, value in steps:
+            recorder.mark()
+            closes = closes or (verb, value) == ("close", "ardia")
+            gone = ardia.poll() is not None
+            print(f"{side}: {verb} {value}".rstrip(), flush=True)
+            try:
+                desktop.step(verb, value)
+            except (Problem, subprocess.TimeoutExpired) as error:
+                problems.append(f"{verb} {value}".rstrip() + f": {error}")
+                break
+            finally:
+                fresh = desktop.launched
+                if closes and ardia.poll() == 0 and fresh and ((verb == "open" and gone) or fresh.poll() != 0):
+                    ardia, closes, desktop.launched = fresh, False, None
+                    started.append(fresh)
+                failed = ardia.poll() is not None and not (closes and ardia.returncode == 0)
+                if failed:
+                    problems.append(f"Ardia {'quit badly' if closes else 'closed by itself'} (exit code {ardia.returncode}) at {verb} {value}".rstrip())
+            if failed:
+                break
+    except (Problem, subprocess.TimeoutExpired) as error:
+        problems.append(str(error))
+    finally:
+        if recorder:
+            recorder.finish()
+        for process in reversed(started):
+            for way in (signal.SIGTERM, signal.SIGKILL):
+                try:
+                    os.killpg(process.pid, way)
+                    process.wait(10)
+                    break
+                except ProcessLookupError:
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+    return problems, recorder and recorder.taken and (recorder.taken, recorder.marks)
+
+
+def on_runner(options):
+    if os.environ.get("GITHUB_ACTIONS") != "true" or "AGENT_DOWNLOADS" not in os.environ:
+        raise Problem("--on-runner installs packages and changes system settings, so it only runs on the CI machine that scripts/agent/run starts. Use --scenario and --out here; that starts one")
+    settings, steps = parse_scenario(base64.b64decode(options.steps).decode())
+    temp = pathlib.Path(os.environ["RUNNER_TEMP"]) / "film-gnome"
+    for folder in (OUT, temp):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+    result = {"before": [], "after": [], "failed": None, "seconds": {}}
+
+    def timed(what, work, *values):
+        began = time.monotonic()
+        try:
+            return work(*values)
+        finally:
+            result["seconds"][what] = round(time.monotonic() - began)
+
+    try:
+        if SANDBOX_LIMIT.exists():
+            output("sudo", "sysctl", "-w", "kernel.apparmor_restrict_unprivileged_userns=0")
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            installed = pool.submit(timed, "install GNOME", output, "scripts/linux/apt-install.sh", *PACKAGES.split())
+            apps = timed("package both apps", lambda: {side: package(side, *getattr(options, side).split(":"), temp) for side in ("before", "after")})
+            installed.result()
+        result["gnome"] = output("gnome-shell", "--version")
+        takes = {}
+        for side, app in apps.items():
+            result[side], take = timed(f"film {side}", film, side, app, settings, steps, temp)
+            takes.update({side: take} if take else {})
+        for side, frames in in_step(takes).items():
+            encode(frames, temp / f"{side}.txt", OUT / f"{side}.mp4")
+    except Exception as error:
+        result["failed"] = f"{type(error).__name__}: {error}"
+    (OUT / "result.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+def built(query):
+    for run in json.loads(output("gh", "api", f"repos/{REPO}/actions/workflows/linux.yml/runs?{query}&per_page=40"))["workflow_runs"]:
+        found = json.loads(output("gh", "api", f"repos/{REPO}/actions/runs/{run['id']}/artifacts?name={BINS}"))["artifacts"]
+        if any(not artifact["expired"] for artifact in found):
+            yield {"run": run["id"], "sha": run["head_sha"]}
+
+
+def pick(after, before):
+    def exact(sha):
+        found = next(built(f"head_sha={sha}"), None)
+        if not found:
+            raise Problem(f"no Linux run of {sha[:10]} still has {BINS}, which are kept for one day. For a branch whose last commit this is, start one with: gh workflow run linux.yml -R {REPO} --ref BRANCH -f cpu=x64 -f build=app (if GitHub doesn't know `build`, merge main into the branch and push first, then film that new commit)")
+        return found
+
+    chosen = exact(after)
+    if before:
+        return exact(before), chosen
+    fork, newest = output("git", "merge-base", after, "origin/main"), None
+    for one in built("branch=main&status=success"):
+        newest = newest or one
+        if subprocess.run(["git", "merge-base", "--is-ancestor", one["sha"], fork], cwd=ROOT, capture_output=True).returncode == 0:
+            return one, chosen
+    if not newest:
+        raise Problem(f"no recent main build still has {BINS}; name one with --before")
+    return newest, chosen
+
+
+def stitch(video):
+    sides = [OUT / f"{side}.mp4" for side in ("before", "after")]
+    for film in sides:
+        if not film.is_file():
+            raise Problem(f"there is no recording of the {film.stem} side; logs are in {OUT.relative_to(ROOT)}")
+    longest = max(float(output("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(film))) for film in sides)
+    side = f"scale=960:-2,pad=iw+12:ih+12:6:6:color={{}},tpad=stop_mode=clone:stop_duration={LONGEST}"
+    graph = f"[0:v]{side.format('0xB3261E')}[a];[1:v]{side.format('0x1B7F37')}[b];[a][b]hstack,trim=end={longest:.2f}"
+    output("ffmpeg", "-v", "error", "-y", "-i", str(sides[0]), "-i", str(sides[1]), "-filter_complex", graph, "-c:v", "libx264", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(video))
+
+
+def on_this_machine(options):
+    text = options.scenario.read_text()
+    _, steps = parse_scenario(text)
+    if not options.dry_run and not shutil.which("ffmpeg"):
+        raise Problem("ffmpeg isn't installed (brew install ffmpeg)")
+    after, before = (ref and output("git", "rev-parse", "--verify", f"{ref}^{{commit}}") for ref in (options.after, options.before))
+    before, after = pick(after, before)
+    print(f"{len(steps)} steps; before {before['sha'][:10]}, after {after['sha'][:10]}", flush=True)
+    downloads = [word for run in dict.fromkeys((before["run"], after["run"])) for word in ("--download", f"{run}/{BINS}")]
+    sides = [word for side, one in (("before", before), ("after", after)) for word in (f"--{side}", f"{one['sha']}:{one['run']}")]
+    command = [str(ROOT / "scripts/agent/run"), "--ci", "--runner", "ubuntu", "--timeout", "3600", "--artifact", "target/film-gnome", *downloads, "--", "python3", "-I", "scripts/agent/film-gnome", "--on-runner", *sides, "--steps", base64.b64encode(text.encode()).decode()]
+    if options.dry_run:
+        print("+", " ".join(command))
+        return 0
+    shutil.rmtree(OUT, ignore_errors=True)
+    began = time.monotonic()
+    subprocess.run(command, cwd=ROOT)
+    if not (OUT / "result.json").is_file():
+        raise Problem("the run sent nothing back")
+    result = json.loads((OUT / "result.json").read_text())
+    for side in ("before", "after"):
+        for problem in result[side]:
+            print(f"{side}: {problem}", file=sys.stderr)
+    if result["failed"]:
+        raise Problem(result["failed"])
+    stitch(options.out.resolve())
+    print(f"wrote {options.out} in {time.monotonic() - began:.0f} s ({result['gnome']}); each side, its screenshots and logs are in {OUT.relative_to(ROOT)}")
+    return 1 if result["after"] else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--scenario", type=pathlib.Path)
+    parser.add_argument("--out", type=pathlib.Path)
+    parser.add_argument("--before")
+    parser.add_argument("--after", default="HEAD")
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--on-runner", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--steps", help=argparse.SUPPRESS)
+    options = parser.parse_args()
+    if not options.on_runner and not (options.scenario and (options.out or options.dry_run)):
+        parser.error("--scenario and --out are needed")
+    try:
+        return on_runner(options) if options.on_runner else on_this_machine(options)
+    except (Problem, OSError) as problem:
+        print(f"film-gnome: {problem}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory = $true)][string]$Setup,
-  [ValidateSet("all", "1", "2", "3", "4")][string[]]$Shard = "all"
+  [ValidateSet("all", "1", "2", "3", "4", "5", "6", "7")][string[]]$Shard = "all",
+  [ValidateRange(1000, 30000)][int]$WaitLimitMs = 30000
 )
 
 $ErrorActionPreference = "Stop"
@@ -96,11 +97,14 @@ function Invoke-Update([string]$installer, [bool]$ardiaRuns) {
       $main = @(Get-InstalledArdia -Main)
       if ((Get-InstalledArdia).Count -lt 2 -or $main.Count -ne 1 -or $main[0].ProcessId -ne $ardia.Id) { throw "one main Ardia and its helpers should run, but these count as main: $($main.CommandLine -join ' | ')" }
     }
-    $run = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1", "/LOG=`"$log`"" -PassThru
+    $arguments = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/relaunch=1", "/LOG=`"$log`"")
+    if ($WaitLimitMs -ne 30000) { $arguments += "/waitlimit=$WaitLimitMs" }
+    $run = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru
     $null = $run.Handle
     if (-not $run.WaitForExit(300000)) { $run.Kill(); throw "the update didn't end in 5 minutes" }
     if ($ardiaRuns -and $ardia.HasExited) { throw "the update closed the running Ardia" }
     $said = Get-Content -LiteralPath $log -Raw
+    $waited = if ($said -match "for (\d+) ms, so the update stops") { [int]$Matches[1] } else { 0 }
     $opened = if ($said.Contains("Ardia opens again on the version it had")) { "again" } elseif ($said.Contains("Ardia still runs, so it is not opened again")) { "it still runs" } else { "as installed" }
     if ($opened -eq "again") {
       $deadline = (Get-Date).AddSeconds(60)
@@ -109,7 +113,7 @@ function Invoke-Update([string]$installer, [bool]$ardiaRuns) {
       if ($main.Count -ne 1 -or (Get-InstalledArdia).Count -lt 2 -or -not (Get-ChildItem -LiteralPath $data)) { throw "Setup said that it opened Ardia again, but the installed Ardia doesn't run on the test's data folder: $($main.Count) main processes" }
       if (([regex]::Matches($said, "Ardia opens again on the version it had")).Count -ne 1) { throw "Setup opened Ardia more than once" }
     }
-    return @{ Code = $run.ExitCode; Opened = $opened }
+    return @{ Code = $run.ExitCode; Opened = $opened; Waited = $waited }
   } finally {
     foreach ($name in $saved.Keys) { if ($null -eq $saved[$name]) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue } else { Set-Item "Env:$name" $saved[$name] } }
     Stop-InstalledCopy
@@ -126,7 +130,7 @@ if ($load::LoadLibraryExW($env:ARDIA_CHECK_LAUNCHER, [IntPtr]::Zero, 1) -eq [Int
 '@
   $cases = @(
     @{ Shard = "2"; Who = "a program keeps Ardia.exe from being replaced"; Installs = $false; Code = 7; Opened = "again"; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read")' }
-    @{ Shard = "2"; Who = "a scanner reads Ardia.exe"; Installs = $true; Code = 0; Opened = "as installed"; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read, Delete")' }
+    @{ Shard = "7"; Who = "a scanner reads Ardia.exe"; Installs = $true; Code = 0; Opened = "as installed"; Hold = '$held = [System.IO.File]::Open($env:ARDIA_CHECK_LAUNCHER, "Open", "Read", "Read, Delete")' }
     @{ Shard = "3"; Who = "another program has Ardia.exe loaded"; Installs = $false; Code = 7; Opened = "again"; Hold = $load }
     @{ Shard = "4"; Who = "Ardia itself still runs"; Installs = $false; Code = 7; Opened = "it still runs"; ArdiaRuns = $true; Hold = "" }
   )
@@ -150,15 +154,16 @@ if ($load::LoadLibraryExW($env:ARDIA_CHECK_LAUNCHER, [IntPtr]::Zero, 1) -eq [Int
       $code = $update.Code
       $replaced = [System.IO.File]::GetLastWriteTimeUtc($launcher) -ne $stamp
       if ($code -ne $case.Code -or $replaced -ne $case.Installs) { throw "while $($case.Who), the update exited with $code and replaced Ardia.exe: $replaced" }
+      if (-not $case.Installs -and $update.Waited -lt $WaitLimitMs) { throw "while $($case.Who), the update gave up after $($update.Waited) ms instead of waiting $WaitLimitMs ms" }
       if ($update.Opened -ne $case.Opened) { throw "while $($case.Who), the update opened Ardia '$($update.Opened)', expected '$($case.Opened)'" }
       if ($holder.HasExited) { throw "while $($case.Who), the update closed that program" }
-      Write-Host "installer-check: while $($case.Who), the update exits with $code, replaced: $replaced, Ardia opens: $($update.Opened), and leaves that program running"
+      Write-Host "installer-check: while $($case.Who), the update exits with $code, replaced: $replaced, Ardia opens: $($update.Opened), and leaves that program running, after waiting $($update.Waited) ms"
     } finally {
       if (-not $holder.HasExited) { $holder.Kill(); $holder.WaitForExit() }
       Remove-Item Env:ARDIA_CHECK_LAUNCHER, Env:ARDIA_CHECK_READY, $ready -ErrorAction SilentlyContinue
     }
   }
-  Invoke-Quietly $installer "the install after the update checks"
+  if (-not $cases[-1].Installs) { Invoke-Quietly $installer "the install after the update checks" }
 }
 
 if (-not (Test-Path -LiteralPath $Setup -PathType Leaf)) { throw "'$Setup' does not exist" }
@@ -167,7 +172,7 @@ if (Test-Path -LiteralPath $shortcut) { throw "a Start Menu shortcut is already 
 $before = Browser-Leftovers
 if ($before.Count) { throw "Ardia's browser registration is already here before the install: $($before -join ', ')" }
 
-if (Test-InShard "1") { & (Join-Path $PSScriptRoot "installer\blocked.test.ps1") }
+if (Test-InShard "6") { & (Join-Path $PSScriptRoot "installer\blocked.test.ps1") }
 if (Test-InShard "1") { & (Join-Path $PSScriptRoot "installer\swap.test.ps1") }
 
 $seededExe = Join-Path $folder "Ardia.exe"
@@ -271,7 +276,9 @@ try {
     } while ($true)
     if ($running.Count) { throw "Ardia processes from $folder still run after the feature check: $(($running | ForEach-Object { "$($_.Name) $($_.Id)" }) -join ', ')" }
     Write-Host "installer-check: the installed copy's Settings › Updates is set up"
+  }
 
+  if (Test-InShard "5") {
     $manifest = Join-Path $folder $GpuiLayout.Manifest
     $previous = [System.IO.File]::ReadAllLines($manifest)
     if ($previous.Length -gt 1) {

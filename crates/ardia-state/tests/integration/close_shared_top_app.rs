@@ -264,6 +264,46 @@ fn reopening_brings_the_closed_page_back_once() {
 }
 
 #[test]
+fn a_reopened_page_still_waiting_to_load_is_kept_when_its_pin_loads_in_another_window() {
+    for (waiting, loads) in [
+        (AWAY, HOME),
+        (AWAY, "https://app.example/inbox"),
+        (HOME, AWAY),
+    ] {
+        let mut s = Shared::new(TabPin::TILE, false);
+        go_to(&mut s.w, &s.page, waiting);
+        s.w.close(&[&s.page]);
+        s.w.act(Action::ReopenClosed {
+            window: Some(s.first.clone()),
+        });
+        let back = &s.w.state.tabs[&s.page];
+        assert_eq!(
+            (back.url.as_str(), &back.page.kind),
+            (waiting, &PageKind::Idle)
+        );
+        assert!(s.w.state.closed.tabs.is_empty());
+
+        go_to(&mut s.w, &s.copy, loads);
+        let picture = &s.w.state.tabs[&s.page];
+        assert_eq!(picture.url, loads);
+        assert!(matches!(picture.page.kind, PageKind::Frozen { .. }));
+        let kept = s.w.state.closed.tabs.iter().map(|c| c.tab.url.as_str());
+        let kept: Vec<_> = kept.collect();
+        if waiting == HOME {
+            assert!(kept.is_empty(), "the pin still leads to its own address");
+            continue;
+        }
+        assert_eq!(kept, [waiting]);
+        s.w.act(Action::ReopenClosed {
+            window: Some(s.first.clone()),
+        });
+        assert_eq!(s.w.state.tabs[&s.w.active(&s.first)].url, waiting);
+        assert_eq!(s.w.state.tabs[&s.copy].url, loads);
+        check_invariants(&s.w.state);
+    }
+}
+
+#[test]
 fn every_copy_reopens_at_the_page_it_was_closed_on_when_the_pin_keeps_it() {
     for reopens_home in [true, false] {
         let mut s = Shared::new(TabPin::TILE, false);

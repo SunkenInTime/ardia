@@ -115,6 +115,7 @@ pub mod launch_guard;
 pub mod launch_journey;
 pub mod launch_open;
 pub mod layout_write_counts;
+pub(crate) mod leaving_pages;
 pub mod library_actions;
 pub mod link_activation;
 pub mod link_clicks;
@@ -171,6 +172,7 @@ mod page_popups;
 pub mod page_script;
 pub mod page_scroll_direction;
 pub mod page_swipe;
+mod page_theme;
 mod page_window_drag;
 pub(crate) mod page_world;
 pub mod page_zoom;
@@ -261,6 +263,8 @@ pub mod telemetry_events;
 pub mod telemetry_snapshot;
 #[cfg(test)]
 mod test_fixtures;
+#[cfg(test)]
+mod test_folders;
 mod text_prompts;
 pub mod text_services;
 pub mod theme_preset_counts;

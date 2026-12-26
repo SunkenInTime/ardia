@@ -354,20 +354,6 @@ pub fn take_vertical_settled(window: &str, profile: &str, tab: &TabId) -> bool {
     })
 }
 
-pub fn vertical_in_motion(window: &str) -> bool {
-    if motion_clock::still() {
-        return false;
-    }
-    let now = motion_clock::now();
-    VERTICAL.with(|cell| {
-        cell.borrow().get(window).is_some_and(|profiles| {
-            profiles
-                .values()
-                .any(|state| state.started.and_then(|at| progress(at, now)).is_some())
-        })
-    })
-}
-
 pub fn vertical_gliding_to(window: &str, profile: &str, tab: &TabId) -> bool {
     if motion_clock::still() {
         return false;
@@ -543,7 +529,6 @@ mod tests {
         assert!(!settled.moving);
         assert!(settled.in_group);
         assert!((settled.top - 236.0).abs() < 0.1);
-        assert!(!vertical_in_motion(win));
         assert!(vertical_gliding_to(win, prof, &c));
         assert!(current_vertical_glide(win, prof).is_some());
         assert!(!take_vertical_settled(win, prof, &c));

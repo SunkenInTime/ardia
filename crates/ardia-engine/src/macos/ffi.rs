@@ -180,6 +180,7 @@ unsafe extern "C" {
         actual: *mut i64,
     ) -> Status;
     pub fn ardia_bridge_menu_install(json: *const c_char) -> Status;
+    pub fn ardia_bridge_menu_set_enabled(json: *const c_char) -> Status;
     pub fn ardia_bridge_menu_build_describe(
         json: *const c_char,
         out_json: *mut *mut c_char,

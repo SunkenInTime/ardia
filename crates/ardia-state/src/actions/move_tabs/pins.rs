@@ -31,8 +31,9 @@ impl Tx<'_> {
 
     pub(in crate::actions) fn leave_splits(&mut self, id: &TabId, gone: &HashSet<TabId>) {
         let (mut carried, dissolved) = self.detach_from_splits(gone);
-        if let Some(origin) = carried.shift_remove(id) {
-            self.restore_origin_pin(id, &origin);
+        let window = self.s.tabs.get(id).map(|t| t.window_id.clone());
+        if let Some((origin, window)) = carried.shift_remove(id).zip(window) {
+            self.restore_pane_origins(&window, vec![(id.clone(), origin)]);
         }
         self.restore_dissolved_origins(dissolved);
     }
@@ -139,15 +140,20 @@ impl Tx<'_> {
         if self.mirrored_copy(window, &tab).is_none() {
             self.list_pins_of(&source.id, window, &tab.profile_id);
         }
-        let Some(copy) = self.mirrored_copy(window, &tab) else {
+        let Some(mut copy) = self.mirrored_copy(window, &tab) else {
             return Ok(None);
         };
         let gone = HashSet::from([id.clone()]);
         self.settle_peeks(&gone);
         if self.s.split_of(copy.as_str()).is_none() {
+            let left_a_split = self.s.split_of(id.as_str()).is_some();
             self.leave_splits(id, &gone);
             if !self.s.in_pinned_container(id.as_str()) {
                 return Ok(None);
+            }
+            if left_a_split {
+                self.list_pins_of(&source.id, window, &tab.profile_id);
+                copy = self.mirrored_copy(window, &tab).unwrap_or(copy);
             }
         }
         let next = (source.active_tab_ids.get(&tab.profile_id) == Some(id))

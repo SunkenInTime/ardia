@@ -224,8 +224,7 @@ pub fn page(
     let mut clauses: Vec<&str> = Vec::new();
     let mut values: Vec<rusqlite::types::Value> = Vec::new();
     if let Some(cursor) = before {
-        clauses.push("(visited_ms < ? OR (visited_ms = ? AND id < ?))");
-        values.push(cursor.visited_ms.into());
+        clauses.push("(visited_ms, id) < (?, ?)");
         values.push(cursor.visited_ms.into());
         values.push(cursor.id.into());
     }

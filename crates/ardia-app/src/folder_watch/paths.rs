@@ -144,7 +144,7 @@ pub(super) fn metadata_only(flags: u32) -> bool {
     flags & METADATA_CHANGES != 0 && flags & !(METADATA_CHANGES | ITEM_KINDS | OWN_EVENT) == 0
 }
 
-fn root_matches(root: &Root, path: &Path, flags: u32) -> bool {
+pub(super) fn root_matches(root: &Root, path: &Path, flags: u32) -> bool {
     if !paths_touch(path, &root.real) {
         return false;
     }

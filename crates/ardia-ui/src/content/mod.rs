@@ -6,6 +6,7 @@ pub mod held_viewport;
 pub mod load_color;
 pub mod load_fill;
 pub mod nav_buttons;
+mod page_cuts;
 pub mod pane_drag;
 pub mod pane_handle;
 pub mod peek_card;

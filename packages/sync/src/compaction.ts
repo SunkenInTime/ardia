@@ -22,15 +22,24 @@ export function newestSnapshot(entries: FileEntry[], device?: string) {
   return newest;
 }
 
-export function retiredBy(entries: FileEntry[], snapshotId: string, vv: Record<string, number>, now: number, pruneGrace: number, kinds: "logs" | "logsAndSnapshots") {
+export function retiredBy(entries: FileEntry[], snapshotId: string, vv: Record<string, number>, now: number, pruneGrace: number) {
   return entries
     .filter(([fileId, f]) => {
       if (fileId === snapshotId || now - f.at < pruneGrace) return false;
       if (f.k === "log") return covered(vv, [f.d, f.s ?? Infinity]);
-      if (f.k === "snapshot") return kinds === "logsAndSnapshots" && dominates(vv, f.vv ?? {});
+      if (f.k === "snapshot") return dominates(vv, f.vv ?? {});
       return false;
     })
     .map(([fileId]) => fileId);
+}
+
+export function superseded(entries: FileEntry[], now: number, pruneGrace: number) {
+  const snapshots = entries.flatMap(([, f]) => (f.k === "snapshot" && f.vv ? [f.vv] : []));
+  const coversMore = (vv: Record<string, number>, f: FileEntry[1]) => {
+    if (f.k === "log") return covered(vv, [f.d, f.s ?? Infinity]);
+    return f.k === "snapshot" && f.vv !== undefined && dominates(vv, f.vv) && !dominates(f.vv, vv);
+  };
+  return entries.filter(([, f]) => now - f.at >= pruneGrace && snapshots.some((vv) => coversMore(vv, f))).map(([fileId]) => fileId);
 }
 
 export async function prune(state: ScopeState, transport: Transport, scope: string, ids: string[]) {

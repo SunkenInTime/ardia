@@ -17,6 +17,7 @@ import { declaredHarnesses, linuxCfg, reachableHarnesses } from "./kani-harnesse
 
 export const REPO = fileURLToPath(new URL("../../", import.meta.url));
 export const REGISTRY = "scripts/ci/kani-suites.json";
+export const PR_BLOCKING_SUITES = new Set(["desktop-transitions", "state"]);
 const EVERY_SUITE = [REGISTRY, "scripts/ci/kani.mjs", "scripts/ci/kani-harnesses.mjs", ".github/workflows/kani.yml"];
 const SLOW_PROOF_SECONDS = 180;
 const STANDALONE_FLAGS = "--edition=2024 -Copt-level=1";
@@ -339,7 +340,8 @@ export async function main([mode, ...args], root = REPO) {
   } else if (mode === "plan") {
     const base = option(args, "--base");
     if (!base && !args.includes("--all")) throw new Error("plan needs --all or --base <ref>");
-    const suites = base ? affectedSuites(git(root, "diff", "--name-only", `${base}...HEAD`), root) : readRegistry(root).suites;
+    let suites = base ? affectedSuites(git(root, "diff", "--name-only", `${base}...HEAD`), root) : readRegistry(root).suites;
+    if (args.includes("--pr-blocking")) suites = suites.filter((suite) => PR_BLOCKING_SUITES.has(suite.name));
     console.log(JSON.stringify(ciJobs(suites)));
   } else if (mode === "run" && args[0]) {
     const named = args.slice(0, args.findIndex((arg) => arg.startsWith("--")) >>> 0);

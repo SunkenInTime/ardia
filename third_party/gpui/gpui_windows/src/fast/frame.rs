@@ -11,6 +11,7 @@
 //! Upstream's loop still runs while a graphics debugger such as PIX captures
 //! the frame, so that each batch keeps its labeled event.
 
+use std::ops::Range;
 use std::slice;
 
 use anyhow::{Context as _, Result};
@@ -27,7 +28,9 @@ use crate::directx_renderer::{
     DirectXGlobalElements, DirectXRenderPipelines, GlobalParams, PipelineState,
 };
 use crate::fast::draw_state::DrawState;
+use crate::fast::frame_blur::{self, FrameBlur};
 use crate::fast::layers::{TileCache, composite};
+use crate::fast::occlusion::Occlusion;
 use crate::{DirectXAtlas, DirectXRenderer};
 
 /// The renderer's gpui-fast state, kept from frame to frame.
@@ -44,6 +47,7 @@ pub(crate) struct FrameState {
     /// The scroll layer tiles the frames composite.
     pub(crate) layers: TileCache,
     pub(crate) rounded_masks: crate::fast::rounded_clip::Masks,
+    pub(crate) frame_blur: FrameBlur,
     /// Set where overdraw culling is not wanted (`fast::occlusion::wanted`).
     pub(crate) skip_occlusion: bool,
     pub(crate) erases_native_views: bool,
@@ -103,7 +107,7 @@ pub(crate) fn draw_batches(renderer: &mut DirectXRenderer, scene: &Scene) -> Res
         .annotation
         .as_ref()
         .is_some_and(|annotation| unsafe { annotation.GetStatus().as_bool() });
-    if capturing && scene.layers.frames.is_empty() {
+    if capturing && scene.layers.frames.is_empty() && !frame_blur::contains(scene) {
         return Ok(false);
     }
     let target = Target {
@@ -234,6 +238,7 @@ pub(crate) fn draw_scene(
     if !scene.monochrome_sprites.is_empty()
         || !scene.subpixel_sprites.is_empty()
         || !scene.polychrome_sprites.is_empty()
+        || scene.quads.iter().any(frame_blur::is_blur)
     {
         frame.state.unbind_textures(target.device_context);
     }
@@ -261,9 +266,9 @@ pub(crate) fn draw_scene_masked(
     // Primitives a later opaque rectangle hides are not drawn (none under
     // a mask, whose antialiased edge would show them).
     let occlusion = if mask.is_none() && !frame.skip_occlusion {
-        crate::fast::occlusion::Occlusion::of(scene, |sprite| target.atlas.is_opaque(&sprite.tile))
+        Occlusion::of(scene, |sprite| target.atlas.is_opaque(&sprite.tile))
     } else {
-        crate::fast::occlusion::Occlusion::default()
+        Occlusion::default()
     };
     // `DirectXRenderer::upload_scene_buffers` uploaded the frame's own.
     if target.depth_scale.is_none() {
@@ -272,20 +277,12 @@ pub(crate) fn draw_scene_masked(
     // As `DirectXRenderer::render`: opaque rectangles first, writing depth,
     // then each batch at the depth of the quads before it.
     let viewport = depth_viewport(target)?;
-    if let (Some(depth_scale), Some(viewport)) = (target.depth_scale, viewport)
-        && !scene.quads.is_empty()
-    {
-        set_depth_range(device_context, &viewport, 0.0, 1.0);
-        pipelines.opaque_quad_pipeline.draw(
-            device_context,
-            &pipelines.quad_pipeline,
-            batch_params,
-            scene.quads.len() as u32,
-        )?;
-        let _ = depth_scale;
-    }
-    // The opaque pass wrote the batch start behind the draw state's back.
-    frame.state.forget();
+    let blurs = frame_blur::contains(scene);
+    let mut opaque = OpaquePass {
+        viewport,
+        runs: frame_blur::opaque_runs(scene, blurs).into_iter(),
+    };
+    opaque.draw_next(target, pipelines, frame)?;
     let mut quad_cursor: u32 = 0;
     let mut path_tile_cursor = 0;
 
@@ -321,6 +318,10 @@ pub(crate) fn draw_scene_masked(
                 )?;
             }
             restore_upload = true;
+            if blurs && frame_blur::group_contains(scene, texture_id) {
+                upload(target, pipelines, scene)?;
+                opaque.draw_next(target, pipelines, frame)?;
+            }
             continue;
         }
         if restore_upload {
@@ -334,13 +335,33 @@ pub(crate) fn draw_scene_masked(
             restore_upload = false;
         }
         crate::fast::rounded_clip::bind(target, &mut frame.rounded_masks, mask)?;
+        if let PrimitiveBatch::Quads(range) = &batch
+            && blurs
+        {
+            let mut start = range.start;
+            for index in range.clone() {
+                if frame_blur::is_blur(&scene.quads[index]) {
+                    Draw::of(target, batch_params, &mut frame.state).quads(
+                        pipelines,
+                        &occlusion,
+                        scene,
+                        start..index,
+                    )?;
+                    draw_frame_blur(target, pipelines, frame, scene, index)?;
+                    opaque.draw_next(target, pipelines, frame)?;
+                    start = index + 1;
+                }
+            }
+            Draw::of(target, batch_params, &mut frame.state).quads(
+                pipelines,
+                &occlusion,
+                scene,
+                start..range.end,
+            )?;
+            continue;
+        }
         let FrameState { state, layers, .. } = frame;
-        let mut draw = Draw {
-            device_context,
-            state,
-            batch_params,
-            sampler: &target.globals.sampler,
-        };
+        let mut draw = Draw::of(target, batch_params, state);
         match batch {
             PrimitiveBatch::Shadows(range) if !occlusion.is_empty() => {
                 crate::fast::occlusion::visible_runs(range, |i| {
@@ -354,20 +375,7 @@ pub(crate) fn draw_scene_masked(
             PrimitiveBatch::Shadows(range) => {
                 draw.instances(&pipelines.shadow_pipeline, range.start, range.len(), None)
             }
-            PrimitiveBatch::Quads(range) if !occlusion.is_empty() => {
-                // Hidden quads are skipped; the depth buffer culls what a
-                // partly covered one has under later opaque rectangles.
-                crate::fast::occlusion::visible_runs(range, |i| {
-                    occlusion.hides_quad(&scene.quads[i])
-                })
-                .into_iter()
-                .try_for_each(|run| {
-                    draw.instances(&pipelines.quad_pipeline, run.start, run.len(), None)
-                })
-            }
-            PrimitiveBatch::Quads(range) => {
-                draw.instances(&pipelines.quad_pipeline, range.start, range.len(), None)
-            }
+            PrimitiveBatch::Quads(range) => draw.quads(pipelines, &occlusion, scene, range),
             PrimitiveBatch::Paths(range) => {
                 let tiles_start = path_tile_cursor;
                 path_tile_cursor += scene.paths[range]
@@ -485,6 +493,57 @@ pub(crate) fn draw_scene_masked(
     Ok(())
 }
 
+struct OpaquePass {
+    viewport: Option<D3D11_VIEWPORT>,
+    runs: std::vec::IntoIter<Range<u32>>,
+}
+
+impl OpaquePass {
+    fn draw_next(
+        &mut self,
+        target: &Target<'_>,
+        pipelines: &DirectXRenderPipelines,
+        frame: &mut FrameState,
+    ) -> Result<()> {
+        if let (Some(viewport), Some(run)) = (&self.viewport, self.runs.next()) {
+            set_depth_range(target.device_context, viewport, 0.0, 1.0);
+            let batch_params = target.globals.batch_params_buffer.as_ref();
+            pipelines.opaque_quad_pipeline.draw(
+                target.device_context,
+                &pipelines.quad_pipeline,
+                batch_params.context("batch params buffer missing")?,
+                run,
+            )?;
+        }
+        // The opaque pass wrote the batch start behind the draw state's back.
+        frame.state.forget();
+        Ok(())
+    }
+}
+
+fn draw_frame_blur(
+    target: &Target<'_>,
+    pipelines: &mut DirectXRenderPipelines,
+    frame: &mut FrameState,
+    scene: &Scene,
+    index: usize,
+) -> Result<()> {
+    let quad = &scene.quads[index];
+    let Some(copy) = frame.frame_blur.copy(target, quad)? else {
+        return Ok(());
+    };
+    let context = target.device_context;
+    if let (Some(scale), Some(viewport)) = (target.depth_scale, depth_viewport(target)?) {
+        let depth = gpui::quad_depth(index as u32, scale);
+        set_depth_range(context, &viewport, depth, depth);
+    }
+    let pipeline = &mut pipelines.frame_blur;
+    pipeline.update_buffer(target.device, context, slice::from_ref(quad))?;
+    let batch_params = target.globals.batch_params_buffer.as_ref();
+    let batch_params = batch_params.context("batch params buffer missing")?;
+    Draw::of(target, batch_params, &mut frame.state).instances(pipeline, 0, 1, Some(copy))
+}
+
 /// What every batch's draw needs.
 struct Draw<'a> {
     device_context: &'a ID3D11DeviceContext,
@@ -493,7 +552,38 @@ struct Draw<'a> {
     sampler: &'a Option<ID3D11SamplerState>,
 }
 
-impl Draw<'_> {
+impl<'a> Draw<'a> {
+    fn of(
+        target: &'a Target<'_>,
+        batch_params: &'a ID3D11Buffer,
+        state: &'a mut DrawState,
+    ) -> Self {
+        Draw {
+            device_context: target.device_context,
+            state,
+            batch_params,
+            sampler: &target.globals.sampler,
+        }
+    }
+
+    fn quads(
+        &mut self,
+        pipelines: &DirectXRenderPipelines,
+        occlusion: &Occlusion,
+        scene: &Scene,
+        range: Range<usize>,
+    ) -> Result<()> {
+        let pipeline = &pipelines.quad_pipeline;
+        if occlusion.is_empty() {
+            return self.instances(pipeline, range.start, range.len(), None);
+        }
+        // Hidden quads are skipped; the depth buffer culls what a
+        // partly covered one has under later opaque rectangles.
+        crate::fast::occlusion::visible_runs(range, |i| occlusion.hides_quad(&scene.quads[i]))
+            .into_iter()
+            .try_for_each(|run| self.instances(pipeline, run.start, run.len(), None))
+    }
+
     /// Upstream's `PipelineState::draw_range` (and `draw_range_with_texture`
     /// when `texture` is given).
     fn instances<T>(

@@ -8,7 +8,7 @@ import { awaitsRecovery, cancelIfRaced, countReapplied, failedTargets, finishWri
 import { recoverBatches } from "./applyRecovery.ts";
 import { ingestOrder, parseSyncFile } from "./syncFile.ts";
 import { discardUnsent, flush, settleWhenDurable, utf8Size } from "./outgoing.ts";
-import { DEFAULTS, newestSnapshot, prune, retiredBy, compactionDue } from "./compaction.ts";
+import { DEFAULTS, newestSnapshot, prune, retiredBy, superseded, compactionDue } from "./compaction.ts";
 export { compactionDue } from "./compaction.ts";
 export { flush } from "./outgoing.ts";
 export { parseSyncFile } from "./syncFile.ts";
@@ -298,8 +298,7 @@ async function applyAdapter(state: ScopeState, adapter: Adapter, keys: Set<strin
 export async function compact(state: ScopeState, transport: Transport, scope: string, device: string, now: number, options: ScopeOptions = {}, force = false) {
   const o = { ...DEFAULTS, ...options };
   if (!force && !compactionDue(state, now, o)) {
-    const own = newestSnapshot(Object.entries(state.files), device);
-    if (own) await prune(state, transport, scope, retiredBy(Object.entries(state.files), own[0], own[1].vv ?? {}, now, o.pruneGrace, "logs")).catch((error) => console.warn("[sync] removing covered files failed", error));
+    await prune(state, transport, scope, superseded(Object.entries(state.files), now, o.pruneGrace)).catch((error) => console.warn("[sync] removing covered files failed", error));
     return false;
   }
   await flush(state, transport, scope, device, now, options);
@@ -321,7 +320,7 @@ export async function compact(state: ScopeState, transport: Transport, scope: st
   for (const [key, h] of dropped) if (own(state.records, key)?.h === h) dropRecord(state, key);
   state.files[id] = { d: device, k: "snapshot", vv, at: now, b: payload.length };
   state.snapshotAt = now;
-  await prune(state, transport, scope, retiredBy(Object.entries(state.files), id, vv, now, o.pruneGrace, "logsAndSnapshots"));
+  await prune(state, transport, scope, retiredBy(Object.entries(state.files), id, vv, now, o.pruneGrace));
   return true;
 }
 

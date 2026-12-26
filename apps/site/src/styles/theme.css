@@ -82,7 +82,6 @@
   --ink-on: var(--surface);
   --day-ink: var(--ink);
   --day-ink-2: var(--ink-2);
-  --day-ink-3: var(--ink-3);
   --rule: rgb(from var(--tone) r g b / 0.11);
   --rule-strong: var(--rule);
   --figure: var(--ink);
@@ -93,7 +92,6 @@
   --night: var(--surface);
   --night-2: var(--surface-alt);
   --night-ink: var(--ink);
-  --night-ink-2: var(--ink-2);
   --night-rule: var(--rule);
   --sun: var(--brand);
   --sun-pale: var(--ink);
@@ -163,7 +161,6 @@
     --ink-3: #595d53;
     --day-ink: var(--ink);
     --day-ink-2: var(--ink-2);
-    --day-ink-3: var(--ink-3);
     --forest: #1e5141;
     --forest-deep: #113d2e;
     --figure: var(--forest-deep);

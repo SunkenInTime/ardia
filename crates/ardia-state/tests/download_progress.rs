@@ -981,7 +981,7 @@ mod differential {
                     }
                     (Op::Clear, _) => {
                         prop_assert_eq!(
-                            list.clear_inactive(),
+                            list.clear_inactive_where(|_| true),
                             reference.drop_where(|d| !d.is_active())
                         );
                     }

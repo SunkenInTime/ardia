@@ -459,15 +459,6 @@ pub fn missing_classes() -> Vec<String> {
 }
 
 #[allow(clippy::missing_safety_doc)]
-pub unsafe fn retain_view(view: *mut c_void) -> Option<NativeView> {
-    if view.is_null() {
-        return None;
-    }
-    unsafe { ffi::ardia_bridge_retain(view) };
-    Some(unsafe { NativeView::adopt_retained(NativeViewHandle(view), ownership()) })
-}
-
-#[allow(clippy::missing_safety_doc)]
 pub unsafe fn retain_window(window: *mut c_void) -> Option<NativeWindow> {
     if window.is_null() {
         return None;
@@ -1332,6 +1323,11 @@ impl BrowserEngine for MacEngine {
             }
             command => self.tab_call(tab, &command, false).map(|_| ()),
         }
+    }
+
+    fn close_agreed(&self, tab: EngineTabId, document: i32) -> EngineResult<()> {
+        let request = json!({ "op": "closeAgreed", "document": document });
+        self.tab_call(tab, &request, false).map(|_| ())
     }
 
     fn tab_action(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {

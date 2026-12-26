@@ -11,6 +11,7 @@ use super::support::{
 };
 use crate::host::UiHost as _;
 use crate::msg::{FindMsg, MenuTarget, Msg, RenameTarget};
+use crate::window::close_question::CloseQuestion;
 
 const EXTENSION_NEW_TAB: &str = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/newtab.html";
 
@@ -789,7 +790,7 @@ fn activating_a_tab_under_an_open_tab_menu_waits_for_the_menu_to_close(cx: &mut 
 fn activating_a_tab_under_the_close_prompt_waits_for_the_prompt_to_close(cx: &mut TestAppContext) {
     let (browser, _first, second) = two_shown_pages(cx);
     browser.update(cx, |view, _, cx| {
-        view.confirm_close = true;
+        view.confirm_close = CloseQuestion::begin(Some(view.window_id.clone()));
         cx.notify();
     });
     browser.redraw(cx);

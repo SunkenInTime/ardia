@@ -76,6 +76,7 @@ internal class FakeDownloader : FilterListDownloader {
     val calls = AtomicInteger()
     var online = true
     var expensive = false
+    var beforeReply: (suspend () -> Unit)? = null
 
     data class Request(val url: String, val etag: String?, val allowExpensive: Boolean)
 
@@ -88,6 +89,9 @@ internal class FakeDownloader : FilterListDownloader {
         synchronized(requests) { requests += Request(url, etag, allowExpensive) }
         if (!online || (expensive && !allowExpensive)) throw NetworkUnavailableException()
         val reply = synchronized(replies) { replies[url] } ?: throw java.net.UnknownHostException(url)
+        val meanwhile = beforeReply
+        beforeReply = null
+        meanwhile?.invoke()
         if (reply.etag != null && reply.etag == etag) return FetchResponse(304, ByteArray(0), reply.etag)
         return FetchResponse(reply.status, reply.body.toByteArray(), reply.etag)
     }

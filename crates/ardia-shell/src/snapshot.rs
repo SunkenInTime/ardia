@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui::SharedString;
 use serde::Deserialize;
@@ -7,6 +7,7 @@ use serde_json::Value as JsonValue;
 use smallvec::SmallVec;
 
 use crate::engine::HandlerId;
+use crate::materialize::{ImageKind, resolve_image_source};
 use crate::style::{CompiledStyle, StyleCache};
 
 pub const MAX_DEPTH: usize = 96;
@@ -52,12 +53,33 @@ pub struct WidgetNode {
     pub events: Vec<(SharedString, HandlerId)>,
 }
 
+#[derive(Debug, Default)]
+pub struct ImageNode {
+    pub source: SharedString,
+    resolved: OnceLock<Option<ImageKind>>,
+}
+
+impl ImageNode {
+    pub fn new(source: SharedString) -> Self {
+        Self {
+            source,
+            resolved: OnceLock::new(),
+        }
+    }
+
+    pub fn resolved(&self) -> Option<ImageKind> {
+        self.resolved
+            .get_or_init(|| resolve_image_source(&self.source))
+            .clone()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum NodeKind {
     Div,
     Text(SharedString),
     Svg(SharedString),
-    Image(SharedString),
+    Image(Arc<ImageNode>),
     Widget(Arc<WidgetNode>),
     Slot(SharedString),
 }
@@ -245,7 +267,7 @@ impl Snapshot {
             let node_kind = match kind {
                 1 => NodeKind::Text(text.unwrap_or_default()),
                 2 => NodeKind::Svg(text.unwrap_or_default()),
-                3 => NodeKind::Image(text.unwrap_or_default()),
+                3 => NodeKind::Image(Arc::new(ImageNode::new(text.unwrap_or_default()))),
                 WIDGET_KIND => NodeKind::Widget(Arc::new(WidgetNode {
                     name: text.unwrap_or_default(),
                     props: props.unwrap_or(JsonValue::Null),
@@ -468,7 +490,12 @@ mod tests {
         let NodeKind::Image(stored) = &snapshot.nodes[0].kind else {
             panic!("image node expected");
         };
-        assert_eq!(stored.as_ref(), src.as_str());
-        assert!(crate::materialize::resolve_image_source(stored).is_some());
+        assert_eq!(stored.source.as_ref(), src.as_str());
+        let (Some(ImageKind::Inline(first)), Some(ImageKind::Inline(again))) =
+            (stored.resolved(), stored.resolved())
+        else {
+            panic!("inline image expected");
+        };
+        assert!(Arc::ptr_eq(&first, &again), "one decode for every draw");
     }
 }

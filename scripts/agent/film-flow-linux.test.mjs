@@ -115,5 +115,7 @@ test("Mac chords press the keys Linux binds, as chord_on in ardia-ui's tests doe
   assert.equal(pressed("ctrl-tab"), "ctrl-tab");
   const click = { actions: [{ type: "click", x: 1, y: 2 }] };
   assert.deepEqual(pressAsLinux(click), click);
+  const scroll = { type: "scroll", x: 1, y: 2, dx: 0, dy: -3, phase: "changed" };
+  assert.deepEqual(linuxDeps().asPressed({ actions: [{ ...scroll, native: true }] }), { actions: [scroll] });
   assert.deepEqual(pressAsLinux({ tab: "a" }), { tab: "a" });
 });

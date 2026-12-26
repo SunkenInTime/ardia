@@ -1,14 +1,15 @@
 use std::ffi::c_void;
 
+use ardia_state::platform_copy::{
+    RECOVERY_KIT_INTRO, RECOVERY_KIT_MOVING_TEXT, RECOVERY_KIT_MOVING_TITLE,
+};
 use objc2::encode::{Encode, Encoding, RefEncode};
 use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
-use crate::sync_engine::recovery_kit::{
-    INTRO, MOVING_TEXT, MOVING_TITLE, STEPS, WARNING, hidden_words,
-};
+use crate::sync_engine::recovery_kit::{STEPS, WARNING, hidden_words};
 
 #[repr(C)]
 pub struct CGContext([u8; 0]);
@@ -333,7 +334,7 @@ fn draw(words: &[String], date: &str, device: &str, page: NSSize) {
         None,
         26.0,
     );
-    at.text(INTRO, &body, &ink, None, None, 10.0);
+    at.text(RECOVERY_KIT_INTRO, &body, &ink, None, None, 10.0);
     for (i, step) in STEPS.iter().enumerate() {
         at.text(
             &format!("{}.  {step}", i + 1),
@@ -407,7 +408,7 @@ fn draw(words: &[String], date: &str, device: &str, page: NSSize) {
     at.y += 18.0;
     if let Some(bold) = font("bold", 12.0) {
         at.text(
-            MOVING_TITLE,
+            RECOVERY_KIT_MOVING_TITLE,
             &bold,
             &ink,
             Some(margin + side + 18.0),
@@ -416,7 +417,7 @@ fn draw(words: &[String], date: &str, device: &str, page: NSSize) {
         );
     }
     at.text(
-        MOVING_TEXT,
+        RECOVERY_KIT_MOVING_TEXT,
         &small,
         &grey,
         Some(margin + side + 18.0),

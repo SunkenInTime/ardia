@@ -29,6 +29,7 @@
     "scripts/release/cli-bootstrap-smoke.sh": 5
   },
   "bash-rc": {},
+  "exit-output": {},
   "mkdir-lock": {
     "scripts/agent/locked": 1
   },

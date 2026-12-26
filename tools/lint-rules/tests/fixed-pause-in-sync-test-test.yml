@@ -1,0 +1,10 @@
+id: fixed-pause-in-sync-test
+valid:
+  - "fn waits(done: impl Fn() -> bool) { while !done() { thread::sleep(Duration::from_millis(1)); } }"
+  - "fn waits() { loop { if ready() { return; } std::thread::sleep(Duration::from_millis(5)); } }"
+  - "#[test] fn ordered() { let quitting = spawn(quit); wait_until(|| engine.stopping(), \"quits\"); quitting.join(); }"
+invalid:
+  - "#[test] fn ordered() { let stopping = spawn(stop); thread::sleep(Duration::from_millis(150)); let quitting = spawn(quit); }"
+  - "fn held(wait_ms: u64) { std::thread::sleep(Duration::from_millis(wait_ms)); release(); }"
+  - "#[test] fn repeated() { for n in 0..3 { spawn(stop); thread::sleep(Duration::from_millis(150)); spawn(quit); } }"
+  - "fn many() { for n in 0..3 { spawn(move || { thread::sleep(Duration::from_millis(100)); run(n); }); } }"

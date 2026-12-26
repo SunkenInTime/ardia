@@ -29,6 +29,7 @@ pub(super) fn install_shift_layer(cx: &mut App) {
 impl ShellBackend for Shell {
     const QUIT_WORDS: (&str, &str) = ("Quit", "quit");
     const SHOW_ONBOARDING_INTRO: bool = true;
+    const NEW_WINDOWS_ASK_FOR_THE_FRONT: bool = false;
 
     fn install_identity(_: &mut App) {}
 
@@ -40,14 +41,6 @@ impl ShellBackend for Shell {
         let app = coordinator.clone();
         cx.on_window_closed(move |_, closed| app.unregister_settings_window(closed))
             .detach();
-    }
-
-    fn show_downloads(
-        question: &DownloadsQuestion,
-        window: &mut gpui::Window,
-        cx: &mut App,
-    ) -> futures::channel::oneshot::Receiver<usize> {
-        question.prompt(window, cx)
     }
 
     fn observe_browser(
@@ -201,7 +194,7 @@ impl Shell {
         });
     }
 
-    pub(super) fn note_app_active(_: &AppCoordinator, _: bool) {}
+    pub(super) fn note_app_active(_: &AppCoordinator, _: bool, _: bool) {}
 
     pub(super) fn ask_about_quitting_with_downloads(
         &mut self,

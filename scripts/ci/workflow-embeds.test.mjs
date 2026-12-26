@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { changeFilters, embeddedInputs, matched, REPO, tracked, triggerPaths, unwatchedEmbeds, workflow, workspaceCrates } from "./workflow-embeds.mjs";
+import "../lib/scratch-git.mjs";
 
 test("every file a GPUI crate embeds at compile time starts gpui.yml, linux.yml and windows.yml like its source does, and gpui-plan.py tests the crate that embeds it", () => {
   const embeds = embeddedInputs();

@@ -1,10 +1,12 @@
 use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use ardia_state::windows::WindowKind;
 use ardia_state::{ProfileId, WindowId};
-use gpui::{App, InteractiveElement, MouseButton, MouseDownEvent, NavigationDirection, Window};
+use gpui::{
+    App, DispatchPhase, HitboxBehavior, IntoElement, MouseButton, MouseDownEvent,
+    NavigationDirection, Styled, Window, canvas,
+};
 
 use crate::keybindings::MouseShortcutTable;
 use crate::msg::Emit;
@@ -51,35 +53,40 @@ impl ProfileSteps {
     }
 }
 
-pub fn switch_profiles<E: InteractiveElement>(element: E, c: &Chrome) -> E {
+pub fn profile_step_area(c: &Chrome) -> Option<impl IntoElement + use<>> {
     if !c.state.settings.mouse_buttons_switch_profiles
         || c.window.kind == WindowKind::Incognito
         || c.state.profile_order.len() < 2
     {
-        return element;
+        return None;
     }
-    let Some(index) = c
+    let index = c
         .state
         .profile_order
         .iter()
-        .position(|id| *id == c.window.profile_id)
-    else {
-        return element;
-    };
-    let steps = Rc::new(ProfileSteps {
+        .position(|id| *id == c.window.profile_id)?;
+    let steps = ProfileSteps {
         order: Arc::clone(&c.state.profile_order),
         at: Cell::new(index),
         bound: MouseShortcutTable::of(c.state),
         emit: c.emit.clone(),
         window_id: c.window.id.clone(),
-    });
-    [NavigationDirection::Back, NavigationDirection::Forward]
-        .into_iter()
-        .fold(element, |element, direction| {
-            let steps = Rc::clone(&steps);
-            element.on_mouse_down(
-                MouseButton::Navigate(direction),
-                move |event, window, cx| steps.press(direction, event, window, cx),
-            )
-        })
+    };
+    Some(
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    let MouseButton::Navigate(direction) = event.button else {
+                        return;
+                    };
+                    if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
+                        steps.press(direction, event, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0(),
+    )
 }

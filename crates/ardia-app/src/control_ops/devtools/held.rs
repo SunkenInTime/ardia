@@ -134,6 +134,17 @@ impl Taken {
         self.read_with(parsed).await
     }
 
+    pub fn each(self, mut event: impl FnMut(Box<str>, Value)) -> Loss {
+        let mut held = self.0;
+        for HeldEvent { method, params } in std::mem::take(&mut held.events) {
+            match serde_json::from_str(&params) {
+                Ok(params) => event(method, params),
+                Err(_) => held.lose(1),
+            }
+        }
+        held.lost
+    }
+
     async fn read_with(self, parse: fn(HeldEvents) -> Events) -> Events {
         let held = self.0;
         let mut all_lost = held.lost;
@@ -157,15 +168,10 @@ impl Taken {
     }
 }
 
-fn parsed(mut held: HeldEvents) -> Events {
+fn parsed(held: HeldEvents) -> Events {
     let mut events = Vec::with_capacity(held.events.len() + 1);
-    for HeldEvent { method, params } in std::mem::take(&mut held.events) {
-        match serde_json::from_str(&params) {
-            Ok(params) => events.push((method.into(), params)),
-            Err(_) => held.lose(1),
-        }
-    }
-    events.extend(held.lost.event());
+    let lost = Taken(held).each(|method, params| events.push((method.into(), params)));
+    events.extend(lost.event());
     events
 }
 

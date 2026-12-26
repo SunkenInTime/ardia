@@ -146,3 +146,45 @@ fn a_copy_runs_in_the_engine_its_source_page_runs_in() {
         "the copy saves no engine its source didn't"
     );
 }
+
+#[test]
+fn a_webkit_popup_stays_a_webkit_tab_when_it_sleeps_without_its_opener() {
+    let mut w = World::new();
+    let win = w.open();
+    let opener = w.open_tab(&win, "https://opener.example/");
+    let popup = w.open_tab(&win, "https://popup.example/");
+    w.act(Action::MarkPageMade {
+        tab: popup.clone(),
+        engine: Some(PageEngine::Webkit),
+    });
+    w.act(Action::ActivateTab {
+        tab: opener.clone(),
+    });
+    w.act(Action::CloseTabs {
+        tabs: vec![opener],
+        last_closes_window: false,
+    });
+    w.open_tab(&win, "https://front.example/");
+    assert_eq!(w.state.tabs[&popup].engine, None);
+    w.act(Action::SleepTabs {
+        tabs: vec![popup.clone()],
+    });
+    assert!(w.state.tabs[&popup].page.is_asleep());
+    assert_eq!(w.state.tabs[&popup].page.adopted_from(), None);
+    assert_eq!(tab_engine(&w.state, popup.as_str()), PageEngine::Webkit);
+    page_moves_to(&mut w, &popup, "https://popup.example/");
+    assert_eq!(
+        w.state.tabs[&popup].page.adopted_from(),
+        Some(PageEngine::Webkit),
+        "a page that refused to sleep is still the popup"
+    );
+    w.act(Action::SleepTabs {
+        tabs: vec![popup.clone()],
+    });
+    w.act(Action::ActivateTab { tab: popup.clone() });
+    assert_eq!(
+        tab_engine(&w.state, popup.as_str()),
+        PageEngine::Webkit,
+        "it wakes up where its history is"
+    );
+}

@@ -397,7 +397,7 @@ jobs:
             [ -z "$ps" ] || wait "$ps" || true
             [ -z "$pc" ] || wait "$pc" || true
             all_shards=true
-            for name in "repository, vouch and stale tests ("{1..4}"/4)"; do
+            for name in "repository, vouch and stale tests ("{1..10}"/10)"; do
               grep -Fxq "$name" "$tmp/jobs" 2>/dev/null || { all_shards=false; break; }
             done
             if [ "$all_shards" = true ] && [ -s "$tmp/sync_ok" ] && [ -s "$tmp/core_ok" ]; then
@@ -424,7 +424,7 @@ jobs:
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty') || exit 0
           [ -n "$run" ] || exit 0
           jobs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" --jq '.jobs[] | "\(.name)\t\(.conclusion)"') || exit 0
-          for name in "repository, vouch and stale tests ("{1..4}"/4)"; do
+          for name in "repository, vouch and stale tests ("{1..10}"/10)"; do
             grep -Fxq "$name"$'\t'"success" <<<"$jobs" || exit 0
           done
           if grep -Fxq $'typecheck and tests\tsuccess' <<<"$jobs"; then
@@ -560,13 +560,13 @@ jobs:
             release) set -- scripts/release/!(appcast|gpui-smoke|preflight|publish|signed-carryover).test.mjs ;;
             signed) set -- scripts/release/signed-carryover.test.mjs ;;
             tools)
-              set -- scripts/{agent/{build-folders,locked,reclaim-folders,run,warm-main},lib/{app-copy,cargo-path,pid},symbols/symbols,test-lab/test-lab}.test.mjs \
-                scripts/benchmarks/desktop/{pgo-train,quick-gate,speedometer,stable-gate}.test.mjs ;;
+              set -- scripts/{agent/{build-folders,locked,reclaim-folders,run,warm-main},lib/{app-copy,cargo-path,pid,worktree-deps},symbols/symbols,test-lab/test-lab}.test.mjs \
+                scripts/benchmarks/desktop/{acmark,pgo-train,quick-gate,speedometer,stable-gate}.test.mjs ;;
             desktop)
               set -- scripts/ci/{select-root-tests,workflow-paths,promises}.test.mjs \
                 scripts/{build-gpui-macos,dev-hot,gpui-ux-invariants,native-popover,symbolicate-crash,verify-packaged-features}.test.mjs \
                 engine/engine-key.test.mjs \
-                packages/ardiacore/tests/{engine-match,invisible-window-pin,mac-frame-adjustment-space-query,mac-known-screens-off-main,video-upscaling}.test.mjs ;;
+                packages/ardiacore/tests/{engine-match,invisible-window-pin,mac-frame-adjustment-space-query,mac-known-screens-off-main,mac-mouse-move-cursor,mac-window-order-only-when-used,mac-page-menu-without-spelling-wait,video-upscaling}.test.mjs ;;
             *) exit 1 ;;
           esac
           node --no-warnings --test --test-concurrency=4 "$@"
@@ -631,6 +631,7 @@ jobs:
             /crates/*/src/lib.rs
             /crates/*/src/main.rs
             /crates/*/src/bin/*.rs
+            /crates/ardia-test-features/examples/unify.rs
             /crates/ardia-ui/preview.rs
             /crates/*/tests/*.rs
             /crates/*/tests/*/main.rs
@@ -2428,6 +2429,7 @@ jobs:
     if: ${{ inputs.windows && needs.preflight.outputs.promoted != 'true' }}
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     uses: ./.github/workflows/windows.yml

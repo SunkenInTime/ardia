@@ -80,7 +80,6 @@ TEXT_TOOLS = {
     "strings", "touch", "mkdir", "cp", "mv", "ln", "rm", "basename", "dirname", "realpath", "readlink",
     "du", "df", "wc", "shasum", "md5", "otool", "nm", "codesign", "xattr", "mdls", "open", "pbcopy", "chmod",
 }
-PRINTERS = {"echo", "printf"}
 SSH_OPERANDS = "BbcDEeFIiJLlmOoPpQRSWw"
 WATCH_OPERANDS = "nd"
 DOUBLE_QUOTE_ESCAPES = set('$`"\\')

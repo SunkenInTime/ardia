@@ -75,6 +75,8 @@ struct Shared {
     report_changed_paths: bool,
     seen_content: Mutex<content::SeenContent>,
     clock: crate::clock::Clock,
+    #[cfg(test)]
+    open: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 fn deliver(shared: &Shared, delivery: crate::counted::Counted<Delivery>) {
@@ -334,6 +336,8 @@ impl FolderWatcher {
             report_changed_paths,
             seen_content: Mutex::new(content::SeenContent::default()),
             clock: crate::clock::Clock::default(),
+            #[cfg(test)]
+            open: Arc::default(),
             state: Mutex::new(State {
                 watcher: None,
                 #[cfg(not(windows))]
@@ -398,7 +402,11 @@ impl FolderWatcher {
         }
         let plan = super::streams::watches(&state.roots);
         let weak = Arc::downgrade(shared);
+        #[cfg(test)]
+        let open = tests::OpenWatch::note(shared);
         let noticing = move |event: notify::Result<notify::Event>| {
+            #[cfg(test)]
+            let _open = &open;
             if let Some(shared) = weak.upgrade() {
                 noticed(&shared, event);
             }

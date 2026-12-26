@@ -434,20 +434,40 @@ pub fn adapter(cx: &CycleContext, profile: &ProfileId) -> Box<dyn Adapter> {
     }))
 }
 
+fn replaced_at(
+    state: &BrowserState,
+    profile: &ProfileId,
+    visible: &IndexMap<String, Value>,
+    prepared: Option<(&Arc<BookmarkTree>, &Arc<BookmarkTree>)>,
+    now: i64,
+) -> Option<BrowserState> {
+    let engine = state.engine_profile(profile);
+    let tree = state.bookmarks.get(&engine)?;
+    let next_tree = match prepared {
+        Some((seen, built)) if Arc::ptr_eq(tree, seen) => Arc::clone(built),
+        _ => Arc::new(applied_tree(tree, visible, now)?),
+    };
+    if *next_tree == **tree {
+        return None;
+    }
+    let mut next = state.clone();
+    Arc::make_mut(&mut next.bookmarks).insert(engine, next_tree);
+    Some(next)
+}
+
 fn replaced(
     state: &BrowserState,
     profile: &ProfileId,
     visible: &IndexMap<String, Value>,
+    prepared: Option<(&Arc<BookmarkTree>, &Arc<BookmarkTree>)>,
 ) -> Option<BrowserState> {
-    let engine = state.engine_profile(profile);
-    let tree = state.bookmarks.get(&engine)?;
-    let next_tree = applied_tree(tree, visible, ardia_state::store::now_ms())?;
-    if next_tree == **tree {
-        return None;
-    }
-    let mut next = state.clone();
-    Arc::make_mut(&mut next.bookmarks).insert(engine, Arc::new(next_tree));
-    Some(next)
+    replaced_at(
+        state,
+        profile,
+        visible,
+        prepared,
+        ardia_state::store::now_ms(),
+    )
 }
 
 impl BookmarksAdapter {
@@ -489,7 +509,10 @@ impl Adapter for BookmarksAdapter {
     }
 
     fn apply_waits(&self) -> bool {
+        let state = self.cx.host.state();
         !data_engine::profile_open(&self.cx, &self.profile)
+            || !self.read_from_chrome(&state)
+            || state.bookmarks_of(&self.profile).is_none()
     }
 
     fn apply(
@@ -505,12 +528,20 @@ impl Adapter for BookmarksAdapter {
         let Some(tree) = state.bookmarks_of(&self.profile) else {
             return false;
         };
-        if applied_tree(tree, visible, 0).is_none() {
+        let now = ardia_state::store::now_ms();
+        let Some(next_tree) = applied_tree(tree, visible, now) else {
             return false;
+        };
+        if next_tree == **tree {
+            return true;
         }
+        let seen = Arc::clone(tree);
+        let built = Arc::new(next_tree);
         let profile = self.profile.clone();
         let visible = visible.clone();
-        data_engine::edit_state(&self.cx, move |state| replaced(state, &profile, &visible));
+        data_engine::edit_state(&self.cx, move |state| {
+            replaced(state, &profile, &visible, Some((&seen, &built)))
+        });
         true
     }
 }
@@ -1013,5 +1044,216 @@ mod tests {
         let next = applied_tree(&initial, &takeover, 10).unwrap();
         assert!(next.is_pending_engine(&folder_uuid));
         assert!(next.is_pending_engine(C));
+    }
+
+    #[test]
+    fn exhaustive_prepared_bookmark_handoff_matches_recompute() {
+        const A: &str = "11111111-1111-4111-8111-111111111111";
+        const B: &str = "22222222-2222-4222-8222-222222222222";
+        const F: &str = "33333333-3333-4333-8333-333333333333";
+        let profile = ProfileId::default_profile();
+        let now = 500i64;
+
+        let make_tree = |kind: u8| -> BookmarkTree {
+            match kind {
+                0 => BookmarkTree::from_nodes(
+                    "",
+                    vec![BookmarkNode::Folder {
+                        id: BookmarkId::new("bar@default"),
+                        parent_id: None,
+                        title: "Bookmarks Bar".into(),
+                        children: vec![],
+                        added_at: 1,
+                        sync_key: None,
+                    }],
+                    1,
+                ),
+                1 => BookmarkTree::from_nodes(
+                    "",
+                    vec![
+                        BookmarkNode::Folder {
+                            id: BookmarkId::new("bar@default"),
+                            parent_id: None,
+                            title: "Bookmarks Bar".into(),
+                            children: vec![BookmarkId::new(A)],
+                            added_at: 1,
+                            sync_key: None,
+                        },
+                        BookmarkNode::Url {
+                            id: BookmarkId::new(A),
+                            parent_id: BookmarkId::new("bar@default"),
+                            title: "Alpha".into(),
+                            url: "https://a.example/".into(),
+                            favicon: None,
+                            added_at: 2,
+                            sync_key: None,
+                        },
+                    ],
+                    1,
+                ),
+                2 => BookmarkTree::from_nodes(
+                    "",
+                    vec![
+                        BookmarkNode::Folder {
+                            id: BookmarkId::new("bar@default"),
+                            parent_id: None,
+                            title: "Bookmarks Bar".into(),
+                            children: vec![BookmarkId::new(F)],
+                            added_at: 1,
+                            sync_key: None,
+                        },
+                        BookmarkNode::Folder {
+                            id: BookmarkId::new(F),
+                            parent_id: Some(BookmarkId::new("bar@default")),
+                            title: "Folder".into(),
+                            children: vec![BookmarkId::new(A)],
+                            added_at: 2,
+                            sync_key: None,
+                        },
+                        BookmarkNode::Url {
+                            id: BookmarkId::new(A),
+                            parent_id: BookmarkId::new(F),
+                            title: "Alpha".into(),
+                            url: "https://a.example/".into(),
+                            favicon: None,
+                            added_at: 3,
+                            sync_key: None,
+                        },
+                    ],
+                    1,
+                ),
+                _ => BookmarkTree::from_nodes(
+                    "",
+                    vec![
+                        BookmarkNode::Folder {
+                            id: BookmarkId::new("bar@default"),
+                            parent_id: None,
+                            title: "Bookmarks Bar".into(),
+                            children: vec![BookmarkId::new(A), BookmarkId::new(B)],
+                            added_at: 1,
+                            sync_key: None,
+                        },
+                        BookmarkNode::Url {
+                            id: BookmarkId::new(A),
+                            parent_id: BookmarkId::new("bar@default"),
+                            title: "Alpha".into(),
+                            url: "https://a.example/".into(),
+                            favicon: None,
+                            added_at: 2,
+                            sync_key: None,
+                        },
+                        BookmarkNode::Url {
+                            id: BookmarkId::new(B),
+                            parent_id: BookmarkId::new("bar@default"),
+                            title: "Beta".into(),
+                            url: "https://b.example/".into(),
+                            favicon: None,
+                            added_at: 3,
+                            sync_key: None,
+                        },
+                    ],
+                    1,
+                ),
+            }
+        };
+
+        let make_visible = |kind: u8| -> IndexMap<String, Value> {
+            match kind {
+                0 => IndexMap::new(),
+                1 => [(
+                    format!("bm:{A}"),
+                    json!({ "k": "u", "p": "bar", "t": "Alpha", "u": "https://a.example/", "a": 2, "pos": "V" }),
+                )]
+                .into_iter()
+                .collect(),
+                2 => [(
+                    format!("bm:{A}"),
+                    json!({ "k": "u", "p": "bar", "t": "Renamed", "u": "https://a.example/", "a": 4, "pos": "V" }),
+                )]
+                .into_iter()
+                .collect(),
+                3 => [
+                    (
+                        format!("bm:{F}"),
+                        json!({ "k": "f", "p": "bar", "t": "Work", "a": 5, "pos": "V" }),
+                    ),
+                    (
+                        format!("bm:{B}"),
+                        json!({ "k": "u", "p": F, "t": "BetaMoved", "u": "https://b.example/", "a": 6, "pos": "V" }),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                _ => [(format!("bm:{A}"), json!({ "k": "u" }))]
+                    .into_iter()
+                    .collect(),
+            }
+        };
+
+        let state_with_tree = |tree: Arc<BookmarkTree>| -> BrowserState {
+            let mut state = BrowserState::default();
+            let engine = state.engine_profile(&profile);
+            Arc::make_mut(&mut state.bookmarks).insert(engine, tree);
+            state
+        };
+
+        let mut fast_hits = 0usize;
+        let mut stale_fallbacks = 0usize;
+        let mut retries = 0usize;
+
+        for init_kind in 0..4u8 {
+            for vis_kind in 0..5u8 {
+                let seen = Arc::new(make_tree(init_kind));
+                let visible = make_visible(vis_kind);
+                let built = applied_tree(&seen, &visible, now).map(Arc::new);
+
+                for interleave in 0..4u8 {
+                    let install_tree = match interleave {
+                        0 => Arc::clone(&seen),
+                        1 => Arc::new((*seen).clone()),
+                        2 => Arc::new(make_tree((init_kind + 1) % 4)),
+                        _ => Arc::new(make_tree((init_kind + 2) % 4)),
+                    };
+                    let install_state = state_with_tree(Arc::clone(&install_tree));
+                    let expected = replaced_at(&install_state, &profile, &visible, None, now);
+                    let prepared = built.as_ref().map(|b| (&seen, b));
+                    let actual = replaced_at(&install_state, &profile, &visible, prepared, now);
+                    assert_eq!(
+                        actual.as_ref().and_then(|s| s.bookmarks_of(&profile)),
+                        expected.as_ref().and_then(|s| s.bookmarks_of(&profile)),
+                        "mismatch for init={init_kind} vis={vis_kind} interleave={interleave}"
+                    );
+                    if interleave == 0
+                        && let (Some(built_arc), Some(next_state)) = (&built, &actual)
+                    {
+                        let engine = next_state.engine_profile(&profile);
+                        let installed = next_state.bookmarks.get(&engine).unwrap();
+                        assert!(Arc::ptr_eq(installed, built_arc));
+                        fast_hits += 1;
+                    } else if interleave != 0 && actual.is_some() {
+                        stale_fallbacks += 1;
+                    }
+
+                    if interleave == 3 {
+                        let retry_state = state_with_tree(Arc::new(make_tree((init_kind + 3) % 4)));
+                        let retry_expected =
+                            replaced_at(&retry_state, &profile, &visible, None, now);
+                        let retry_actual =
+                            replaced_at(&retry_state, &profile, &visible, prepared, now);
+                        assert_eq!(
+                            retry_actual.as_ref().and_then(|s| s.bookmarks_of(&profile)),
+                            retry_expected
+                                .as_ref()
+                                .and_then(|s| s.bookmarks_of(&profile)),
+                            "retry mismatch for init={init_kind} vis={vis_kind}"
+                        );
+                        retries += 1;
+                    }
+                }
+            }
+        }
+        assert!(fast_hits > 0);
+        assert!(stale_fallbacks > 0);
+        assert_eq!(retries, 20);
     }
 }

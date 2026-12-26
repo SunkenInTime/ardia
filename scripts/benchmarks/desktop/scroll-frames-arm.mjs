@@ -99,8 +99,6 @@ export function armLaunchOptions(arm, { data, port, startUrl }) {
   return {
     data,
     port,
-    js: "none",
-    ready: false,
     fresh: true,
     onboarded: true,
     session: gpuiSeedSession(startUrl, { warnBeforeQuitting: false }),

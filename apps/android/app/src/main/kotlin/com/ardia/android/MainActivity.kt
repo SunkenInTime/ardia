@@ -30,6 +30,7 @@ import com.ardia.android.telemetry.NativeTelemetry
 import com.ardia.appmodel.SystemLink
 import com.ardia.android.ui.AppRoot
 import com.ardia.android.ui.ElementZapLayer
+import com.ardia.android.ui.KeyboardKeepsItsField
 import com.ardia.android.update.AppUpdates
 import com.ardia.browser.PageMediaFloat
 import com.ardia.browser.PageRequest
@@ -73,9 +74,11 @@ class MainActivity : ComponentActivity() {
         NativePictureInPicture.created(this)
         if (AppUpdates.noteLaunchIntent(this, intent)) app.launchSearchDecided = true
         setContent {
-            Box(Modifier.fillMaxSize()) {
-                AppRoot(app, ::chooseFor, onDrawn = { drawn.value = true })
-                ElementZapLayer(app)
+            KeyboardKeepsItsField {
+                Box(Modifier.fillMaxSize()) {
+                    AppRoot(app, ::chooseFor, onDrawn = { drawn.value = true })
+                    ElementZapLayer(app)
+                }
             }
         }
         InsetHold.install(this)

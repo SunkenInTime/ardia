@@ -803,9 +803,11 @@ impl std::fmt::Debug for Background {
                 "Checkerboard({:?}, {})",
                 self.solid, self.gradient_angle_or_pattern_height
             ),
-            BackgroundTag::FrameBlur => {
-                write!(f, "FrameBlur({})", self.gradient_angle_or_pattern_height)
-            }
+            BackgroundTag::FrameBlur => write!(
+                f,
+                "FrameBlur({:?}, {})",
+                self.solid, self.gradient_angle_or_pattern_height
+            ),
         }
     }
 }

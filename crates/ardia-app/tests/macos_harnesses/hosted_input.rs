@@ -718,7 +718,7 @@ mod macos {
                 let _: () = msg_send![app, postEvent: event, atStart: Bool::YES];
                 let next: Option<Retained<AnyObject>> = msg_send![
                     app,
-                    nextEventMatchingMask: (1u64 << 10) | (1u64 << 11),
+                    nextEventMatchingMask: (1u64 << 1) | (1u64 << 10) | (1u64 << 11) | (1u64 << 25),
                     untilDate: ptr::null_mut::<AnyObject>(),
                     inMode: &*ns_string(c"kCFRunLoopDefaultMode"),
                     dequeue: Bool::YES
@@ -745,7 +745,15 @@ mod macos {
         let little = shown_window();
         let behind = shown_window();
         closes("a press", close_tab(&little, false))?;
+        ensure(!gpui::key_repeats(), "a press is no repeat")?;
         closes("holding it in the same window", close_tab(&little, true))?;
+        ensure(gpui::key_repeats(), "holding it is a repeat")?;
+        for (kind, button) in [(1, "left"), (25, "middle")] {
+            close_tab(&little, true);
+            ensure(gpui::key_repeats(), "holding it repeats again")?;
+            deliver(&mouse_down_of(kind, &little, 20., 20.));
+            ensure(!gpui::key_repeats(), format!("a {button} click ends it"))?;
+        }
         closes(
             "holding it into another window while the first is open",
             close_tab(&behind, true),
@@ -789,11 +797,15 @@ mod macos {
     }
 
     fn mouse_down(window: &AnyObject, x: f64, y: f64) -> Retained<AnyObject> {
+        mouse_down_of(1, window, x, y)
+    }
+
+    fn mouse_down_of(kind: usize, window: &AnyObject, x: f64, y: f64) -> Retained<AnyObject> {
         unsafe {
             let window_number: isize = msg_send![window, windowNumber];
             let event: *mut AnyObject = msg_send![
                 class!(NSEvent),
-                mouseEventWithType: 1usize,
+                mouseEventWithType: kind,
                 location: Point { x, y },
                 modifierFlags: 0usize,
                 timestamp: 0f64,

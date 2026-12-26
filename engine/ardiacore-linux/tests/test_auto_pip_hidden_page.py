@@ -1,5 +1,5 @@
 import unittest
-from support import ROOT, LINUX, run_ok_program, between as body
+from support import LINUX, run_ok_program, between as body
 
 
 class HiddenPageDepartureTests(unittest.TestCase):
@@ -25,12 +25,6 @@ class HiddenPageDepartureTests(unittest.TestCase):
         told = body(host, 'void TellAutoPictureInPictureDeparted(', 'void ShellHostView::SetPresentations(')
         self.assertIn('g_ardia_linux_tab_shown(contents.get()) == 1)) return;', told)
         self.assertIn('helper->OnTabActivatedChanged(false);', told)
-
-    def test_automatic_document_picture_in_picture_is_no_longer_refused(self):
-        host = (LINUX / 'ac_linux_host.cc').read_text()
-        self.assertNotIn('g_ardia_linux_refuses_document_picture_in_picture', host)
-        patch = ROOT.parent / 'patches/chromium-linux-pip-in-window.patch'
-        self.assertNotIn('g_ardia_linux_refuses_document_picture_in_picture', patch.read_text())
 
     def test_a_fresh_picture_in_picture_says_whether_its_tab_was_left(self):
         host = (LINUX / 'ac_linux_host.cc').read_text()

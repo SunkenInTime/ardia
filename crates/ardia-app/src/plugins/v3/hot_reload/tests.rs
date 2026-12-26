@@ -335,3 +335,172 @@ fn a_hot_reload_that_crashed_lets_the_next_one_run() {
     assert!(hot.idle(WAIT));
     assert!(scans.load(Ordering::SeqCst) > 1, "the next one never ran");
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    ReadStarts,
+    ReadEnds,
+    WatchAgain,
+    Quit,
+}
+
+const STEPS: [Step; 4] = [
+    Step::ReadStarts,
+    Step::ReadEnds,
+    Step::WatchAgain,
+    Step::Quit,
+];
+
+fn orders_from(taken: &[Step]) -> Vec<Vec<Step>> {
+    if taken.len() == STEPS.len() {
+        return vec![taken.to_vec()];
+    }
+    let next = STEPS.iter().filter(|step| {
+        !taken.contains(step) && (**step != Step::ReadEnds || taken.contains(&Step::ReadStarts))
+    });
+    next.flat_map(|step| orders_from(&[taken, &[*step]].concat()))
+        .collect()
+}
+
+fn wait_for(what: &str, order: &[Step], done: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < WAIT, "{what}: {order:?}");
+        std::thread::yield_now();
+    }
+}
+
+fn quit_in_this_order(order: &[Step]) -> bool {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let dir = data.path().join("Plugins").join(PLUGIN);
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    let hot = HotReloader::start(&manager);
+    manager.install_hot(Arc::clone(&hot));
+    let watcher = hot.watcher().unwrap();
+    hot.state.lock().watched.insert(
+        PLUGIN.to_owned(),
+        Watched {
+            shown: Some(shown(&dir)),
+            dir,
+            manifest: None,
+            prints: None,
+            epoch: 1,
+        },
+    );
+    let folders = manager.folders();
+    let (reading, watched, quit) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+    );
+    let waited = std::thread::scope(|scope| {
+        let (end, ends) = std::sync::mpsc::channel::<()>();
+        let mut reads = Some((end, ends));
+        let mut end = None;
+        for step in order {
+            match step {
+                Step::ReadStarts => {
+                    let (sender, ends) = reads.take().unwrap();
+                    end = Some(sender);
+                    let reading = &reading;
+                    scope.spawn(move || {
+                        folders.read(|| {
+                            reading.store(true, Ordering::Release);
+                            let _ = ends.recv();
+                        });
+                    });
+                    wait_for("the read never started", order, || {
+                        reading.load(Ordering::Acquire)
+                    });
+                }
+                Step::ReadEnds => drop(end.take()),
+                Step::WatchAgain => {
+                    let before = folders.reads_waited();
+                    scope.spawn(|| {
+                        hot.rewatch();
+                        watched.store(true, Ordering::Release);
+                    });
+                    wait_for("the watch neither ran nor waited", order, || {
+                        watched.load(Ordering::Acquire) || folders.reads_waited() > before
+                    });
+                }
+                Step::Quit => {
+                    scope.spawn(|| {
+                        manager.shutdown();
+                        quit.store(true, Ordering::Release);
+                    });
+                    wait_for("a quit waits for a folder read", order, || {
+                        quit.load(Ordering::Acquire)
+                    });
+                }
+            }
+        }
+        wait_for("the watch was left waiting", order, || {
+            watched.load(Ordering::Acquire)
+        });
+        folders.reads_waited() > 0
+    });
+    assert!(!watcher.watching(), "watched again after a quit: {order:?}");
+    waited
+}
+
+#[test]
+fn no_order_of_a_folder_read_a_new_watch_and_a_quit_holds_up_the_quit_or_watches_on() {
+    let orders = orders_from(&[]);
+    assert_eq!(orders.len(), 12);
+    let waited = orders.iter().filter(|order| quit_in_this_order(order));
+    assert!(waited.count() >= 4, "too few orders made the watch wait");
+}
+
+#[test]
+fn only_a_plugin_ardia_installed_is_scanned_in_turn_with_its_updates() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, false);
+    let receipts = super::super::official::receipts_path(data.path());
+    std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
+    let receipt = json!({ "sha256": "a".repeat(64), "version": "1.0.0", "digest": "d" });
+    let stored = json!({ "version": 1, "plugins": { "ours": receipt } });
+    std::fs::write(receipts, stored.to_string()).unwrap();
+    let scans = Arc::new(Mutex::new(Vec::new()));
+    let (weak, seen) = (Arc::downgrade(&manager), Arc::clone(&scans));
+    let hot = HotReloader::build(
+        &manager,
+        false,
+        Arc::new(move |dir: &Path| {
+            let free = weak.upgrade().unwrap().folders().is_free();
+            let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+            seen.lock().push((name, free));
+            Fingerprint::scan(dir)
+        }),
+    );
+    let root = manager.official_root();
+    let plugins = ["mine", "ours"].map(|id| {
+        std::fs::create_dir_all(root.join(id)).unwrap();
+        Tracked {
+            id: id.to_owned(),
+            dir: root.join(id),
+            manifest: None,
+        }
+    });
+    hot.track(plugins.to_vec());
+    assert!(hot.idle(WAIT));
+    for id in ["mine", "ours"] {
+        hot.rescan(id);
+    }
+    let expected = [
+        ("mine", true),
+        ("ours", false),
+        ("mine", true),
+        ("ours", false),
+    ];
+    assert_eq!(
+        *scans.lock(),
+        expected.map(|(id, free)| (id.to_owned(), free))
+    );
+    manager.shutdown();
+}

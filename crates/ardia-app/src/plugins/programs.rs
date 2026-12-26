@@ -1056,30 +1056,6 @@ fn stage(
     Ok(staged)
 }
 
-pub(super) fn is_leased(version_folder: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(version_folder.join(LEASES)) else {
-        return false;
-    };
-    let mut live = false;
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|p| *p > 0)
-        else {
-            continue;
-        };
-        let holder = super::os_fs::holder_in(&entry.path(), pid);
-        if holder.is_some_and(|token| super::os_fs::holder_still_running(pid, token.as_deref())) {
-            live = true;
-        } else {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-    live
-}
-
 fn older_than(path: &Path, seconds: u64) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| {
         let now = std::time::SystemTime::now()
@@ -1432,9 +1408,8 @@ pub fn remove(plugin: &str, places: &Places) -> bool {
     if !is_real_folder(&plugin_store) {
         return true;
     }
-    let left_only_hidden = std::fs::read_dir(&plugin_store).is_ok_and(|dir| {
-        dir.flatten()
-            .all(|e| e.file_name().to_string_lossy().starts_with('.'))
+    let left_only_hidden = std::fs::read_dir(&plugin_store).is_ok_and(|mut dir| {
+        dir.all(|entry| entry.is_ok_and(|e| e.file_name().to_string_lossy().starts_with('.')))
     });
     if !left_only_hidden {
         return false;
@@ -1475,7 +1450,10 @@ pub fn withdraw_all_but(
 }
 
 pub mod launcher;
+mod leases;
 mod os;
+
+pub(super) use leases::is_leased;
 
 #[cfg(test)]
 pub mod tests;

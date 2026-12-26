@@ -13,6 +13,7 @@ mod screens;
 pub mod section_pager;
 pub mod setup_code;
 mod setup_screen;
+mod shortcuts;
 mod slots;
 pub mod source;
 mod system_probe;
@@ -38,7 +39,7 @@ use gpui::{
 use serde_json::{Map, Value};
 
 use crate::host::{OnboardingSystem, OnboardingSystemChoice, UiHost, UtilityWindowKind};
-use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
+use crate::keybindings::Dismiss;
 use crate::look::{Look, ui_font};
 use crate::ntp::mark_image;
 use crate::primitives::a11y::Accessible;
@@ -951,30 +952,6 @@ impl OnboardingWindowView {
         })
     }
 
-    fn on_run_command(&mut self, action: &RunCommand, window: &mut Window, cx: &mut Context<Self>) {
-        self.command(action.id.as_ref(), window, cx);
-    }
-
-    fn on_reserved(
-        &mut self,
-        action: &RunReservedCommand,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.command(action.id.as_ref(), window, cx);
-    }
-
-    fn command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match id {
-            "onboarding:next" => self.forward(window, cx),
-            "onboarding:back" => self.back(window, cx),
-            "onboarding:skip" => self.skip(false, window, cx),
-            "onboarding:done" => self.finish(window, cx),
-            "std:closeWindow:" | "closeTab" => window.remove_window(),
-            _ => {}
-        }
-    }
-
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_preview(window, cx);
     }
@@ -1483,8 +1460,7 @@ impl OnboardingWindowView {
             .relative()
             .font_family(ui_font())
             .text_color(ink.title)
-            .on_action(cx.listener(Self::on_run_command))
-            .on_action(cx.listener(Self::on_reserved))
+            .map(|root| crate::window::app_shortcuts::listen(root, cx))
             .on_action(cx.listener(Self::on_dismiss))
             .on_key_down(cx.listener(Self::on_key))
             .on_scroll(cx.listener(Self::on_wheel));

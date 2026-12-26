@@ -6,6 +6,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 mod batch;
+mod removal;
 
 pub use ardia_browsing_core::bookmarks::{
     BAR_ROOT, MAX_BOOKMARK_DEPTH, OTHER_ROOT, UNTITLED_FOLDER, bookmark_uuid_for, is_bookmark_uuid,
@@ -717,54 +718,6 @@ impl BookmarkTree {
             *url = new_url.to_owned();
         }
         Ok(())
-    }
-
-    fn removable_tops(&self, ids: &[BookmarkId]) -> Vec<BookmarkId> {
-        let removable: std::collections::HashSet<&BookmarkId> = ids
-            .iter()
-            .filter(|id| self.nodes.get(*id).and_then(BookmarkNode::parent).is_some())
-            .collect();
-        let mut tops: Vec<BookmarkId> = Vec::new();
-        for id in ids {
-            if removable.contains(id)
-                && !tops.contains(id)
-                && !self
-                    .ancestor_ids(id.as_str())
-                    .any(|a| removable.contains(a))
-            {
-                tops.push(id.clone());
-            }
-        }
-        tops
-    }
-
-    pub fn removal_of(&self, ids: &[BookmarkId]) -> RemovedBookmarks {
-        let mut removed = RemovedBookmarks::default();
-        for id in self.removable_tops(ids) {
-            let Some(parent) = self.nodes.get(&id).and_then(BookmarkNode::parent).cloned() else {
-                continue;
-            };
-            let index = self
-                .children(parent.as_str())
-                .iter()
-                .position(|c| c == &id)
-                .unwrap_or(0);
-            removed.places.push(BookmarkPlace {
-                id: id.clone(),
-                parent,
-                index,
-            });
-            let mut stack = vec![id];
-            while let Some(at) = stack.pop() {
-                if let Some(node) = self.nodes.get(&at) {
-                    if let BookmarkNode::Folder { children, .. } = node {
-                        stack.extend(children.iter().cloned());
-                    }
-                    removed.nodes.push(node.clone());
-                }
-            }
-        }
-        removed
     }
 
     pub fn remove_many(&mut self, ids: &[BookmarkId]) -> usize {

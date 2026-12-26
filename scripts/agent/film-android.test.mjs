@@ -42,6 +42,8 @@ test("a mistake in a scenario is named by line before any run starts", (t) => {
     "home now": /line 1: home takes nothing/,
     tap: /line 1: tap takes a value/,
     "open https://a.example\nsetting DECK_GRID": /line 2: settings come before the first step/,
+    "drag 50,10": /line 1: drag can't take '50,10'/,
+    "drag 50,10 50,101": /line 1: drag can't take '50,10 50,101'/,
     "wait soon": /line 1: wait can't take 'soon'/,
     "wait 169\nhold Ada": /the waits and holds add up to 170 seconds/,
     "\n\n": /no steps/,
@@ -57,6 +59,24 @@ test("nothing in a step can end the quoting of the command it becomes", (t) => {
   for (const step of ["open https://a.example/'$(id)'", "open https://a.example/`id`", "open file:///etc/hosts", "type a'; id; '", "type $(id)", "shot ../../x"]) {
     assert.equal(plan(t, step).status, 2, step);
   }
+});
+
+test("a drag is measured against the screen as it is turned now, and never leaves it", () => {
+  const dragged = (value, screen) => python(`calls = []
+device = film.Device()
+device.settle = lambda: None
+device.shell = lambda command, *rest, **options: calls.append(command) or ${JSON.stringify(screen)}
+print(device.step("drag", "${value}", None), calls[-1])`);
+  const upright = "init=1440x3120 560dpi base=1080x2340 440dpi cur=1080x2340 app=1080x2208 rng=1080x1017-2208x2145";
+  assert.equal(dragged("50,10 50,60", upright), "None input swipe 539 233 539 1403 1200");
+  assert.equal(dragged("0,0 100,100", upright), "None input swipe 0 0 1079 2339 1200");
+  assert.equal(dragged("50,50 50,80", upright.replace("cur=1080x2340", "cur=2340x1080")), "None input swipe 1169 539 1169 863 1200");
+  assert.equal(dragged("50,50 50,80", "nothing"), "Android didn't say how large the screen is dumpsys window displays");
+});
+
+test("Android 15 draws with the graphics that survive a playing video", () => {
+  const said = python('print(*(film.graphics(f"system-images;android-{api};google_apis;x86_64") for api in ("29", "35")))');
+  assert.equal(said, "swiftshader_indirect swangle_indirect");
 });
 
 test("a label matches the start of visible text or an accessibility label", () => {

@@ -103,7 +103,7 @@ mod tests {
     }
 
     fn real_temp() -> (tempfile::TempDir, std::path::PathBuf) {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::test_folders::tempdir().unwrap();
         let real = std::fs::canonicalize(root.path()).unwrap();
         (root, real)
     }
@@ -188,7 +188,7 @@ mod tests {
     fn a_folder_reached_through_a_link_others_can_swap_is_left_alone() {
         let (_root, real) = real_temp();
         let mine = real.join("mine");
-        std::fs::create_dir(&mine).unwrap();
+        crate::test_folders::create_dir_all(&mine).unwrap();
         let target = mine.join("ardia-gpui");
         std::fs::create_dir(&target).unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o775)).unwrap();

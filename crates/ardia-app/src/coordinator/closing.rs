@@ -5,7 +5,9 @@ use ardia_engine::{BrowserEngine, EngineBackend, EngineTabId};
 use ardia_state::actions::Action;
 use ardia_state::windows::WindowKind;
 use ardia_state::{TabId, WindowId};
+use futures::future::pending;
 
+use super::leaving::{Answer, ask_page, document_of, end_silent_pages};
 use super::{AppCoordinator, LeaveState, action_name};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -24,6 +26,17 @@ pub(super) fn same_tabs(left: &[TabId], right: &[TabId]) -> bool {
     let left: HashSet<&TabId> = left.iter().collect();
     let right: HashSet<&TabId> = right.iter().collect();
     left == right
+}
+
+fn needs_every_page(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::CloseWindow { .. }
+            | Action::SwitchProfile { .. }
+            | Action::ShareProfileData { .. }
+            | Action::MoveTabToContainer { .. }
+            | Action::DeleteContainer { .. }
+    )
 }
 
 impl AppCoordinator {
@@ -177,7 +190,7 @@ impl AppCoordinator {
                         .map(|engine_tab| (tab.clone(), *engine_tab))
                 })
                 .filter(|(_, engine_tab)| {
-                    bridge.leave_states.get(engine_tab) != Some(&LeaveState::Confirmed)
+                    !(bridge.leave_states.get(engine_tab)).is_some_and(|state| state.may_close())
                 })
                 .collect()
         };
@@ -238,42 +251,33 @@ impl AppCoordinator {
         let action = action.clone();
         let consent = ardia_telemetry::counts::consent_in_scope();
         let closes_window = matches!(action, Action::CloseWindow { .. });
-        let all_or_nothing = closes_window
-            || matches!(
-                action,
-                Action::SwitchProfile { .. } | Action::ShareProfileData { .. }
-            );
+        let all_or_nothing = needs_every_page(&action);
         let asked_tabs: HashSet<TabId> = asking.iter().map(|(tab, _)| tab.clone()).collect();
         self.spawn(ardia_telemetry::counts::counting_in(consent, async move {
             let mut staying = Vec::new();
             let mut leaving = Vec::new();
+            let mut silent = Vec::new();
             let mut asking = asking.into_iter();
             while let Some((tab, engine_tab)) = asking.next() {
                 if me.upgrade().is_none() {
                     return;
                 }
                 log::info!("{tab} asks before it closes");
-                let reply = engine.ask_before_leaving(engine_tab);
-                let answer = reply.await;
-                log::info!("{tab} answered {answer:?}");
-                let leave = answer.unwrap_or(true);
+                let document = document_of(&engine, engine_tab);
+                let leave = match ask_page(&me, &engine, &tab, engine_tab, &pending()).await {
+                    Answer::Leaves => true,
+                    Answer::Stays => false,
+                    Answer::Silent(page) => {
+                        silent.push(page);
+                        continue;
+                    }
+                };
+                log::info!("{tab} {}", if leave { "leaves" } else { "stays" });
                 let Some(coordinator) = me.upgrade() else {
                     return;
                 };
-                {
-                    let mut bridge = coordinator.bridge.lock();
-                    if leave {
-                        bridge
-                            .leave_states
-                            .insert(engine_tab, LeaveState::Confirmed);
-                    } else {
-                        bridge.leave_states.remove(&engine_tab);
-                        if let Some(runtime) = bridge.tab_runtime.get_mut(&tab) {
-                            runtime.closing = false;
-                        }
-                    }
-                }
                 if leave {
+                    coordinator.page_leaves(engine_tab, document);
                     leaving.push((tab.clone(), engine_tab));
                     if !all_or_nothing {
                         coordinator.retire_left(&mut leaving, &engine);
@@ -282,23 +286,40 @@ impl AppCoordinator {
                         }
                     }
                 } else {
+                    coordinator.page_stays(&tab, engine_tab);
                     staying.push(tab);
                     if all_or_nothing {
                         break;
                     }
                 }
             }
+            let closes = |app: &AppCoordinator, staying: &[TabId]| {
+                app.pages_closed_after_asking(&action, &all, staying)
+            };
+            leaving.extend(
+                end_silent_pages(&me, &engine, &mut silent, &mut staying, &pending(), closes).await,
+            );
             let Some(coordinator) = me.upgrade() else {
                 return;
             };
+            coordinator.keep_open_questions(silent);
             if all_or_nothing {
                 coordinator.restore_fronts(&fronts, &asked_tabs);
             }
-            let goes_ahead = staying.is_empty()
-                && (!all_or_nothing || coordinator.still_closes_the_same_pages(&action, &all));
-            if goes_ahead && closes_window {
-                leaving.clear();
-            } else if goes_ahead {
+            if !all_or_nothing || !closes(&coordinator, &staying).is_empty() {
+                for (_, engine_tab) in &leaving {
+                    let mut bridge = coordinator.bridge.lock();
+                    let states = &mut bridge.leave_states;
+                    if !states
+                        .get(engine_tab)
+                        .is_some_and(|state| state.may_close())
+                    {
+                        states.insert(*engine_tab, LeaveState::Confirmed);
+                    }
+                }
+                if closes_window {
+                    leaving.clear();
+                }
                 coordinator.retire_left(&mut leaving, &engine);
             } else {
                 let mut bridge = coordinator.bridge.lock();
@@ -371,14 +392,48 @@ impl AppCoordinator {
         }
     }
 
-    fn still_closes_the_same_pages(&self, action: &Action, asked_about: &[TabId]) -> bool {
+    fn still_listed(&self, all: &[TabId], staying: &[TabId]) -> Vec<TabId> {
         let state = self.store.snapshot();
-        let still_listed: Vec<TabId> = asked_about
-            .iter()
-            .filter(|tab| state.tab(tab.as_str()).is_some())
+        all.iter()
+            .filter(|tab| !staying.contains(tab) && state.tab(tab.as_str()).is_some())
             .cloned()
-            .collect();
-        same_tabs(&self.pages_asked_about(action).all(), &still_listed)
+            .collect()
+    }
+
+    fn pages_closed_after_asking(
+        &self,
+        action: &Action,
+        all: &[TabId],
+        staying: &[TabId],
+    ) -> Vec<TabId> {
+        let expected = self.still_listed(all, staying);
+        if expected.is_empty() {
+            return expected;
+        }
+        let action = match action {
+            Action::CloseGroup { .. } if !staying.is_empty() => {
+                self.closing_the_rest(&expected, staying, false)
+            }
+            _ => self.closing_after_asking(action.clone(), &expected, staying),
+        };
+        action
+            .map(|action| self.pages_asked_about(&action).all())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn page_leaves(&self, page: EngineTabId, document: Option<i32>) {
+        let agreed = document.map_or(LeaveState::Confirmed, |document| LeaveState::Agreed {
+            document,
+        });
+        self.bridge.lock().leave_states.insert(page, agreed);
+    }
+
+    pub(crate) fn page_stays(&self, tab: &TabId, page: EngineTabId) {
+        let mut bridge = self.bridge.lock();
+        bridge.leave_states.remove(&page);
+        if let Some(runtime) = bridge.tab_runtime.get_mut(tab) {
+            runtime.closing = false;
+        }
     }
 
     fn retire_left(&self, left: &mut Vec<(TabId, EngineTabId)>, engine: &Arc<dyn BrowserEngine>) {
@@ -414,29 +469,17 @@ impl AppCoordinator {
         fronts: Vec<TabId>,
         asked: &HashSet<TabId>,
     ) {
-        let state = self.store.snapshot();
         if let Action::CloseWindow { window } = &action
             && !staying.is_empty()
         {
             crate::little_handoff::close_cancelled(window);
         }
-        let expected: Vec<TabId> = all
-            .iter()
-            .filter(|tab| !staying.contains(tab) && state.tab(tab.as_str()).is_some())
-            .cloned()
-            .collect();
+        let expected = self.still_listed(&all, staying);
         if !expected.is_empty() {
             if staying.is_empty() {
                 self.restore_fronts(&fronts, asked);
             }
-            let last_closes_window = matches!(
-                action,
-                Action::CloseTabs {
-                    last_closes_window: true,
-                    ..
-                }
-            );
-            let action = self.closing_after_asking(action, &expected, staying, last_closes_window);
+            let action = self.closing_after_asking(action, &expected, staying);
             if let Some(action) = action {
                 let name = action_name(&action);
                 if let Err(problem) =
@@ -462,24 +505,17 @@ impl AppCoordinator {
         action: Action,
         expected: &[TabId],
         staying: &[TabId],
-        last_closes_window: bool,
     ) -> Option<Action> {
-        let keeps_stayers = |candidate: &Action| -> bool {
-            self.pages_closed_by(candidate)
-                .all()
-                .iter()
-                .all(|tab| !staying.contains(tab))
-        };
+        let last_closes_window = matches!(
+            action,
+            Action::CloseTabs {
+                last_closes_window: true,
+                ..
+            }
+        );
         let matches_expected =
             |candidate: &Action| same_tabs(&self.pages_asked_about(candidate).all(), expected);
-        if matches!(
-            action,
-            Action::CloseWindow { .. }
-                | Action::SwitchProfile { .. }
-                | Action::ShareProfileData { .. }
-                | Action::MoveTabToContainer { .. }
-                | Action::DeleteContainer { .. }
-        ) {
+        if needs_every_page(&action) {
             return (staying.is_empty() && matches_expected(&action)).then_some(action);
         }
         let replay = match &action {
@@ -494,26 +530,37 @@ impl AppCoordinator {
             _ if staying.is_empty() => Some(action),
             _ => None,
         };
-        if let Some(replay) =
-            replay.filter(|candidate| matches_expected(candidate) && keeps_stayers(candidate))
-        {
-            return Some(replay);
-        }
+        replay
+            .filter(|candidate| matches_expected(candidate) && self.keeps(candidate, staying))
+            .or_else(|| self.closing_the_rest(expected, staying, last_closes_window))
+    }
+
+    fn keeps(&self, candidate: &Action, staying: &[TabId]) -> bool {
+        let closes = self.pages_closed_by(candidate).all();
+        closes.iter().all(|tab| !staying.contains(tab))
+    }
+
+    fn closing_the_rest(
+        &self,
+        expected: &[TabId],
+        staying: &[TabId],
+        last_closes_window: bool,
+    ) -> Option<Action> {
         let close = |tabs: Vec<TabId>| Action::CloseTabs {
             tabs,
             last_closes_window,
         };
         let everything = close(expected.to_vec());
-        if keeps_stayers(&everything) {
+        if self.keeps(&everything, staying) {
             return Some(everything);
         }
         let safe: Vec<TabId> = expected
             .iter()
-            .filter(|tab| keeps_stayers(&close(vec![(*tab).clone()])))
+            .filter(|tab| self.keeps(&close(vec![(*tab).clone()]), staying))
             .cloned()
             .collect();
         let safe = close(safe);
-        if keeps_stayers(&safe) {
+        if self.keeps(&safe, staying) {
             return Some(safe);
         }
         log::info!(

@@ -1034,3 +1034,61 @@ fn closing_the_shown_page_onto_a_cold_neighbour_shows_it_at_once(cx: &mut TestAp
     );
     crate::sidebar::motion_clock::run_freely();
 }
+
+#[gpui::test]
+fn the_app_hears_which_pages_are_on_screen_only_once_the_window_shows_them(
+    cx: &mut TestAppContext,
+) {
+    let (browser, first, second) = two_pages(cx);
+    let window = browser.handle.into();
+    let page = |address: usize| handle_of(address).token();
+    let (first_page, second_page) = (page(0x4100_0100), page(0x4100_0200));
+    let show = |cx: &mut TestAppContext| {
+        browser.redraw(cx);
+        cx.simulate_display_frame(window);
+        cx.run_until_parked();
+        browser.host.take_pages_on_screen()
+    };
+    let kept = |cx: &mut TestAppContext| browser.update(cx, |view, _, _| view.drawn_pages.kept());
+    assert_eq!(show(cx), vec![vec![first_page]]);
+    assert_eq!(
+        show(cx),
+        Vec::<Vec<ardia_engine::ViewToken>>::new(),
+        "nothing changed"
+    );
+
+    browser.close_tabs(cx, vec![first]);
+    assert_eq!(browser.active(), second);
+    assert_eq!(
+        browser.host.take_pages_on_screen(),
+        Vec::<Vec<ardia_engine::ViewToken>>::new(),
+        "a frame that isn't shown yet leaves the closed page on screen"
+    );
+    assert_eq!(kept(cx), 1, "so its view stays in the window");
+    cx.set_native_view_placements_shown(window, false);
+    assert_eq!(
+        show(cx),
+        vec![vec![first_page, second_page]],
+        "either page can be on screen until that frame is shown"
+    );
+    assert_eq!(kept(cx), 1);
+    cx.set_native_view_placements_shown(window, true);
+    assert_eq!(show(cx), vec![vec![second_page]]);
+    assert_eq!(kept(cx), 0, "the window lets go of the closed page");
+
+    let again = Some(handle_of(0x4100_0300));
+    browser.host.set_native_views(second.clone(), again, None);
+    assert_eq!(
+        show(cx),
+        vec![vec![page(0x4100_0300)]],
+        "a new page in the same tab is another page"
+    );
+
+    browser.close_tabs(cx, vec![second]);
+    assert_eq!(kept(cx), 1);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(500));
+    cx.run_until_parked();
+    assert_eq!(kept(cx), 0, "it also lets go when nothing is drawn again");
+    crate::sidebar::motion_clock::run_freely();
+}

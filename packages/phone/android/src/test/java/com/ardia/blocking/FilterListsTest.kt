@@ -1,6 +1,9 @@
 package com.ardia.blocking
 
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,6 +110,107 @@ class FilterListsTest {
             assertFalse(lists.state.value.lists.any { it.isCustom })
             assertFalse(lists.sourceFile(added.id).exists())
             assertTrue(lists.compiled.value!!.sources.none { it.list.id == added.id })
+        }
+    }
+
+    @Test
+    fun aListRemovedWhileItsUpdateDownloadsLeavesNothingBehind() = runBlocking {
+        for (etag in listOf(null, "same")) Fixture().use { fixture ->
+            val url = "https://lists.test/own.txt"
+            fixture.downloader.serve(url, "||old.example^", etag = etag)
+            val lists = fixture.lists()
+            val id = lists.addCustomList(url).id
+            fixture.downloader.beforeReply = { lists.removeList(id).join() }
+            if (etag == null) lists.updateNow() else lists.updateIfNeeded(fixture.clock.now + 30L * 86_400_000L)
+            assertNull("the update ran", fixture.downloader.beforeReply)
+            assertNull(lists.list(id))
+            val left = fixture.directory.file.walk().filter { it.isFile && (id in it.name || id in it.readText()) }.toList()
+            assertEquals(emptyList<File>(), left)
+        }
+    }
+
+    @Test
+    fun aListRemovedBeforeItsTurnLeavesNoFailureForWhenItIsAddedAgain() = runBlocking {
+        Fixture().use { fixture ->
+            val urls = listOf("https://lists.test/a.txt", "https://lists.test/b.txt")
+            for (url in urls) fixture.downloader.serve(url, "||ads.example^")
+            val lists = fixture.lists()
+            val ids = urls.map { lists.addCustomList(it).id }
+            fixture.downloader.requests.clear()
+            fixture.downloader.beforeReply = { lists.removeList(ids[1]).join() }
+            lists.updateNow()
+            assertEquals(urls.take(1), fixture.downloader.requests.map { it.url })
+            assertEquals(ids.take(1), lists.state.value.lists.filter { it.isCustom }.map { it.id })
+            assertEquals(FilterListState.Ready, lists.addCustomList(urls[1]).state)
+        }
+    }
+
+    @Test
+    fun aListAddedAgainWhileItsOldUpdateDownloadsKeepsTheNewerText() = runBlocking {
+        Fixture().use { fixture ->
+            val url = "https://lists.test/own.txt"
+            fixture.downloader.serve(url, "||old.example^")
+            val lists = fixture.lists()
+            val id = lists.addCustomList(url).id
+            fixture.downloader.beforeReply = {
+                lists.removeList(id).join()
+                fixture.downloader.serve(url, "||new.example^")
+                lists.addCustomList(url)
+            }
+            lists.updateNow()
+            assertEquals("||new.example^", lists.sourceFile(id).readText())
+            assertNotNull(lists.list(id))
+        }
+    }
+
+    @Test
+    fun anOlderDownloadThatEndsLastNeverReplacesTheNewerText() = runBlocking {
+        Fixture().use { fixture ->
+            val url = "https://lists.test/own.txt"
+            fixture.downloader.serve(url, "||first.example^")
+            val lists = fixture.lists()
+            val id = lists.addCustomList(url).id
+            fixture.downloader.serve(url, "||older.example^", etag = "older")
+            fixture.downloader.beforeReply = {
+                fixture.downloader.serve(url, "||newer.example^", etag = "newer")
+                lists.updateNow()
+                assertEquals("||newer.example^", lists.sourceFile(id).readText())
+            }
+            lists.updateNow()
+            assertEquals("||newer.example^", lists.sourceFile(id).readText())
+            assertEquals(FilterListState.Ready, lists.list(id)!!.state)
+            lists.updateIfNeeded(fixture.clock.now + 30L * 86_400_000L)
+            assertEquals("newer", fixture.downloader.requests.last().etag)
+        }
+    }
+
+    @Test
+    fun anOlderDownloadThatEndsLeavesTheNewerOneShownAsDownloading() = runBlocking {
+        Fixture().use { fixture ->
+            val url = "https://lists.test/own.txt"
+            fixture.downloader.serve(url, "||ads.example^")
+            val lists = fixture.lists()
+            val id = lists.addCustomList(url).id
+            val newerWaits = CompletableDeferred<Unit>()
+            val newerMayEnd = CompletableDeferred<Unit>()
+            var newer: Job? = null
+            fixture.downloader.beforeReply = {
+                lists.removeList(id).join()
+                lists.addCustomList(url)
+                fixture.downloader.beforeReply = {
+                    newerWaits.complete(Unit)
+                    newerMayEnd.await()
+                }
+                newer = launch { lists.updateNow() }
+                newerWaits.await()
+            }
+            lists.updateNow()
+            assertEquals(FilterListState.Downloading, lists.list(id)!!.state)
+            assertTrue(lists.state.value.isUpdating)
+            newerMayEnd.complete(Unit)
+            newer!!.join()
+            assertEquals(FilterListState.Ready, lists.list(id)!!.state)
+            assertFalse(lists.state.value.isUpdating)
         }
     }
 

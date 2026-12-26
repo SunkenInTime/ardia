@@ -432,7 +432,7 @@ fn pr_preview(ctx: &CardContext, folder: &str, item: &LiveItem) -> AnyElement {
         let (name, color) = match summary.tone {
             CheckTone::Success => ("checkmark.circle.fill", colors.success),
             CheckTone::Failure => ("xmark.circle.fill", colors.failure),
-            _ => ("clock.fill", colors.pending),
+            CheckTone::Pending => ("clock.fill", colors.pending),
         };
         div()
             .flex()
