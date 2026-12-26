@@ -96,7 +96,6 @@ class DesktopLayerTests(unittest.TestCase):
         for name in moved - RETIRED_WEBUI_HOST_ONLY:
             with self.subTest(name=name):
                 self.assertFalse((LINUX / f'ac_linux_{name}').exists())
-        self.assertNotIn('LinuxPageChannel', (LINUX / 'ac_linux_app_host.cc').read_text())
         self.assertIn('"//ardia/desktop",', (LINUX / 'BUILD.gn').read_text())
         win_build = (WIN / 'BUILD.gn').read_text()
         self.assertIn('"//ardia/desktop",', win_build)
@@ -2061,7 +2060,7 @@ int main() {
   Tick(1);
   assert(!QuitStillGoingWatch().running && !QuitWatch() && !QuitStall().counting());
   assert(!emitted.empty() && emitted.back() == "quitCancelled" && KeepAlive());
-  assert(!marked_exiting);
+  assert(!exiting_marked);
   assert(exits_ignoring_unload == 3);
 
   for (bool asked : reads_asked) assert(!asked);

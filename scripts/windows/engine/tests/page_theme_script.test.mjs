@@ -534,7 +534,7 @@ const definition = (source, name) => {
   const start = source.indexOf(`\n  const ${name} = `);
   assert.ok(start >= 0, `${name} is defined`);
   const rest = source.slice(start + 1);
-  const end = rest.slice(1).search(/\n  (const|let|if|for|addEventListener|document|matchMedia|api) /);
+  const end = rest.slice(1).search(/\n  (?:(?:const|let|if|for) |(?:addEventListener|document|matchMedia|api)\b)/);
   return rest.slice(0, end < 0 ? undefined : end + 1).trim();
 };
 

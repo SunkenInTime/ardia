@@ -341,11 +341,12 @@ impl AppCoordinator {
         let Some(opener) = offer.opener.filter(|_| clicked) else {
             return;
         };
-        let mouse = crate::new_tab_links::click_keys(
-            &crate::peek_links::last_mouse_up(),
-            self.clock_now(),
-            false,
-        ) == Some(0);
+        let mouse = offer.click == OfferClick::PlainMouse
+            || crate::new_tab_links::click_keys(
+                &crate::peek_links::last_mouse_up(),
+                self.clock_now(),
+                false,
+            ) == Some(0);
         self.bridge
             .lock()
             .link_notes

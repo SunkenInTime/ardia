@@ -1030,6 +1030,7 @@ PEEK_LIFECYCLE_PRELUDE = r'''
 #include "ardia/linux/ac_linux_page_messages.h"
 #include "ardia/linux/ac_linux_link_gesture.h"
 #include "ardia/linux/ac_linux_link_tabs.h"
+#include "ardia/desktop/ac_desktop_extension_tab_shows.h"
 namespace base {
 enum { JSON_PARSE_RFC = 0 };
 template <class F, class First, class... A> auto RunBound(F& f, First&& first, A&&... a) {
@@ -1242,6 +1243,7 @@ struct DesktopHostCoreStub {
   bool creating_tab() const { return false; }
   bool moving_tab() const { return false; }
   void ClearBrowsers() {}
+  void KeepActiveOnlyWhileShown(Browser*, const TabStripModelChange&, const TabStripSelectionChange&) {}
   void ReplaceTabContents(content::WebContents* o, content::WebContents* n, bool shown, DesktopTabObserverDelegate d, base::OnceCallback<void(content::WebContents*, bool)> sync) {
     if (!o || !n || o == n) return;
     AppTabObserver* obs = AppTabObserver::FromWebContents(o);
@@ -1272,8 +1274,7 @@ class LinuxAppHost : public TabStripModelObserver {
   ExtensionWindowsStub extension_windows_;
   BrowserObservationStub browser_observation_;
   LinuxPeekSiteTabs peek_site_tabs_;
-  std::map<int, std::string> extension_tab_wanted_;
-  std::map<uint64_t, std::pair<std::string, base::OnceClosure>> extension_tab_shows_;
+  ardia::desktop::ExtensionTabShows<base::OnceClosure> extension_tab_shows_;
   std::vector<SentTabEvent> sent_events;
   std::vector<base::DictValue> offers;
   TaskRunnerStub runner;
