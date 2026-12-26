@@ -387,9 +387,14 @@ impl HotReloader {
         {
             pillars.schedule_sync();
         }
-        started
-            .loaded
-            .changed_since(id, dir, started.found.as_ref())
+        let loaded = &started.loaded;
+        let mut changed = loaded.changed_since(id, dir, started.found.as_ref());
+        if started.official {
+            changed.extend(loaded.changed_since_its_check(dir));
+            changed.sort();
+            changed.dedup();
+        }
+        changed
     }
 
     fn in_turn<T>(&self, id: &str, dir: &Path, read: impl FnOnce() -> T) -> T {

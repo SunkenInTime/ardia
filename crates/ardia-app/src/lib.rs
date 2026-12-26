@@ -144,6 +144,7 @@ pub mod mouse_gestures;
 pub mod mouse_shortcuts;
 #[cfg(unix)]
 pub use platform::messaging as native_messaging;
+pub mod native_messaging_probe;
 pub mod native_popover;
 pub mod native_ui;
 pub mod net;

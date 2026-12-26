@@ -1809,7 +1809,9 @@ test("every macOS harness check that stands alone can be run by name", () => {
     assert.deepEqual(lists.filter((list) => !picked.includes(list)), [], `${name}: add the list to run_only, so --only can repeat its checks`);
     assert.deepEqual(lists.filter((list) => !runs(list)), [], `${name}: the full run leaves out this list`);
   };
-  reached("webkit_native", app, "groups", (list) => new RegExp(`\\bin ${list} \\{\\s*group\\(`).test(everything));
+  const parts = matches(app, /\bconst GROUP_PARTS: [^=]+= &\[([\s\S]*?)\];/g).join("");
+  const runsParts = /\bin GROUP_PARTS\b[^{]*\{\s*group\(/.test(everything);
+  reached("webkit_native", app, "groups", (list) => new RegExp(`\\bin ${list} \\{\\s*group\\(`).test(everything) || (runsParts && new RegExp(`\\b${list}\\b`).test(parts)));
   assert.deepEqual(matches(everything, /\b(\w+)\(\s*&mut run(?:,\s*&(?:base|server))*,?\s*\)/g).filter((name) => name !== "group"), [],
     "webkit_native: run the check from a groups! list, so --only can repeat it");
   const attached = withoutComments(read("third_party/gpui/gpui_platform/tests/attached_macos.rs"));
@@ -3593,7 +3595,7 @@ test("smoke scripts never launch in the foreground or touch live profiles or the
 function localPaths(source, path) {
   const repo = /(?:^|[\s"'=`(])((?:\.\/)?(?:scripts|\.github\/(?:workflows|release|actions)|\.claude\/skills)\/[\w./-]+\.(?:mjs|cjs|js|sh|ps1|py|swift|ya?ml|json|plist|html|png|svg|icns))(?=[\s"'\x60;),:|]|$)/gm;
   const paths = matches(source, repo);
-  for (const action of matches(source, /\buses:\s*\.\/([^\s#"']+)/g)) {
+  for (const action of matches(source, /\buses:\s*\.\/(?:\.agent-check-tools\/)?([^\s#"']+)/g)) {
     if (!action.endsWith(".yml") && !action.endsWith(".yaml")) {
       paths.push(existsSync(join(root, action, "action.yaml")) ? `${action}/action.yaml` : `${action}/action.yml`);
     } else {

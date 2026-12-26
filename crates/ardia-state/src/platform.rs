@@ -103,8 +103,20 @@ impl PlatformCapabilities {
         matches!(self.0, Platform::Linux)
     }
 
+    pub const fn offers_the_safe_choice_as_cancel(self) -> bool {
+        matches!(self.0, Platform::Linux)
+    }
+
     pub const fn file_names_ignore_case(self) -> bool {
         matches!(self.0, Platform::Mac | Platform::Windows)
+    }
+
+    pub const fn mac_key_codes(self) -> bool {
+        self.0.is_mac()
+    }
+
+    pub const fn file_stamps_show_every_change(self) -> bool {
+        matches!(self.0, Platform::Mac | Platform::Linux)
     }
 }
 
@@ -202,7 +214,10 @@ mod tests {
         assert!(!mac.capabilities.async_import_refresh());
         assert!(mac.capabilities.updater_explains_not_set_up());
         assert!(!mac.capabilities.password_app_pairs_by_command());
+        assert!(!mac.capabilities.offers_the_safe_choice_as_cancel());
         assert!(mac.capabilities.file_names_ignore_case());
+        assert!(mac.capabilities.mac_key_codes());
+        assert!(mac.capabilities.file_stamps_show_every_change());
         assert_eq!(mac.chrome.chrome_background, ChromeBackground::LiquidGlass);
         assert_eq!(mac.chrome.floating_kind, FloatingWindowKind::Normal);
         assert!(!mac.chrome.inline_delete_profile_dialog);
@@ -223,7 +238,10 @@ mod tests {
         assert!(windows.capabilities.async_import_refresh());
         assert!(!windows.capabilities.updater_explains_not_set_up());
         assert!(!windows.capabilities.password_app_pairs_by_command());
+        assert!(!windows.capabilities.offers_the_safe_choice_as_cancel());
         assert!(windows.capabilities.file_names_ignore_case());
+        assert!(!windows.capabilities.mac_key_codes());
+        assert!(!windows.capabilities.file_stamps_show_every_change());
         assert!(windows.capabilities.app_saves_frames());
         assert_eq!(windows.chrome.chrome_background, ChromeBackground::Mica);
         assert!(
@@ -250,7 +268,10 @@ mod tests {
         assert!(linux.capabilities.async_import_refresh());
         assert!(!linux.capabilities.updater_explains_not_set_up());
         assert!(linux.capabilities.password_app_pairs_by_command());
+        assert!(linux.capabilities.offers_the_safe_choice_as_cancel());
         assert!(!linux.capabilities.file_names_ignore_case());
+        assert!(!linux.capabilities.mac_key_codes());
+        assert!(linux.capabilities.file_stamps_show_every_change());
         assert!(linux.capabilities.app_saves_frames());
         assert!(!linux.capabilities.window_frames_use_workspace_coordinates());
         assert_eq!(linux.chrome.chrome_background, ChromeBackground::Opaque);

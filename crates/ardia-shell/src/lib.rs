@@ -5,6 +5,7 @@ pub mod engine;
 pub mod host_module;
 pub mod loader;
 pub mod materialize;
+mod platform;
 pub mod quickjs;
 pub mod runtime;
 pub mod scroll_view;

@@ -501,7 +501,7 @@ impl Manager {
                 loaded,
             )
         };
-        let (manifest, launch_pin) = self.runtime_manifest(id, &dir, manifest)?;
+        let (manifest, launch_pin) = self.runtime_manifest(id, &dir, manifest, &loaded)?;
         let effective = {
             let book = self.book.lock();
             let grants = book

@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::fmt;
+use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
 use crate::abi::{
@@ -8,6 +9,10 @@ use crate::abi::{
 use crate::error::{EngineError, EngineResult};
 use crate::platform::loader as platform;
 use crate::services::ServiceName;
+
+#[cfg_attr(unix, path = "unix.rs")]
+#[cfg_attr(not(unix), path = "non_unix.rs")]
+mod modes;
 
 pub const MAC_FRAMEWORK_ENV: &str = "ARDIACORE_FRAMEWORK";
 pub const MAC_FRAMEWORK_NAME: &str = "Chromium Framework";
@@ -157,26 +162,27 @@ pub fn vet(path: &Path) -> Result<PathBuf, Refusal> {
     if !metadata.is_file() {
         return Err(Refusal::NotAFile);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        const WORLD_WRITABLE: u32 = 0o002;
-        const STICKY: u32 = 0o1000;
-        if metadata.permissions().mode() & WORLD_WRITABLE != 0 {
-            return Err(Refusal::WorldWritable(real));
-        }
-        let mut dir = real.parent();
-        while let Some(current) = dir {
-            if let Ok(meta) = std::fs::metadata(current) {
-                let mode = meta.permissions().mode();
-                if mode & WORLD_WRITABLE != 0 && mode & STICKY == 0 {
-                    return Err(Refusal::WorldWritable(current.to_path_buf()));
-                }
-            }
-            dir = current.parent();
-        }
+    if let Some(open) = world_writable(&real, &metadata) {
+        return Err(Refusal::WorldWritable(open));
     }
     Ok(real)
+}
+
+fn world_writable(file: &Path, metadata: &Metadata) -> Option<PathBuf> {
+    const WORLD_WRITABLE: u32 = 0o002;
+    const STICKY: u32 = 0o1000;
+    if modes::mode_of(metadata)? & WORLD_WRITABLE != 0 {
+        return Some(file.to_path_buf());
+    }
+    file.ancestors()
+        .skip(1)
+        .find(|folder| {
+            std::fs::metadata(folder)
+                .ok()
+                .and_then(|metadata| modes::mode_of(&metadata))
+                .is_some_and(|mode| mode & WORLD_WRITABLE != 0 && mode & STICKY == 0)
+        })
+        .map(Path::to_path_buf)
 }
 
 pub struct EngineLibrary {
@@ -444,6 +450,12 @@ mod tests {
             std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o644)).unwrap();
             assert!(
                 matches!(vet(&planted), Err(Refusal::WorldWritable(path)) if path.ends_with("open"))
+            );
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o1777)).unwrap();
+            assert_eq!(
+                vet(&planted),
+                Ok(planted.canonicalize().unwrap()),
+                "a sticky folder only lets a file's owner replace it"
             );
         }
         let _ = std::fs::remove_dir_all(&dir);

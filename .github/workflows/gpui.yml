@@ -1932,14 +1932,20 @@ jobs:
           path: ${{ runner.temp }}/gpui-windows-cache-saved.txt
           overwrite: true
           retention-days: 1
-      - name: Name main's copy of the Windows test cache
+      - name: Name main's copy of the Windows test cache unless a fresh one exists
         id: cache-copy
         if: ${{ success() && steps.env.outputs.save == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
         continue-on-error: true
         env:
           COPY: gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst
-        run: mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"
-      - if: steps.cache-copy.outcome == 'success'
+          WORKFLOW_PATH: .github/workflows/gpui.yml
+          MATCHED_KEY: ${{ steps.env.outputs.matched_key }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ARTIFACT="$COPY" timeout 30 bash .github/actions/rust-env/windows-cache.sh copy-is-fresh; then exit 0; fi
+          mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - if: steps.cache-copy.outputs.ready == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

@@ -10,13 +10,7 @@ mod schema;
 pub(crate) use schema::{look_schema, schema_number};
 
 pub const LOOK_KEYS: [&str; 4] = ["type", "metrics", "layout", "icons"];
-pub const MONO_FAMILY: &str = if cfg!(target_os = "macos") {
-    "Menlo"
-} else if cfg!(windows) {
-    "Consolas"
-} else {
-    "monospace"
-};
+pub const MONO_FAMILY: &str = crate::platform::MONO_FAMILY;
 pub const TYPE_SIZES: [(&str, TypeSize); 7] = [
     ("badge", TypeSize::Badge),
     ("tiny", TypeSize::Tiny),

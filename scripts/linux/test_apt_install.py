@@ -115,16 +115,21 @@ esac
         missing = self.install("tool", DPKG_RC="0", PACKAGE_STATUS="unpacked")
         self.assertLess(missing.index(" dpkg "), missing.index("--with-source"))
 
-    def test_only_verified_alsa_archives_replace_the_build_runner_oss_provider(self):
-        opts = dict(ARDIA_APT_REPLACE_OSS="1", DPKG_RC="0")
+    def test_verified_alsa_archives_always_replace_the_runner_images_oss_provider(self):
         purge = "dpkg --purge --force-depends liboss4-salsa-asound2"
-        self.assertNotIn(purge, self.install("libasound2t64", **opts))
-        self.assertNotIn(purge, self.install("libasound2t64", DPKG_RC="0"))
-        calls = self.install("libasound2t64", **opts)
+        self.assertNotIn(purge, self.install("libasound2t64", DPKG_RC="0"), "without a cache apt-get settles the conflict")
+        calls = self.install("libasound2t64", DPKG_RC="0")
         self.assertIn(purge, calls)
         self.assertLess(calls.index(purge), calls.index("dpkg --force-unsafe-io"))
+        fallback = self.install("libasound2t64")
+        self.assertLess(fallback.index(purge), fallback.index("--with-source"), "the --no-remove fallback can't do it")
+        self.assertNotIn(purge, self.install("libasound2t64", DPKG_RC="0", PACKAGE_STATUS="not-installed"))
         (self.cache / "debs/libasound2t64_1_arm64.deb").write_text("corrupt")
-        self.assertNotIn(purge, self.install("libasound2t64", **opts))
+        self.assertNotIn(purge, self.install("libasound2t64", DPKG_RC="0"))
+
+    def test_other_archives_leave_the_oss_provider_alone(self):
+        self.install("tool")
+        self.assertNotIn("liboss4", self.install("tool", DPKG_RC="0"))
 
     def test_missing_corrupt_stale_and_mismatched_caches_refresh(self):
         self.install("tool")

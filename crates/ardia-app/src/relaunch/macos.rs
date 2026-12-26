@@ -4,6 +4,8 @@ use std::io::PipeReader;
 use std::path::Path;
 use std::process::Command;
 
+pub(crate) const KEEPS_ENV_DATA_DIR: bool = false;
+
 pub(crate) fn available(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "app") && path.is_dir()
 }

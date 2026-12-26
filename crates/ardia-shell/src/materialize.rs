@@ -11,6 +11,7 @@ use gpui::{
 };
 use serde_json::{Value as JsonValue, json};
 
+use crate::platform::{file_address_path, is_windows_drive};
 use crate::runtime::{Coalesce, EventSink};
 use crate::snapshot::{MAX_DEPTH, Node, NodeKind, Snapshot};
 use crate::style::{CompiledStyle, ThemePalette, sanitize_px};
@@ -485,14 +486,6 @@ fn is_http_uri(source: &str) -> bool {
     lower.starts_with("https://") || lower.starts_with("http://")
 }
 
-fn is_windows_drive(path: &str) -> bool {
-    let bytes = path.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
-}
-
 fn local_image_path(source: &str) -> Option<PathBuf> {
     if source.is_empty() || source.len() > MAX_IMAGE_URI_BYTES || source.contains('\0') {
         return None;
@@ -503,13 +496,7 @@ fn local_image_path(source: &str) -> Option<PathBuf> {
     {
         let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
         let decoded = decode_percent_path(stripped)?;
-        #[cfg(windows)]
-        let decoded = decoded
-            .strip_prefix('/')
-            .filter(|rest| is_windows_drive(rest))
-            .map(str::to_owned)
-            .unwrap_or(decoded);
-        let path = PathBuf::from(decoded);
+        let path = PathBuf::from(file_address_path(&decoded));
         return path.is_absolute().then_some(path);
     }
     if source.starts_with('/') || is_windows_drive(source) {

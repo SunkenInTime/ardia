@@ -13,13 +13,15 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
-use super::host::browser::{TabEvent, TabWatch};
+use super::host::browser::{TabEvent, TabWatch, visible_tabs};
 use super::manager::{Manager, ManagerConfig};
 use super::staging;
 use super::ui::{UiOp, UiSink, UiState};
 
 const WAIT: Duration = Duration::from_secs(30);
 const FAKE_SESSION: i64 = 41;
+const DIFF_OVER_LISTING: f64 = 2.8;
+const DIFF_OVER_SERIALISING: f64 = 2.0;
 
 struct StoreEnv {
     store: Arc<BrowserStore>,
@@ -809,6 +811,76 @@ fn bound_shortcuts_dispatch_from_live_key_input_and_release_with_the_plugin(
 }
 
 #[test]
+fn diffing_one_changed_tab_costs_a_small_multiple_of_listing_or_serialising_the_tabs() {
+    let world = World::new();
+    let first = world.active();
+    let open = |background| {
+        let tab = NewTab {
+            background,
+            ..NewTab::default()
+        };
+        let window = world.window.clone();
+        world
+            .host
+            .store()
+            .dispatch(Action::NewTab { window, tab })
+            .unwrap();
+        world.host.store().snapshot()
+    };
+    for _ in 0..799 {
+        open(true);
+    }
+    let before = open(true);
+    world.title(&first, "Docs");
+    let titled = world.host.store().snapshot();
+    let mut regrouped = (*titled).clone();
+    regrouped.groups = Arc::new((*titled.groups).clone());
+    let regrouped = Arc::new(regrouped);
+    let opened = open(false);
+    for (case, from, to, event) in [
+        ("retitled", &before, &titled, "updated"),
+        ("retitled and regrouped", &before, &regrouped, "updated"),
+        ("opened", &titled, &opened, "opened"),
+        ("closed", &opened, &titled, "closed"),
+    ] {
+        let [mut listing, mut serialising, mut diffing] = [Duration::MAX; 3];
+        for _ in 0..7 {
+            let started = Instant::now();
+            let listed = visible_tabs(to, false);
+            listing = listing.min(started.elapsed());
+            assert_eq!(listed.len(), to.tabs.len());
+            let started = Instant::now();
+            let bytes: usize = to
+                .tabs
+                .values()
+                .map(|tab| serde_json::to_vec(tab.as_ref()).unwrap().len())
+                .sum();
+            serialising = serialising.min(started.elapsed());
+            assert!(bytes > to.tabs.len());
+            let mut watch = TabWatch::default();
+            watch.prime(from, false);
+            let started = Instant::now();
+            let events = watch.changes(to, false);
+            diffing = diffing.min(started.elapsed());
+            assert!(
+                events.iter().any(|sent| sent.name() == event),
+                "{case}: {events:?}"
+            );
+        }
+        for (control, took, bound) in [
+            ("listing", listing, DIFF_OVER_LISTING),
+            ("serialising", serialising, DIFF_OVER_SERIALISING),
+        ] {
+            let ratio = diffing.as_secs_f64() / took.as_secs_f64().max(f64::MIN_POSITIVE);
+            assert!(
+                ratio < bound,
+                "diffing one {case} tab took {ratio:.1}x as long as {control} every tab"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_tab_stream_reports_opens_updates_activation_and_closes() {
     let world = World::new();
     let first = world.active();
@@ -835,12 +907,7 @@ fn the_tab_stream_reports_opens_updates_activation_and_closes() {
         .tab
         .unwrap();
     let snapshot = world.host.store().snapshot();
-    let started = Instant::now();
     let events = watch.changes(&snapshot, false);
-    assert!(
-        started.elapsed() < Duration::from_millis(16),
-        "diffing a commit into tab events fits in a frame"
-    );
     assert!(
         events
             .iter()

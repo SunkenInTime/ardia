@@ -231,6 +231,17 @@ class DeckPullTest {
     }
 
     @Test
+    fun aTabThatOpensBeforeThePictureIsReadyIsNotPulled() {
+        pull.begin()
+        transition.placeOfPulledPage = { place.copy(tab = place.tab.copy(id = "t2")) }
+        pictureIsReady()
+        assertNull(transition.active)
+        pull.by(300f)
+        pull.end()
+        assertEquals("the swipe still opens the tabs", 1, opened)
+    }
+
+    @Test
     fun aCaughtPageStaysWhereItIsUntilTheFingerMoves() {
         pull.begin()
         pictureIsReady()

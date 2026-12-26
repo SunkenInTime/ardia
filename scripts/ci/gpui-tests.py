@@ -135,6 +135,11 @@ MACOS_HEADLESS_HARNESSES = frozenset({
 })
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
 MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
+MACOS_WEBKIT_NATIVE_PARTS = ("videos", "framed-videos", "last", "pages")
+MACOS_HARNESS_PARTS = {
+    ("ardia-ui", "scale"): ("ARDIA_SCALE_PART", MACOS_SCALE_PARTS),
+    ("ardia-app", "webkit_native"): ("ARDIA_WEBKIT_NATIVE_PART", MACOS_WEBKIT_NATIVE_PARTS),
+}
 WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
 MACOS_ENGINE_PROBES = "ardia-engine/integration/macos::"
@@ -1850,7 +1855,8 @@ def run_harness_binary(exe, manifest_dir, selector=None, *, xvfb_display=None, c
     command = [str(exe)]
     if selector is not None:
         command.append(selector)
-    label = f"harness {selector or exe.name}"
+    parts = [env_extra[name] for name, _ in MACOS_HARNESS_PARTS.values() if name in (env_extra or {})]
+    label = " ".join(["harness", selector or exe.name, *parts])
     if xvfb_display is not None:
         env["GPUI_ATTACHED_REQUIRE_DISPLAY"] = "1"
         command = ["xvfb-run", "-n", str(xvfb_display), "-s", "-screen 0 1280x1024x24 -noreset", *command]
@@ -3871,14 +3877,13 @@ def split_macos_harnesses(harnesses):
     return headless, own_lane, serial, attached
 
 
-def headless_lanes(executables, headless, **options):
+def harness_lanes(executables, pairs, **options):
     lanes = []
-    for pair in headless:
-        if pair == MACOS_RENDERER_FREE_SCALE and "ARDIA_SCALE_SESSION_DIR" not in os.environ:
-            lanes += [
-                [harness_job(executables, pair, env_extra={"ARDIA_SCALE_PART": part}, **options)]
-                for part in MACOS_SCALE_PARTS
-            ]
+    for pair in pairs:
+        whole = pair == MACOS_RENDERER_FREE_SCALE and "ARDIA_SCALE_SESSION_DIR" in os.environ
+        if pair in MACOS_HARNESS_PARTS and not whole:
+            name, parts = MACOS_HARNESS_PARTS[pair]
+            lanes += [[harness_job(executables, pair, env_extra={name: part}, **options)] for part in parts]
         else:
             lanes.append([harness_job(executables, pair, **options)])
     return lanes
@@ -3940,8 +3945,9 @@ def can_overlap_attached(job, kinds):
 
 
 class MacosTests:
-    def __init__(self, pool, listing, workers, native, packages, targets, *, filter_inventory=False):
+    def __init__(self, pool, webkit, listing, workers, native, packages, targets, *, filter_inventory=False):
         self.native = native
+        self.webkit = webkit
         self.pool = pool
         self.listing = listing
         self.workers = workers
@@ -3954,7 +3960,7 @@ class MacosTests:
         self.attached = None
         self.deferred = [] if MACOS_ATTACHED_HARNESSES.intersection(targets) else None
         self.lanes = {}
-        self.visual = {}
+        self.streamed = {}
         self.selectors = None
         self.listed = {}
         self.binaries = {}
@@ -3999,19 +4005,23 @@ class MacosTests:
             self.queue.add(jobs)
             self.early.extend(self.workers.submit(self.run, self.queue.work) for _ in range(min(2, len(jobs))))
 
+    def stream_lanes(self, pool, commands, pairs):
+        for pair in pairs:
+            for lane in harness_lanes(commands, [pair], cancelled=self.cancelled):
+                self.streamed.setdefault(pair, []).append((lane, pool.submit(self.run, run_lane, lane)))
+
     def start(self, pair, executable, kinds):
         if self.deferred is not None and "test" in kinds and pair in self.targets and pair != MACOS_RENDERER_FREE_SCALE:
             self.deferred.append((self.start, pair, executable, kinds))
             return
         if "test" in kinds and pair in self.targets and pair in MACOS_HEADLESS_HARNESSES:
-            for lane in headless_lanes(self.executables, [pair], cancelled=self.cancelled):
-                self.visual.setdefault(pair, []).append((lane, self.pool.submit(self.run, run_lane, lane)))
+            self.stream_lanes(self.pool, self.executables, [pair])
         elif "test" in kinds and pair == MACOS_APP_HARNESS:
             commands = macos_harness_commands([pair], self.executables)
             _, own, serial, _ = split_macos_harnesses(commands)
-            for lane in [serial, *([item] for item in own)]:
-                jobs = [harness_job(commands, item, cancelled=self.cancelled) for item in lane]
-                self.lanes[lane[0]] = (lane, self.pool.submit(self.run, run_lane, jobs))
+            jobs = [harness_job(commands, item, cancelled=self.cancelled) for item in serial]
+            self.lanes[serial[0]] = (serial, self.pool.submit(self.run, run_lane, jobs))
+            self.stream_lanes(self.webkit, commands, own)
         else:
             entry = (*pair, kinds, *executable)
             result = macos_libtest_jobs(
@@ -4080,13 +4090,13 @@ class MacosTests:
                 ignored.update(skipped)
         return jobs, expected, ignored
 
-    def headless(self, commands, pairs):
+    def own_lanes(self, commands, pairs):
         lanes = []
         for pair in pairs:
-            if pair not in self.visual:
-                lanes.extend(headless_lanes(commands, [pair], cancelled=self.cancelled))
+            if pair not in self.streamed:
+                lanes.extend(harness_lanes(commands, [pair], cancelled=self.cancelled))
             else:
-                for lane, future in self.visual[pair]:
+                for lane, future in self.streamed[pair]:
                     lanes.append(lane if future.cancel() else [future.result])
         return lanes
 
@@ -4120,10 +4130,12 @@ def run_macos(packages, output, *, run_visual=False, run_attached=False, all_tes
         raise ValueError("macos: --all-tests and --focused-only cannot both be set")
     targets = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     cpus = os.cpu_count() or 4
+    webkit_lanes = len(MACOS_OWN_LANE_HARNESSES) - 1 + len(MACOS_WEBKIT_NATIVE_PARTS)
     with ThreadPoolExecutor(max_workers=min(3, max(1, cpus // 2))) as pool, \
+            ThreadPoolExecutor(max_workers=min(webkit_lanes, max(1, cpus // 2))) as webkit, \
             ThreadPoolExecutor(max_workers=min(2, cpus)) as workers, ThreadPoolExecutor(max_workers=1) as listing, \
             ThreadPoolExecutor(max_workers=1) as native:
-        streaming = MacosTests(pool, listing, workers, native, packages, targets, filter_inventory=focused_only)
+        streaming = MacosTests(pool, webkit, listing, workers, native, packages, targets, filter_inventory=focused_only)
         try:
             run_macos_tests(packages, output, streaming, all_tests=all_tests, **options)
         except BaseException:
@@ -4182,7 +4194,7 @@ def run_macos_tests(
 
     clippy_crates = planner_cfg_helpers().macos_clippy_crates(packages) if macos_clippy and clippy_target_dir is None else []
     macos_linting = None
-    foreground_lanes = [streaming.lane(harnesses, [pair]) for pair in own_lane]
+    foreground_lanes = streaming.own_lanes(harnesses, own_lane)
     if serial:
         foreground_lanes.append(streaming.lane(harnesses, serial))
 
@@ -4209,7 +4221,7 @@ def run_macos_tests(
             wait_for_ffmpeg()
             for pair in attached:
                 run_harness_binary(*harnesses[pair])
-        lanes = foreground_lanes + streaming.headless(harnesses, headless)
+        lanes = foreground_lanes + streaming.own_lanes(harnesses, headless)
         passed = run_lanes([streaming.guard_lane(lane) for lane in lanes], beside=run_selected, reserved=cpus - workers)
         if streaming.errors:
             raise streaming.errors[0]

@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use parking_lot::Mutex;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 mod system;
 
+pub(crate) use crate::native_messaging_probe::LAUNCH_PROBE;
+pub use crate::native_messaging_probe::{Probe, launch_props};
 pub use crate::platform::native_messaging::*;
 use stamp::{TargetFingerprint, observe_target};
 pub use system::{
@@ -20,35 +21,6 @@ pub const MANAGED_DIGESTS: &str = ".ardia-managed-digests.json";
 pub const SYNC_STAMP: &str = ".ardia-native-messaging-stamp.json";
 pub const ACTIVATION_RESYNC_DELAY: Duration = Duration::from_secs(2);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
-const MAX_COUNTED: usize = 16;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Probe {
-    pub found: usize,
-    pub registered: usize,
-    pub kept_theirs: usize,
-    pub missing: usize,
-    pub unusable: usize,
-}
-
-impl Probe {
-    pub fn props(&self) -> Map<String, Value> {
-        let count = |n: usize| json!(n.min(MAX_COUNTED));
-        Map::from_iter([
-            ("native_messaging_hosts".to_owned(), count(self.found)),
-            (
-                "native_messaging_registered".to_owned(),
-                count(self.registered),
-            ),
-            (
-                "native_messaging_kept_theirs".to_owned(),
-                count(self.kept_theirs),
-            ),
-            ("native_messaging_missing".to_owned(), count(self.missing)),
-            ("native_messaging_unusable".to_owned(), count(self.unusable)),
-        ])
-    }
-}
 
 pub fn host_name_is_valid(name: &str) -> bool {
     !name.is_empty()
@@ -421,13 +393,4 @@ pub(crate) fn probe(dir: &Path, hosts: &BTreeMap<String, Vec<u8>>, unusable: usi
         }
     }
     probe
-}
-
-pub(crate) static LAUNCH_PROBE: Mutex<Option<Probe>> = Mutex::new(None);
-
-pub fn launch_props() -> Map<String, Value> {
-    LAUNCH_PROBE
-        .lock()
-        .map(|probe| probe.props())
-        .unwrap_or_default()
 }

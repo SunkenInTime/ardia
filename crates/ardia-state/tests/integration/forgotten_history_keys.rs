@@ -1,8 +1,9 @@
-use crate::common::World;
+use crate::common::{World, reloaded};
 use ardia_state::BrowserState;
 use ardia_state::actions::Action;
 use ardia_state::closed::{
-    HistoryKeys, can_undo_clear, drop_history_keys_in_use, history_keys_to_clear,
+    HistoryKeys, can_undo_clear, cleared_histories_of, drop_history_keys_in_use,
+    history_keys_to_clear, without_left_histories,
 };
 use ardia_state::ids::{IdGen, TabId, WindowId};
 use ardia_state::model::TabPin;
@@ -103,6 +104,42 @@ fn a_clear_names_every_tab_of_closed_tabs_windows_and_groups() {
         assert!(sent.contains(&tab.to_string()), "{tab} isn't in {sent:?}");
     }
     assert_eq!(first_lost_history(&w, &keys), None);
+}
+
+#[test]
+fn everything_a_clear_names_waits_through_a_relaunch_until_the_engine_has_forgotten_it() {
+    let mut w = World::new();
+    let window = w.open();
+    let profile = w.default_profile();
+    let lone = w.open_tab(&window, "https://lone.example/");
+    let grouped = w.open_tab(&window, "https://grouped.example/");
+    let group = w
+        .act(Action::CreateGroup {
+            tabs: vec![grouped.clone()],
+            name: "Group".into(),
+        })
+        .group
+        .expect("a group");
+    let kept = w.open_tab(&window, "https://kept.example/");
+    w.close(&[&lone]);
+    w.act(Action::CloseGroup { group });
+    let other = w.open();
+    let many: Vec<TabId> = (0..600)
+        .map(|n| w.open_tab(&other, &format!("https://inside-{n}.example/")))
+        .collect();
+    w.act(Action::CloseWindow { window: other });
+    assert_eq!(cleared_histories_of(&w.state, &profile), []);
+    let keys = clear(&mut w, &window);
+    w.state = reloaded(&w.state, w.now);
+    let waiting = cleared_histories_of(&w.state, &profile);
+    for tab in many.iter().chain([&lone, &grouped]) {
+        let named = (profile.clone(), tab.to_string());
+        assert!(waiting.contains(&named), "{tab} doesn't wait");
+    }
+    assert!(!waiting.contains(&(profile.clone(), kept.to_string())));
+    assert_eq!(waiting.len(), sent(&w.state, &keys).len());
+    let forgotten = without_left_histories(&w.state, &waiting).expect("rows went");
+    assert_eq!(cleared_histories_of(&forgotten, &profile), []);
 }
 
 #[test]

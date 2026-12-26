@@ -5,6 +5,8 @@ use std::path::Path;
 pub(crate) mod busy;
 #[cfg(unix)]
 pub(crate) mod unix;
+#[cfg(any(windows, test))]
+pub(crate) mod version_file;
 
 use crate::platform::plugin_fs as platform;
 pub use platform::is_reparse;

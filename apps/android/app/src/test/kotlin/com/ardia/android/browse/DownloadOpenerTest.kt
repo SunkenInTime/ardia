@@ -148,8 +148,8 @@ class DownloadOpenerTest {
         assertTrue("the list is gone before it has faded out", listIsAlive)
     }
 
-    private fun tap(record: DownloadRecord) {
-        opener.tap(record)
+    private fun tap(record: DownloadRecord, listed: List<DownloadRecord> = listOf(record)) {
+        opener.tap(record, listed)
         settle()
     }
 
@@ -215,8 +215,8 @@ class DownloadOpenerTest {
         assertEquals("image/jpeg", opened().single().type)
     }
 
-    private fun opensAs(record: DownloadRecord): String? {
-        tap(record)
+    private fun opensAs(record: DownloadRecord, listed: List<DownloadRecord> = listOf(record)): String? {
+        tap(record, listed)
         threads.submit {}.get(20, TimeUnit.SECONDS)
         settle()
         return opened().singleOrNull()?.data?.lastPathSegment
@@ -253,6 +253,30 @@ class DownloadOpenerTest {
         showList()
         assertEquals("20", opensAs(downloaded("two spaces.txt", 100, 110)))
         assertEquals("21", opensAs(downloaded("two spaces.txt", 200, 210)))
+    }
+
+    @Test
+    fun aDeletedDownloadsRowDoesNotOpenANewerFileWithItsName() {
+        media.answer.countDown()
+        val old = downloaded("report.pdf", 100, 110)
+        val new = downloaded("report.pdf", 500, 510)
+        stored("report.pdf", 20, addedSeconds = 501)
+        showList()
+        assertEquals("20", opensAs(new, listOf(new, old)))
+        assertEquals(emptyList<String>(), notices)
+        assertNull(opensAs(old, listOf(new, old)))
+        assertEquals(listOf("This file isn\u2019t in Downloads anymore"), notices)
+        stored("report (1).pdf", 21, addedSeconds = 101)
+        assertEquals("its own file wins", "21", opensAs(old, listOf(new, old)))
+        val next = downloaded("report (1).pdf", 98, 105)
+        assertNull("the file of another row", opensAs(old, listOf(new, next, old)))
+        stored("report.pdf", 20, addedSeconds = 9_000)
+        assertEquals("a file whose time changed still opens", "20", opensAs(old, listOf(new, next, old)))
+        val right = downloaded("report.pdf", 111, 115)
+        stored("report.pdf", 22, addedSeconds = 110)
+        assertEquals("22", opensAs(right, listOf(right, old)))
+        media.files -= "report (1).pdf"
+        assertNull("one right after the other", opensAs(old, listOf(right, old)))
     }
 
     @Test

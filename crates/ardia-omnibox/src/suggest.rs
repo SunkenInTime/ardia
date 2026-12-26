@@ -2144,6 +2144,30 @@ mod tests {
         assert_eq!(listed, 1, "{:?}", result.items);
     }
 
+    fn suggesting_over_indexing_a_tenth(
+        typed: &str,
+        rows: &[PageRow<'_>],
+        check: impl Fn(&SuggestionResult),
+    ) -> f64 {
+        let index = SuggestionIndex::build(rows.iter().copied(), Vec::new());
+        let engines = built_in_engines();
+        let options = SuggestOptions::new(&engines[0], NOW);
+        let tenth = &rows[..rows.len() / 10];
+        let mut best = [std::time::Duration::MAX; 2];
+        for _ in 0..7 {
+            let unqueried = index.clone();
+            let started = std::time::Instant::now();
+            let result = build_suggestions(typed, &unqueried, &[], &options);
+            best[0] = best[0].min(started.elapsed());
+            check(&result);
+            let started = std::time::Instant::now();
+            let indexed = SuggestionIndex::build(tenth.iter().copied(), Vec::new());
+            best[1] = best[1].min(started.elapsed());
+            assert_eq!(indexed.len(), tenth.len());
+        }
+        best[0].as_secs_f64() / best[1].as_secs_f64().max(f64::MIN_POSITIVE)
+    }
+
     #[test]
     fn large_histories_under_one_host_stay_fast_with_a_typed_slash() {
         let urls: Vec<String> = (0..20_000)
@@ -2159,20 +2183,12 @@ mod tests {
                 last_visit: NOW,
             })
             .collect();
-        let index = SuggestionIndex::build(rows, Vec::new());
-        let engines = built_in_engines();
-        let started = std::time::Instant::now();
-        let result = build_suggestions(
-            "example.com/team1",
-            &index,
-            &[],
-            &SuggestOptions::new(&engines[0], NOW),
-        );
-        assert!(!result.completion.is_empty());
+        let ratio = suggesting_over_indexing_a_tenth("example.com/team1", &rows, |result| {
+            assert!(!result.completion.is_empty());
+        });
         assert!(
-            started.elapsed().as_millis() < 500,
-            "{:?}",
-            started.elapsed()
+            ratio < 1.2,
+            "suggesting took {ratio:.3}x as long as indexing a tenth of the rows"
         );
     }
 
@@ -3237,20 +3253,12 @@ mod tests {
                 last_visit: NOW,
             })
             .collect();
-        let index = SuggestionIndex::build(rows, Vec::new());
-        let engines = built_in_engines();
-        let started = std::time::Instant::now();
-        let result = build_suggestions(
-            "site19999",
-            &index,
-            &[],
-            &SuggestOptions::new(&engines[0], NOW),
-        );
-        assert!(result.items.len() <= 8);
+        let ratio = suggesting_over_indexing_a_tenth("site19999", &rows, |result| {
+            assert!(result.items.len() <= 8);
+        });
         assert!(
-            started.elapsed().as_millis() < 500,
-            "{:?}",
-            started.elapsed()
+            ratio < 0.04,
+            "suggesting took {ratio:.3}x as long as indexing a tenth of the rows"
         );
     }
 

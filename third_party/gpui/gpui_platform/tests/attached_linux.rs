@@ -599,6 +599,7 @@ mod linux_host {
         keys_nobody_holds_follow_the_pointer_out_of_ardia_and_back(&host, &platform, &engine);
         a_key_grab_never_activates_the_window_under_the_pointer(&host, &platform, &engine);
         a_popup_borrows_the_keyboard_from_another_app(&host, &platform, &engine);
+        a_release_waits_for_what_the_server_sends_after_it(&host, &platform, &engine);
         input_waiting_after_a_late_frame_goes_before_the_hosts_work(&host, &platform, &engine);
         if window_manager_runs(&engine) {
             assert!(
@@ -3354,6 +3355,84 @@ mod linux_host {
             .unwrap()
             .value32()
             .and_then(|mut values| values.next())
+    }
+
+    fn a_release_waits_for_what_the_server_sends_after_it(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        const A: u8 = 38;
+        const S: u8 = 39;
+        const DOWN: u8 = xproto::KEY_PRESS_EVENT;
+        const UP: u8 = xproto::KEY_RELEASE_EVENT;
+        let (window, xid) = open_window(platform, 9301);
+        host.pump_until(|| is_viewable(engine, xid), "the window to map");
+        let heard = Rc::new(RefCell::new(String::new()));
+        window.on_input(Box::new({
+            let heard = heard.clone();
+            move |input| {
+                let (sign, key) = match input {
+                    PlatformInput::KeyDown(event) => ("+", event.keystroke.key),
+                    PlatformInput::KeyUp(event) => ("-", event.keystroke.key),
+                    _ => return DispatchEventResult::default(),
+                };
+                heard.borrow_mut().push_str(&format!("{sign}{key} "));
+                DispatchEventResult::default()
+            }
+        }));
+        let root = engine.setup().roots[0].root;
+        type Key = (u8, u8, u32);
+        let hears = |first: Key, later: &[Key], expected: &str| {
+            let keys = later.to_vec();
+            let server = std::thread::spawn(move || {
+                let (server, _) = x11rb::connect(None).expect("a connection that sends keys");
+                let send = |(response_type, detail, time)| {
+                    let key = xproto::KeyPressEvent {
+                        response_type,
+                        detail,
+                        time,
+                        root,
+                        event: xid,
+                        same_screen: true,
+                        ..Default::default()
+                    };
+                    server
+                        .send_event(false, xid, xproto::EventMask::NO_EVENT, key)
+                        .unwrap();
+                    server.sync().unwrap();
+                };
+                server.grab_server().unwrap();
+                send(first);
+                std::thread::sleep(Duration::from_millis(50));
+                keys.into_iter().for_each(send);
+                server.ungrab_server().unwrap();
+                server.sync().unwrap();
+            });
+            host.pump_until(|| server.is_finished(), "the keys to be sent");
+            host.pump_until(|| heard.borrow().len() >= expected.len(), "every key");
+            host.pump_for(Duration::from_millis(50));
+            assert_eq!(heard.take(), expected, "{first:?} {later:?}");
+        };
+        hears((DOWN, A, 1000), &[(DOWN, S, 1100)], "+a +s ");
+        hears((UP, S, 1400), &[(DOWN, S, 1400)], "+s ");
+        hears((UP, A, 1420), &[(UP, S, 1420)], "-a -s ");
+        hears((DOWN, A, 1500), &[(UP, A, 1540)], "+a -a ");
+        hears((DOWN, A, 1600), &[(DOWN, S, 1610)], "+a +s ");
+        hears(
+            (UP, A, 1660),
+            &[(DOWN, A, 1660), (UP, S, 1680), (DOWN, S, 1680)],
+            "+a +s ",
+        );
+        hears((UP, A, 1700), &[(DOWN, S, 1700)], "-a +s ");
+        hears((UP, S, 1800), &[(UP, S, 1900)], "-s -s ");
+        hears(
+            (DOWN, A, 2000),
+            &[(UP, A, 2000), (DOWN, A, 2000), (UP, A, 2000)],
+            "+a -a +a -a ",
+        );
+        drop(window);
+        host.pump_for(Duration::from_millis(50));
     }
 
     fn focus_window(host: &PollLoop, engine: &RustConnection, xid: xproto::Window) {

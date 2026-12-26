@@ -2217,7 +2217,6 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     const setup = build.steps.find((step) => step.name === "Prepare sticky disk, dev packages and Rust toolchains");
     assert.equal(setup.env?.ARDIA_APT_CACHE, "${{ env.STICKY_ROOT }}/build-apt");
     assert.equal(setup.env.ARDIA_APT_OFFLINE, "1");
-    assert.equal(setup.env.ARDIA_APT_REPLACE_OSS, "1");
     assert.match(setup.run, /apt-install\.sh libxcb1-dev[\s\S]*libasound2t64 libasound2-dev libssl-dev pkg-config lld mold/);
     assert.doesNotMatch(JSON.stringify(build.steps), /xvfb|mesa-vulkan-drivers|gnome-keyring|gpui-linux-dev-packages|release\.sh|flatpak|fetch-engine|actions\/ubo|actions\/cache/);
     const upload = build.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));
@@ -4295,7 +4294,7 @@ test("Windows builds use their Cargo profile for both cache selection and prunin
     assert.equal(steps[save].with.cache_path, "~/.cargo/registry/index\n~/.cargo/git/db\ntarget\n");
     assert.equal(steps.find((step) => step.id === "env").with.cache_path, steps[save].with.cache_path);
     const copies = steps.filter((step) => step.id === "cache-copy");
-    assert.deepEqual(copies.map((step) => step.run), ['mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"']);
+    assert.deepEqual(copies.map((step) => step.run.match(/\btarget\b.*/g)), [['target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"']]);
     assert.doesNotMatch(JSON.stringify(steps.slice(save + 1).filter((step) => !copies.includes(step))), /(?<!core-rs\/)\btarget\b/);
     assert.equal(steps[save].env.ZSTD_CLEVEL, "1");
     const cratesRestore = steps.find((step) => step.id === "crates-cache");
@@ -5322,8 +5321,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   const androidSteps = doc.jobs.android.steps;
   assert.equal(androidSteps.find((step) => step.name === "Checkout Rust workspace for XCFramework build"), undefined);
   const androidPrebuilt = androidSteps.find((step) => step.id === "prebuilt");
-  assert.ok(androidPrebuilt.with.key.includes("${{ needs.changes.outputs.mobile_lock_hash }}"));
-  assert.ok(!androidPrebuilt.with.key.includes("'Cargo.lock'"));
+  assert.equal(androidPrebuilt.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
   const androidRustEnv = androidSteps.find((step) => step.id === "env");
   assert.equal(androidRustEnv.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
   assert.equal(androidRustEnv.with.cache_window_hours, "24");

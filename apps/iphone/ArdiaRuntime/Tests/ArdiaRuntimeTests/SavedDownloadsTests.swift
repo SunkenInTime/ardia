@@ -12,9 +12,21 @@ import Testing
     var createdAt: TimeInterval = 105
   }
 
+  private static func row(
+    _ name: String, id: String = "a", from started: Int64, to finished: Int64, state: MobileDownloadState = .finished
+  ) -> DownloadRecord {
+    DownloadRecord(
+      id: id, sourceUrl: "", fileName: cleanFileName(name: name), mimeType: nil, expectedBytes: 3, receivedBytes: 3, state: state,
+      failure: nil, startedMs: started * 1000, finishedMs: finished * 1000)
+  }
+
   private func listed(
     _ files: [Saved], recordedAs name: String, from started: Int64 = 100, to finished: Int64 = 110, state: MobileDownloadState = .finished
   ) throws -> String? {
+    try opened(files, rows: [Self.row(name, from: started, to: finished, state: state)]).first ?? nil
+  }
+
+  private func opened(_ files: [Saved], rows: [DownloadRecord]) throws -> [String?] {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -23,10 +35,7 @@ import Testing
       try Data(count: 7).write(to: path)
       try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSince1970: file.createdAt)], ofItemAtPath: path.path(percentEncoded: false))
     }
-    let record = DownloadRecord(
-      id: "a", sourceUrl: "", fileName: cleanFileName(name: name), mimeType: nil, expectedBytes: 3, receivedBytes: 3, state: state,
-      failure: nil, startedMs: started * 1000, finishedMs: finished * 1000)
-    return LiveLibrarySource.items([record], savedIn: directory).first?.fileURL?.lastPathComponent
+    return LiveLibrarySource.items(rows, savedIn: directory).map { $0.fileURL?.lastPathComponent }
   }
 
   @Test func everyFinishedDownloadHasItsFile() throws {
@@ -47,6 +56,16 @@ import Testing
     let files = [Saved(name: "a  b.txt"), Saved(name: "a   b.txt", createdAt: 205)]
     #expect(try listed(files, recordedAs: "a b.txt") == "a  b.txt")
     #expect(try listed(files, recordedAs: "a b.txt", from: 200, to: 210) == "a   b.txt")
+  }
+
+  @Test func aDeletedDownloadsRowDoesNotOpenANewerFileWithItsName() throws {
+    let rows = [Self.row("report.pdf", id: "new", from: 500, to: 510), Self.row("report.pdf", id: "old", from: 100, to: 110)]
+    #expect(try opened([Saved(name: "report.pdf", createdAt: 505)], rows: rows) == ["report.pdf", nil])
+    #expect(try opened([Saved(name: "report.pdf", createdAt: 9_000)], rows: rows) == ["report.pdf", "report.pdf"], "restored files still open")
+    let next = [Self.row("report.pdf", id: "new", from: 111, to: 115), rows[1]]
+    #expect(try opened([Saved(name: "report.pdf", createdAt: 110.5)], rows: next) == ["report.pdf", nil], "one right after the other")
+    let failed = [Self.row("report.pdf", id: "new", from: 500, to: 510, state: .failed), rows[1]]
+    #expect(try opened([Saved(name: "report.pdf", createdAt: 505)], rows: failed) == [nil, "report.pdf"])
   }
 
   @Test func anotherFileNeverOpensInstead() throws {

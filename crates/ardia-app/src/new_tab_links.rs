@@ -303,9 +303,7 @@ impl AppCoordinator {
                     );
                     return false;
                 }
-                if late.is_none_or(|(_, seq)| crate::peek_links::last_mouse_up().seq == seq) {
-                    crate::peek_links::spend_mouse_up();
-                }
+                crate::peek_links::spend_mouse_up_of(late.map(|(_, seq)| seq));
                 if !self.activate_link_tab(target) {
                     log::warn!("The matching tab disappeared while closing {engine_tab}");
                     self.dispatch_quietly(Action::NewTab {
@@ -335,10 +333,7 @@ impl AppCoordinator {
                         if disposition == "window" {
                             ardia_telemetry::counts::count("shift_click_window_peeks");
                         }
-                        if late.is_none_or(|(_, seq)| crate::peek_links::last_mouse_up().seq == seq)
-                        {
-                            crate::peek_links::spend_mouse_up();
-                        }
+                        crate::peek_links::spend_mouse_up_of(late.map(|(_, seq)| seq));
                         if late.is_some() {
                             self.keep_clicked_container(&peek, container);
                         }

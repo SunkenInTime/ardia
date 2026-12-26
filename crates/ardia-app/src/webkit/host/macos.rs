@@ -78,7 +78,7 @@ impl PageHost for AppCoordinator {
             .is_some_and(|t| t.live.can_go_back)
     }
 
-    fn new_tab_click(&self, held: u8) -> Option<u8> {
+    fn new_tab_click(&self, held: u8) -> Option<crate::webkit::NewTabClick> {
         crate::webkit::links::new_tab_click(held, self.clock_now())
     }
 

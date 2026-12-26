@@ -66,6 +66,57 @@ pub enum DownloadsChange {
     Reset,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredFile {
+    pub name: String,
+    pub made_ms: i64,
+}
+
+const CLOCK_SLACK_MS: i64 = 1000;
+
+fn made_during(row: &DownloadRecord, file: &StoredFile) -> bool {
+    row.finished_ms.is_some_and(|finished| {
+        file.made_ms >= row.started_ms.saturating_sub(CLOCK_SLACK_MS)
+            && file.made_ms <= finished.saturating_add(CLOCK_SLACK_MS)
+    })
+}
+
+#[must_use]
+pub fn saved_file(
+    record: &DownloadRecord,
+    listed: &[DownloadRecord],
+    files: &[StoredFile],
+) -> Option<u32> {
+    let fits = |file: &StoredFile| made_during(record, file);
+    let anothers = |file: &StoredFile| {
+        let name = clean_file_name(&file.name);
+        let later =
+            |row: &DownloadRecord| (row.started_ms, &row.id) > (record.started_ms, &record.id);
+        listed.iter().any(|row| {
+            row.id != record.id
+                && row.state == DownloadState::Finished
+                && row.file_name == name
+                && made_during(row, file)
+                && (record.file_name != name || !fits(file) || later(row))
+        })
+    };
+    let mut named = Vec::new();
+    let mut alike = Vec::new();
+    for (index, file) in files.iter().enumerate().filter(|(_, f)| !anothers(f)) {
+        if file.name == record.file_name {
+            named.push((index, fits(file)));
+        } else if fits(file) {
+            alike.push(index);
+        }
+    }
+    let mine = named.iter().find(|(_, fits)| *fits).or(named.first());
+    let found = match (mine, alike.as_slice()) {
+        (Some((index, _)), _) | (None, [index]) => *index,
+        _ => return None,
+    };
+    u32::try_from(found).ok()
+}
+
 fn from_row(row: &Row<'_>) -> rusqlite::Result<DownloadRecord> {
     Ok(DownloadRecord {
         id: row.get(0)?,
@@ -219,3 +270,7 @@ pub fn shorten_finished_addresses(tx: &Transaction<'_>) -> StoreResult<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "saved_file_tests.rs"]
+mod saved_file_tests;

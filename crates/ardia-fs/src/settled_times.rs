@@ -1,6 +1,21 @@
 use std::fs::Metadata;
 use std::time::{Duration, SystemTime};
 
+#[cfg(unix)]
+#[path = "settled_times/unix.rs"]
+mod platform;
+#[cfg(not(unix))]
+#[path = "settled_times/non_unix.rs"]
+mod platform;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+pub(crate) use platform::newest_of;
+use platform::newest_time;
+#[cfg(windows)]
+pub(crate) use windows::newest_of;
+
 pub const FILE_TIME_STEP: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug)]
@@ -26,40 +41,6 @@ impl AskedAt {
                 .is_ok_and(|age| age >= FILE_TIME_STEP)
         })
     }
-}
-
-#[cfg(unix)]
-fn newest_time(meta: &Metadata) -> Option<SystemTime> {
-    use std::os::unix::fs::MetadataExt;
-    newest_of(
-        (meta.mtime(), meta.mtime_nsec()),
-        (meta.ctime(), meta.ctime_nsec()),
-    )
-}
-
-#[cfg(unix)]
-pub(crate) fn newest_of(modified: (i64, i64), changed: (i64, i64)) -> Option<SystemTime> {
-    let (seconds, nanos) = modified.max(changed);
-    let since = Duration::new(u64::try_from(seconds).ok()?, u32::try_from(nanos).ok()?);
-    SystemTime::UNIX_EPOCH.checked_add(since)
-}
-
-#[cfg(windows)]
-pub(crate) fn newest_of(meta: &Metadata, change_time: i64) -> Option<SystemTime> {
-    const TICKS_A_SECOND: u64 = 10_000_000;
-    const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
-    let ticks = u64::try_from(change_time).ok()?;
-    let since = Duration::new(
-        (ticks / TICKS_A_SECOND).checked_sub(SECONDS_FROM_1601_TO_1970)?,
-        (ticks % TICKS_A_SECOND) as u32 * 100,
-    );
-    let changed = SystemTime::UNIX_EPOCH.checked_add(since)?;
-    Some(newest_time(meta)?.max(changed))
-}
-
-#[cfg(not(unix))]
-fn newest_time(meta: &Metadata) -> Option<SystemTime> {
-    meta.modified().ok()
 }
 
 #[cfg(any(test, feature = "test-hooks"))]

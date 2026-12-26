@@ -17,6 +17,14 @@ pub(crate) fn names_data_dir(config: &CoordinatorConfig) -> bool {
     config.scratch || config.data_dir_from_env
 }
 
+fn keeps_data_dir(config: &CoordinatorConfig, keeps_env: bool) -> bool {
+    if keeps_env {
+        names_data_dir(config)
+    } else {
+        config.scratch
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelaunchFlags(pub(crate) Vec<String>);
 
@@ -53,11 +61,7 @@ impl RelaunchTarget {
         Self::new(
             program,
             config.data_dir.as_deref()?,
-            if ardia_platform::OsKind::current().is_mac() {
-                config.scratch
-            } else {
-                names_data_dir(config)
-            },
+            keeps_data_dir(config, platform::KEEPS_ENV_DATA_DIR),
             config.background,
             &config.relaunch_flags,
         )

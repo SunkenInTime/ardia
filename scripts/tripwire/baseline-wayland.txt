@@ -50,9 +50,9 @@ disk	file	ardia_app::platform::folder_watch::paths::existing_ancestor
 disk	file	ardia_app::plugins::after_update::take_quit_stops
 disk	file	ardia_app::plugins::folders::is_absent
 disk	file	ardia_app::plugins::folders::read_regular_capped
-disk	file	ardia_app::private_folder::ensure
-disk	file	ardia_app::private_folder::swappable_by_others
-disk	file	ardia_app::private_folder::tighten
+disk	file	ardia_app::private_folder::platform::ensure
+disk	file	ardia_app::private_folder::platform::swappable_by_others
+disk	file	ardia_app::private_folder::platform::tighten
 disk	file	ardia_app::webui_import::import_for_start
 disk	file	ardia_fs::atomic::fstat_at::<&std::os::fd::owned::OwnedFd, &&std::ffi::os_str::OsStr>
 disk	file	ardia_fs::atomic::open_at::<&std::os::fd::owned::OwnedFd, &&std::ffi::os_str::OsStr>

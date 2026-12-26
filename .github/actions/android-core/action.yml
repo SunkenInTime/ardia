@@ -1,0 +1,31 @@
+name: Android Rust core
+description: Restores the finished Android Rust core that main built from the same sources with the mobile-ci profile.
+inputs:
+  lock_hash:
+    description: What scripts/ci/mobile-lock-hash.py prints for the checkout.
+    required: true
+  fallback_artifact:
+    description: "When the cache has no such core, look for the copy mobile-core.yml uploaded on main: true or false."
+    required: false
+    default: "false"
+outputs:
+  cache-hit:
+    value: ${{ (steps.cache.outputs.cache-hit == 'true' || steps.copy.outputs.restored == 'true') && 'true' || 'false' }}
+  cache-primary-key:
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: packages/mobile-core/android/core
+        key: mobile-core-android-prebuilt-arm64-mobile-ci-v1-${{ inputs.lock_hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/mobile/build-android-core.sh', 'scripts/lib/cargo-path.sh', 'packages/mobile-core/android/uniffi.toml', 'packages/mobile-core/android/core.properties', 'crates/ardia-mobile/**', 'crates/ardia-flight-recorder/**', 'crates/ardia-mobile-store/**', 'crates/ardia-mobile-sync/**', 'crates/ardia-mobile-ux/**', 'crates/ardia-browsing-core/**', 'crates/ardia-omnibox/**', 'crates/ardia-content-rules/**', 'crates/ardia-theme/**', 'crates/ardia-sync-merge/**', 'crates/ardia-sync-protocol/**', 'crates/ardia-uniffi-bindgen/**', 'packages/core-rs/**', 'packages/core/src/tlds.ts', 'packages/core/src/bangList.json') }}
+    - id: copy
+      name: Fetch main's copy of a core the cache lost
+      if: inputs.fallback_artifact == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        ARTIFACT: ${{ steps.cache.outputs.cache-primary-key }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "$GITHUB_ACTION_PATH/fetch.sh" || echo "::warning::Could not fetch main's copy of the Android core, so it is built again"

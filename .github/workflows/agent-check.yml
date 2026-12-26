@@ -94,6 +94,7 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: .agent-check-tools
           sparse-checkout: |
+            /.github/actions/android-core/
             /scripts/ci/
             /scripts/linux/apt-install.sh
           sparse-checkout-cone-mode: false
@@ -230,6 +231,20 @@ jobs:
           python_cmd=python3
           if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
           "$python_cmd" -I .agent-check-tools/scripts/ci/gpui-cache-times.py restore "$AGENT_SHA" "${CARGO_TARGET_DIR:-target}/gpui-source-times.json"
+      - id: android
+        name: Does the command need the Android Rust core
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: .agent-check-tools/scripts/ci/agent-check-android.sh plan | tee -a "$GITHUB_OUTPUT"
+      - id: android-core
+        if: steps.android.outputs.needed == 'true'
+        continue-on-error: true
+        uses: ./.agent-check-tools/.github/actions/android-core
+        with:
+          lock_hash: ${{ steps.android.outputs.lock_hash }}
+          fallback_artifact: "true"
+      - name: Drop the Android core unless it matches the sources
+        if: steps.android.outputs.needed == 'true'
+        run: .agent-check-tools/scripts/ci/agent-check-android.sh verify
       - id: node
         name: Does the command need Node
         run: .agent-check-tools/scripts/ci/agent-check-node.sh | tee -a "$GITHUB_OUTPUT"
@@ -300,7 +315,7 @@ jobs:
           retention-days: 3
       - name: Discard local sticky disk writes
         if: always() && steps.sticky_reader.outcome == 'success'
-        run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux
+        run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux stop-leftovers
 
   cleanup:
     name: Delete the scratch branch

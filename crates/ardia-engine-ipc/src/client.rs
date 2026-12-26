@@ -262,6 +262,11 @@ mod tests {
     use super::*;
     use crate::surface::SurfaceHandle;
 
+    const ROOM_AFTER: Duration = Duration::from_millis(200);
+    const PROMPT: Duration = Duration::from_millis(20);
+    const TRIES: usize = 10;
+    const HANG_GUARD: Duration = Duration::from_secs(10);
+
     fn navigate(tab: u64) -> Command {
         Command::Navigate {
             tab,
@@ -327,30 +332,55 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_full_queue_refuses_at_once_instead_of_waiting_for_the_engine() {
+    fn arrives_within<T>(limit: Duration, answers: &Receiver<T>) -> Option<T> {
+        let started = Instant::now();
+        loop {
+            match answers.try_recv() {
+                Ok(answer) => return Some(answer),
+                Err(TryRecvError::Empty) if started.elapsed() < limit => std::thread::yield_now(),
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn answer_before_the_queue_has_room() -> Option<(
+        EngineClient,
+        HostSide,
+        Result<CommandSeq, BackpressureError>,
+    )> {
         let (mut client, host) = connect(2, 4);
         assert_eq!(client.submit_command(navigate(1)), Ok(CommandSeq(1)));
         assert_eq!(client.submit_command(navigate(2)), Ok(CommandSeq(2)));
-        let started = Instant::now();
+        let (begun_tx, begun_rx) = sync_channel(1);
         let (done_tx, done_rx) = sync_channel(1);
         std::thread::spawn(move || {
-            let refused = client.submit_command(navigate(3));
-            let _ = done_tx.try_send((client, refused));
+            let _ = begun_tx.try_send(());
+            let started = Instant::now();
+            let answer = client.submit_command(navigate(3));
+            let prompt = started.elapsed() < PROMPT;
+            let _ = done_tx.try_send((client, answer, prompt));
         });
-        let mut finished = done_rx.try_recv();
-        while matches!(finished, Err(TryRecvError::Empty))
-            && started.elapsed() < Duration::from_secs(2)
-        {
-            std::thread::yield_now();
-            finished = done_rx.try_recv();
-        }
         assert!(
-            started.elapsed() < Duration::from_millis(50),
-            "submit_command waited on a full queue"
+            arrives_within(HANG_GUARD, &begun_rx).is_some(),
+            "the submitting thread never started"
         );
-        let Ok((mut client, refused)) = finished else {
-            unreachable!("submit_command never returned on a full queue")
+        if let Some((client, answer, prompt)) = arrives_within(ROOM_AFTER, &done_rx) {
+            return prompt.then_some((client, host, answer));
+        }
+        assert!(host.commands.try_recv().is_ok());
+        assert!(
+            arrives_within(HANG_GUARD, &done_rx).is_some(),
+            "submit_command never returned"
+        );
+        None
+    }
+
+    #[test]
+    fn a_full_queue_refuses_at_once_instead_of_waiting_for_the_engine() {
+        let Some((mut client, host, refused)) =
+            (0..TRIES).find_map(|_| answer_before_the_queue_has_room())
+        else {
+            unreachable!("submit_command never answered promptly while the queue was full")
         };
         assert_eq!(refused, Err(BackpressureError::Full(navigate(3))));
         assert!(host.commands.try_recv().is_ok());

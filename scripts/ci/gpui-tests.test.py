@@ -643,7 +643,7 @@ class CoverageTest(unittest.TestCase):
                 patch.object(gpui, "run_libtest_job", side_effect=fake_run), \
                 contextlib.redirect_stdout(io.StringIO()):
             streaming = gpui.MacosTests(
-                pool,
+                pool, pool,
                 listing,
                 workers,
                 native,
@@ -2132,6 +2132,14 @@ class RunnerTest(unittest.TestCase):
             gpui.run_harness_binary(exe, self.scratch, xvfb_display=99, capture_output=True)
         self.assertEqual(out.getvalue(), f"==> harness {exe.name} ended after 31.5s\n")
 
+    def test_a_harness_part_is_named_in_its_time_and_its_failure(self):
+        for name, parts in gpui.MACOS_HARNESS_PARTS.values():
+            with patch.object(gpui, "run_logged", return_value=(1, "FAIL a check\n")), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                    self.assertRaisesRegex(ValueError, f"^harness probe {parts[0]} failed "):
+                gpui.run_harness_binary(Path("probe"), self.scratch, capture_output=True, env_extra={name: parts[0]})
+            self.assertRegex(out.getvalue(), f"^==> harness probe {parts[0]} ended after ")
+
     def test_linux_timer_waits_leave_every_cpu_worker_to_other_tests(self):
         waits = [
             "shutdown_exit::a_healthy_quit_logs_no_step_as_unfinished",
@@ -3328,7 +3336,8 @@ class RunnerTest(unittest.TestCase):
         exe = Path(sys.executable)
         for name in names:
             (self.scratch / name).write_text(
-                "import os\nwith open(__file__ + '.pid', 'x') as output: output.write(str(os.getpid()))"
+                "import os\npart = os.environ.get('ARDIA_WEBKIT_NATIVE_PART', '')\n"
+                "with open(f'{__file__}{part}.pid', 'x') as output: output.write(str(os.getpid()))"
             )
         report = self.scratch / "macos.json"
         workspace = {"ardia-app": {"manifest_path": str(directory.parents[1] / "Cargo.toml"), "targets": []}}
@@ -3342,7 +3351,10 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(build.call_args.args[1], [target])
         self.assertEqual(build.call_args.kwargs["target_flags"], ["--test", "macos_harnesses"])
         listing.assert_not_called()
-        self.assertEqual(len({(self.scratch / f"{name}.pid").read_text() for name in names}), len(names))
+        processes = [name for name in names if name != "webkit_native"]
+        processes += [f"webkit_native{part}" for part in gpui.MACOS_WEBKIT_NATIVE_PARTS]
+        self.assertCountEqual([path.stem for path in self.scratch.glob("*.pid")], processes)
+        self.assertEqual(len({(self.scratch / f"{name}.pid").read_text() for name in processes}), len(processes))
         result = json.loads(report.read_text())
         for key in ("expected", "passed"):
             self.assertCountEqual(result[key], [f"ardia-app/{name}/@harness" for name in names])
@@ -3364,7 +3376,8 @@ class RunnerTest(unittest.TestCase):
         self.assertIn(("ardia-app", "hosted_input"), serial)
         self.assertIn(("ardia-app", "native_windows"), serial)
 
-        concurrent = threading.Barrier(len(own_lane) + 2, timeout=5)
+        foreground_lanes = len(own_lane) - 1 + len(gpui.MACOS_WEBKIT_NATIVE_PARTS) + 1
+        concurrent = threading.Barrier(foreground_lanes + 1, timeout=5)
         foreground = [name for _, name in serial]
         headless_started = threading.Barrier(len(headless) + 1, timeout=5)
         scale_session = gpui.os.environ.get("ARDIA_SCALE_SESSION_DIR")
@@ -3372,7 +3385,7 @@ class RunnerTest(unittest.TestCase):
 
         def libtest(*args, **kwargs):
             self.assertFalse(kwargs.pop("cancelled").is_set())
-            self.assertEqual(len(kwargs.pop("reserved_lanes")), 3)
+            self.assertEqual(len(kwargs.pop("reserved_lanes")), foreground_lanes)
             self.assertEqual(kwargs, {"workers": 3, "race_limit": 1})
             headless_started.wait()
             concurrent.wait()
@@ -3383,6 +3396,8 @@ class RunnerTest(unittest.TestCase):
             name = selector or exe.name
             if name in ("webkit_native", "webkit_tab_stores", foreground[0]):
                 concurrent.wait()
+            if name == "webkit_native":
+                self.note(("webkit part", options["env_extra"]["ARDIA_WEBKIT_NATIVE_PART"]))
             if exe.name in {name for _, name in headless}:
                 part = options.get("env_extra", {}).get("ARDIA_SCALE_PART")
                 if exe.name == "scale":
@@ -3399,13 +3414,13 @@ class RunnerTest(unittest.TestCase):
         run_lanes = gpui.run_lanes
 
         def check_lanes(lanes, *, beside, reserved):
-            self.assertEqual(reserved, 3)
+            self.assertEqual(reserved, foreground_lanes)
             self.assertEqual(self.events, [("clippy",), ("ffmpeg",), ("harness", "attached_macos")])
             self.assertEqual([len(lane) for lane in lanes if len(lane) > 1], [len(serial)])
             return run_lanes(lanes, beside=beside, reserved=reserved)
 
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
-            stack.enter_context(patch.object(gpui.os, "cpu_count", return_value=6))
+            stack.enter_context(patch.object(gpui.os, "cpu_count", return_value=foreground_lanes + 3))
             stack.enter_context(patch.object(gpui, "run_lanes", side_effect=check_lanes))
             stack.enter_context(patch.object(gpui, "build_all_tests", return_value=(executables, standard)))
             stack.enter_context(patch.object(gpui, "list_libtests", side_effect=[[], ["a"]]))
@@ -3418,14 +3433,17 @@ class RunnerTest(unittest.TestCase):
                 ["ardia-app", "ardia-engine", "ardia-ui"], self.scratch / "macos.json",
                 all_tests=True, run_visual=True, run_attached=True, macos_clippy=True,
             )
-        order = [e[1] if e[0] == "harness" else e[0] for e in self.events if e[0] != "scale part"]
+        order = [e[1] if e[0] == "harness" else e[0] for e in self.events if e[0] not in ("scale part", "webkit part")]
         self.assertEqual(order[:3], ["clippy", "ffmpeg", "attached_macos"])
         self.assertEqual([name for name in order if name in foreground], foreground)
         self.assertCountEqual(order[3:-1], [
-            "libtest", "webkit_native", "webkit_tab_stores", *foreground, "shots", "appkit_main_thread", "framework_load",
+            "libtest", *["webkit_native"] * len(gpui.MACOS_WEBKIT_NATIVE_PARTS), "webkit_tab_stores", *foreground,
+            "shots", "appkit_main_thread", "framework_load",
             *(["scale"] * (1 if scale_session is not None else len(gpui.MACOS_SCALE_PARTS))),
         ])
         self.assertEqual(order[-1], "finished")
+        self.assertCountEqual(
+            [e[1] for e in self.events if e[0] == "webkit part"], gpui.MACOS_WEBKIT_NATIVE_PARTS)
         parts = sorted(e[1] for e in self.events if e[0] == "scale part")
         self.assertEqual(parts, [None] if scale_session is not None else sorted(gpui.MACOS_SCALE_PARTS))
         result = json.loads((self.scratch / "macos.json").read_text())
@@ -3482,7 +3500,7 @@ class RunnerTest(unittest.TestCase):
                             ("interrupt", KeyboardInterrupt), ("attached", ValueError)):
             with self.subTest(case=case), contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
                 together = threading.Barrier(2, timeout=5)
-                overlap = threading.Barrier(len(parallel) + 2, timeout=5)
+                overlap = threading.Barrier(len(parallel) + len(gpui.MACOS_WEBKIT_NATIVE_PARTS) + 1, timeout=5)
                 finished = threading.Event()
                 self.events.clear()
 
@@ -3703,6 +3721,8 @@ class RunnerTest(unittest.TestCase):
                 complete = threading.Event()
                 release = threading.Event()
                 calls = []
+                webkit = threading.Barrier(1 + len(gpui.MACOS_WEBKIT_NATIVE_PARTS), timeout=5)
+                webkit_together = threading.Event()
 
                 def harness(exe, folder, selector=None, **options):
                     if exe.name == attached[1]:
@@ -3711,7 +3731,10 @@ class RunnerTest(unittest.TestCase):
                     else:
                         self.assertTrue(attached not in order or complete.is_set())
                         started.set()
-                    calls.append(selector or exe.name)
+                        if selector in ("webkit_native", "webkit_tab_stores"):
+                            webkit.wait()
+                            webkit_together.set()
+                    calls.append(options.get("env_extra", {}).get("ARDIA_WEBKIT_NATIVE_PART", selector or exe.name))
                     return ""
 
                 def build(*args, on_executable, **options):
@@ -3722,8 +3745,10 @@ class RunnerTest(unittest.TestCase):
                         self.assertFalse(started.is_set())
                     release.set()
                     self.assertTrue(started.wait(5))
+                    self.assertTrue(webkit_together.wait(5), "every WebKit lane starts during the build")
                     return built, []
 
+                stack.enter_context(patch.object(gpui.os, "cpu_count", return_value=12))
                 stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=build))
                 stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=harness))
                 ffmpeg = stack.enter_context(patch.object(gpui, "wait_for_ffmpeg"))
@@ -3731,7 +3756,8 @@ class RunnerTest(unittest.TestCase):
                 gpui.run_macos(["ardia-app"], output, all_tests=True, run_attached=attached in order)
                 self.assertEqual(ffmpeg.call_count, int(attached in order))
                 commands = gpui.macos_harness_commands(order, built)
-                self.assertCountEqual(calls, [name for _, name in commands])
+                names = [name for _, name in commands if name != "webkit_native"]
+                self.assertCountEqual(calls, [*names, *gpui.MACOS_WEBKIT_NATIVE_PARTS])
                 ids = {f"{pkg}/{name}/@harness" for pkg, name in commands}
                 self.assertEqual(json.loads(output.read_text()), gpui.report(ids, set(), ids))
                 gpui.verify(output)
@@ -3796,9 +3822,9 @@ class RunnerTest(unittest.TestCase):
                             future.result(timeout=5)
                         for future in stream.early:
                             future.result(timeout=5)
-                        for _, future in stream.visual[("ardia-ui", "scale")]:
+                        for _, future in stream.streamed[("ardia-ui", "scale")]:
                             future.result(timeout=5)
-                        self.assertEqual(set(stream.visual), {("ardia-ui", "scale")})
+                        self.assertEqual(set(stream.streamed), {("ardia-ui", "scale")})
                         self.assertFalse(stream.lanes)
                         self.assertCountEqual(listed, itertools.product(packages, (True, False)))
                         self.assertCountEqual(scales, gpui.MACOS_SCALE_PARTS)
@@ -4031,7 +4057,7 @@ class RunnerTest(unittest.TestCase):
         for session in ("", "/tmp/scale-session"):
             with patch.dict(gpui.os.environ, {"ARDIA_SCALE_SESSION_DIR": session}):
                 with patch.object(gpui, "harness_job", return_value="job") as job:
-                    self.assertEqual(gpui.headless_lanes({}, [pair]), [["job"]])
+                    self.assertEqual(gpui.harness_lanes({}, [pair]), [["job"]])
                     job.assert_called_once_with({}, pair)
         if gpui.os.name != "nt":
             for failure, cancel in ((gpui.subprocess.TimeoutExpired("clippy", 2400), False), (KeyboardInterrupt(), False), (KeyboardInterrupt(), True)):
@@ -4099,6 +4125,40 @@ class RunnerTest(unittest.TestCase):
         declared = re.search(r"const SCALE_PARTS: &\[&str\] = &\[([^\]]*)\];", source)
         self.assertIsNotNone(declared)
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', declared.group(1))), gpui.MACOS_SCALE_PARTS)
+
+    def test_the_webkit_native_parts_run_every_check_group_exactly_once(self):
+        source = (gpui.REPO / "crates/ardia-app/tests/macos_harnesses/webkit_native.rs").read_text(encoding="utf-8")
+        lists = {
+            name: re.findall(r"(\w+)\(", body)
+            for name, body in re.findall(r"const (\w+): &\[Group\] =\s*groups!\[(.*?)\];", source, re.DOTALL)
+        }
+        self.assertEqual(len(lists), len(re.findall(r"= *\s*groups!\[", source)))
+        self.assertTrue(all(lists.values()))
+        groups = [group for names in lists.values() for group in names]
+        self.assertCountEqual(groups, set(groups))
+        table = re.search(r"const GROUP_PARTS: [^=]+= &\[(.*?)\];", source, re.DOTALL).group(1)
+        parts = re.findall(r'\("([\w-]+)", (\w+)\)', table)
+        self.assertCountEqual([name for _, name in parts], set(lists) - {"RESTORED_GROUPS"})
+        pages = re.search(r'const PAGES_PART: &str = "([\w-]+)";', source).group(1)
+        self.assertCountEqual([pages, *(part for part, _ in parts)], gpui.MACOS_WEBKIT_NATIVE_PARTS)
+        everything = source[source.index("pub fn run() -> i32"):]
+        self.assertEqual(everything.count("in RESTORED_GROUPS {"), 1)
+        self.assertRegex(
+            everything,
+            r"if part\.is_none\(\) \{\s*for \(_, group\) in GROUP_PARTS\.iter\(\)\.flat_map\(\|\(_, groups\)\| \*groups\) \{\s*group\(",
+        )
+        self.assertLess(everything.index("let _own_folder = match keep_files_apart("), everything.index("serve()"))
+        self.assertIn('for name in ["ARDIA_DATA_DIR", "TMPDIR"] {', source)
+
+    def test_the_autoplay_name_still_picks_every_autoplay_case(self):
+        source = (gpui.REPO / "crates/ardia-app/tests/macos_harnesses/webkit_native.rs").read_text(encoding="utf-8")
+        name = "a_blocked_site_plays_only_what_somebody_asks_for"
+        autoplay = re.findall(r"fn (\w+)\(\s*run: &mut Run,\s*base: &str,?\s*\) \{\s*let cases = \[(.*?)\];\n", source, re.DOTALL)
+        self.assertEqual(len(autoplay), source.count("videos_play_as_expected(run, base, &cases)"))
+        self.assertEqual([group for group, _ in autoplay if name not in group], [])
+        self.assertEqual(sum(len(re.findall(r'"on an? \w+ site ', cases)) for _, cases in autoplay), 8)
+        groups = "".join(re.findall(r"groups!\[(.*?)\]", source, re.DOTALL))
+        self.assertCountEqual(re.findall(rf"\w*{name}\w*", groups), [group for group, _ in autoplay])
 
     def test_macos_clippy_runs_beside_the_test_build_and_finishes_before_any_test(self):
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):

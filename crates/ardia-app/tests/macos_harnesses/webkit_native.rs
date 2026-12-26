@@ -688,42 +688,46 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
         }
     }
 
+    type VideoCase = (bool, &'static str, [Option<bool>; 3], &'static str);
+
+    const WAITS: [Option<bool>; 3] = [Some(false), Some(true), Some(false)];
+
     fn a_blocked_site_plays_only_what_somebody_asks_for(run: &mut Run, base: &str) {
-        let is = |tab: &TabId, code: &str| {
-            evaluated_on(tab, &format!("post('result', String({code}))"))
-                .is_some_and(|said| said.contains("true"))
-        };
-        let playing = "document.body.dataset.playing === 'true'";
-        let settled = |tab: &TabId, done: &str| {
-            let done = wait(12, || is(tab, done));
-            let _ = wait(1, || false);
-            done.then(|| is(tab, playing))
-        };
-        let allowed = [Some(true); 3];
-        let waits = [Some(false), Some(true), Some(false)];
-        for (blocked, kind, expected, check) in [
+        let cases = [
             (
                 false,
                 "",
-                allowed,
+                [Some(true); 3],
                 "on an allowed site a video opened inside the page, Play and the next one all play",
             ),
             (
                 true,
                 "",
-                waits,
+                WAITS,
                 "on a blocked site a video opened inside the page and the next one wait, and Play starts it",
             ),
             (
                 true,
                 "#closed",
-                waits,
+                WAITS,
                 "on a blocked site a video in a closed shadow root waits like one in the page",
             ),
             (
                 true,
+                "#hurried",
+                WAITS,
+                "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
+            ),
+        ];
+        videos_play_as_expected(run, base, &cases);
+    }
+
+    fn a_blocked_site_plays_only_what_somebody_asks_for_in_a_frame(run: &mut Run, base: &str) {
+        let cases = [
+            (
+                true,
                 "#framed",
-                waits,
+                WAITS,
                 "on a blocked site a press in a shadow root that moved into a frame doesn't start a video on the page",
             ),
             (
@@ -738,19 +742,35 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                 [Some(true), None, None],
                 "on a blocked site a press in a frame starts the video in the shadow root that moved there with it",
             ),
-            (
-                true,
-                "#hurried",
-                waits,
-                "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
-            ),
-            (
-                true,
-                "#sources",
-                [None, Some(true), Some(true)],
-                "on a blocked site a video somebody chose resumes after its first source failed",
-            ),
-        ] {
+        ];
+        videos_play_as_expected(run, base, &cases);
+    }
+
+    fn a_blocked_site_plays_only_what_somebody_asks_for_after_a_failed_source(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let cases = [(
+            true,
+            "#sources",
+            [None, Some(true), Some(true)],
+            "on a blocked site a video somebody chose resumes after its first source failed",
+        )];
+        videos_play_as_expected(run, base, &cases);
+    }
+
+    fn videos_play_as_expected(run: &mut Run, base: &str, cases: &[VideoCase]) {
+        let is = |tab: &TabId, code: &str| {
+            evaluated_on(tab, &format!("post('result', String({code}))"))
+                .is_some_and(|said| said.contains("true"))
+        };
+        let playing = "document.body.dataset.playing === 'true'";
+        let settled = |tab: &TabId, done: &str| {
+            let done = wait(12, || is(tab, done));
+            let _ = wait(1, || false);
+            done.then(|| is(tab, playing))
+        };
+        for &(blocked, kind, expected, check) in cases {
             site_settings::remember_policy(
                 "native-test",
                 base,
@@ -3367,7 +3387,6 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         a_page_left_on_screen_leaves_its_reopened_tab_alone(base),
         a_helper_ends_with_ardia_in_the_middle_of_a_list(base),
         a_quit_waits_for_the_rule_files(base),
-        a_blocked_site_plays_only_what_somebody_asks_for(base),
         theme_removals_resample_the_page(base),
         an_early_stop_ends_only_the_load_it_was_pressed_for(base, server),
         a_history_step_over_a_running_load_keeps_its_place(base, server),
@@ -3376,9 +3395,63 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         worker_opener_follows_native_visibility(base),
     ];
 
+    const VIDEO_GROUPS: &[Group] = groups![a_blocked_site_plays_only_what_somebody_asks_for(base)];
+
+    const FRAMED_VIDEO_GROUPS: &[Group] = groups![
+        a_blocked_site_plays_only_what_somebody_asks_for_in_a_frame(base),
+        a_blocked_site_plays_only_what_somebody_asks_for_after_a_failed_source(base),
+    ];
+
+    const PAGES_PART: &str = "pages";
+    const GROUP_PARTS: &[(&str, &[Group])] = &[
+        ("last", LAST_GROUPS),
+        ("videos", VIDEO_GROUPS),
+        ("framed-videos", FRAMED_VIDEO_GROUPS),
+    ];
+
+    fn wanted_part() -> Result<Option<String>, String> {
+        let Ok(part) = std::env::var("ARDIA_WEBKIT_NATIVE_PART") else {
+            return Ok(None);
+        };
+        let names: Vec<&str> = std::iter::once(PAGES_PART)
+            .chain(GROUP_PARTS.iter().map(|(name, _)| *name))
+            .collect();
+        if names.contains(&part.as_str()) {
+            Ok(Some(part))
+        } else {
+            Err(format!(
+                "FAIL ARDIA_WEBKIT_NATIVE_PART={part:?} is none of {names:?}"
+            ))
+        }
+    }
+
+    fn keep_files_apart(part: &str) -> std::io::Result<crate::common::OwnFolder> {
+        let root = std::env::temp_dir().join("ardia-webkit-native-parts");
+        let folder = crate::common::own_folder(&root, part)?;
+        for name in ["ARDIA_DATA_DIR", "TMPDIR"] {
+            unsafe { std::env::set_var(name, folder.path()) };
+        }
+        Ok(folder)
+    }
+
     fn run_only(wanted: &str, run: &mut Run, base: &str, server: &Server) -> Result<(), String> {
-        let groups: Vec<Group> = [RESTORED_GROUPS, LAST_GROUPS].concat();
+        let groups: Vec<Group> = [
+            RESTORED_GROUPS,
+            LAST_GROUPS,
+            VIDEO_GROUPS,
+            FRAMED_VIDEO_GROUPS,
+        ]
+        .concat();
         let chosen = crate::common::named(&groups, wanted)?;
+        run_alone(chosen, run, base, server)
+    }
+
+    fn run_alone<'a>(
+        chosen: impl IntoIterator<Item = &'a Group>,
+        run: &mut Run,
+        base: &str,
+        server: &Server,
+    ) -> Result<(), String> {
         let first = TabId::new("native-only-first");
         let opened = page::open(spec(&first, format!("{base}/strict"), &Seen::default())).is_some();
         let rules_ready = wait(20, || {
@@ -3403,6 +3476,20 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
     }
 
     pub fn run() -> i32 {
+        let part = match wanted_part() {
+            Ok(part) => part,
+            Err(problem) => {
+                eprintln!("{problem}");
+                return 2;
+            }
+        };
+        let _own_folder = match keep_files_apart(part.as_deref().unwrap_or("all")) {
+            Ok(folder) => folder,
+            Err(problem) => {
+                eprintln!("no folder of its own for this run: {problem}");
+                return 1;
+            }
+        };
         unsafe {
             let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
             let _: bool = msg_send![app, setActivationPolicy: 2isize];
@@ -3437,8 +3524,16 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
             passed: 0,
         };
         let base = format!("http://127.0.0.1:{}", server.port);
-        if let Some(wanted) = crate::common::only() {
-            if let Err(problem) = run_only(&wanted, &mut run, &base, &server) {
+        let part_groups = GROUP_PARTS
+            .iter()
+            .find(|(name, _)| part.as_deref() == Some(*name));
+        let alone = match (crate::common::only(), part_groups) {
+            (Some(wanted), _) => Some(run_only(&wanted, &mut run, &base, &server)),
+            (None, Some((_, groups))) => Some(run_alone(*groups, &mut run, &base, &server)),
+            (None, None) => None,
+        };
+        if let Some(ran) = alone {
+            if let Err(problem) = ran {
                 eprintln!("{problem}");
                 let _ = std::fs::remove_dir_all(&scratch);
                 return 2;
@@ -4647,8 +4742,10 @@ true"#,
             );
         }
 
-        for (_, group) in LAST_GROUPS {
-            group(&mut run, &base, &server);
+        if part.is_none() {
+            for (_, group) in GROUP_PARTS.iter().flat_map(|(_, groups)| *groups) {
+                group(&mut run, &base, &server);
+            }
         }
         report(&run, &scratch)
     }

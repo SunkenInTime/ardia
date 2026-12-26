@@ -743,10 +743,9 @@ jobs:
           nohup bash "$RUNNER_TEMP/sdk-install.sh" "$sdk" "$ndk" "$RUNNER_TEMP/sdk-install.log" "$RUNNER_TEMP/sdk-install.rc" </dev/null >/dev/null 2>&1 &
           echo "$!" > "$RUNNER_TEMP/sdk-install.pid"
       - id: prebuilt
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        uses: ./.github/actions/android-core
         with:
-          path: packages/mobile-core/android/core
-          key: mobile-core-android-prebuilt-arm64-mobile-ci-v1-${{ needs.changes.outputs.mobile_lock_hash }}-${{ hashFiles('rust-toolchain.toml', 'scripts/mobile/build-android-core.sh', 'scripts/lib/cargo-path.sh', 'packages/mobile-core/android/uniffi.toml', 'packages/mobile-core/android/core.properties', 'crates/ardia-mobile/**', 'crates/ardia-flight-recorder/**', 'crates/ardia-mobile-store/**', 'crates/ardia-mobile-sync/**', 'crates/ardia-mobile-ux/**', 'crates/ardia-browsing-core/**', 'crates/ardia-omnibox/**', 'crates/ardia-content-rules/**', 'crates/ardia-theme/**', 'crates/ardia-sync-merge/**', 'crates/ardia-sync-protocol/**', 'crates/ardia-uniffi-bindgen/**', 'packages/core-rs/**', 'packages/core/src/tlds.ts', 'packages/core/src/bangList.json') }}
+          lock_hash: ${{ needs.changes.outputs.mobile_lock_hash }}
       - id: env
         if: steps.prebuilt.outputs.cache-hit != 'true'
         uses: ./.github/actions/rust-env
@@ -851,6 +850,16 @@ jobs:
         with:
           path: packages/mobile-core/android/core
           key: ${{ steps.prebuilt.outputs.cache-primary-key }}
+      - name: Keep a copy for when the cache loses it
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.prebuilt.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.prebuilt.outputs.cache-primary-key }}
+          path: packages/mobile-core/android/core
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
       - name: Script and page footer tests
         if: steps.prebuilt.outputs.cache-hit == 'true'
         run: |

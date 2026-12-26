@@ -65,6 +65,12 @@ pub struct WebKitNavigation {
     pub theme_color: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NewTabClick {
+    pub keys: u8,
+    pub seq: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum WebKitEvent {
     Navigation(WebKitNavigation),
@@ -90,7 +96,7 @@ pub enum WebKitEvent {
         held: String,
         url: String,
         background: bool,
-        click: Option<u8>,
+        click: Option<NewTabClick>,
     },
     OpenUrl {
         url: String,

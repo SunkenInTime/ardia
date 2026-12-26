@@ -46,7 +46,7 @@ impl PageDelegate {
         configuration: &WKWebViewConfiguration,
         url: String,
         chosen: Disposition,
-        click: Option<u8>,
+        click: Option<crate::NewTabClick>,
     ) -> Option<Retained<WKWebView>> {
         let mtm = MainThreadMarker::new()?;
         let profile = self.ivars().profile.borrow().clone();
@@ -440,7 +440,7 @@ pub(super) fn held_keys(action: &WKNavigationAction) -> u8 {
     })
 }
 
-fn click_of(action: &WKNavigationAction, chosen: Disposition) -> Option<u8> {
+fn click_of(action: &WKNavigationAction, chosen: Disposition) -> Option<crate::NewTabClick> {
     if chosen == Disposition::Popup || !user_initiated(action) {
         return None;
     }

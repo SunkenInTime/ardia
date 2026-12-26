@@ -1,3 +1,5 @@
+use parking_lot::Mutex;
+
 use super::*;
 use crate::platform::native_messaging::sync_at_launch_with;
 

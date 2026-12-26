@@ -280,6 +280,28 @@ fn the_waiter_runs_only_once_every_copy_of_the_lifeline_is_gone() {
 }
 
 #[test]
+fn only_macos_drops_a_data_dir_named_by_the_environment() {
+    assert_eq!(
+        platform::KEEPS_ENV_DATA_DIR,
+        !ardia_platform::OsKind::current().is_mac()
+    );
+    for (scratch, data_dir_from_env, kept, dropped) in [
+        (false, false, false, false),
+        (false, true, true, false),
+        (true, false, true, true),
+        (true, true, true, true),
+    ] {
+        let config = CoordinatorConfig {
+            scratch,
+            data_dir_from_env,
+            ..CoordinatorConfig::default()
+        };
+        assert_eq!(keeps_data_dir(&config, true), kept);
+        assert_eq!(keeps_data_dir(&config, false), dropped);
+    }
+}
+
+#[test]
 fn a_missing_relative_or_empty_target_is_not_offered() {
     let dir = tempfile::tempdir().unwrap();
     for program in [PathBuf::from("ardia"), dir.path().join("missing.app")] {

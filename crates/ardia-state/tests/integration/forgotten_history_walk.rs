@@ -2,7 +2,8 @@ use crate::common::World;
 use crate::forgotten_history_keys::{cleared_by, first_lost_history, sent};
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::closed::{
-    HistoryKeys, can_undo_clear, recently_closed_to_clear, without_left_histories,
+    HistoryKeys, can_undo_clear, cleared_histories_of, recently_closed_to_clear,
+    without_left_histories,
 };
 use ardia_state::ids::{IdGen, ProfileId, TabId};
 use ardia_state::model::{Millis, TabPin};
@@ -237,10 +238,10 @@ impl Place {
             now: self.now,
         };
         w.try_act(action).ok()?;
-        let before = &self.state.closed.left_histories;
-        let forgets = |(_, key): &(ProfileId, String)| before.iter().any(|row| row.key == *key);
-        let gone: HistoryKeys = taken.iter().filter(|key| forgets(key)).cloned().collect();
-        w.state = without_left_histories(&w.state, &gone).unwrap_or(w.state);
+        let waits = cleared_histories_of(&w.state, &self.work);
+        let mut unknown = sent(&w.state, &taken);
+        unknown.retain(|key| !waits.iter().any(|(_, waiting)| waiting == key));
+        w.state = without_left_histories(&w.state, &taken).unwrap_or(w.state);
         let mut path = self.path.clone();
         path.push(step);
         let mut cleared = self.cleared.clone();
@@ -262,6 +263,9 @@ impl Place {
             .collect();
         let sent_now: BTreeSet<String> = sent(state, &cleared).into_iter().collect();
         let mut broken = Vec::new();
+        if !unknown.is_empty() {
+            broken.push(format!("{path:?}: a refusal would lose {unknown:?}"));
+        }
         for (_, key) in &cleared {
             if sent_now.contains(key) != needed.contains(key) {
                 continue;

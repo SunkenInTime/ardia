@@ -38,7 +38,7 @@ impl Tx<'_> {
         }
         drop_history_keys_in_use(self.s, &mut keys);
         if !keys.is_empty() {
-            self.closed_mut().push_left_histories(keys);
+            self.closed_mut().push_left_histories(keys, false);
         }
     }
 }

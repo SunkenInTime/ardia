@@ -41,7 +41,7 @@ process-wide-mutable-static crates/ardia-app/src/meadow/macos.rs shown state for
 process-wide-mutable-static crates/ardia-app/src/meadow/mod.rs shader events for the process's one meadow renderer
 process-wide-mutable-static crates/ardia-app/src/mouse_shortcuts/mod.rs page mouse-button presses and held buttons; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/ardia-app/src/native_messaging/macos.rs watched user-data directory for app-activation resyncs; process-wide observer
-process-wide-mutable-static crates/ardia-app/src/native_messaging/mod.rs native-messaging launch probe
+process-wide-mutable-static crates/ardia-app/src/native_messaging_probe.rs native-messaging launch probe
 process-wide-mutable-static crates/ardia-app/src/os_secrets/secret_service.rs the Secret Service session and the lost sessions it replaced; one D-Bus client per process keeps gnome-keyring from aborting on session churn, and a lost session stays open so its Close never reaches a restarted keyring
 process-wide-mutable-static crates/ardia-app/src/page_swipe/mod.rs page swipes in flight; input state, candidate for control_scope::PerScope
 process-wide-mutable-static crates/ardia-app/src/plugins/official.rs verified official-plugin stamps by path, a disk-verification cache for the process

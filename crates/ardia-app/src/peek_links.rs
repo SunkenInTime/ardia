@@ -42,9 +42,15 @@ pub fn last_mouse_up() -> MouseUp {
 }
 
 pub fn spend_mouse_up() {
+    spend_mouse_up_of(None);
+}
+
+pub(crate) fn spend_mouse_up_of(click: Option<u64>) {
     MOUSE.with(|mouse| {
-        mouse.used = mouse.seq;
-        mouse.at = None;
+        if click.is_none_or(|seq| mouse.seq == seq) {
+            mouse.used = mouse.seq;
+            mouse.at = None;
+        }
     });
 }
 

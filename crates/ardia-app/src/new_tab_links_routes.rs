@@ -744,6 +744,41 @@ fn a_clicked_link_is_matched_and_opens_where_new_tab_links_go() {
 }
 
 #[test]
+fn a_link_that_opens_at_once_uses_up_the_newest_click() {
+    for reused in [false, true] {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let f = Fixture::new("at-once");
+        let opener = page_opener(&f);
+        let next = "https://b.example/next";
+        if reused {
+            let patch = SettingsPatch::new()
+                .set("newTabLinksOpenIn", "tab")
+                .set("switchToExistingTab", "sameWindow");
+            let from_sync = false;
+            let settings = Action::UpdateSettings { patch, from_sync };
+            f.app.dispatch_action(settings).expect("settings");
+            let window = f.window_of(WindowKind::Main);
+            let tab = ardia_state::NewTab {
+                url: Some(next.into()),
+                background: true,
+                ..Default::default()
+            };
+            let shown = f.app.dispatch_action(Action::NewTab { window, tab });
+            shown.expect("the tab that shows it");
+            f.pump();
+        }
+        let link = open_link(&f, &opener, next, Some(next));
+        let opened = || peeked(&f, link) == Some(true) || f.engine.tab_info(link).is_err();
+        assert!(f.until(opened), "reused {reused}");
+        assert_eq!(f.engine.tab_info(link).is_err(), reused);
+        let mouse = crate::peek_links::last_mouse_up();
+        assert_eq!((mouse.at, mouse.used), (None, mouse.seq), "reused {reused}");
+        let later = super::click_keys(&mouse, Instant::now(), false);
+        assert_eq!(later, None, "a later link finds no click");
+    }
+}
+
+#[test]
 fn a_tab_the_page_noted_no_click_for_waits_then_opens_as_a_tab() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let _started = crate::telemetry::test_client::start_isolated(true);

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requirePackage } from "../lib/packages.cjs";
+import "../lib/scratch-git.mjs";
 
 const YAML = requirePackage("yaml");
 
@@ -231,7 +232,7 @@ test("main shares its x64 and Arm64 Cargo caches after everyone else's files, an
     assert.ok(at((step) => step.with?.name === `windows-${cpu}-bins`) < saved && saved < copy);
     assert.match(steps[copy].if, /steps\.env\.outputs\.save == 'true' && inputs\.version == '' && github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\)/);
     const upload = steps[copy + 1];
-    assert.equal(upload.if, "steps.cache-copy.outcome == 'success'");
+    assert.equal(upload.if, "steps.cache-copy.outputs.ready == 'true'");
     for (const step of [steps[copy], upload]) assert.equal(step["continue-on-error"], true);
     assert.deepEqual([upload.with.archive, upload.with["retention-days"]], [false, 3]);
     const name = named(steps[copy].env.COPY);
@@ -266,9 +267,8 @@ test("main shares its Windows test cache after the tests, the save and its marke
   assert.ok(at((step) => step.name === "Tests and harnesses") < saved && saved < at((step) => step.with?.name === "gpui-windows-cache-saved"));
   assert.ok(at((step) => step.with?.name === "gpui-windows-cache-saved") < copy, "a slow upload never delays the marker");
   const upload = steps[copy + 1];
-  assert.equal(upload.if, "steps.cache-copy.outcome == 'success'");
+  assert.equal(upload.if, "steps.cache-copy.outputs.ready == 'true'");
   for (const step of [steps[copy], upload]) assert.equal(step["continue-on-error"], true);
-  assert.equal(steps[copy].run, 'mv target/cargo-cache.tar.zst "$RUNNER_TEMP/$COPY"');
   const name = "gpui-windows-cargo-cache-x64-${{ steps.windows-rust.outputs.channel }}.tar.zst";
   assert.equal(steps[copy].env.COPY, name);
   assert.deepEqual(upload.with, { name, path: "${{ runner.temp }}/" + name, archive: false, overwrite: true, "if-no-files-found": "error", "retention-days": 2 });
@@ -360,4 +360,100 @@ tail -c "+$((\${range%%-*} + 1))" "$BODY" | head -c "$((\${range#*-} - \${range%
   const lost = fetch([copy(5, "11")], "copy.tar.zst", { LOSES: "1" });
   assert.notEqual(lost.status, 0, "a part that never arrives fails the restore");
   assert.deepEqual([lost.left, readdirSync(dir).filter((name) => name.startsWith("cargo-copy."))], [[], []]);
+});
+
+test("main uploads another Cargo cache copy unless its own workflow's newest one is under 6 hours old with the same Cargo.lock", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "cargo-copy-age-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, "bin");
+  const ws = join(dir, "ws");
+  const script = ".github/actions/rust-env/windows-cache.sh";
+  for (const path of [bin, join(ws, "target"), join(ws, ".github/actions/rust-env")]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(ws, script), readFileSync(join(REPO, script)));
+  writeFileSync(join(ws, "Cargo.lock"), "version = 4\n");
+  const git = (...args) => {
+    const run = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: ws, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  git("init", "-q");
+  git("add", "Cargo.lock");
+  git("commit", "-qm", "lock");
+  const lock = git("rev-parse", "HEAD:Cargo.lock");
+  const sh = (name, body) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  sh("cygpath", 'echo "$2"');
+  sh("timeout", '[ "$1" = "${EXPIRES:-}" ] && exit 124; shift; exec "$@"');
+  sh("gh", `echo "$2" >> "$LOG"
+case $2 in "\${FAILS:-none}"*) echo "HTTP 502" >&2; exit 1 ;; esac
+case $2 in
+  */actions/runs/*) jq -er ".[\\"\${2##*/}\\"] | $4" "$RUNS" ;;
+  */contents/*) jq -er ".[\\"\${2##*ref=}\\"] | $4" "$LOCKS" ;;
+  *) jq -r "$4" "$LIST" ;;
+esac`);
+  const hoursAgo = (hours) => new Date(Date.now() - hours * 3600000).toISOString().replace(/\.\d+Z$/, "Z");
+  const copy = (id, hours, from = {}, more = {}) => ({ id, size_in_bytes: 9, expired: false, created_at: hoursAgo(hours), workflow_run: { id: id * 100, head_sha: `sha${id}`, head_branch: "main", repository_id: 1, head_repository_id: 1, ...from }, ...more });
+  const { jobs } = workflow();
+  const builds = [["gpui.yml", workflow("gpui.yml").jobs["windows-build"]], ["windows.yml", jobs["gpui-x64-build"]], ["windows.yml", jobs["gpui-arm64-build"]]];
+  for (const [file, { steps }] of builds) {
+    const step = steps.find((entry) => entry.id === "cache-copy");
+    const path = `.github/workflows/${file}`;
+    const other = file === "gpui.yml" ? ".github/workflows/windows.yml" : ".github/workflows/gpui.yml";
+    assert.equal(step.env.WORKFLOW_PATH, path);
+    assert.equal(step.env.MATCHED_KEY, "${{ steps.env.outputs.matched_key }}", "an empty key means Blacksmith dropped the cache");
+    assert.equal(step.env.GH_TOKEN, "${{ github.token }}");
+    const uploads = (artifacts, { env = {}, runs = {}, locks = {}, list } = {}) => {
+      const at = (name) => join(dir, name);
+      const packed = join(ws, "target/cargo-cache.tar.zst");
+      const named = at("copy.tar.zst");
+      rmSync(named, { force: true });
+      writeFileSync(packed, "packed");
+      writeFileSync(at("log"), "");
+      writeFileSync(at("output"), "");
+      writeFileSync(at("list.json"), list ?? JSON.stringify({ artifacts }));
+      writeFileSync(at("runs.json"), JSON.stringify({ ...Object.fromEntries(artifacts.map((entry) => [entry.workflow_run.id, { path, event: "push" }])), ...runs }));
+      writeFileSync(at("locks.json"), JSON.stringify({ ...Object.fromEntries(artifacts.map((entry) => [entry.workflow_run.head_sha, { sha: lock }])), ...locks }));
+      const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+        cwd: ws, encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SYSTEMROOT: dir, RUNNER_TEMP: dir, GITHUB_REPOSITORY: "o/r", GITHUB_EVENT_NAME: "push", GITHUB_OUTPUT: at("output"), GH_TOKEN: "t", COPY: "copy.tar.zst", WORKFLOW_PATH: path, MATCHED_KEY: "gpui-main-abc", LOG: at("log"), LIST: at("list.json"), RUNS: at("runs.json"), LOCKS: at("locks.json"), ...env },
+      });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      const ready = readFileSync(at("output"), "utf8") === "ready=true\n";
+      assert.deepEqual([existsSync(named), existsSync(packed)], [ready, !ready], "the archive is renamed only for an upload");
+      return { ready, asked: readFileSync(at("log"), "utf8").trim().split("\n").filter(Boolean), out: run.stdout + run.stderr };
+    };
+    const fresh = uploads([copy(4, 9), copy(5, 5.9)]);
+    assert.equal(fresh.ready, false, fresh.out);
+    assert.deepEqual(fresh.asked, ["repos/o/r/actions/artifacts?name=copy.tar.zst&per_page=30", "repos/o/r/actions/runs/500", "repos/o/r/contents/Cargo.lock?ref=sha5"]);
+    assert.equal(uploads([copy(5, 1)], { runs: { 500: { path: `${path}@main`, event: "workflow_dispatch" } } }).ready, false, "a manual main run's copy counts");
+    const refreshed = {
+      "no copy": [[]],
+      "a stale copy": [[copy(5, 6)]],
+      "an expired copy": [[copy(5, 1, {}, { expired: true })]],
+      "a branch's copy": [[copy(5, 1, { head_branch: "topic" })]],
+      "a fork's copy": [[copy(5, 1, { head_repository_id: 2 })]],
+      "another workflow's copy": [[copy(5, 1)], { runs: { 500: { path: other, event: "push" } } }],
+      "a pull request's copy": [[copy(5, 1)], { runs: { 500: { path, event: "pull_request" } } }],
+      "a stale copy under another workflow's fresh one": [[copy(4, 7), copy(5, 1)], { runs: { 500: { path: other, event: "push" } } }],
+      "another Cargo.lock": [[copy(5, 1)], { locks: { sha5: { sha: "0".repeat(40) } } }],
+      "another Cargo.lock over an older match": [[copy(4, 2), copy(5, 1)], { locks: { sha5: { sha: "0".repeat(40) } } }],
+      "a commit without a Cargo.lock": [[copy(5, 1)], { locks: { sha5: {} } }],
+      "a failed list": [[copy(5, 1)], { env: { FAILS: "repos/o/r/actions/artifacts" } }],
+      "a failed run lookup": [[copy(5, 1)], { env: { FAILS: "repos/o/r/actions/runs" } }],
+      "a failed run lookup over an older match": [[copy(4, 2), copy(5, 1)], { env: { FAILS: "repos/o/r/actions/runs/500" } }],
+      "a failed Cargo.lock lookup": [[copy(5, 1)], { env: { FAILS: "repos/o/r/contents" } }],
+      "a list that isn't JSON": [[copy(5, 1)], { list: "<html>gateway timeout</html>" }],
+      "a slow list": [[copy(5, 1)], { env: { EXPIRES: "20" } }],
+      "a slow Cargo.lock lookup": [[copy(5, 1)], { env: { EXPIRES: "10" } }],
+      "a slow check": [[copy(5, 1)], { env: { EXPIRES: "30" } }],
+      "no trusted workflow": [[copy(5, 1)], { env: { WORKFLOW_PATH: "" } }],
+    };
+    for (const [why, [artifacts, more]] of Object.entries(refreshed)) {
+      const run = uploads(artifacts, more);
+      assert.equal(run.ready, true, `${file}: ${why} ${run.out}`);
+    }
+    for (const env of [{ GITHUB_EVENT_NAME: "workflow_dispatch" }, { MATCHED_KEY: "" }]) {
+      const run = uploads([copy(5, 1)], { env });
+      assert.deepEqual([run.ready, run.asked], [true, []], "a manual run or a missing cache refreshes the copy without asking");
+    }
+  }
 });

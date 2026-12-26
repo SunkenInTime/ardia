@@ -405,7 +405,6 @@ jobs:
         env:
           ARDIA_APT_OFFLINE: "1"
           ARDIA_APT_EATMYDATA: "1"
-          ARDIA_APT_REPLACE_OSS: "1"
           ARDIA_APT_CACHE: ${{ env.STICKY_ROOT }}/build-apt
         run: |
           set -euo pipefail

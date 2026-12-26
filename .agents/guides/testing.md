@@ -432,6 +432,9 @@ Linux, and Windows without `--in-place`, pack the built executables while Cargo 
 reports linked test executables. The final archive list still comes from the selected tests, harnesses and shared
 libraries. Both packing and doctests must finish before pruning the target or writing the manifest. Linux readers
 unmount the disposable overlay during upload and check the unmount result before sticky disk post actions.
+A process left running with a file open under `target` keeps that overlay busy, which fails these jobs. An agent run
+(`scripts/agent/run --ci --runner ubuntu`) stops such processes itself and names them in a warning; still stop what your
+script starts, an emulator for example (#17614).
 The test step lists the chunks and runs them, then the harnesses one at a time (they share the desktop), then the
 `gpui_windows` checks (window icon, foreign window shade, window frame, taskbar icon, file dialogs, shadow knockout, input method text,
 `GPUI_WINDOWS_CHECKS` in `gpui-tests.py`, each with its exact passing count) from the built lib test binary
@@ -481,13 +484,18 @@ To repeat a flaky check without the rest, add `--only=<part of its name>`: `carg
 macos_harnesses -- webkit_native --only=early_stop` or `cargo test --locked -p gpui_platform --test attached_macos --
 --only=fades_a_material`. A name that matches nothing fails and lists the names. `webkit_native` can run only its last
 checks this way: the ones written straight into `run()` build on each other. Write a new check as a function in its
-`groups!` list, or in `checks!` for `attached_macos`.
+`groups!` list, or in `checks!` for `attached_macos`. Without `ARDIA_WEBKIT_NATIVE_PART`, `webkit_native` runs every
+part in one process. CI runs one process per part. Each run locks a numbered folder of its own (`own_folder`) for
+`ARDIA_DATA_DIR` and `TMPDIR`, because WebKit's website data is kept per data folder and profile, and its site rules in the
+temp folder. The number is reused, not a process ID, because WebKit never deletes the store it makes for each new folder. The job takes as long as its slowest part (`==> harness webkit_native <part> ended
+after`), so put a slow new check in the shortest one.
 As Cargo reports linked executables, finish `attached_macos` before starting any test lanes. During the
 build, up to two workers draw from the same weighted libtest queue used after Cargo exits. Up to three
-harness lanes run alongside them. Both engine harnesses stream after the attached barrier. Each runs in
+harness lanes run alongside them, and the WebKit lanes, which mostly wait on pages, run in a pool of their own. Both engine harnesses stream after the attached barrier. Each runs in
 its own process. `framework_load` never starts Chromium and `appkit_main_thread` orders its background
 window behind other windows with activation prohibited. Move any future foreground checks to the serial lane.
-Duplicate Cargo messages must never schedule a second run. Run `webkit_native`, `webkit_tab_stores` and
+Duplicate Cargo messages must never schedule a second run. Run `webkit_tab_stores`, each `webkit_native` part
+(`ARDIA_WEBKIT_NATIVE_PART` selects `pages`, `last`, `videos` or `framed-videos`) and
 each `scale` part (`ARDIA_SCALE_PART` selects owner with 4x, auto-hiding sidebar or tabs on top)
 in separate lanes alongside libtest and one sequential lane for the remaining foreground harnesses.
 Reserve one core per foreground lane including WebKit, with at least one libtest worker.

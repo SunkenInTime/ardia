@@ -335,41 +335,57 @@ fn a_fix_saved_before_the_first_look_starts_a_plugin_that_failed() {
     }
 }
 
+fn official_plugin(data: &Path, manager: &Arc<Manager>) -> std::path::PathBuf {
+    let dir = manager.official_root().join(WHOLE);
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::rename(whole_plugin(data), &dir).unwrap();
+    let mut entry = super::super::command_line_fixtures_tests::entry(b"", None);
+    entry.name = WHOLE.to_owned();
+    manager.set_official_catalog(vec![entry]);
+    let digest = crate::plugins::official::tree_pinned(&dir).unwrap();
+    let receipt =
+        json!({ "sha256": "a".repeat(64), "version": "1.0.0", "digest": digest.payload() });
+    let receipts = super::super::official::receipts_path(data);
+    std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
+    let stored = json!({ "version": 1, "plugins": { WHOLE: receipt } });
+    std::fs::write(receipts, stored.to_string()).unwrap();
+    dir
+}
+
+fn copied(data: &Path) -> std::path::PathBuf {
+    let staged = super::super::staging::staged_dir(data, WHOLE, "companion");
+    staged.unwrap().join("bg.js")
+}
+
 #[test]
 fn an_edited_official_plugin_goes_back_through_its_check_at_any_moment() {
     for first_look_done in [false, true] {
-        for saved in [Saved::Main, Saved::Style, Saved::Extension] {
+        for saved in [Saved::Nothing, Saved::Main, Saved::Style, Saved::Extension] {
             let case = format!("{saved:?}, first look done: {first_look_done}");
             let data = tempfile::tempdir().unwrap();
             let config = tempfile::tempdir().unwrap();
             let engine = FakeEngine::with_profiles(&["Default"]);
             let manager = manager(data.path(), config.path(), &engine, false);
-            let dir = manager.official_root().join(WHOLE);
-            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
-            std::fs::rename(whole_plugin(data.path()), &dir).unwrap();
+            let dir = official_plugin(data.path(), &manager);
             started(&manager, WHOLE);
-            let staged = super::super::staging::staged_dir(data.path(), WHOLE, "companion");
-            let staged = staged.unwrap().join("bg.js");
-            let receipts = super::super::official::receipts_path(data.path());
-            std::fs::create_dir_all(receipts.parent().unwrap()).unwrap();
-            let receipt = json!({ "sha256": "a".repeat(64), "version": "1.0.0", "digest": "d" });
-            let stored = json!({ "version": 1, "plugins": { WHOLE: receipt } });
-            std::fs::write(receipts, stored.to_string()).unwrap();
+            let untouched = saved == Saved::Nothing;
             let hot = if first_look_done {
                 let hot = watched(&manager);
                 save(&dir, saved);
-                let plan = hot.rescan(WHOLE).expect("the edit is seen");
-                assert!(plan.restarts_runtime(), "{case}");
-                assert!(apply(&manager, WHOLE, &plan).is_err(), "{case}");
+                let plan = hot.rescan(WHOLE);
+                assert_eq!(plan.is_none(), untouched, "{case}");
+                if let Some(plan) = plan {
+                    assert!(plan.restarts_runtime(), "{case}");
+                    assert!(apply(&manager, WHOLE, &plan).is_err(), "{case}");
+                }
                 hot
             } else {
                 save(&dir, saved);
                 watched(&manager)
             };
             assert!(manager.settle_extensions(WAIT), "{case}");
-            let unseen = saved == Saved::Extension && !first_look_done;
-            assert_eq!(manager.is_running(WHOLE), unseen, "{case}");
-            let bg = std::fs::read_to_string(&staged).unwrap_or_default();
+            assert_eq!(manager.is_running(WHOLE), untouched, "{case}");
+            let bg = std::fs::read_to_string(copied(data.path())).unwrap_or_default();
             assert!(
                 !bg.contains("second"),
                 "{case}: unchecked files reached the engine"
@@ -377,5 +393,52 @@ fn an_edited_official_plugin_goes_back_through_its_check_at_any_moment() {
             drop(hot);
             manager.shutdown();
         }
+    }
+}
+
+#[test]
+fn a_later_copy_of_an_official_extension_only_takes_the_files_that_were_checked() {
+    type Edit = fn(&Path);
+    let edits: [(&str, Edit); 4] = [
+        ("nothing", |_| {}),
+        ("edited", |dir| save(dir, Saved::Extension)),
+        ("added", |dir| {
+            std::fs::write(dir.join("ext/more.js"), "").unwrap();
+        }),
+        ("removed", |dir| {
+            std::fs::remove_file(dir.join("ext/bg.js")).unwrap();
+        }),
+    ];
+    for (case, edit) in edits {
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let engine = FakeEngine::with_profiles(&["Default"]);
+        let manager = manager(data.path(), config.path(), &engine, false);
+        let dir = official_plugin(data.path(), &manager);
+        started(&manager, WHOLE);
+        let first = std::fs::read(copied(data.path())).unwrap();
+        let in_default = engine.ids("Default");
+        edit(&dir);
+        engine.profiles.lock().push("Work".to_owned());
+        manager.profiles_changed();
+        assert!(manager.settle_extensions(WAIT), "{case}");
+
+        let refused = case != "nothing";
+        let companions = |profile: &str| {
+            let owned = manager.pillars(WHOLE).unwrap().owned();
+            let named = |owned: &&super::super::staging::Owned| {
+                owned.name == "companion" && owned.profile == profile
+            };
+            owned.iter().filter(named).count()
+        };
+        assert_eq!(companions("Work"), usize::from(!refused), "{case}");
+        assert_eq!(companions("Default"), 1, "{case}");
+        assert_eq!(engine.ids("Default"), in_default, "{case}");
+        assert_eq!(std::fs::read(copied(data.path())).unwrap(), first, "{case}");
+        assert!(!copied(data.path()).with_file_name("more.js").exists());
+        let status = manager.pillars(WHOLE).unwrap().status().to_string();
+        let said = status.contains(super::super::pillars::CHANGED_SINCE_ITS_CHECK);
+        assert_eq!(said, refused, "{case}: {status}");
+        manager.shutdown();
     }
 }
