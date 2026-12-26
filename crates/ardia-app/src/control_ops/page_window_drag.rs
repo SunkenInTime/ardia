@@ -9,7 +9,7 @@ use crate::coordinator::AppCoordinator;
 
 pub const METHODS: &[SocketMethod] = &[method! {
     "test.pageWindowDrag", false, Later(probe) wait Some(Duration::from_secs(10)), "{ tab, eligible }",
-    "Whether a press at a point of a tab's page would hand off to the window drag from the top of the page, as the page's renderer decides it: the same page check and Blink listener check the real press runs, without the window, band or layout checks (only with ARDIA_TEST_INPUT=1, macOS). x and y are fractions of the page's width and height",
+    "Whether a press at a point of a tab's page would hand off to the window drag from the top of the page, as the page's renderer decides it: the same page check and Blink listener check the real press runs, without the window, band or layout checks (only with ARDIA_TEST_INPUT=1, macOS and Windows). x and y are fractions of the page's width and height",
     params()
 }];
 

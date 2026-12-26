@@ -63,3 +63,45 @@ test("controls, widgets, custom gestures, editable text and words keep the press
   assert.ok(drags([["DIV", { text: { left: 0, right: 100, top: 0, bottom: 30 } }]]), "blank space beside the words");
   assert.ok(!drags([["DIV", {}]], { scale: 2 }), "a pinch-zoomed page");
 });
+
+const listeners = readFileSync(fileURLToPath(new URL("../crates/ardia-engine/src/page_drag_listeners.js", import.meta.url)), "utf8");
+
+const lets = (path, { x = 500, clientWidth = 1000 } = {}) => {
+  const root = { box: { left: 0, right: 1000 }, heard: {} };
+  const body = { box: { left: 0, right: 1000 }, heard: {}, parentElement: root };
+  Object.assign(root, { clientWidth });
+  let node = root;
+  for (const step of path) {
+    if (step.root) Object.assign(root, step.root);
+    else if (step.body) node = Object.assign(body, step.body);
+    else node = { box: { left: 0, right: 1000 }, heard: {}, ...step, parentElement: node };
+  }
+  for (const element of [root, body, node]) for (let at = element; at; at = at.parentElement) at.getBoundingClientRect ??= () => at.box;
+  return vm.runInNewContext(listeners.replace("__HIT__", "hit"), {
+    hit: path.length ? [node, x, 10] : null,
+    document: { documentElement: root, body },
+    getComputedStyle: (element) => ({ display: element.display ?? "block" }),
+    getEventListeners: (element) => Object.fromEntries(element.heard.map?.((kind) => [kind, [{}]]) ?? []),
+  });
+};
+const part = { box: { left: 100, right: 300 } };
+
+test("a part of the page that listens for the mouse keeps the press, while page-wide listeners don't", () => {
+  assert.equal(lets([]), false, "the page check already said no");
+  assert.equal(lets([{ body: {} }, {}]), true);
+  for (const kind of ["click", "mousedown", "pointerdown", "pointermove", "dragstart"]) {
+    assert.equal(lets([{ body: {} }, { heard: [kind] }]), false, `${kind} on the pressed element`);
+    assert.equal(lets([{ body: {} }, { ...part, heard: [kind] }, {}]), false, `${kind} on a narrow parent`);
+    assert.equal(lets([{ body: {} }, { heard: [kind] }, {}]), true, `${kind} on a full-width parent`);
+    assert.equal(lets([{ body: { heard: [kind] } }, {}]), true, `${kind} on the body`);
+  }
+  assert.equal(lets([{ body: { heard: ["click"] } }]), true, "a click listener on the pressed body");
+  assert.equal(lets([{ body: { heard: ["pointerdown"] } }]), false, "a press listener on the pressed body");
+  assert.equal(lets([{ body: {} }, { heard: ["keydown"] }]), true);
+});
+
+test("a web component and the page's own scrollbar keep the press", () => {
+  assert.equal(lets([{ body: {} }, { shadowRoot: {} }]), false);
+  assert.equal(lets([{ body: {} }, { ...part, shadowRoot: {} }, {}]), false);
+  assert.equal(lets([{ body: {} }, {}], { x: 990, clientWidth: 985 }), false);
+});

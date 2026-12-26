@@ -801,8 +801,10 @@
     {
       "id": "gpui-renderer-result:pageHeaderDrag",
       "source": "page",
-      "guard": "The Chromium renderer returns a typed boolean after native DOM listener and shadow tree checks. The Objective-C bridge decodes a boolean. The shell revalidates the original document, tab, view and frame after the renderer reply and requires native left-mouse travel before moving.",
+      "guard": "The Chromium renderer returns a typed boolean after native DOM listener and shadow tree checks. The Objective-C bridge decodes a boolean. The shell revalidates the original document, tab, view and frame after the renderer reply and requires native left-mouse travel before moving. On Windows the page answers through DevTools with only true or not true, within half a second; the shell moves nothing unless the same press is still held in the same page and has travelled.",
       "checks": [
+        "crates/ardia-engine/src/desktop_ops.rs#a_page_says_whether_its_top_moves_the_window",
+        "crates/ardia-app/src/page_window_drag/windows.rs#every_order_of_answer_travel_and_release_moves_once_and_never_after_the_release",
         "crates/ardia-engine/src/macos/mod.rs#page_window_drag_eligible",
         "crates/ardia-engine/src/macos/mod.rs#page_window_drag_requires_a_boolean_renderer_reply",
         "crates/ardia-app/src/page_window_drag/macos.rs#finish_probe"
@@ -2563,7 +2565,7 @@
     {
       "id": "rust-socket-area:test",
       "source": "socket",
-      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); test.pageWindowDrag answers only with ARDIA_TEST_INPUT=1 on macOS, takes x and y only as numbers from 0 to 1 and a tab the ardia command may use (table schema, tab_of), and returns only the renderer's boolean",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and each method's schema check (control_methods::params_problem, control_tabs::schema_problem, control_ops::parse_ops) refuses wrong types and unknown fields before dispatch; URLs pass openable_url (http, https, file, about:blank and listed ardia pages); test.pageWindowDrag answers only with ARDIA_TEST_INPUT=1 on macOS and Windows, takes x and y only as numbers from 0 to 1 and a tab the ardia command may use (table schema, tab_of), and returns only the renderer's boolean",
       "checks": [
         "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
         "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",

@@ -100,16 +100,6 @@ impl Reply<Value> {
         }
     }
 
-    pub(crate) fn then<T: 'static>(
-        self,
-        decode: impl FnOnce(Value) -> EngineResult<T> + Send + Sync + 'static,
-    ) -> Reply<T> {
-        Reply {
-            state: State::Decoding(Box::pin(async move { decode(self.await?) })),
-            registration: None,
-        }
-    }
-
     pub(crate) fn acknowledged(self, name: &'static str) -> Reply<()> {
         Reply {
             state: State::Decoding(Box::pin(async move {

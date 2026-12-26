@@ -3256,22 +3256,6 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         }
     }
 
-    fn page_window_drag_hit(&self, tab: EngineTabId, _press: f64, code: &str) -> Reply<bool> {
-        let expression = PAGE_DRAG_LISTENERS.replace("__HIT__", code.trim().trim_end_matches(';'));
-        self.devtools_call(
-            tab,
-            "Runtime.evaluate",
-            Some(json!({
-                "expression": expression,
-                "includeCommandLineAPI": true,
-                "returnByValue": true,
-                "silent": true,
-            })),
-            PAGE_DRAG_DEADLINE,
-        )
-        .then(|answer| Ok(answer.pointer("/result/value").and_then(Value::as_bool) == Some(true)))
-    }
-
     fn tab_action(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {
         self.require_host("run tab actions")?;
         let unload = match action {
@@ -3473,6 +3457,29 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn app_window_closed(&self, native: u64) {
         self.app_window_closed_now(native)
+    }
+
+    fn page_window_drag_hit(&self, tab: EngineTabId, _press: f64, code: &str) -> Reply<bool> {
+        use crate::wire_engine::{WireTarget::Tab, WireTransport, decode_devtools_result};
+        let expression = PAGE_DRAG_LISTENERS.replace("__HIT__", code.trim());
+        self.wire_async(
+            Tab(tab),
+            json!({
+                "op": "devToolsCall",
+                "method": "Runtime.evaluate",
+                "params": {
+                    "expression": expression,
+                    "includeCommandLineAPI": true,
+                    "returnByValue": true,
+                    "silent": true,
+                },
+                "timeoutSeconds": PAGE_DRAG_DEADLINE.as_secs_f64(),
+            }),
+            |answer| {
+                let answer = decode_devtools_result(answer, true)?;
+                Ok(answer.pointer("/result/value").and_then(Value::as_bool) == Some(true))
+            },
+        )
     }
 
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
