@@ -1,5 +1,5 @@
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -560,6 +560,7 @@ pub(super) fn forward_recording(
 mod tests {
     use super::*;
     use crate::instance::{LOCK_FILE, claim, hand_off_with, queue_in};
+    use std::io::BufRead as _;
 
     #[test]
     fn a_linked_lock_file_is_refused_and_its_target_kept() {

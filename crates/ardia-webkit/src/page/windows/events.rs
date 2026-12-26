@@ -486,6 +486,7 @@ impl Page {
                     held,
                     url,
                     background: false,
+                    click: None,
                 }),
                 None => super::drop_held(&held),
             }

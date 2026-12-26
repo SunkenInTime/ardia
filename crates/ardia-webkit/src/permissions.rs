@@ -176,6 +176,16 @@ fn noting_grants(
     })
 }
 
+pub fn may_capture(tab: &TabId, origin: &str) -> bool {
+    with_book(|book| {
+        book.captures.get(tab).is_some_and(|held| {
+            held.iter().any(|capture| {
+                capture.origin == origin && matches!(capture.kind.as_str(), "camera" | "microphone")
+            })
+        })
+    })
+}
+
 pub fn blocked_captures(profile: &str, origin: &str, kind: &str) -> Vec<TabId> {
     let profile = capture_store(profile);
     with_book(|book| {
@@ -417,6 +427,22 @@ mod tests {
             }
         };
         (seen, make)
+    }
+
+    #[test]
+    fn a_tab_may_capture_only_on_the_site_it_let_use_the_camera_or_microphone() {
+        let (tab, site) = (TabId::new("capture-test"), "https://call.example");
+        let grant = |kind: &str, allowed| {
+            noting_grants(&tab, "p", site, &[kind.to_owned()], Box::new(|_| {}))(allowed)
+        };
+        grant("location", true);
+        grant("camera", false);
+        assert!(!may_capture(&tab, site));
+        grant("microphone", true);
+        assert!(may_capture(&tab, site));
+        assert!(!may_capture(&tab, "https://other.example"));
+        drop_tab(&tab);
+        assert!(!may_capture(&tab, site));
     }
 
     #[test]

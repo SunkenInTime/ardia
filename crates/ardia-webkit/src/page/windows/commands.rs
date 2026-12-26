@@ -14,8 +14,8 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{HSTRING, Interface as _};
 
 use super::{
-    Evaluated, NativeViewHandle, Pictured, TabId, WebKitEvent, default_zoom, evaluate_body,
-    live_of, next_zoom, page_of, runtime,
+    Evaluated, NativeViewHandle, Pictured, TabId, WebKitEvent, bookmarklet_body, default_zoom,
+    evaluate_body, live_of, next_zoom, page_of, runtime, takes_bookmarklets,
 };
 
 pub fn load(tab: &TabId, url: &str) {
@@ -249,6 +249,22 @@ pub fn evaluate(tab: &TabId, script: &str, done: Evaluated) {
         let _counting = carried.enter();
         done(value.and_then(|value| value.as_str().map(str::to_owned)));
     });
+}
+
+pub fn run_bookmarklet(tab: &TabId, script: &str) -> bool {
+    let Some((page, live)) = live_of(tab) else {
+        return false;
+    };
+    if !takes_bookmarklets(&page.committed.borrow()) {
+        return false;
+    }
+    protocol(
+        &live.web,
+        "Runtime.evaluate",
+        &serde_json::json!({ "expression": bookmarklet_body(script), "userGesture": true }),
+        |_| {},
+    );
+    true
 }
 
 fn read(stream: &IStream) -> Option<Vec<u8>> {

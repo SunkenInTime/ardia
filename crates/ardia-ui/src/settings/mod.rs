@@ -57,7 +57,7 @@ use crate::primitives::list::ListRow;
 use crate::primitives::reveal_highlight;
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::primitives::tokens::typography::TextRole;
-use crate::primitives::tokens::{line_height, radius, space, type_size};
+use crate::primitives::tokens::{line_height, space, type_size};
 use crate::settings::rows::Pane;
 use crate::store_link::StoreLink;
 use crate::window::backdrop::BackdropDriver;

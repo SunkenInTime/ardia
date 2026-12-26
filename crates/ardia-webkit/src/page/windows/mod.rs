@@ -10,8 +10,9 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::core::{BOOL, HSTRING, Interface as _, PWSTR};
 
 use super::{
-    Disposition, Evaluated, PageNote, PageSpec, PathBuf, Pictured, Rgba, default_zoom, disposition,
-    evaluate_body, page_message, popup_blocked, private_base, store_identifier, uuid_string,
+    Disposition, Evaluated, PageNote, PageSpec, PathBuf, Pictured, Rgba, bookmarklet_body,
+    default_zoom, disposition, evaluate_body, page_message, popup_blocked, private_base,
+    store_identifier, takes_bookmarklets, uuid_string,
 };
 use crate::{WebKitEvent, WebKitNavigation, WebKitSink, next_zoom};
 
@@ -491,6 +492,18 @@ pub fn close(tab: &TabId) {
 
 pub fn view(_: &TabId) -> Option<NativeViewHandle> {
     None
+}
+
+pub fn leave(_: &TabId) -> Option<u64> {
+    None
+}
+
+pub fn close_left(_: u64) {}
+
+pub fn is_capturing(tab: &TabId) -> bool {
+    page_of(tab)
+        .and_then(|page| crate::site_settings::origin_of(&page.committed.borrow()))
+        .is_some_and(|origin| crate::permissions::may_capture(tab, &origin))
 }
 
 pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
